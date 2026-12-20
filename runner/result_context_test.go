@@ -18,13 +18,13 @@ import (
 )
 
 const (
-	checkedSite  = `[{"path":"main.go","line":2}]`
+	checkedSite  = `[{"path":"flake.lock","line":1}]`
 	duplicateKey = `"fix-parser"`
 )
 
 func checkerLeaseContext(t *testing.T) *controlplane.ResultContext {
 	t.Helper()
-	site, err := field.NewLocation("main.go", 2, func(string) (int, bool) { return 2, true })
+	site, err := field.NewLocation("flake.lock", 1, func(string) (int, bool) { return 1, true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func checkerBody(checks ...string) string {
 }
 
 func reviewerBody(carries string) string {
-	return `{"summary":"The review.","findings":[{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"ordinary","consequence":"wrong_result","effect":"The input fails.","on_main":"The input succeeds.","elsewhere":[],"evidence":"The changed parser rejects empty input.","edit":null,"title":"Handle empty input","done_when":"Empty input succeeds.","carries":` + carries + `}],"open_decision":null}`
+	return `{"summary":"The review.","findings":[{"question":"defect","at":{"path":"flake.lock","line":1},"origin":"change","trigger":"ordinary","consequence":"wrong_result","effect":"The input fails.","on_main":"The input succeeds.","elsewhere":[],"evidence":"The changed parser rejects empty input.","edit":null,"title":"Handle empty input","done_when":"Empty input succeeds.","carries":` + carries + `}],"open_decision":null}`
 }
 
 func checkStoredReviewResult(t *testing.T, sys *leaseTestSystem, r *Runner, id, body string, outcome measures.Outcome) {
@@ -63,12 +63,18 @@ func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 	second := checkedFinding("2", "[]", "null")
 	third := checkedFinding("3", "[]", "null")
 	validChecks := checkerBody(first, second, third)
+	pastEnd, err := field.NewLocation("flake.lock", 2, func(string) (int, bool) { return 2, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainSite := &controlplane.ResultContext{Elsewhere: [][]field.Location{{pastEnd}, nil, nil}, FollowUpKeys: []string{"fix-parser"}}
 	for _, tc := range []struct {
 		name, role, body string
 		resultContext    *controlplane.ResultContext
 		outcome          measures.Outcome
 	}{
 		{"three findings and a known key", "checker", validChecks, checker, measures.OutcomeDone},
+		{"listed main site outside the checkout", "checker", strings.Replace(validChecks, `"line":1`, `"line":2`, 1), mainSite, measures.OutcomeDone},
 		{"missing finding", "checker", checkerBody(first, second), checker, measures.OutcomeFailed},
 		{"out-of-range finding", "checker", checkerBody(first, second, third, checkedFinding("4", "[]", "null")), checker, measures.OutcomeFailed},
 		{"site belongs to another finding", "checker", checkerBody(first, checkedFinding("2", checkedSite, "null"), third), checker, measures.OutcomeFailed},
@@ -99,20 +105,29 @@ func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 func TestRunnerLeaseResultContextSurvivesAdoption(t *testing.T) {
 	bin := buildHarnessExecutable(t)
 	for _, tc := range []struct {
-		role, body    string
-		resultContext *controlplane.ResultContext
+		name, role, body string
+		resultContext    *controlplane.ResultContext
+		outcome          measures.Outcome
 	}{
 		{
+			name:          "checker",
 			role:          "checker",
 			body:          checkerBody(checkedFinding("1", checkedSite, duplicateKey), checkedFinding("2", "[]", "null"), checkedFinding("3", "[]", "null")),
 			resultContext: checkerLeaseContext(t),
+			outcome:       measures.OutcomeDone,
 		},
 		{
-			role: "reviewer", body: reviewerBody(`"2"`),
+			name: "reviewer", role: "reviewer", body: reviewerBody(`"2"`),
 			resultContext: &controlplane.ResultContext{LaterRound: true, EarlierFindings: 2},
+			outcome:       measures.OutcomeDone,
+		},
+		{
+			name: "reviewer missing file", role: "reviewer",
+			body:    strings.Replace(reviewerBody("null"), "flake.lock", "missing.go", 1),
+			outcome: measures.OutcomeFailed,
 		},
 	} {
-		t.Run(tc.role, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			sys := startLeaseSystem(t)
 			release := filepath.Join(t.TempDir(), "release")
 			harness := fake.New(bin, resultScript(t, tc.body)).WithPause(pauseAfter, release)
@@ -141,7 +156,7 @@ func TestRunnerLeaseResultContextSurvivesAdoption(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitForAttempts(t, b)
-			checkStoredReviewResult(t, sys, b, id, tc.body, measures.OutcomeDone)
+			checkStoredReviewResult(t, sys, b, id, tc.body, tc.outcome)
 			if starts := units.startCount(unitPrefix + id); starts != 1 {
 				t.Fatalf("unit started %d times, want one start", starts)
 			}

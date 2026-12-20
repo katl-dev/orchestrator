@@ -38,6 +38,7 @@ doc = "The review question this answers. Use structure for a duplication the arc
 [[group.finding]]
 name = "at"
 type = "Location"
+head = true
 doc = "The file, relative to the repository root, and the line in the head's version of it."
 
 [[group.finding]]
@@ -91,12 +92,12 @@ doc = "The exact behaviour-preserving edit, listing every line it touches. Every
 [[group.finding]]
 name = "title"
 type = "Line"
-doc = "The title the issue would have if this finding became a follow-up."
+doc = "A nonblank title the issue would have if this finding became a follow-up."
 
 [[group.finding]]
 name = "done_when"
 type = "Line"
-doc = "The observable behaviour the follow-up would require."
+doc = "A nonblank statement of the observable behaviour the follow-up would require."
 
 [[group.finding]]
 name = "carries"
@@ -107,6 +108,7 @@ doc = "In a later round, the brief's decimal number for the earlier finding this
 [[group.line_edit]]
 name = "at"
 type = "Location"
+head = true
 doc = "The file and line on the reviewed head."
 
 [[group.line_edit]]

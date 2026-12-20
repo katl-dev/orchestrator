@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -45,14 +46,20 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult, session 
 	}
 	if err := template.Validate(result.GetBody(), resultContext); err != nil {
 		slog.Warn("invalid read-only result", "attempt", id)
+		var invalid *roles.Invalid
+		if errors.As(err, &invalid) {
+			// Screen the body before its validation problems can reach a repair brief.
+			result, valid := r.screenResult(a, result)
+			if !valid {
+				return r.saveEndedAttempt(a, result)
+			}
+			return r.repairOrFailRead(a, result, session, usage, invalid)
+		}
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
 	result, files, invalid := r.screenResultFiles(a, template, result)
 	if invalid != nil {
-		if a.prepared != nil && a.delivery == nil && session != nil {
-			return r.prepareReadRepair(a, result, session, usage, invalid)
-		}
-		return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+		return r.repairOrFailRead(a, result, session, usage, invalid)
 	}
 	if result.GetOutcome() != string(measures.OutcomeDone) {
 		return r.saveEndedAttempt(a, result)
@@ -80,13 +87,55 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult, session 
 
 func (r *Runner) attemptResultContext(a *attempt) (roles.Context, error) {
 	resultContext, err := decodeResultContext(a.lease.GetResultContext())
-	if err == nil && a.lease.GetRole() == "journey-runner" {
+	if err != nil {
+		return roles.Context{}, err
+	}
+	switch a.lease.GetRole() {
+	case "reviewer", "checker":
+		resultContext.HeadLine = checkoutHeadLine(r.layout.worktree(a.lease.GetWorkItem()))
+	case "journey-runner":
 		resultContext.CallKinds, err = worldCallKinds(r.layout.worldReportsDir(a.lease.GetWorkItem(), a.lease.GetAttemptId()))
 		if err != nil {
 			return roles.Context{}, fmt.Errorf("read world call kinds: %w", err)
 		}
 	}
 	return resultContext, err
+}
+
+// Deliberate duplication: agent/standalone/attempt.go's openReviewerContext
+// reads lines with the same semantics. Join these when standalone and the
+// runner share an attempt context.
+func checkoutHeadLine(dir string) func(string, int) (string, bool) {
+	files := make(map[string][]string)
+	return func(path string, n int) (string, bool) {
+		lines, cached := files[path]
+		if !cached {
+			root, err := os.OpenRoot(dir)
+			if err == nil {
+				content, err := root.ReadFile(path)
+				_ = root.Close()
+				if err == nil {
+					for line := range strings.SplitAfterSeq(string(content), "\n") {
+						if line != "" {
+							lines = append(lines, strings.TrimSuffix(line, "\n"))
+						}
+					}
+				}
+			}
+			files[path] = lines
+		}
+		if n < 1 || n > len(lines) {
+			return "", false
+		}
+		return lines[n-1], true
+	}
+}
+
+func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
+	if a.prepared != nil && a.delivery == nil && session != nil {
+		return r.prepareReadRepair(a, result, session, usage, invalid)
+	}
+	return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 }
 
 // prepareReadRepair schedules the only repair turn using the delivery scheduler.

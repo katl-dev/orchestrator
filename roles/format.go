@@ -53,6 +53,7 @@ type Entry struct {
 	List     int    `toml:"-"`
 	Min      int    `toml:"-"`
 	Optional bool
+	Head     bool
 	When     map[string][]string
 	Doc      string
 }
@@ -347,6 +348,9 @@ func (d entryDeclaration) parse(resolveGroup func(string) error, files map[strin
 	}
 	if e.Type != choiceType && e.Values != nil {
 		return Entry{}, fmt.Errorf("only Choice accepts values")
+	}
+	if e.Type != locationType && e.Head {
+		return Entry{}, fmt.Errorf("only Location accepts head")
 	}
 	if e.Type == fileType {
 		if d.File == nil {

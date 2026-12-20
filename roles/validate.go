@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,7 +108,7 @@ func (t *Template) validate(result []byte, c Context) (field.CommitMessage, erro
 		return field.CommitMessage{}, err
 	}
 	var invalid Invalid
-	t.validateObject(t.Result, doc, "", &invalid)
+	t.validateObject(t.Result, doc, "", c, &invalid)
 	if rules := roleRules[t.Role]; rules != nil {
 		invalid.Problems = append(invalid.Problems, rules(doc, c)...)
 	}
@@ -219,7 +220,7 @@ func (e Entry) active(doc document) bool {
 	return true
 }
 
-func (t *Template) validateObject(entries []Entry, doc document, parent string, invalid *Invalid) {
+func (t *Template) validateObject(entries []Entry, doc document, parent string, c Context, invalid *Invalid) {
 	properties := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if entry.Type == fileType {
@@ -240,9 +241,9 @@ func (t *Template) validateObject(entries []Entry, doc document, parent string, 
 				invalid.Problems = append(invalid.Problems, Problem{path, "must be non-null"})
 			}
 		case entry.List > 0:
-			t.validateList(entry, value, path, invalid)
+			t.validateList(entry, value, path, c, invalid)
 		default:
-			t.validateValue(entry, value, path, invalid)
+			t.validateValue(entry, value, path, c, invalid)
 		}
 		if value != nil && !active {
 			invalid.Problems = append(invalid.Problems, Problem{path, "must be null when its condition does not hold"})
@@ -262,7 +263,7 @@ func propertyPath(parent, name string) string {
 	return parent + "." + name
 }
 
-func (t *Template) validateList(e Entry, value any, path string, invalid *Invalid) {
+func (t *Template) validateList(e Entry, value any, path string, c Context, invalid *Invalid) {
 	items, ok := value.([]any)
 	if !ok {
 		invalid.Problems = append(invalid.Problems, Problem{path, "expected an array"})
@@ -273,11 +274,11 @@ func (t *Template) validateList(e Entry, value any, path string, invalid *Invali
 		invalid.Problems = append(invalid.Problems, Problem{path, message})
 	}
 	for i, item := range items {
-		t.validateValue(e, item, fmt.Sprintf("%s[%d]", path, i), invalid)
+		t.validateValue(e, item, fmt.Sprintf("%s[%d]", path, i), c, invalid)
 	}
 }
 
-func (t *Template) validateValue(e Entry, value any, path string, invalid *Invalid) {
+func (t *Template) validateValue(e Entry, value any, path string, c Context, invalid *Invalid) {
 	var message string
 	var fieldErr error
 	switch e.kind() {
@@ -305,9 +306,18 @@ func (t *Template) validateValue(e Entry, value any, path string, invalid *Inval
 	case jsonObject:
 		if doc, ok := value.(document); ok {
 			before := len(invalid.Problems)
-			t.validateObject(t.fields(e), doc, path, invalid)
-			if e.Type == commitType && len(invalid.Problems) == before {
-				_, fieldErr = field.NewCommitMessage(doc["subject"].(string), doc["body"].(string))
+			t.validateObject(t.fields(e), doc, path, c, invalid)
+			if len(invalid.Problems) == before {
+				switch e.Type {
+				case commitType:
+					_, fieldErr = field.NewCommitMessage(doc["subject"].(string), doc["body"].(string))
+				case locationType:
+					var location field.Location
+					location, fieldErr = resultLocation(doc["path"].(string), doc["line"].(json.Number))
+					if fieldErr == nil && e.Head && c.HeadLine != nil {
+						message = locationProblem(location, c.HeadLine)
+					}
+				}
 			}
 		} else {
 			message = "expected an object"
@@ -319,6 +329,25 @@ func (t *Template) validateValue(e Entry, value any, path string, invalid *Inval
 	if message != "" {
 		invalid.Problems = append(invalid.Problems, Problem{path, message})
 	}
+}
+
+// resultLocation checks the number and path independently of the tree they cite.
+func resultLocation(path string, number json.Number) (field.Location, error) {
+	n, err := strconv.Atoi(string(number))
+	if err != nil {
+		return field.Location{}, fmt.Errorf("line is out of range")
+	}
+	return field.NewLocation(path, n, func(string) (int, bool) { return math.MaxInt, true })
+}
+
+func locationProblem(location field.Location, headLine func(string, int) (string, bool)) string {
+	if _, found := headLine(location.Path(), 1); !found {
+		return "file is missing from the head or is empty"
+	}
+	if _, found := headLine(location.Path(), location.Line()); !found {
+		return fmt.Sprintf("line %d is past the end of the file", location.Line())
+	}
+	return ""
 }
 
 func plannerProblems(doc document, c Context) []Problem {
@@ -465,6 +494,11 @@ func reviewerProblems(doc document, c Context) []Problem {
 		if !ok {
 			continue
 		}
+		for _, name := range []string{"title", "done_when"} {
+			if text, ok := finding[name].(string); ok && strings.TrimSpace(text) == "" {
+				problems = append(problems, Problem{fmt.Sprintf("findings[%d].%s", i, name), "must not be blank"})
+			}
+		}
 		if finding["consequence"] == "cosmetic" {
 			if edit, present := finding["edit"]; present && edit == nil && !c.AllowCosmeticWithoutEdit {
 				problems = append(problems, Problem{fmt.Sprintf("findings[%d].edit", i), "must be non-null"})
@@ -502,14 +536,14 @@ func cosmeticEditProblems(finding document, i int, headLine func(string, int) (s
 		}
 
 		site := fmt.Sprintf("findings[%d].edit[%d]", i, j)
-		n, err := strconv.Atoi(string(number))
-		head, found := "", false
-		if err == nil && n > 0 {
-			head, found = headLine(path, n)
+		location, err := resultLocation(path, number)
+		if err != nil {
+			continue // The location check reports invalid paths and numbers.
 		}
+		n := location.Line()
+		head, found := headLine(location.Path(), n)
 		if !found {
-			problems = append(problems, Problem{site + ".at", "must name a line of the reviewed head"})
-			continue
+			continue // The location check reports missing lines.
 		}
 		if quoted, ok := edit["text"].(string); ok && strings.TrimSpace(quoted) != strings.TrimSpace(head) {
 			message := fmt.Sprintf("must be the text of line %d of %s on the reviewed head", n, path)
@@ -546,11 +580,16 @@ func checkerProblems(doc document, c Context) []Problem {
 			if !ok {
 				continue
 			}
-			listed := slices.ContainsFunc(c.Elsewhere[number-1], func(candidate field.Location) bool {
-				return site["path"] == candidate.Path() &&
-					site["line"] == json.Number(strconv.Itoa(candidate.Line()))
-			})
-			if !listed {
+			sitePath, pathOK := site["path"].(string)
+			line, lineOK := site["line"].(json.Number)
+			if !pathOK || !lineOK {
+				continue // The shape check reports malformed locations.
+			}
+			location, err := resultLocation(sitePath, line)
+			if err != nil {
+				continue // The location check reports invalid paths and numbers.
+			}
+			if !slices.Contains(c.Elsewhere[number-1], location) {
 				problems = append(problems, Problem{fmt.Sprintf("%s.confirmed[%d]", path, j), "must match a path and line listed for this finding"})
 			}
 		}
