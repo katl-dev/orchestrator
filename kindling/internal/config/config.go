@@ -16,7 +16,9 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	rolefiles "github.com/katl-dev/orchestrator/kindling/roles"
+	"github.com/katl-dev/orchestrator/review/spread"
 	roletemplates "github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // example is the configuration an operator starts from. It also supplies every
@@ -34,6 +36,7 @@ type Config struct {
 
 	GitHub       GitHub              `toml:"github"`
 	Architecture Architecture        `toml:"architecture"`
+	Spread       spread.Settings     `toml:"spread"`
 	Issues       Issues              `toml:"issues"`
 	Limits       Limits              `toml:"limits"`
 	Commands     Commands            `toml:"commands"`
@@ -152,6 +155,11 @@ type Architecture struct {
 	Marker   string   `toml:"marker"`
 }
 
+// Classify supplies the configured path classes for spread measurement.
+func (a Architecture) Classify(path string) spread.Class {
+	return spread.Classify(target.MatchPath(a.Code, path), target.MatchPath(a.Tests, path), target.MatchPath(a.Docs, path))
+}
+
 type Limits struct {
 	Reloads         int      `toml:"reloads"`
 	HandoverTimeout Duration `toml:"handover_timeout"`
@@ -262,6 +270,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		Slots:        2,
 		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3},
 		Architecture: Architecture{MinAdded: 1, Marker: "Deliberate duplication:"},
+		Spread:       spread.Defaults(),
 		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		Self:         Self{MaintainerMerges: true},
 		StateDir:     "~/.local/share/kindling",
@@ -481,6 +490,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if len(c.Architecture.Code) == 0 || c.Architecture.MinAdded < 1 || strings.TrimSpace(c.Architecture.Marker) == "" {
 		return fmt.Errorf("architecture requires code patterns, a positive min_added and a marker")
+	}
+	if err := c.Spread.Validate(); err != nil {
+		return err
 	}
 	for _, prefix := range c.Architecture.Comments {
 		if strings.TrimSpace(prefix) == "" {

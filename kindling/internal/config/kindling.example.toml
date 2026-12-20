@@ -58,6 +58,21 @@ min_added = 1
 # Phrase that identifies a recorded duplication.
 marker = "Deliberate duplication:"
 
+[spread]
+repeat_files = 4
+window = 300
+stride = 50
+total_p90 = 21
+code_p90 = 12
+tests_p90 = 8
+docs_p90 = 6
+hot_percent = 10
+together_percent = 75
+together_count = 8
+pair_files = 50
+test_count = 8
+revisit_percent = 150
+
 [limits]
 rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # base author or planner allowance between releases
