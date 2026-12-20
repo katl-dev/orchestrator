@@ -662,9 +662,9 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 		} else {
 			lease.Role, lease.Profile, lease.Brief = job.Role, job.Profile, job.Brief
-			// With zero wait, urgent work may resume on its holder if that
-			// runner is the one that can take the lease now.
-			if runner == job.Holder && (waiting || job.P0 && wait == 0) {
+			// With zero wait, work of either priority resumes on its holder
+			// when that runner can take the lease now.
+			if runner == job.Holder && (waiting || wait == 0) {
 				lease.Resume, lease.ResumeBrief = job.Resume, job.ResumeBrief
 			}
 			lease.ReviewedHead = job.ReviewedHead
