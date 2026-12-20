@@ -486,14 +486,18 @@ func issueText(i github.Issue) issues.Text {
 	return issues.Text{Title: i.Title, Body: stripMarkers(i.Body)}
 }
 
-// commentDraft gives the matching issue the draft's Done-when. A repeat
-// identifies the display by its destination and the source draft's marker.
+// commentDraft gives the matching issue the draft's workflow and Done-when.
+// A repeat identifies the display by its destination and the source draft's marker.
 func (s *Kindling) commentDraft(ctx context.Context, home, source int, d draft, on github.Issue) error {
 	marker, err := encodeMarker(kindDraft, origin{For: source, Key: d.Key})
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n%s", source, neutralise(oneLine(d.Title, 200)), neutralise(doneWhen(d.Body)))
+	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n", source, neutralise(oneLine(d.Title, 200)))
+	if d.Workflow != nil {
+		body += d.Workflow.Markdown()
+	}
+	body += neutralise(doneWhen(d.Body))
 	return s.recordDisplay(ctx, home, func(doc *issueDocument) {
 		doc.setDuplicateDisplay(on.Number, marker, body)
 	})
@@ -561,7 +565,9 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	labels = slices.Compact(labels)
 	text := neutralise(d.Body) + "\n\n"
 	if d.Workflow != nil {
-		text += d.Workflow.Markdown()
+		// Keep the workflow outside the submitted body's acceptance section
+		// and any Markdown fence it leaves open.
+		text = d.Workflow.Markdown() + text
 	}
 	if d.Accepts {
 		// The designer cannot know the number of an epic drafted in the same
