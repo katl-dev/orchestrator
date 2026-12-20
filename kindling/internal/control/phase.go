@@ -663,15 +663,17 @@ func step(o observed, limits config.Limits) action {
 	switch {
 	case o.ci == ciFailure && o.ledger.nitDelivery(head) != nil:
 		return action{kind: actRestoreNits, reason: "CI failed on nit head " + shortSHA(head)}
-	case o.conflict && !rejected:
-		// The author answers a rejection on the reviewed head before a
-		// resolver can rewrite it.
+	case o.conflict && !rejected && !o.rereview:
+		// A pending recovery review or the author's answer to a rejection
+		// belongs on the reviewed head, before a resolver can rewrite it.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
-	case o.ci == ciFailure && o.behind && !rejected:
+	case o.ci == ciFailure && o.behind && !rejected && !o.rereview:
 		// The old base may have caused the failure. A rejected head goes
-		// to the author with both the failed jobs and the review first.
+		// to the author with both the failed jobs and the review first. A
+		// pending recovery review must also precede the rebase.
 		return rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", shortSHA(head)))
-	case o.ci == ciFailure:
+	case o.ci == ciFailure && !o.rereview:
+		// Fixing CI would change the head before its owed recovery review.
 		return ciFix(o, limits, head, o.ciFailed, false, "CI failed on "+shortSHA(head))
 	case len(o.groupFailed) > 0:
 		return ciFix(o, limits, head, o.groupFailed, true, "the merge group of "+shortSHA(head)+" failed")

@@ -811,8 +811,9 @@ func TestDeriveRecheck(t *testing.T) {
 }
 
 // Reject resuming the stale rejection after a diagnosed fix lands, relaxing
-// the head's CI gate, spending the recovery on an attempt without a verdict,
-// or granting another recovery review after a reviewer has returned a verdict.
+// the head's pending CI gate, rewriting the head before its recovery review,
+// spending the recovery on an attempt without a verdict, or granting another
+// recovery review after a reviewer has returned a verdict.
 func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
 	invalid := strings.Replace(raw, `"trigger":"ordinary"`, `"trigger":null`, 1)
@@ -907,6 +908,30 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	if o.review == nil || o.review.Summary != approval.Summary || !reflect.DeepEqual(o.reviews, history) {
 		t.Fatalf("review = %+v, history = %+v, want the approval in force with history intact", o.review, o.reviews)
 	}
+	for _, tc := range []struct {
+		name     string
+		conflict bool
+		ci       ciState
+		behind   bool
+	}{
+		{"conflicting head", true, ciSuccess, true},
+		{"failed CI behind main", false, ciFailure, true},
+		{"failed CI up to date", false, ciFailure, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recovery := o
+			recovery.conflict, recovery.ci, recovery.behind = tc.conflict, tc.ci, tc.behind
+			if tc.ci == ciFailure {
+				recovery.ciFailed = []github.Job{{Name: "Checks", Conclusion: "failure"}}
+			}
+			if next := derive(recovery, testLimits); next.kind != actReview {
+				t.Errorf("derive = %s (%s), want a recovery review", next.kind, next.reason)
+			}
+			if recovery.review == nil || recovery.review.Summary != approval.Summary {
+				t.Errorf("review = %+v, want the earlier approval", recovery.review)
+			}
+		})
+	}
 	o.ci = ciPending
 	if next := derive(o, testLimits); next.kind != actWait {
 		t.Errorf("with CI pending = %s (%s), want to wait", next.kind, next.reason)
@@ -941,6 +966,14 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	}
 	if f.state().Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
 		t.Error("recovery required a maintainer release")
+	}
+	o, err = f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.conflict = true
+	if next := derive(o, testLimits); next.kind != actRebase {
+		t.Errorf("conflict after recovery approval = %s (%s), want a rebase", next.kind, next.reason)
 	}
 }
 
