@@ -173,6 +173,10 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 			if err != nil || o.spend.cap != 40 {
 				t.Fatalf("open head spend = %+v, %v", o.spend, err)
 			}
+			if mark == "review" {
+				// Leave the recorded review as the merged head's only risk mark.
+				f.s.config().Risk.Paths = nil
+			}
 			f.repo.run(f.repo.origin, "merge", "--squash", branchName(7))
 			f.repo.run(f.repo.origin, "commit", "-m", "squash")
 			merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
