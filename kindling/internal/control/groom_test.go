@@ -71,24 +71,54 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 	}
 }
 
-// A filing that matches the dependant itself must omit that self-link.
-func TestGroomSkipsLinkToMatchedDependant(t *testing.T) {
-	f := newFiling(t, "kind/spike")
-	followup := spikeFollowups()[0]
-	f.add(github.Issue{Number: 10, Title: followup.Title, Body: followup.Body})
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
-	pr := openPR("report-head", true)
-	pr.Merged, pr.State = true, "closed"
-	o := observed{
-		issue: f.state().Issue, author: config.RoleInvestigator, pr: pr,
-		investigation: &Attempt{Answer: "answered", Followups: []Followup{followup}, Dependants: []int{10}},
-	}
+// A matching dependant may stand for the follow-up only if it need not wait
+// on that follow-up. Reject grooming that loses work by matching a dependant
+// that the report names or that was linked to the spike after the brief.
+func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dependants []int
+		blocks     []int
+		wantNew    bool
+	}{
+		{"named dependant", []int{10}, []int{10}, true},
+		{"late dependant", nil, nil, true},
+		{"unlinked dependant", []int{10}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t, "kind/spike")
+			followup := spikeFollowups()[0]
+			followup.Blocks = tc.blocks
+			f.add(github.Issue{Number: 10, Title: followup.Title, Body: followup.Body})
+			f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
+			pr := openPR("report-head", true)
+			pr.Merged, pr.State = true, "closed"
+			o := observed{
+				issue: f.state().Issue, author: config.RoleInvestigator, pr: pr,
+				investigation: &Attempt{Answer: "answered", Followups: []Followup{followup}, Dependants: tc.dependants},
+			}
 
-	if err := f.s.groom(context.Background(), o, func(st Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
-		t.Fatal(err)
-	}
-	st := f.state()
-	if st.Issue.State != "closed" || len(f.created()) != 0 || !slices.Equal(st.Edges[10], []int{7}) {
-		t.Fatalf("matched dependant should gain no link, issue = %s, created = %v, blockers = %v", st.Issue.State, f.created(), st.Edges[10])
+			if err := f.s.groom(context.Background(), o, func(st Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
+				t.Fatal(err)
+			}
+			st := f.state()
+			if st.Issue.State != "closed" {
+				t.Fatalf("spike state = %s, want closed", st.Issue.State)
+			}
+			created := f.created()
+			comments := f.commentsOn(10, markerPrefix(kindDraft))
+			wantBlockers := []int{7}
+			if tc.wantNew {
+				if len(created) != 1 || len(comments) != 0 {
+					t.Fatalf("wanted a new follow-up, created = %v, comments = %v", created, comments)
+				}
+				wantBlockers = append(wantBlockers, created[0].Number)
+			} else if len(created) != 0 || len(comments) != 1 {
+				t.Fatalf("wanted a matched follow-up, created = %v, comments = %v", created, comments)
+			}
+			if got := slices.Sorted(slices.Values(st.Edges[10])); !slices.Equal(got, wantBlockers) {
+				t.Errorf("#10 blockers = %v, want %v", got, wantBlockers)
+			}
+		})
 	}
 }
