@@ -2,6 +2,7 @@ package filing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -230,6 +232,7 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			continue
 		}
 		body := issue.Body
+		var origin string
 		if issue.Author.ID == app {
 			if key, ok := issues.MarkerKey(body, issues.ToolPrefix, originKind); ok {
 				if batchKeys[key] {
@@ -237,6 +240,7 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 				}
 				body = strings.TrimRight(body, "\r\n \t")
 				body = body[:strings.LastIndexByte(body, '\n')+1]
+				origin = key
 			}
 		}
 		admitted, err := p.filer.admitter.IssueAdmitted(ctx, issue, ready)
@@ -244,6 +248,12 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			return nil, err
 		}
 		if admitted {
+			if origin != "" {
+				body, err = p.filer.withoutFiledWorkflow(ctx, origin, body)
+				if err != nil {
+					return nil, err
+				}
+			}
 			closed := issue.State == "CLOSED"
 			corpus = append(corpus, issues.Issue{
 				Number: issue.Number, Closed: closed, Recent: closed, Bug: facts.Defect,
@@ -252,4 +262,30 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 		}
 	}
 	return corpus, nil
+}
+
+// withoutFiledWorkflow removes the display prefix owned by a saved original
+// draft. The caller has verified the App's origin marker. Only an exact
+// rendering from the store is removed, preserving the issue's current text,
+// including any maintainer edits to it.
+func (f *Filer) withoutFiledWorkflow(ctx context.Context, origin, body string) (string, error) {
+	source, key, ok := strings.Cut(origin, "/")
+	if !ok || source == "" || !draftKeyPattern.MatchString(key) {
+		return body, nil
+	}
+	row, err := f.store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: source})
+	if err != nil {
+		return "", err
+	}
+	if row.Revision == 0 {
+		return body, nil
+	}
+	var filed record
+	if err := json.Unmarshal(row.Data, &filed); err != nil {
+		return "", err
+	}
+	if rec := filed.Drafts[key]; rec != nil && rec.Match == 0 && rec.Workflow != nil && !rec.Create.IntentAt.IsZero() {
+		body = strings.TrimPrefix(body, rec.Workflow.Markdown())
+	}
+	return body, nil
 }

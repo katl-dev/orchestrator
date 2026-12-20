@@ -304,13 +304,18 @@ func TestFilingWorkflowRecoversPendingOrigin(t *testing.T) {
 	}
 }
 
-// Rejects letting a proposal replace an original or another proposal and
-// duplicating a matched comment after its response was lost.
+// Rejects scoring the published workflow in the corpus, letting a proposal
+// replace an original or another proposal, and duplicating a matched comment
+// after its response was lost.
 func TestFilingWorkflowProposalsSurviveRestart(t *testing.T) {
 	f := setup(t, 0)
-	original := makeDraft(t, "gateway", "Gateway request timeout handling for exhausted HTTP request deadlines", "HTTP gateway requests stop when the gateway deadline expires.")
+	original := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	original.Workflow = operatorWorkflow("seter logs")
+	for i := range 120 {
+		original.Workflow.Start += fmt.Sprintf(" configuration-value-%d", i)
+	}
 	f.until(batch(original), filed)
+	f.reopen(0)
 	first, second := original, original
 	first.Key, second.Key = "proposal-one", "proposal-two"
 	first.Workflow = operatorWorkflow("seter logs --first")
@@ -357,5 +362,28 @@ func TestFilingWorkflowProposalsSurviveRestart(t *testing.T) {
 		if !ok || key != fmt.Sprintf("%d/%s", b.Source, draft.Key) || !strings.Contains(comment, draft.Workflow.Markdown()+draft.Body.Markdown()) {
 			t.Errorf("comment = %s", comment)
 		}
+	}
+}
+
+// Rejects using a filed draft's old title or acceptance section in place of
+// the maintainer's edited issue when excluding the workflow from the corpus.
+func TestFilingWorkflowCorpusPreservesIssueEdits(t *testing.T) {
+	f := setup(t, 0)
+	original := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
+	original.Workflow = operatorWorkflow("seter logs")
+	for i := range 120 {
+		original.Workflow.Start += fmt.Sprintf(" configuration-value-%d", i)
+	}
+	f.until(batch(original), filed)
+	f.reopen(0)
+	revised := makeDraft(t, "archive", "Journal archival", "Rotated logs are compressed.")
+	f.api.mu.Lock()
+	issue := &f.api.issues[0]
+	issue.Title = revised.Title.Markdown()
+	issue.Body = strings.Replace(issue.Body, original.Body.Markdown(), revised.Body.Markdown(), 1)
+	f.api.mu.Unlock()
+	result, _ := f.until(Batch{Source: source + 1, Home: home, Drafts: []Draft{revised}}, filed)
+	if !slices.Equal(result.Issues, []int{100}) {
+		t.Fatalf("edited issue did not stand for draft: %+v", result)
 	}
 }
