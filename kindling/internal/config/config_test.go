@@ -10,6 +10,7 @@ import (
 
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 var caps = map[string]agent.Capabilities{
@@ -50,6 +51,9 @@ func TestExampleLoads(t *testing.T) {
 	if c.Architecture.MinAdded != 1 || c.Architecture.Marker != "Deliberate duplication:" {
 		t.Errorf("architectural review defaults = %+v", c.Architecture)
 	}
+	if c.Spread != spread.Defaults() {
+		t.Errorf("spread example = %+v, want %+v", c.Spread, spread.Defaults())
+	}
 	if !slices.Equal(c.Architecture.Comments, []string{"//"}) {
 		t.Errorf("architecture.comments = %q, want the example prefix", c.Architecture.Comments)
 	}
@@ -82,6 +86,58 @@ func TestExampleLoads(t *testing.T) {
 	}
 	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
 		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
+	}
+}
+
+// Older files and partially specified tables inherit every omitted setting.
+// Explicit invalid values must not be replaced with defaults.
+func TestSpreadConfiguration(t *testing.T) {
+	start := strings.Index(example, "[spread]")
+	end := strings.Index(example, "[limits]")
+	for _, tt := range []struct {
+		name, table string
+		repeat      int
+		wantError   string
+	}{
+		{"old file", "", 4, ""},
+		{"partial", "[spread]\nrepeat_files = 7\n\n", 7, ""},
+		{"explicit zero", "[spread]\nrepeat_files = 0\n\n", 0, "spread.repeat_files"},
+		{"window too small", "[spread]\nwindow = 1\n\n", 0, "spread.window"},
+		{"stride too large", "[spread]\nstride = 301\n\n", 0, "spread.stride"},
+		{"support too large", "[spread]\ntogether_count = 301\n\n", 0, "spread.together_count"},
+		{"share too large", "[spread]\nhot_percent = 101\n\n", 0, "spread.hot_percent"},
+		{"fractional", "[spread]\nrepeat_files = 4.5\n\n", 0, "repeat_files"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "kindling.toml")
+			if err := os.WriteFile(path, []byte(example[:start]+tt.table+example[end:]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(path, caps)
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("load error = %v, want %s", err, tt.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := spread.Defaults()
+			want.RepeatFiles = tt.repeat
+			if c.Spread != want || len(c.Warnings) != 0 {
+				t.Fatalf("spread = %+v, warnings %q, want %+v", c.Spread, c.Warnings, want)
+			}
+			for path, class := range map[string]spread.Class{
+				"x.go": spread.Code, "docs/x.go": spread.Docs,
+				"docs/x_test.go": spread.Tests, "README.md": spread.Docs,
+				"x.toml": spread.Other,
+			} {
+				if got := c.Architecture.Classify(path); got != class {
+					t.Errorf("class of %q = %s, want %s", path, got, class)
+				}
+			}
+		})
 	}
 }
 

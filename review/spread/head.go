@@ -1,0 +1,206 @@
+package spread
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"iter"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/katl-dev/orchestrator/gitdiff"
+)
+
+const (
+	maxCandidates = 5
+	maxSites      = 5
+	evidenceBytes = 64 * 1024
+)
+
+// Edit is the ordered replacement after removing common outer text.
+type Edit struct {
+	Before, After string
+}
+
+// Site identifies the original lines of one occurrence on each side.
+type Site struct {
+	Path             string
+	OldLine, NewLine int
+	Before, After    string
+}
+
+type Candidate struct {
+	Number       int
+	ID           string
+	Edit         Edit
+	Paths        []string
+	FileCount    int
+	Sites        []Site
+	OmittedSites int
+}
+
+type Head struct {
+	Paths             []ChangedPath
+	Candidates        []Candidate
+	OmittedCandidates int
+}
+
+// MeasureHead compares a checked head with the merge base of its own base.
+// The callback supplies Git stdout verbatim and owns execution and timeouts.
+// The classifier supplies the resolved class of each changed path.
+func MeasureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings) (Head, error) {
+	if err := settings.Validate(); err != nil {
+		return Head{}, err
+	}
+	mergeBase, err := git("merge-base", base, head)
+	if err != nil {
+		return Head{}, err
+	}
+	from := strings.TrimSpace(string(mergeBase))
+	paths, err := ChangedPaths(git, from, head, classify)
+	if err != nil {
+		return Head{}, err
+	}
+	eligible := map[string]bool{}
+	for _, path := range paths {
+		if path.Class == Code || path.Class == Tests {
+			eligible[path.Path] = true
+		}
+	}
+	result := Head{Paths: paths}
+	if len(eligible) < settings.RepeatFiles {
+		return result, nil
+	}
+	patch, err := gitdiff.Patch(git, from, head)
+	if err != nil {
+		return Head{}, err
+	}
+	groups := map[Edit]map[string]Site{}
+	for hunk := range gitdiff.Hunks(patch) {
+		if hunk.Old.Path != hunk.New.Path || !eligible[hunk.New.Path] {
+			continue
+		}
+		for site := range pairedLines(hunk) {
+			edit, ok := replacement(site.Before, site.After)
+			if !ok {
+				continue
+			}
+			if groups[edit] == nil {
+				groups[edit] = map[string]Site{}
+			}
+			// Keep the first occurrence in patch order for each path.
+			if _, seen := groups[edit][site.Path]; !seen {
+				groups[edit][site.Path] = site
+			}
+		}
+	}
+	for edit, sites := range groups {
+		if len(sites) < settings.RepeatFiles {
+			continue
+		}
+		paths := slices.Sorted(maps.Keys(sites))
+		result.Candidates = append(result.Candidates, Candidate{
+			ID: identity(edit, paths), Edit: edit, Paths: paths, FileCount: len(paths),
+		})
+	}
+	slices.SortFunc(result.Candidates, func(a, b Candidate) int {
+		return cmp.Or(cmp.Compare(b.FileCount, a.FileCount),
+			cmp.Compare(a.Edit.Before, b.Edit.Before), cmp.Compare(a.Edit.After, b.Edit.After))
+	})
+	if len(result.Candidates) > maxCandidates {
+		result.OmittedCandidates = len(result.Candidates) - maxCandidates
+		result.Candidates = result.Candidates[:maxCandidates]
+	}
+	for i := range result.Candidates {
+		candidate := &result.Candidates[i]
+		candidate.Number = i + 1
+		// Site evidence has an equal byte allowance per selected candidate.
+		// Full edit and path identities and counts are independent of excerpts.
+		remaining := evidenceBytes/len(result.Candidates) - 2 // array delimiters
+		for _, path := range candidate.Paths[:min(maxSites, candidate.FileCount)] {
+			site := groups[candidate.Edit][path]
+			encoded, _ := json.Marshal(site)
+			if len(encoded)+1 > remaining {
+				break
+			}
+			remaining -= len(encoded) + 1
+			candidate.Sites = append(candidate.Sites, site)
+		}
+		candidate.OmittedSites = candidate.FileCount - len(candidate.Sites)
+	}
+	return result, nil
+}
+
+// pairedLines pairs each deletion run only with its following addition run.
+// The no-newline marker is metadata, so it neither advances the line number
+// nor interrupts the run. Context separates runs.
+func pairedLines(hunk gitdiff.Hunk) iter.Seq[Site] {
+	return func(yield func(Site) bool) {
+		oldLine, newLine := hunk.Old.Line, hunk.New.Line
+		var deleted []Site
+		added := 0
+		for _, line := range hunk.Lines {
+			switch line[0] {
+			case '-':
+				if added > 0 {
+					deleted, added = deleted[:0], 0
+				}
+				deleted = append(deleted, Site{Path: hunk.New.Path, OldLine: oldLine, Before: line[1:]})
+				oldLine++
+			case '+':
+				if added < len(deleted) {
+					site := deleted[added]
+					site.NewLine, site.After = newLine, line[1:]
+					if !yield(site) {
+						return
+					}
+				}
+				added++
+				newLine++
+			case ' ':
+				deleted, added = deleted[:0], 0
+				oldLine++
+				newLine++
+			}
+		}
+	}
+}
+
+// replacement removes a common prefix first and then a common suffix. Compare
+// whole UTF-8 characters, preserving the original bytes of the remaining text.
+func replacement(before, after string) (Edit, bool) {
+	before, after = strings.TrimSpace(before), strings.TrimSpace(after)
+	if before == "" || after == "" || before == after {
+		return Edit{}, false
+	}
+	for before != "" && after != "" {
+		_, a := utf8.DecodeRuneInString(before)
+		_, b := utf8.DecodeRuneInString(after)
+		if before[:a] != after[:b] {
+			break
+		}
+		before, after = before[a:], after[b:]
+	}
+	for before != "" && after != "" {
+		_, a := utf8.DecodeLastRuneInString(before)
+		_, b := utf8.DecodeLastRuneInString(after)
+		if before[len(before)-a:] != after[len(after)-b:] {
+			break
+		}
+		before, after = before[:len(before)-a], after[:len(after)-b]
+	}
+	return Edit{Before: before, After: after}, true
+}
+
+func identity(edit Edit, paths []string) string {
+	// Quote each field to preserve unambiguous boundaries and raw path bytes.
+	hash := sha256.New()
+	for _, value := range append([]string{edit.Before, edit.After}, paths...) {
+		_, _ = hash.Write([]byte(strconv.Quote(value)))
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}

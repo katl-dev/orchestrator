@@ -2,8 +2,9 @@ package review
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
+
+	"github.com/katl-dev/orchestrator/gitdiff"
 )
 
 // LineEdit describes a nit's edit in a file. A nil Text means an insertion.
@@ -62,7 +63,7 @@ func CheckNitDiff(diff string, edits []LineEdit) error {
 			if line[0] == '+' {
 				prefix, path = "b/", &newPath
 			}
-			*path = DiffHeaderPath(line[4:], prefix)
+			*path = gitdiff.HeaderPath(line[4:], prefix)
 			if *path == "" {
 				return fmt.Errorf("%s: unsupported file header %q", fileHeader, line)
 			}
@@ -72,18 +73,4 @@ func CheckNitDiff(diff string, edits []LineEdit) error {
 		}
 	}
 	return nil
-}
-
-// DiffHeaderPath reads a path from a Git file header after its "--- " or
-// "+++ " marker, and returns empty for a header without the required prefix.
-func DiffHeaderPath(header, prefix string) string {
-	// Git terminates unquoted names containing spaces with a tab.
-	header = strings.TrimSuffix(header, "\t")
-	if strings.HasPrefix(header, "\"") {
-		header, _ = strconv.Unquote(header)
-	}
-	if path, ok := strings.CutPrefix(header, prefix); ok {
-		return path
-	}
-	return ""
 }

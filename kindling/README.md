@@ -419,6 +419,33 @@ merges. A `leave` decision stays in the published review.
 | Repeated harness failures or refused results, or triage cannot help | [Diagnose it](#diagnosis) where the diagnoser is configured, otherwise Action needed (below) |
 | Repeated rejected pushes | As the row above, with the branch, head and push error |
 
+`[spread]` holds the settings for [change spread](../docs/design/delivery.md#how-far-a-change-spreads).
+The measurement uses the `[architecture]` path groups, with tests taking
+precedence over documentation, then code. The repeated-edit floor counts
+distinct code and test paths together. The defaults also configure the
+default-branch window measures.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `repeat_files` | 4 | Distinct paths with the same replacement on a head |
+| `window` | 300 | First-parent changes per window |
+| `stride` | 50 | Changes between window evaluations |
+| `total_p90` | 21 | 90th-percentile floor for total changed paths |
+| `code_p90` | 12 | 90th-percentile floor for code paths |
+| `tests_p90` | 8 | 90th-percentile floor for test paths |
+| `docs_p90` | 6 | 90th-percentile floor for documentation paths |
+| `hot_percent` | 10 | Minimum share of changes touching a classified path |
+| `together_percent` | 75 | Minimum share of one path's changes touching its companion |
+| `together_count` | 8 | Minimum changes touching both paths |
+| `pair_files` | 50 | Maximum changed paths in a change counted for pairs |
+| `test_count` | 8 | Minimum changes editing an existing test path |
+| `revisit_percent` | 150 | Percentage of the previously judged level to ask again |
+
+Omitted settings use these defaults. All values must be positive integers.
+The repeat, window and pair sizes and the two support counts must be at least
+two. The stride and support counts must fit within the window. The two share
+floors must be at most 100 and the revisit percentage must exceed 100.
+
 ### Sub-issues
 
 Only an epic is a parent. An epic with a sub-issue, open or closed, is never

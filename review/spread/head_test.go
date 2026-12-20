@@ -1,0 +1,306 @@
+package spread
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func testClass(path string) Class {
+	return Classify(strings.HasSuffix(path, ".go"), strings.HasSuffix(path, "_test.go"), strings.HasPrefix(path, "docs/"))
+}
+
+func fakeGit(t *testing.T, paths []string, patch string) func(...string) ([]byte, error) {
+	t.Helper()
+	return func(args ...string) ([]byte, error) {
+		switch args[0] {
+		case "merge-base":
+			if !slices.Equal(args, []string{"merge-base", "base", "head"}) {
+				t.Fatalf("merge base args: %q", args)
+			}
+			return []byte("common\n"), nil
+		case "diff-tree", "diff":
+			if !slices.Contains(args, "common") || slices.Contains(args, "base") || !slices.Contains(args, "head") {
+				t.Fatalf("must compare from merge base: %q", args)
+			}
+			if args[0] == "diff-tree" {
+				return []byte(strings.Join(paths, "\x00") + "\x00"), nil
+			}
+			if !slices.Contains(args, "--no-renames") || slices.Contains(args, "--text") {
+				t.Fatalf("patch must preserve binary changes and not infer renames: %q", args)
+			}
+			return []byte(patch), nil
+		default:
+			t.Fatalf("unexpected git command: %q", args)
+			return nil, nil
+		}
+	}
+}
+
+func filePatch(path, hunk string) string {
+	return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n%[2]s", path, hunk)
+}
+
+func measure(t *testing.T, paths []string, patch string) Head {
+	t.Helper()
+	got, err := MeasureHead(fakeGit(t, paths, patch), "base", "head", testClass, Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// Reject line-occurrence counts, pairing across hunks or context, treating
+// additions as replacements, and counting documentation or other paths.
+func TestRepeatedEdits(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		paths []string
+		hunk  func(int) string
+		want  Edit
+		count int
+	}{
+		{"replacement", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
+			return fmt.Sprintf("@@ -1 +1 @@\n-   call%d(old)  \n+\tcall%d(new)\n", i, i)
+		}, Edit{"old", "new"}, 4},
+		{"parameter insertion", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
+			return fmt.Sprintf("@@ -1 +1 @@\n- f%d(arg)\n+ f%d(arg, ctx)\n", i, i)
+		}, Edit{"", ", ctx"}, 4},
+		{"test only", []string{"a_test.go", "b_test.go", "c_test.go", "d_test.go"}, func(int) string {
+			return "@@ -1 +1 @@\n-old\n+new\n"
+		}, Edit{"old", "new"}, 4},
+		{"mixed", []string{"a.go", "b_test.go", "docs/c_test.go", "d.go", "docs/e.go", "f.txt"}, func(int) string {
+			return "@@ -1 +1 @@\n-old\n+new\n"
+		}, Edit{"old", "new"}, 4},
+		{"only three paths despite repeats", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
+			if i == 3 {
+				return "@@ -1 +1 @@\n-unrelated\n+different\n"
+			}
+			return "@@ -1,2 +1,2 @@\n-old\n-old\n+new\n+new\n"
+		}, Edit{}, 0},
+		{"unrelated", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
+			return fmt.Sprintf("@@ -1 +1 @@\n-old%d\n+new%d!\n", i, i+10)
+		}, Edit{}, 0},
+		{"pure addition", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
+			return "@@ -1 +0,0 @@\n-old\n@@ -5,0 +5 @@\n+new\n"
+		}, Edit{}, 0},
+		{"blank and equal pairs", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
+			return "@@ -1,3 +1,3 @@\n- \n-old\n- same\n+new\n+ \n+same \n"
+		}, Edit{}, 0},
+		{"docs only", []string{"docs/a.go", "docs/b.go", "docs/c.go", "docs/d.go"}, func(int) string {
+			return "@@ -1 +1 @@\n-old\n+new\n"
+		}, Edit{}, 0},
+		{"context breaks runs", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
+			return "@@ -1,2 +1,2 @@\n-old\n context\n+new\n"
+		}, Edit{}, 0},
+		{"multibyte", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
+			return "@@ -7 +9 @@\n-前é後\n+前ê後\n"
+		}, Edit{"é", "ê"}, 4},
+		{"no newline marker", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
+			return "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n"
+		}, Edit{"old", "new"}, 4},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var patch strings.Builder
+			for i, path := range tt.paths {
+				patch.WriteString(filePatch(path, tt.hunk(i)))
+			}
+			got := measure(t, tt.paths, patch.String())
+			if tt.count == 0 {
+				if len(got.Candidates) != 0 {
+					t.Fatalf("unexpected candidates: %+v", got.Candidates)
+				}
+				return
+			}
+			if len(got.Candidates) != 1 {
+				t.Fatalf("want one candidate, got %+v", got.Candidates)
+			}
+			candidate := got.Candidates[0]
+			if candidate.Edit != tt.want || candidate.FileCount != tt.count || len(candidate.Sites) != tt.count {
+				t.Fatalf("candidate = %+v, want edit %+v in %d paths", candidate, tt.want, tt.count)
+			}
+			if tt.name == "mixed" && !reflect.DeepEqual(got.Paths, []ChangedPath{
+				{"a.go", Code}, {"b_test.go", Tests}, {"d.go", Code}, {"docs/c_test.go", Tests}, {"docs/e.go", Docs}, {"f.txt", Other},
+			}) {
+				t.Fatalf("changed paths = %+v", got.Paths)
+			}
+			if tt.name == "multibyte" && candidate.Sites[0] != (Site{"a.go", 7, 9, "前é後", "前ê後"}) {
+				t.Fatalf("site = %+v", candidate.Sites[0])
+			}
+		})
+	}
+}
+
+// Unequal runs pair by position only. The final deletion cannot be paired
+// with a later addition, and a no-newline marker does not interrupt a pair.
+func TestOrderedPairs(t *testing.T) {
+	paths := []string{"a.go", "b.go", "c.go", "d.go"}
+	var patch strings.Builder
+	for _, path := range paths {
+		patch.WriteString(filePatch(path, "@@ -1,4 +1,3 @@\n-a-old\n-b-old\n-unused\n+a-new\n+b-new\n context\n@@ -20 +21 @@\n-end-old\n\\ No newline at end of file\n+end-new\n\\ No newline at end of file\n"))
+	}
+	got := measure(t, paths, patch.String())
+	if len(got.Candidates) != 1 || got.Candidates[0].Edit != (Edit{"old", "new"}) {
+		t.Fatalf("candidates = %+v", got.Candidates)
+	}
+	if got.Candidates[0].Sites[0] != (Site{"a.go", 1, 1, "a-old", "a-new"}) {
+		t.Fatalf("first site = %+v", got.Candidates[0].Sites[0])
+	}
+}
+
+// Reject map iteration order, occurrence-sensitive identities, and unbounded
+// evidence. A different set of paths must change the candidate identity.
+func TestSelectionIdentityAndEvidence(t *testing.T) {
+	paths := []string{"z.go", "f.go", "e.go", "d.go", "c.go", "b.go", "a.go"}
+	build := func(paths []string, line int) Head {
+		var patch strings.Builder
+		for _, path := range paths {
+			var hunks strings.Builder
+			for i := range 7 {
+				if i != 6 && path == "z.go" {
+					continue
+				}
+				fmt.Fprintf(&hunks, "@@ -%d +%d @@\n-%s-a%d-x%s\n+%s-b%d-y%s\n", line+i, line+i, path, i, strings.Repeat("s", 2000), path, i+10, strings.Repeat("s", 2000))
+			}
+			patch.WriteString(filePatch(path, hunks.String()))
+		}
+		return measure(t, paths, patch.String())
+	}
+	got := build(paths, 1)
+	if len(got.Candidates) != 5 || got.OmittedCandidates != 2 {
+		t.Fatalf("candidate count = %d, omitted %d", len(got.Candidates), got.OmittedCandidates)
+	}
+	reversed := slices.Clone(paths)
+	slices.Reverse(reversed)
+	moved := build(reversed, 99)
+	for i, c := range got.Candidates {
+		// All edits have the same width except edit 6, which includes z.go.
+		wantBefore := fmt.Sprintf("a%d-x", i-1)
+		if i == 0 {
+			wantBefore = "a6-x"
+		}
+		if c.Edit.Before != wantBefore || c.Number != i+1 || c.ID != moved.Candidates[i].ID {
+			t.Fatalf("candidate %d = %+v, moved ID %s", i, c, moved.Candidates[i].ID)
+		}
+		encoded, err := json.Marshal(c.Sites)
+		if err != nil || len(encoded) > evidenceBytes/5 || c.OmittedSites != c.FileCount-len(c.Sites) || len(c.Sites) > 5 {
+			t.Fatalf("evidence length %d, sites %d, omitted %d, error %v", len(encoded), len(c.Sites), c.OmittedSites, err)
+		}
+		if len(c.Sites) == 0 || c.Sites[0].Path != "a.go" {
+			t.Fatalf("first lexical site missing")
+		}
+	}
+	if got.Candidates[0].ID == build(paths[:len(paths)-1], 1).Candidates[0].ID {
+		t.Fatal("different path set kept identity")
+	}
+}
+
+// Even with tiny excerpts, only five distinct paths supply site evidence.
+func TestSiteLimit(t *testing.T) {
+	paths := []string{"f.go", "d.go", "b.go", "a.go", "e.go", "c.go"}
+	var patch strings.Builder
+	for _, path := range paths {
+		patch.WriteString(filePatch(path, "@@ -1 +1 @@\n-old\n+new\n"))
+	}
+	got := measure(t, paths, patch.String())
+	if len(got.Candidates) != 1 {
+		t.Fatalf("candidates = %+v", got.Candidates)
+	}
+	c := got.Candidates[0]
+	if c.FileCount != 6 || len(c.Sites) != 5 || c.OmittedSites != 1 {
+		t.Fatalf("candidate = %+v", c)
+	}
+	for i, site := range c.Sites {
+		if site.Path != c.Paths[i] {
+			t.Fatalf("site evidence outside first five paths: %+v", c.Sites)
+		}
+	}
+}
+
+// Real Git reports both rename sides and a binary path, even though neither
+// contributes a repeated text edit. Reject using hunk paths for path counts.
+func TestChangedPathsFromGit(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) ([]byte, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		return cmd.Output()
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := git(args...); err != nil {
+			t.Fatalf("git %q: %v", args, err)
+		}
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("init", "-q")
+	run("config", "user.name", "Test")
+	run("config", "user.email", "test@example.invalid")
+	for _, p := range []string{"a.go", "b.go", "c.go", "space name.go"} {
+		write(p, "before(old)\n")
+	}
+	write("rename.go", "old\n")
+	write("binary.go", "\x00old")
+	run("add", ".")
+	run("commit", "-qm", "base")
+	baseOut, err := git("rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSpace(string(baseOut))
+	run("mv", "rename.go", "renamed.go")
+	for _, p := range []string{"a.go", "b.go", "c.go", "space name.go"} {
+		write(p, "before(new)\n")
+	}
+	write("binary.go", "\x00new")
+	run("add", ".")
+	run("commit", "-qm", "head")
+	got, err := MeasureHead(git, base, "HEAD", testClass, Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPaths := []ChangedPath{
+		{"a.go", Code},
+		{"b.go", Code},
+		{"binary.go", Code},
+		{"c.go", Code},
+		{"rename.go", Code},
+		{"renamed.go", Code},
+		{"space name.go", Code},
+	}
+	if !reflect.DeepEqual(got.Paths, wantPaths) || len(got.Candidates) != 1 || got.Candidates[0].FileCount != 4 {
+		t.Fatalf("head = %+v", got)
+	}
+	if !slices.Equal(got.Candidates[0].Paths, []string{"a.go", "b.go", "c.go", "space name.go"}) {
+		t.Fatalf("candidate paths = %q", got.Candidates[0].Paths)
+	}
+}
+
+// An incomplete read cannot be interpreted as a successful empty measurement.
+func TestReadError(t *testing.T) {
+	want := errors.New("incomplete")
+	for _, command := range []string{"merge-base", "diff-tree", "diff"} {
+		git := fakeGit(t, []string{"a.go", "b.go", "c.go", "d.go"}, "")
+		got, err := MeasureHead(func(args ...string) ([]byte, error) {
+			if args[0] == command {
+				return []byte("partial"), want
+			}
+			return git(args...)
+		}, "base", "head", testClass, Defaults())
+		if err != want || !reflect.DeepEqual(got, Head{}) {
+			t.Fatalf("%s failure: result = %+v, error = %v, want empty result and %v", command, got, err, want)
+		}
+	}
+}
