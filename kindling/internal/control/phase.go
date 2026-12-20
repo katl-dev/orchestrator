@@ -1029,7 +1029,7 @@ func architectureStep(o observed, head string) action {
 
 func (s *Kindling) scoutProfile(o observed) string {
 	misses := o.ledger.sincePlan(o.planScope(), func(a Attempt) bool {
-		return a.Role == config.RoleArchitecture && a.Outcome == outcomeMore
+		return a.Role == config.RoleArchitecture && a.Outcome == outcomeMore && a.class().active(kindJudge)
 	})
 	return escalate(o.ledger, config.RoleScout, s.config().Roles[config.RoleScout].Profiles, misses)
 }
