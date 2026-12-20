@@ -226,7 +226,16 @@ func (s *Kindling) resync(ctx context.Context) {
 				continue
 			}
 			blockers := blockersOf[n]
-			s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons)
+			if s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons) {
+				// This wait takes no reconcile pass. Use the same stage as
+				// a blocked reconcile for its board display.
+				if st, ok := boardStatus(prStage(o, action{kind: actWait})); ok {
+					s.showIssueStatus(ctx, n, st)
+				}
+			} else if s.config().IssueStatus.Enabled() {
+				// The job is still running; let reconcile repair its display.
+				ready[n] = true
+			}
 			continue
 		}
 		ready[n] = true
@@ -270,7 +279,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	for n := range ready {
 		i := lineages[n].issue
 		s.listed[n] = fingerprint(i, blockersOf[n])
-		if sweep || withPR[n] || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
+		if sweep || withPR[n] || (s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
 	}
@@ -320,6 +329,10 @@ func fingerprint(i github.Issue, blockers []github.Issue) string {
 func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 	s.mu.Lock()
 	fp, listed := s.listed[n]
+	// A display-only pass during a job does not settle its next step.
+	if s.config().IssueStatus.Enabled() && s.running[n] != nil {
+		listed = false
+	}
 	s.mu.Unlock()
 	if err := s.reconcile(ctx, n); err != nil {
 		return err
@@ -489,11 +502,11 @@ func (s *Kindling) finishUnselected(selected map[int]bool) {
 	}
 }
 
-func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) {
+func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running[i.Number] != nil {
-		return
+		return false
 	}
 	reason := blockedReason(i, blockers, unworked, reasons)
 	if prev := s.status[i.Number]; prev.Reason != reason {
@@ -505,6 +518,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 		Reason: reason,
 		Spend:  s.status[i.Number].Spend, Updated: time.Now(),
 	}
+	return true
 }
 
 // selectsIndependently applies the configured labels to ordinary work.

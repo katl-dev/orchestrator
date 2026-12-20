@@ -30,8 +30,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 
 	s.mu.Lock()
 	selected := s.selected
-	if s.running[n] != nil {
+	if j := s.running[n]; j != nil {
 		s.mu.Unlock()
+		if selected == nil || selected[n] {
+			s.showRunningIssueStage(ctx, n, j.stage)
+		}
 		return nil
 	}
 	s.mu.Unlock()
@@ -162,12 +165,26 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		delete(s.awaitingBuild, n)
 	}
 	s.mu.Unlock()
+	stage := prStage(o, act)
+	if act.kind == actEscalate && s.diagnosable(o, act.statement.Cause) {
+		stage = prStage(o, action{kind: actDiagnose})
+	}
+	defer func() {
+		if o.held() {
+			return
+		}
+		s.mu.Lock()
+		waiting := requestedSlot && s.waiting[n] || s.hasSlotClaimLocked(n)
+		s.mu.Unlock()
+		switch o.issue.State {
+		case "closed":
+			s.showIssueStatus(ctx, n, statusDone)
+		default:
+			s.showIssueStage(ctx, n, stage, waiting)
+		}
+	}()
 	if o.pr != nil && o.pr.State == "open" && !o.pr.Merged {
 		// The display is best effort. The next observation repairs a partial update.
-		stage := prStage(o, act)
-		if act.kind == actEscalate && s.diagnosable(o, act.statement.Cause) {
-			stage = "Diagnosis"
-		}
 		if err := s.showStage(ctx, o.pr, stage); err != nil {
 			s.log.Warn("show pull request stage", "pr", o.pr.Number, "err", err)
 		}
@@ -187,10 +204,12 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	hold := func(st Statement) error {
 		if !s.diagnosable(o, st.Cause) {
+			stage = "Action needed"
 			return s.handOver(ctx, o, st)
 		}
 		requestedSlot = true
 		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason}
+		stage = prStage(o, diagnose)
 		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, st) })
 	}
 	switch act.kind {
@@ -207,7 +226,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actUnblock:
 		return s.unblock(ctx, o, limits)
 	case actAssessClosure:
-		return s.start(ctx, o, act, "closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
+		return start("closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
 	case actApplyClosure:
 		return s.applyClosure(ctx, o)
 	case actTriage:
@@ -376,7 +395,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	if o.pr != nil {
 		head = o.pr.Head.SHA
 	}
-	j := &job{Kind: kind, Started: time.Now(), snapshot: suspendedJob{Kind: kind, Expected: head}}
+	j := &job{stage: prStage(o, act), Kind: kind, Started: time.Now(), snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.

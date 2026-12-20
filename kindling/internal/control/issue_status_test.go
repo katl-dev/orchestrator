@@ -1,0 +1,359 @@
+package control
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func (f *fixture) issueStatus() {
+	f.t.Helper()
+	f.s.config().IssueStatus = config.IssueStatus{Waiting: "Todo", InProgress: "In Progress", InReview: "In Review"}
+}
+
+func (f *fixture) board(want string) {
+	f.t.Helper()
+	if st := f.state(); st.IssueStatusID != "option-"+want {
+		f.t.Fatalf("issue status = %q, want %q; calls %v", st.IssueStatusID, want, st.Writes)
+	}
+}
+
+func statusMutations(writes []string) []string {
+	return slices.DeleteFunc(slices.Clone(writes), func(w string) bool {
+		return w != "status update"
+	})
+}
+
+// A stage added to the PR display must also get a board bucket.
+func TestBoardStatusCoversPRStages(t *testing.T) {
+	check := func(stage string) {
+		t.Helper()
+		_, ok := boardStatus(stage)
+		if ok != (stage != "" && stage != "Action needed") {
+			t.Errorf("stage %q: mapped = %t", stage, ok)
+		}
+	}
+	for kind := actionKind(0); kind < actCount; kind++ {
+		check(prStage(observed{}, action{kind: kind}))
+	}
+	for _, stage := range []string{"Needs approval", "Waiting for build", "Running CI", "Queued", "Waiting for CI", "Waiting to merge"} {
+		check(prStage(observed{}, action{kind: actWait, waitStage: stage}))
+	}
+	check(prStage(observed{conflict: true}, action{kind: actRebase}))
+	check(prStage(observed{issue: openIssue(labelActionNeeded)}, action{kind: actRecordHold}))
+	check("Diagnosis")
+}
+
+// A display that stays at its first value, writes every pass, or uses the
+// current board value to decide what work to do fails these checks.
+func TestIssueStatusLifecycle(t *testing.T) {
+	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(outcomeApprove)}, "", "printf change > change.txt")
+	f.issueStatus()
+
+	f.s.mu.Lock()
+	f.s.holdLocked(8)
+	f.s.mu.Unlock()
+	f.must()
+	f.board("Todo")
+	if got := statusMutations(f.state().Writes); !slices.Equal(got, []string{"status update"}) {
+		t.Fatalf("initial mutations %v", got)
+	}
+	before := len(f.state().Writes)
+	f.must()
+	if got := statusMutations(f.state().Writes[before:]); len(got) != 0 {
+		t.Fatalf("repeated mutations %v", got)
+	}
+	f.edit(func(st *ghState) { st.IssueStatusID = "option-In Review" })
+	f.must()
+	f.board("Todo")
+	requireNext(t, f, actPlan)
+
+	f.edit(func(st *ghState) { st.IssueStatusID = "option-In Review" })
+	f.s.mu.Lock()
+	f.s.releaseLocked(8)
+	f.s.mu.Unlock()
+	f.replanStep(actPlan)
+	f.board("In Progress")
+	f.replanStep(actImplement)
+	if f.state().PR == nil {
+		f.replanStep(actOpenPR)
+	}
+	f.replanStep(actReview)
+	f.board("In Review")
+	if !f.state().PR.HasLabel(stagePrefix + "Review") {
+		t.Fatalf("review stage missing: %v", f.prLabels())
+	}
+	f.replanStep(actMerge)
+	// The fake records the merge request. Observe its completed PR next.
+	f.edit(func(st *ghState) {
+		if !merged(st) {
+			t.Fatal("merge request missing")
+		}
+		st.PR.State, st.PR.Merged, st.PR.Head.SHA = "closed", true, st.MergedSHA
+	})
+	beforeClose := len(statusMutations(f.state().Writes))
+	f.replanStep(actFileDrafts)
+	f.board("Done")
+	if len(statusMutations(f.state().Writes)) != beforeClose {
+		t.Fatal("closure used a status mutation")
+	}
+	if f.state().Issue.State != "closed" || len(h.specs) != 3 {
+		t.Fatalf("issue state %q, harness calls %d", f.state().Issue.State, len(h.specs))
+	}
+	if got := slices.DeleteFunc(slices.Clone(f.state().Writes), func(w string) bool { return w != "status options" }); len(got) != 1 {
+		t.Fatalf("field read %d times", len(got))
+	}
+}
+
+// The PR label and board bucket use the same stage when fixing CI and when
+// GitHub has queued the approved head.
+func TestIssueStatusMatchesPRStage(t *testing.T) {
+	t.Run("fixing CI", func(t *testing.T) {
+		f, _ := replanFixture(t, []string{replanDelivery}, "printf fixed > fix.txt")
+		f.issueStatus()
+		f.approvedPR(write(t, "change.txt"))
+		f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+		f.replanStep(actImplement)
+		f.board("In Progress")
+		if !f.state().PR.HasLabel(stagePrefix + "Fixing CI") {
+			t.Fatalf("PR stage = %v", f.prLabels())
+		}
+	})
+	t.Run("queued", func(t *testing.T) {
+		f := newFixture(t)
+		f.issueStatus()
+		f.approvedPR(write(t, "change.txt"))
+		f.s.config().Merge.Queue = true
+		f.edit(func(st *ghState) {
+			st.MergeQueueOn, st.Queued = true, true
+			st.PR.NodeID = "PR_70"
+		})
+		f.must()
+		f.board("In Review")
+		if !f.state().PR.HasLabel(stagePrefix + "Queued") {
+			t.Fatalf("PR stage = %v", f.prLabels())
+		}
+	})
+}
+
+// A failed update is display-only and does not prevent the planning job.
+func TestIssueStatusWriteFailure(t *testing.T) {
+	f, h := replanFixture(t, []string{planResult(t)})
+	f.issueStatus()
+	var log bytes.Buffer
+	f.s.log = slog.New(slog.NewTextHandler(&log, nil))
+	f.edit(func(st *ghState) {
+		st.IssueStatusID = "option-Todo"
+		st.FailOn = "status update"
+	})
+	f.replanStep(actPlan)
+	if len(h.specs) != 1 || f.document().latestPlan() == nil || !strings.Contains(log.String(), "level=WARN msg=\"show issue status\"") {
+		t.Fatalf("planning calls %d, log %s", len(h.specs), log.String())
+	}
+	f.board("Todo")
+}
+
+// Even the resync fast path for a blocked issue must show waiting.
+func TestIssueStatusBlocked(t *testing.T) {
+	f := newFiling(t, "kindling")
+	f.issueStatus()
+	f.add(github.Issue{Number: 8})
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.ListGraph = true
+		st.Edges = map[int][]int{7: {8}}
+		st.IssueStatusID = "option-In Progress"
+	})
+	f.s.resync(context.Background())
+	f.board("Todo")
+	if f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("blocked issue was queued")
+	}
+	before := len(f.state().Writes)
+	f.s.resync(context.Background())
+	if got := statusMutations(f.state().Writes[before:]); len(got) != 0 {
+		t.Fatalf("repeated blocked mutations %v", got)
+	}
+	f.edit(func(st *ghState) { st.IssueStatusID = "option-In Review" })
+	f.s.resync(context.Background())
+	f.board("Todo")
+}
+
+// A hold must keep the display and labels as they are. A disabled mapping
+// must make no status calls at all.
+func TestIssueStatusHeldAndDisabled(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		f := newFixture(t, labelActionNeeded)
+		if configured {
+			f.issueStatus()
+		} else {
+			f.removeLabel(labelActionNeeded)
+			if err := f.s.CheckIssueStatus(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.edit(func(st *ghState) {
+			st.IssueStatusID = "option-In Review"
+		})
+		labels := f.labels()
+		f.must()
+		f.board("In Review")
+		if !slices.Equal(labels, f.labels()) || slices.ContainsFunc(f.state().Writes, func(w string) bool { return strings.HasPrefix(w, "status ") }) {
+			t.Fatalf("labels %v, writes %v", f.labels(), f.state().Writes)
+		}
+	}
+}
+
+// A mapping to a closed category could close the issue during a display write.
+func TestIssueStatusConfiguration(t *testing.T) {
+	for _, tc := range []struct{ name, missing, want string }{
+		{"Done", "", "must have an open category"},
+		{"Not planned", "", "must have an open category"},
+		{"Duplicate", "", "must have an open category"},
+		{"In Review", "In Review", "issue_status.in_review"},
+		{"In Review", "", ""},
+	} {
+		f := newFixture(t)
+		f.issueStatus()
+		f.s.config().IssueStatus.InReview = tc.name
+		f.edit(func(st *ghState) { st.MissingIssueStatus = tc.missing })
+		err := f.s.CheckIssueStatus(context.Background())
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("status %q, missing %q: got %v, want %q", tc.name, tc.missing, err, tc.want)
+		}
+	}
+}
+
+// A preview schema failure must not stop work or cache missing status IDs.
+func TestIssueStatusPreviewUnavailable(t *testing.T) {
+	f, h := replanFixture(t, []string{planResult(t), replanDelivery}, "", "printf change > change.txt")
+	f.issueStatus()
+	f.edit(func(st *ghState) { st.StatusSchemaError = true })
+	if err := f.s.CheckIssueStatus(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.replanStep(actPlan)
+	if len(h.specs) != 1 || len(statusMutations(f.state().Writes)) != 0 {
+		t.Fatalf("planning calls %d, writes %v", len(h.specs), f.state().Writes)
+	}
+	f.edit(func(st *ghState) { st.StatusSchemaError = false })
+	f.must()
+	f.s.jobs.Wait()
+	f.board("In Progress")
+}
+
+func TestIssueStatusPreviewNullConnection(t *testing.T) {
+	f := newFixture(t)
+	f.issueStatus()
+	f.edit(func(st *ghState) { st.StatusUnavailable = true })
+	if err := f.s.CheckIssueStatus(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.must()
+	if len(statusMutations(f.state().Writes)) != 0 {
+		t.Fatal("wrote a status without resolved options")
+	}
+}
+
+// An obsolete issue must retain the closing status GitHub assigns, even
+// though the reconcile began with an open issue in triage.
+func TestIssueStatusObsoleteClosure(t *testing.T) {
+	f, _ := closureFixture(t, moveQueueRequirements(), true)
+	f.issueStatus()
+	f.replanStep(actTriage)
+	f.replanStep(actAssessClosure)
+	before := len(statusMutations(f.state().Writes))
+	f.replanStep(actApplyClosure)
+	f.board("Not planned")
+	if f.state().Issue.State != "closed" || len(statusMutations(f.state().Writes)) != before {
+		t.Fatalf("obsolete closure: %v", f.state().Writes)
+	}
+}
+
+// The early running-job return must repair a manual status change and
+// observe a hold applied on the running job's PR.
+func TestIssueStatusRunningReview(t *testing.T) {
+	f, _ := replanFixture(t, nil)
+	f.issueStatus()
+	f.approvedPR(write(t, "change.txt"))
+	f.clearReviews()
+	started, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.s.review = func(context.Context, observed, string, string) error {
+		close(started)
+		<-release
+		return nil
+	}
+	requireNext(t, f, actReview)
+	f.must()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("review did not start")
+	}
+	f.board("In Review")
+	f.edit(func(st *ghState) { st.IssueStatusID = "option-Todo" })
+	f.must()
+	f.board("In Review")
+	f.edit(func(st *ghState) {
+		st.IssueStatusID = "option-Todo"
+		st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded})
+	})
+	f.must()
+	f.board("Todo")
+}
+
+// A slotless rebase can become a slot waiter when it encounters a conflict.
+func TestIssueStatusConflictSlotWait(t *testing.T) {
+	f, _ := replanFixture(t, []string{prerequisiteResult(t, config.RoleResolver, prerequisiteNeed(30))})
+	f.issueStatus()
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.approvedPR(write(t, "change.txt"))
+	f.repo.commit("main", map[string]string{"change.txt": "conflicting change\n"}, "move base")
+	f.add(github.Issue{Number: 30})
+	f.edit(func(st *ghState) { st.PR.Mergeable, st.PR.MergeableState = new(false), "dirty" })
+	f.s.mu.Lock()
+	f.s.holdLocked(8)
+	f.s.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	requireNext(t, f, actRebase)
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "resolver slot claim", func() bool { return f.s.claimCount() == 1 })
+	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("claim did not schedule a display pass")
+	}
+	f.must()
+	f.board("Todo")
+	f.s.mu.Lock()
+	f.s.releaseLocked(8)
+	f.s.mu.Unlock()
+	f.s.jobs.Wait()
+}
+
+// Filing can switch from its empty stage into diagnosis during a pass.
+func TestIssueStatusFilingDiagnosis(t *testing.T) {
+	f, h := diagnosisFixture(t, marshal(t, Triage{Action: triageMaintainer, Reason: "The filing rule needs repair."}))
+	f.issueStatus()
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
+		st.IssueStatusID = "option-In Review"
+	})
+	a := designDone("h1")
+	mergedDesign(f, a)
+	f.postDrafts(a.Started, draft{Key: "invalid key", Kind: draftTask, Title: "Repair the queue", Body: formBody("Fix the queue.", "the queue works.")})
+	f.replanStep(actFileDrafts)
+	f.board("In Progress")
+	if len(h.specs) != 1 {
+		t.Fatalf("diagnosis calls = %d", len(h.specs))
+	}
+}

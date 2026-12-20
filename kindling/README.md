@@ -117,6 +117,23 @@ logins and its own login and recognises their issue and display markers as its
 own. Only logins listed in `trusted` can supply a `closing` marker. Restart
 Kindling to change the GitHub settings.
 
+To display progress in [GitHub's native issue status](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses) (public preview), map the
+three open stages to existing repository status names. Kindling validates their
+open categories at startup when the preview API is available. Restart Kindling
+to change these settings.
+
+```toml
+[issue_status]
+waiting = "Todo"
+in_progress = "In progress"
+in_review = "In review"
+```
+
+Omit `[issue_status]` to disable the display. Kindling repairs manual changes
+to open issues, leaves held issues alone and continues working if the status
+API fails. GitHub assigns the closing status when Kindling closes the issue
+through its regular close path.
+
 `run` needs `git`, `nix`, `bwrap` and
 coreutils on `PATH`. Set `sandbox = true` on the Nix build store. Kindling
 probes the store at startup and uses its local builder for shell realisation.
@@ -537,6 +554,10 @@ and shows the issue's own Priority field as a `priority/` label. It puts back
 copies removed by hand and removes only its own copies when the issue drops a
 label. The priority label always follows the field, including when it is
 cleared.
+
+With `[issue_status]` configured, the native issue status shows the same step
+as waiting, in progress or in review, including planning and slot waits before
+a pull request exists.
 
 ### Which pull request rebases
 
