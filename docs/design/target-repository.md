@@ -105,6 +105,24 @@ label = "risk"
 
 [paths]
 documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
+code = ["**/*.go", "scripts/**", "mkosi.profiles/**", ".github/workflows/**"]
+tests = ["**/*_test.go", "internal/vmtest/**"]
+
+# Change spread (delivery.md). The numbers are starting values.
+[spread]
+repeat_files = 4
+window = 300
+stride = 50
+total_p90 = 21
+code_p90 = 12
+tests_p90 = 8
+docs_p90 = 6
+hot_percent = 10
+together_percent = 75
+together_count = 8
+pair_files = 50
+test_count = 8
+revisit_percent = 150
 
 # What the target's labels mean (issues.md, Labels). This example shows this
 # repository's labels. A target lists its own. A filed issue gets the first
@@ -155,6 +173,8 @@ session_wait = { top = "0s", other = "15m" }        # before a fix attempt may s
 ```
 
 A command is an argument list, never a shell string, and a relative program path is resolved in the checkout it runs from. Every command runs inside the development shell named by `environment.shell`, evaluated at the commit it runs from. The shell's exported variables are its environment and its `shellHook` is never run, so a variable the repository's tools need is set as an attribute of the shell; the flake's `flake.lock` must lock every input, because an unlocked one is an error and never resolved from the runner's machine ([runner.md](runner.md#naming-the-environment)).
+
+[Change spread](delivery.md#how-far-a-change-spreads) uses the code, tests and documentation globs in `[paths]`. An absent class matches nothing. With none of the three present, spread measurement is off. Each omitted setting in `[spread]` takes the value above. Values are positive integers. The window, repeat and pair sizes and the two support counts must be at least two. The stride and support counts cannot exceed the window. The two share floors cannot exceed 100 and the revisit percentage must exceed 100.
 
 ## How a command runs
 

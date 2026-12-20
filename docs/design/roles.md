@@ -361,7 +361,8 @@ Every role that can fail to finish returns `stopped` with a typed need in place 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
 | Scout | [Profiles](#profiles); the next after a miss on the same pull request | Review, for a head that adds code outside tests | Up to fifteen candidates: a part of the change, and the places that already do something like it, each with what it does, what it is used for, its callers and how it differs. No judgment |
-| Architecture reviewer | [Profiles](#profiles), the first whose family differs from the author's when one can run | Review, before the correctness review, when the scout reported a candidate | From the scout's report and the diff, up to ten instances of a similar or duplicate way of doing something, each with its risk of diverging, the cost of joining them now, and a decision of `leave`, `consolidate` or `issue` |
+| Architecture reviewer on a head | [Profiles](#profiles), the first whose family differs from the author's when one can run | Review, before correctness review, on candidates from the scout or code | Up to ten instances from the scout with risk, cost and a decision of `leave`, `consolidate` or `issue`. For [repeated edits](delivery.md#repeated-edits-on-a-head), one answer each, `leave` or `issue` |
+| Architecture reviewer over merged changes | The same list, first available as there is no single author | Review, on a [crossing](delivery.md#one-judgment-per-crossing), independently of delivery and washup | [One answer per measured candidate](delivery.md#what-the-reviewer-decides), `leave` or `issue` |
 
 The correctness reviewers stop weighing duplication and treat this result as settled.
 
@@ -391,7 +392,7 @@ katl ran its Washup on `sonnet/low` to gather evidence, and asked the design tie
 
 | Role | Applied | How, or why not |
 | --- | --- | --- |
-| Architecture reviewer | Yes | The scout's report; its instances must lie within reported sites |
+| Architecture reviewer | Yes | The scout's report for duplication and the numbered evidence code supplies for spread. Each answer cites only evidence from its candidate |
 | Planner | No | It searches the repository and tracker itself. When it revises an earlier plan, its brief includes the earlier plan and the latest review of the recorded pull request |
 | Debugger | Yes, as already designed | The failure bundle is built without a model and the Log reader cuts large logs ([delivery.md](delivery.md#delivery-loop)) |
 | Implementers | Yes, as already designed | The context pack is built without a model |
