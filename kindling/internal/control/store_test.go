@@ -272,6 +272,9 @@ func olderTestStore(t *testing.T, old int) (*issueStore, string) {
 	if _, err := s.db.Exec("INSERT INTO issues (number, document) VALUES (7, ?)", document); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.db.Exec("DROP TABLE filings; DROP TABLE joined_epics"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
 		t.Fatal(err)
 	}
@@ -880,4 +883,50 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 		}
 		checkRefusal("failed its integrity check")
 	})
+}
+
+// The exclusion is transactional and belongs to a batch, so one filing's
+// completion never releases another's reservation of the same epic.
+func TestStoreOrdersFilingAndEpicClaims(t *testing.T) {
+	f := newFixture(t)
+	s := f.s.store
+	if _, err := s.registerFiling(filingBatch{source: 7, home: 7}, []filingEndpoint{{number: 20, epic: true}, {key: "new-epic", epic: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.registerFiling(filingBatch{source: 8, home: 8}, []filingEndpoint{{number: 20, epic: true}}); err != nil {
+		t.Fatal(err)
+	}
+	f.reopenStore()
+	s = f.s.store
+	if claimed, err := s.claimEpic(100, &origin{For: 7, Key: "new-epic"}); err != nil || claimed {
+		t.Fatalf("unbound epic claim = %t, %v", claimed, err)
+	}
+	if _, err := s.registerFiling(filingBatch{source: 7, home: 7}, []filingEndpoint{{key: "new-epic", number: 100, epic: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(100, nil); err != nil || claimed {
+		t.Fatalf("bound epic claim = %t, %v", claimed, err)
+	}
+	if _, err := s.finishFiling(filingBatch{source: 7, home: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(20, nil); err != nil || claimed {
+		t.Fatalf("claim during second filing = %t, %v", claimed, err)
+	}
+	if _, err := s.finishFiling(filingBatch{source: 8, home: 8}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(20, nil); err != nil || !claimed {
+		t.Fatalf("claim after both filings = %t, %v", claimed, err)
+	}
+	if _, err := s.registerFiling(filingBatch{source: 9, home: 9}, []filingEndpoint{{number: 30}, {number: 20}}); err == nil {
+		t.Fatal("registered a claimed epic")
+	}
+	if claimed, err := s.claimEpic(30, nil); err != nil || !claimed {
+		t.Fatalf("failed registration left a partial reservation: %t, %v", claimed, err)
+	}
+	m, err := s.membership()
+	if _, joined := m.joined[100]; err != nil || !joined {
+		t.Fatalf("verified created epic not joined: %v, %v", m.joined, err)
+	}
 }

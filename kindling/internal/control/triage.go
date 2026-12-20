@@ -314,7 +314,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
 			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: blocks, Defect: t.Defect, Distinct: t.Action == triageSplit,
 			KindlingChange: t.KindlingChange, Generation: o.generation + 1,
-		}}, markSplit)
+		}}, filingHooks{before: markSplit})
 		var refused refusal
 		if errors.As(err, &refused) {
 			return refuse(refused.Error())

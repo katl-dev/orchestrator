@@ -117,9 +117,8 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				return o, err
 			}
 			if legacy != nil {
-				// Save the filing confirmation by PR. The comment stays
-				// outside the published-ID index so the maintainer's
-				// moved-work inputs retain their existing semantics.
+				// Save the filing confirmation by PR. No closing account
+				// from a child is needed when deriving its epic's state.
 				if _, err := s.store.update(n, func(d *issueDocument) bool {
 					if d.Closing != nil || d.PullRequests[pr.Number].LegacyClosingRecorded {
 						return false
@@ -489,50 +488,14 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	return nil
 }
 
-// observeSubIssues reads a parent's sub-issues. Only when none is open does it
-// read which closed as not planned have a record of moved requirements,
-// since only then does the parent decide, and which open issues those moved
-// their requirements to.
+// observeSubIssues reads the complete direct membership of a parent.
 func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 	var err error
 	if o.subIssues, err = s.gh.SubIssues(ctx, o.issue.Number); err != nil {
 		return err
 	}
-	if slices.ContainsFunc(o.subIssues, func(sub github.Issue) bool { return sub.State == "open" }) {
-		return nil
-	}
-	o.accounted, o.movedOpen = map[int]bool{}, map[int]int{}
-	for _, sub := range o.subIssues {
-		if sub.StateReason != "not_planned" {
-			continue
-		}
-		doc, err := s.store.load(sub.Number)
-		if err != nil {
-			return err
-		}
-		closing := doc.MovedRequirements
-		if closing == nil {
-			// Only trusted logins' closing input can account for moved work.
-			closing, err = s.legacyClosing(ctx, sub.Number, func(login string) bool { return slices.Contains(s.trusted, login) })
-			if err != nil {
-				return err
-			}
-		}
-		if closing == nil {
-			continue
-		}
-		o.accounted[sub.Number] = true
-		for _, n := range closing.Moved {
-			moved, err := s.gh.Issue(ctx, n)
-			if err != nil {
-				return err
-			}
-			if moved.State == "open" {
-				o.movedOpen[n] = sub.Number
-			}
-		}
-	}
-	return nil
+	o.pendingMembership, err = s.store.pendingFiling(o.issue.Number)
+	return err
 }
 
 // legacyClosing reads closing markers from authors trusted by the caller.

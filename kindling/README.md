@@ -426,7 +426,7 @@ merges. A `leave` decision stays in the published review.
 
 | What GitHub shows | Next step |
 | --- | --- |
-| The issue is an epic with a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
+| The issue is an epic with a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while any direct sub-issue is open or filing is pending, close it once all direct sub-issues are closed |
 | No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; kindling closes the blocker once its merged PR's drafts are filed |
 | An implementer issue with no pull request and no plan in force, unless it carries `kindling/no-plan` and not `risk.label`, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject and what is out of scope. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. Kindling links the planner's named open prerequisites and waits for them to close. Design needs and the planner's `split` need go to triage. Triage can file the independently deliverable part and rewrite the source issue for the remainder. Maintainer needs go directly to Action needed. A checked `met` result closes the issue with its evidence when there is no open pull request |
 | An implementer issue that has never had a plan reaches a stop that means it did not converge: a `handover` suggesting `design` or `split`, spent author attempts, or reviews that reached `limits.review_rounds` or returned `design` | Plan it once instead of triage. Kindling records its own replan decision, which names the stop and keeps the open pull request, if any. It rewrites no issue body and comments nothing. The planner gets the stop, the handovers, the latest review and the pull request number, and its plan is delivered as for a triage replan. With a plan in force, a later convergence stop goes to triage. A `prerequisite`, `design` or `maintainer` need, a harness or push failure, and a planner that spent its attempts are unchanged |
@@ -487,12 +487,19 @@ floors must be at most 100 and the revisit percentage must exceed 100.
 Only an epic is a parent. An epic with a sub-issue, open or closed, is never
 planned, implemented or designed, whatever its labels; its sub-issues, selected by their
 own labels, are the work. `kindling status` shows each open parent it reconciles
-with how many of its sub-issues are closed. When every sub-issue is closed
-as completed, kindling closes the parent with a comment listing them. If one was
-closed as a duplicate, or as not planned without kindling's `closing` marker, the
-parent becomes Action needed naming it, because a requirement may have been
-dropped; with the marker, the sub-issue counts once the issues its requirements
-moved to are closed. A parent held by `kindling/skip` or `kindling/action-needed`
+with how many of its sub-issues are closed. A joined epic stays selected until
+closure, even after its last selected child closes. Kindling closes it as
+completed when its complete, nonempty list of direct sub-issues is all closed,
+whatever their close reasons. The closing comment lists those sub-issues.
+Kindling does not judge the epic's outcome at closure.
+Requirements moved outside an epic add no wait to it. Filing registers the
+home issue and affected epics in the store before writing, including draft
+keys for epics whose numbers are not yet known. The registration survives
+interrupted filing and read-back. New issues stay out of scheduling until their
+placements and links are verified. Kindling claims the epic before refreshing
+membership and publishing its closing account. The claim excludes new filing
+until released. A confirmed close requeues the parent, so nested epics close
+from the bottom up. A parent held by `kindling/skip` or `kindling/action-needed`
 is left alone. An issue blocked by a parent waits until it closes, and a parent's
 blockers hold its sub-issues; the status of a waiting issue names an open
 sub-issue of its blocking parent that kindling will never work. Kindling puts the
@@ -928,7 +935,7 @@ the problem and returns to triage with the refusal in the brief.
 
 Triage first checks whether the issue still holds against current linked work, a tracker search and the default branch. A `close_issue` recommendation runs one read-only designer to account for every requirement and Done-when criterion. If the designer finds the issue still stands, triage continues within its budget with the designer’s reason. An unresolved assessment raises Action needed.
 
-For a confirmed closure, kindling saves the account in its local store before integrating moved work into existing issue bodies or filing keyed drafts. It verifies both directions of the dependency transfer, closes only the recorded pull request without merging, and deletes its branch with a lease on the recorded head. A changed pull request, ref or destination body, a stacked pull request, or a dependency cycle can require Action needed. Once the transfers and pull request cleanup are visible, kindling records the destinations locally, posts where the work went and closes the source as not planned. Its parent keeps waiting for the moved work.
+For a confirmed closure, kindling saves the account in its local store before integrating moved work into existing issue bodies or filing keyed drafts. It verifies both directions of the dependency transfer, closes only the recorded pull request without merging, and deletes its branch with a lease on the recorded head. A changed pull request, ref or destination body, a stacked pull request, or a dependency cycle can require Action needed. Once the transfers and pull request cleanup are visible, kindling records the destinations locally, posts where the work went and closes the source as not planned. Its epic parent counts the closed source among its direct members.
 
 A `change` revises a readable plan with triage's guidance and the latest review of the recorded pull request. A
 `redo` starts the plan afresh from the corrected issue when the work still matters. A `split` files the first part as a sibling or
@@ -1003,8 +1010,7 @@ statement. The label goes on only in that last case, so nothing has to remove it
 An issue gets one diagnosis between your releases, so a second stop comes to
 you, as does a diagnosis that fails or that kindling cannot carry out. An issue
 at the end of a chain of triage or diagnosis filings gets none. Nor do an
-attempt's `maintainer` need, a sub-issue closed without being
-done, drafts with no recorded author and a closure under way. When the fix
+attempt's `maintainer` need, drafts with no recorded author and a closure under way. When the fix
 changes kindling, the issue waits for a build that contains it once it
 merges.
 
@@ -1051,7 +1057,8 @@ another parent keeps it. Drafts are filed in order, then linked as blocked by wh
 they wait on; no link is removed, and a link that would close a cycle makes the
 source Action needed. Every parent and link is read back before the batch counts
 as filed, since an accepted write is not proof, and a pass that stops partway is
-repeated safely.
+repeated safely. Newly created issues stay out of scheduling until placement
+and links are verified.
 
 An epic draft states a `**Done when:**` and comes with exactly one acceptance
 task in its batch: a task whose `parent_draft` is the epic and whose `accepts`

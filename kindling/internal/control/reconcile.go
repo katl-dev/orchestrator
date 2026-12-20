@@ -47,6 +47,30 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	membership, err := s.store.membership()
+	if err != nil {
+		return err
+	}
+	if s.unverifiedDraft(v.Issue, membership) {
+		return nil
+	}
+	// Retire joined epics once closure is observed, including a manual
+	// close or a close response lost before the claim was released.
+	claimed, joined := membership.joined[n]
+	if joined && v.Issue.State == "closed" {
+		return s.finishEpicClose(v.Issue)
+	}
+	if claimed {
+		if s.selects(v.Issue) && !held(v.Issue, v.PR) && !doc.Ledger.escalated() && isParent(v.Issue) {
+			// Resume before publishing pending displays: the closing account
+			// may describe membership that changed since an interrupted write.
+			return s.closeParent(ctx, observed{issue: v.Issue})
+		}
+		if err := s.store.releaseEpic(n, false); err != nil {
+			return err
+		}
+	}
+
 	if selected != nil && !selected[n] {
 		// A PR can outlive selection when its issue loses a required label
 		// or a design loses its priority. Only maintain its label projection;
@@ -473,23 +497,66 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	return nil
 }
 
-// closeParent closes a parent whose sub-issues are all done, after a comment
-// listing them. A repeat finds the comment by its marker and rewrites it only
-// if its text changed, and closing a closed issue changes nothing, so a pass
-// after a crash between the two writes only closes the issue. A closed issue
-// derives no further step.
+// closeParent claims the issue before refreshing membership. The claim
+// survives an interrupted close, and every retry observes the state before
+// publishing the keyed comment or closing the issue.
 func (s *Kindling) closeParent(ctx context.Context, o observed) error {
+	n := o.issue.Number
+	mark, err := s.originOf(o.issue)
+	if err != nil {
+		return err
+	}
+	claimed, err := s.store.claimEpic(n, mark)
+	if err != nil || !claimed {
+		return err
+	}
+	v, err := s.gh.Observe(ctx, n, branchName(n))
+	if err != nil {
+		return err
+	}
+	if v.Issue.State == "closed" {
+		return s.finishEpicClose(v.Issue)
+	}
+	o.issue, o.pr = v.Issue, v.PR
+	if !isParent(o.issue) || !s.selects(o.issue) || o.held() {
+		return s.store.releaseEpic(n, false)
+	}
+	if err := s.observeSubIssues(ctx, &o); err != nil {
+		return err
+	}
+	if parent(o).kind != actCloseParent {
+		return s.store.releaseEpic(n, false)
+	}
 	var b strings.Builder
-	b.WriteString("Every sub-issue is done, so kindling closes this issue:\n\n")
+	b.WriteString("Every direct sub-issue is closed, so kindling closes this issue:\n\n")
 	for _, sub := range o.subIssues {
 		fmt.Fprintf(&b, "- #%d %s\n", sub.Number, neutralise(oneLine(sub.Title, 200)))
 	}
-	n := o.issue.Number
 	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
 		return err
 	}
 	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.subIssues))
-	return s.gh.CloseIssue(ctx, n)
+	if err := s.gh.CloseIssue(ctx, n); err != nil {
+		return err
+	}
+	current, err := s.gh.Issue(ctx, n)
+	if err != nil {
+		return err
+	}
+	if current.State != "closed" {
+		return fmt.Errorf("epic #%d is not yet closed", n)
+	}
+	return s.finishEpicClose(current)
+}
+
+func (s *Kindling) finishEpicClose(i github.Issue) error {
+	if err := s.store.releaseEpic(i.Number, true); err != nil {
+		return err
+	}
+	if n := s.gh.ParentOf(i); n != 0 {
+		s.queue.add(n)
+	}
+	return nil
 }
 
 // showMaintainerMerge makes the PR's label agree with its changed paths. Both

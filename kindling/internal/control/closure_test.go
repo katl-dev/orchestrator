@@ -165,9 +165,8 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 				t.Fatalf("closure did not settle once as the final write: issue %+v, writes %v", st.Issue, st.Writes)
 			}
 
-			// Once the sibling draft itself closes, the parent's only
-			// remaining wait is the destination outside its own sub-issues.
-			// Removing the display must not release that wait.
+			// Once the sibling draft closes, all direct members are closed.
+			// The independent destination does not hold the parent.
 			f.edit(func(st *ghState) {
 				st.update(100, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 				closedDraft, _ := st.find(100)
@@ -180,8 +179,8 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			if err := f.s.observeSubIssues(context.Background(), &parentObservation); err != nil {
 				t.Fatal(err)
 			}
-			if action := parent(parentObservation); action.kind != actWait || !strings.Contains(action.reason, "#30") {
-				t.Errorf("the parent stopped waiting for the moved requirements: %+v", action)
+			if action := parent(parentObservation); action.kind != actCloseParent {
+				t.Errorf("the parent did not close after all direct members closed: %+v", action)
 			}
 		})
 	}

@@ -553,6 +553,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 						st.Parents = map[int]int{}
 					}
 					st.Parents[i.Number] = parent
+					if st.SubIssues == nil {
+						st.SubIssues = map[int][]github.Issue{}
+					}
+					if !slices.ContainsFunc(st.SubIssues[parent], func(sub github.Issue) bool { return sub.Number == i.Number }) {
+						st.SubIssues[parent] = append(st.SubIssues[parent], i)
+					}
 				}
 			}
 		case r.Method == "POST" && parts[len(parts)-1] == "blocked_by":
@@ -595,6 +601,15 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 					i.Type = &github.IssueType{Name: typ}
 				}
 			})
+			if state, ok := body["state"].(string); ok {
+				for _, subs := range st.SubIssues {
+					for k := range subs {
+						if subs[k].Number == n {
+							subs[k].State, subs[k].StateReason = state, body["state_reason"].(string)
+						}
+					}
+				}
+			}
 			answer = st.view(n)
 		case route == "graphql" && strings.Contains(body["query"].(string), "enqueuePullRequest"):
 			query := body["query"].(string)

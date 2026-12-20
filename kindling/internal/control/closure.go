@@ -327,54 +327,56 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		drafts[k].Generation = o.generation + 1
 		drafts[k].OriginKey = (origin{Started: decision.Started}).key() + "-closure-" + drafts[k].Key
 	}
-	if len(drafts) == 0 {
-		if err := prepare(); err != nil {
+	var verified []github.Issue
+	verify := func(filed []standing) error {
+		for _, f := range filed {
+			destinations = append(destinations, f.Issue)
+		}
+		if err := s.transferClosureLinks(ctx, deps, destinations); err != nil {
 			return err
 		}
-	}
-	filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to carry work from #%d._", n), drafts, prepare)
-	if err != nil {
-		return err
-	}
-	for _, f := range filed {
-		destinations = append(destinations, f.Issue)
-	}
-	if err := s.transferClosureLinks(ctx, deps, destinations); err != nil {
-		return err
-	}
-	if target.PR != 0 {
-		explanation := fmt.Sprintf("**Closed as obsolete.**\n\n%s\n\nSee the closure assessment on issue #%d.", neutralise(assessment.Detail), n)
-		if err := s.disposeTriagePR(ctx, n, decision, explanation); err != nil {
-			return err
+		if target.PR != 0 {
+			explanation := fmt.Sprintf("**Closed as obsolete.**\n\n%s\n\nSee the closure assessment on issue #%d.", neutralise(assessment.Detail), n)
+			if err := s.disposeTriagePR(ctx, n, decision, explanation); err != nil {
+				return err
+			}
 		}
-	}
 
-	// Recheck the bodies, filed destinations and live waits after PR
-	// disposal. Transfers stay visible if a changed endpoint needs repair.
-	verified, err := s.closureDestinations(ctx, r.Replacements)
-	if err != nil {
-		return err
-	}
-	for k, move := range r.Replacements {
-		if i := verified[k]; i.Body != replacementBody(i, move.Body) {
-			return refusal(fmt.Sprintf("The replacement for #%d is no longer visible.", i.Number))
-		}
-	}
-	for _, f := range filed {
-		i, problem, err := s.openIssueByNumber(ctx, f.Issue.Number)
+		// Recheck the bodies, filed destinations and live waits after PR
+		// disposal. Transfers stay visible if a changed endpoint needs repair.
+		verified, err = s.closureDestinations(ctx, r.Replacements)
 		if err != nil {
 			return err
 		}
-		if problem != "" || i.ID != f.Issue.ID {
-			return refusal(fmt.Sprintf("The filed destination #%d is no longer open.", f.Issue.Number))
+		for k, move := range r.Replacements {
+			if i := verified[k]; i.Body != replacementBody(i, move.Body) {
+				return refusal(fmt.Sprintf("The replacement for #%d is no longer visible.", i.Number))
+			}
 		}
-		verified = append(verified, i)
+		for _, f := range filed {
+			i, problem, err := s.openIssueByNumber(ctx, f.Issue.Number)
+			if err != nil {
+				return err
+			}
+			if problem != "" || i.ID != f.Issue.ID {
+				return refusal(fmt.Sprintf("The filed destination #%d is no longer open.", f.Issue.Number))
+			}
+			verified = append(verified, i)
+		}
+		deps, err = s.readDirectDependencies(ctx, n)
+		if err != nil {
+			return err
+		}
+		if err := s.transferClosureLinks(ctx, deps, verified); err != nil {
+			return err
+		}
+
+		return nil
 	}
-	deps, err = s.readDirectDependencies(ctx, n)
+	filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to carry work from #%d._", n), drafts, filingHooks{
+		before: prepare, verify: verify, destinations: destinations,
+	})
 	if err != nil {
-		return err
-	}
-	if err := s.transferClosureLinks(ctx, deps, verified); err != nil {
 		return err
 	}
 

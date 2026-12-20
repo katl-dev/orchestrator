@@ -150,16 +150,22 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 
+	membership, err := s.store.membership()
+	if err != nil {
+		s.log.Error("read membership state", "err", err)
+		return
+	}
 	selected := map[int]bool{}
 	var chosen []github.Issue
 	pick := func(i github.Issue) {
-		if !selected[i.Number] && !unreadableLineage[i.Number] && s.selects(i) {
+		if !selected[i.Number] && !unreadableLineage[i.Number] && s.selects(i) && !s.unverifiedDraft(i, membership) {
 			selected[i.Number] = true
 			chosen = append(chosen, i)
 		}
 	}
 	for _, i := range issues {
-		if s.selectsIndependently(i) {
+		_, joined := membership.joined[i.Number]
+		if s.selectsIndependently(i) || joined && isEpic(i) {
 			pick(i)
 		}
 	}
@@ -176,6 +182,17 @@ func (s *Kindling) resync(ctx context.Context) {
 		for _, a := range ancestorsOf[i.Number] {
 			pick(a.issue)
 		}
+	}
+
+	var joined []int
+	for _, i := range chosen {
+		if isParent(i) {
+			joined = append(joined, i.Number)
+		}
+	}
+	if err := s.store.joinEpics(joined); err != nil {
+		s.log.Error("record joined epics", "err", err)
+		return
 	}
 
 	localByNumber := make(map[int]github.Issue, len(issues))
@@ -212,6 +229,14 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		recovery = append(recovery, n)
 	}
+	// Read joined epics that disappeared from the open graph to confirm
+	// closure, whether it was manual or its response was lost.
+	for n := range membership.joined {
+		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
+			recovery = append(recovery, n)
+		}
+	}
+
 	// The open graph excludes issues closed while Kindling was switching,
 	// including those that never had a pull request.
 	suspended, err := s.store.suspendedIssues(ctx)
@@ -321,7 +346,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	// An admitted issue's open PR still mirrors its labels after selection
 	// changes. Queue a label-only pass without granting it delivery work.
 	for n, pr := range openPR {
-		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) && !held(i, pr) {
+		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) && !held(i, pr) && !s.unverifiedDraft(i, membership) {
 			s.queue.add(n)
 		}
 	}
@@ -577,4 +602,14 @@ func (s *Kindling) selectsIndependently(i github.Issue) bool {
 func (s *Kindling) selects(i github.Issue) bool {
 	_, out := s.inadmissible(i)
 	return !out
+}
+
+// unverifiedDraft also recognises a create with a lost response, before the
+// controller has had a chance to bind its issue number.
+func (s *Kindling) unverifiedDraft(i github.Issue, m membershipState) bool {
+	if m.pending[i.Number] {
+		return true
+	}
+	o, err := s.originOf(i)
+	return err == nil && o != nil && m.origins[o.For][o.key()]
 }

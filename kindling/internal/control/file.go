@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -157,6 +158,14 @@ func (s *Kindling) originOf(i github.Issue) (*origin, error) {
 	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.trusts, kindOrigin)
 }
 
+// filingHooks places source-specific transfers inside the same registration
+// as the batch. The closing write itself remains with the caller.
+type filingHooks struct {
+	before       func() error
+	verify       func([]standing) error
+	destinations []github.Issue
+}
+
 // fileDrafts files the drafts of source, and returns in draft order the issue
 // that stands for each. A draft whose key is already on an issue kindling
 // opened files nothing, and neither does one that repeats an issue: the issue it
@@ -170,9 +179,13 @@ func (s *Kindling) originOf(i github.Issue) (*origin, error) {
 // by repeating the call, which is safe: each step looks for its own earlier
 // effect first, and the corpus each draft is compared with does not depend on
 // what an earlier pass filed.
-func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft, beforeFiling ...func() error) ([]standing, error) {
-	if len(drafts) == 0 {
+func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft, hooks ...filingHooks) (_ []standing, resultErr error) {
+	if len(drafts) == 0 && len(hooks) == 0 {
 		return nil, nil
+	}
+	var hook filingHooks
+	if len(hooks) > 0 {
+		hook = hooks[0]
 	}
 	external, err := s.checkDrafts(ctx, source, drafts)
 	if err != nil {
@@ -189,6 +202,26 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 	}
 	filedFor := s.filedFor(source, known)
+	keys := make([]string, len(drafts))
+	for k, d := range drafts {
+		keys[k] = d.originKey()
+	}
+	slices.Sort(keys)
+	registration := filingBatch{source: source, home: home, key: strings.Join(keys, ",")}
+	bindings, err := s.store.filingBindings(registration)
+	if err != nil {
+		return nil, err
+	}
+	for key, n := range bindings {
+		// The registration can know a creation whose list representation is
+		// still missing. Read that issue directly before considering a create.
+		i, err := s.gh.Issue(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		known[n], filedFor[key] = i, i
+	}
+
 	if home == 0 {
 		doc, err := s.store.loadSpread()
 		if err != nil {
@@ -203,13 +236,6 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	for _, d := range drafts {
 		if i, ok := filedFor[d.originKey()]; ok && d.OriginKey != "" && i.State != "open" {
 			return nil, refusal(fmt.Sprintf("Draft %q was filed as #%d, which has since closed.", d.Key, i.Number))
-		}
-	}
-	// Validate drafts and recovered filings before scheduling a split or
-	// writing any closure transfers.
-	if len(beforeFiling) > 0 && beforeFiling[0] != nil {
-		if err := beforeFiling[0](); err != nil {
-			return nil, err
 		}
 	}
 	batch := map[string]bool{}
@@ -228,6 +254,17 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	stood := make([]standing, len(drafts))
 	resolved := make([]*github.Issue, len(drafts))
 	now := time.Now()
+	notes := make([]string, len(drafts))
+	var endpoints []filingEndpoint
+	destinations := map[int]bool{}
+	for _, i := range hook.destinations {
+		if isEpic(i) {
+			destinations[i.Number] = true
+			endpoints = append(endpoints, filingEndpoint{number: i.Number, epic: true})
+		}
+	}
+	// Resolve matches before writing anything. A new parent's temporary
+	// negative number cannot match any existing issue or its parent.
 	for k, d := range drafts {
 		switch {
 		case d.Parent != 0:
@@ -250,13 +287,19 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			parent = resolved[k].Number
 		}
 
+		if parent > 0 {
+			if isEpic(*resolved[k]) {
+				destinations[parent] = true
+				endpoints = append(endpoints, filingEndpoint{number: parent, epic: true})
+			}
+		}
 		if i, ok := filedFor[d.originKey()]; ok {
-			stood[k] = standing{Issue: i}
-			if home == 0 && !s.ownedByBatch(i, source, batch) {
-				if err := s.commentDraft(ctx, home, source, d, i); err != nil {
-					return nil, err
-				}
-				stood[k].Matched = true
+			stood[k] = standing{Issue: i, Matched: home == 0 && !s.ownedByBatch(i, source, batch)}
+			if !stood[k].Matched {
+				endpoints = append(endpoints, filingEndpoint{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic})
+			} else if isEpic(i) && i.State == "open" {
+				destinations[i.Number] = true
+				endpoints = append(endpoints, filingEndpoint{number: i.Number, epic: true})
 			}
 			parents[i.Number] = parent
 			continue
@@ -275,17 +318,9 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			// drafts of a batch are distinct work, so none is compared with another.
 			matched, ok := duplicateIssue(issues.Text{Title: d.Title, Body: d.Body}, corpus, near)
 			if ok && matched.State == "open" {
-				if home == 0 {
-					// Record the matching decision before publishing the display.
-					// A repeat uses this binding even if the match has since closed.
-					if err := s.store.editSpread(func(doc *spreadDocument) {
-						doc.bind(d.originKey(), matched.Number)
-					}); err != nil {
-						return nil, err
-					}
-				}
-				if err := s.commentDraft(ctx, home, source, d, matched); err != nil {
-					return nil, err
+				if isEpic(matched) {
+					destinations[matched.Number] = true
+					endpoints = append(endpoints, filingEndpoint{number: matched.Number, epic: true})
 				}
 				stood[k] = standing{Issue: matched, Matched: true}
 				continue
@@ -295,15 +330,86 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			}
 		}
 
-		i, err := s.createDraft(ctx, source, draftNote, d, parent, external)
+		notes[k] = draftNote
+		stood[k].Issue.Number = -k - 1
+		endpoints = append(endpoints, filingEndpoint{key: d.originKey(), epic: d.Kind == draftEpic})
+	}
+
+	fresh, err := s.store.registerFiling(registration, endpoints)
+	if err != nil {
+		return nil, err
+	}
+	// A final refusal may release the endpoints once no partial placement
+	// remains. An interrupted placement or a source-specific transfer whose
+	// verification has not succeeded keeps its registration.
+	writing, placed := false, false
+	defer func() {
+		var rejected refusal
+		if errors.As(resultErr, &rejected) && (placed && hook.verify == nil || fresh && !writing) {
+			if err := s.store.refuseFiling(registration, placed); err != nil {
+				resultErr = err
+			}
+		}
+	}()
+
+	// A close could have won between the initial read and registration.
+	// A claimed close excludes us, and a confirmed close is visible here.
+	for n := range destinations {
+		if _, problem, err := s.openIssueByNumber(ctx, n); err != nil {
+			return nil, err
+		} else if problem != "" {
+			// No writes from this pass have taken place.
+			return nil, refusal(problem)
+		}
+	}
+	// The preparation hook may make more than one write. A refusal after
+	// one of them must retain the registration until the transfer settles.
+	writing = true
+	if hook.before != nil {
+		if err := hook.before(); err != nil {
+			return nil, err
+		}
+	}
+	for k, d := range drafts {
+		if d.ParentDraft != 0 {
+			p := stood[d.ParentDraft-1].Issue
+			resolved[k] = &p
+		}
+		if stood[k].Matched {
+			matched := stood[k].Issue
+			if home == 0 {
+				// Persist the match before publishing its display.
+				if err := s.store.editSpread(func(doc *spreadDocument) {
+					doc.bind(d.originKey(), matched.Number)
+				}); err != nil {
+					return nil, err
+				}
+			}
+			if err := s.commentDraft(ctx, home, source, d, matched); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if stood[k].Issue.Number > 0 {
+			continue
+		}
+		parent := 0
+		if resolved[k] != nil {
+			parent = resolved[k].Number
+		}
+		i, err := s.createDraft(ctx, source, notes[k], d, parent, external)
 		if err != nil {
 			return nil, err
 		}
+		if _, err := s.store.registerFiling(registration, []filingEndpoint{{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic}}); err != nil {
+			return nil, err
+		}
 		stood[k] = standing{Issue: i}
-		parents[i.Number] = parent
 	}
 
-	if home == 0 {
+	if len(stood) == 0 {
+		// A transfer-only closure has no standing issues to bind.
+	} else if home == 0 {
 		if err := s.store.editSpread(func(doc *spreadDocument) {
 			for i, result := range stood {
 				doc.bind(drafts[i].originKey(), result.Issue.Number)
@@ -328,8 +434,21 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	if err := s.putUnderParents(ctx, stood, resolved, known); err != nil {
 		return nil, err
 	}
+	placed = true
 	if err := s.linkDrafts(ctx, drafts, stood, resolved, external); err != nil {
 		return nil, err
+	}
+	if hook.verify != nil {
+		if err := hook.verify(stood); err != nil {
+			return nil, err
+		}
+	}
+	epics, err := s.store.finishFiling(registration)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range epics {
+		s.queue.add(n)
 	}
 	return stood, nil
 }
