@@ -63,6 +63,7 @@ func TestParseSchemaExample(t *testing.T) {
 	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
 	want := Work{
 		Concurrent: 4, ReviewRounds: 2, ReadyLabel: "approved",
+		RescopeAt:   issues.DollarsByRisk{Ordinary: 5, Risky: 10},
 		SpendCap:    SpendCap{Ordinary: 12.5, Risky: 30},
 		Grace:       ByPriority{Top: minutes(3), Other: minutes(50)},
 		SessionWait: ByPriority{Top: minutes(1), Other: minutes(20)},
@@ -106,6 +107,7 @@ func TestParseWorkDefaults(t *testing.T) {
 	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
 	defaults := Work{
 		Concurrent: 5, ReviewRounds: 3, ReadyLabel: "ready",
+		RescopeAt:   issues.DollarsByRisk{Ordinary: 5, Risky: 10},
 		SpendCap:    SpendCap{Ordinary: 20, Risky: 40},
 		Grace:       ByPriority{Top: minutes(5), Other: minutes(45)},
 		SessionWait: ByPriority{Top: minutes(0), Other: minutes(15)},
@@ -130,6 +132,38 @@ func TestParseWorkDefaults(t *testing.T) {
 	want.SessionWait.Other = minutes(0)
 	if cfg.Work != want {
 		t.Errorf("partial work = %+v, want %+v", cfg.Work, want)
+	}
+}
+
+// Reject decoding that resets an omitted class, treats zero as absent, or
+// rejects a cap that stops work before its ceiling.
+func TestParseIssueLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, work string
+		ceiling    issues.DollarsByRisk
+		cap        SpendCap
+	}{
+		{"defaults", "", issues.DollarsByRisk{Ordinary: 5, Risky: 10}, SpendCap{Ordinary: 20, Risky: 40}},
+		{
+			"ordinary ceiling, risky cap", "rescope_at = { ordinary = 6.5 }\nspend_cap = { risky = 8 }\n",
+			issues.DollarsByRisk{Ordinary: 6.5, Risky: 10},
+			SpendCap{Ordinary: 20, Risky: 8},
+		},
+		{
+			"risky ceiling, zero ordinary cap", "rescope_at = { risky = 12 }\nspend_cap = { ordinary = 0 }\n",
+			issues.DollarsByRisk{Ordinary: 5, Risky: 12},
+			SpendCap{Ordinary: 0, Risky: 40},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(labelsTable(validLabels...) + "[work]\n" + tc.work))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Work.RescopeAt != tc.ceiling || cfg.Work.SpendCap != tc.cap {
+				t.Errorf("limits = %v, %v; want %v, %v", cfg.Work.RescopeAt, cfg.Work.SpendCap, tc.ceiling, tc.cap)
+			}
+		})
 	}
 }
 
@@ -329,10 +363,13 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"missing timeout", "[commands]\n" + validCheck, "commands.timeout"},
 		{"unknown work key", base + "[work]\nconcurent = 3\n", "work.concurent"},
 		{"unknown spend cap key", base + "[work]\nspend_cap = { unknown = 1.0 }\n", "work.spend_cap.unknown"},
+		{"unknown ceiling key", base + "[work]\nrescope_at = { unknown = 1.0 }\n", "work.rescope_at.unknown"},
 		{"negative concurrent", base + "[work]\nconcurrent = -1\n", "work.concurrent"},
 		{"negative review rounds", base + "[work]\nreview_rounds = -1\n", "work.review_rounds"},
 		{"negative ordinary spend cap", base + "[work]\nspend_cap = { ordinary = -1.0 }\n", "work.spend_cap.ordinary"},
 		{"negative risky spend cap", base + "[work]\nspend_cap = { risky = -1.0 }\n", "work.spend_cap.risky"},
+		{"negative ceiling", base + "[work]\nrescope_at = { ordinary = -1.0 }\n", "work.rescope_at.ordinary"},
+		{"zero ceiling", base + "[work]\nrescope_at = { risky = 0 }\n", "work.rescope_at.risky"},
 		{"unparsable grace", base + "[work]\ngrace = { other = \"45 minutes\" }\n", "work.grace.other"},
 		{"negative grace", base + "[work]\ngrace = { top = \"-1m\" }\n", "work.grace.top"},
 		{"zero grace", base + "[work]\ngrace = { top = \"0s\" }\n", "work.grace.top"},
@@ -350,6 +387,8 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"case variant nested key", base + "[work]\ngrace = { Top = \"1m\" }\n", "work.grace.Top"},
 		{"nan spend cap", base + "[work]\nspend_cap = { ordinary = nan }\n", "work.spend_cap.ordinary"},
 		{"infinite spend cap", base + "[work]\nspend_cap = { risky = +inf }\n", "work.spend_cap.risky"},
+		{"nan ceiling", base + "[work]\nrescope_at = { risky = nan }\n", "work.rescope_at.risky"},
+		{"infinite ceiling", base + "[work]\nrescope_at = { ordinary = +inf }\n", "work.rescope_at.ordinary"},
 		{"empty ready label", base + "[work]\nready_label = \"\"\n", "work.ready_label"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -155,20 +155,18 @@ type Scope struct {
 
 // Work bounds how much work is in flight and what one item may spend.
 type Work struct {
-	Concurrent   int        `toml:"concurrent"`
-	ReviewRounds int        `toml:"review_rounds"`
-	ReadyLabel   string     `toml:"ready_label"`
-	SpendCap     SpendCap   `toml:"spend_cap"`
-	Grace        ByPriority `toml:"grace"`
-	SessionWait  ByPriority `toml:"session_wait"`
+	Concurrent   int                  `toml:"concurrent"`
+	ReviewRounds int                  `toml:"review_rounds"`
+	ReadyLabel   string               `toml:"ready_label"`
+	RescopeAt    issues.DollarsByRisk `toml:"rescope_at"`
+	SpendCap     SpendCap             `toml:"spend_cap"`
+	Grace        ByPriority           `toml:"grace"`
+	SessionWait  ByPriority           `toml:"session_wait"`
 }
 
 // SpendCap is the dollars an item may spend since its last release from a
 // hold, by risk class.
-type SpendCap struct {
-	Ordinary float64 `toml:"ordinary"`
-	Risky    float64 `toml:"risky"`
-}
+type SpendCap = issues.DollarsByRisk
 
 // ByPriority holds a duration for the top priority and one for other work.
 type ByPriority struct {
@@ -181,11 +179,13 @@ type ByPriority struct {
 // which keeps an explicit zero distinct from an absent key.
 func defaultWork() Work {
 	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
+	limits := issues.DefaultIssueLimits()
 	return Work{
 		Concurrent:   5,
 		ReviewRounds: 3,
 		ReadyLabel:   "ready",
-		SpendCap:     SpendCap{Ordinary: 20, Risky: 40},
+		RescopeAt:    limits.RescopeAt,
+		SpendCap:     limits.SpendCap,
 		Grace:        ByPriority{Top: minutes(5), Other: minutes(45)},
 		SessionWait:  ByPriority{Top: minutes(0), Other: minutes(15)},
 	}
@@ -504,7 +504,7 @@ func (cfg Config) validatePriority(metadata toml.MetaData) error {
 }
 
 // validate checks the [work] table: counts are not negative, the ready label
-// is named, spend caps are finite and non-negative, and grace is positive.
+// is named, issue limits are valid, and grace is positive.
 func (w Work) validate() error {
 	if w.Concurrent < 0 {
 		return fmt.Errorf("work.concurrent must not be negative")
@@ -515,11 +515,8 @@ func (w Work) validate() error {
 	if w.ReadyLabel == "" {
 		return fmt.Errorf("work.ready_label must not be empty")
 	}
-	if !validDollars(w.SpendCap.Ordinary) {
-		return fmt.Errorf("work.spend_cap.ordinary must be a finite, non-negative amount")
-	}
-	if !validDollars(w.SpendCap.Risky) {
-		return fmt.Errorf("work.spend_cap.risky must be a finite, non-negative amount")
+	if err := (issues.IssueLimits{RescopeAt: w.RescopeAt, SpendCap: w.SpendCap}).Validate(); err != nil {
+		return fmt.Errorf("work.%w", err)
 	}
 	// A zero grace would expire a lease the moment it is granted.
 	if w.Grace.Top.Duration == 0 {
@@ -618,10 +615,6 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 		gate.App = GitHubActionsApp
 	}
 	return gate, nil
-}
-
-func validDollars(v float64) bool {
-	return v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v)
 }
 
 func validateCommand(key string, args []string) error {

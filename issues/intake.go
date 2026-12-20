@@ -292,6 +292,7 @@ func (in *Intake) findAudit(earlier []int) (int, error) {
 var (
 	issueHeading   = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
 	issueBoldLabel = regexp.MustCompile(`^\*\*[^*]+:\*\*`)
+	issueListItem  = regexp.MustCompile(`^(?:[-*+]|[0-9]+[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)`)
 )
 
 // HasSection reports whether the named section has content outside fenced code.
@@ -312,8 +313,27 @@ func Section(body, name string) (text string, ok bool) {
 // SectionWithPrefix returns the text preceding the section's marker line as
 // well as its content and validity, using the same rules as Section.
 func SectionWithPrefix(body, name string) (prefix, text string, ok bool) {
+	s := readSection(body, name)
+	return s.prefix, s.text, s.ok
+}
+
+type issueSection struct {
+	prefix   string
+	text     string
+	ok       bool
+	criteria []string // unfenced paragraphs and list items with whitespace folded
+}
+
+func readSection(body, name string) issueSection {
 	marker := "**" + name + ":**"
-	var section strings.Builder
+	var s issueSection
+	var section, criteria strings.Builder
+	endCriteria := func() {
+		if text := criterionText(criteria.String()); hasCriteriaText(text) {
+			s.criteria = append(s.criteria, text)
+		}
+		criteria.Reset()
+	}
 	inSection := false
 	offset := 0
 	for line := range issueLines(body) {
@@ -322,6 +342,7 @@ func SectionWithPrefix(body, name string) (prefix, text string, ok bool) {
 		if line.fenced {
 			if inSection {
 				section.WriteString(line.raw)
+				endCriteria()
 			}
 			continue
 		}
@@ -331,17 +352,20 @@ func SectionWithPrefix(body, name string) (prefix, text string, ok bool) {
 			}
 			if strings.EqualFold(strings.Trim(heading[1], " #"), name) {
 				inSection = true
-				prefix = body[:lineStart]
+				s.prefix = body[:lineStart]
 				// Retain the heading's line break so the section can follow a bold marker.
 				section.WriteString(line.raw[len(strings.TrimRight(line.raw, "\r\n")):])
 			}
 			continue
 		}
+		criterion := line.raw
 		if rest, found := strings.CutPrefix(line.trimmed, marker); found {
+			endCriteria()
+			criterion = line.raw[strings.Index(line.raw, marker)+len(marker):]
 			if !inSection {
 				inSection = true
-				prefix = body[:lineStart]
-				line.raw = line.raw[strings.Index(line.raw, marker)+len(marker):]
+				s.prefix = body[:lineStart]
+				line.raw = criterion
 			}
 			line.trimmed = rest
 		} else if inSection && issueBoldLabel.MatchString(line.trimmed) {
@@ -349,12 +373,30 @@ func SectionWithPrefix(body, name string) (prefix, text string, ok bool) {
 		}
 		if inSection {
 			section.WriteString(line.raw)
-			if len(strings.Trim(line.trimmed, "-*+0123456789.) ")) > 0 {
-				ok = true
+			trimmed := strings.TrimSpace(criterion)
+			if trimmed == "" || issueListItem.MatchString(trimmed) {
+				endCriteria()
+			}
+			criteria.WriteString(criterion)
+			if hasCriteriaText(line.trimmed) {
+				s.ok = true
 			}
 		}
 	}
-	return prefix, strings.TrimRightFunc(section.String(), unicode.IsSpace), ok
+	endCriteria()
+	s.text = strings.TrimRightFunc(section.String(), unicode.IsSpace)
+	return s
+}
+
+// criterionText keeps the wording and punctuation while ignoring list markers
+// and line wrapping, including in a quote of the criterion.
+func criterionText(text string) string {
+	text = issueListItem.ReplaceAllString(strings.TrimSpace(text), "")
+	return strings.Join(strings.Fields(text), " ")
+}
+
+func hasCriteriaText(text string) bool {
+	return strings.Trim(text, "-*+0123456789.) \t\r\n") != ""
 }
 
 type issueLine struct {
