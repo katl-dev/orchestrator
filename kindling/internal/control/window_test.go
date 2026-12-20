@@ -306,6 +306,93 @@ func TestWindowMissingHistory(t *testing.T) {
 	}
 }
 
+// Reject losing the failure count across a restart, or clearing the reservation
+// without recording the failed judgment and its retry level.
+func TestWindowUndispatchedEndIsSpent(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	for i := range 4 {
+		f.windowStep("a.go", i)
+	}
+	f.reserveSpread()
+	const missing = "missing"
+	// Simulate a reserved end no longer present in the mirror, keeping the
+	// reservation, cursor and summary identified by the same end.
+	if err := f.s.store.editSpread(func(d *spreadDocument) {
+		d.Summaries[missing] = d.Summaries[d.Cursor]
+		delete(d.Summaries, d.Cursor)
+		d.Cursor, d.Pending.End = missing, missing
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < windowDispatchLimit; i++ {
+		err := f.s.reconcileSpreadWindow(context.Background())
+		if err == nil {
+			t.Fatal("missing history accepted before limit")
+		}
+		f.reopenStore()
+		if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || p.Undispatched != i || p.UndispatchedErr != err.Error() || len(h.specs) != 0 {
+			t.Fatalf("failure %d: pending %+v, specs %d", i, p, len(h.specs))
+		}
+	}
+	// A cancelled pass at the limit must leave the crossing available.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := f.s.reconcileSpreadWindow(ctx); err == nil {
+		t.Fatal("cancelled pass accepted")
+	}
+	if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || p.Undispatched != windowDispatchLimit-1 {
+		t.Fatalf("cancellation spent a crossing: %+v", p)
+	}
+	f.windowPass()
+	doc := f.windowDoc()
+	a := doc.Summaries[missing].Attempt
+	if doc.Pending != nil || a == nil || a.Outcome != outcomeFailed || a.Head != missing || !strings.Contains(a.Detail, "not dispatched") || a.Profile != "two/c/low" || len(h.specs) != 0 {
+		t.Fatalf("missing unjudged summary: pending %+v, attempt %+v, specs %d", doc.Pending, a, len(h.specs))
+	}
+	if got := doc.Dispositions[windowKey(hotKey("a.go"))].RetryAfter; got != doc.Sequence+doc.Settings.Window {
+		t.Fatalf("retry after %d, want %d", got, doc.Sequence+doc.Settings.Window)
+	}
+	end := f.windowStep("b.go", 5)
+	f.windowPass()
+	if doc := f.windowDoc(); doc.Cursor != end || doc.Sequence <= doc.Summaries[missing].Sequence || len(h.specs) != 0 {
+		t.Fatalf("later end did not evaluate: %+v, specs %d", doc, len(h.specs))
+	}
+}
+
+// A pinned broken shell remains undispatchable even when the current default
+// branch has a usable shell. Reject leaving checkout failures uncounted.
+func TestWindowUndispatchedShellIsSpent(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	for i := range 3 {
+		f.windowStep("a.go", i)
+	}
+	end := f.repo.commit("main", map[string]string{"a.go": "var a = 3\n", "broken-shell": ""}, "broken window shell")
+	f.reserveSpread()
+	f.repo.run(f.repo.origin, "rm", "broken-shell")
+	next := f.repo.commit("main", nil, "repair shell")
+	for i := 1; i < windowDispatchLimit; i++ {
+		err := f.s.reconcileSpreadWindow(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "window shell:") {
+			t.Fatalf("expected pinned shell report, got %v", err)
+		}
+		if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || p.Undispatched != i || len(h.specs) != 0 {
+			t.Fatalf("shell failure %d: pending %+v, specs %d", i, p, len(h.specs))
+		}
+	}
+	f.windowPass()
+	doc := f.windowDoc()
+	a := doc.Summaries[end].Attempt
+	if doc.Pending != nil || a == nil || a.Outcome != outcomeFailed || !strings.Contains(a.Detail, "window review not dispatched: window shell:") || len(h.specs) != 0 {
+		t.Fatalf("shell failure not settled: pending %+v, attempt %+v, specs %d", doc.Pending, a, len(h.specs))
+	}
+	f.windowPass()
+	if doc := f.windowDoc(); doc.Cursor != next || len(h.specs) != 0 {
+		t.Fatalf("window did not resume at repaired shell: %+v, specs %d", doc, len(h.specs))
+	}
+}
+
 func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		t.Run(fmt.Sprint(busy), func(t *testing.T) {

@@ -20,6 +20,8 @@ import (
 // windowJob is a repository slot claimant, never an issue number or queue item.
 const windowJob = -1
 
+const windowDispatchLimit = 3
+
 type spreadDocument struct {
 	Cursor       string
 	Sequence     int
@@ -50,14 +52,16 @@ type windowSummary struct {
 }
 
 type windowReview struct {
-	End       string
-	Selected  []spread.Signal   // levels only; support is rebuilt from history
-	Evidence  []spread.Evidence // admitted citation and match IDs
-	Attempt   *Attempt
-	Raw       json.RawMessage
-	Answers   []roles.SpreadAnswer
-	Drafts    []draft
-	Validated bool
+	End             string
+	Selected        []spread.Signal   // levels only; support is rebuilt from history
+	Evidence        []spread.Evidence // admitted citation and match IDs
+	Undispatched    int
+	UndispatchedErr string
+	Attempt         *Attempt
+	Raw             json.RawMessage
+	Answers         []roles.SpreadAnswer
+	Drafts          []draft
+	Validated       bool
 }
 
 func (d *spreadDocument) bind(key string, number int) {
@@ -385,6 +389,9 @@ func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
 	} else {
 		brief, evidence, err := s.windowBrief(ctx, doc)
 		if err != nil {
+			if ctx.Err() == nil {
+				return s.undispatchedWindow(err)
+			}
 			return err
 		}
 		p.Evidence = evidence
@@ -394,6 +401,10 @@ func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
 		if err := s.withSlot(ctx, windowJob, func() error {
 			return s.judgeWindow(ctx, doc, brief)
 		}); err != nil {
+			var undispatched windowUndispatched
+			if ctx.Err() == nil && errors.As(err, &undispatched) {
+				return s.undispatchedWindow(undispatched.err)
+			}
 			return err
 		}
 	}
@@ -403,6 +414,35 @@ func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
 	}
 	return s.fileWindow(ctx, doc)
 }
+
+// Count failed preparation passes durably. A crash before or after this edit
+// only shifts which pass reaches the limit, including a crash before failWindow.
+func (s *Kindling) undispatchedWindow(err error) error {
+	var failed *Attempt
+	if storeErr := s.store.editSpread(func(d *spreadDocument) {
+		p := d.Pending
+		p.Undispatched++
+		p.UndispatchedErr = err.Error()
+		if p.Undispatched >= windowDispatchLimit {
+			failed = &Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now(), Outcome: outcomeFailed, Detail: "window review not dispatched: " + p.UndispatchedErr}
+			// The role may have been disabled by a configuration reload.
+			if profiles := s.config().Roles[config.RoleArchitecture].Profiles; len(profiles) > 0 {
+				failed.Profile = profiles[0]
+			}
+		}
+	}); storeErr != nil {
+		return storeErr
+	}
+	if failed != nil {
+		return s.failWindow(*failed)
+	}
+	return err
+}
+
+type windowUndispatched struct{ err error }
+
+func (e windowUndispatched) Error() string { return e.err.Error() }
+func (e windowUndispatched) Unwrap() error { return e.err }
 
 func (s *Kindling) judgeWindow(ctx context.Context, doc spreadDocument, brief string) error {
 	p := doc.Pending
@@ -414,7 +454,7 @@ func (s *Kindling) judgeWindow(ctx context.Context, doc spreadDocument, brief st
 	work, env, _, err := s.readOnlyCheckout(setup, windowJob, p.End)
 	cancel()
 	if err != nil {
-		return err
+		return windowUndispatched{err}
 	}
 	rec := Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: env.ID}
 	var result windowResult
