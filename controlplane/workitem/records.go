@@ -48,6 +48,8 @@ type itemRecord struct {
 	// Entries keep the rendered body while publication or stray retirement is outstanding.
 	PreviousEvidence map[string]previousEvidence `json:"previous_evidence,omitempty"`
 	OpenLabelled     map[string]bool             `json:"open_labelled,omitempty"`
+	// JourneyRequired is a change-wide requirement, independent of the head or current labels.
+	JourneyRequired bool `json:"journey_required,omitempty"`
 }
 
 // textEdit holds the earliest time another edit of an attempt's text on its PR

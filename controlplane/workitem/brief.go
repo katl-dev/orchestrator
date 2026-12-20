@@ -29,6 +29,13 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, pr *PRFact, role
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "## Issue #%d\n\n", item.Issue)
 	appendMaterial(&brief, issue)
+	if role == planner || role == implementer || role == debugger {
+		if item.JourneyRequired {
+			brief.WriteString("\nThis change is user-facing. A journey is required.\n")
+		} else {
+			brief.WriteString("\nThis change has no recorded user-facing mark. No journey is required.\n")
+		}
+	}
 	if role == implementer || role == debugger {
 		if plan := latestPlan(item.Plans); plan.Generation != 0 {
 			fmt.Fprintf(&brief, "\n## Plan\n\n%s", plan.Text)
