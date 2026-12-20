@@ -386,6 +386,23 @@ func TestGateLabelsBeforeBranchMove(t *testing.T) {
 			}
 		})
 	}
+	t.Run("shared label removed before move", func(t *testing.T) {
+		api := &gateAPI{
+			base: "release/1", state: "OPEN",
+			diffs: map[string][]string{firstGateHead: {"nodes/disk.nix"}},
+		}
+		// A live read alone would allow the second gate to restore the label.
+		api.onLabel = func() { api.labels = nil }
+		f := newGateFixture(t, api)
+		f.configure(gateTargetWithPaths + `
+[gates.disk]
+checks = [{base = "release/*", name = "Disk CI"}]
+label = {name = "vmtest", paths = ["**/disk.*"]}
+timeout = "1h"
+`)
+		f.push(1, initialGateHead, firstGateHead)
+		f.pass(controlplane.PushMoved, firstGateHead, "vmtest", "updateRefs")
+	})
 }
 
 func TestGateLabelReturnsOnLaterMatchingHead(t *testing.T) {

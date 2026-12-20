@@ -23,7 +23,10 @@ func gateLabels(cfg target.Config, base string, changed github.ChangedPaths) []s
 		gate := cfg.Gates[name]
 		if labelledGateApplies(gate, base) &&
 			(gate.Paths == nil || diffMatches(gate.Paths, changed)) &&
-			diffMatches(gate.Label.Paths, changed) {
+			diffMatches(gate.Label.Paths, changed) &&
+			!slices.ContainsFunc(labels, func(label string) bool {
+				return issues.SameLabel(label, gate.Label.Name)
+			}) {
 			labels = append(labels, gate.Label.Name)
 		}
 	}
