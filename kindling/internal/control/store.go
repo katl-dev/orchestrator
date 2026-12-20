@@ -20,8 +20,8 @@ import (
 
 const (
 	// Bump the format whenever an older binary would drop a field on write.
-	// Version 3 protects mirrored label ownership as well as suspended rounds.
-	storeVersion          = 3
+	// Version 4 protects the repository's spread review checkpoints.
+	storeVersion          = 4
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -273,6 +273,7 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 				CREATE TABLE store (id INTEGER PRIMARY KEY CHECK (id = 1), repository TEXT NOT NULL);
 				CREATE TABLE issues (number INTEGER PRIMARY KEY CHECK (number > 0), document TEXT NOT NULL);
 				CREATE TABLE published (id INTEGER PRIMARY KEY);
+				CREATE TABLE spread_review (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL);
 			`); err != nil {
 				return err
 			}
@@ -291,11 +292,14 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
-	case 1, 2:
+	case 1, 2, 3:
 		// The document schema needs no rewrite. A repeat sees the current
 		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
 			if err := checkStore(tx, repo, version, version); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS spread_review (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL)"); err != nil {
 				return err
 			}
 			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", storeVersion))
@@ -466,6 +470,12 @@ func (s *issueStore) open(repo string) ([]int, error) {
 // later harness turns update the same entry even after a reload.
 func (s *issueStore) saveRunning(n int, a Attempt) error {
 	a.Outcome, a.Detail = "", ""
+	if n == windowJob {
+		return s.editSpread(func(d *spreadDocument) {
+			d.Pending.Attempt = &a
+			d.Pending.Raw = nil
+		})
+	}
 	return s.edit(n, func(d *issueDocument) {
 		i := slices.IndexFunc(d.Running, func(prior Attempt) bool { return prior.Started.Equal(a.Started) })
 		if i < 0 {
@@ -473,6 +483,52 @@ func (s *issueStore) saveRunning(n int, a Attempt) error {
 		} else {
 			d.Running[i] = a
 		}
+	})
+}
+
+func readSpread(q querier) (spreadDocument, error) {
+	var data []byte
+	err := q.QueryRow("SELECT document FROM spread_review WHERE id = 1").Scan(&data)
+	if err == sql.ErrNoRows {
+		return spreadDocument{}, nil
+	}
+	if err != nil {
+		return spreadDocument{}, err
+	}
+	var doc *spreadDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return spreadDocument{}, err
+	}
+	if doc == nil {
+		return spreadDocument{}, fmt.Errorf("expected a repository spread document")
+	}
+	return *doc, nil
+}
+
+func (s *issueStore) loadSpread() (spreadDocument, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	if s.db == nil {
+		return spreadDocument{}, fmt.Errorf("kindling store %s is closed", s.path)
+	}
+	return readSpread(s.db)
+}
+
+// The window reservation, result and filing bindings use one repository row.
+// A repeat replaces that row in the same transaction as reading its prior state.
+func (s *issueStore) editSpread(edit func(*spreadDocument)) error {
+	return s.transact(func(tx *sql.Tx) error {
+		doc, err := readSpread(tx)
+		if err != nil {
+			return err
+		}
+		edit(&doc)
+		data, err := json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT INTO spread_review (id, document) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET document = excluded.document", string(data))
+		return err
 	})
 }
 

@@ -11,7 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func (s *Kindling) resyncLoop(ctx context.Context) {
+func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
 	t := time.NewTicker(s.config().PollInterval.Duration)
 	defer t.Stop()
 	for {
@@ -20,6 +20,9 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 			s.log.Error("watch the default branch", "err", err)
 		}
 		s.resync(ctx)
+		if ctx.Err() == nil {
+			s.startSpreadWindow(jobs)
+		}
 		select {
 		case <-ctx.Done():
 			return

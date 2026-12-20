@@ -26,7 +26,7 @@ func (s *Kindling) withSlot(ctx context.Context, n int, fn func() error) error {
 	c := &claim{n: n, ctx: ctx, granted: make(chan struct{})}
 	s.mu.Lock()
 	s.claims = append(s.claims, c)
-	if s.config().IssueStatus.Enabled() {
+	if n > 0 && s.config().IssueStatus.Enabled() {
 		s.queue.add(n)
 	}
 	s.grantLocked()
@@ -107,7 +107,7 @@ func (s *Kindling) beginTurn(ctx context.Context, n int, cancel context.CancelCa
 		}
 		c := &claim{n: n, ctx: ctx, granted: make(chan struct{})}
 		s.claims = append(s.claims, c)
-		if s.config().IssueStatus.Enabled() {
+		if n > 0 && s.config().IssueStatus.Enabled() {
 			s.queue.add(n)
 		}
 		if h.held {
@@ -172,7 +172,7 @@ func (s *Kindling) grantLocked() {
 		s.claims = slices.Delete(s.claims, best, best+1)
 		s.holdLocked(c.n)
 		close(c.granted)
-		if s.config().IssueStatus.Enabled() {
+		if c.n > 0 && s.config().IssueStatus.Enabled() {
 			s.queue.add(c.n)
 		}
 	}

@@ -59,6 +59,9 @@ func (w *workspace) lockMirror(ctx context.Context) (unlock func(), err error) {
 }
 
 func (w *workspace) issueDir(n int) string {
+	if n == windowJob {
+		return filepath.Join(w.root, "work", "spread-window")
+	}
 	return filepath.Join(w.root, "work", fmt.Sprintf("issue-%d", n))
 }
 

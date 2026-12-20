@@ -27,7 +27,7 @@ Kindling uses SQLite so one transaction covers a step across issues. Write-ahead
 
 ## The store
 
-Kindling keeps `kindling.db` under `state_dir`, outside the disposable cache and worktrees. While the database is open, SQLite can keep committed changes in `kindling.db-wal`. The `store` table names the repository, `issues` holds one JSON document per issue, and `published` indexes the IDs of GitHub comments that Kindling published. The issue's document holds its own records, including reviews keyed by pull request and head.
+Kindling keeps `kindling.db` under `state_dir`, outside the disposable cache and worktrees. While the database is open, SQLite can keep committed changes in `kindling.db-wal`. The `store` table names the repository, `issues` holds one JSON document per issue, and `published` indexes the IDs of GitHub comments that Kindling published. The issue's document holds its own records, including reviews keyed by pull request and head. The `spread_review` table holds the repository's default-branch architectural review in a single JSON document.
 
 Kindling commits each write in one transaction, including settlement of all interrupted attempts at startup. A per-issue mutex serialises read-modify-write operations within the process. Publication holds that mutex while it records the result of the GitHub call, with the call outside the database transaction. The flock on `kindling.lock` keeps a second process out.
 
@@ -53,6 +53,7 @@ The store belongs to one repository. A second machine with its own store would w
 | Triage decisions, holds and their statements, releases, and the replan decision kindling records itself to plan an unplanned issue once before triage | The issue's document | The statement comment and the comment saying what blocks the issue; none for the replan decision |
 | The request to approve a change, with its change ID, and when it was posted | The issue's document | The comment asking the maintainer to approve |
 | Which issue a draft was filed as | The key in the filed issue's body, and the source's document | The filed issue |
+| Default-branch spread cursor, pending review, judged levels, coverage, overflow ages and summaries | The repository's `spread_review` document | Filed corrections with repository origin keys |
 
 Kindling renders its comment displays from stored records. Each display carries a marker that identifies it, including encoded markers used as opaque keys. If a record lacks a published address, a pass searches for the exact marker before posting, so it can find a comment posted before a stop and record its address. The tracker tools and briefs strip markers from text a model reads.
 
@@ -61,6 +62,8 @@ Kindling saves the closure assessment and its attempt entry together before publ
 The key in the body of an issue kindling filed from a draft stays, because filing happens on GitHub and that key is what stops a repeat from filing a draft twice, whatever the store holds. That key is a second source the maintainer can edit: deleting it by hand lets a later pass of the same batch file the draft again, which is the maintainer's to notice, as any duplicate is.
 
 Some of kindling's state lives on the machine outside `kindling.db` and is not part of the store. Each issue's worktree is disposable. The mirror holds a kept ref for unfinished work, while `last-check.md` in the issue directory holds the last failing check report. The ledger holds handovers. Each harness keeps its sessions under `<state_dir>/harness/<name>`, and an attempt resumes a session only when the role's last attempt ended done. A resume whose session files are gone fails as a harness failure, and the attempt after it starts a new session. The tracker's corpus and the status of each issue are held in memory and rebuilt from GitHub and the store on start.
+
+The default-branch spread review advances in first-parent strides. It commits the end, settings, levels, and selected keys together before starting its reviewer. A restart with a reservation and no started attempt rebuilds evidence from the pinned Git history. Missing history leaves the evaluation waiting for a complete read. If a rewrite removed the cursor, Kindling records the gap and starts from the latest full window, skipping recorded ends. An interrupted started attempt with no recoverable result is settled as unjudged, retaining its known spend. It cannot be retried at that end, and its keys wait for a full window of fresh changes before another judgment. A recorded result is validated against the saved citation and match IDs. Validated answers and their rendered drafts are checkpointed before filing, so a restart resumes filing without calling the reviewer. The filing pass recovers issues by repository origin keys and records intake matches in the repository document. A refusal or a closed cited match stays unfiled. This review has its own slot claimant and disposable read-only checkout under `work/spread-window/`, and neither reserves nor creates an issue numbered zero.
 
 ## Writes and repeats
 

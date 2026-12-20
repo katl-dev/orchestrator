@@ -109,6 +109,11 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
+		if n == windowJob && interruptedCause(err) {
+			// A window's crossing is spent by a started review even if a p0
+			// takes its slot. Delivery attempts may resume their interrupted work.
+			return run, err
+		}
 		if !interruptedCause(err) {
 			if err == nil {
 				if restored != nil {
@@ -222,11 +227,15 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if len(readOnlySchema) > 0 {
 		schema, writable = readOnlySchema[0], false
 	}
+	instructions, web := cfg.Instructions[role], cfg.Roles[role].Web
+	if n == windowJob {
+		instructions, web = windowInstructions, false
+	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
-		Instructions: cfg.Instructions[role], Brief: brief,
+		Instructions: instructions, Brief: brief,
 		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
-		Web: cfg.Roles[role].Web,
+		Web: web,
 		MCP: &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()},
 	})
 	if err != nil {
@@ -374,9 +383,20 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if errors.Is(cause, errSwitchInterrupted) && !completed {
 		rec.SwitchInterrupted = true
 	}
-	if err := s.store.saveRunning(n, *rec); err != nil {
-		s.log.Error("checkpoint attempt", "issue", n, "role", role, "err", err)
-		return run, err
+	var checkpointErr error
+	if n == windowJob && completed && decodeErr == nil && !errors.Is(cause, context.DeadlineExceeded) {
+		// Commit usage and the completed result together. A restart can
+		// validate it against the reserved evidence IDs without relaunching.
+		checkpointErr = s.store.editSpread(func(doc *spreadDocument) {
+			doc.Pending.Attempt = rec
+			doc.Pending.Raw = run.result
+		})
+	} else {
+		checkpointErr = s.store.saveRunning(n, *rec)
+	}
+	if checkpointErr != nil {
+		s.log.Error("checkpoint attempt", "issue", n, "role", role, "err", checkpointErr)
+		return run, checkpointErr
 	}
 	switch {
 	case ctx.Err() != nil:
