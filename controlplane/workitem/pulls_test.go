@@ -306,6 +306,53 @@ timeout = "1h"
 	}
 }
 
+// Reject replaying a checkpointed label shared by matching gates, including
+// when the gates use different spellings of the same label.
+func TestWorkItemRespectsSharedGateLabelRemoval(t *testing.T) {
+	f := setup(t)
+	config := gateTarget + `
+[gates.vm_companion]
+checks = [{base = "release/*", name = "Companion CI"}]
+label = {name = "other", paths = ["**/disk.*"]}
+timeout = "1h"
+[gates.vm_disk]
+checks = [{base = "release/*", name = "Disk CI"}]
+label = {name = "VMTest", paths = ["**/disk.*"]}
+timeout = "1h"
+`
+	if err := f.store.RecordTarget([]byte(strings.ReplaceAll(config, "release/*", "trunk")), defaultHead); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.changedPaths = github.ChangedPaths{Paths: []string{"nodes/disk.nix"}}
+	f.repo.afterCreatePullRequest = func() { f.repo.prs[0].Labels = []string{"other"} }
+	id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	isShared := func(label string) bool { return issues.SameLabel(label, "vmtest") }
+	seenShared := false
+	f.repo.beforeEnsureLabel = func(label string) {
+		_, item := f.phase(AtWork)
+		checkpointed := slices.ContainsFunc(item.OpenLabels[id], isShared)
+		if isShared(label) {
+			if seenShared || checkpointed {
+				t.Fatalf("repeated shared label write %q after checkpoint %v", label, item.OpenLabels[id])
+			}
+			seenShared = true
+			return
+		}
+		// The companion gate sorts between the shared gates. Its existing
+		// label lets us simulate a removal after the first checkpoint.
+		if label != "other" || !checkpointed || !slices.ContainsFunc(f.repo.prs[0].Labels, isShared) {
+			t.Fatalf("label %q at checkpoint %v with live labels %v", label, item.OpenLabels[id], f.repo.prs[0].Labels)
+		}
+		f.repo.prs[0].Labels = slices.DeleteFunc(f.repo.prs[0].Labels, isShared)
+	}
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if !slices.Equal(f.repo.writes, []string{"create", "label:vmtest"}) ||
+		!slices.Equal(f.repo.prs[0].Labels, []string{"other"}) {
+		t.Fatalf("publication writes %v, labels %v", f.repo.writes, f.repo.prs[0].Labels)
+	}
+}
+
 // A lagging branch list after settlement must not lease another implementer
 // from the default branch, even when the original plan is still in force.
 func TestWorkItemDoesNotRedispatchWhilePullRequestListingLags(t *testing.T) {
