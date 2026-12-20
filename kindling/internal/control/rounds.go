@@ -17,7 +17,7 @@ type rounds struct {
 	role     string
 	reloads  int
 	reload   func(tools []string) (report string, err error)
-	handover func(session string) (Need, bool, error)
+	handover func(*Attempt) (Need, bool, error)
 	max      int
 	attempt  func(*Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
@@ -69,7 +69,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		switch a.Outcome {
 		case outcomeTimeout, outcomeNoProgress, outcomeChecksFailed:
 			if canResume() && a.Session != "" {
-				need, ok, haltErr := r.handover(a.Session)
+				need, ok, haltErr := r.handover(a)
 				if haltErr != nil {
 					err = haltErr
 					return

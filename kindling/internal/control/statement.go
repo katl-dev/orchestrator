@@ -19,9 +19,9 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, holdPR int, 
 	fmt.Fprintf(&b, "**Why the orchestrator cannot resolve it.** %s\n\n", why)
 	fmt.Fprintf(&b, "**What to do.** %s\n\n", neutralise(st.Do))
 	if holdPR == 0 {
-		fmt.Fprintf(&b, "**Then** remove the `%s` label. Work continues with a fresh attempt allowance, and any comment you add here goes into the next brief.\n\n", labelActionNeeded)
+		fmt.Fprintf(&b, "**Then** remove the `%s` label. Work continues with fresh attempt and spend allowances, and any comment you add here goes into the next brief.\n\n", labelActionNeeded)
 	} else {
-		fmt.Fprintf(&b, "**Then** remove the `%s` label from this issue and from #%d. Work continues once neither carries it, with a fresh attempt allowance, and any comment you add here goes into the next brief.\n\n", labelActionNeeded, holdPR)
+		fmt.Fprintf(&b, "**Then** remove the `%s` label from this issue and from #%d. Work continues once neither carries it, with fresh attempt and spend allowances, and any comment you add here goes into the next brief.\n\n", labelActionNeeded, holdPR)
 	}
 	switch {
 	case raisedBy.Profile != "":
@@ -62,7 +62,7 @@ Work on this pull request has stopped until the maintainer acts: it is not rebas
 //
 //   - stopped: the need reported by the attempt
 //   - triage: what blocks the issue
-//   - budget, harness and refused: why kindling stopped
+//   - budget, spend, harness and refused: why kindling stopped
 //   - delivery: the details of the last missed push
 //   - parent: the sub-issues closed without being done
 //   - spike: what keeps the spike from being closed
@@ -83,6 +83,11 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Summary = "the attempts are spent"
 		st.Why = "The limit is reached and triage may not grant more."
 		st.Do = "Read the evidence and the pull request, then fix the cause or say in a comment here what to do differently."
+	case causeSpend:
+		st.Summary = "the issue spend cap is reached"
+		st.Category = "spend"
+		st.Why = "The outer dollar cap bars every further model attempt, including diagnosis."
+		st.Do = "Review the recorded charges and decide whether to release the issue with a fresh spend allowance."
 	case causeHarness:
 		st.Summary = "the harness keeps failing"
 		st.Category = categoryInstallation

@@ -195,6 +195,17 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 ) (agentRun, error) {
 	role, profile := rec.Role, rec.Profile
 	cfg := s.config()
+	s.mu.Lock()
+	j := s.running[n]
+	risky := j != nil && j.risky
+	s.mu.Unlock()
+	doc, err := s.store.load(n)
+	if err != nil {
+		return agentRun{}, err
+	}
+	if !doc.admitsAttempt(rec.Started, cfg.Limits, risky) {
+		return agentRun{}, errSpendCap
+	}
 	p, model := cfg.Profile(profile)
 	brief, resume := turn.text, turn.resume
 	h := s.harnesses[p.Harness]
@@ -316,6 +327,9 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		return agentRun{}, err
 	}
 	rec.EnvID = env.ID
+	if rec.Purpose == "" {
+		rec.Purpose = attemptPurpose(*rec)
+	}
 	// A replacement can reach disk before reporting a sync error. The job
 	// owns this identity even if that write returns an error.
 	s.noteAttempt(n, rec)
@@ -324,10 +338,12 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	// checkpoint replaces it with the evidence and usage from observed runs.
 	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
 	checkpoint.CostIncomplete = true
-	if err := s.store.saveRunning(n, checkpoint); err != nil {
+	if err := s.store.grantRunning(n, checkpoint, s.config().Limits, risky); err != nil {
 		s.endTurn(n)
 		s.noteAttempt(n, nil)
-		s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
+		if !errors.Is(err, errSpendCap) {
+			s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
+		}
 		return agentRun{}, err
 	}
 	s.log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)

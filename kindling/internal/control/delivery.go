@@ -178,7 +178,6 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		priorInvestigation = o.ledger.author(o.pr.Head.SHA, config.RoleInvestigator)
 	}
 	baseline := o.ledger.sessionBaseline(d.resume)
-	var active *Attempt
 	designFix := sj.DesignFix
 	noteDesignFix := func(phase *suspendedDesignFix) {
 		designFix = phase
@@ -217,7 +216,6 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return s.reloadEnvironment(ctx, n, d.work, &env, tools)
 		},
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
-			active = rec
 			run, err := s.runAgent(ctx, n, rec, env, d.work, turn, baseline, d.files)
 			baseline = run.sessionUsage
 			return run, err
@@ -306,8 +304,6 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return strings.ReplaceAll(report, "drafts", "follow-ups"), err
 		}
 	}
-	var handoverRun agentRun
-	var ranHandover bool
 	if o.authorRole() == config.RoleImplementer {
 		template := s.config().Templates[config.RoleImplementer]
 		// A result that breaks the template goes back for one repair, as one
@@ -316,15 +312,11 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return decodeImplementer(template, raw, o.authorDrafts())
 		}
 		r.refusalRound = true
-		r.handover = func(session string) (Need, bool, error) {
-			// runAgent checkpoints into this copy. Clone slices it can update
-			// before merging the handover's usage into the final attempt.
-			checkpoint := *active
-			checkpoint.Usage = slices.Clone(active.Usage)
-			checkpoint.OtherModels = slices.Clone(active.OtherModels)
-			turn := agentTurn{text: handoverBrief, resume: session, timeout: s.config().Limits.HandoverTimeout.Duration}
-			run, err := s.runAgent(ctx, n, &checkpoint, env, d.work, turn, baseline, d.files, template.Schema())
-			handoverRun, ranHandover = run, run.resume != "" || run.session != ""
+		r.handover = func(rec *Attempt) (Need, bool, error) {
+			// Checkpoint directly into the attempt that will be completed,
+			// including usage from any interrupted handover launch.
+			turn := agentTurn{text: handoverBrief, resume: rec.Session, timeout: s.config().Limits.HandoverTimeout.Duration}
+			run, err := s.runAgent(ctx, n, rec, env, d.work, turn, baseline, d.files, template.Schema())
 			if errors.Is(err, errSwitching) {
 				return Need{}, false, err
 			}
@@ -343,9 +335,6 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		Role: o.authorRole(), Profile: d.profile, EnvID: env.ID, Started: started, PlanStarted: o.planScope(), Resumed: d.resume != "",
 	}, first, d.resume)
 	rec := res.record
-	if ranHandover {
-		rec.addRun(handoverRun)
-	}
 	// Once a model has run, every way out records the attempt, so its spend
 	// counts and the attempt limit holds even when kindling's own step fails.
 	record := func(err error) error {

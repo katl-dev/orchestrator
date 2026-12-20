@@ -254,7 +254,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 
 // Rejects a format bump that strands older stores or rewrites their documents.
 func TestStoreUpgradesOlderFormats(t *testing.T) {
-	for _, old := range []int{1, 2, 3} {
+	for _, old := range []int{1, 2, 3, 4} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			testStoreUpgrade(t, old)
 		})
@@ -306,7 +306,7 @@ func testStoreUpgrade(t *testing.T, old int) {
 
 // Checking ownership only after committing the upgrade strands the old store.
 func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
-	for _, old := range []int{1, 2, 3} {
+	for _, old := range []int{1, 2, 3, 4} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			s, document := olderTestStore(t, old)
 			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)
@@ -375,7 +375,7 @@ func TestStoreRefusesNewerFormat(t *testing.T) {
 	if _, _, err := s.create("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("PRAGMA user_version = 5"); err != nil {
+	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", storeVersion+1)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.close(); err != nil {
@@ -384,11 +384,11 @@ func TestStoreRefusesNewerFormat(t *testing.T) {
 	if created, imported, err := s.create("o/r"); err != nil || created || imported != 0 {
 		t.Fatalf("create newer store = %t, %d documents, %v", created, imported, err)
 	}
-	if _, err := s.open("o/r"); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), "format 5") {
-		t.Fatalf("open newer store = %v, want error naming path and format 5", err)
+	if _, err := s.open("o/r"); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), fmt.Sprintf("format %d", storeVersion+1)) {
+		t.Fatalf("open newer store = %v, want error naming path and newer format", err)
 	}
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != storeVersion+1 {
 		t.Fatalf("format after refusal = %d, error = %v", version, err)
 	}
 }
@@ -540,6 +540,10 @@ func TestRunStateLockOpenFailure(t *testing.T) {
 // landed POST. A ledger that drops old records to fit the display loses spend.
 func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	f := newFixture(t)
+	// The synthetic ledger exceeds the ordinary fixture's spend allowance.
+	// Keep it below both lines so reconciliation only exercises display recovery.
+	f.s.config().Limits.RescopeAt.Ordinary = 1500
+	f.s.config().Limits.SpendCap.Ordinary = 2000
 	f.initStore()
 	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
 	attempts := make([]Attempt, 1200)

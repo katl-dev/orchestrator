@@ -107,7 +107,7 @@ func (s *Kindling) switchHalt() error {
 }
 
 func stopping(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || errors.Is(err, errSwitching)
+	return ctx.Err() != nil || errors.Is(err, errSwitching) || errors.Is(err, errSpendCap)
 }
 
 // rebuildAfterDrain checks once for changes that landed while jobs were finishing.

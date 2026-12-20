@@ -21,7 +21,8 @@ import (
 const (
 	// Bump the format whenever an older binary would drop a field on write.
 	// Version 4 protects the repository's spread review checkpoints.
-	storeVersion          = 4
+	// Version 5 protects the bound issue ceiling and grant purpose.
+	storeVersion          = 5
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -292,7 +293,7 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 		// The document schema needs no rewrite. A repeat sees the current
 		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
@@ -469,21 +470,24 @@ func (s *issueStore) open(repo string) ([]int, error) {
 // saveRunning replaces the checkpoint with the same attempt identity, so
 // later harness turns update the same entry even after a reload.
 func (s *issueStore) saveRunning(n int, a Attempt) error {
-	a.Outcome, a.Detail = "", ""
 	if n == windowJob {
+		a.Outcome, a.Detail = "", ""
 		return s.editSpread(func(d *spreadDocument) {
 			d.Pending.Attempt = &a
 			d.Pending.Raw = nil
 		})
 	}
-	return s.edit(n, func(d *issueDocument) {
-		i := slices.IndexFunc(d.Running, func(prior Attempt) bool { return prior.Started.Equal(a.Started) })
-		if i < 0 {
-			d.Running = append(d.Running, a)
-		} else {
-			d.Running[i] = a
-		}
-	})
+	return s.edit(n, func(d *issueDocument) { d.checkpoint(a) })
+}
+
+func (d *issueDocument) checkpoint(a Attempt) {
+	a.Outcome, a.Detail = "", ""
+	i := slices.IndexFunc(d.Running, func(prior Attempt) bool { return prior.Started.Equal(a.Started) })
+	if i < 0 {
+		d.Running = append(d.Running, a)
+	} else {
+		d.Running[i] = a
+	}
 }
 
 func readSpread(q querier) (spreadDocument, error) {
@@ -544,6 +548,9 @@ func (s *issueStore) completeAttempt(n int, a Attempt) (bool, error) {
 		}
 		d.removeRunning(a.Started)
 		d.Ledger.Attempts = append(d.Ledger.Attempts, a)
+		if a.Outcome == outcomeReleased {
+			d.Ledger.Ceiling = nil
+		}
 		d.showLedger(n)
 		return true
 	})
@@ -575,7 +582,7 @@ func (d *issueDocument) settle(n int, owned []time.Time, outcome, detail string)
 		}
 		a.Outcome, a.Detail = outcome, detail
 		if outcome == outcomeAbandoned {
-			a.Cost, a.Usage, a.OtherModels = 0, nil, nil
+			a.CostIncomplete = true
 			a.Session, a.SessionUsage = "", nil
 		}
 		d.Ledger.Attempts = append(d.Ledger.Attempts, a)

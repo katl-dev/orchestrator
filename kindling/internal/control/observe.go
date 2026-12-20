@@ -34,6 +34,50 @@ func (s *Kindling) recordedIssue(ctx context.Context, n int) (github.Issue, erro
 }
 
 func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
+	o, err := s.observeIssueState(ctx, v, doc)
+	if err != nil {
+		return o, err
+	}
+	// The spend class includes label marks even for designs and before a head exists.
+	risk := s.config().Risk.Label
+	risky := o.risk.risky() || risk != "" && (o.issue.HasLabel(risk) || o.pr != nil && o.pr.HasLabel(risk))
+	if !risky && o.pr != nil && o.pr.Merged && !o.design() {
+		risky, err = s.mergedSpendRisk(ctx, o)
+		if err != nil {
+			return o, err
+		}
+	}
+	o.spend, err = s.store.observeSpend(o.issue.Number, doc, s.config().Limits, risky)
+	return o, err
+}
+
+// A merged head no longer goes through reviewer selection. Its recorded
+// review and judge verdict still describe its risk, and its squash commit
+// retains the changed paths even after the branch has been deleted.
+func (s *Kindling) mergedSpendRisk(ctx context.Context, o observed) (bool, error) {
+	head := o.pr.Head.SHA
+	if o.review != nil && o.review.Risky && o.ledger.keptChange(head, o.review.Head) {
+		return true, nil
+	}
+	if _, enabled := s.config().Roles[config.RoleRiskJudge]; enabled && !o.spike() {
+		if mark, _ := o.ledger.judgedRisk(head, o.planScope()); mark != nil {
+			return true, nil
+		}
+	}
+	paths, merged := s.config().Risk.Paths, o.pr.MergeCommitSHA
+	if len(paths) == 0 || merged == "" {
+		return false, nil
+	}
+	if !s.ws.hasCommit(ctx, merged) {
+		if err := s.ws.sync(ctx); err != nil {
+			return false, err
+		}
+	}
+	changed, err := s.ws.branchChanges(ctx, merged+"^", merged, paths)
+	return len(changed) > 0, err
+}
+
+func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
 	o := observed{
 		issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer,
 		queueConfigured: s.config().Merge.Queue, defaultBranch: s.defaultBranch,
@@ -237,13 +281,11 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			}
 		}
 		if !o.design() {
+			o.risk.label = risk != "" && (o.issue.HasLabel(risk) || pr.HasLabel(risk))
 			if len(s.config().Risk.Paths) > 0 {
 				if o.risk.paths, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
 					return o, err
 				}
-			}
-			if label := s.config().Risk.Label; label != "" {
-				o.risk.label = o.issue.HasLabel(label) || pr.HasLabel(label)
 			}
 			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.risk.risky() && !o.spike() {
 				o.risk.judged, o.risk.unjudged = o.ledger.judgedRisk(pr.Head.SHA, o.planScope())

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -58,12 +59,13 @@ type observed struct {
 	openPRs         int
 	p0              bool
 	ledger          Ledger
-	reviews         []Review // every review of the PR, oldest first
-	review          *Review  // the latest applicable review, of whichever head
-	rereview        bool     // a diagnosed rejection needs a fresh review
-	plan            *Plan    // the plan in force, if its comment exists
-	replan          *Attempt // the latest accepted triage decision
-	latestReview    *Review  // prior review for triage and profile selection, regardless of plan
+	spend           issueSpend // includes the lower crossing for scope resolution
+	reviews         []Review   // every review of the PR, oldest first
+	review          *Review    // the latest applicable review, of whichever head
+	rereview        bool       // a diagnosed rejection needs a fresh review
+	plan            *Plan      // the plan in force, if its comment exists
+	replan          *Attempt   // the latest accepted triage decision
+	latestReview    *Review    // prior review for triage and profile selection, regardless of plan
 	ci              ciState
 	ciFailed        []github.Job // the failing Actions jobs, when ci is ciFailure
 	queueConfigured bool
@@ -306,6 +308,20 @@ func (o observed) waitsOnBlockers() bool {
 // only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
 func derive(o observed, limits config.Limits) action {
+	act := deriveNext(o, limits)
+	if o.spend.outcome == issues.AtCap {
+		switch act.kind {
+		case actNone, actRecordHold, actRelease, actOpenPR, actUnblock:
+			// Respect existing holds and finish delivery and recorded unblock
+			// decisions before raising a spend hold.
+		default:
+			return o.spend.hold()
+		}
+	}
+	return act
+}
+
+func deriveNext(o observed, limits config.Limits) action {
 	o.ledger = o.ledger.withoutSpentDiagnosis()
 	closure, assessment := o.pendingClosure()
 	switch {

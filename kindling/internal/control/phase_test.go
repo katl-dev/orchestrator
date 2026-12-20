@@ -9,15 +9,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
-var testLimits = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3}
+// Most state machine fixtures use artificial prices and test other limits.
+var testLimits = config.Limits{
+	Rounds: 3, Attempts: 3, ReviewRounds: 3,
+	RescopeAt: issues.DollarsByRisk{Ordinary: 500, Risky: 500},
+	SpendCap:  issues.DollarsByRisk{Ordinary: 1000, Risky: 1000},
+}
 
 // withTriage lets a stop go to the triager instead of the maintainer.
-var withTriage = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3, Triages: 2}
+var withTriage = func() config.Limits {
+	limits := testLimits
+	limits.Triages = 2
+	return limits
+}()
 
 // Reject an action constant without a name, or two sharing a name.
 func TestActionKindNames(t *testing.T) {

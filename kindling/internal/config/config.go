@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	rolefiles "github.com/katl-dev/orchestrator/kindling/roles"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -168,10 +169,12 @@ func (a Architecture) Classify(path string) spread.Class {
 }
 
 type Limits struct {
-	Reloads         int      `toml:"reloads"`
-	HandoverTimeout Duration `toml:"handover_timeout"`
-	Rounds          int      `toml:"rounds"`   // check and fix rounds within one attempt
-	Attempts        int      `toml:"attempts"` // base author or planner allowance between releases
+	RescopeAt       issues.DollarsByRisk `toml:"rescope_at"`
+	SpendCap        issues.DollarsByRisk `toml:"spend_cap"`
+	Reloads         int                  `toml:"reloads"`
+	HandoverTimeout Duration             `toml:"handover_timeout"`
+	Rounds          int                  `toml:"rounds"`   // check and fix rounds within one attempt
+	Attempts        int                  `toml:"attempts"` // base author or planner allowance between releases
 	// ReviewRounds is how many reviews may ask for changes before the issue
 	// goes to triage instead of the implementer trying again.
 	ReviewRounds   int      `toml:"review_rounds"`
@@ -242,11 +245,12 @@ func (d *Duration) UnmarshalText(b []byte) error {
 // Load reads and validates the file. caps holds the capabilities of each
 // harness kindling has an adapter for.
 func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
+	issueLimits := issues.DefaultIssueLimits()
 	c := &Config{
 		Path:         path,
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3},
+		Limits:       Limits{RescopeAt: issueLimits.RescopeAt, SpendCap: issueLimits.SpendCap, Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3},
 		Architecture: Architecture{MinAdded: 1, Marker: "Deliberate duplication:"},
 		Spread:       spread.Defaults(),
 		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
@@ -509,6 +513,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if !info.IsDir() {
 			return fmt.Errorf("references.%q: %q is not a directory", name, p)
 		}
+	}
+	if err := (issues.IssueLimits{RescopeAt: c.Limits.RescopeAt, SpendCap: c.Limits.SpendCap}).Validate(); err != nil {
+		return fmt.Errorf("limits.%w", err)
 	}
 	if c.Limits.Reloads < 0 {
 		return fmt.Errorf("limits.reloads must not be negative")

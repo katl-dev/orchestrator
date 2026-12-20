@@ -182,11 +182,13 @@ A drain for a newer build stops jobs before their next turn or check
 
 A second signal cancels the jobs and kills each child's process group. Kindling
 records each interrupted attempt as `stopped` with the spend its harness
-reported. A stopped attempt consumes no allowance. Children run in their own
+reported. An operator stop consumes no attempt allowance, but its recorded
+cost counts toward the spend allowance. Children run in their own
 process groups, so a terminal's Ctrl+C reaches kindling alone.
 
 After a crash, startup records each attempt still running in the store as
-`abandoned`. Its spend is unknown and it counts as a harness failure. The same
+`abandoned`. Its checkpointed spend is retained and marked incomplete, and
+it counts as a harness failure. The same
 applies if a cancelled job cannot unwind within the shutdown grace period or
 its local write leaves the running record in place. If the store is lost,
 follow the backup and restore procedure below.
@@ -266,7 +268,7 @@ sqlite3 -readonly kindling.db 'SELECT document FROM issues WHERE number = 7' | j
 
 If Kindling reports a failed integrity check, restore the database from backup.
 If you have no backup, run Kindling against a fresh state directory.
-Every issue gets fresh attempt and triage allowances. Kindling plans open
+Every issue gets fresh attempt, triage and spend allowances. Kindling plans open
 issues without a pull request again and repeats reviews. Holds survive
 through the `kindling/action-needed` label. An open
 pull request whose writer is missing from the store can get a reviewer from
@@ -275,11 +277,28 @@ those pull requests before restarting so Kindling works their issues again. If
 a merged design lost its draft records, Kindling makes the issue Action needed.
 File the work manually using the drafts displayed on the issue.
 
-Spend is reported, never enforced. Each attempt's cost, priced from the
-harness's token usage and the configured model prices, is in the `attempt
-ended` log line and the issue's ledger comment, and `status` totals it per
-issue and across the issues kindling has seen since it started. The limits
-that stop work are the attempt, round and runtime limits.
+Each attempt's cost, priced from the harness's token usage and the configured
+model prices, is in the `attempt ended` log line and the issue's ledger comment,
+and `status` totals it per issue and across the issues kindling has seen since
+it started. The issue's spend allowance uses all recorded charges since its
+last maintainer release, including interrupted attempts' known costs. It counts
+every role, including diagnosis. Price edits affect future usage only.
+
+`limits.rescope_at` defaults to $5 for ordinary work and $10 for risky work.
+Kindling fixes the ceiling and its risk class at the first grant in the
+allowance (or the first observation of an existing unbound ledger).
+`limits.spend_cap` defaults to $20 and $40, selected by the issue's risk label
+before a pull request and the current head's risk marks thereafter. The label
+`risk.label` selects the risky ceiling at binding and the risky spend cap for
+every issue, including designs and spikes. Design changes still skip review,
+and other marked heads use the risky-change reviewer. The lower crossing is
+available for scope resolution. At the outer cap Kindling lets the bounded
+attempt already in flight settle, grants no further attempt,
+including diagnosis, and raises Action needed for spend. Removing the hold
+starts a fresh allowance. A replan, closed blocker or landed split preserves
+the fixed ceiling and all recorded charges. A restored database counts only
+the records it contains. A fresh database starts with fresh spend allowances,
+and existing GitHub holds still apply.
 
 Kindling selects ordinary work with all of `issues.labels`. The example
 selects `kind/task`. An open `issues.design_label` issue (`kind/design`) is
@@ -756,7 +775,8 @@ other condition makes the update due, kindling defers the switch.
    their attempt was already interrupted by an earlier switch. Read-only
    children, checks and GitHub writes finish and their results are recorded.
    A job that reaches another turn or check suspends there, keeping the
-   attempt's reported spend and consuming no allowance. The next process
+   attempt's reported spend against the spend cap without consuming an
+   additional attempt. The next process
    resumes in the retained worktree. An interrupted round continues in a
    fresh session, while a completed turn continues with its pending check or
    finished result. If the worktree or branch head no longer matches, it

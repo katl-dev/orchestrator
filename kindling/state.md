@@ -35,6 +35,12 @@ Kindling commits each write in one transaction, including settlement of all inte
 
 Existing issue documents retain their recorded roles and outcomes. The ledger reads a planner recorded as the architect, a designer recorded as the implementer, and the retired stuck hold. Older usage records retain their recorded spend and session baseline.
 
+Store format 5 protects the grant purpose and the fixed ceiling from older
+writers. Upgrading preserves the existing documents. The first grant binds
+the ceiling dollars and risk class in the same write as its running record.
+An existing allowance without a ceiling binds it on observation. Release
+clears that binding. The outer cap is selected from the current risk class.
+
 The store belongs to one repository. A second machine with its own store would work the same issues with fresh allowances, so moving Kindling to another machine means moving the store. `run` refuses a repository or format mismatch. After a repository rename, stop Kindling and use `sqlite3` on `kindling.db` to update `store.repository` to the new owner and repository name. Update the repository configuration to match before restarting.
 
 ## Where each piece lives
@@ -75,7 +81,15 @@ The hold's two states are confused in one window. When kindling stops after addi
 
 The drafts in force when a head merges are those of the attempt recorded as writing that head, following the rebases that rewrote it, together with the follow-ups of the fixer attempts recorded on that change; a later attempt that never wrote the merged head contributes nothing. When no recorded attempt wrote the merged head, as after a store restored from an older backup, a design is Action needed rather than filed from an earlier attempt's drafts, and another issue files the follow-ups of the last review of the merged head and is Action needed only if a recorded attempt on it returned follow-ups, naming them for the maintainer to file or drop.
 
-An attempt is recorded when it starts. A second signal cancels the jobs while kindling is still running, so each attempt it cuts short is recorded as stopped: an operator's stop, which counts toward no limit, with the spend its harness reported until then. When kindling starts, an attempt still recorded as running was cut short by an exit that recorded nothing, such as a crash or a lost machine. It is ended as `abandoned`, with the spend unknown. Ordinary attempts count toward the harness-failure limit, so a recurring crash ends the attempts. Kindling drops the nits of an abandoned nit attempt on the next pass. An abandoned attempt did not end done, so its session is never resumed, and no later attempt is priced against its unknown usage.
+An attempt is recorded when it starts. A second signal cancels the jobs while kindling is still running, so each attempt it cuts short is recorded as stopped: an operator's stop, which counts toward the spend cap with the spend its harness reported until then. When kindling starts, an attempt still recorded as running was cut short by an exit that recorded no outcome, such as a crash or a lost machine. It is ended as `abandoned`, with any checkpointed costs and usage retained and the spend marked incomplete. Ordinary attempts count toward the harness-failure limit, so a recurring crash ends the attempts. Kindling drops the nits of an abandoned nit attempt on the next pass. An abandoned attempt did not end done, so its session is never resumed, and no later attempt is priced against its unknown usage.
+
+The issue's spend is derived from attempt costs since the last release,
+including known running and suspended costs. Each identity moves between the
+running record, suspended round and final ledger exactly once. The sum uses
+recorded costs prior to display rounding. It is unaffected by plan or triage
+allowances and does not read streams, current prices or GitHub ledger comments.
+Reaching the cap prevents another grant and records a spend hold using the
+same statement and label machinery as other holds.
 
 ## Restart and loss
 
@@ -85,4 +99,6 @@ If the worktree is gone, its commit or the observed branch head has changed, or 
 
 Restore a lost store from a backup of `kindling.db` and its WAL file if one was present. A restored store lacks what happened since the backup, and kindling settles that as it settles any stop: records that wait on a side effect are completed from GitHub, attempts that ran since the backup are not counted, their spend is missing from the totals, and the drafts of a head merged since then follow the rule for a head no recorded attempt wrote. That loss is accepted, and nothing guards against it.
 
-When no backup exists, `run` creates an empty store and kindling starts again. Every issue then starts with a fresh attempt and triage allowance. A pull request's head has no recorded writer, so it is reviewed by the first reviewer profile, as with any head whose writer is unknown, and that review may come from the same family as the model that wrote the head: the reviewer's independence is lost for every pull request open at the loss, and the operator who wants it kept closes those pull requests so their issues are worked again. Open issues without a pull request are planned again, and reviews are redone. A design merged with no drafts in the store is Action needed, and the operator files its drafts from the comments, which still show them. Holds survive, because `kindling/action-needed` is a label.
+If a non-spend hold is raised and released while a round is suspended, the round's cost counts toward the new allowance when adopted after release.
+
+When no backup exists, `run` creates an empty store and kindling starts again. Every issue then starts with fresh attempt, triage and spend allowances. A pull request's head has no recorded writer, so it is reviewed by the first reviewer profile, as with any head whose writer is unknown, and that review may come from the same family as the model that wrote the head: the reviewer's independence is lost for every pull request open at the loss, and the operator who wants it kept closes those pull requests so their issues are worked again. Open issues without a pull request are planned again, and reviews are redone. A design merged with no drafts in the store is Action needed, and the operator files its drafts from the comments, which still show them. Holds survive, because `kindling/action-needed` is a label.
