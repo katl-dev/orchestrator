@@ -230,6 +230,66 @@ func TestMirrorLabelsInterruptedWrite(t *testing.T) {
 	}
 }
 
+// Reject trusting the copy record as evidence of who added a label after an
+// interrupted write.
+func TestMirrorLabelsKeepsMaintainerAddAfterFailedAdd(t *testing.T) {
+	f := newFixture(t, "area/x")
+	f.addOpenPR()
+	f.edit(func(st *ghState) {
+		st.CIStatus = "in_progress"
+		st.FailOn = "POST issues/70/labels"
+	})
+	if err := f.reconcile(); err == nil {
+		t.Fatal("expected failed label write")
+	}
+	if f.state().PR.HasLabel("area/x") {
+		t.Fatal("failed write added the label")
+	}
+	if got := f.document().PullRequests[70].Labels; !slices.Equal(got, []string{"area/x"}) {
+		t.Fatalf("copy record after failed add = %v", got)
+	}
+	f.edit(func(st *ghState) { st.addPRLabel("area/x", "maintainer") })
+	f.must()
+	f.removeLabel("area/x")
+	f.must()
+	if !f.state().PR.HasLabel("area/x") {
+		t.Fatal("maintainer label was removed")
+	}
+	if got := f.document().PullRequests[70].Labels; len(got) != 0 {
+		t.Fatalf("copy record after preserving maintainer label = %v", got)
+	}
+}
+
+// Reject checking for any prior kindling add, or discarding copy records when
+// the event history is temporarily unavailable.
+func TestMirrorLabelsChecksLatestAddAfterEventReadFailure(t *testing.T) {
+	f := newFixture(t, "area/x", "area/y")
+	f.addOpenPR()
+	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
+	f.must()
+	f.removePRLabel("area/x")
+	f.edit(func(st *ghState) { st.addPRLabel("area/x", "maintainer") })
+	f.removeLabel("area/x")
+	f.removeLabel("area/y")
+	f.edit(func(st *ghState) { st.FailOn = "GET issues/70/events" })
+	if err := f.reconcile(); err == nil {
+		t.Fatal("expected failed event read")
+	}
+	if pr := f.state().PR; !pr.HasLabel("area/x") || !pr.HasLabel("area/y") {
+		t.Fatal("label removed without event history")
+	}
+	if got := f.document().PullRequests[70].Labels; !slices.Equal(got, []string{"area/x", "area/y"}) {
+		t.Fatalf("copy records after failed event read = %v", got)
+	}
+	f.must()
+	if pr := f.state().PR; !pr.HasLabel("area/x") || pr.HasLabel("area/y") {
+		t.Fatalf("PR labels after event read retry = %v", f.prLabels())
+	}
+	if got := f.document().PullRequests[70].Labels; len(got) != 0 {
+		t.Fatalf("copy records after event read retry = %v", got)
+	}
+}
+
 // Neither a hold on the issue nor one on the pull request permits mirroring.
 func TestMirrorLabelsHeld(t *testing.T) {
 	for _, onIssue := range []bool{false, true} {

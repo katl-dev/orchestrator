@@ -852,6 +852,17 @@ func (c *Client) Comments(ctx context.Context, n int) ([]Comment, error) {
 	return list[Comment](ctx, c, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", c.Repo, n))
 }
 
+type IssueEvent struct {
+	Event     string    `json:"event"`
+	Actor     User      `json:"actor"`
+	Label     Label     `json:"label"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (c *Client) IssueEvents(ctx context.Context, n int) ([]IssueEvent, error) {
+	return list[IssueEvent](ctx, c, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100", c.Repo, n))
+}
+
 type Review struct {
 	ID          int64     `json:"id"`
 	User        User      `json:"user"`
