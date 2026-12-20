@@ -335,7 +335,7 @@ A row the control plane has not yet answered for, as before the first sync after
 | --- | --- |
 | Each sync lists the work items the runner holds, and the answer names those released | Chosen, for the reasons above |
 | The answer carries an unprompted `released` list when an item closes | Rejected. A runner that is offline at that moment misses it unless the list is repeated, and repeating it until every runner has heard means tracking which runners hold each item, which the chosen form gets from the request |
-| The runner reads the issue's state from GitHub | Rejected. It gives the runner a GitHub read dependency and a credential to hold for it, and GitHub's state is not what decides closure: the phase is, which counts a merged pull request as done ([control-plane.md](control-plane.md#phase)) |
+| The runner reads the issue's state from GitHub | Rejected. It gives the runner a GitHub read dependency and a credential to hold for it. The control plane knows the [phase](control-plane.md#phase), including whether a merged report still needs grooming |
 | Release the directory when the item's last attempt row is acknowledged | Rejected. It removes an open item's worktree, build outputs and cache between attempts, so each fix round on katl starts its image builds and gates cold, the cost the evidence above measured |
 
 The runner's side depends only on the answer's form, so it is built and tested against a fake control plane that names released items. The control plane can give the real answer once WorkItems have a phase.

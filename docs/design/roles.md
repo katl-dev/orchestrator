@@ -282,7 +282,7 @@ The checker's profile is read the same way for escaped defects, counted against 
 | Reviewer | The author of the head | Its approval is what merges the change |
 | Risky-change reviewer | The author of the head | The same, on the changes that are hardest to undo |
 | Architecture reviewer | The author of the head | Its `leave` lets a duplicate merge as a recorded, deliberate choice ([delivery.md](delivery.md#what-code-does-with-it)) |
-| Spike reviewer | The Investigator | Its approval files the follow-ups and releases the spike's dependants ([issues.md](issues.md#review)) |
+| Spike reviewer | The Investigator | Its approval lets the report merge. [Grooming](issues.md#grooming) uses the follow-ups reviewed with that report to decide what each dependant waits for |
 | Checker | The author of the head | Its verification decides each finding's disposition, and so whether the change merges ([delivery.md](delivery.md#the-checker)) |
 | Re-checker | The resolver or fixer that wrote the head | `holds` lets the head merge on an earlier review. When the rebase kept the change, the interdiff is empty and any profile can see it. When the fixer changed code, the re-checker is the only model that judges that code |
 
@@ -323,7 +323,7 @@ The same profile makes the nits of an approving review ([delivery.md](delivery.m
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
 | Design proposer | [Profiles](#profiles) | WorkItem, for a design issue that blocks selected work | A short proposal and the unknowns that would change it |
-| Designer | [Profiles](#profiles) | WorkItem, once the proposals are in and their spikes have merged, or read-only when triage recommends closing an obsolete issue | For a design, a documentation change and the tracker changes it makes, or `settled` with where the designs already decide it. For closure, `close` with the requirement account, integrated replacement bodies and drafts, `stands` with the reason, or `unsure` with the gap |
+| Designer | [Profiles](#profiles) | WorkItem, once the proposals are in and the spikes and any follow-ups blocking the design have closed, or read-only when triage recommends closing an obsolete issue | For a design, a documentation change and the tracker changes it makes, or `settled` with where the designs already decide it. For closure, `close` with the requirement account, integrated replacement bodies and drafts, `stands` with the reason, or `unsure` with the gap |
 | Investigator | [Profiles](#profiles) | WorkItem, for a spike that blocks selected work | A report under `docs/spikes/`, `answered` or `inconclusive`, and up to five typed follow-ups that name which of the spike's dependants wait for each |
 | Spike reviewer | [Profiles](#profiles), preferably from another family than the Investigator's | Review, for an Investigator's report | Verdict against the spike criteria, on the report and its follow-ups together |
 | Triager | [Profiles](#profiles) | WorkItem, when the controller cannot link a `prerequisite` need, an attempt stops on a `design` need or a limit is spent | Checks the issue against its linked work, the tracker and the current default branch, then returns `retry`, `existing`, `task`, `design`, `maintainer`, `change`, `redo`, `split` or `close_issue`. A close finding carries the reason and evidence. Replans carry guidance, a replacement issue body and a disposition when a pull request is open ([template](../../roles/triager.md)) |
