@@ -2,11 +2,14 @@ package workitem
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -138,6 +141,89 @@ func TestEvidenceRecoversLostCreateAfterHeadMove(t *testing.T) {
 	comments := f.repo.prComments[pr.Number]
 	if len(comments) != 2 || comments[0] != first || comments[1] != second || f.repo.creates != 2 || f.repo.commentReads != 1 {
 		t.Fatalf("publication after returning to unresolved head = %+v, %d creates, %d lookups", comments, f.repo.creates, f.repo.commentReads)
+	}
+}
+
+// Rejects abandoning an unresolved create when the head changes, including
+// when the current head has no CI evidence to publish.
+func TestEvidenceCompletesCreateAfterHeadMove(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	pr := &f.repo.prs[0]
+	pr.HeadOID = initialGateHead
+	const url = "https://example.test/check/45"
+	f.repo.checkRuns = []github.MergeCheckRun{{ID: 45, Name: "CI", AppSlug: "github-actions", Conclusion: "success", URL: url}}
+	f.repo.createCommentErr = context.DeadlineExceeded
+	f.pass()
+	if f.repo.creates != 1 || len(f.repo.prComments[pr.Number]) != 0 {
+		t.Fatal("expected an ambiguous create that did not land")
+	}
+
+	pr.HeadOID = firstGateHead
+	f.repo.createCommentErr = nil
+	f.repo.checkRuns = nil
+	f.repo.checkErr = context.DeadlineExceeded
+	for range 5 {
+		f.now = f.now.Add(5 * time.Minute)
+		// The current head's check lookup fails, so it has no reportable gates.
+		// Evidence publication must still advance the previous head.
+		if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, f.repo.checkErr) {
+			t.Fatalf("expected current head's check error, got %v", err)
+		}
+	}
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 1 || f.repo.creates != 2 {
+		t.Fatalf("superseded publication = %+v, %d creates", comments, f.repo.creates)
+	}
+	assertEvidence(t, comments[0], pr.Number, initialGateHead, "`ci` (`CI`): pass (`success`)", "[check run]("+url+")")
+}
+
+// Rejects dropping the watch when the repeated create's head is superseded,
+// or ignoring a current head's checkpoint during an earlier head's lookup.
+func TestEvidenceWatchSurvivesHeadMove(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	pr := &f.repo.prs[0]
+	pr.HeadOID = initialGateHead
+	f.repo.createCommentErr = context.DeadlineExceeded
+	f.pass()
+	f.repo.createCommentErr = nil
+	for range 5 {
+		f.now = f.now.Add(5 * time.Minute)
+		f.pass()
+	}
+	_, item := f.phase(WaitChecks)
+	if item.Checks.Evidence.RepeatedAt.IsZero() || !item.Checks.Evidence.Watching(f.now) {
+		t.Fatalf("expected a repeated create under watch, got %+v", item.Checks.Evidence)
+	}
+	first := f.repo.prComments[pr.Number][0]
+
+	pr.HeadOID = firstGateHead
+	f.pass()
+	second := f.repo.prComments[pr.Number][1]
+	late := github.Comment{ID: 201, Body: first.Body, Author: first.Author}
+	f.repo.prComments[pr.Number] = append(f.repo.prComments[pr.Number], late,
+		github.Comment{ID: 202, Body: second.Body, Author: second.Author})
+	f.now = f.now.Add(5 * time.Minute)
+	f.pass()
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 2 || comments[0] != first || comments[1] != second || f.repo.deletes != 2 {
+		t.Fatalf("stray retirement = %+v, %d deletes", comments, f.repo.deletes)
+	}
+	events, err := f.store.Events(t.Context(), f.key)
+	if err != nil || !slices.ContainsFunc(events, func(e controlplane.Event) bool {
+		return strings.HasPrefix(e.Cause, "stray evidence comment 201 retired ")
+	}) {
+		t.Fatalf("missing stray retirement event: %+v (error %v)", events, err)
+	}
+
+	reads := f.repo.commentReads
+	f.now = f.now.Add(time.Hour)
+	f.pass()
+	f.now = f.now.Add(5 * time.Minute)
+	f.pass()
+	if f.repo.commentReads != reads {
+		t.Fatal("expired watch made further comment reads")
 	}
 }
 

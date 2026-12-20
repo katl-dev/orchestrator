@@ -59,13 +59,17 @@ func (item *itemRecord) observeCheckHead(pr *PRFact, now time.Time) bool {
 		if checks.Head == pr.Head && checks.PR == pr.Number && !checks.FirstObservedAt.IsZero() {
 			return false
 		}
-		// Keep even unresolved intents when a head is superseded. A later
-		// observation of that key must resume the same publication.
+		// Keep the final evidence and publication intent of a superseded head
+		// so its publication can finish even if that head never returns.
 		if !checks.Evidence.IntentAt.IsZero() {
 			if item.PreviousEvidence == nil {
-				item.PreviousEvidence = make(map[string]evidencePublication)
+				item.PreviousEvidence = make(map[string]previousEvidence)
 			}
-			item.PreviousEvidence[evidenceKey(*checks)] = checks.evidencePublication
+			item.PreviousEvidence[evidenceKey(*checks)] = previousEvidence{
+				evidencePublication: checks.evidencePublication,
+				PR:                  checks.PR,
+				Body:                renderEvidence(*checks),
+			}
 		}
 		previous = checks.FirstObservedAt
 	}
@@ -77,7 +81,7 @@ func (item *itemRecord) observeCheckHead(pr *PRFact, now time.Time) bool {
 	// The publication key includes the PR, but the head's clock does not.
 	item.Checks.PR = pr.Number
 	key := evidenceKey(*item.Checks)
-	item.Checks.evidencePublication = item.PreviousEvidence[key]
+	item.Checks.evidencePublication = item.PreviousEvidence[key].evidencePublication
 	delete(item.PreviousEvidence, key)
 	return true
 }
