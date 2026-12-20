@@ -103,23 +103,36 @@ func (r *Runner) attemptResultContext(a *attempt) (roles.Context, error) {
 }
 
 // Deliberate duplication: agent/standalone/attempt.go's openReviewerContext
-// reads lines with the same semantics. Join these when standalone and the
-// runner share an attempt context.
+// reads lines with the same semantics, refusing non-regular files. Join these
+// when standalone and the runner share an attempt context.
 func checkoutHeadLine(dir string) func(string, int) (string, bool) {
 	files := make(map[string][]string)
 	return func(path string, n int) (string, bool) {
 		lines, cached := files[path]
 		if !cached {
+			// Cache unreadable paths as having no lines, too.
+			files[path] = nil
 			root, err := os.OpenRoot(dir)
-			if err == nil {
-				content, err := root.ReadFile(path)
-				_ = root.Close()
-				if err == nil {
-					for line := range strings.SplitAfterSeq(string(content), "\n") {
-						if line != "" {
-							lines = append(lines, strings.TrimSuffix(line, "\n"))
-						}
-					}
+			if err != nil {
+				return "", false
+			}
+			defer func() { _ = root.Close() }()
+			// Open through the root to confine the path, which openRegularFile cannot do.
+			file, err := root.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+			if err != nil {
+				return "", false
+			}
+			defer func() { _ = file.Close() }()
+			if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+				return "", false
+			}
+			content, err := io.ReadAll(file)
+			if err != nil {
+				return "", false
+			}
+			for line := range strings.SplitAfterSeq(string(content), "\n") {
+				if line != "" {
+					lines = append(lines, strings.TrimSuffix(line, "\n"))
 				}
 			}
 			files[path] = lines
