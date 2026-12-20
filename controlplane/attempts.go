@@ -29,7 +29,9 @@ type Grant struct {
 	// InitialBranchHead overrides the first branch compare when the checkout
 	// starts from the default branch. An empty value expects an absent ref.
 	InitialBranchHead *string `json:"initial_branch_head,omitempty"`
-	// BriefPR and BriefPRHead identify the open pull request shown to a triager.
+	// JourneyRequestGeneration identifies work on a missing spec, separate from delivery.
+	JourneyRequestGeneration int64 `json:"journey_request_generation,omitempty"`
+	// BriefPR and BriefPRHead identify the pull request shown in the brief.
 	// They are fixed with the grant even when the pull request changes later.
 	BriefPR      int                    `json:"brief_pr,omitempty"`
 	BriefPRHead  string                 `json:"brief_pr_head,omitempty"`

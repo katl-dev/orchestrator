@@ -86,9 +86,11 @@ func carryPathError(err error) error {
 	return err
 }
 
-func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issue int, pr PRFact, attempts []controlplane.AttemptRecord, gates map[string]target.Gate, configCommit string, observation *checkObservation) (time.Duration, error) {
+// runnerGates reports when it has finished dispatching and publishing the
+// runner gates, so a different step may use the WorkItem's lease demand.
+func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issue int, pr PRFact, attempts []controlplane.AttemptRecord, gates map[string]target.Gate, configCommit string, observation *checkObservation) (time.Duration, bool, error) {
 	if pr.BaseOID == "" {
-		return 0, fmt.Errorf("pull request #%d lacks a base commit for runner gates", pr.Number)
+		return 0, false, fmt.Errorf("pull request #%d lacks a base commit for runner gates", pr.Number)
 	}
 	type wantedCheck struct {
 		row    gateCheck
@@ -102,7 +104,7 @@ func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issu
 		gate := gates[name]
 		check, err := r.loadGateCheck(ctx, item, pr.Head, name)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if result, ok := gateResultOnHead(observation.gateResults, check, pr, name, gate); ok {
 			checkPR := check.PR
@@ -115,7 +117,7 @@ func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issu
 		if gate.Paths != nil && !observation.changed.Truncated {
 			result, err := r.carryGate(ctx, item, pr, name, gate, observation)
 			if err != nil {
-				return 0, err
+				return 0, false, err
 			}
 			if result.AttemptID != "" {
 				checks = append(checks, wantedCheck{check, result, pr.Number})
@@ -133,7 +135,7 @@ func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issu
 	for _, check := range checks {
 		progress, err := r.keepGateCheck(ctx, check.row, check.pr, pr.Head, check.result.Name, check.result.AttemptID, check.pr == pr.Number)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if progress.After > 0 {
 			wait = min(wait, progress.After)
@@ -141,21 +143,21 @@ func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issu
 		publishing = publishing || !progress.Done
 	}
 	if publishing || next == "" {
-		return wait, nil
+		return wait, !publishing, nil
 	}
 	if delay := gateRetryDelay(r.now(), attempts, pr.Head, next); delay > 0 {
-		return min(wait, delay), nil
+		return min(wait, delay), false, nil
 	}
 	if nextCheck.PR != pr.Number {
 		// Capture the PR before leasing so settlement can still identify it
 		// when the PR moves or is replaced during a run.
 		nextCheck.PR, nextCheck.AttemptID = pr.Number, ""
 		if err := nextCheck.save(ctx, r.store, ""); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	// Want replaces demand by WorkItem, and Sync consumes the generation once.
-	return wait, r.leases.Want(controlplane.Job{
+	return wait, false, r.leases.Want(controlplane.Job{
 		Generation: nextGeneration(attempts),
 		Grant:      controlplane.Grant{WorkItem: item.ID, Charged: []int{issue}, StartHead: pr.Head, Inputs: controlplane.LeaseInputs{KindInputs: controlplane.GateWant{Name: next, ConfigCommit: configCommit, Base: pr.BaseOID}}},
 	})

@@ -157,6 +157,10 @@ func (g *fakeRepository) RefreshPR(_ context.Context, number int) (github.PR, er
 	return github.PR{}, github.ErrNotFound
 }
 
+func (g *fakeRepository) PR(ctx context.Context, number int) (github.PR, error) {
+	return g.RefreshPR(ctx, number)
+}
+
 func (*fakeRepository) DefaultBranch(context.Context) (string, error) {
 	return "trunk", nil
 }

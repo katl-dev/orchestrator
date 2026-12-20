@@ -24,19 +24,11 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 	if err != nil {
 		return false, 0, err
 	}
-	var moved bool
-	var commit string
-	// Pushes are ordered by number, so the last moved push is the published head.
-	for _, push := range pushes {
-		if push.Kind == controlplane.PushPassing && push.Outcome == controlplane.PushPending {
-			return false, 0, nil
-		}
-		if push.Outcome == controlplane.PushMoved {
-			moved = true
-			commit = push.Commit
-		}
+	commit, pending := deliveryPushHead(pushes)
+	if pending {
+		return false, 0, nil
 	}
-	if !moved {
+	if commit == "" {
 		return true, 0, nil
 	}
 
@@ -126,7 +118,36 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		return false, interval, r.saveItemProgress(ctx, key, &row, item)
 	}
 	err = RecordPullRequestText(ctx, r.store, issue, number, title, body)
+	if err != nil {
+		return false, 0, err
+	}
+	var result struct {
+		Journey *roles.JourneySpec `json:"journey"`
+	}
+	// deliveryMessage has validated the result and the passing push has
+	// been published. The generation checkpoint makes a replay harmless.
+	if err := json.Unmarshal(attempt.Result, &result); err != nil {
+		return false, 0, err
+	}
+	if result.Journey != nil {
+		err = recordItemResult(ctx, r.store, issue, fmt.Sprintf("delivery-journey:%d", attempt.Generation), func(item *itemRecord) {
+			item.selectJourney(attempt.Generation, commit, result.Journey)
+		})
+	}
 	return err == nil, 0, err
+}
+
+// Pushes are ordered by number, so the last moved push is the published head.
+func deliveryPushHead(pushes []controlplane.PushRecord) (head string, pending bool) {
+	for _, push := range pushes {
+		if push.Kind == controlplane.PushPassing && push.Outcome == controlplane.PushPending {
+			return "", true
+		}
+		if push.Outcome == controlplane.PushMoved {
+			head = push.Commit
+		}
+	}
+	return head, false
 }
 
 func (r reconciler) labelOpenedPullRequest(ctx context.Context, key controlplane.Key, attempt string, pr github.PR, commit string) error {

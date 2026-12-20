@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 type Plan struct {
@@ -21,6 +22,7 @@ type Plan struct {
 	Head       string             `json:"head"`
 	Text       string             `json:"text"`
 	Risk       []PlanRisk         `json:"risk"`
+	Journey    *roles.JourneySpec `json:"journey,omitempty"`
 	Post       github.KeyedCreate `json:"post"`
 }
 
@@ -42,22 +44,63 @@ type triageDecision struct {
 }
 
 type itemRecord struct {
-	Issue           int                           `json:"issue"`
-	Plans           []Plan                        `json:"plans,omitempty"`
-	TriageDecisions []triageDecision              `json:"triage_decisions,omitempty"`
-	NextRole        string                        `json:"next_role,omitempty"`
-	ClosedObserved  bool                          `json:"closed_observed,omitempty"`
-	PublishedText   *queue.Text                   `json:"published_text,omitempty"`
-	Checks          *headChecks                   `json:"checks,omitempty"`
-	Opens           map[string]github.KeyedCreate `json:"opens,omitempty"`
-	TextEdit        *textEdit                     `json:"text_edit,omitempty"`
+	Issue           int              `json:"issue"`
+	Plans           []Plan           `json:"plans,omitempty"`
+	TriageDecisions []triageDecision `json:"triage_decisions,omitempty"`
+	NextRole        string           `json:"next_role,omitempty"`
+	ClosedObserved  bool             `json:"closed_observed,omitempty"`
+	// ClosedMergedPR is the merged PR observed at issue closure, or zero
+	// when none was observed. Nil means the observation has not been recorded.
+	ClosedMergedPR *int                          `json:"closed_merged_pr,omitempty"`
+	PublishedText  *queue.Text                   `json:"published_text,omitempty"`
+	Checks         *headChecks                   `json:"checks,omitempty"`
+	Opens          map[string]github.KeyedCreate `json:"opens,omitempty"`
+	TextEdit       *textEdit                     `json:"text_edit,omitempty"`
 	// PreviousEvidence holds publication state by PR/head key, excluding Checks' current key.
 	// Entries keep the rendered body while publication or stray retirement is outstanding.
 	PreviousEvidence map[string]previousEvidence `json:"previous_evidence,omitempty"`
 	OpenLabelled     map[string]bool             `json:"open_labelled,omitempty"`
 	OpenLabels       map[string][]string         `json:"open_labels,omitempty"`
 	// JourneyRequired is a change-wide requirement, independent of the head or current labels.
-	JourneyRequired bool `json:"journey_required,omitempty"`
+	JourneyRequired bool              `json:"journey_required,omitempty"`
+	Journey         *journeySelection `json:"journey,omitempty"`
+	JourneyRequest  *journeyRequest   `json:"journey_request,omitempty"`
+}
+
+// journeySelection identifies the entire spec and the attempt that supplied it.
+// SourceHead is the head that supplied the spec, when there was one. A later
+// journey binds the selection's generation to the head it actually exercises.
+type journeySelection struct {
+	Generation int64             `json:"generation"`
+	SourceHead string            `json:"source_head,omitempty"`
+	Spec       roles.JourneySpec `json:"spec"`
+}
+
+// journeyRequest binds a spec-only Planner to the change and plan cycle.
+type journeyRequest struct {
+	Generation     int64  `json:"generation"`
+	PlanGeneration int64  `json:"plan_generation"`
+	PR             int    `json:"pr"`
+	Head           string `json:"head"`
+}
+
+func (item *itemRecord) selectJourney(generation int64, head string, spec *roles.JourneySpec) {
+	if spec != nil && generation >= latestPlan(item.Plans).Generation &&
+		(item.Journey == nil || generation > item.Journey.Generation) {
+		item.Journey = &journeySelection{Generation: generation, SourceHead: head, Spec: *spec}
+		item.JourneyRequest = nil
+	}
+}
+
+func (item itemRecord) needsJourneySpec(pr *PRFact) bool {
+	return item.JourneyRequired && item.Journey == nil && pr != nil &&
+		pr.Head != "" && (!pr.Closed || pr.Merged)
+}
+
+func (item itemRecord) requestedJourney(pr *PRFact) bool {
+	req := item.JourneyRequest
+	return req != nil && item.needsJourneySpec(pr) && req.PR == pr.Number &&
+		req.Head == pr.Head && req.PlanGeneration == latestPlan(item.Plans).Generation
 }
 
 // textEdit holds the earliest time another edit of an attempt's text on its PR
@@ -265,7 +308,15 @@ func writeMerge(ctx context.Context, store *controlplane.Store, item controlplan
 // RecordPlan records one plan per Planner generation.
 func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, plan Plan) error {
 	return recordItemResult(ctx, store, issue, fmt.Sprintf("plan:%d", plan.Generation), func(item *itemRecord) {
+		if plan.Generation > latestPlan(item.Plans).Generation {
+			// A new plan starts a new cycle, even if it supplies no spec.
+			if item.Journey == nil || item.Journey.Generation < plan.Generation {
+				item.Journey = nil
+			}
+			item.JourneyRequest = nil
+		}
 		item.Plans = append(item.Plans, plan)
+		item.selectJourney(plan.Generation, plan.Head, plan.Journey)
 	})
 }
 

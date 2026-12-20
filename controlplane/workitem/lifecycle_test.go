@@ -14,7 +14,8 @@ import (
 // Reject losing the session at settlement, duplicate dispatch or GitHub
 // writes after restart, and merging a head whose check or review is stale.
 func TestWorkItemFailedCheckLifecycle(t *testing.T) {
-	f := setup(t, ciConfig, "\n[scope]\nmilestone = \"release\"\n")
+	f := setup(t, journeyLabels, ciConfig, "\n[scope]\nmilestone = \"release\"\n")
+	f.repo.liveLabels = map[string]github.Attribution{"workflow": {}}
 	f.repo.milestone = github.Milestone{Number: 1, Title: "release"}
 	ctx := t.Context()
 	restart := func() {
@@ -61,7 +62,11 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 		if answer := syncPush(); len(answer.PushAcks) != 1 || !answer.PushAcks[0].Moved || f.repo.branch != head {
 			t.Fatalf("push acknowledgements = %+v, branch = %q", answer.PushAcks, f.repo.branch)
 		}
-		result := harnessResult(t, implementerResult(deliverySummary, deliveryRisk), "holder-session")
+		document := implementerResult(deliverySummary, deliveryRisk)
+		if head == deliveryHead {
+			document = withJourney(document, deliveredJourney)
+		}
+		result := harnessResult(t, document, "holder-session")
 		report := controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result}
 		f.sync(report)
 		restart()
@@ -88,6 +93,7 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 	}
 	fix := f.grant(implementer, 3)
 	if fix.Resume != authored.Result.Session || !strings.Contains(fix.ResumeBrief, "assertion failed") ||
+		!strings.Contains(fix.ResumeBrief, "Both nodes recover") ||
 		!strings.Contains(fix.Brief, planText) || len(fix.Files) != 1 {
 		t.Fatalf("fix = %+v", fix)
 	}
