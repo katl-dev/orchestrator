@@ -171,7 +171,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		if rebased == head {
 			t.Fatal("the head did not move")
 		}
-		f.record(impl(outcomeDone, head, 1), Attempt{Role: "kindling", Outcome: outcomeRebased, From: head, Head: rebased})
+		f.record(implemented(head, 1), rebasedRow(head, rebased))
 		f.approve(rebased)
 		f.must()
 		if st := f.state(); !merged(st) || f.mergedHead() != rebased || len(f.requests()) != 1 {
@@ -182,7 +182,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
 		changed := rewrite(f, write(t, "kindling/other.go"))
-		f.record(impl(outcomeDone, head, 1), Attempt{Role: "kindling", Outcome: outcomeRebased, From: head, Head: changed})
+		f.record(implemented(head, 1), rebasedRow(head, changed))
 		f.approve(changed)
 		f.must()
 		f.must()
@@ -219,10 +219,7 @@ func (f *fixture) push(edit func(dir string)) string {
 // attemptAt is an attempt that wrote head from from, started minutes after the
 // reviews' clock.
 func attemptAt(role, from, head string, minutes int) Attempt {
-	return Attempt{
-		Role: role, Profile: "claude/sonnet/medium", Outcome: outcomeDone, From: from, Head: head,
-		Started: reviewClock.Add(time.Duration(minutes) * time.Minute),
-	}
+	return doneRow(role, withProfile("claude/sonnet/medium"), withFrom(from), withHead(head), withStarted(reviewClock.Add(time.Duration(minutes)*time.Minute)))
 }
 
 // A request for changes stands until an author attempt that began after it

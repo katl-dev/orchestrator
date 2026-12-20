@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -65,7 +64,8 @@ func TestRejectedRebasePush(t *testing.T) {
 	if n, _ := second.Ledger.trailingHarnessFailures(); n != 0 {
 		t.Errorf("trailing harness failures = %d, want 0", n)
 	}
-	if slices.Contains(f.labels(), labelActionNeeded) || f.next().kind == actEscalate {
+	assertNotHeld(t, f)
+	if f.next().kind == actEscalate {
 		t.Fatal("one rejected push escalated")
 	}
 	if second.Push == nil || !strings.Contains(second.Push.Error, "remote rejected") {
@@ -75,8 +75,8 @@ func TestRejectedRebasePush(t *testing.T) {
 
 	f.must()
 	held := f.document().Ledger.last()
-	if held == nil || held.Outcome != outcomeEscalated || held.Statement == nil ||
-		held.Statement.Cause != causeDelivery || !slices.Contains(f.labels(), labelActionNeeded) {
+	assertHeld(t, f)
+	if held == nil || held.Outcome != outcomeEscalated || held.Statement == nil || held.Statement.Cause != causeDelivery {
 		t.Fatalf("after the second rejection: last row = %+v, labels = %v, want delivery hold", held, f.labels())
 	}
 	statements := f.statements()
@@ -96,18 +96,19 @@ func TestRejectedRebasePush(t *testing.T) {
 }
 
 func TestTrailingPushFailures(t *testing.T) {
-	missed := Attempt{Outcome: outcomePushFailed, Head: "missed"}
-	delivered := Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "delivered"}
-	unchanged := Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "unchanged", Unchanged: true}
-	rebased := Attempt{Role: roleKindling, Outcome: outcomeRebased, From: "old", Head: "rebased"}
-	scouted := Attempt{Role: config.RoleScout, Outcome: outcomeDone, Head: "read"}
+	missed := endedRow("", outcomePushFailed, withHead("missed"))
+	delivered := doneRow(config.RoleImplementer, withHead("delivered"))
+	unchanged := doneRow(config.RoleImplementer, withHead("unchanged"))
+	unchanged.Unchanged = true
+	rebased := rebasedRow("old", "rebased")
+	scouted := doneRow(config.RoleScout, withHead("read"))
 	for _, tc := range []struct {
 		name     string
 		attempts []Attempt
 		want     int
 	}{
 		{"review, harness failure and operator stop preserve the streak", []Attempt{
-			missed, reviewed(outcomeApprove), {Outcome: outcomeFailed}, {Outcome: outcomeStopped}, missed,
+			missed, reviewed(outcomeApprove), failedRow("", ""), operatorStoppedRow(""), missed,
 		}, 2},
 		{"delivered head resets the streak", []Attempt{missed, delivered, missed}, 1},
 		{"rebased head resets the streak", []Attempt{missed, rebased, missed}, 1},
@@ -129,12 +130,12 @@ func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 	f := newFixture(t)
 	f.seed(func(d *issueDocument) {
 		d.Ledger.Attempts = []Attempt{
-			{Outcome: outcomePushFailed, Head: "first-missed"},
-			{Role: roleKindling, Outcome: outcomeRebased, From: "old", Head: "rebased"},
-			{Role: config.RoleFixer, Outcome: outcomeDone, Head: "fixed"},
-			{Outcome: outcomePushing, Head: "second-missed"},
+			endedRow("", outcomePushFailed, withHead("first-missed")),
+			rebasedRow("old", "rebased"),
+			doneRow(config.RoleFixer, withHead("fixed")),
+			endedRow("", outcomePushing, withHead("second-missed")),
 		}
-		d.Push = &pendingPush{Start: 1, End: 4, Attempt: 3, Outcome: outcomeDone}
+		d.Push = donePush(1, 4, 3)
 	})
 	if err := f.s.settlePush(7, false); err != nil {
 		t.Fatal(err)
@@ -152,13 +153,13 @@ func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 }
 
 func TestPushFailureBreaksHarnessStreak(t *testing.T) {
-	failed := impl(outcomeFailed, "", 0)
+	failed := failedImpl("", 0)
 	o := observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{failed, failed}}}
 	if got := derive(o, withTriage); got.kind != actEscalate || got.statement.Cause != causeHarness {
 		t.Fatalf("two harness failures = %+v, want harness hold", got)
 	}
 
-	o.ledger.Attempts = []Attempt{failed, {Role: roleKindling, Outcome: outcomePushFailed, Head: "missed"}, failed}
+	o.ledger.Attempts = []Attempt{failed, kindlingRow(outcomePushFailed, withHead("missed")), failed}
 	if got := derive(o, withTriage); got.kind != actImplement {
 		t.Errorf("harness failures around a rejected push = %v (%s), want implement", got.kind, got.reason)
 	}

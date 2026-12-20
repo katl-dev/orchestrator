@@ -189,7 +189,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	model := f.s.config().Models["two/c"]
 	model.ID, model.Price.Input = "c", 1e6
 	f.s.config().Models["two/c"] = model
-	head := f.seedReplan(outcomeChanges, Attempt{})
+	head := f.seedReplan(outcomeChanges, attemptRow(""))
 	review := Review{
 		Head: head, Verdict: outcomeChanges, Profile: "two/d/low",
 		Findings: []Finding{blockingAt("old-pr.txt", 1, groundRegression, 0)},
@@ -337,7 +337,7 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		a := Attempt{Role: config.RoleImplementer, Profile: interruptedProfile, Started: time.Now()}
+		a := attemptRow(config.RoleImplementer, withProfile(interruptedProfile), withStarted(time.Now()))
 		_, err := s.runAgent(ctx, 7, &a, env, work, agentTurn{text: "brief"}, nil, nil)
 		result <- err
 		return err
@@ -376,7 +376,7 @@ func switchAuthorFixture(t *testing.T, results []string, scripts ...string) (*fi
 	m.ID = "c"
 	m.Price.Input = 1e6
 	models["two/c"] = m
-	f.seedReplan("", Attempt{})
+	f.seedReplan("", attemptRow(""))
 	requireNext(t, f, actImplement)
 	return f, h
 }
@@ -452,7 +452,7 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 		config.RoleReviewer: {Profiles: []string{original, reordered}},
 		config.RoleChecker:  {Profiles: []string{original, reordered}},
 	}
-	f.record(Attempt{Role: config.RoleImplementer, Profile: original, Head: head, Outcome: outcomeDone})
+	f.record(doneRow(config.RoleImplementer, withProfile(original), withHead(head)))
 	f.s.config().Slots = 1
 	start := func(profile string) {
 		t.Helper()
@@ -529,11 +529,10 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 			h.reported = []int{0}
 			head := f.approvedPR(write(t, "pr.txt"))
 			f.seed(func(d *issueDocument) {
-				d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
-					Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeDone, Head: head,
-					Session: "s1", SessionUsage: []agent.Usage{{Model: "c", Input: 1}}, Cost: 1,
-					Started: time.Now().Add(-time.Minute),
-				})
+				d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), withCost(1), withStarted(time.Now().Add(-time.Minute)), func(a *Attempt) {
+					a.Session = "s1"
+					a.SessionUsage = []agent.Usage{{Model: "c", Input: 1}}
+				}))
 			})
 			start := func() {
 				t.Helper()
@@ -785,7 +784,7 @@ func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
 			return true, "", nil
 		},
 	}
-	res, err := r.run(Attempt{Profile: chosen}, "brief", "")
+	res, err := r.run(attemptRow("", withProfile(chosen)), "brief", "")
 	if err != nil || turns != 2 || res.record.Outcome != outcomeDone {
 		t.Fatalf("rounds made %d turns and ended with %+v, err %v", turns, res.record, err)
 	}
@@ -1046,7 +1045,7 @@ func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 	head := f.state().PR.Head.SHA
 	f.seed(func(d *issueDocument) {
 		d.Suspended = &suspendedJob{Kind: "fix", Expected: head, Attempts: []suspendedAttempt{{
-			Attempt: Attempt{Role: config.RoleFixer, Started: time.Now(), Cost: 5},
+			Attempt: attemptRow(config.RoleFixer, withStarted(time.Now()), withCost(5)),
 		}}}
 	})
 	f.restartReplan()
@@ -1066,7 +1065,7 @@ func TestSwitchSettlesClosedIssueOutsideOpenGraph(t *testing.T) {
 	f := priorityFixture(t, labelTask)
 	f.seed(func(d *issueDocument) {
 		d.Suspended = &suspendedJob{Kind: "implement", Attempts: []suspendedAttempt{{
-			Attempt: Attempt{Role: config.RoleImplementer, Started: time.Now(), Cost: 3},
+			Attempt: attemptRow(config.RoleImplementer, withStarted(time.Now()), withCost(3)),
 		}}}
 	})
 	f.edit(func(st *ghState) { st.Issue.State = "closed" })

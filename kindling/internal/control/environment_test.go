@@ -376,7 +376,7 @@ func (f *environmentFixture) check(name string, env sandbox.Env, work string) {
 
 func (f *environmentFixture) turn(env sandbox.Env, work string) {
 	f.t.Helper()
-	rec := &Attempt{Role: config.RoleImplementer, Profile: "two/c/low"}
+	rec := new(attemptRow(config.RoleImplementer, withProfile("two/c/low")))
 	run, err := f.s.runAgentTurn(f.t.Context(), 7, rec, env, work, agentTurn{}, nil, nil)
 	if err != nil || run.outcome != "" || len(run.result) == 0 {
 		f.t.Fatalf("run agent: outcome %q, detail %q, error %v", run.outcome, run.detail, err)

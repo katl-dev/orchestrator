@@ -40,7 +40,7 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 			})})
 			f.add(github.Issue{Number: 30, State: "open", Title: "Add the typed Need"})
 			f.markOrigin(tc.mark)
-			f.record(Attempt{Role: config.RoleImplementer, Outcome: "blocked", Detail: "The lease parser needs a separate change."})
+			f.record(endedRow(config.RoleImplementer, "blocked", withDetail("The lease parser needs a separate change.")))
 
 			f.replanStep(actTriage)
 			f.replanStep(actUnblock)

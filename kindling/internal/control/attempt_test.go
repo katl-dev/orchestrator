@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +60,7 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.role, func(t *testing.T) {
-			rec := Attempt{Role: tt.role, Profile: "two/c/low", Started: time.Now()}
+			rec := attemptRow(tt.role, withProfile("two/c/low"), withStarted(time.Now()))
 			run, err := f.s.runAgent(ctx, 7, &rec, env, work, agentTurn{text: "brief"}, nil, nil)
 			if err != nil || string(run.result) != "{}" || run.outcome != "" {
 				t.Fatalf("attempt failed mount assertion: result %s, outcome %q (%s), error %v", run.result, run.outcome, run.detail, err)
@@ -122,7 +121,7 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 				return true, "", nil
 			},
 		}
-		res, err := r.run(Attempt{Role: config.RoleDesigner, Profile: interruptedProfile, Started: time.Now()}, "brief", "")
+		res, err := r.run(attemptRow(config.RoleDesigner, withProfile(interruptedProfile), withStarted(time.Now())), "brief", "")
 		if err != nil {
 			return err
 		}
@@ -157,7 +156,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		Usage: []modelUsage{{Tokens: agent.Usage{Model: "c", Input: 4}}}, Cost: 4,
 	}
 	f.seed(func(d *issueDocument) {
-		d.Ledger.Attempts = []Attempt{{Role: config.RoleDesigner, Outcome: outcomeTimeout, Started: start.Add(-time.Minute), Cost: 1}}
+		d.Ledger.Attempts = []Attempt{endedRow(config.RoleDesigner, outcomeTimeout, withStarted(start.Add(-time.Minute)), withCost(1))}
 		d.Running = []Attempt{running}
 	})
 	if err := f.s.store.edit(8, func(d *issueDocument) { d.Running = []Attempt{running} }); err != nil {
@@ -209,9 +208,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		t.Fatalf("after abandonment, next action = %+v, want a harness-failure hold", act)
 	}
 	f.must()
-	if !slices.Contains(f.labels(), labelActionNeeded) {
-		t.Fatalf("abandonment did not apply %s", labelActionNeeded)
-	}
+	assertHeld(t, f)
 
 	release := f.startHarnessJob(ctx, 9, false)
 	live := f.readAttemptDocument(9)
@@ -320,9 +317,9 @@ func TestOperatorStopPreservesHarnessFailureStreak(t *testing.T) {
 	o := observed{
 		issue: openIssue(),
 		ledger: Ledger{Attempts: []Attempt{
-			{Role: config.RoleImplementer, Outcome: outcomeFailed},
-			{Role: config.RoleImplementer, Outcome: outcomeStopped},
-			{Role: config.RoleImplementer, Outcome: outcomeTimeout},
+			failedRow(config.RoleImplementer, ""),
+			operatorStoppedRow(config.RoleImplementer),
+			endedRow(config.RoleImplementer, outcomeTimeout),
 		}},
 	}
 	act := derive(o, withTriage)

@@ -45,7 +45,7 @@ func TestNoPlanLabelDecidesPlanning(t *testing.T) {
 // spike and epic drafts must not carry the label, nor an existing issue gain it.
 func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
 	f := newFiling(t, "kind/design")
-	started := designed(outcomeDone, "h1")
+	started := designDone("h1")
 	started.Started = time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	mergedDesign(f, started)
 	spike := budgetDraft()
@@ -97,24 +97,22 @@ func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
 }
 
 func handoverStop(suggest string) Attempt {
-	a := Attempt{Role: config.RoleImplementer, Profile: "two/c/low"}
-	a.stop(Need{Kind: needHandover, Suggest: suggest, Summary: "Out of context", What: "The queue work is half done.", Why: "The scope is wider than it looks.", State: "Two files edited."})
-	return a
+	return stoppedRow(config.RoleImplementer, Need{Kind: needHandover, Suggest: suggest, Summary: "Out of context", What: "The queue work is half done.", Why: "The scope is wider than it looks.", State: "Two files edited."}, withProfile("two/c/low"))
 }
 
 // An unplanned issue gets one plan for each stop that means it did not
 // converge. Each case also names the stop that must still go to triage or the
 // maintainer, so an implementation that plans every stop fails.
 func TestUnplannedStopsGoToOnePlan(t *testing.T) {
-	impl1 := impl(outcomeDone, "h1", 1)
-	prerequisite := Attempt{Role: config.RoleImplementer}
+	impl1 := implemented("h1", 1)
+	prerequisite := attemptRow(config.RoleImplementer)
 	prerequisite.stop(Need{Kind: needPrerequisite, Summary: "needs x", What: "x", Why: "y"})
-	design := Attempt{Role: config.RoleImplementer}
+	design := attemptRow(config.RoleImplementer)
 	design.stop(Need{Kind: needDesign, Summary: "needs a design", What: "x", Why: "y"})
-	maintainer := Attempt{Role: config.RoleImplementer}
+	maintainer := attemptRow(config.RoleImplementer)
 	maintainer.stop(Need{Kind: needMaintainer, Summary: "needs you", What: "x", Why: "y", Do: "act", Category: "access"})
-	plannerSpent := []Attempt{{Role: config.RolePlanner, Outcome: outcomeFailed}, {Role: config.RolePlanner, Outcome: outcomeFailed}, {Role: config.RolePlanner, Outcome: outcomeFailed}}
-	implFailed := []Attempt{{Role: config.RoleImplementer, Outcome: outcomeFailed}, {Role: config.RoleImplementer, Outcome: outcomeFailed}}
+	plannerSpent := []Attempt{failedRow(config.RolePlanner, ""), failedRow(config.RolePlanner, ""), failedRow(config.RolePlanner, "")}
+	implFailed := []Attempt{failedRow(config.RoleImplementer, ""), failedRow(config.RoleImplementer, "")}
 	pushFailed := []Attempt{impl(outcomePushFailed, "", 1), impl(outcomePushFailed, "", 1)}
 
 	for _, tt := range []struct {
@@ -141,7 +139,7 @@ func TestUnplannedStopsGoToOnePlan(t *testing.T) {
 		{"push failures", observed{issue: openIssue(), ledger: Ledger{Attempts: pushFailed}}, actEscalate},
 		{"a planner that spent its attempts", observed{issue: openIssue(), ledger: Ledger{Attempts: append(slices.Clone(plannerSpent), handoverStop("design"))}}, actTriage},
 		{"a design issue", observed{issue: openIssue(), author: config.RoleDesigner, ledger: Ledger{Attempts: []Attempt{
-			{Role: config.RoleDesigner, Outcome: outcomeChecksFailed}, {Role: config.RoleDesigner, Outcome: outcomeChecksFailed}, {Role: config.RoleDesigner, Outcome: outcomeChecksFailed},
+			endedRow(config.RoleDesigner, outcomeChecksFailed), endedRow(config.RoleDesigner, outcomeChecksFailed), endedRow(config.RoleDesigner, outcomeChecksFailed),
 		}}}, actTriage},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,7 +168,7 @@ func deliveryStops() []failedDelivery {
 			name: "spent attempts", limits: func(l *config.Limits) { l.Attempts = 1 }, verdict: outcomeChanges,
 			stop: func(head string) []Attempt {
 				if head == "" {
-					return []Attempt{{Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeChecksFailed}}
+					return []Attempt{endedRow(config.RoleImplementer, outcomeChecksFailed, withProfile("two/c/low"))}
 				}
 				return nil
 			},
@@ -213,8 +211,8 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 					f.clearReviews()
 					f.seedReview(Review{Head: head, Verdict: stop.verdict, Profile: "two/d/low", Summary: priorReviewText})
 					attempts = append(attempts,
-						Attempt{Role: config.RoleImplementer, Profile: "two/c/low", Session: "old-session", Outcome: outcomeDone, Head: head},
-						Attempt{Role: config.RoleReviewer, Outcome: stop.verdict, Head: head})
+						doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), func(a *Attempt) { a.Session = "old-session" }),
+						reviewRow(config.RoleReviewer, stop.verdict, head))
 				}
 				if stop.stop != nil {
 					attempts = append(attempts, stop.stop(head)...)

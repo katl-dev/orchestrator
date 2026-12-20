@@ -28,18 +28,16 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 		{"open legacy blocker", []Attempt{{Blocker: 9}}, []int{9}, 4},
 		{"some blockers are still open", []Attempt{{Blockers: []int{9, 10, 11}}}, []int{10}, 4},
 		{"all blockers are closed", []Attempt{{Blockers: []int{9, 10, 11}}}, nil, 6},
-		{"retry", []Attempt{{}}, nil, 5},
+		{"retry", []Attempt{attemptRow("")}, nil, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const base = 4
 			role := config.RoleImplementer
 			o := observed{blockedBy: tc.openBlockers, plan: inForce}
-			failed := Attempt{Role: role, Outcome: outcomeChecksFailed}
+			failed := endedRow(role, outcomeChecksFailed)
 			// A model that reports a need spends an attempt. An operator
 			// stop below leaves the allowance intact.
-			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{
-				Role: role, Outcome: outcomeStopped, Need: &Need{Kind: needPrerequisite},
-			})
+			o.ledger.Attempts = append(o.ledger.Attempts, stoppedRow(role, Need{Kind: needPrerequisite}))
 			for range base - 2 {
 				o.ledger.Attempts = append(o.ledger.Attempts, failed)
 			}
@@ -50,7 +48,7 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 			for spent := base - 1; spent < tc.want-1; spent++ {
 				o.ledger.Attempts = append(o.ledger.Attempts, failed)
 			}
-			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: role, Outcome: outcomeStopped})
+			o.ledger.Attempts = append(o.ledger.Attempts, operatorStoppedRow(role))
 			limits := config.Limits{Attempts: base}
 			if act := implement(o, limits, nil, "try again"); act.kind != actImplement {
 				t.Fatalf("after %d author attempts, got %s (%s), want another attempt", tc.want-1, act.kind, act.reason)
@@ -59,7 +57,7 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 			if act := implement(o, limits, nil, "try again"); act.kind != actEscalate || act.statement.Cause != causeBudget {
 				t.Errorf("after %d author attempts, got %s (%s), want a budget escalation", tc.want, act.kind, act.reason)
 			}
-			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+			o.ledger.Attempts = append(o.ledger.Attempts, kindlingRow(outcomeReleased))
 			if got := o.ledger.attemptAllowance(role, base, nil); got != base || o.ledger.spentAttempts(role) != 0 {
 				t.Errorf("release kept spent attempts or credits: allowance %d, spent %d", got, o.ledger.spentAttempts(role))
 			}
@@ -78,7 +76,7 @@ func TestClosedMetPreservesAttemptsSinceRelease(t *testing.T) {
 		{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 10},
 	}}
 	for range 7 {
-		l.Attempts = append(l.Attempts, Attempt{Role: role, Outcome: outcomeChecksFailed})
+		l.Attempts = append(l.Attempts, endedRow(role, outcomeChecksFailed))
 	}
 	l.Attempts = append(l.Attempts, Attempt{Role: role, Outcome: outcomeMet, Met: &MetEvidence{Closed: true}})
 
@@ -95,7 +93,7 @@ func TestClosedMetPreservesAttemptsSinceRelease(t *testing.T) {
 		t.Errorf("current entries after met = %d, want 0", got)
 	}
 
-	l.Attempts = append(l.Attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+	l.Attempts = append(l.Attempts, kindlingRow(outcomeReleased))
 	if got, spent := l.attemptAllowance(role, base, nil), l.spentAttempts(role); got != base || spent != 0 {
 		t.Errorf("after release, allowance = %d and spent = %d, want %d and 0", got, spent, base)
 	}
@@ -105,9 +103,9 @@ func TestClosedMetPreservesAttemptsSinceRelease(t *testing.T) {
 // recorded profile remains authoritative even when the source differs.
 func TestWriterReadsOlderCleanRebaseRecords(t *testing.T) {
 	l := Ledger{Attempts: []Attempt{
-		{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Profile: "two/c/low"},
-		{Role: roleKindling, Outcome: outcomeRebased, Head: "h2", From: "h1"},
-		{Role: roleKindling, Outcome: outcomeRebased, Head: "h3", From: "h2"},
+		doneRow(config.RoleImplementer, withHead("h1"), withProfile("two/c/low")),
+		rebasedRow("h1", "h2"),
+		rebasedRow("h2", "h3"),
 	}}
 	if got := l.writer("h3"); got == nil || *got != "two/c/low" {
 		t.Errorf("writer of legacy rebase = %v, want two/c/low", got)
@@ -126,10 +124,10 @@ func TestWriterReadsOlderCleanRebaseRecords(t *testing.T) {
 func TestRejectionsCountBothReviewers(t *testing.T) {
 	l := Ledger{Attempts: []Attempt{
 		{Role: config.RoleReviewer, PlanStarted: planStarted, Outcome: outcomeChanges},
-		{Role: config.RoleImplementer, PlanStarted: planStarted, Outcome: outcomeDone, Head: "h2"},
+		doneRow(config.RoleImplementer, withHead("h2"), func(a *Attempt) { a.PlanStarted = planStarted }),
 		{Role: config.RoleRiskyReviewer, PlanStarted: planStarted, Outcome: outcomeChanges},
-		impl(outcomeDone, "h3", 1),
-		{Role: config.RoleRiskyReviewer, Outcome: outcomeChanges},
+		implemented("h3", 1),
+		reviewRow(config.RoleRiskyReviewer, outcomeChanges, ""),
 	}}
 	if count, latest := l.rejections(planStarted, config.RoleImplementer); count != 2 || latest != outcomeChanges {
 		t.Errorf("rejections in this plan = %d, latest %q, want two changes verdicts", count, latest)
@@ -138,11 +136,11 @@ func TestRejectionsCountBothReviewers(t *testing.T) {
 
 func rewrittenRejectionLedger() Ledger {
 	return Ledger{Attempts: []Attempt{
-		impl(outcomeDone, "h1", 1),
+		implemented("h1", 1),
 		reviewed(outcomeChanges),
-		{Role: config.RoleResolver, Outcome: outcomeDone, From: "h1", Head: "h2"},
-		{Role: config.RoleFixer, Outcome: outcomeDone, From: "h2", Head: "h3"},
-		{Role: config.RoleReviewer, Outcome: outcomeChanges, Head: "h3"},
+		doneRow(config.RoleResolver, withFrom("h1"), withHead("h2")),
+		doneRow(config.RoleFixer, withFrom("h2"), withHead("h3")),
+		reviewRow(config.RoleReviewer, outcomeChanges, "h3"),
 	}}
 }
 
@@ -152,12 +150,12 @@ func TestRejectionsAfterRewrite(t *testing.T) {
 		name     string
 		response Attempt
 	}{
-		{"author writes a head", impl(outcomeDone, "h4", 1)},
-		{"author answers on the same head", Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h3", Unchanged: true}},
+		{"author writes a head", implemented("h4", 1)},
+		{"author answers on the same head", doneRow(config.RoleImplementer, withHead("h3"), func(a *Attempt) { a.Unchanged = true })},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			l := rewrittenRejectionLedger()
-			l.Attempts = append(l.Attempts, tt.response, Attempt{Role: config.RoleReviewer, Outcome: outcomeChanges, Head: tt.response.Head})
+			l.Attempts = append(l.Attempts, tt.response, reviewRow(config.RoleReviewer, outcomeChanges, tt.response.Head))
 			if count, latest := l.rejections(time.Time{}, config.RoleImplementer); count != 2 || latest != outcomeChanges {
 				t.Errorf("rejections = %d, latest %q, want 2 and %q", count, latest, outcomeChanges)
 			}
@@ -288,9 +286,12 @@ func TestStoredSuccessReadsAsDone(t *testing.T) {
 // and a role without a check loop has turns but no rounds.
 func TestLedgerCountsTurns(t *testing.T) {
 	body := renderLedger(Ledger{Attempts: []Attempt{
-		{Role: config.RoleImplementer, Profile: "one/a/low", Outcome: outcomeDone, Rounds: 2, Turns: make([]executionEvidence, 3)},
-		{Role: config.RoleScout, Profile: "one/b/low", Outcome: outcomeFailed, Turns: make([]executionEvidence, 2)},
-		{Role: config.RoleImplementer, Profile: "one/c/low", Outcome: outcomeDone, Rounds: 1},
+		doneRow(config.RoleImplementer, withProfile("one/a/low"), func(a *Attempt) {
+			a.Rounds = 2
+			a.Turns = make([]executionEvidence, 3)
+		}),
+		failedRow(config.RoleScout, "", withProfile("one/b/low"), func(a *Attempt) { a.Turns = make([]executionEvidence, 2) }),
+		doneRow(config.RoleImplementer, withProfile("one/c/low"), func(a *Attempt) { a.Rounds = 1 }),
 	}})
 	for _, row := range []string{
 		"| implementer | `one/a/low` | done |  | 3 |",
@@ -401,7 +402,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("fix rounds resume the session with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "fail B", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(Attempt{}, "brief", "existing")
+		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(attemptRow(""), "brief", "existing")
 		if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 3 || res.record.Cost != 6 {
 			t.Fatalf("res = %+v, err = %v", res, err)
 		}
@@ -419,7 +420,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("the same failure twice stops early", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail A", "")
-		res, _ := rounds{max: 5, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(Attempt{}, "brief", "")
+		res, _ := rounds{max: 5, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(attemptRow(""), "brief", "")
 		if res.record.Outcome != outcomeNoProgress || res.record.Rounds != 2 {
 			t.Errorf("res = %+v", res)
 		}
@@ -427,7 +428,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("round limit", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail B", "fail C")
-		res, _ := rounds{max: 2, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(Attempt{}, "brief", "")
+		res, _ := rounds{max: 2, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(attemptRow(""), "brief", "")
 		if res.record.Outcome != outcomeChecksFailed || res.record.Rounds != 2 || res.report != "fail B" {
 			t.Errorf("res = %+v", res)
 		}
@@ -435,7 +436,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("without resume the brief is repeated with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check}.run(Attempt{}, "brief", "")
+		res, err := rounds{max: 3, attempt: attempt, check: check}.run(attemptRow(""), "brief", "")
 		if c := (*calls)[1]; c.resume != "" || !strings.HasPrefix(c.brief, "brief") || !strings.Contains(c.brief, "fail A") {
 			t.Errorf("second call = %+v", c)
 		}
@@ -451,7 +452,7 @@ func TestRounds(t *testing.T) {
 			return agentRun{result: json.RawMessage(`{"status":"stopped","need":{"kind":"prerequisite","summary":"A or B?","what":"A or B?","why":"This attempt cannot provide it."}}`)}, nil
 		}
 		check := func() (bool, string, error) { return false, "", errors.New("checks ran") }
-		res, err := rounds{max: 3, attempt: attempt, check: check}.run(Attempt{}, "brief", "")
+		res, err := rounds{max: 3, attempt: attempt, check: check}.run(attemptRow(""), "brief", "")
 		if err != nil || res.record.Outcome != outcomeStopped || res.record.Detail != "A or B?" {
 			t.Errorf("res = %+v, err = %v", res, err)
 		}
@@ -461,7 +462,7 @@ func TestRounds(t *testing.T) {
 		attempt := func(*Attempt, agentTurn) (agentRun, error) {
 			return agentRun{outcome: outcomeTimeout, detail: "runtime limit"}, nil
 		}
-		res, _ := rounds{max: 3, attempt: attempt}.run(Attempt{}, "brief", "")
+		res, _ := rounds{max: 3, attempt: attempt}.run(attemptRow(""), "brief", "")
 		if !reflect.DeepEqual([]string{res.record.Outcome, res.record.Detail}, []string{outcomeTimeout, "runtime limit"}) {
 			t.Errorf("res = %+v", res)
 		}
@@ -555,7 +556,7 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 					return true, "", nil
 				},
 			}
-			res, err := r.run(Attempt{}, "brief", "")
+			res, err := r.run(attemptRow(""), "brief", "")
 			if err != nil || res.record.Rounds != 1 {
 				t.Fatalf("attempt = %+v, err = %v", res.record, err)
 			}
@@ -591,7 +592,7 @@ func TestInvalidNeedGetsOneRepair(t *testing.T) {
 			return agentRun{session: "s1", result: json.RawMessage(mustJSON(implementerResult{Status: outcomeStopped, Need: n}))}, nil
 		},
 	}
-	res, err := r.run(Attempt{}, "brief", "")
+	res, err := r.run(attemptRow(""), "brief", "")
 	if err != nil || turns != 2 || res.record.Rounds != 1 || res.record.Outcome != outcomeFailed ||
 		!strings.Contains(res.record.Detail, "need refused") {
 		t.Errorf("attempt = %+v, err = %v, turns = %d", res.record, err, turns)
@@ -620,7 +621,7 @@ func TestChecksFailedCarriesHandover(t *testing.T) {
 					return n, true, nil
 				},
 			}
-			res, err := r.run(Attempt{}, "brief", "")
+			res, err := r.run(attemptRow(""), "brief", "")
 			if err != nil || res.record.Outcome != outcomeChecksFailed || res.record.Need == nil {
 				t.Fatalf("attempt = %+v, err = %v", res.record, err)
 			}

@@ -167,7 +167,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 				st.PR = openPR(head, true)
 				st.PR.Head.Ref = "kindling/issue-7"
 			})
-			author := impl(outcomeDone, head, 0)
+			author := implemented(head, 0)
 			author.Profile = "two/author/low"
 			f.record(author)
 
@@ -255,17 +255,21 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 	removed := f.repo.commit(branch, map[string]string{"b.go": pkg + "// Required documentation.\n"}, "remove duplicate")
 	f.repo.fetch()
 
-	scout := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
+	scout := doneRow(config.RoleScout, withHead(head), withStarted(planStarted))
+	scout.Trigger = scoutAdded
+	scout.Candidates = 1
 	judged := Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeRestructure, Instances: []Instance{duplicateInstance()}}
-	answerScout := Attempt{Role: config.RoleScout, Head: fix, Started: planStarted.Add(2 * time.Minute), Outcome: outcomeDone, Trigger: scoutConsolidate}
-	rebase := Attempt{Role: roleKindling, Head: rebased, From: fix, Outcome: outcomeRebased}
+	answerScout := doneRow(config.RoleScout, withHead(fix), withStarted(planStarted.Add(2*time.Minute)))
+	answerScout.Trigger = scoutConsolidate
+	rebase := rebasedRow(fix, rebased)
 	report := scoutReport{Head: head, Started: scout.Started, Candidates: []Candidate{duplicateCandidate()}}
 	withCandidates := answerScout
 	withCandidates.Candidates = 1
 	candidate := duplicateCandidate()
 	candidate.Added.Line = 4
 	answerReport := scoutReport{Head: fix, Started: withCandidates.Started, Candidates: []Candidate{candidate}}
-	replacement := Attempt{Role: config.RoleScout, Head: removed, Started: planStarted.Add(2 * time.Minute), Outcome: outcomeDone, Trigger: scoutUnrecorded}
+	replacement := doneRow(config.RoleScout, withHead(removed), withStarted(planStarted.Add(2*time.Minute)))
+	replacement.Trigger = scoutUnrecorded
 	records := []displayRecord[scoutReport]{{Value: report}}
 	for _, tt := range []struct {
 		name, head string
@@ -274,7 +278,7 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 		siteLine   int
 		want       actionKind
 	}{
-		{"CI fix after nonempty scout", fix, []Attempt{scout, impl(outcomeDone, fix, 0)}, records, 3, actArchReview},
+		{"CI fix after nonempty scout", fix, []Attempt{scout, implemented(fix, 0)}, records, 3, actArchReview},
 		{"rebase after empty consolidation scout", rebased, []Attempt{scout, judged, answerScout, rebase}, nil, 0, actReview},
 		{"rebase after nonempty consolidation scout", rebased, []Attempt{scout, judged, withCandidates, rebase}, []displayRecord[scoutReport]{{Value: answerReport}}, 4, actArchReview},
 		{"removed range needs a replacement report", removed, []Attempt{scout}, records, 0, actScout},
@@ -343,7 +347,7 @@ func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
 			Instances: []Instance{in, removed}, JudgedLines: []string{kept, "// Removed"},
 		},
 		Attempt{Role: config.RoleArchitecture, Head: ancestor, Started: planStarted.Add(2 * time.Minute), Outcome: outcomeRestructure, Instances: []Instance{recovered}},
-		impl(outcomeDone, head, 1),
+		implemented(head, 1),
 	)
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
@@ -407,7 +411,8 @@ func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
 					}
 				}
 			}
-			if len(f.created()) != wantCreated || f.state().Issue.State != "closed" || len(f.statements()) != 0 {
+			assertNoStatements(t, f)
+			if len(f.created()) != wantCreated || f.state().Issue.State != "closed" {
 				t.Fatalf("created %d issues, issue %s, statements %q", len(f.created()), f.state().Issue.State, f.statements())
 			}
 		})
@@ -431,7 +436,8 @@ func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
 			judgment := Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: outcomeStructured, Instances: []Instance{in}}
 			want := "**leave**"
 			if refused {
-				first := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeFailed, Refused: true, Detail: "result refused again after the repair turn"}
+				first := failedRow(config.RoleScout, "result refused again after the repair turn", withHead(head), withStarted(planStarted))
+				first.Refused = true
 				next := first
 				next.Started = first.Started.Add(time.Minute)
 				attempts = append(attempts, first, next)
@@ -449,7 +455,8 @@ func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
 			if comments := f.commentsOn(70, markerPrefix(kindArchitecture)); len(comments) != 1 || !strings.Contains(comments[0], want) {
 				t.Errorf("architecture comments = %q, want one with %q", comments, want)
 			}
-			if len(f.postedReviews()) != 1 || len(f.statements()) != 0 {
+			assertNoStatements(t, f)
+			if len(f.postedReviews()) != 1 {
 				t.Errorf("reviews = %+v, statements = %q", f.postedReviews(), f.statements())
 			}
 		})
@@ -490,7 +497,7 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 			instance(3, "Settled queue refresh", decisionConsolidate, "owners.go"),
 			instance(4, "Join the lease expiry checks", decisionIssue, "owners.go"),
 		}},
-		impl(outcomeDone, head, 1),
+		implemented(head, 1),
 		Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeStructured, Instances: []Instance{
 			instance(2, "Keep queue refresh separate", decisionLeave, "owners.go"),
 			instance(4, "Reuse the existing name resolver", decisionConsolidate, "kindling/owners.go"),
@@ -618,7 +625,9 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 				!strings.Contains(comments[0], "The head goes to the correctness review") {
 				t.Errorf("incomplete architecture comments = %q", comments)
 			}
-			if len(f.postedReviews()) != 2 || len(f.statements()) != 0 || slices.Contains(f.labels(), labelActionNeeded) {
+			assertNoStatements(t, f)
+			assertNotHeld(t, f)
+			if len(f.postedReviews()) != 2 {
 				t.Errorf("reviews = %+v, statements = %q, labels = %q", f.postedReviews(), f.statements(), f.labels())
 			}
 		})
@@ -634,7 +643,7 @@ func TestStoredRestructureStillRendersAndProceeds(t *testing.T) {
 		st.PR.Head.Ref = "kindling/issue-7"
 	})
 	f.record(
-		impl(outcomeDone, head, 1),
+		implemented(head, 1),
 		Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeRestructure, Detail: "Reuse the existing resolver.", Instances: []Instance{duplicateInstance()}},
 	)
 	stored := f.lastAttempt(config.RoleArchitecture)
@@ -658,14 +667,15 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 	rebased := f.repo.commit("rebased", map[string]string{
 		"a.go": "package example\n", "docs/fix.md": "notes\n",
 	}, "preserve the change on the new base")
-	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeDone, Trigger: scoutAdded}
+	scout := doneRow(config.RoleScout, withHead(head))
+	scout.Trigger = scoutAdded
 	f.repo.fetch()
 	for _, tt := range []struct {
 		head     string
 		attempts []Attempt
 	}{
-		{fix, []Attempt{scout, impl(outcomeDone, fix, 0)}},
-		{rebased, []Attempt{scout, {Role: "kindling", Head: rebased, From: head, Outcome: outcomeRebased}}},
+		{fix, []Attempt{scout, implemented(fix, 0)}},
+		{rebased, []Attempt{scout, rebasedRow(head, rebased)}},
 	} {
 		o := observed{
 			issue: openIssue(), pr: openPR(tt.head, true), ci: ciSuccess,
@@ -702,7 +712,9 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 
 	in := duplicateInstance()
 	in.Decision = decisionLeave
-	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
+	scout := doneRow(config.RoleScout, withHead(head))
+	scout.Trigger = scoutAdded
+	scout.Candidates = 1
 	for _, tt := range []struct {
 		name, head, judgment string
 		floor, added         int
@@ -720,7 +732,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 			judged := Attempt{Role: config.RoleArchitecture, Head: head, Outcome: tt.judgment, Instances: []Instance{in}}
 			o := observed{
 				issue: openIssue(), pr: openPR(tt.head, true), ci: ciSuccess,
-				ledger: Ledger{Attempts: []Attempt{scout, judged, impl(outcomeDone, tt.head, 0)}},
+				ledger: Ledger{Attempts: []Attempt{scout, judged, implemented(tt.head, 0)}},
 			}
 			if err := f.s.observeArchitecture(context.Background(), &o, pullRequestRecords{}); err != nil {
 				t.Fatal(err)
@@ -789,8 +801,10 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				st.PR.Head.Ref = "kindling/issue-7"
 			})
 
-			initial := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
-			prior := Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeMore, Detail: "Search for display name resolvers."}
+			initial := doneRow(config.RoleScout, withHead(head), withStarted(planStarted))
+			initial.Trigger = scoutAdded
+			initial.Candidates = 1
+			prior := reviewRow(config.RoleArchitecture, outcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("Search for display name resolvers."))
 			f.record(initial, prior)
 			ctx := context.Background()
 			if err := f.s.recordScout(ctx, 7, 70, scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}); err != nil {
@@ -880,7 +894,9 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			})
 
 			prior := Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: outcomeRestructure, Instances: []Instance{in}}
-			scout := Attempt{Role: config.RoleScout, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
+			scout := doneRow(config.RoleScout, withHead(head), withStarted(planStarted.Add(time.Minute)))
+			scout.Trigger = scoutAdded
+			scout.Candidates = 1
 			f.record(prior, scout)
 			ctx := context.Background()
 			report := scoutReport{Head: head, Started: scout.Started, Searched: []string{"repo name"}, Candidates: []Candidate{duplicateCandidate()}}
@@ -932,7 +948,7 @@ func TestArchitectureStatsAcrossPullRequests(t *testing.T) {
 	finding := displayRecord[Review]{Value: Review{Findings: []Finding{{Severity: "structure"}}}}
 	nonempty := displayRecord[scoutReport]{Value: scoutReport{Candidates: []Candidate{duplicateCandidate()}}}
 	doc := issueDocument{
-		Ledger: Ledger{Attempts: []Attempt{{Role: config.RoleArchitecture, Outcome: outcomeMore, Started: planStarted}}},
+		Ledger: Ledger{Attempts: []Attempt{reviewRow(config.RoleArchitecture, outcomeMore, "", withStarted(planStarted))}},
 		PullRequests: map[int]pullRequestRecords{
 			70: {
 				Scouts:        []displayRecord[scoutReport]{nonempty, {}},

@@ -45,7 +45,7 @@ func closureFixture(t *testing.T, result closureResult, withPR bool, continuatio
 	if withPR {
 		priorVerdict = outcomeDesign
 	}
-	f.seedReplan(priorVerdict, Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "The queue contract changed.", Need: &Need{Kind: needPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}})
+	f.seedReplan(priorVerdict, stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
 	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	return f, h

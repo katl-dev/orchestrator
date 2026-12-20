@@ -14,7 +14,7 @@ func TestPRStage(t *testing.T) {
 		o    observed
 	}{
 		{"Running CI", observed{ci: ciPending, blockedBy: []int{9}}},
-		{"Blocked", observed{ci: ciPending, blockedBy: []int{9}, ledger: Ledger{Attempts: []Attempt{{Role: roleKindling, Outcome: outcomeDeferred}}}}},
+		{"Blocked", observed{ci: ciPending, blockedBy: []int{9}, ledger: Ledger{Attempts: []Attempt{kindlingRow(outcomeDeferred)}}}},
 		{"Resolving conflicts", observed{conflict: true}},
 		{"Review", observed{ci: ciSuccess}},
 		{"Fixing findings", rejected(inForce, reviewed(outcomeChanges))},

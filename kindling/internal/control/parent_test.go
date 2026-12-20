@@ -108,9 +108,7 @@ func TestDroppedSubIssueMakesParentActionNeeded(t *testing.T) {
 			f.must()
 
 			st := f.state()
-			if !slices.Contains(f.labels(), labelActionNeeded) {
-				t.Errorf("labels = %v, want %s", f.labels(), labelActionNeeded)
-			}
+			assertHeld(t, f)
 			if s := f.statements(); len(s) != 1 || !strings.Contains(s[0], "#9") || strings.Contains(s[0], "#8") {
 				t.Errorf("statements = %q, want one naming #9 only", s)
 			}
@@ -174,8 +172,10 @@ func TestClosingMarkerRequiresTrustedLogin(t *testing.T) {
 			if closed := f.state().Issue.State == "closed"; closed != tc.want {
 				t.Errorf("parent closed = %t with a closing marker by %s, want %t", closed, tc.login, tc.want)
 			}
-			if held := slices.Contains(f.labels(), labelActionNeeded); held == tc.want {
-				t.Errorf("parent held = %t with a closing marker by %s, want %t", held, tc.login, !tc.want)
+			if tc.want {
+				assertNotHeld(t, f)
+			} else {
+				assertHeld(t, f)
 			}
 		})
 	}
@@ -260,7 +260,8 @@ func TestIssueWithFollowUpSubIssueGetsImplementerAttempt(t *testing.T) {
 		t.Fatalf("got %d model calls, want a planner and an implementer", len(h.specs))
 	}
 	briefHas(t, h.specs[1].Brief, []string{"the queue expires leases.", "## Linked work", "o/r#8 (issue, open; sub-issue)"}, nil)
-	if st := f.state(); st.Issue.State != "open" || slices.Contains(f.labels(), labelActionNeeded) {
+	assertNotHeld(t, f)
+	if st := f.state(); st.Issue.State != "open" {
 		t.Errorf("issue is %s with labels %v, want it open and not Action needed", st.Issue.State, f.labels())
 	}
 }
@@ -282,9 +283,8 @@ func TestClosingFollowUpSubIssueLeavesIssueWorked(t *testing.T) {
 			if st := f.state(); st.Issue.State == "closed" || slices.Contains(st.Writes, "PATCH issues/7") {
 				t.Errorf("the issue was closed: %q", st.Writes)
 			}
-			if slices.Contains(f.labels(), labelActionNeeded) || len(f.statements()) != 0 {
-				t.Errorf("the issue was escalated: labels %v, statements %q", f.labels(), f.statements())
-			}
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
 		})
 	}
 }

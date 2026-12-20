@@ -98,7 +98,9 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			if st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
 				t.Errorf("issue is %s as %q, want closed as completed", st.Issue.State, st.Issue.StateReason)
 			}
-			if slices.Contains(f.labels(), labelActionNeeded) || len(f.statements()) != 0 || st.PR != nil {
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			if st.PR != nil {
 				t.Errorf("closed issue has labels %v, statements %v, PR %v", f.labels(), f.statements(), st.PR)
 			}
 			comments := f.closings()
@@ -134,7 +136,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 		mustJSON(Triage{Action: triageMaintainer, Summary: "Review the remaining work"}),
 	}
 	f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 4, 2
-	f.seedReplan("", Attempt{})
+	f.seedReplan("", attemptRow(""))
 	blockers := []github.Issue{{Number: 9, State: "closed"}, {Number: 10, State: "closed"}}
 	for _, blocker := range blockers {
 		f.add(blocker)
@@ -145,14 +147,12 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 			if i == 5 || i == 7 {
 				blocker := blockers[(i-5)/2].Number
 				d.Ledger.Attempts = append(d.Ledger.Attempts,
-					Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{
+					triageRow(Triage{
 						Action: triageExisting, Issue: blocker, Guidance: oldGuidance,
-					}},
+					}),
 					Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: blocker})
 			}
-			d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
-				Role: config.RoleImplementer, Outcome: outcomeChecksFailed, Detail: fmt.Sprintf("check failed on attempt %d", i),
-			})
+			d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(config.RoleImplementer, outcomeChecksFailed, withDetail(fmt.Sprintf("check failed on attempt %d", i))))
 		}
 	})
 
@@ -211,7 +211,7 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			claim := metClaim{Account: "The code covers the criterion.", Refs: tc.refs}
-			rec := Attempt{Role: config.RolePlanner}
+			rec := attemptRow(config.RolePlanner)
 			if err := f.s.checkMet(ctx, work, claim, &rec); err != nil {
 				t.Fatal(err)
 			}

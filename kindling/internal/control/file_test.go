@@ -562,7 +562,7 @@ func TestKeyAlreadyFiled(t *testing.T) {
 }
 
 func (f *fixture) triaged(started time.Time, action, title, body string) Attempt {
-	return Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Started: started, Triage: &Triage{Action: action, Title: title, Body: body, Reason: "needs it"}}
+	return triageRow(Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, withStarted(started))
 }
 
 var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
@@ -586,7 +586,9 @@ func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	f.must()
 
 	st := f.state()
-	if f.writes("POST issues") != 0 || len(f.statements()) != 0 || st.Issue.HasLabel(labelActionNeeded) || len(st.Edges[7]) != 0 {
+	assertNoStatements(t, f)
+	assertNotHeld(t, f)
+	if f.writes("POST issues") != 0 || len(st.Edges[7]) != 0 {
 		t.Errorf("writes %q, statements %q, labels %q", st.Writes, f.statements(), f.labels())
 	}
 	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "#60") || !strings.Contains(next.reason, "closed") {
@@ -658,7 +660,9 @@ func TestTriageRefusesCycle(t *testing.T) {
 	f.must()
 
 	st := f.state()
-	if len(st.Edges[7]) != 0 || st.Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
+	assertNotHeld(t, f)
+	assertNoStatements(t, f)
+	if len(st.Edges[7]) != 0 {
 		t.Errorf("edges %v, labels %q, statements %q", st.Edges, f.labels(), f.statements())
 	}
 	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "cycle") {

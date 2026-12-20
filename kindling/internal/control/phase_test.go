@@ -31,29 +31,6 @@ func openPR(head string, draft bool) *github.PR {
 	return p
 }
 
-func impl(outcome, head string, cost float64) Attempt {
-	return Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcome, Head: head, Cost: cost}
-}
-
-func reviewed(verdict string) Attempt {
-	return Attempt{Role: config.RoleReviewer, Profile: "codex/sol/medium", Outcome: verdict, Head: "h1"}
-}
-
-func reviewedPlan(verdict string) Attempt {
-	a := reviewed(verdict)
-	a.Plan = true
-	return a
-}
-
-var planStarted = time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
-
-func planned() Attempt {
-	return Attempt{Role: config.RolePlanner, Profile: "claude/opus/high", Outcome: outcomeDone, Started: planStarted}
-}
-
-// inForce is the plan comment planned() wrote.
-var inForce = &Plan{Started: planStarted}
-
 // rejected is a green PR head whose review is the ledger's latest review of
 // a head.
 func rejected(plan *Plan, ledger ...Attempt) observed {
@@ -135,10 +112,10 @@ func TestMergeGroupFailureDecision(t *testing.T) {
 }
 
 func TestDerive(t *testing.T) {
-	stuck := Attempt{Role: "kindling", Outcome: outcomeStuck}
+	stuck := kindlingRow(outcomeStuck)
 	unresolvedAtLimit := Ledger{Attempts: []Attempt{
-		impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1),
-		{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"},
+		implemented("h0", 1), implemented("h0b", 1), implemented("h1", 1),
+		endedRow(config.RoleResolver, outcomeNotMechanical, withFrom("h1")),
 	}}
 	rejection := &Review{Head: "h1", Verdict: outcomeChanges, Findings: []Finding{
 		{Severity: severityBlocking, Body: "Handle the empty input."},
@@ -169,7 +146,7 @@ func TestDerive(t *testing.T) {
 			name: "kindling/action-needed holds the issue whatever else is true",
 			o: observed{
 				issue: openIssue(labelActionNeeded), pr: openPR("h1", true), ci: ciFailure,
-				ledger: Ledger{Attempts: []Attempt{{Role: "kindling", Outcome: outcomeEscalated}}},
+				ledger: Ledger{Attempts: []Attempt{kindlingRow(outcomeEscalated)}},
 			},
 			want: actNone,
 		},
@@ -177,14 +154,14 @@ func TestDerive(t *testing.T) {
 			// A crash between the push and opening the PR must not cost a new
 			// attempt.
 			name: "pushed head without a PR opens the PR",
-			o:    observed{issue: openIssue(), branchHead: "h1", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
+			o:    observed{issue: openIssue(), branchHead: "h1", ledger: Ledger{Attempts: []Attempt{implemented("h1", 1)}}},
 			want: actOpenPR,
 		},
 		{
 			// Someone else moved the branch: the ledger's attempt is not what
 			// the branch holds.
 			name: "branch at a head no attempt pushed is implemented again",
-			o:    observed{issue: openIssue(), plan: inForce, branchHead: "h2", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
+			o:    observed{issue: openIssue(), plan: inForce, branchHead: "h2", ledger: Ledger{Attempts: []Attempt{implemented("h1", 1)}}},
 			want: actImplement,
 		},
 		{
@@ -293,7 +270,7 @@ func TestDerive(t *testing.T) {
 		},
 		{
 			name:   "a prerequisite goes to final triage when ordinary triage is disabled",
-			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "A or B?", Need: &Need{Kind: needPrerequisite, Summary: "A or B?", What: "A or B?"}}}}},
+			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "A or B?", What: "A or B?"})}}},
 			want:   actTriage,
 			reason: "A or B?",
 		},
@@ -324,7 +301,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", false), conflict: true, ci: ciSuccess,
 				review: rejection,
-				ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1), reviewed(outcomeChanges)}},
+				ledger: Ledger{Attempts: []Attempt{implemented("h1", 1), reviewed(outcomeChanges)}},
 			},
 			want: actImplement, wantReviewFix: true,
 		},
@@ -334,7 +311,7 @@ func TestDerive(t *testing.T) {
 				issue: openIssue(), pr: openPR("h1", false), behind: true, ci: ciFailure,
 				ciFailed: []github.Job{{Name: "Checks", Conclusion: "failure"}},
 				review:   rejection,
-				ledger:   Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1), reviewed(outcomeChanges)}},
+				ledger:   Ledger{Attempts: []Attempt{implemented("h1", 1), reviewed(outcomeChanges)}},
 			},
 			want: actImplement, wantReviewFix: true,
 		},
@@ -343,7 +320,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				issue: openIssue(), pr: openPR("h2", false), conflict: true, ci: ciSuccess,
 				review: rejection,
-				ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1), reviewed(outcomeChanges), impl(outcomeDone, "h2", 1)}},
+				ledger: Ledger{Attempts: []Attempt{implemented("h1", 1), reviewed(outcomeChanges), implemented("h2", 1)}},
 			},
 			want: actRebase,
 		},
@@ -353,7 +330,7 @@ func TestDerive(t *testing.T) {
 			name: "a conflict at the implementer's limit still goes to the resolver",
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", true), conflict: true,
-				ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1)}},
+				ledger: Ledger{Attempts: []Attempt{implemented("h0", 1), implemented("h0b", 1), implemented("h1", 1)}},
 			},
 			want: actRebase,
 		},
@@ -381,8 +358,8 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", true), ci: ciSuccess,
 				ledger: Ledger{Attempts: []Attempt{
-					{Role: config.RoleReviewer, Outcome: outcomeFailed, Detail: "signed out"},
-					{Role: config.RoleReviewer, Outcome: outcomeTimeout},
+					failedRow(config.RoleReviewer, "signed out"),
+					reviewRow(config.RoleReviewer, outcomeTimeout, ""),
 				}},
 			},
 			want: actEscalate,
@@ -425,7 +402,7 @@ func TestChooseImplementer(t *testing.T) {
 	profiles := []string{"claude/sonnet/medium", "claude/opus/medium"}
 	always := func(string) bool { return true }
 	withSession := func(a Attempt, s string) Attempt { a.Session = s; return a }
-	review := Attempt{Role: config.RoleReviewer, Outcome: outcomeChanges}
+	review := reviewRow(config.RoleReviewer, outcomeChanges, "")
 
 	tests := []struct {
 		name        string
@@ -435,26 +412,26 @@ func TestChooseImplementer(t *testing.T) {
 	}{
 		{"first attempt", nil, profiles[0], ""},
 		{"one failure escalates", []Attempt{impl(outcomeChecksFailed, "", 1)}, profiles[1], ""},
-		{"escalation stops at the last profile", []Attempt{impl(outcomeFailed, "", 1), impl(outcomeFailed, "", 1), impl(outcomeFailed, "", 1)}, profiles[1], ""},
+		{"escalation stops at the last profile", []Attempt{failedImpl("", 1), failedImpl("", 1), failedImpl("", 1)}, profiles[1], ""},
 		{
 			"a fix after success resumes the session past the review",
-			[]Attempt{impl(outcomeChecksFailed, "", 1), withSession(impl(outcomeDone, "h1", 1), "s1"), review},
+			[]Attempt{impl(outcomeChecksFailed, "", 1), withSession(implemented("h1", 1), "s1"), review},
 			profiles[0], "s1",
 		},
 		{
 			"a stop after success leaves the profile and prevents resume",
-			[]Attempt{withSession(impl(outcomeDone, "h1", 1), "s1"), impl(outcomeStopped, "", 1)},
+			[]Attempt{withSession(implemented("h1", 1), "s1"), stoppedImpl("", 1)},
 			profiles[0], "",
 		},
 		{
 			"a stop after abandonment leaves the escalation in force",
-			[]Attempt{impl(outcomeAbandoned, "", 0), impl(outcomeStopped, "", 1)},
+			[]Attempt{impl(outcomeAbandoned, "", 0), stoppedImpl("", 1)},
 			profiles[1], "",
 		},
 		{
 			// A failed session is not worth continuing.
 			"a failed session is not resumed",
-			[]Attempt{withSession(impl(outcomeDone, "h1", 1), "s1"), withSession(impl(outcomeNoProgress, "", 1), "s2")},
+			[]Attempt{withSession(implemented("h1", 1), "s1"), withSession(impl(outcomeNoProgress, "", 1), "s2")},
 			profiles[1], "",
 		},
 	}
@@ -467,7 +444,7 @@ func TestChooseImplementer(t *testing.T) {
 		})
 	}
 
-	_, r := chooseAuthor(Ledger{Attempts: []Attempt{withSession(impl(outcomeDone, "h1", 1), "s1")}}, config.RoleImplementer, profiles, func(string) bool { return false })
+	_, r := chooseAuthor(Ledger{Attempts: []Attempt{withSession(implemented("h1", 1), "s1")}}, config.RoleImplementer, profiles, func(string) bool { return false })
 	if r != "" {
 		t.Errorf("resumed %q on a harness without resume", r)
 	}
@@ -476,12 +453,12 @@ func TestChooseImplementer(t *testing.T) {
 // A clean rebase changes the head, not the change, so the reviewer must still
 // differ from the family that wrote it.
 func TestAuthorFollowsCleanRebases(t *testing.T) {
-	codexWrote := Attempt{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeDone, Head: "h1"}
+	codexWrote := doneRow(config.RoleImplementer, withProfile("codex/sol/medium"), withHead("h1"))
 	l := Ledger{Attempts: []Attempt{
 		codexWrote,
-		{Role: config.RoleReviewer, Profile: "claude/opus/medium", Outcome: outcomeApprove, Head: "h1"},
-		{Role: "kindling", Outcome: outcomeRebased, From: "h1", Head: "h2"},
-		{Role: "kindling", Outcome: outcomeRebased, From: "h2", Head: "h3"},
+		reviewRow(config.RoleReviewer, outcomeApprove, "h1", withProfile("claude/opus/medium")),
+		rebasedRow("h1", "h2"),
+		rebasedRow("h2", "h3"),
 	}}
 	if a := l.author("h3", config.RoleImplementer); a == nil || a.Profile != "codex/sol/medium" {
 		t.Errorf("author(h3) = %+v, want the codex attempt", a)
@@ -520,7 +497,7 @@ func TestSummariseCI(t *testing.T) {
 // happens before the first attempt only. Rejects an implementation that sends
 // a rejected head back to a planner or keeps implementing past the limit.
 func TestDeriveReviewsDoNotConverge(t *testing.T) {
-	impl1 := impl(outcomeDone, "h1", 1)
+	impl1 := implemented("h1", 1)
 	tests := []struct {
 		name   string
 		o      observed
@@ -655,18 +632,18 @@ func TestDerivePlan(t *testing.T) {
 		},
 		{
 			name: "a failed planner attempt is retried",
-			o:    observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeFailed}}}},
+			o:    observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{failedRow(config.RolePlanner, "")}}},
 			want: actPlan,
 		},
 		{
 			name:   "planner attempts are limited",
-			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeChecksFailed}, {Role: config.RolePlanner, Outcome: outcomeChecksFailed}, {Role: roleArchitect, Outcome: outcomeChecksFailed}}}},
+			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{endedRow(config.RolePlanner, outcomeChecksFailed), endedRow(config.RolePlanner, outcomeChecksFailed), endedRow(roleArchitect, outcomeChecksFailed)}}},
 			want:   actTriage,
 			reason: "3 planner attempts",
 		},
 		{
 			name:   "a planner's prerequisite is triaged",
-			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeStopped, Detail: "A or B?", Need: &Need{Kind: needPrerequisite, Summary: "A or B?", What: "A or B?"}}}}},
+			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{stoppedRow(config.RolePlanner, Need{Kind: needPrerequisite, Summary: "A or B?", What: "A or B?"})}}},
 			want:   actTriage,
 			reason: "planner stopped (prerequisite): A or B?",
 		},
@@ -705,13 +682,13 @@ func TestWritePlan(t *testing.T) {
 // that needs two profiles.
 func TestOneProfileLadder(t *testing.T) {
 	profiles := []string{"claude/opus/high"}
-	failed := []Attempt{impl(outcomeFailed, "", 1), impl(outcomeChecksFailed, "", 1)}
+	failed := []Attempt{failedImpl("", 1), impl(outcomeChecksFailed, "", 1)}
 	p, _ := chooseAuthor(Ledger{Attempts: failed}, config.RoleImplementer, profiles, func(string) bool { return true })
 	if p != profiles[0] {
 		t.Errorf("chooseAuthor = %q, want %q", p, profiles[0])
 	}
 
-	planFailures := Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeFailed}, {Role: config.RolePlanner, Outcome: outcomeTimeout}}}
+	planFailures := Ledger{Attempts: []Attempt{failedRow(config.RolePlanner, ""), endedRow(config.RolePlanner, outcomeTimeout)}}
 	if got := escalate(planFailures, config.RolePlanner, profiles, 0); got != profiles[0] {
 		t.Errorf("escalate = %q, want %q", got, profiles[0])
 	}
@@ -729,14 +706,14 @@ func TestDeriveRebaseEscalation(t *testing.T) {
 		return observed{issue: openIssue(), pr: openPR("h2", true), conflict: true, ledger: Ledger{Attempts: ledger}}
 	}
 	resolver := func(outcome, from string) Attempt {
-		return Attempt{Role: config.RoleResolver, Outcome: outcome, From: from}
+		return endedRow(config.RoleResolver, outcome, withFrom(from))
 	}
 	tests := []struct {
 		name          string
 		o             observed
 		wantEscalated bool
 	}{
-		{"first conflict goes to the resolver", conflicting(impl(outcomeDone, "h2", 1)), false},
+		{"first conflict goes to the resolver", conflicting(implemented("h2", 1)), false},
 		{"a conflict the resolver called judgment goes to the implementer", conflicting(resolver(outcomeNotMechanical, "h2")), true},
 		{"a resolution failing the checks goes to the implementer", conflicting(resolver(outcomeChecksFailed, "h2")), true},
 		{"a resolver that gave up on another head tries this one", conflicting(resolver(outcomeNotMechanical, "h1")), false},
@@ -755,8 +732,8 @@ func TestDeriveRebaseEscalation(t *testing.T) {
 // reviewer must differ from the implementer's family, not the resolver's.
 func TestAuthorFollowsResolvedRebases(t *testing.T) {
 	l := Ledger{Attempts: []Attempt{
-		{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeDone, Head: "h1"},
-		{Role: config.RoleResolver, Profile: "claude/haiku/low", Outcome: outcomeDone, From: "h1", Head: "h2"},
+		doneRow(config.RoleImplementer, withProfile("codex/sol/medium"), withHead("h1")),
+		doneRow(config.RoleResolver, withProfile("claude/haiku/low"), withFrom("h1"), withHead("h2")),
 	}}
 	if a := l.author("h2", config.RoleImplementer); a == nil || a.Profile != "codex/sol/medium" {
 		t.Errorf("author(h2) = %+v, want the codex implementer", a)
@@ -766,11 +743,11 @@ func TestAuthorFollowsResolvedRebases(t *testing.T) {
 // A fix after a rebase does not change who wrote the change.
 func TestAuthorFollowsFixedRebases(t *testing.T) {
 	l := Ledger{Attempts: []Attempt{
-		{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeDone, Head: "h1"},
-		{Role: config.RoleResolver, Profile: "claude/haiku/low", Outcome: outcomeDone, From: "h1", Head: "h2"},
-		{Role: config.RoleFixer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, From: "h2", Head: "h3"},
+		doneRow(config.RoleImplementer, withProfile("codex/sol/medium"), withHead("h1")),
+		doneRow(config.RoleResolver, withProfile("claude/haiku/low"), withFrom("h1"), withHead("h2")),
+		doneRow(config.RoleFixer, withProfile("claude/sonnet/medium"), withFrom("h2"), withHead("h3")),
 		// A failed fix pushed nothing, so it names no head.
-		{Role: config.RoleFixer, Profile: "claude/sonnet/medium", Outcome: outcomeChecksFailed, From: "h3"},
+		endedRow(config.RoleFixer, outcomeChecksFailed, withProfile("claude/sonnet/medium"), withFrom("h3")),
 	}}
 	if a := l.author("h3", config.RoleImplementer); a == nil || a.Profile != "codex/sol/medium" {
 		t.Errorf("author(h3) = %+v, want the codex implementer", a)
@@ -783,11 +760,11 @@ func TestAuthorFollowsFixedRebases(t *testing.T) {
 // A head a mechanical rebase made from a reviewed head is rechecked cheaply;
 // anything else, or a head the rechecker would not vouch for, is reviewed.
 func TestDeriveRecheck(t *testing.T) {
-	wrote := impl(outcomeDone, "h1", 1)
-	resolved := Attempt{Role: config.RoleResolver, Outcome: outcomeDone, From: "h1", Head: "h2"}
-	fixed := Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "h2", Head: "h3"}
+	wrote := implemented("h1", 1)
+	resolved := doneRow(config.RoleResolver, withFrom("h1"), withHead("h2"))
+	fixed := doneRow(config.RoleFixer, withFrom("h2"), withHead("h3"))
 	recheck := func(outcome, head string) Attempt {
-		return Attempt{Role: config.RoleRechecker, Outcome: outcome, Head: head}
+		return reviewRow(config.RoleRechecker, outcome, head)
 	}
 	at := func(head string, ledger ...Attempt) observed {
 		return observed{
@@ -803,12 +780,12 @@ func TestDeriveRecheck(t *testing.T) {
 		{"a resolved rebase of the reviewed head is rechecked", at("h2", wrote, resolved), actRecheck},
 		{"a fix on top of a resolved rebase is rechecked", at("h3", wrote, resolved, fixed), actRecheck},
 		{"a head the rechecker found stale is reviewed", at("h2", wrote, resolved, recheck(outcomeStale, "h2")), actReview},
-		{"a head whose recheck failed to run is reviewed", at("h2", wrote, resolved, recheck(outcomeFailed, "h2")), actReview},
+		{"a head whose recheck failed to run is reviewed", at("h2", wrote, resolved, failedRow(config.RoleRechecker, "", withHead("h2"))), actReview},
 		{"a stale verdict on another head does not count", at("h3", wrote, resolved, recheck(outcomeStale, "h2"), fixed), actRecheck},
 		// The implementer's head is a new change, whatever it was based on.
-		{"an implementer's head is reviewed", at("h2", wrote, impl(outcomeDone, "h2", 1)), actReview},
+		{"an implementer's head is reviewed", at("h2", wrote, implemented("h2", 1)), actReview},
 		// A failed resolution pushed nothing and names no head.
-		{"a head no rebase produced is reviewed", at("h2", wrote, Attempt{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"}), actReview},
+		{"a head no rebase produced is reviewed", at("h2", wrote, endedRow(config.RoleResolver, outcomeNotMechanical, withFrom("h1"))), actReview},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -822,16 +799,17 @@ func TestDeriveRecheck(t *testing.T) {
 func TestDeriveTriage(t *testing.T) {
 	limits := testLimits
 	limits.Triages = 2
-	blocked := Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "no module", Need: &Need{Kind: needPrerequisite, Summary: "no module", What: "no module"}}
-	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
-	released := Attempt{Role: "kindling", Outcome: outcomeReleased}
-	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageTask}}
-	forMe := Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageMaintainer, Reason: "buy it"}}
-	broke := Attempt{Role: config.RoleTriager, Outcome: outcomeFailed, Detail: "signed out"}
-	stopped := Attempt{Role: config.RoleTriager, Outcome: outcomeStopped}
-	deferred := Attempt{Role: "kindling", Outcome: outcomeDeferred}
-	failed := Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed}
-	refused := Attempt{Role: config.RoleScout, Outcome: outcomeFailed, Refused: true}
+	blocked := stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "no module", What: "no module"})
+	held := kindlingRow(outcomeEscalated)
+	released := kindlingRow(outcomeReleased)
+	triaged := triageRow(Triage{Action: triageTask})
+	forMe := triageRow(Triage{Action: triageMaintainer, Reason: "buy it"})
+	broke := failedRow(config.RoleTriager, "signed out")
+	stopped := operatorStoppedRow(config.RoleTriager)
+	deferred := kindlingRow(outcomeDeferred)
+	failed := failedRow(config.RoleImplementer, "")
+	refused := failedRow(config.RoleScout, "")
+	refused.Refused = true
 	ledger := func(a ...Attempt) Ledger { return Ledger{Attempts: a} }
 
 	for _, tt := range []struct {
@@ -870,9 +848,9 @@ func TestDeriveTriage(t *testing.T) {
 // whatever else the issue's history calls for.
 func TestActionNeededIsTerminal(t *testing.T) {
 	approve := &Review{Head: "h1", Verdict: outcomeApprove}
-	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry}}
-	stuck := Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: "the implementer asks: A?"}
-	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
+	triaged := triageRow(Triage{Action: triageRetry})
+	stuck := kindlingRow(outcomeStuck, withDetail("the implementer asks: A?"))
+	held := kindlingRow(outcomeEscalated)
 	for name, o := range map[string]observed{
 		"mergeable":       {pr: openPR("h1", false), ci: ciSuccess, review: approve},
 		"behind":          {pr: openPR("h1", false), ci: ciSuccess, review: approve, behind: true},
@@ -881,7 +859,7 @@ func TestActionNeededIsTerminal(t *testing.T) {
 		"asked":           {pr: openPR("h1", false), asked: true},
 		"triaged":         {ledger: Ledger{Attempts: []Attempt{triaged}}},
 		"old stuck entry": {ledger: Ledger{Attempts: []Attempt{stuck}}},
-		"finished push":   {branchHead: "h1", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
+		"finished push":   {branchHead: "h1", ledger: Ledger{Attempts: []Attempt{implemented("h1", 1)}}},
 	} {
 		o.issue = openIssue(labelActionNeeded)
 		if got := derive(o, testLimits); got.kind != actRecordHold {
@@ -913,7 +891,7 @@ func TestMergedPullRequestFilesItsDrafts(t *testing.T) {
 	if got := derive(held, testLimits); got.kind != actRecordHold {
 		t.Errorf("merged design with the label, unrecorded: %v, want record-hold", got.kind)
 	}
-	held.ledger = Ledger{Attempts: []Attempt{{Role: "kindling", Outcome: outcomeEscalated}}}
+	held.ledger = Ledger{Attempts: []Attempt{kindlingRow(outcomeEscalated)}}
 	if got := derive(held, testLimits); got.kind != actNone {
 		t.Errorf("merged design with the label, recorded: %v, want none", got.kind)
 	}
@@ -963,7 +941,7 @@ func TestStopRouting(t *testing.T) {
 			}
 			o := observed{issue: openIssue(), plan: inForce}
 			for range tc.attempts {
-				a := Attempt{Role: config.RoleImplementer}
+				a := attemptRow(config.RoleImplementer)
 				a.stop(n)
 				o.ledger.Attempts = append(o.ledger.Attempts, a)
 			}
@@ -990,8 +968,8 @@ func TestChooseAuthorAfterHandover(t *testing.T) {
 		Role: config.RoleImplementer, Profile: profiles[0], Outcome: outcomeTimeout, Session: "old",
 		Need: &Need{Kind: needHandover, Suggest: "retry"},
 	}
-	retry := timeout
-	retry.Outcome = outcomeStopped
+	retry := stoppedRow(timeout.Role, *timeout.Need, withProfile(timeout.Profile))
+	retry.Session = timeout.Session
 	failed := timeout
 	failed.Outcome = outcomeChecksFailed
 	for _, tc := range []struct {
@@ -1036,11 +1014,11 @@ func TestMergedSpikeObservation(t *testing.T) {
 			pr.Head.Ref = branchName(7)
 			f.edit(func(st *ghState) { st.PR = pr })
 			attempts := []Attempt{
-				{Role: config.RoleInvestigator, Outcome: outcomeDone, Head: "author-head", Answer: tc.answer},
-				{Role: roleKindling, Outcome: outcomeRebased, From: "author-head", Head: "rebased-head"},
+				doneRow(config.RoleInvestigator, withHead("author-head"), func(a *Attempt) { a.Answer = tc.answer }),
+				rebasedRow("author-head", "rebased-head"),
 			}
 			if tc.released {
-				attempts = append(attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+				attempts = append(attempts, kindlingRow(outcomeReleased))
 			}
 			f.record(attempts...)
 
@@ -1063,8 +1041,9 @@ func TestMergedSpikeObservation(t *testing.T) {
 // approved head whose stored review contains a structure finding.
 func TestDeriveArchitecturalReview(t *testing.T) {
 	const head = "h1"
-	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeDone, Trigger: scoutAdded, Started: planStarted}
-	more := Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeMore, Started: planStarted.Add(time.Minute), Detail: "search for callers"}
+	scout := doneRow(config.RoleScout, withHead(head), withStarted(planStarted))
+	scout.Trigger = scoutAdded
+	more := reviewRow(config.RoleArchitecture, outcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("search for callers"))
 	restructure := Attempt{
 		Role: config.RoleArchitecture, Head: head, Outcome: outcomeRestructure,
 		Instances: []Instance{duplicateInstance()},
@@ -1143,7 +1122,7 @@ func TestArchitecturalHarnessFailureStillEscalates(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			const head = "h1"
 			o := observed{issue: openIssue(), pr: openPR(head, true), ci: ciSuccess, addedSince: 1}
-			failed := Attempt{Role: role, Head: head, Outcome: outcomeFailed, Detail: "harness could not start"}
+			failed := failedRow(role, "harness could not start", withHead(head))
 			o.ledger.Attempts = []Attempt{failed, failed}
 			act := derive(o, withTriage)
 			if act.kind != actEscalate || act.statement == nil || act.statement.Cause != causeHarness {
@@ -1157,11 +1136,11 @@ func TestArchitecturalHarnessFailureStillEscalates(t *testing.T) {
 // A new implementer head and an unchecked mechanical rewrite cannot carry it.
 func TestKeptScoutedChange(t *testing.T) {
 	l := Ledger{Attempts: []Attempt{
-		{Outcome: outcomeRebased, From: "scouted", Head: "rebased"},
-		{Role: config.RoleResolver, Outcome: outcomeDone, From: "rebased", Head: "resolved"},
-		{Role: config.RoleRechecker, Outcome: outcomeHolds, Head: "resolved"},
-		impl(outcomeDone, "implementation", 0),
-		{Role: config.RoleResolver, Outcome: outcomeDone, From: "rebased", Head: "unchecked"},
+		endedRow("", outcomeRebased, withFrom("scouted"), withHead("rebased")),
+		doneRow(config.RoleResolver, withFrom("rebased"), withHead("resolved")),
+		reviewRow(config.RoleRechecker, outcomeHolds, "resolved"),
+		implemented("implementation", 0),
+		doneRow(config.RoleResolver, withFrom("rebased"), withHead("unchecked")),
 	}}
 	for head, want := range map[string]bool{"rebased": true, "resolved": true, "implementation": false, "unchecked": false} {
 		if got := l.keptChange(head, "scouted"); got != want {
@@ -1187,7 +1166,7 @@ func TestTriageableBoundsGenerations(t *testing.T) {
 	} {
 		o := observed{issue: openIssue(), spawned: true, generation: tt.generation}
 		for range tt.triages {
-			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeDone})
+			o.ledger.Attempts = append(o.ledger.Attempts, doneRow(config.RoleTriager))
 		}
 		if got := triageable(o, limits); got != tt.want {
 			t.Errorf("%s: triageable = %v, want %v", tt.name, got, tt.want)

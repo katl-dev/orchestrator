@@ -1,0 +1,830 @@
+package control
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+type ghState struct {
+	RepositoryLabels map[string]string
+	Issue            github.Issue
+	PR               *github.PR
+	OtherPRs         []github.PR
+	// PRReviews are the GitHub reviews of the pull request.
+	PRReviews []github.Review
+	// MergedSHA is the head guard of the last merge request.
+	MergedSHA       string
+	NextComment     int
+	RenderedWork    map[string]any
+	Comments        map[int][]github.Comment
+	Behind          int
+	CIConclusion    string
+	MergeQueueOn    bool
+	Queued          bool
+	Enqueued        int
+	QueueAdded      time.Time
+	HeadDate        time.Time
+	MergeGroupRuns  []fakeMergeGroupRun
+	MergeGroupReads int
+	ListGraph       bool // this fixture exercises resync as well as individual reconciles
+	Message         string
+	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
+	// lists each parent's sub-issues, and Others the other issues by number,
+	// with the parent and blockers each has.
+	Parent    int
+	Blockers  []github.Issue
+	SubIssues map[int][]github.Issue
+	Others    map[int]otherIssue
+	Writes    []string
+	// FailAt fails the write of that number, once. With Lost the write takes
+	// effect and only its response is lost.
+	FailAt int
+	Lost   bool
+	// FailOn fails the next request that is exactly it, such as "POST issues".
+	FailOn string
+
+	// Edges maps an issue's number to the numbers of the issues blocking it.
+	// HideEdges accepts new links of that waiting issue into Hidden, which no
+	// read shows. ForeignBlockers are blockers GitHub lists from other
+	// repositories.
+	Edges           map[int][]int
+	HideEdges       int
+	Hidden          map[int][]int
+	ForeignBlockers map[int][]github.Issue
+	// Parents maps an issue's number to its parent's, as a sub-issue write set
+	// it. HideParent accepts writes under that parent and shows none.
+	Parents     map[int]int
+	ParentRepos map[int]string // overrides the repository of a GraphQL parent
+	HideParent  int
+	// DropType makes a PATCH leave the type unchanged, as GitHub does for a
+	// sign-in without the access.
+	DropType bool
+	// DropFieldValues makes GitHub silently discard field values on create.
+	DropFieldValues    bool
+	OmitPriorityField  bool
+	OmitPriorityOption string
+	// RefuseFieldValues rejects a create carrying a field. FieldRateLimited
+	// makes that response a rate limit instead of a validation error.
+	RefuseFieldValues bool
+	FieldRateLimited  bool
+	StripFieldNames   bool
+	FailFieldLookup   bool
+	// PRBody is the body of the pull request as last created or edited.
+	PRBody string
+	// TrackPR reads open heads from the repository and stores new pull
+	// requests. ListIssues enables the issue list during a resync test.
+	TrackPR    bool
+	ListIssues bool
+	// MainSHA is the head of the default branch, and MainJobs and MainLog the
+	// jobs and the log of the failed one that its Actions runs have.
+	MainSHA  string
+	MainJobs []github.Job
+	MainLog  string
+}
+
+type fakeMergeGroupRun struct {
+	ID         int64        `json:"id"`
+	WorkflowID int64        `json:"workflow_id"`
+	HeadBranch string       `json:"head_branch"`
+	CreatedAt  time.Time    `json:"created_at"`
+	Conclusion string       `json:"conclusion"`
+	Jobs       []github.Job `json:"jobs"`
+}
+
+// update changes issue n, whether it is issue 7 or one of Others.
+func (st *ghState) update(n int, change func(*github.Issue)) {
+	if n == st.Issue.Number {
+		change(&st.Issue)
+		return
+	}
+	o, ok := st.Others[n]
+	if !ok {
+		return
+	}
+	change(&o.Issue)
+	st.Others[n] = o
+}
+
+// find returns the issue numbered n with its sub-issue summary, whether read
+// on its own or embedded as a blocker.
+func (st *ghState) find(n int) (github.Issue, bool) {
+	o, ok := st.Others[n]
+	i := o.Issue
+	if n == st.Issue.Number {
+		i, ok = st.Issue, true
+	}
+	i.SubIssues.Total = max(i.SubIssues.Total, len(st.SubIssues[n]))
+	return i, ok
+}
+
+// all returns every issue as the REST list shows it, issue 7 first.
+func (st *ghState) all() []github.Issue {
+	all := []github.Issue{st.view(st.Issue.Number)}
+	for _, n := range slices.Sorted(maps.Keys(st.Others)) {
+		all = append(all, st.view(n))
+	}
+	return all
+}
+
+// view returns issue n as REST shows it: with its parent and the count of its
+// open blockers.
+func (st *ghState) view(n int) github.Issue {
+	i, _ := st.find(n)
+	if parent := st.parentOf(n); parent != 0 && i.ParentURL == "" {
+		i.ParentURL = "https://api.github.com/repos/" + st.parentRepo(n) + "/issues/" + strconv.Itoa(parent)
+	}
+	for _, b := range st.allBlockers(n) {
+		if b.State == "open" {
+			i.Dependencies.BlockedBy++
+		}
+	}
+	return i
+}
+
+func (st *ghState) blockers(n int) []github.Issue {
+	found := []github.Issue{}
+	for _, b := range st.Edges[n] {
+		i, _ := st.find(b)
+		found = append(found, i)
+	}
+	return found
+}
+
+type otherIssue struct {
+	Issue    github.Issue
+	Parent   int
+	Blockers []github.Issue
+}
+
+func loadState(path string) *ghState {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		panic(err)
+	}
+	st := &ghState{}
+	if err := json.Unmarshal(b, st); err != nil {
+		panic(err)
+	}
+	return st
+}
+
+func (st *ghState) save(path string) {
+	b, err := json.Marshal(st)
+	if err != nil {
+		panic(err)
+	}
+	// Reconcile and its resync can read the tracker concurrently.
+	f, err := os.CreateTemp(filepath.Dir(path), "tracker-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if _, err := f.Write(b); err != nil {
+		panic(err)
+	}
+	if err := f.Close(); err != nil {
+		panic(err)
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		panic(err)
+	}
+}
+
+func (st *ghState) comment(n int, author, body string) github.Comment {
+	st.NextComment++
+	id := st.NextComment
+	c := github.Comment{
+		ID: int64(id), User: github.User{Login: author}, Body: body,
+		HTMLURL:   "https://gh.test/c/" + strconv.Itoa(id),
+		CreatedAt: time.Date(2026, 12, 5, 0, 0, id, 0, time.UTC),
+	}
+	st.Comments[n] = append(st.Comments[n], c)
+	return c
+}
+
+// fakeGitHub answers kindling's GitHub requests from a state file, so
+// reconcile runs against a GitHub whose writes can be observed and can fail.
+type fakeGitHub struct {
+	file          string
+	origin        string // the repository whose branches GitHub reports
+	beforeRequest func() error
+}
+
+var fakeAppKey = sync.OnceValues(func() ([]byte, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
+})
+
+func testApp(t *testing.T) github.App {
+	t.Helper()
+	key, err := fakeAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return github.App{ID: 12, Key: key}
+}
+
+func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	if g.beforeRequest != nil {
+		if err := g.beforeRequest(); err != nil {
+			return nil, err
+		}
+	}
+	rec := httptest.NewRecorder()
+	g.serve(rec, r)
+	resp := rec.Result()
+	resp.Request = r
+	return resp, nil
+}
+
+func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	st := loadState(g.file)
+	var body map[string]any
+	if r.Body != nil {
+		if b, _ := io.ReadAll(r.Body); len(b) > 0 {
+			if err := json.Unmarshal(b, &body); err != nil {
+				panic(err)
+			}
+		}
+	}
+	out := func(v any) {
+		if st.StripFieldNames && r.Method == "GET" {
+			switch issues := v.(type) {
+			case github.Issue:
+				v = stripFakeFieldNames(issues)
+			case []github.Issue:
+				for j := range issues {
+					issues[j] = stripFakeFieldNames(issues[j])
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	apiError := func(status int, message string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		out(map[string]string{"message": message})
+	}
+	// The escaped path keeps a label's slash inside its segment.
+	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
+	parts := strings.Split(route, "/")
+
+	switch route {
+	case "installation":
+		out(map[string]int{"id": 34})
+		return
+	case "app/installations/34/access_tokens":
+		out(map[string]any{"token": "fixture-token", "expires_at": time.Now().Add(time.Hour)})
+		return
+	case "app":
+		out(map[string]string{"slug": "me"})
+		return
+	case "users/me%5Bbot%5D":
+		out(github.Account{Login: "me[bot]", ID: 56})
+		return
+	}
+
+	if r.Method == "GET" && st.FailOn == "GET "+route {
+		st.FailOn = ""
+		st.save(g.file)
+		http.Error(w, "injected failure", http.StatusInternalServerError)
+		return
+	}
+	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
+		vars := body["variables"].(map[string]any)
+		n, reading := vars["n"]
+		switch {
+		case vars["branch"] != nil:
+			pr := g.pull(st)
+			if pr == nil || vars["pr"] != float64(pr.Number) {
+				http.Error(w, "no such pull request", http.StatusNotFound)
+				return
+			}
+			var queue any
+			if vars["branch"] == "main" && st.MergeQueueOn {
+				queue = map[string]string{"id": "queue"}
+			}
+			events := []map[string]time.Time{}
+			if !st.QueueAdded.IsZero() {
+				events = append(events, map[string]time.Time{"createdAt": st.QueueAdded})
+			}
+			commit := map[string]any{"oid": pr.Head.SHA, "committedDate": st.HeadDate}
+			pull := map[string]any{
+				"isInMergeQueue": st.Queued,
+				"commits":        map[string]any{"nodes": []any{map[string]any{"commit": commit}}},
+				"timelineItems":  map[string]any{"nodes": events},
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"mergeQueue": queue, "pullRequest": pull}}})
+		case vars["timeline"] != nil:
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": st.RenderedWork}}})
+		case reading: // IssueGraph
+			number := int(n.(float64))
+			var node map[string]any
+			if _, exists := st.find(number); exists || !st.ListGraph {
+				node = st.issueNode(number)
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": node}}})
+		case strings.Contains(body["query"].(string), "issueFields("):
+			if st.FailFieldLookup {
+				apiError(http.StatusForbidden, "injected field lookup failure")
+				return
+			}
+			nodes := []any{}
+			if !st.OmitPriorityField {
+				var options []map[string]string
+				for _, name := range fakePriorityOptions {
+					if name != st.OmitPriorityOption {
+						options = append(options, map[string]string{"name": name})
+					}
+				}
+				nodes = append(nodes, map[string]any{
+					"fullDatabaseId": strconv.FormatInt(fakePriorityID, 10), "name": "Priority", "options": options,
+				})
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issueFields": map[string]any{"nodes": nodes}}}})
+		default: // OpenIssueGraph, the resync's issue list
+			if !st.ListIssues && !st.ListGraph {
+				http.Error(w, "unexpected issue list", http.StatusNotFound)
+				return
+			}
+			nodes := []map[string]any{}
+			for _, i := range st.all() {
+				if i.State != "open" {
+					continue
+				}
+				node := st.issueNode(i.Number)
+				if !strings.Contains(body["query"].(string), " body ") {
+					delete(node, "body")
+				}
+				if !strings.Contains(body["query"].(string), "issueFieldValues(") {
+					delete(node, "issueFieldValues")
+				}
+				nodes = append(nodes, node)
+			}
+			issues := map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false}}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issues": issues}}})
+		}
+		return
+	}
+	if r.Method != "GET" {
+		st.Writes = append(st.Writes, r.Method+" "+route)
+		fail := len(st.Writes) == st.FailAt
+		if st.FailOn == r.Method+" "+route || (st.FailOn == "close "+route && r.Method == "PATCH" && body["state"] == "closed") {
+			fail, st.FailOn = true, ""
+		}
+		if fail && !st.Lost {
+			st.save(g.file)
+			http.Error(w, "injected failure", http.StatusInternalServerError)
+			return
+		}
+		var answer any = map[string]any{}
+		switch {
+		case r.Method == "POST" && route == "pulls":
+			st.PRBody, _ = body["body"].(string)
+			if st.TrackPR {
+				p := openPR(g.branchHead(body["head"].(string)), true)
+				p.Head.Ref = body["head"].(string)
+				if st.PR != nil {
+					p.Number = st.PR.Number + 1
+				}
+				st.PR, answer = p, p
+			}
+		case r.Method == "PUT" && route == "pulls/70/merge":
+			st.MergedSHA, _ = body["sha"].(string)
+		case r.Method == "PATCH" && parts[0] == "pulls":
+			if state, ok := body["state"].(string); ok {
+				st.PR.Head.SHA = g.pull(st).Head.SHA
+				st.PR.State = state
+			} else {
+				st.PRBody, _ = body["body"].(string)
+			}
+		case r.Method == "POST" && route == "issues":
+			values, _ := body["issue_field_values"].([]any)
+			if len(values) > 0 && st.RefuseFieldValues {
+				st.save(g.file)
+				if st.FieldRateLimited {
+					w.Header().Set("Retry-After", "60")
+					apiError(http.StatusForbidden, "secondary rate limit")
+				} else {
+					apiError(http.StatusUnprocessableEntity, "field value refused")
+				}
+				return
+			}
+			// Issues opened in a test are numbered from 100.
+			n := 100
+			for _, ok := st.find(n); ok; _, ok = st.find(n) {
+				n++
+			}
+			i := github.Issue{
+				ID: int64(n) * 1000, Number: n, State: "open", User: github.User{Login: "me"},
+				Title: body["title"].(string), Body: body["body"].(string),
+			}
+			for _, l := range body["labels"].([]any) {
+				i.Labels = append(i.Labels, github.Label{Name: l.(string)})
+			}
+			if typ, ok := body["type"].(string); ok {
+				i.Type = &github.IssueType{Name: typ}
+			}
+			if !st.DropFieldValues && !st.OmitPriorityField {
+				for _, value := range values {
+					field := value.(map[string]any)
+					option, _ := field["value"].(string)
+					if field["field_id"] == float64(fakePriorityID) && slices.Contains(fakePriorityOptions, option) && option != st.OmitPriorityOption {
+						i.FieldValues = fakePriorityValue(option)
+					}
+				}
+			}
+			if st.Others == nil {
+				st.Others = map[int]otherIssue{}
+			}
+			st.Others[n] = otherIssue{Issue: i}
+			// The create response may omit the field name.
+			answer = stripFakeFieldNames(i)
+		case r.Method == "POST" && parts[len(parts)-1] == "sub_issues":
+			parent, _ := strconv.Atoi(parts[1])
+			for _, i := range st.all() {
+				if i.ID == int64(body["sub_issue_id"].(float64)) && st.HideParent != parent {
+					if st.Parents == nil {
+						st.Parents = map[int]int{}
+					}
+					st.Parents[i.Number] = parent
+				}
+			}
+		case r.Method == "POST" && parts[len(parts)-1] == "blocked_by":
+			n, _ := strconv.Atoi(parts[1])
+			edges := &st.Edges
+			if st.HideEdges == n {
+				edges = &st.Hidden
+			}
+			if *edges == nil {
+				*edges = map[int][]int{}
+			}
+			for _, i := range st.all() {
+				if i.ID == int64(body["issue_id"].(float64)) {
+					(*edges)[n] = append((*edges)[n], i.Number)
+				}
+			}
+		case r.Method == "DELETE" && len(parts) == 5 && parts[3] == "blocked_by":
+			n, _ := strconv.Atoi(parts[1])
+			id, _ := strconv.ParseInt(parts[4], 10, 64)
+			st.Edges[n] = slices.DeleteFunc(st.Edges[n], func(b int) bool {
+				i, ok := st.find(b)
+				return ok && i.ID == id
+			})
+		case r.Method == "PATCH" && len(parts) == 2 && parts[0] == "issues":
+			n, _ := strconv.Atoi(parts[1])
+			st.update(n, func(i *github.Issue) {
+				if state, ok := body["state"].(string); ok {
+					i.State, i.StateReason = state, body["state_reason"].(string)
+				}
+				if text, ok := body["body"].(string); ok {
+					i.Body = text
+				}
+				if typ, ok := body["type"].(string); ok && !st.DropType {
+					i.Type = &github.IssueType{Name: typ}
+				}
+			})
+			answer = st.view(n)
+		case route == "graphql" && strings.Contains(body["query"].(string), "enqueuePullRequest"):
+			query := body["query"].(string)
+			vars := body["variables"].(map[string]any)
+			pr := g.pull(st)
+			if !st.MergeQueueOn || st.Queued || pr == nil || pr.Draft || pr.Conflicts() ||
+				vars["id"] != pr.NodeID || vars["head"] != pr.Head.SHA || !strings.Contains(query, "expectedHeadOid: $head") {
+				st.save(g.file)
+				http.Error(w, "invalid enqueue", http.StatusUnprocessableEntity)
+				return
+			}
+			st.Queued = true
+			st.Enqueued++
+			st.QueueAdded = time.Now().UTC().Truncate(time.Second)
+			answer = map[string]any{"data": map[string]any{"enqueuePullRequest": map[string]any{"mergeQueueEntry": map[string]string{"id": "entry"}}}}
+		case route == "graphql":
+			st.PR.Draft = false
+		case route == "labels":
+			if st.RepositoryLabels == nil {
+				st.RepositoryLabels = map[string]string{}
+			}
+			st.RepositoryLabels[body["name"].(string)] = body["color"].(string)
+		case parts[len(parts)-1] == "labels" && parts[1] == "70":
+			st.PR.Labels = append(st.PR.Labels, github.Label{Name: body["labels"].([]any)[0].(string)})
+		case r.Method == "DELETE" && parts[1] == "70":
+			name, _ := url.PathUnescape(parts[3])
+			st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool { return l.Name == name })
+		case r.Method == "POST" && parts[len(parts)-1] == "comments":
+			n, _ := strconv.Atoi(parts[1])
+			answer = st.comment(n, "me", body["body"].(string))
+		case r.Method == "PATCH" && parts[1] == "comments":
+			id, _ := strconv.ParseInt(parts[2], 10, 64)
+			found := false
+			for _, cs := range st.Comments {
+				for i := range cs {
+					if cs[i].ID == id {
+						cs[i].Body = body["body"].(string)
+						found = true
+					}
+				}
+			}
+			if !found {
+				st.save(g.file)
+				http.Error(w, "no such comment", http.StatusNotFound)
+				return
+			}
+		case r.Method == "POST" && parts[len(parts)-1] == "labels":
+			n, _ := strconv.Atoi(parts[1])
+			l := body["labels"].([]any)[0].(string)
+			st.update(n, func(i *github.Issue) {
+				if !i.HasLabel(l) {
+					i.Labels = append(i.Labels, github.Label{Name: l})
+				}
+			})
+		case r.Method == "DELETE":
+			n, _ := strconv.Atoi(parts[1])
+			l := strings.ReplaceAll(parts[len(parts)-1], "%2F", "/")
+			st.update(n, func(i *github.Issue) {
+				i.Labels = slices.DeleteFunc(i.Labels, func(x github.Label) bool { return x.Name == l })
+			})
+		}
+		st.save(g.file)
+		if fail {
+			http.Error(w, "injected failure", http.StatusInternalServerError)
+			return
+		}
+		out(answer)
+		return
+	}
+
+	switch {
+	case parts[0] == "labels":
+		name, _ := url.PathUnescape(parts[1])
+		if _, ok := st.RepositoryLabels[name]; !ok {
+			http.NotFound(w, r)
+			return
+		}
+		out(github.Label{Name: name})
+	case route == "issues":
+		all := st.all()
+		if r.URL.Query().Get("state") == "open" {
+			all = slices.DeleteFunc(all, func(i github.Issue) bool { return i.State != "open" })
+		}
+		if since, err := time.Parse(time.RFC3339, r.URL.Query().Get("since")); err == nil {
+			all = slices.DeleteFunc(all, func(i github.Issue) bool { return i.UpdatedAt.Before(since) })
+		}
+		out(all)
+	case len(parts) == 2 && parts[0] == "issues":
+		n, _ := strconv.Atoi(parts[1])
+		if _, ok := st.find(n); !ok {
+			http.Error(w, "no such issue", http.StatusNotFound)
+			return
+		}
+		out(st.view(n))
+	case len(parts) == 3 && parts[2] == "sub_issues":
+		n, _ := strconv.Atoi(parts[1])
+		out(append([]github.Issue{}, st.SubIssues[n]...))
+	case len(parts) == 3 && parts[2] == "comments":
+		n, _ := strconv.Atoi(parts[1])
+		out(append([]github.Comment{}, st.Comments[n]...))
+	case len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues":
+		// Another repository's issue, served from the foreign blockers.
+		for _, bs := range st.ForeignBlockers {
+			for _, b := range bs {
+				if fakeRepoOf(b) == parts[1]+"/"+parts[2] && strconv.Itoa(b.Number) == parts[4] {
+					out(b)
+					return
+				}
+			}
+		}
+		http.Error(w, "no such issue", http.StatusNotFound)
+	case strings.HasSuffix(route, "blocked_by"):
+		n, _ := strconv.Atoi(parts[1])
+		out(st.allBlockers(n))
+	case strings.HasSuffix(route, "/dependencies/blocking"):
+		n, _ := strconv.Atoi(parts[1])
+		dependants := []github.Issue{}
+		for _, i := range st.all() {
+			if slices.Contains(st.Edges[i.Number], n) {
+				dependants = append(dependants, i)
+			}
+		}
+		out(dependants)
+	case route == "pulls":
+		prs := append([]github.PR{}, st.OtherPRs...)
+		state := r.URL.Query().Get("state")
+		switch state {
+		case "open":
+			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return pr.State != "open" })
+		case "closed":
+			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return pr.State != "closed" })
+		}
+		if p := g.pull(st); p != nil && (p.State == state || state == "all" || state == "" || state == "open" && !st.TrackPR) {
+			prs = append(prs, *p)
+		}
+		if head := r.URL.Query().Get("head"); head != "" {
+			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return "o:"+pr.Head.Ref != head })
+		}
+		// GitHub's list says a pull request merged only by its merged_at.
+		for i := range prs {
+			if prs[i].Merged && prs[i].MergedAt == nil {
+				prs[i].MergedAt = new("2026-12-01T00:00:00Z")
+			}
+		}
+		out(prs)
+	case route == "pulls/70" || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
+		out(g.pull(st))
+	case route == "pulls/70/reviews":
+		out(append([]github.Review{}, st.PRReviews...))
+	case parts[0] == "compare":
+		out(map[string]int{"behind_by": st.Behind})
+	case route == "actions/runs" && r.URL.Query().Get("event") == "merge_group":
+		st.MergeGroupReads++
+		st.save(g.file)
+		created, ok := strings.CutPrefix(r.URL.Query().Get("created"), ">=")
+		since, err := time.Parse(time.RFC3339, created)
+		if !ok || err != nil {
+			http.Error(w, "invalid merge-group creation filter", http.StatusBadRequest)
+			return
+		}
+		runs := slices.DeleteFunc(st.MergeGroupRuns, func(run fakeMergeGroupRun) bool { return run.CreatedAt.Before(since) })
+		out(map[string]any{"workflow_runs": runs})
+	case route == "actions/runs" && st.MainSHA != "" && r.URL.Query().Get("head_sha") == st.MainSHA:
+		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 2}}})
+	case route == "actions/runs/2/jobs":
+		out(map[string]any{"jobs": st.MainJobs})
+	case strings.HasPrefix(route, "actions/jobs/") && strings.HasSuffix(route, "/logs"):
+		_, _ = io.WriteString(w, st.MainLog)
+	case route == "actions/runs":
+		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 1}}})
+	case route == "actions/runs/1/jobs":
+		conclusion := st.CIConclusion
+		if conclusion == "" {
+			conclusion = "success"
+		}
+		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: conclusion}}})
+	case len(parts) == 4 && parts[0] == "actions" && parts[1] == "runs" && parts[3] == "jobs":
+		id, _ := strconv.ParseInt(parts[2], 10, 64)
+		for _, run := range st.MergeGroupRuns {
+			if run.ID == id {
+				out(map[string]any{"jobs": run.Jobs})
+				return
+			}
+		}
+		http.Error(w, "no such run", http.StatusNotFound)
+	case len(parts) > 3 && parts[0] == "git" && parts[1] == "ref":
+		ref := "refs/" + strings.Join(parts[2:], "/")
+		sha, err := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", ref).Output()
+		if err != nil {
+			http.Error(w, "no such ref", http.StatusNotFound)
+			return
+		}
+		out(map[string]any{"object": map[string]string{"sha": strings.TrimSpace(string(sha))}})
+	case parts[0] == "commits":
+		out(map[string]any{"sha": st.MainSHA, "commit": map[string]string{"message": st.Message}})
+	default:
+		http.Error(w, "unexpected "+route, http.StatusNotFound)
+	}
+}
+
+func (st *ghState) issueNode(n int) map[string]any {
+	i, _ := st.find(n)
+	blockers := slices.DeleteFunc(st.allBlockers(n), func(b github.Issue) bool { return b.State != "open" })
+	return issueNode(i, st.parentOf(n), st.parentRepo(n), blockers)
+}
+
+// allBlockers is every issue GitHub records as blocking n, open or closed.
+func (st *ghState) allBlockers(n int) []github.Issue {
+	blockers := st.Others[n].Blockers
+	if n == st.Issue.Number {
+		blockers = st.Blockers
+	}
+	return slices.Concat(blockers, st.blockers(n), st.ForeignBlockers[n])
+}
+
+func (st *ghState) parentOf(n int) int {
+	if st.Parents[n] != 0 {
+		return st.Parents[n]
+	}
+	if n == st.Issue.Number {
+		return st.Parent
+	}
+	return st.Others[n].Parent
+}
+
+func (st *ghState) parentRepo(n int) string {
+	if repo := st.ParentRepos[n]; repo != "" {
+		return repo
+	}
+	return "o/r"
+}
+
+// fakeRepoOf names the repository of an issue the fake serves: its
+// RepositoryURL's, as a foreign blocker sets it, or o/r.
+func fakeRepoOf(i github.Issue) string {
+	if _, repo, ok := strings.Cut(i.RepositoryURL, "/repos/"); ok {
+		return repo
+	}
+	return "o/r"
+}
+
+const fakePriorityID = 8000
+
+func stripFakeFieldNames(i github.Issue) github.Issue {
+	i.FieldValues = slices.Clone(i.FieldValues)
+	for j := range i.FieldValues {
+		i.FieldValues[j].FieldName = ""
+	}
+	return i
+}
+
+var fakePriorityOptions = []string{"p0", "p1", "p2", "p3"}
+
+func fakePriorityValue(option string) []github.IssueFieldValue {
+	return []github.IssueFieldValue{{
+		FieldID: fakePriorityID, FieldName: "Priority", Option: &github.SingleSelectOption{Name: option},
+	}}
+}
+
+func prioritised(i github.Issue, option string) github.Issue {
+	i.FieldValues = fakePriorityValue(option)
+	return i
+}
+
+// issueNode renders an issue and its open blockers as GraphQL answers
+// issueFields and blockerFields.
+func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.Issue) map[string]any {
+	var parentNode any
+	if parent != 0 {
+		parentNode = map[string]any{"number": parent, "repository": map[string]string{"nameWithOwner": parentRepo}}
+	}
+	nodes := []any{}
+	for _, b := range blockers {
+		node := issueNode(b, 0, "", nil)
+		node["repository"] = map[string]string{"nameWithOwner": fakeRepoOf(b)}
+		nodes = append(nodes, node)
+	}
+	var typeNode any
+	if i.Type != nil {
+		typeNode = map[string]any{"name": i.Type.Name}
+	}
+	var values []map[string]any
+	for _, v := range i.FieldValues {
+		if v.Option != nil {
+			values = append(values, map[string]any{
+				"name":  v.Option.Name,
+				"field": map[string]string{"fullDatabaseId": strconv.FormatInt(v.FieldID, 10), "name": v.FieldName},
+			})
+		}
+	}
+	return map[string]any{
+		"issueType":      typeNode,
+		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
+		"state": strings.ToUpper(i.State), "stateReason": strings.ToUpper(i.StateReason),
+		"subIssuesSummary": map[string]any{"total": i.SubIssues.Total}, "parent": parentNode, "updatedAt": i.UpdatedAt,
+		"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
+		"labels":                   map[string]any{"nodes": i.Labels},
+		"issueFieldValues":         map[string]any{"nodes": values},
+		"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
+		"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes},
+	}
+}
+
+func (g fakeGitHub) branchHead(branch string) string {
+	out, _ := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output()
+	return strings.TrimSpace(string(out))
+}
+
+func (g fakeGitHub) pull(st *ghState) *github.PR {
+	if st.PR == nil || !st.TrackPR || st.PR.State != "open" {
+		return st.PR
+	}
+	p := *st.PR
+	p.Body = st.PRBody
+	p.Head.SHA = g.branchHead(p.Head.Ref)
+	return &p
+}
+
+func merged(st *ghState) bool {
+	return slices.Contains(st.Writes, "PUT pulls/70/merge")
+}

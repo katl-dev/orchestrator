@@ -38,14 +38,16 @@ func rejectedReview(o *observed) {
 }
 func unreviewed(o *observed) { o.review = nil }
 
-func prerequisiteOutcome(blocker int, outcome string) func(*observed) {
+func prerequisiteOutcome(blocker int, row Attempt) func(*observed) {
 	return func(o *observed) {
 		o.blockedBy = []int{blocker}
-		o.ledger.Attempts = []Attempt{{Role: roleKindling, Outcome: outcome, Blockers: []int{blocker}}}
+		a := row
+		a.Blockers = []int{blocker}
+		o.ledger.Attempts = []Attempt{a}
 	}
 }
 
-var waitsOnPrerequisite = prerequisiteOutcome(5, outcomeLinked)
+var waitsOnPrerequisite = prerequisiteOutcome(5, kindlingRow(outcomeLinked))
 
 // decideInLane has every pull request reconcile once, as a resync does, then decides
 // the one asked about.
@@ -206,8 +208,8 @@ func TestTheLaneHoldsAPullRequestAwaitingCI(t *testing.T) {
 	rewrite := func(o *observed) {
 		o.pr.Head.SHA = "h2"
 		o.ledger = Ledger{Attempts: []Attempt{
-			impl(outcomeDone, "h", 1),
-			{Role: config.RoleResolver, Outcome: outcomeDone, From: "h", Head: "h2"},
+			implemented("h", 1),
+			doneRow(config.RoleResolver, withFrom("h"), withHead("h2")),
 		}}
 	}
 	for name, head := range map[string]observed{
@@ -249,7 +251,7 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"held by pull request label": func(o *observed) {
 			o.pr.Labels = []github.Label{{Name: labelActionNeeded}}
 		},
-		"waiting on a prerequisite": prerequisiteOutcome(5, outcomeLinked),
+		"waiting on a prerequisite": prerequisiteOutcome(5, kindlingRow(outcomeLinked)),
 		"conflicting":               conflicting,
 		"CI failed":                 ciFailing,
 		"changes requested":         rejectedReview,
@@ -321,22 +323,22 @@ func TestOpenPullRequestCap(t *testing.T) {
 	// Reject capping a prerequisite because its dependants are waiting on it,
 	// or exempting a pull request based on blockers alone.
 	for _, tc := range []struct {
-		name    string
-		cap     int
-		outcome string
-		want    actionKind
+		name string
+		cap  int
+		row  Attempt
+		want actionKind
 	}{
-		{"one linked prerequisite wait", 1, outcomeLinked, actImplement},
-		{"two linked prerequisite waits", 2, outcomeLinked, actImplement},
-		{"a deferred prerequisite wait", 1, outcomeDeferred, actImplement},
-		{"a blocker without a waiting outcome", 1, outcomeDone, actWait},
+		{"one linked prerequisite wait", 1, kindlingRow(outcomeLinked), actImplement},
+		{"two linked prerequisite waits", 2, kindlingRow(outcomeLinked), actImplement},
+		{"a deferred prerequisite wait", 1, kindlingRow(outcomeDeferred), actImplement},
+		{"a blocker without a waiting outcome", 1, doneRow(roleKindling), actWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			limits := limits
 			limits.OpenPRs = tc.cap
 			var prs []observed
 			for i := range tc.cap {
-				prs = append(prs, lanePR(11+i, prerequisiteOutcome(fresh.issue.Number, tc.outcome)))
+				prs = append(prs, lanePR(11+i, prerequisiteOutcome(fresh.issue.Number, tc.row)))
 			}
 			s := withOpen(prs...)
 			o := fresh
@@ -379,7 +381,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 // pull request starts waiting on its prerequisite or closes.
 func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 	for name, edit := range map[string]func(*observed){
-		"waits on a prerequisite": prerequisiteOutcome(7, outcomeLinked),
+		"waits on a prerequisite": prerequisiteOutcome(7, kindlingRow(outcomeLinked)),
 		"closes":                  func(o *observed) { o.pr.State = "closed" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -437,7 +439,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		h := &scriptedReviewer{}
 		f, head := reviewFixture(t, h, false, "")
 		f.s.config().Models, f.s.config().Roles = independenceConfig()
-		f.record(Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Outcome: outcomeDone, Head: head})
+		f.record(doneRow(config.RoleImplementer, withProfile("one/a/low"), withHead(head)))
 		o, err := f.s.observe(context.Background(), 7)
 		if err != nil {
 			t.Fatal(err)
@@ -492,7 +494,7 @@ func TestRecheckThatHoldsUpdatesModelFamilyDisclosure(t *testing.T) {
 	f, head := reviewFixture(t, h, true, "one/b/low")
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.record(Attempt{Role: config.RoleFixer, Profile: "one/a/low", Outcome: outcomeDone, Head: head})
+	f.record(doneRow(config.RoleFixer, withProfile("one/a/low"), withHead(head)))
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
 	if err != nil {

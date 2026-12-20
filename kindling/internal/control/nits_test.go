@@ -26,7 +26,7 @@ func nitFixture(t *testing.T, h *scriptedReviewer) (*fixture, string) {
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.edit(func(st *ghState) { st.TrackPR = true })
-	f.record(Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: head, Started: time.Now(), Session: "author-session"})
+	f.record(doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead(head), withStarted(time.Now()), func(a *Attempt) { a.Session = "author-session" }))
 	return f, head
 }
 
@@ -151,10 +151,11 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 			f.s.config().Roles[config.RoleArchitecture] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 			f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-			scout := Attempt{Role: config.RoleScout, Head: start, Outcome: outcomeDone, Started: time.Now(), Trigger: scoutAdded}
+			scout := doneRow(config.RoleScout, withHead(start), withStarted(time.Now()))
+			scout.Trigger = scoutAdded
 			f.record(f.lastAttempt(config.RoleImplementer), scout,
-				Attempt{Role: config.RoleArchitecture, Head: start, Outcome: outcomeStructured},
-				Attempt{Role: config.RoleRiskJudge, Head: start, Outcome: outcomeOrdinary})
+				reviewRow(config.RoleArchitecture, outcomeStructured, start),
+				reviewRow(config.RoleRiskJudge, outcomeOrdinary, start))
 			if err := f.s.recordScout(t.Context(), 7, 70, scoutReport{Head: start, Started: scout.Started}); err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +210,7 @@ func TestNitEditDoesNotStartFirstScout(t *testing.T) {
 	start := f.repo.commit("comment-only", map[string]string{"a.go": code + "\n// Another comment.\n"}, "add comment")
 	f.repo.run(f.repo.origin, "branch", "-f", branchName(7), start)
 	f.edit(func(st *ghState) { st.PR.Head.SHA = start })
-	f.record(Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: start})
+	f.record(doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead(start)))
 	f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1}
 	f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Roles[config.RoleArchitecture] = config.RoleSpec{Profiles: []string{"two/c/low"}}
@@ -467,7 +468,7 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 	f, head := nitFixture(t, h)
 	f.s.config().Limits.Attempts = 2
 	author := f.lastAttempt(config.RoleImplementer)
-	f.record(author, Attempt{Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeFailed, Started: time.Now()})
+	f.record(author, failedRow(config.RoleImplementer, "", withProfile("two/c/low"), withStarted(time.Now())))
 	f.seedPendingNit(head)
 	profiles := f.s.config().Roles[config.RoleImplementer].Profiles
 	before := f.document().Ledger
@@ -524,7 +525,8 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, result, reason string
 		fix, check                   string
-		prior                        string
+		prior                        Attempt
+		wantFirstProfile             bool
 	}{
 		{name: "stray edit", script: makeNit + "\necho 'extra' >> a.txt", result: done, reason: `outside the approved change: "a.txt"`},
 		{name: "new file", script: makeNit + "\ntouch stray.txt", result: done, reason: `outside the approved change: "stray.txt"`},
@@ -532,10 +534,10 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 		{name: "rename", script: makeNit + "\nmv b.txt stray.txt", result: done, reason: `outside the approved change: "b.txt", "stray.txt"`},
 		{name: "fix command touches another file", script: makeNit, result: done, reason: `outside the approved change: "a.txt"`, fix: "echo 'extra' >> a.txt"},
 		{name: "failed checks", script: makeNit, result: done, reason: "checks still failing", check: "grep -q '^line 1$' a.go"},
-		{name: "maintainer need", result: templated(t, implementerResult{Status: outcomeStopped, Need: need}), reason: "Needs judgment"},
+		{name: "maintainer need", result: templated(t, implementerResult{Status: "stopped", Need: need}), reason: "Needs judgment"},
 		{name: "met", result: met, reason: outcomeNotMechanical},
-		{name: "harness failure with earlier failure", script: "exit 1", result: done, reason: "failed", prior: outcomeFailed},
-		{name: "abandoned", reason: "interrupted", prior: outcomeAbandoned},
+		{name: "harness failure with earlier failure", script: "exit 1", result: done, reason: "failed", prior: failedRow(config.RoleImplementer, ""), wantFirstProfile: true},
+		{name: "abandoned", reason: "interrupted", prior: endedRow(config.RoleImplementer, outcomeAbandoned)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &scriptedReviewer{}
@@ -550,11 +552,11 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 			if tc.check != "" {
 				f.s.config().Commands.Check = []string{"bash", "-ec", tc.check}
 			}
-			if tc.prior != "" {
+			if tc.prior.Outcome != "" {
 				f.seed(func(d *issueDocument) {
-					d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
-						Role: config.RoleImplementer, Outcome: tc.prior, From: head, Nit: tc.prior == outcomeAbandoned, Started: time.Now(),
-					})
+					prior := tc.prior
+					prior.From, prior.Nit, prior.Started = head, prior.Outcome == outcomeAbandoned, time.Now()
+					d.Ledger.Attempts = append(d.Ledger.Attempts, prior)
 				})
 			}
 			requireNext(t, f, actNits)
@@ -569,7 +571,7 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 			if tc.name == "maintainer need" && f.lastAttempt(config.RoleImplementer).Outcome != outcomeNotMechanical {
 				t.Fatal("the optional implementer need must end as not mechanical")
 			}
-			if tc.prior == outcomeFailed && f.lastAttempt(config.RoleImplementer).Profile != "two/c/low" {
+			if tc.wantFirstProfile && f.lastAttempt(config.RoleImplementer).Profile != "two/c/low" {
 				t.Fatal("the nit attempt must use the first profile")
 			}
 			requireNitFiling(t, f, head)
@@ -601,7 +603,7 @@ func TestNitPhaseRespectsRebaseAndLegacyReviews(t *testing.T) {
 		t.Fatalf("up-to-date legacy review: %v", act)
 	}
 
-	o.ledger.Attempts = []Attempt{{Role: config.RoleFixer, Nit: true, Outcome: outcomeDone, From: "start", Head: "h"}}
+	o.ledger.Attempts = []Attempt{doneRow(config.RoleFixer, withFrom("start"), withHead("h"), func(a *Attempt) { a.Nit = true })}
 	o.groupFailed = []github.Job{{Name: "merge group"}}
 	if act := step(o, testLimits); act.kind != actImplement {
 		t.Fatalf("merge-group failure on a nit head: %v", act)

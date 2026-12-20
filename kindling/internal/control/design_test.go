@@ -13,11 +13,11 @@ import (
 )
 
 func designed(outcome, head string) Attempt {
-	return Attempt{Role: config.RoleDesigner, Profile: "claude/fable/medium", Outcome: outcome, Head: head}
+	return endedRow(config.RoleDesigner, outcome, withProfile("claude/fable/medium"), withHead(head))
 }
 
 func fixed(outcome, from, head string) Attempt {
-	return Attempt{Role: config.RoleFixer, Profile: "claude/sonnet/low", Outcome: outcome, From: from, Head: head}
+	return endedRow(config.RoleFixer, outcome, withProfile("claude/sonnet/low"), withFrom(from), withHead(head))
 }
 
 // designPR is a design issue's open PR head h1, with the given CI state and
@@ -52,7 +52,7 @@ func TestDesignerBriefShowsCurrentLinkedWork(t *testing.T) {
 	}{
 		{name: "initial"},
 		{name: "fix", fix: &fixInput{head: "h1", asked: true}},
-		{name: "replacement plan", replan: &Attempt{Role: config.RoleTriager}},
+		{name: "replacement plan", replan: new(attemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{author: config.RoleDesigner, issue: f.state().Issue, replan: tt.replan}
@@ -94,7 +94,7 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 	limits := config.Limits{Attempts: 3}
 	for name, role := range map[string]string{"designer": config.RoleDesigner, "legacy implementer": config.RoleImplementer} {
 		t.Run(name, func(t *testing.T) {
-			a := Attempt{Role: role, Outcome: outcomeChecksFailed}
+			a := endedRow(role, outcomeChecksFailed)
 			o := observed{author: config.RoleDesigner, issue: openIssue(), ledger: Ledger{Attempts: []Attempt{a, a, a}}}
 			act := derive(o, limits)
 			if act.kind != actTriage || !act.final || !strings.Contains(act.reason, "3 designer attempts") {
@@ -119,7 +119,8 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 func TestDesignerIsTheAuthor(t *testing.T) {
 	profiles := []string{"claude/fable/medium"}
 	for _, role := range []string{config.RoleDesigner, config.RoleImplementer} {
-		a := Attempt{Role: role, Outcome: outcomeDone, Head: "h1", Profile: profiles[0], Session: "s1"}
+		a := doneRow(role, withHead("h1"), withProfile(profiles[0]))
+		a.Session = "s1"
 		l := Ledger{Attempts: []Attempt{a}}
 		if got := l.author("h1", config.RoleDesigner); got == nil {
 			t.Errorf("%s entry is not the designer's authorship", role)
@@ -130,7 +131,7 @@ func TestDesignerIsTheAuthor(t *testing.T) {
 	}
 	// A design issue's reviewer-side question: an implementer's work on an
 	// ordinary issue is never attributed to a designer.
-	l := Ledger{Attempts: []Attempt{designed(outcomeDone, "h1")}}
+	l := Ledger{Attempts: []Attempt{designDone("h1")}}
 	if l.author("h1", config.RoleImplementer) != nil {
 		t.Error("a designer entry was taken as the implementer's authorship")
 	}
@@ -139,7 +140,7 @@ func TestDesignerIsTheAuthor(t *testing.T) {
 // Wrong implementation: running the reviewer on a design change, or acting on
 // the review the PR already holds, instead of merging a green head.
 func TestDesignChangeIsNotReviewed(t *testing.T) {
-	o := designPR(ciSuccess, designed(outcomeDone, "h1"))
+	o := designPR(ciSuccess, designDone("h1"))
 	if act := derive(o, testLimits); act.kind != actMerge {
 		t.Errorf("green design PR with a rejecting review: %v %q, want merge", act.kind, act.reason)
 	}
@@ -156,7 +157,7 @@ func TestDesignChangeIsNotReviewed(t *testing.T) {
 	}
 
 	// A head behind the base is rebased, not reviewed.
-	o = designPR(ciSuccess, designed(outcomeDone, "h1"))
+	o = designPR(ciSuccess, designDone("h1"))
 	o.behind = true
 	if act := derive(o, testLimits); act.kind != actRebase {
 		t.Errorf("behind design PR: %v, want rebase", act.kind)
@@ -172,12 +173,12 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 		{name: "after a failed fixer attempt", attempts: []Attempt{fixed(outcomeChecksFailed, "h1", "")}},
 		{name: "after a triage retry", attempts: []Attempt{
 			fixed(outcomeChecksFailed, "h1", ""),
-			{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry}},
-			{Role: roleKindling, Outcome: outcomeDeferred},
+			triageRow(Triage{Action: triageRetry}),
+			kindlingRow(outcomeDeferred),
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := designPR(ciFailure, append([]Attempt{designed(outcomeDone, "h1")}, tt.attempts...)...)
+			o := designPR(ciFailure, append([]Attempt{designDone("h1")}, tt.attempts...)...)
 			o.behind = true
 			if act := derive(o, withTriage); act.kind != actRebase {
 				t.Errorf("derive = %v (%s), want rebase", act.kind, act.reason)
@@ -188,7 +189,7 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 
 // Regression for the rule above being applied to every issue.
 func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
-	o := designPR(ciSuccess, impl(outcomeDone, "h1", 1))
+	o := designPR(ciSuccess, implemented("h1", 1))
 	o.author, o.review = "", nil
 	if act := derive(o, testLimits); act.kind != actReview {
 		t.Errorf("green unreviewed ordinary PR: %v, want review", act.kind)
@@ -198,7 +199,7 @@ func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
 // Wrong implementation: resuming the designer for a failed CI run, as for an
 // ordinary issue, or fixing without bound.
 func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
-	o := designPR(ciFailure, designed(outcomeDone, "h1"))
+	o := designPR(ciFailure, designDone("h1"))
 	act := derive(o, testLimits)
 	if act.kind != actFix || act.fix == nil || act.fix.head != "h1" || len(act.fix.ci) != 1 {
 		t.Fatalf("CI failure on a design PR: %+v, want the fixer on h1 with the failing job", act)
@@ -206,28 +207,28 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 
 	// The fixer's pushed fix is a rebase-like rewrite: the designer still
 	// authored the head, and a second failure is fixed once more.
-	o = designPR(ciFailure, designed(outcomeDone, "h1"), fixed(outcomeDone, "h1", "h2"))
+	o = designPR(ciFailure, designDone("h1"), fixDone("h1", "h2"))
 	o.pr = openPR("h2", false)
 	if act := derive(o, testLimits); act.kind != actFix {
 		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.kind)
 	}
 
 	// A fixer that left the head failing the checks sends it to final triage.
-	o = designPR(ciFailure, designed(outcomeDone, "h1"), fixed(outcomeChecksFailed, "h1", ""))
+	o = designPR(ciFailure, designDone("h1"), fixed(outcomeChecksFailed, "h1", ""))
 	if act := derive(o, testLimits); act.kind != actTriage || !act.final {
 		t.Errorf("after the fixer failed: %v, want final triage", act.kind)
 	}
 
 	// The loop is bounded by the attempt limit.
-	o = designPR(ciFailure, designed(outcomeDone, "h1"),
-		fixed(outcomeDone, "h1", "h2"), fixed(outcomeDone, "h2", "h3"), fixed(outcomeDone, "h3", "h4"))
+	o = designPR(ciFailure, designDone("h1"),
+		fixDone("h1", "h2"), fixDone("h2", "h3"), fixDone("h3", "h4"))
 	o.pr = openPR("h4", false)
 	if act := derive(o, testLimits); act.kind != actTriage || !act.final {
 		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
 	}
 
 	// The maintainer's request for changes still goes to the designer.
-	o = designPR(ciSuccess, designed(outcomeDone, "h1"))
+	o = designPR(ciSuccess, designDone("h1"))
 	o.asked = true
 	if act := derive(o, testLimits); act.kind != actImplement {
 		t.Errorf("maintainer asked for changes: %v, want the designer", act.kind)
@@ -247,7 +248,7 @@ func TestRoundsGiveUp(t *testing.T) {
 		check:     func() (bool, string, error) { return false, "link broken", nil },
 		giveUp:    func() string { return "the fixer could not make the checks pass" },
 		canResume: func(string) bool { return true },
-	}.run(Attempt{}, "brief", "")
+	}.run(attemptRow(""), "brief", "")
 	if err != nil || calls != 1 || res.record.Outcome != outcomeChecksFailed || !strings.Contains(res.record.Detail, "fixer") {
 		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.record.Outcome, res.record.Detail, err)
 	}
@@ -328,7 +329,7 @@ func TestCheckRoundCarriesContextForAFreshSession(t *testing.T) {
 			return true, "", nil
 		},
 		canResume: func(string) bool { return true },
-	}.run(Attempt{}, task, "")
+	}.run(attemptRow(""), task, "")
 	if err != nil || res.record.Outcome != outcomeDone || len(turns) != 2 {
 		t.Fatalf("rounds %+v, outcome %s, error %v", turns, res.record.Outcome, err)
 	}
