@@ -28,6 +28,7 @@ type admitter interface {
 type Filer struct {
 	store    *controlplane.Store
 	gh       *github.Client
+	comments github.AppCommentSource
 	admitter admitter
 	gates    *decisions.Decisions
 	cfg      Config
@@ -43,7 +44,7 @@ func New(store *controlplane.Store, gh *github.Client, admitter admitter, gates 
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Filer{store: store, gh: gh, admitter: admitter, gates: gates, cfg: cfg}, nil
+	return &Filer{store: store, gh: gh, comments: gh, admitter: admitter, gates: gates, cfg: cfg}, nil
 }
 
 type Batch struct {
