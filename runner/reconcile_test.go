@@ -488,3 +488,40 @@ func TestDiskReconcileMeasuresUsageByOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskReconcileCountsSymlinkedCacheTrashOnce(t *testing.T) {
+	r := removalTestRunner(t)
+	realCache := filepath.Join(t.TempDir(), "cache")
+	if err := os.Rename(r.layout.cacheRoot, realCache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realCache, r.layout.cacheRoot); err != nil {
+		t.Fatal(err)
+	}
+	r.layout.mountinfo = func() (string, error) {
+		return "1 0 0:1 / / rw\n", nil
+	}
+	r.measureDisk(t.Context())
+	before := requestOnce(t, r).GetDiskBytes()["cache"]
+
+	writeTestFile(t, filepath.Join(r.layout.cacheRoot, ".trash", "record", "file"), strings.Repeat("x", 8192))
+	r.layout.measureTrash(t.Context())
+	r.measureDisk(t.Context())
+	after := requestOnce(t, r).GetDiskBytes()
+	if after["trash"] < 8192 {
+		t.Errorf("trash usage = %d, want at least 8192", after["trash"])
+	}
+	if after["cache"]-before >= 8192 {
+		t.Errorf("trash counted in cache usage: before=%d, after=%d", before, after["cache"])
+	}
+
+	// Trash mount exclusions must also use the resolved path. Walking through
+	// the symlinked cache ancestor alone would still find the trash files.
+	r.layout.mountinfo = func() (string, error) {
+		return fmt.Sprintf("1 0 0:1 / / rw\n2 1 0:2 / %s rw\n", filepath.Join(realCache, ".trash")), nil
+	}
+	r.layout.measureTrash(t.Context())
+	if got := requestOnce(t, r).GetDiskBytes()["trash"]; got != 0 {
+		t.Errorf("mounted trash usage = %d, want zero", got)
+	}
+}
