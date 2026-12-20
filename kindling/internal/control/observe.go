@@ -257,7 +257,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 					continue
 				}
 				if !o.rereview && r.Head == pr.Head.SHA && r.Verdict != outcomeApprove &&
-					o.ledger.awaitsDiagnosedFix() && !o.ledger.reviewedSinceDeferral(pr.Head.SHA, o.planScope()) {
+					o.ledger.awaitsDiagnosedReview(pr.Head.SHA, o.planScope()) {
 					o.rereview = true
 					continue
 				}

@@ -999,13 +999,6 @@ func (l Ledger) rejections(planStarted time.Time, author string) (count int, lat
 	return count, latest
 }
 
-// reviewedSinceDeferral reports whether the current cycle has spent a review on head.
-func (l Ledger) reviewedSinceDeferral(head string, planStarted time.Time) bool {
-	return l.sincePlan(planStarted, func(a Attempt) bool {
-		return reviews(a.Role) && a.Head == head && !a.operatorStopped()
-	}) > 0
-}
-
 func reviews(role string) bool {
 	return role == config.RoleReviewer || role == config.RoleRiskyReviewer
 }

@@ -122,6 +122,28 @@ func (l Ledger) awaitsDiagnosedFix() bool {
 	return d != nil && d.Outcome == outcomeDone
 }
 
+// awaitsDiagnosedReview keeps the recovery review pending through attempts
+// on the same head and plan that produced no verdict. The ordinary harness
+// failure limit still bounds retries.
+func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
+	current := l.current()
+	for _, a := range current {
+		if a.operatorStopped() {
+			continue
+		}
+		if a.Head != head || !a.PlanStarted.Equal(planStarted) {
+			return false
+		}
+		if (!reviews(a.Role) && a.Role != config.RoleChecker) ||
+			(!harnessFailure(a.Outcome) && a.Outcome != outcomeLowRisk) {
+			return false
+		}
+	}
+	// Inspect the grant before these attempts without changing the meaning
+	// of lastGrant for blocker and rebuild observation.
+	return (Ledger{Attempts: l.Attempts[:len(l.Attempts)-len(current)]}).awaitsDiagnosedFix()
+}
+
 func diagnosed(o observed) action {
 	last := o.ledger.last()
 	t := last.Triage

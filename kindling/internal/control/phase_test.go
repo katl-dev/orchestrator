@@ -822,11 +822,12 @@ func TestDeriveRecheck(t *testing.T) {
 }
 
 // Reject resuming the stale rejection after a diagnosed fix lands, relaxing
-// the head's CI gate, or granting another recovery review after a reviewer has
-// already spent the deferral's fresh round.
+// the head's CI gate, spending the recovery on an attempt without a verdict,
+// or granting another recovery review after a reviewer has returned a verdict.
 func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	invalid := strings.Replace(raw, `"trigger":"ordinary"`, `"trigger":null`, 1)
+	h := &scriptedReviewer{results: []string{invalid, invalid, raw, confirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	prior := followUpAt("a.go", 9, tableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
@@ -884,6 +885,28 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	if next := f.next(); next.kind != actImplement {
 		t.Errorf("after spending a fresh review = %s (%s), want to fix the rejection", next.kind, next.reason)
 	}
+	failed := Attempt{Role: config.RoleReviewer, Head: head, Outcome: outcomeFailed}
+	for _, tc := range []struct {
+		name     string
+		attempts []Attempt
+	}{
+		{"timeout", []Attempt{{Role: config.RoleReviewer, Head: head, Outcome: outcomeTimeout}}},
+		{"abandoned", []Attempt{{Role: config.RoleReviewer, Head: head, Outcome: outcomeAbandoned}}},
+		{"low-risk handoff", []Attempt{{Role: config.RoleRiskyReviewer, Head: head, Outcome: outcomeLowRisk}}},
+		{"checker failure", []Attempt{
+			{Role: config.RoleReviewer, Head: head, Outcome: outcomeFailed, Detail: checkerFailedDetail},
+			{Role: config.RoleChecker, Head: head, Outcome: outcomeFailed},
+		}},
+	} {
+		f.record(append(slices.Clone(deferred), tc.attempts...)...)
+		if next := f.next(); next.kind != actReview {
+			t.Errorf("after %s = %s (%s), want to retry the recovery review", tc.name, next.kind, next.reason)
+		}
+	}
+	f.record(append(slices.Clone(deferred), failed, failed)...)
+	if next := f.next(); next.kind != actEscalate || next.statement.Cause != causeHarness {
+		t.Errorf("after repeated harness failures = %s (%s), want the harness failure limit", next.kind, next.reason)
+	}
 	f.record(deferred...)
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
@@ -903,7 +926,24 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	briefHas(t, h.specs[0].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
+	if last := f.document().Ledger.last(); last == nil || last.Outcome != outcomeFailed {
+		t.Fatalf("first recovery attempt = %+v, want a failed reviewer without a verdict", last)
+	}
+	if reviews := f.postedReviews(); !reflect.DeepEqual(reviews, history) {
+		t.Fatalf("failed recovery changed review history: %+v", reviews)
+	}
+	if next := f.next(); next.kind != actReview {
+		t.Fatalf("after a failed recovery attempt = %s (%s), want to retry the recovery review", next.kind, next.reason)
+	}
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 4 {
+		t.Fatalf("got %d launches, want failed review and repair, then review and checker", len(h.specs))
+	}
+	for _, i := range []int{0, 2} {
+		briefHas(t, h.specs[i].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
+	}
 	reviews := f.postedReviews()
 	if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head ||
 		reviews[2].Verdict != outcomeApprove || len(reviews[2].Findings) != 1 ||
