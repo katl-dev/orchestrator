@@ -1,0 +1,257 @@
+package control
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// Reject copying arbitrary labels, using inherited priority, and treating a
+// matching label already on the PR as a copy owned by kindling.
+func TestMirrorLabels(t *testing.T) {
+	f := newFixture(t, labelTask, labelBug, "area/x", "area/y", labelNoPlan, "kindling/skip", "kind/other", "priority/p3")
+	f.addOpenPR()
+	f.edit(func(st *ghState) {
+		st.CIStatus = "in_progress"
+		st.Issue.FieldValues = fakePriorityValue("p1")
+		st.PR.Labels = labelsNamed("area/y", "priority/p0", "priority/custom")
+	})
+	f.s.setRanksLocked(rankKeys(
+		[]github.Issue{f.state().Issue, prioritised(labelled(8, labelTask), "p0")},
+		map[int]bool{7: true, 8: true}, nil, map[int][]int{8: {7}},
+	))
+	if f.s.rank(7).priority != p0 {
+		t.Fatal("fixture did not inherit p0")
+	}
+	checkLabels := func(want ...string) {
+		t.Helper()
+		got := slices.DeleteFunc(f.prLabels(), func(l string) bool { return strings.HasPrefix(l, stagePrefix) })
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("PR labels %v, want %v", got, want)
+		}
+	}
+	f.must()
+	checkLabels(labelTask, labelBug, "area/x", "area/y", "priority/p1", "priority/custom")
+	writes := len(f.state().Writes)
+	f.must()
+	if len(f.state().Writes) != writes {
+		t.Fatalf("unchanged pass wrote %v", f.state().Writes[writes:])
+	}
+
+	// Removing a copy by hand is repaired, without changing its ownership.
+	f.removePRLabel("area/x")
+	f.must()
+	checkLabels(labelTask, labelBug, "area/x", "area/y", "priority/p1", "priority/custom")
+	f.removeLabel("area/x")
+	f.removeLabel("area/y")
+	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p2") })
+	f.must()
+	checkLabels(labelTask, labelBug, "area/y", "priority/p2", "priority/custom")
+	f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
+	f.must()
+	checkLabels(labelTask, labelBug, "area/y", "priority/custom")
+}
+
+// Rejects making label maintenance depend on keeping an issue selected for
+// delivery, or using a label-only pass to work an unselected or excluded issue.
+func TestMirrorLabelsAfterDeselection(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, removed string
+		deselect            func(*fixture)
+	}{
+		{"design loses priority", "kind/design", "priority/p1", func(f *fixture) {
+			f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
+		}},
+		{"task loses selection label", labelTask, labelTask, func(f *fixture) {
+			f.removeLabel(labelTask)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := priorityFixture(t, tc.kind, "area/x")
+			f.addOpenPR()
+			f.edit(func(st *ghState) {
+				st.CIStatus = "in_progress"
+				st.Issue.FieldValues = fakePriorityValue("p1")
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			pass := func(selected bool) {
+				t.Helper()
+				f.s.resync(ctx)
+				if f.s.selected[7] != selected {
+					t.Fatalf("selected = %t, want %t", f.s.selected[7], selected)
+				}
+				if n := nextPriorityIssue(t, ctx, f.s); n != 7 {
+					t.Fatalf("queued #%d, want #7", n)
+				}
+				f.must()
+			}
+			pass(true)
+			if !f.state().PR.HasLabel(tc.removed) {
+				t.Fatalf("first pass did not mirror %q", tc.removed)
+			}
+			tc.deselect(f)
+			before := len(f.state().Writes)
+			pass(false)
+			if f.state().PR.HasLabel(tc.removed) {
+				t.Fatalf("deselected issue kept %q", tc.removed)
+			}
+			if writes := f.state().Writes[before:]; len(writes) != 1 || !strings.HasPrefix(writes[0], "DELETE issues/70/labels/") {
+				t.Fatalf("label-only pass wrote %v", writes)
+			}
+
+			// An explicit exclusion still stops all work, even if the PR
+			// needs a further label repair and was already queued.
+			f.removeLabel("area/x")
+			f.s.resync(ctx)
+			f.edit(func(st *ghState) {
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kindling/skip"})
+			})
+			if n := nextPriorityIssue(t, ctx, f.s); n != 7 {
+				t.Fatalf("queued #%d before exclusion, want #7", n)
+			}
+			f.must()
+			f.s.resync(ctx)
+			if f.s.queue.len() != 0 || !f.state().PR.HasLabel("area/x") || len(f.state().Writes) != before+1 {
+				t.Fatalf("excluded issue was worked: %v", f.state().Writes[before:])
+			}
+		})
+	}
+}
+
+// Reject treating an unnamed REST issue field as a cleared priority when
+// resolving the field's name fails. Other label copies can still converge.
+func TestMirrorLabelsUnresolvedPriority(t *testing.T) {
+	f := newFixture(t, "area/x")
+	f.addOpenPR()
+	f.edit(func(st *ghState) {
+		st.CIStatus = "in_progress"
+		st.Issue.FieldValues = fakePriorityValue("p1")
+		st.PR.Labels = labelsNamed("priority/p1")
+		st.StripFieldNames = true
+		st.FailFieldLookup = true
+	})
+	f.must()
+	if pr := f.state().PR; !pr.HasLabel("priority/p1") || !pr.HasLabel("area/x") {
+		t.Fatalf("unresolved priority changed display or prevented mirroring: %v", f.prLabels())
+	}
+	before := len(f.state().Writes)
+	f.must()
+	if len(f.state().Writes) != before {
+		t.Fatalf("unresolved priority caused repeated writes: %v", f.state().Writes[before:])
+	}
+	f.edit(func(st *ghState) {
+		st.FailFieldLookup = false
+		st.Issue.FieldValues = fakePriorityValue("p2")
+	})
+	f.must()
+	if pr := f.state().PR; pr.HasLabel("priority/p1") || !pr.HasLabel("priority/p2") {
+		t.Fatalf("resolved priority did not update display: %v", f.prLabels())
+	}
+	f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
+	f.must()
+	if f.state().PR.HasLabel("priority/p2") {
+		t.Fatalf("cleared priority did not clear display: %v", f.prLabels())
+	}
+}
+
+// A target can name its design and spike labels differently, but even a
+// configured tool-prefixed label must stay on its own side of the projection.
+func TestMirrorLabelsConfiguredKinds(t *testing.T) {
+	f := newFixture(t, "decision", "design-kind", "investigate", labelEpic, labelNoPlan)
+	f.s.config().Issues = config.Issues{
+		DesignLabel: "decision",
+		DesignKind:  "design-kind",
+		SpikeLabel:  "investigate",
+	}
+	f.addOpenPR()
+	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
+	f.must()
+	for _, label := range []string{"decision", "design-kind", "investigate", labelEpic} {
+		if !f.state().PR.HasLabel(label) {
+			t.Errorf("missing kind label %q", label)
+		}
+	}
+	f.s.config().Issues.DesignKind = labelNoPlan
+	f.must()
+	if f.state().PR.HasLabel(labelNoPlan) || f.state().PR.HasLabel("design-kind") {
+		t.Fatalf("PR labels after configuration change = %v", f.prLabels())
+	}
+}
+
+// Rejects recording ownership after the label write: a lost response would
+// leave a copy kindling could not later remove.
+func TestMirrorLabelsInterruptedWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{
+		{"before add", false},
+		{"after add", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "area/x")
+			f.addOpenPR()
+			f.edit(func(st *ghState) {
+				st.CIStatus = "in_progress"
+				st.FailOn = "POST issues/70/labels"
+				st.Lost = tc.lost
+			})
+			if err := f.reconcile(); err == nil {
+				t.Fatal("expected interrupted label write")
+			}
+			if got := f.document().PullRequests[70].Labels; !slices.Equal(got, []string{"area/x"}) {
+				t.Fatalf("copy record after interrupted add = %v", got)
+			}
+			f.must()
+			if !f.state().PR.HasLabel("area/x") {
+				t.Fatal("missing copy after retry")
+			}
+			f.removeLabel("area/x")
+			f.edit(func(st *ghState) {
+				st.FailAt = len(st.Writes) + 1
+				st.Lost = true
+			})
+			if err := f.reconcile(); err == nil {
+				t.Fatal("expected lost removal response")
+			}
+			f.must()
+			if f.state().PR.HasLabel("area/x") || len(f.document().PullRequests[70].Labels) != 0 {
+				t.Fatal("interrupted removal did not settle")
+			}
+		})
+	}
+}
+
+// Neither a hold on the issue nor one on the pull request permits mirroring.
+func TestMirrorLabelsHeld(t *testing.T) {
+	for _, onIssue := range []bool{false, true} {
+		f := newFixture(t, labelTask, "area/x")
+		f.addOpenPR()
+		f.edit(func(st *ghState) {
+			st.PR.Labels = labelsNamed("area/old", "priority/p0")
+			if onIssue {
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+				st.PR.Labels = append(st.PR.Labels, github.Label{Name: stagePrefix + "Action needed"})
+			} else {
+				st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded})
+			}
+		})
+		f.seed(func(d *issueDocument) {
+			d.editPR(70, func(p *pullRequestRecords) { p.Labels = []string{"area/old"} })
+		})
+		f.must()
+		for _, w := range f.state().Writes {
+			if strings.Contains(w, "/labels") {
+				t.Fatalf("held issue wrote a label: %s", w)
+			}
+		}
+	}
+}

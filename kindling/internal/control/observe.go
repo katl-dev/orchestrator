@@ -191,6 +191,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		return o, nil
 	}
 	records := doc.PullRequests[pr.Number]
+	o.labelCopies = records.Labels
 	o.latestReview = records.latestReview()
 	if o.pr == nil {
 		return o, nil

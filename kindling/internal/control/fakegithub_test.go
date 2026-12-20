@@ -37,6 +37,7 @@ type ghState struct {
 	RenderedWork    map[string]any
 	Comments        map[int][]github.Comment
 	Behind          int
+	CIStatus        string
 	CIConclusion    string
 	MergeQueueOn    bool
 	Queued          bool
@@ -678,11 +679,15 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case route == "actions/runs":
 		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 1}}})
 	case route == "actions/runs/1/jobs":
+		status := st.CIStatus
+		if status == "" {
+			status = "completed"
+		}
 		conclusion := st.CIConclusion
 		if conclusion == "" {
 			conclusion = "success"
 		}
-		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: conclusion}}})
+		out(map[string]any{"jobs": []github.Job{{Status: status, Conclusion: conclusion}}})
 	case len(parts) == 4 && parts[0] == "actions" && parts[1] == "runs" && parts[3] == "jobs":
 		id, _ := strconv.ParseInt(parts[2], 10, 64)
 		for _, run := range st.MergeGroupRuns {

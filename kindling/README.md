@@ -532,6 +532,12 @@ existing colours. Reserve the `kindling/status/` prefix for this display.
 Kindling repairs missing or stale labels on the next pass over the pull
 request. A failed update can leave the display behind while work continues.
 
+Kindling mirrors the issue's kind, bug and area labels onto its pull request,
+and shows the issue's own Priority field as a `priority/` label. It puts back
+copies removed by hand and removes only its own copies when the issue drops a
+label. The priority label always follows the field, including when it is
+cleared.
+
 ### Which pull request rebases
 
 The merge lane governs rebases of green pull requests while `merge.queue` is off.

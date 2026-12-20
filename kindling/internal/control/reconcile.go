@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // reconcile takes at most one step for an issue. It never waits on a job: a
@@ -28,7 +30,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 
 	s.mu.Lock()
 	selected := s.selected
-	if s.running[n] != nil || (selected != nil && !selected[n]) {
+	if s.running[n] != nil {
 		s.mu.Unlock()
 		return nil
 	}
@@ -41,6 +43,19 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	doc, err := s.store.load(n)
 	if err != nil {
 		return err
+	}
+	if selected != nil && !selected[n] {
+		// A PR can outlive selection when its issue loses a required label
+		// or a design loses its priority. Only maintain its label projection;
+		// admission still excludes skipped issues and untrusted authors.
+		if v.PR == nil || !s.selects(v.Issue) || doc.Ledger.raised() {
+			return nil
+		}
+		o := observed{issue: v.Issue, pr: v.PR, ledger: doc.Ledger, labelCopies: doc.PullRequests[v.PR.Number].Labels}
+		if o.canShowPRLabels() {
+			return s.mirrorLabels(ctx, o)
+		}
+		return nil
 	}
 	if doc.Push != nil {
 		head := doc.Ledger.Attempts[doc.Push.Attempt].Head
@@ -94,10 +109,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if o.suspended != nil || o.pr != nil || len(o.ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
-	pendingTriage := o.ledger.last()
-	if decision, _ := o.pendingClosure(); decision == nil &&
-		(pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.replans()) {
+	if o.canShowPRLabels() {
 		if err := s.showMaintainerMerge(ctx, o); err != nil {
+			return err
+		}
+		if err := s.mirrorLabels(ctx, o); err != nil {
 			return err
 		}
 	}
@@ -455,6 +471,89 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
 		return s.gh.AddLabel(ctx, o.pr.Number, labelMaintainerMerge)
 	case len(o.own) == 0 && labelled:
 		return s.gh.RemoveLabel(ctx, o.pr.Number, labelMaintainerMerge)
+	}
+	return nil
+}
+
+// Defer label displays while a decision may dispose of the pull request.
+func (o observed) canShowPRLabels() bool {
+	pendingTriage := o.ledger.last()
+	decision, _ := o.pendingClosure()
+	return decision == nil && (pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.replans())
+}
+
+// mirrorLabels projects the issue's descriptive labels onto its PR. Each
+// repeat reads the PR membership and the store. Record a copy before adding
+// it so a lost response can be recovered; drop the record after removal (or
+// after observing absence) so an interrupted removal can be finished.
+func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
+	if o.issue.State != "open" || o.held() || o.pr == nil || o.pr.State != "open" {
+		return nil
+	}
+	issues := s.config().Issues
+	desired := areaLabels(o.issue)
+	for _, label := range []string{labelTask, labelEpic, labelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
+		if label != "" && o.issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") && !slices.Contains(desired, label) {
+			desired = append(desired, label)
+		}
+	}
+	for _, label := range desired {
+		if o.pr.HasLabel(label) {
+			continue
+		}
+		if !slices.Contains(o.labelCopies, label) {
+			if err := s.store.edit(o.issue.Number, func(d *issueDocument) {
+				d.editPR(o.pr.Number, func(p *pullRequestRecords) { p.Labels = append(p.Labels, label) })
+			}); err != nil {
+				return err
+			}
+		}
+		if err := s.gh.AddLabel(ctx, o.pr.Number, label); err != nil {
+			return err
+		}
+	}
+	for _, label := range o.labelCopies {
+		if slices.Contains(desired, label) {
+			continue
+		}
+		if o.pr.HasLabel(label) {
+			if err := s.gh.RemoveLabel(ctx, o.pr.Number, label); err != nil {
+				return err
+			}
+		}
+		if err := s.store.edit(o.issue.Number, func(d *issueDocument) {
+			d.editPR(o.pr.Number, func(p *pullRequestRecords) {
+				p.Labels = slices.DeleteFunc(p.Labels, func(l string) bool { return l == label })
+			})
+		}); err != nil {
+			return err
+		}
+	}
+
+	// Priority is wholly owned by the projection, including labels added by
+	// hand. Remove a stale option before adding the new one.
+	// REST may leave field names unresolved after a failed lookup. Until
+	// the Priority field can be identified, an unnamed selection is not
+	// evidence that the priority was cleared.
+	if o.issue.FieldOption(priorityField) == "" && slices.ContainsFunc(o.issue.FieldValues, func(v github.IssueFieldValue) bool {
+		return v.FieldName == "" && v.Option != nil
+	}) {
+		return nil
+	}
+	want := explicitPriority(o.issue)
+	for option := p3; option <= p0; option++ {
+		label := "priority/" + priorityOptions[option]
+		if option != want && o.pr.HasLabel(label) {
+			if err := s.gh.RemoveLabel(ctx, o.pr.Number, label); err != nil {
+				return err
+			}
+		}
+	}
+	if want != unprioritised {
+		label := "priority/" + priorityOptions[want]
+		if !o.pr.HasLabel(label) {
+			return s.gh.AddLabel(ctx, o.pr.Number, label)
+		}
 	}
 	return nil
 }
