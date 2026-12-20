@@ -93,6 +93,11 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		}
 	}
 	if pr.Title != title || pr.Body != body {
+		if edit := item.TextEdit; edit != nil && edit.Attempt == attempt.ID && edit.PR == number {
+			if now := r.now(); now.Before(edit.NextAt) {
+				return false, edit.NextAt.Sub(now), nil
+			}
+		}
 		// Comparing live text with the rendering detects a repeated edit,
 		// including one whose response was lost.
 		if err := r.repo.EditPullRequest(ctx, number, title, body); err != nil {
@@ -107,7 +112,18 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 	}
 	// Record only the validated rendering, once the live read-back matches it.
 	if pr.Title != title || pr.Body != body {
-		return false, interval, nil
+		// Creating the PR may have changed the WorkItem since the first read.
+		row, err := r.store.Get(ctx, key)
+		if err != nil {
+			return false, 0, err
+		}
+		var item itemRecord
+		if err := json.Unmarshal(row.Data, &item); err != nil {
+			return false, 0, fmt.Errorf("read WorkItem %s for pull request edit: %w", key.ID, err)
+		}
+		// The next pass detects a repeat from the recorded NextAt deadline.
+		item.TextEdit = &textEdit{Attempt: attempt.ID, PR: number, NextAt: r.now().Add(interval)}
+		return false, interval, r.saveItemProgress(ctx, key, &row, item)
 	}
 	err = RecordPullRequestText(ctx, r.store, issue, number, title, body)
 	return err == nil, 0, err

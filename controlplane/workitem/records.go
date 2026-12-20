@@ -43,10 +43,19 @@ type itemRecord struct {
 	PublishedText  *queue.Text                   `json:"published_text,omitempty"`
 	Checks         *headChecks                   `json:"checks,omitempty"`
 	Opens          map[string]github.KeyedCreate `json:"opens,omitempty"`
+	TextEdit       *textEdit                     `json:"text_edit,omitempty"`
 	// PreviousEvidence holds publication state by PR/head key, excluding Checks' current key.
 	// Entries keep the rendered body while publication or stray retirement is outstanding.
 	PreviousEvidence map[string]previousEvidence `json:"previous_evidence,omitempty"`
 	OpenLabelled     map[string]bool             `json:"open_labelled,omitempty"`
+}
+
+// textEdit holds the earliest time another edit of an attempt's text on its PR
+// may be sent after a failed read-back.
+type textEdit struct {
+	Attempt string    `json:"attempt"`
+	PR      int       `json:"pr"`
+	NextAt  time.Time `json:"next_at"`
 }
 
 type previousEvidence struct {

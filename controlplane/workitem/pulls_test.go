@@ -454,9 +454,10 @@ func TestWorkItemDoesNotSettleNormalizedPullRequestEdit(t *testing.T) {
 	result := implementerResult(summary, deliveryRisk)
 	id := f.endDelivery(implementer, result, controlplane.PushMoved)
 	f.repo.normalizePullRequestTitle = true
-	for edits := 1; edits <= 2; edits++ {
-		if after, err := f.reconcile(t.Context(), f.key); err != nil || after != interval {
-			t.Fatalf("reconcile = (%v, %v), want a retry in %v", after, err, interval)
+	checkPending := func(edits int, delay time.Duration) {
+		t.Helper()
+		if after, err := f.reconcile(t.Context(), f.key); err != nil || after != delay {
+			t.Fatalf("reconcile = (%v, %v), want a retry in %v", after, err, delay)
 		}
 		f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
 		pr := f.repo.prs[0]
@@ -464,7 +465,32 @@ func TestWorkItemDoesNotSettleNormalizedPullRequestEdit(t *testing.T) {
 			t.Fatalf("normalized PR = %+v, published %+v, want original %+v with one create and %d edits (got %d and %d)",
 				pr, f.publishedPR(), original, edits, f.repo.prCreates, f.repo.prEdits)
 		}
-		f.now = f.now.Add(interval)
+	}
+	for edits := 1; edits <= 2; edits++ {
+		checkPending(edits, interval)
+		// A write notification or another event can wake the controller immediately.
+		checkPending(edits, interval)
+		f.now = f.now.Add(interval / 2)
+		restartPlanController(f)
+		checkPending(edits, interval/2)
+		if edits == 1 {
+			f.now = f.now.Add(interval / 2)
+		}
+	}
+
+	// A live match can settle the first attempt before its deadline. The next
+	// delivery must be able to edit while that deadline is still in force.
+	f.repo.prs[0].Title = original.Title
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prEdits != 2 {
+		t.Fatal("edited a PR whose live text already matched")
+	}
+	next := f.endDelivery(implementer, implementerResult("Handle whitespace too.", deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(next, measures.StateEnded, measures.OutcomeDone)
+	if f.repo.prEdits != 3 {
+		t.Fatalf("new delivery made %d total edits, want 3", f.repo.prEdits)
 	}
 }
 
@@ -644,6 +670,13 @@ func TestWorkItemDoesNotSettleNormalizedPullRequestCreate(t *testing.T) {
 				if item.Opens[id].ObjectID != int64(pr.Number) || f.publishedPR() != (queue.Text{}) || pr.Title != strings.ToUpper(deliveryTitle) ||
 					f.repo.prCreates != 1 || f.repo.prEdits != edits {
 					t.Fatalf("normalized create: published %+v, PR %+v, %d creates, %d edits", f.publishedPR(), pr, f.repo.prCreates, f.repo.prEdits)
+				}
+				if after, err := f.reconcile(t.Context(), f.key); err != nil || after != interval {
+					t.Fatalf("early reconcile = (%v, %v), want a retry in %v", after, err, interval)
+				}
+				f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+				if f.repo.prEdits != edits || f.repo.prCreates != 1 || f.publishedPR() != (queue.Text{}) {
+					t.Fatalf("early reconcile: published %+v, %d creates, %d edits", f.publishedPR(), f.repo.prCreates, f.repo.prEdits)
 				}
 				f.now = f.now.Add(interval)
 			}

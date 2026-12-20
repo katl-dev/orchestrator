@@ -468,6 +468,7 @@ area_prefix = "area/"
 		t.Fatal(err)
 	}
 	f.reconciler = newReconciler(store, nil, pacing, f.repo, f.repo, fakeMaterial(true), nil)
+	f.reconciler.now = func() time.Time { return f.now }
 	f.leases = f.newLeases()
 	return f
 }
