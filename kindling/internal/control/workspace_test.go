@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -678,6 +679,43 @@ func TestArchitectureReadsHeadBlobs(t *testing.T) {
 		if _, found, err := r.ws.blobLines(ctx, head, path); err != nil || found {
 			t.Errorf("blob %q = found %t, %v", path, found, err)
 		}
+	}
+}
+
+// Reject mapping that inherits the mirror's algorithm, skips binary hunks,
+// or interprets cited file names as glob patterns.
+func TestLineChangesUsesFixedTextDiff(t *testing.T) {
+	r := newGitRepo(t)
+	base := r.commit("main", map[string]string{
+		"a[1].go": "repeat\nrepeat\nrepeat\nanchor\n",
+		"a1.go":   "uncited\n",
+		"nul.txt": "before\x00\n",
+	}, "before")
+	head := r.commit("main", map[string]string{
+		"a[1].go": "anchor\nrepeat\nrepeat\nrepeat\n",
+		"a1.go":   "changed\n",
+		"nul.txt": "after\x00\n",
+	}, "after")
+	r.fetch()
+	r.run(r.ws.mirror(), "config", "diff.algorithm", "patience")
+
+	got, err := r.ws.lineChanges(context.Background(), base, head, []string{"a[1].go", "nul.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Myers keeps the three repeated lines and moves the anchor. Patience
+	// keeps the unique anchor and moves the repeated lines instead.
+	want := lineChanges{
+		"a[1].go": {
+			{Old: gitdiff.Range{Path: "a[1].go", Line: 0, Lines: 0}, New: gitdiff.Range{Path: "a[1].go", Line: 1, Lines: 1}},
+			{Old: gitdiff.Range{Path: "a[1].go", Line: 4, Lines: 1}, New: gitdiff.Range{Path: "a[1].go", Line: 4, Lines: 0}},
+		},
+		"nul.txt": {
+			{Old: gitdiff.Range{Path: "nul.txt", Line: 1, Lines: 1}, New: gitdiff.Range{Path: "nul.txt", Line: 1, Lines: 1}},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("lineChanges = %+v, want %+v", got, want)
 	}
 }
 
