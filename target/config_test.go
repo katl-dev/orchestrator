@@ -507,6 +507,16 @@ func TestParseRejectsInvalidGateForms(t *testing.T) {
 	})
 }
 
+func TestParseRejectsEmptyRunnerGateName(t *testing.T) {
+	input := labelsTable(validLabels...) + "[gates.\"\"]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"
+	if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), `gates.""`) || !strings.Contains(err.Error(), "empty name") {
+		t.Fatalf("Parse error = %v, want an error identifying gates.\"\" with an empty name", err)
+	}
+	if _, err := Parse([]byte(strings.Replace(input, `[gates.""]`, "[gates.vm]", 1))); err != nil {
+		t.Fatalf("Parse with named runner gate: %v", err)
+	}
+}
+
 func TestCloneDoesNotShareGateConfiguration(t *testing.T) {
 	cfg, err := Parse([]byte(katlGates))
 	if err != nil {

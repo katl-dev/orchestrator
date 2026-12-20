@@ -478,6 +478,7 @@ func (w Work) validate() error {
 // validateGate decides the gate's form from the keys the file defines, not from
 // their values, so an empty list is reported as itself. It returns the gate
 // with its defaults applied.
+// A runner gate's name must be non-empty because the empty string means no gate to the controller.
 func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) {
 	key := "gates." + name
 	defined := func(field ...string) bool {
@@ -491,6 +492,9 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 		return gate, fmt.Errorf("%s.timeout is required", key)
 	}
 	if hasCommand {
+		if name == "" {
+			return gate, fmt.Errorf("gates.%q is a runner gate with an empty name; a gate name must not be empty", name)
+		}
 		for _, field := range []string{"checks", "label", "app"} {
 			if defined(field) {
 				return gate, fmt.Errorf("%s.%s belongs to a CI gate, not a runner gate", key, field)
