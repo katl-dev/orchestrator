@@ -46,7 +46,9 @@ func (item itemRecord) cachedIssue(ctx context.Context, source issueSource) (git
 type repository interface {
 	github.AppCommentSource
 	github.AppPullRequestSource
+	PRComments(context.Context, int) ([]github.Comment, error)
 	CreateComment(context.Context, int, string) (int64, error)
+	UpdateComment(context.Context, int64, string) error
 	DeleteComment(context.Context, int64) error
 	BranchActivity(context.Context, string) ([]github.Activity, error)
 	CreatePullRequest(ctx context.Context, base, head, title, body string) (int64, error)
@@ -114,12 +116,13 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	after, err := r.step(ctx, key)
 	// Posting is independent of dispatch and uses any plan just recorded by step.
 	postAfter, postErr := r.postPlans(ctx, key)
-	for _, next := range []time.Duration{holdAfter, postAfter} {
+	evidenceAfter, evidenceErr := r.publishEvidence(ctx, key)
+	for _, next := range []time.Duration{holdAfter, postAfter, evidenceAfter} {
 		if next > 0 && (after == 0 || next < after) {
 			after = next
 		}
 	}
-	return after, errors.Join(holdErr, filingErr, err, postErr)
+	return after, errors.Join(holdErr, filingErr, err, postErr, evidenceErr)
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {

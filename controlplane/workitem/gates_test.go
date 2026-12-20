@@ -55,6 +55,7 @@ type gateAPI struct {
 	diffs                      map[string][]string
 	labels                     []string
 	checkRuns                  []map[string]any
+	comments                   []map[string]any
 	activity                   []map[string]any
 	compared, writes           []string
 	fail                       string
@@ -86,6 +87,38 @@ func (g *gateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.reply(w, g.activity)
 	default:
+		if r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/repos/o/r/issues/%d/comments", g.pr) {
+			var request struct{ Body string }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				g.t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			id := 100 + len(g.comments)
+			g.comments = append(g.comments, map[string]any{
+				"fullDatabaseId": fmt.Sprint(id), "body": request.Body,
+				"author": map[string]any{"__typename": "Bot", "databaseId": botAccount},
+			})
+			g.reply(w, map[string]any{"id": id})
+			return
+		}
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/o/r/issues/comments/") {
+			var request struct{ Body string }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				g.t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for _, comment := range g.comments {
+				if r.URL.Path == "/repos/o/r/issues/comments/"+comment["fullDatabaseId"].(string) {
+					comment["body"] = request.Body
+					g.reply(w, comment)
+					return
+				}
+			}
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/"+g.head+"/check-runs" && g.checkRuns != nil && r.URL.Query().Get("check_name") == "" {
 			g.reply(w, map[string]any{"check_runs": g.checkRuns})
 			return
@@ -121,6 +154,7 @@ func (g *gateAPI) graph(w http.ResponseWriter, r *http.Request) {
 		Query     string
 		Variables struct {
 			Branch string
+			Number int
 			Input  struct {
 				RefUpdates []struct{ Name, BeforeOID, AfterOID string }
 			}
@@ -132,6 +166,13 @@ func (g *gateAPI) graph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.Contains(request.Query, "query PRComments"):
+		if request.Variables.Number != g.pr {
+			g.t.Errorf("comment lookup for PR %d, want %d", request.Variables.Number, g.pr)
+		}
+		g.reply(w, map[string]any{"data": map[string]any{"repository": map[string]any{
+			"pullRequest": map[string]any{"comments": map[string]any{"nodes": g.comments}},
+		}}})
 	case strings.Contains(request.Query, "query BranchPRs"):
 		if request.Variables.Branch != Branch(g.issue) {
 			g.t.Errorf("PR lookup for branch %q", request.Variables.Branch)
