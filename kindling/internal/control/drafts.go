@@ -25,8 +25,13 @@ func renderDrafts(role string, d attemptDrafts) string {
 		b.WriteString("The attempt creates no issues.\n")
 	}
 	for i, dr := range d.Drafts {
-		fmt.Fprintf(&b, "### %d. %s\n\n%s (key %s)\n\n%s\n\n", i+1,
-			neutralise(dr.Title), neutralise(dr.Kind), neutralise(dr.Key), neutralise(dr.Body))
+		fmt.Fprintf(&b, "### %d. %s\n\n%s (key %s)\n\n", i+1,
+			neutralise(dr.Title), neutralise(dr.Kind), neutralise(dr.Key))
+		if dr.Workflow != nil {
+			// Keep the workflow outside any Markdown fence the body leaves open.
+			b.WriteString(dr.Workflow.Markdown())
+		}
+		fmt.Fprintf(&b, "%s\n\n", neutralise(dr.Body))
 		if len(dr.Areas) != 0 {
 			fmt.Fprintf(&b, "- Areas: %s\n", neutralise(strings.Join(dr.Areas, ", ")))
 		}

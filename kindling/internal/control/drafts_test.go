@@ -16,7 +16,38 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
+
+// Reject omitting, altering, or repeating a workflow, placing it inside the
+// draft body's open fence, and changing the format of drafts without workflows.
+func TestRenderDraftsShowsWorkflow(t *testing.T) {
+	w := &roles.OperatorWorkflow{
+		Start: "A runner with leases on disk", Commands: "ssh operator@runner.example seter-runner --check-leases",
+		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
+	}
+	first := draft{
+		Title: "Check leases", Kind: draftTask, Key: "check-leases", Workflow: w,
+		Body: "Check leases on disk.\n\n```text\nmalformed lease",
+	}
+	second := draft{Title: "Choose a format", Kind: draftDesign, Key: "choose-format", Body: "Decide the lease format."}
+	started := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
+	got := renderDrafts(config.RoleDesigner, attemptDrafts{Started: started, Drafts: []draft{first, second}})
+	workflow := w.Markdown()
+	if strings.Count(got, workflow) != 1 {
+		t.Fatalf("want exactly one shared workflow rendering:\n%s", got)
+	}
+	if pos := strings.Index(got, workflow); pos >= strings.Index(got, first.Body) || pos >= strings.Index(got, "### 2.") || !strings.Contains(got, "task (key check-leases)\n\n"+workflow) {
+		t.Errorf("workflow must follow the first draft key and precede its body and the second heading:\n%s", got)
+	}
+
+	got = renderDrafts(config.RoleDesigner, attemptDrafts{Started: started, Drafts: []draft{second}})
+	want := "**Kindling drafts** from the designer attempt of 2026-01-02 03:04. Kindling files the drafts of the merged change before closing this issue.\n\n" +
+		"### 1. Choose a format\n\ndesign (key choose-format)\n\nDecide the lease format.\n\n\n"
+	if got != want {
+		t.Errorf("draft without workflow rendered as %q, want %q", got, want)
+	}
+}
 
 // designerHarness stands in for the designer: each run writes a documentation
 // file, keeps the brief it was given, and ends its turn with the next of
