@@ -423,6 +423,7 @@ func fixtureAgents(primaryOff bool) *agent.Config {
 				{Harness: "alternate", Model: "plan", Effort: "low"},
 			},
 			implementer:  {{Harness: "fixture", Model: "write", Effort: "medium"}},
+			triager:      {{Harness: "fixture", Model: "plan", Effort: "high"}},
 			debugger:     {{Harness: "fixture", Model: "debug", Effort: "high"}},
 			logread.Role: {{Harness: "fixture", Model: "plan", Effort: "low"}},
 			journeyJudge: {{Harness: "fixture", Model: "plan", Effort: "low"}},
@@ -464,6 +465,8 @@ timeout = "1m"
 [priority]
 field = "Priority"
 options = ["p0"]
+[intake]
+required_section = "Done when"
 [labels]
 design = ["design"]
 spike = ["spike"]
@@ -687,9 +690,9 @@ func TestWorkItemLifecycle(t *testing.T) {
 	f.noGrant()
 	events, err := f.store.Events(ctx, f.key)
 	if err != nil || !slices.ContainsFunc(events, func(e controlplane.Event) bool {
-		return e.To == string(ReadyToMerge) && strings.HasPrefix(e.Cause, "rule 15:")
+		return e.To == string(ReadyToMerge) && strings.HasPrefix(e.Cause, "rule 16:")
 	}) {
-		t.Fatalf("missing rule 15 phase event: %+v (error %v)", events, err)
+		t.Fatalf("missing rule 16 phase event: %+v (error %v)", events, err)
 	}
 
 	f.repo.prs[0].State = "MERGED"
@@ -1186,7 +1189,7 @@ func TestMergeReadinessReadsClosedIssue(t *testing.T) {
 	}
 }
 
-// Rejects approving a different head or ignoring a prerequisite of rule 15.
+// Rejects approving a different head or ignoring a prerequisite of rule 16.
 func TestReadyHeadUsesComputedFacts(t *testing.T) {
 	f := Facts{
 		PR: &PRFact{Number: 24, Head: "current"}, ChecksPassed: true, NitsSettled: true, ReviewRounds: 3,
@@ -1340,7 +1343,7 @@ func TestNextRoleIgnoresRebases(t *testing.T) {
 	rebase := controlplane.AttemptRecord{
 		Grant: controlplane.Grant{Role: controlplane.RebaseRole}, State: measures.StateExpired,
 	}
-	if got := nextRole(ToImplement, []controlplane.AttemptRecord{rebase, rebase}); got != implementer {
+	if got := nextRole(ToImplement, Facts{Attempts: []controlplane.AttemptRecord{rebase, rebase}}); got != implementer {
 		t.Fatalf("two expired rebases selected %q, want implementer", got)
 	}
 	failed := controlplane.AttemptRecord{
@@ -1348,7 +1351,7 @@ func TestNextRoleIgnoresRebases(t *testing.T) {
 		Outcome: measures.OutcomeFailed, Settlement: measures.SettlementApplied,
 	}
 	rebase.State, rebase.Outcome, rebase.Settlement = measures.StateSettled, measures.OutcomeDone, measures.SettlementApplied
-	if got := nextRole(ToImplement, []controlplane.AttemptRecord{failed, rebase, failed}); got != debugger {
+	if got := nextRole(ToImplement, Facts{Attempts: []controlplane.AttemptRecord{failed, rebase, failed}}); got != debugger {
 		t.Fatalf("a rebase between model failures selected %q, want debugger", got)
 	}
 }

@@ -27,6 +27,7 @@ const (
 	HoldMergeSettings HoldCategory = "merge-settings"
 	HoldFiling        HoldCategory = "filing"
 	HoldQueueRemoval  HoldCategory = "queue-removal"
+	HoldStop          HoldCategory = "stopped-attempt"
 )
 
 type HoldState string
@@ -41,22 +42,30 @@ type HoldRequest struct {
 	Category    HoldCategory
 	Cause       string
 	What        string
-	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	Heading     string `json:"heading,omitempty"`
+	Why         string `json:"why,omitempty"`
+	Steps       string `json:"steps,omitempty"`
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
 }
 
 type holdRecord struct {
 	Request HoldRequest `json:"request"`
 	// PR is the WorkItem's open pull request when the hold was raised, or 0.
-	PR    int                           `json:"pr,omitempty"`
-	Posts map[string]github.KeyedCreate `json:"posts,omitempty"`
+	PR       int                           `json:"pr,omitempty"`
+	Posts    map[string]github.KeyedCreate `json:"posts,omitempty"`
+	Released time.Time                     `json:"released,omitempty"`
 }
 
 // Hold keeps an item held until the maintainer removes its action-needed label.
 // The cause identifies one hold across requeues and restarts.
 func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Duration, error) {
-	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldQueueRemoval) || strings.TrimSpace(r.Cause) == "" ||
+	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldQueueRemoval && r.Category != HoldStop) || strings.TrimSpace(r.Cause) == "" ||
 		strings.Contains(r.Cause, "/") || strings.TrimSpace(r.What) == "" {
 		return "", 0, errors.New("invalid hold request")
+	}
+
+	if r.Category == HoldStop && (strings.TrimSpace(r.Heading) == "" || strings.TrimSpace(r.Why) == "" || strings.TrimSpace(r.Steps) == "") {
+		return "", 0, errors.New("stopped-attempt hold requires a heading, reason and steps")
 	}
 
 	d.mu.Lock()
@@ -79,7 +88,7 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 
 	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
 		number: record.Request.Number, pr: record.PR, kind: holdPost, pointerKind: holdPointer,
-		terminal: string(Released), body: d.renderHold(record.Request, record.PR),
+		terminal: string(Released), body: d.renderHold(record.Request, record.PR), released: &record.Released,
 	})
 	if finished {
 		return Released, after, err
@@ -118,6 +127,7 @@ type labelGate struct {
 	pointerKind string
 	terminal    string
 	body        string
+	released    *time.Time
 }
 
 // stepLabelGate polls a maintainer gate after posting its statement and setting
@@ -174,6 +184,9 @@ func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row
 		}
 		if held {
 			return false, time.Minute, nil
+		}
+		if g.released != nil {
+			*g.released = now
 		}
 		if err := d.write(ctx, key, row, g.terminal, "label removed", "", record); err != nil {
 			return false, 0, err

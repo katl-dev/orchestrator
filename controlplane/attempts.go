@@ -31,13 +31,17 @@ type Grant struct {
 	Branch string `json:"branch"`
 	// InitialBranchHead overrides the first branch compare when the checkout
 	// starts from the default branch. An empty value expects an absent ref.
-	InitialBranchHead *string                `json:"initial_branch_head,omitempty"`
-	Charged           []int                  `json:"charged"`
-	StartHead         string                 `json:"start_head"`
-	ReviewedHead      string                 `json:"reviewed_head,omitempty"`
-	Rates             map[string]agent.Price `json:"rates"`
-	GateRun           *GateRun               `json:"gate_run,omitempty"`
-	Onto              string                 `json:"onto,omitempty"`
+	InitialBranchHead *string `json:"initial_branch_head,omitempty"`
+	// BriefPR and BriefPRHead identify the open pull request shown to a triager.
+	// They are fixed with the grant even when the pull request changes later.
+	BriefPR      int                    `json:"brief_pr,omitempty"`
+	BriefPRHead  string                 `json:"brief_pr_head,omitempty"`
+	Charged      []int                  `json:"charged"`
+	StartHead    string                 `json:"start_head"`
+	ReviewedHead string                 `json:"reviewed_head,omitempty"`
+	Rates        map[string]agent.Price `json:"rates"`
+	GateRun      *GateRun               `json:"gate_run,omitempty"`
+	Onto         string                 `json:"onto,omitempty"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.

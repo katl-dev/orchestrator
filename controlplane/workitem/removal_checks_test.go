@@ -22,7 +22,7 @@ const removalHead = "removed-head"
 
 func newRemoval(t *testing.T, reason string, checks ...FailedCheck) *fixture {
 	t.Helper()
-	f := setup(t, "\n[intake]\nrequired_section = 'Done when'\n")
+	f := setup(t)
 	f.repo.prs = []github.PR{{Number: 42, HeadOID: removalHead, State: "OPEN", Author: github.Actor{ID: botAccount}}}
 	f.addRemoval(MergeRemoval{
 		PR: 42, Head: removalHead, Base: "base", Checks: checks,
@@ -280,7 +280,7 @@ func TestRemovalLogFailuresDoNotChooseDebugger(t *testing.T) {
 		Grant: controlplane.Grant{Role: logread.Role}, State: measures.StateSettled,
 		Settlement: measures.SettlementApplied, Outcome: measures.OutcomeFailed,
 	}
-	if got := nextRole(ToFix, []controlplane.AttemptRecord{failed, failed}); got != implementer {
+	if got := nextRole(ToFix, Facts{Attempts: []controlplane.AttemptRecord{failed, failed}}); got != implementer {
 		t.Fatalf("fix role = %q, want %q", got, implementer)
 	}
 }

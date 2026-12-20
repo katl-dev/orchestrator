@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/controlplane/scope"
+	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
@@ -234,7 +235,7 @@ func readyHead(f Facts) (int, string) {
 }
 
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
-	f := Facts{Plans: item.Plans, ReviewRounds: cfg.Work.ReviewRounds}
+	f := Facts{Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds}
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err
@@ -385,9 +386,22 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 	if err != nil {
 		return err
 	}
-	f.Hold = f.Hold || slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
-		return hold.Number == issue && hold.Active()
-	})
+	for _, hold := range holds {
+		if hold.Number != issue {
+			continue
+		}
+		f.Hold = f.Hold || hold.Active()
+		if hold.Phase == string(decisions.Released) && hold.Released.After(f.lastRelease) {
+			f.lastRelease = hold.Released
+		}
+		if hold.Category == decisions.HoldStop {
+			if hold.Phase == string(decisions.Released) {
+				f.releasedStops = append(f.releasedStops, hold.Cause)
+			} else if hold.Active() {
+				f.activeStopHolds = append(f.activeStopHolds, hold.Cause)
+			}
+		}
+	}
 	asks, err := decisions.ListDecisions(ctx, r.store)
 	if err != nil {
 		return err
@@ -409,17 +423,24 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 	return nil
 }
 
-func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, cfg target.Config, configCommit string, checks *checkObservation) (time.Duration, error) {
+// advance settles attempts, dispatches work and maintains stopped-attempt holds.
+func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, cfg target.Config, configCommit string, checks *checkObservation) (after time.Duration, err error) {
+	var oversized bool
+	defer func() {
+		if err == nil {
+			after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
+		}
+	}()
 	phase, rule := Compute(f)
 	role := ""
 	attemptBusy := slices.ContainsFunc(f.Attempts, busy)
 	if !attemptBusy {
-		role = nextRole(phase, f.Attempts)
+		role = nextRole(phase, f)
 	}
 	if role == "" {
 		r.leases.Withdraw(key.ID)
 	}
-	if rule != 14 || role == "" {
+	if rule != fixRule || role == "" {
 		delete(r.ciReports, key.ID)
 	}
 	merged := phase == Done && f.PR != nil && f.PR.Merged
@@ -441,7 +462,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		// once so the next pass can use the cache without treating it as a reopen.
 		r.issues.InvalidateIssue(item.Issue)
 	}
-	err := r.writeItem(ctx, key, row, item, string(phase), fmt.Sprintf("rule %d: %s", rule, phase))
+	err = r.writeItem(ctx, key, row, item, string(phase), fmt.Sprintf("rule %d: %s", rule, phase))
 	if errors.Is(err, controlplane.ErrConflict) {
 		r.leases.Withdraw(key.ID)
 		r.store.Requeue(key)
@@ -459,7 +480,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	// notification schedules the next decision from the settled result.
 	for _, attempt := range f.Attempts {
 		if attempt.State == measures.StateEnded {
-			return r.settleAttempt(ctx, key, item.Issue, f.PR, attempt)
+			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
 	if merged && !f.IssueClosed {
@@ -473,9 +494,10 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		if checks != nil {
 			runs = checks.runs
 		}
-		return 0, r.dispatch(ctx, key, item, f, rule, role, nextGeneration(f.Attempts), cfg.Work.ReadyLabel, runs)
+		oversized, err = r.dispatch(ctx, key, item, f, rule, role, nextGeneration(f.Attempts), cfg.Work.ReadyLabel, runs)
+		return 0, err
 	}
-	if !attemptBusy && (rule == 15 || rule == 16) && checks != nil && len(checks.runnerGates) != 0 {
+	if !attemptBusy && (rule == fixRule+1 || rule == fixRule+2) && checks != nil && len(checks.runnerGates) != 0 {
 		return r.runnerGates(ctx, key, item.Issue, *f.PR, f.Attempts, cfg.Gates, configCommit, checks)
 	}
 	return 0, nil
@@ -500,25 +522,29 @@ func nextGeneration(attempts []controlplane.AttemptRecord) int64 {
 	return generation + 1
 }
 
-func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) (time.Duration, error) {
+func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
 	if attempt.Role == controlplane.RebaseRole {
 		return 0, r.settleRebaseAttempt(ctx, key, attempt)
 	}
 	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
-		return 0, r.settleRemovalAttempt(ctx, key, issue, pr, attempt)
+		return 0, r.settleRemovalAttempt(ctx, key, issue, f.PR, attempt)
 	}
 	var after time.Duration
-	if attempt.GateRun != nil {
+	var err error
+	ready := true
+	switch {
+	case attempt.GateRun != nil:
 		if attempt.GateResult != nil {
-			progress, err := r.keepFinishedGate(ctx, key, pr, attempt)
+			var progress github.Progress
+			progress, err = r.keepFinishedGate(ctx, key, f.PR, attempt)
 			if err != nil || !progress.Done {
 				return progress.After, err
 			}
 			after = progress.After
 		}
-	} else if attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
-		var err error
-		ready := true
+	case authorStop(attempt):
+		_, err = validateStop(attempt)
+	case attempt.EnvironmentError == "" && attempt.Outcome == measures.OutcomeDone:
 		switch attempt.Role {
 		case planner:
 			var plan Plan
@@ -528,34 +554,63 @@ func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, iss
 			}
 		case implementer, debugger:
 			ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
-		}
-		var invalid *roles.Invalid
-		switch {
-		case errors.As(err, &invalid):
-			for _, problem := range invalid.Problems {
-				slog.Warn("rejected attempt result", "attempt", attempt.ID, "role", attempt.Role, "path", problem.LogPath())
+		case triager:
+			var decision triageDecision
+			decision, err = r.readTriageDecision(ctx, attempt, f)
+			if err == nil {
+				err = recordTriageDecision(ctx, r.store, issue, decision)
 			}
-			_, err := r.store.SettleFailed(ctx, attempt.ID)
-			return 0, err
-		case errors.Is(err, controlplane.ErrConflict):
-			r.store.Requeue(key)
-			return 0, nil
-		case err != nil:
-			return 0, err
-		case !ready:
-			return after, nil
 		}
 	}
-	_, err := r.store.SettleApplied(ctx, attempt.ID)
+	var invalid *roles.Invalid
+	switch {
+	case errors.As(err, &invalid):
+		for _, problem := range invalid.Problems {
+			slog.Warn("rejected attempt result", "role", attempt.Role, "attempt", attempt.ID, "path", problem.LogPath())
+		}
+		_, err := r.store.SettleFailed(ctx, attempt.ID)
+		return 0, err
+	case errors.Is(err, controlplane.ErrConflict):
+		r.store.Requeue(key)
+		return 0, nil
+	case err != nil:
+		return 0, err
+	}
+	if !ready {
+		// The publish step has recorded its wait; the attempt settles once the delivery is ready.
+		return after, nil
+	}
+	_, err = r.store.SettleApplied(ctx, attempt.ID)
 	return after, err
 }
 
-func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {
-	template, err := roles.Load(planner)
+func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane.AttemptRecord, f Facts) (triageDecision, error) {
+	files, err := r.readResultFiles(ctx, attempt)
 	if err != nil {
-		return Plan{}, err
+		return triageDecision{}, err
 	}
-	if err := template.Validate(attempt.Result, roles.Context{}); err != nil {
+	var result struct {
+		Action        string `json:"action"`
+		PRDisposition string `json:"pr_disposition"`
+	}
+	if err := json.Unmarshal(attempt.Result, &result); err != nil {
+		return triageDecision{}, err
+	}
+	if result.Action == "change" && !canChangePlan(latestPlan(f.Plans)) {
+		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "action", Message: "change requires a readable plan"}}}
+	}
+	switch result.Action {
+	case "change", "redo", "split":
+		if (attempt.BriefPR != 0) != (result.PRDisposition != "") {
+			return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "pr_disposition", Message: "required exactly when the brief shows an open pull request"}}}
+		}
+	}
+	return triageDecision{Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"])}, nil
+}
+
+func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {
+	files, err := r.readResultFiles(ctx, attempt)
+	if err != nil {
 		return Plan{}, err
 	}
 	var result struct {
@@ -568,45 +623,69 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 	if result.Status != "plan" {
 		return Plan{}, &roles.Invalid{Problems: []roles.Problem{{Path: "status", Message: "expected plan"}}}
 	}
-	rounds, err := r.store.AttemptRoundFiles(ctx, attempt.ID)
-	if err != nil {
-		return Plan{}, err
-	}
-	files := rounds[1]
-	if err := template.ValidateFiles(attempt.Result, files); err != nil {
-		return Plan{}, err
-	}
 	// The planner runs before a pull request exists. Head names the PR head
 	// a plan covers, so the default branch checkout does not belong here.
 	return Plan{Generation: attempt.Generation, Attempt: attempt.ID, Text: string(files["plan.md"]), Risk: result.Risk}, nil
 }
 
-func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
+func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.AttemptRecord) (map[string][]byte, error) {
+	template, err := roles.Load(attempt.Role)
+	if err != nil {
+		return nil, err
+	}
+	if err := template.Validate(attempt.Result, roles.Context{}); err != nil {
+		return nil, err
+	}
+	rounds, err := r.store.AttemptRoundFiles(ctx, attempt.ID)
+	if err != nil {
+		return nil, err
+	}
+	files := rounds[1]
+	if err := template.ValidateFiles(attempt.Result, files); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+const failuresBeforeDebugger = 2
+
+func failed(a controlplane.AttemptRecord) bool {
+	return a.State == measures.StateExpired || a.State == measures.StateSettled &&
+		(a.Settlement == measures.SettlementFenced ||
+			a.Settlement == measures.SettlementApplied && a.Outcome == measures.OutcomeFailed)
+}
+
+func nextRole(phase Phase, f Facts) string {
 	var role string
 	switch phase {
 	case ToPlan:
+		if f.currentStop().phase == ToPlan {
+			return planner
+		}
 		role = planner
 	case Ready, ToImplement, ToFix:
 		role = implementer
+	case ToTriage:
+		if f.currentStop().grantTriager {
+			return triager
+		}
+		return ""
 	default:
 		return ""
 	}
 	// The store orders attempts by generation. The state of a single record
 	// can change from expired to fenced without becoming a second failure.
 	failures := 0
-	for i := len(attempts) - 1; i >= 0; i-- {
-		a := attempts[i]
-		if a.GateRun != nil || a.EnvironmentError != "" || a.Role == controlplane.RebaseRole || a.Role == logread.Role || a.Role == journeyJudge {
+	for i := len(f.Attempts) - 1; i >= 0; i-- {
+		a := f.Attempts[i]
+		if a.GateRun != nil || a.Role == triager || a.EnvironmentError != "" || a.Role == controlplane.RebaseRole || a.Role == logread.Role || a.Role == journeyJudge {
 			continue
 		}
-		failed := a.State == measures.StateExpired || a.State == measures.StateSettled &&
-			(a.Settlement == measures.SettlementFenced ||
-				a.Settlement == measures.SettlementApplied && a.Outcome == measures.OutcomeFailed)
-		if !failed {
+		if !failed(a) {
 			break
 		}
 		failures++
-		if failures == 2 {
+		if failures == failuresBeforeDebugger {
 			return debugger
 		}
 		switch a.Role {
@@ -617,54 +696,57 @@ func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
 	return role
 }
 
-func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun) error {
+func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun) (bool, error) {
 	profile, ok := r.budget.Choose(role, 0, nil)
 	if !ok {
 		r.leases.Withdraw(key.ID)
-		return nil
+		return false, nil
 	}
 	_, defaultHead, _ := r.store.Target()
 	grant := controlplane.Grant{
 		WorkItem: key.ID, Role: role, Charged: []int{item.Issue}, StartHead: defaultHead,
 		Profile: profile.String(), Rates: r.budget.Rates(profile),
 	}
+	if role == triager && f.PR != nil && !f.PR.Closed && !f.PR.Merged {
+		grant.BriefPR, grant.BriefPRHead = f.PR.Number, f.PR.Head
+	}
 	if role == implementer || role == debugger {
 		grant.WritesBranch, grant.Branch = true, Branch(item.Issue)
-		if f.PR != nil && rule != 3 && rule != 4 {
+		if f.PR != nil && !f.PR.Closed && !f.PR.Merged {
 			// Every PR on the branch contributes native facts. A delivery on
 			// an open PR requires one that the App opened.
 			app, err := r.repo.AppAccountID(ctx)
 			if err != nil || app != f.PR.AuthorID {
 				r.leases.Withdraw(key.ID)
-				return err
+				return false, err
 			}
 			admitted, err := r.material.HeadAdmitted(ctx, key, grant.Branch, f.PR.Head)
 			if err != nil || !admitted {
 				r.leases.Withdraw(key.ID)
-				return err
+				return false, err
 			}
 			grant.StartHead = f.PR.Head
 		} else {
 			head, err := r.repo.BranchHead(ctx, grant.Branch)
 			if err != nil {
-				return err
+				return false, err
 			}
 			grant.InitialBranchHead = &head
 		}
 	}
-	brief, admitted, err := r.brief(ctx, item, f.PR, role, generation, readyLabel)
+	brief, admitted, err := r.brief(ctx, item, f, grant, generation, readyLabel)
 	if err != nil || !admitted {
 		r.leases.Withdraw(key.ID)
-		return err
+		return false, err
 	}
 	job := controlplane.Job{
 		Grant: grant, Slots: map[string]int{"agent": 1},
 		Brief: brief, Generation: generation, P0: f.P0,
 	}
-	if rule == 11 {
+	if rule == removalFixRule {
 		merge, _, err := LoadMerge(ctx, r.store, key)
 		if err != nil {
-			return err
+			return false, err
 		}
 		// Leave room in the sync reply for the lease's other fields.
 		limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief))
@@ -680,10 +762,16 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			}
 		}
 	}
-	if rule == 14 && (role == implementer || role == debugger) && f.ChecksFailed {
+	if role == triager && !apiserver.LeaseFits(controlplane.LeaseGrant{
+		Role: grant.Role, Profile: grant.Profile, Brief: job.Brief, Slots: job.Slots, StartHead: grant.StartHead,
+	}) {
+		r.leases.Withdraw(key.ID)
+		return true, nil
+	}
+	if rule == fixRule && (role == implementer || role == debugger) && f.ChecksFailed {
 		report, err := r.failedChecks(ctx, key.ID, item.Checks, runs)
 		if err != nil {
-			return err
+			return false, err
 		}
 		job.Brief += "\n## Failed checks\n\n" + report.text
 		job.Files = report.files
@@ -703,7 +791,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	}
 	// Want replaces demand by WorkItem. Sync consumes it once and checks that
 	// the grant still has the generation this brief was made for.
-	return r.leases.Want(job)
+	return false, r.leases.Want(job)
 }
 
 func closeStep(pr int) string { return fmt.Sprintf("closed:%d", pr) }

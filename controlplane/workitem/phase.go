@@ -4,6 +4,7 @@ package workitem
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/measures"
@@ -35,6 +36,12 @@ const (
 	planner     = "planner"
 	implementer = "implementer"
 	debugger    = "debugger"
+	triager     = "triager"
+)
+
+const (
+	removalFixRule = 12
+	fixRule        = 15
 )
 
 type PRFact struct {
@@ -64,6 +71,10 @@ type Facts struct {
 	Attempts                        []controlplane.AttemptRecord
 	Plans                           []Plan
 	Reviews                         []Review
+	triageDecisions                 []triageDecision
+	releasedStops                   []string
+	activeStopHolds                 []string
+	lastRelease                     time.Time
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	Replan                                     Replan
@@ -80,17 +91,18 @@ type Facts struct {
 // Compute returns the first matching phase and its rule number from the Phase
 // section of the control-plane design.
 func Compute(f Facts) (Phase, int) {
+	latest := f.latestAuthor()
+	stop := f.stoppedWork(latest)
 	switch {
 	case f.IssueClosed:
 		return Done, 1
 	case f.Hold:
 		return WaitMaintainer, 2
-	case f.PR != nil && f.PR.Merged:
-		if f.ReopenedAfterMerge {
-			return Ready, 3
-		}
+	case f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge:
 		return Done, 3
-	case f.PR != nil && f.PR.Closed:
+	case f.PR != nil && f.PR.Merged && stop.phase == "":
+		return Ready, 3
+	case f.PR != nil && f.PR.Closed && stop.phase == "":
 		return Ready, 4
 	case f.UnackedResult || slices.ContainsFunc(f.Attempts, busy):
 		return AtWork, 5
@@ -100,16 +112,18 @@ func Compute(f Facts) (Phase, int) {
 		return ApplyReplan, 7
 	case f.SplitBlocked:
 		return WaitBlockers, 8
+	case stop.phase != "":
+		return stop.phase, 9
 	case f.Replan.Active && !f.Replan.PlanRecorded:
-		return ToPlan, 9
-	case f.Replan.Active && !f.Replan.Delivered:
-		return ToImplement, 9
+		return ToPlan, 10
+	case f.Replan.Active && !f.Replan.Delivered || f.needsFirstAuthor(latest):
+		return ToImplement, 10
 	case f.Queued:
-		return Queued, 10
+		return Queued, 11
 	case (f.Removal.Judged && f.Removal.Real || f.Removal.Handover) && !f.NitHead:
-		return ToFix, 11
+		return ToFix, 12
 	case f.Removal.Unsettled:
-		return SettleRemoval, 11
+		return SettleRemoval, 12
 	}
 
 	plan := latestPlan(f.Plans)
@@ -123,24 +137,24 @@ func Compute(f Facts) (Phase, int) {
 	verdict := f.verdict()
 	switch {
 	case f.PR == nil && !currentPlan && !f.DesignerDrafted:
-		return ToPlan, 12
+		return ToPlan, 13
 	case verdict == review.Design || f.reviewLimitReached(planCycle):
-		return ToTriage, 13
+		return ToTriage, 14
 	case !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake):
-		return ToFix, 14
+		return ToFix, fixRule
 	case verdict == review.Approve && f.ChecksPassed && (!f.OwnPaths || f.MaintainerApproved):
 		if f.NitsSettled {
-			return ReadyToMerge, 15
+			return ReadyToMerge, 16
 		}
-		return MakeNits, 15
+		return MakeNits, 16
 	case f.PR != nil:
-		return WaitChecks, 16
+		return WaitChecks, 17
 	case currentPlan:
-		return ToImplement, 17
+		return ToImplement, 18
 	case f.Risky:
-		return ToPlan, 17
+		return ToPlan, 18
 	default:
-		return Ready, 17
+		return Ready, 18
 	}
 }
 
