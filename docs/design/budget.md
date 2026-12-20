@@ -14,7 +14,7 @@ The binding limit for an account is its plan allowance, shared by every runner s
 4. Hold new unplanned work; finish work already in flight.
 5. Hold all new work on a spent pool until its limit resets; work in flight finishes. A role with an entry on another pool that is not spent moves there by step 1, so the fleet stops only when every pool its roles reach is spent. Waiting costs nothing, and nobody is asked: a pool's limits are what the vendor sets and the maintainer configures ([releases.md](releases.md#bounds)).
 
-**Per-PR caps.** Each WorkItem has a spend cap set by its risk class (`work.spend_cap`, [target-repository.md](target-repository.md#the-file)). A worker stops at its attempt limits. Both stop a runaway attempt, like the single fix that took about 7% of the evening's spend over 54 compactions: an attempt limit leads to a handover or triage, and an item at its spend cap becomes Action needed in the spend category, the one budget escalation ([releases.md](releases.md#the-set)).
+**Per-PR caps.** A worker stops at its attempt limits. Across attempts and pull requests the [issue ceiling](#the-issue-ceiling) stops work at the same scope. The item's spend cap also bounds the cost of resolving that stop.
 
 **Caching by design.**
 
@@ -25,6 +25,33 @@ The binding limit for an account is its plan allowance, shared by every runner s
 - Cache behaviour specific to a harness is recorded with its adapter ([agent-layer.md](agent-layer.md#harness-notes)).
 
 **Measure.** The orchestrator reports dollars per merged PR by role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead, the part that is not useful work: startup tokens, reload tokens and failed attempts, each as a share of spend. These replace the hand-built cost reports. [Measures](#measures) defines how the first three and the overhead shares are computed and who reports their inputs.
+
+## The issue ceiling
+
+Status: proposal
+
+An issue needs a point beyond which another plan cannot buy another try at the same job. Both limits use one sum. On every pass take each attempt charged to the WorkItem's issue since the last maintainer release from **any** hold (or explicit maintainer reset), starting at the beginning if there is none. Use the grant's position relative to the reset in store history, including for a result that arrives late. Sum the issue's [share](#records) of each recorded spend, across **all** roles, including failed, stopped, fenced and still running attempts. Count the latest snapshot once, with its recorded rates and the usual inexactness rules. Compare before display rounding. A shared ask contributes its share even when dispatched elsewhere. A child issue pays for its own attempts.
+
+1. At or above `work.spend_cap` for the current risk class, Budget blocks new grants and raises the [spend hold](releases.md#the-set). This wins even if a single snapshot crosses both lines. Neither diagnosis nor a request to shrink the issue may spend past it.
+2. Below that cap, at or above `work.rescope_at`, stop ordinary grants. WorkItem applies [rescoping](issues.md#rescoping-at-the-ceiling) once. Diagnosis, the decision, closure assessment and any work allowed afterwards all cost the same issue money against the same cap. Below both lines the check is arithmetic alone.
+
+Fix the **ceiling** (`rescope_at`) at the first grant after the reset. Record the selected dollars and [risk class](control-plane.md#risk-class) with that grant for each issue it serves. Use the class then known, ordinary without a mark. For a ledger already in use without this fact, bind it once on first observation, counting all its qualifying attempts. A later risk mark still selects the stronger review and the applicable outer cap. It cannot move this ceiling. New ceiling settings apply at the next fresh allowance. No stored total, balance, credit or crossing count is needed. A replan, deferral, landed split, reopened issue or replacement PR changes neither the starting point nor the ceiling.
+
+Both limits govern admission. A running attempt keeps its own limits and reports normally, so the eventual charge can overshoot. If a hold intervenes, record the result and defer any effects the hold forbids. Recheck before admitting another attempt, including a pending demand and each member of a batch. Select eligible members before sealing a batch. If a sealed batch becomes ineligible, withhold the grant and keep the membership fixed. The usual Decision deadlines still apply. Retain pool pacing even for an allowed recovery. A failed read delays the decision. A restore loses the same evidence as [the measures](#after-a-restore).
+
+**Starting values.** [#1025](https://github.com/katl-dev/orchestrator/issues/1025) reports about $1.70 per Kindling merge. Start at roughly three merges, $5 rounded to whole dollars, and twice that for risky work, $10, using the cap's risk ratio until there is a separate sample. The $15.17 recorded on [#733](https://github.com/katl-dev/orchestrator/issues/733) exceeds either ceiling. The $20 and $40 caps leave room for a smaller delivery. One plan and two author attempts give it a first delivery and a fix without funding another full run of the original issue. These are starting values for this repository. For a target such as katl, use its own last 28 days of dollars per merged PR by class, about three times each mean rounded to whole dollars, at least $1. With sparse data use the pooled mean and the same risk ratio. Compare crossings that delivered a part with those that needed a release to finish unchanged before retuning in [configuration](target-repository.md#the-file). No rolling average changes a live limit.
+
+| Alternative | Why |
+| --- | --- |
+| Count attempts of every role | A cheap re-check and an author running to its limits count alike. This penalises independent review and misses a few very expensive attempts. Recorded dollars already cover both. |
+| Set a deadline over all retries, as a [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/#job-termination-and-cleanup) can do | Keep the [controller's](https://github.com/kubernetes/kubernetes/blob/master/pkg/controller/job/job_controller.go) independent check across retries. Elapsed time would charge katl for nights waiting for a capable VM host. |
+| Count splits or filings | A landed part is progress worth credit. Filing limits bound fan-out, while #733 repeatedly planned the whole without filing parts. |
+| Cap replans or Planner runs | Repeated fixes, reviews and retries can spend the budget on one plan or none. |
+| Freeze the author allowance | Loses a useful attempt after a real prerequisite lands and misses the cost of every other role. |
+| Lower the spend cap and hold | Asks the maintainer to do a split the controller can still arrange. Replacing the cap with rescoping alone would leave no final stop on recovery. |
+| A fixed ceiling before the cap | Keeps the local allowances for progress and bounds the whole item even when those allowances grow. |
+
+For katl, running configured image builds, targeted VM tests on capable hosts with standard and LTS kernels, or waiting in the merge queue costs no model dollars. The attempts that diagnose failures, review risky changes and exercise and judge hands-on journeys count wherever charged. For a merged head awaiting journey evidence, the journey's own bounded attempts may finish within the cap while the WorkItem remains open. The ceiling cannot excuse a check or journey, reopen a merged change to split it or prevent a post-merge journey on a closed item. Release work charged to the release issue stays under the [release bounds](releases.md#bounds).
 
 ## Pools
 

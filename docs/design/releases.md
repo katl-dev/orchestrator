@@ -34,6 +34,8 @@ An action needs the maintainer's authority when, and only when, one of these hol
 
 Reaching a limit escalates only where the work cannot go on within it. Where a rule can stop, defer or abandon the work instead, as it does for most of the limits in [Bounds](#bounds), the rule does, and nothing escalates.
 
+The [issue ceiling](budget.md#the-issue-ceiling) is such a rule. At `work.rescope_at` the controller can still [shrink or close the issue or wait for a diagnosed fix](issues.md#rescoping-at-the-ceiling) within the authorised spend. A failed or exhausted resolution with no permitted continuation needs authority to try again. The only automatic hold based on dollars alone is at `work.spend_cap`. A cut, deferral to another milestone or abandoned version releases neither limit.
+
 Nothing else escalates, however consequential. Consequence is bounded by evidence and limits, not by approval, and an action whose mistake a later release corrects is not irreversible.
 
 **A final release does not meet the first test.** What it publishes can be wrong, and the remedy is the one for any defect a merged change carries: a fix and the next patch release, which katl's update and rollback carry to operators. Its tag and version number are spent, which costs nothing. Gating it would put the maintainer in every cycle, which the north star's goals rule out. What stands in for their approval is the evidence of [Candidates and the final](#candidates-and-the-final), the candidate's soak, and the hold they can place on a release at any time ([Steering](#steering)).
@@ -67,7 +69,7 @@ An **Approval** is an escalation that authorises one action: publishing an advis
 | Security advisory, an Approval | Kept, and answered on the advisory itself |
 | Scope change after a cut, an Approval; the admission rule ending in a Decision or the maintainer | Admission by the finding's source where the source decides, otherwise an admission Decision whose default is to admit. The cap on admissions after a cut ends in abandoning the version, not in the maintainer ([Admission](#admission)) |
 | Milestone merge, an Approval | A rule: the cut moves unfinished issues on to `next-release`, and the final and abandoning a version move what is still open there before closing the version milestone |
-| Budget raise, an Approval | A pool past its pacing waits for its reset; an item at its cap is the spend escalation above; a configured cap changes in configuration |
+| Budget raise, an Approval | A pool past its pacing waits for its reset. An issue at its ceiling gets one resolution within its cap. Reaching the cap itself is the spend escalation above. The maintainer changes limits in configuration. |
 | Pausing a team's work, an Approval at the end of budget.md's step-down | Holding new work until the pool resets, while work in flight finishes |
 | A Decision that escalates to an Approval at its deadline | A Decision takes its default at its deadline. It answers `maintainer` only for a question in the escalation set |
 
@@ -571,7 +573,7 @@ The north star names a weekly review of Decisions, to promote common ones to rul
 | What could grow | Bound | At the bound |
 | --- | --- | --- |
 | All spend | Each pool's pacing ([budget.md](budget.md)) | New work waits for the pool's reset |
-| Spend on one item | `work.spend_cap` for its risk class | The spend escalation |
+| Spend on one item | Every role's recorded share since the last maintainer release or reset, against `work.rescope_at` fixed by initial risk and `work.spend_cap` by current risk | Resolve the scope once at the first limit. At the cap hold only that item, even if both are reached together. |
 | Issues one result drafts | The result's list caps, five follow-ups and three planner drafts ([delivery.md](delivery.md#what-a-result-may-cause)); a review's follow-ups share its list of thirty findings | The result is invalid and gets the repair turn |
 | A review's follow-ups | Filed once per merged pull request, after the checker removes duplicates and groups what one change would fix, then matched by intake ([delivery.md](delivery.md#review-convergence)) | A duplicate files nothing; a group files one issue |
 | Duplicates | Intake's scorer and its duplicate decision ([issues.md](issues.md#filing-an-issue)) | The draft becomes a comment on the issue it duplicates |

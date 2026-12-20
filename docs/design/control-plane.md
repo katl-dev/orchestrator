@@ -52,7 +52,7 @@ After a commit, the store enqueues the changed key for controllers of that kind.
 | Merge | Merge-ready PRs, the target branch's merge queue and its removals | Enqueues a merge-ready head in GitHub's native merge queue, or squash-merges it where the branch has none; records whether it merged or was removed, with the reason and the failing jobs, for the WorkItem controller ([The Merge controller](#the-merge-controller)) | Never; the WorkItem controller decides what a removal needs |
 | Release | Release resources, the runs of the target's release workflows, release issues | Opens and plans the next release, takes its version at the cut and cuts by the cut rule through the target's cut workflow and checks the publishing credential, renames `next-release` to the version at the cut and creates the next, records evidence and dispatches each candidate and final through the target's release workflow, answers the release environment, backports admitted fixes, verifies a published final and opens the change after it, re-versions a burnt version, abandons a version, closes the version milestone, notifies the maintainer of draft advisories, writes the washup after a release ends ([releases.md](releases.md#the-release-loop)) | Planning a release (Release planner), release notes check, a failed release run (Journey judge), whether to open a fix release (fix-release Decision), the washup after a release ends (Washup) |
 | Runner | Runner heartbeats, leases | Marks runners healthy or lost, expires leases, reschedules attempts | Never |
-| Budget | Attempt usage, plan usage readings | Sets the throttle level, enforces per-PR caps, makes an item at its cap Action needed in the spend category | Never |
+| Budget | Attempt usage, plan usage readings | Sets the throttle level, stops ordinary grants at the [issue ceiling](budget.md#the-issue-ceiling) and makes an item at its cap Action needed in the spend category | Never |
 
 **Before admission.** A cycle can keep every issue in it from ever becoming a WorkItem. On each resync Scope walks the [open dependency graph](issues.md#states) before it filters for readiness. It keeps unselected issues in the walk because a cycle can pass through them. For each strongly connected component that contains a cycle and at least one selected issue, Scope picks the lowest-numbered selected member. The WorkItem controller raises [Action needed](issues.md#action-needed) on that issue and spells out the links within the component.
 
@@ -266,7 +266,7 @@ A runner keeps a work item's directory between attempts and removes it once the 
 
 **Usage counts once it is in the store.** A usage snapshot is recorded on its attempt when it arrives, and the one with the highest sequence is kept whole. The sync answer names, for every attempt the runner reports, the sequence the store holds, and while that is below the runner's latest the runner sends its latest again. An expired attempt keeps the usage it holds. The per-PR cap, each pool's pacing and the measures read the store's attempts and nothing else.
 
-**What the limits read.** An item's spend is the spend of the attempts charged to it since its latest reset, each at its share, against the spend cap for its risk class. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the pool since it, counted from the spend mark stored with the reading ([budget.md](budget.md#pacing-from-a-reading)).
+**What the limits read.** Both [issue limits](budget.md#the-issue-ceiling) use the item's share of every attempt granted since its last release from a hold or explicit reset. The first grant fixes the ceiling. The current risk class selects the outer cap. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the pool since it, counted from the spend mark stored with the reading ([budget.md](budget.md#pacing-from-a-reading)).
 
 ### Phase
 
@@ -276,7 +276,7 @@ The **review in force** for a head is the store's latest Review of it, or of an 
 
 **Workflow coverage.** For [operator workflows](delivery.md#checking-the-workflow), the Review also names the workflow revision in force when the reviewer started. A review for another revision cannot be current or carried forward. A missing required workflow or its pending publication keeps the head out of review and merge readiness. These checks concern the intended behaviour. Journey evidence gates a release candidate independently.
 
-The first rule that holds gives the phase:
+The first rule that holds gives the phase. Before acting on a phase that needs a new attempt, apply [the issue ceiling](issues.md#rescoping-at-the-ceiling), including before a planner-first recovery. While resolving that stop, only its permitted steps are ready. The Merge controller checks the same readiness before a new write.
 
 1. The issue is closed: done.
 2. An Action needed hold is in force: wait for the maintainer.
@@ -317,7 +317,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Attempts by role and outcome, failed fixes, Planner attempts, triages | Store | The issue's history since the latest reset, and since the entry the rule counts from ([issues.md](issues.md#triage)) |
 | Parts of completed splits that landed | Store and GitHub | The completion of the split names the part, and the issue of the part is closed as completed ([issues.md](issues.md#splits-that-landed)) |
 | Spend so far | Store | As in [Limits and spend](#limits-and-spend) |
-| Spend cap | Configuration and GitHub | `work.spend_cap` for the item's risk class, against the spend since the item was last released from a hold ([releases.md](releases.md#the-set)) |
+| Issue ceiling and spend cap | Configuration and store | First grant's `work.rescope_at` and current class's `work.spend_cap` against the same spend since reset ([budget.md](budget.md#the-issue-ceiling)) |
 | Open Decision or Approval | Store | With its answer; for an advisory, the draft's state on GitHub |
 | Lease and its generation | Store and runners | The item's `open` attempt, and the runner's report of it in its next sync |
 | Result not yet acknowledged | Runner | Reported in every sync until acknowledged |
@@ -334,7 +334,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Pools, allowances and resets | Configuration | Read at start |
 | Plan usage readings and the calibration of the list-price proxy | Store | Read and computed as [budget.md](budget.md#pacing-from-a-reading) states |
 
-**The maintainer's writes.** The maintainer steers through GitHub's native forms, which the control plane reads as inputs: labels for holds and readiness, the issue field for priority ([issues.md](issues.md#priority)), milestones, blocked-by and sub-issue links, and closing an issue. Pausing new work or a release is a hold on the control issue or the release issue ([releases.md](releases.md#steering)), and an item's cap is raised by releasing its spend hold. A write through the API that has a native form is made in that form. One that has none, such as an answer to a Decision, a choice that an escalation's statement offers or a counter reset, is recorded in the store, and the App posts it on the issue for people to read. A comment the maintainer writes is admitted text that goes into the next brief ([issues.md](issues.md#action-needed)), never state.
+**The maintainer's writes.** The maintainer steers through GitHub's native forms, which the control plane reads as inputs: labels for holds and readiness, the issue field for priority ([issues.md](issues.md#priority)), milestones, blocked-by and sub-issue links, and closing an issue. Pausing new work or a release is a hold on the control issue or the release issue ([releases.md](releases.md#steering)), and releasing a hold renews that item's allowance at the configured limits. A write through the API that has a native form is made in that form. One that has none, such as an answer to a Decision, a choice that an escalation's statement offers or a counter reset, is recorded in the store, and the App posts it on the issue for people to read. A comment the maintainer writes is admitted text that goes into the next brief ([issues.md](issues.md#action-needed)), never state.
 
 ### What GitHub shows
 
