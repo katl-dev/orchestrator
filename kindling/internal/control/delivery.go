@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // implementJob implements the issue, or fixes what CI or the review reported on
@@ -556,6 +557,14 @@ func branchIssue(branch string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// prIssue identifies Kindling's work branches in the target repository.
+func prIssue(pr github.PR, repo string) (int, bool) {
+	if !pr.HeadIn(repo) {
+		return 0, false
+	}
+	return branchIssue(pr.Head.Ref)
 }
 
 func lastLines(s string, n int) string {

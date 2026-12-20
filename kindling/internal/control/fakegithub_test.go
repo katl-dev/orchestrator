@@ -738,6 +738,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		// GitHub's list says a pull request merged only by its merged_at.
 		for i := range prs {
+			defaultPRHeadRepo(&prs[i])
 			if prs[i].Merged && prs[i].MergedAt == nil {
 				prs[i].MergedAt = new("2026-12-01T00:00:00Z")
 			}
@@ -911,13 +912,24 @@ func (g fakeGitHub) branchHead(branch string) string {
 }
 
 func (g fakeGitHub) pull(st *ghState) *github.PR {
-	if st.PR == nil || !st.TrackPR || st.PR.State != "open" {
-		return st.PR
+	if st.PR == nil {
+		return nil
 	}
 	p := *st.PR
-	p.Body = st.PRBody
-	p.Head.SHA = g.branchHead(p.Head.Ref)
+	defaultPRHeadRepo(&p)
+	if st.TrackPR && p.State == "open" {
+		p.Body = st.PRBody
+		p.Head.SHA = g.branchHead(p.Head.Ref)
+	}
 	return &p
+}
+
+func defaultPRHeadRepo(p *github.PR) {
+	if p.Head.Repo == nil {
+		p.Head.Repo = new(struct {
+			FullName string `json:"full_name"`
+		}{FullName: "o/r"})
+	}
 }
 
 func merged(st *ghState) bool {

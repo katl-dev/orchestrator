@@ -72,7 +72,7 @@ func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, setting
 	if err != nil {
 		return spread.Window{}, err
 	}
-	if err := attributeHistory(changes, prs, s.defaultBranch, s.store); err != nil {
+	if err := attributeHistory(changes, prs, s.defaultBranch, s.gh.Repo, s.store); err != nil {
 		return spread.Window{}, err
 	}
 	return spread.MeasureWindow(changes, settings)
@@ -83,7 +83,7 @@ type mergeBoundary struct {
 	issue int
 }
 
-func attributeHistory(changes []spread.Change, prs []github.PR, branch string, store *issueStore) error {
+func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo string, store *issueStore) error {
 	byCommit := map[string]mergeBoundary{}
 	var mergedPRs []measures.MergedPR
 	for _, pr := range prs {
@@ -94,7 +94,7 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch string, s
 		if err != nil {
 			return fmt.Errorf("PR %d merge time: %w", pr.Number, err)
 		}
-		issue, _ := branchIssue(pr.Head.Ref)
+		issue, _ := prIssue(pr, repo)
 		m := mergeBoundary{pr: pr, issue: issue}
 		if pr.Base.Ref == branch && pr.MergeCommitSHA != "" {
 			byCommit[pr.MergeCommitSHA] = m

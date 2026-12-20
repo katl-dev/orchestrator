@@ -200,8 +200,11 @@ type PR struct {
 	Draft  bool   `json:"draft"`
 	Merged bool   `json:"merged"`
 	Head   struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	MergedAt       *string `json:"merged_at"`
 	MergeCommitSHA string  `json:"merge_commit_sha"`
@@ -211,6 +214,12 @@ type PR struct {
 	// mergeability on demand and leaves it null until it has.
 	Mergeable      *bool  `json:"mergeable"`
 	MergeableState string `json:"mergeable_state"` // dirty when it conflicts with its base
+}
+
+// HeadIn reports whether the head branch belongs to repo. A deleted head
+// repository is reported as null by GitHub.
+func (p *PR) HeadIn(repo string) bool {
+	return p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, repo)
 }
 
 func (p *PR) HasLabel(name string) bool {

@@ -94,7 +94,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.log.Error("list recent closed pull requests", "err", err)
 	}
 	for _, p := range prs {
-		if n, ok := branchIssue(p.Head.Ref); ok {
+		if n, ok := prIssue(p, s.gh.Repo); ok {
 			openPR[n] = &p
 		}
 	}
@@ -190,7 +190,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	// and closing are due, and the merge does not move the issue's fingerprint.
 	landed := map[int]bool{}
 	for _, pr := range closedPRs {
-		n, ok := branchIssue(pr.Head.Ref)
+		n, ok := prIssue(pr, s.gh.Repo)
 		if !pr.Merged || !ok {
 			continue
 		}

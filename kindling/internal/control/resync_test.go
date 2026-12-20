@@ -396,6 +396,33 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 	}
 }
 
+// Reject a foreign head with a matching ref clearing an issue's blocked
+// state or queueing recovery for an unrelated closed issue.
+func TestResyncIgnoresForeignWorkBranches(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.add(labelled(13, labelTask, "kindling/skip"))
+	f.add(github.Issue{Number: 25, State: "closed", Labels: []github.Label{{Name: labelTask}}})
+	f.edit(func(st *ghState) {
+		st.Edges = map[int][]int{7: {13}}
+		pr := *openPR("h1", true)
+		pr.Head.Ref = branchName(7)
+		pr.Head.Repo = new(struct {
+			FullName string `json:"full_name"`
+		}{FullName: "x/r"})
+		merged := pr
+		merged.Number, merged.State, merged.Merged = 71, "closed", true
+		merged.Head.Ref = branchName(25)
+		st.OtherPRs = []github.PR{pr, merged}
+	})
+	f.s.resync(context.Background())
+	if st := f.s.snapshot(); !st.Stalled || len(st.DeadEnds) != 1 || st.DeadEnds[0].Number != 13 {
+		t.Errorf("foreign PR cleared the stall: %+v", st.DeadEnds)
+	}
+	if f.s.queue.len() != 0 {
+		t.Error("foreign PR queued delivery or recovery work")
+	}
+}
+
 // Reject replacing the last complete report with an incomplete resync.
 func TestResyncKeepsReportWhenLineageUnreadable(t *testing.T) {
 	f := priorityFixture(t, labelTask)
