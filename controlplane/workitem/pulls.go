@@ -167,7 +167,7 @@ func (r reconciler) openAppPullRequest(ctx context.Context, item itemRecord, pen
 			continue
 		}
 		if pendingKey != "" {
-			if key, ok := issues.MarkerKey(pr.Body, issues.ToolPrefix, pullRequestKind); ok && key == pendingKey {
+			if key, ok := github.MarkedPullRequestKey(pr, app, issues.ToolPrefix, pullRequestKind); ok && key == pendingKey {
 				// KeyedCreate must checkpoint this object, even if closed.
 				return github.PR{}, nil
 			}

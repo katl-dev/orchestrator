@@ -38,11 +38,22 @@ type AppPullRequestSource interface {
 	BranchPullRequests(context.Context, string) ([]PR, error)
 }
 
+// MarkedPullRequestKey is the single eligibility test for a recoverable attempt
+// marker on an App-authored pull request, regardless of state. Any additional
+// attribution checks belong here.
+func MarkedPullRequestKey(pr PR, app int64, prefix, kind string) (string, bool) {
+	if app <= 0 || pr.Author.ID != app {
+		return "", false
+	}
+	return issues.MarkerKey(pr.Body, prefix, kind)
+}
+
 // MarkedPullRequests returns matching App-authored pull requests in number
 // order, including ones since closed or merged.
 //
-// Deliberate duplication: MarkedComments also looks up App-authored footers
-// in ID order. Share the traversal if another object kind needs it.
+// Deliberate duplication: MarkedComments and KeyedComments also traverse
+// App-authored objects with footers and return them in ID order. Share the
+// traversal across conversation types in #745.
 func MarkedPullRequests(ctx context.Context, src AppPullRequestSource, branch, prefix, kind string) ([]Keyed, error) {
 	app, err := markedAppID(ctx, src)
 	if err != nil {
@@ -54,10 +65,7 @@ func MarkedPullRequests(ctx context.Context, src AppPullRequestSource, branch, p
 	}
 	var objects []Keyed
 	for _, pr := range prs {
-		if pr.Author.ID != app {
-			continue
-		}
-		if key, ok := issues.MarkerKey(pr.Body, prefix, kind); ok {
+		if key, ok := MarkedPullRequestKey(pr, app, prefix, kind); ok {
 			objects = append(objects, Keyed{ID: int64(pr.Number), Kind: kind, Key: key})
 		}
 	}
