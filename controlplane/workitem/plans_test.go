@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -97,6 +98,68 @@ func TestWorkItemDispatchesWhilePlanPostIsRefused(t *testing.T) {
 	f.pass()
 	if f.repo.creates != 2 {
 		t.Fatalf("the refusal's store wakeup immediately retried the create: %d calls", f.repo.creates)
+	}
+}
+
+// Retrying a refused intent or filling in a legacy plan must not post on a done item.
+func TestWorkItemDoesNotPostPlansWhenDone(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "pending post reaches done"},
+		{name: "legacy record", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			restartPlanController(f)
+			f.pass()
+			grant := f.grant(planner, 1)
+			refusal := &github.StatusError{Status: http.StatusUnprocessableEntity}
+			f.repo.createCommentErr = refusal
+			reportPlan(f, grant, planText)
+			if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, refusal) {
+				t.Fatalf("reconcile error = %v, want refusal", err)
+			}
+
+			f.repo.state = "CLOSED"
+			f.pass()
+			row, item := f.phase(Done)
+			if len(item.Plans) != 1 {
+				t.Fatalf("stored %d plans, want 1", len(item.Plans))
+			}
+			plan := &item.Plans[0]
+			if plan.Attempt != grant.ID || plan.Post.IntentAt.IsZero() || !plan.Post.Refused || plan.Post.ObjectID != 0 {
+				t.Fatalf("stored plan = %+v, want a refused post", plan)
+			}
+			if tc.legacy {
+				plan.Attempt = ""
+				plan.Post = github.KeyedCreate{}
+				data, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.store.Write(t.Context(), f.key, controlplane.Change{
+					ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			f.repo.createCommentErr = nil
+			creates := f.repo.creates
+			f.now = f.now.Add(2 * interval)
+			restartPlanController(f)
+			f.pass()
+			f.pass()
+			_, item = f.phase(Done)
+			if f.repo.creates != creates || len(f.repo.comments) != 0 {
+				t.Fatalf("done item made %d new creates and has %d comments", f.repo.creates-creates, len(f.repo.comments))
+			}
+			if len(item.Plans) != 1 || item.Plans[0].Post.ObjectID != 0 {
+				t.Fatalf("stored plans = %+v, want one unposted plan", item.Plans)
+			}
+		})
 	}
 }
 

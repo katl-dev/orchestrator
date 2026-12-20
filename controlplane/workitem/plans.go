@@ -19,7 +19,8 @@ const planCommentKind = "plan"
 
 func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	row, err := r.store.Get(ctx, key)
-	if err != nil || row.Revision == 0 {
+	// A finished item's issue is closed and its plans are no longer news.
+	if err != nil || row.Revision == 0 || row.Phase == controlplane.WorkItemDone {
 		return 0, err
 	}
 	var item itemRecord
