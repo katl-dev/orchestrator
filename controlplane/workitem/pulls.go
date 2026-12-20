@@ -139,7 +139,7 @@ func (r reconciler) labelOpenedPullRequest(ctx context.Context, key controlplane
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return fmt.Errorf("read WorkItem %s for pull request labels: %w", key.ID, err)
 	}
-	// Once this step finishes, respect label removals until the next head.
+	// Once each label's write is recorded, respect its removal until the next head.
 	if item.OpenLabelled[attempt] {
 		return nil
 	}
@@ -147,13 +147,20 @@ func (r reconciler) labelOpenedPullRequest(ctx context.Context, key controlplane
 	if !configured {
 		return errors.New("target configuration has not loaded")
 	}
-	if err := r.ensureGateLabels(ctx, cfg, pr, commit); err != nil {
+	if err := r.ensureGateLabels(ctx, cfg, pr, commit, item.OpenLabels[attempt], func(label string) error {
+		if item.OpenLabels == nil {
+			item.OpenLabels = make(map[string][]string)
+		}
+		item.OpenLabels[attempt] = append(item.OpenLabels[attempt], label)
+		return r.saveItemProgress(ctx, key, &row, item)
+	}); err != nil {
 		return err
 	}
 	if item.OpenLabelled == nil {
 		item.OpenLabelled = make(map[string]bool)
 	}
 	item.OpenLabelled[attempt] = true
+	delete(item.OpenLabels, attempt)
 	return r.saveItemProgress(ctx, key, &row, item)
 }
 

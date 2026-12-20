@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -51,14 +52,14 @@ func (r reconciler) labelBeforeMove(ctx context.Context, branch, commit string) 
 		return errors.New("target configuration has not loaded")
 	}
 	for _, pr := range prs {
-		if err := r.ensureGateLabels(ctx, cfg, pr, commit); err != nil {
+		if err := r.ensureGateLabels(ctx, cfg, pr, commit, nil, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r reconciler) ensureGateLabels(ctx context.Context, cfg target.Config, pr github.PR, commit string) error {
+func (r reconciler) ensureGateLabels(ctx context.Context, cfg target.Config, pr github.PR, commit string, applied []string, done func(label string) error) error {
 	hasGate := false
 	for _, gate := range cfg.Gates {
 		if labelledGateApplies(gate, pr.BaseRef) {
@@ -74,9 +75,20 @@ func (r reconciler) ensureGateLabels(ctx context.Context, cfg target.Config, pr 
 		return fmt.Errorf("read changed paths for pull request #%d: %w", pr.Number, err)
 	}
 	for _, label := range gateLabels(cfg, pr.BaseRef, changed) {
+		// Detect repeats from recorded labels. If a checkpoint was lost,
 		// EnsureLabel reads live labels to detect a write that already landed.
+		if slices.ContainsFunc(applied, func(current string) bool {
+			return issues.SameLabel(current, label)
+		}) {
+			continue
+		}
 		if err := r.repo.EnsureLabel(ctx, pr.Number, label); err != nil {
 			return fmt.Errorf("ensure label %q on pull request #%d: %w", label, pr.Number, err)
+		}
+		if done != nil {
+			if err := done(label); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -83,6 +83,7 @@ type fakeRepository struct {
 	labelErr                        error
 	landLabelOnError                bool
 	beforeEnsureLabel               func(string)
+	labelErrFor                     string
 	refreshPRErr                    error
 	hideBranchPRs                   bool
 	hideBranchPRNumber              int
@@ -275,11 +276,14 @@ func (g *fakeRepository) EnsureLabel(_ context.Context, number int, label string
 		}) {
 			return nil
 		}
-		if g.labelErr != nil && !g.landLabelOnError {
+		if g.labelErr != nil && !g.landLabelOnError && (g.labelErrFor == "" || g.labelErrFor == label) {
 			return g.labelErr
 		}
 		pr.Labels = append(pr.Labels, label)
 		g.writes = append(g.writes, "label:"+label)
+		if g.labelErrFor != "" && g.labelErrFor != label {
+			return nil
+		}
 		return g.labelErr
 	}
 	return errors.New("labelled unknown pull request")
