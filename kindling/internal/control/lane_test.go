@@ -38,6 +38,14 @@ func rejectedReview(o *observed) {
 }
 func unreviewed(o *observed) { o.review = nil }
 
+func rewriteLaneHead(o *observed) {
+	o.pr.Head.SHA = "h2"
+	o.ledger = Ledger{Attempts: []Attempt{
+		implemented("h", 1),
+		doneRow(config.RoleResolver, withFrom("h"), withHead("h2")),
+	}}
+}
+
 func prerequisiteOutcome(blocker int, row Attempt) func(*observed) {
 	return func(o *observed) {
 		o.blockedBy = []int{blocker}
@@ -205,16 +213,9 @@ func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
 // a recheck still has to carry the review over to, leave the lane, which lets
 // the next one start its own rebase.
 func TestTheLaneHoldsAPullRequestAwaitingCI(t *testing.T) {
-	rewrite := func(o *observed) {
-		o.pr.Head.SHA = "h2"
-		o.ledger = Ledger{Attempts: []Attempt{
-			implemented("h", 1),
-			doneRow(config.RoleResolver, withFrom("h"), withHead("h2")),
-		}}
-	}
 	for name, head := range map[string]observed{
 		"CI pending":               lanePR(3, upToDate, ciRunning),
-		"review not yet rechecked": lanePR(3, upToDate, ciRunning, rewrite),
+		"review not yet rechecked": lanePR(3, upToDate, ciRunning, rewriteLaneHead),
 	} {
 		t.Run(name, func(t *testing.T) {
 			act := decideInLane(&Kindling{}, testLimits, 5, lanePR(5), head)
@@ -256,6 +257,15 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"CI failed":                 ciFailing,
 		"changes requested":         rejectedReview,
 		"not reviewed":              unreviewed,
+		// Recovery owes a full review even when an earlier approval exists.
+		"recovery on reviewed head": func(o *observed) {
+			o.rereview = true
+		},
+		"recovery on rebased head": func(o *observed) {
+			ciRunning(o)
+			rewriteLaneHead(o)
+			o.rereview = true
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := lanePR(3, upToDate, edit)

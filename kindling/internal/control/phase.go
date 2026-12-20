@@ -687,11 +687,8 @@ func step(o observed, limits config.Limits) action {
 		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	case o.asked:
 		return implement(o, limits, &fixInput{head: head, asked: true, requested: o.requested}, "the maintainer asked for changes")
-	// A design change is not reviewed, whatever review the PR holds. A
-	// diagnosed recovery needs a full review of the head, so a recheck must
-	// not carry the earlier review over the rejection.
-	case !o.design() && !reviewed && !o.rereview && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope()):
-		// A cheap check that the rebase kept the change replaces a full review.
+	// A cheap check that the rebase kept the change replaces a full review.
+	case !reviewed && o.carriesRebasedReview(head):
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
 	}
 	if !o.design() {

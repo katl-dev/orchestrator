@@ -30,7 +30,8 @@ func (o observed) owned() bool {
 
 // approved reports whether the head holds an approving review. A head that
 // rebases the approved one counts while it awaits its recheck, so a head that
-// has just been rebased keeps its place in the lane.
+// has just been rebased keeps its place in the lane. A head under diagnosed
+// recovery counts only once its full review approves it.
 func (o observed) approved() bool {
 	if o.design() {
 		return true
@@ -39,7 +40,16 @@ func (o observed) approved() bool {
 		return false
 	}
 	head := o.pr.Head.SHA
-	return o.review.Head == head || o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope())
+	return (o.review.Head == head && !o.rereview) || o.carriesRebasedReview(head)
+}
+
+// carriesRebasedReview reports whether a head rebases the reviewed one and
+// carries that review while its recheck is owed, provided no recheck was
+// refused. Diagnosed recovery owes a full review and never carries one.
+// A design change is never reviewed.
+func (o observed) carriesRebasedReview(head string) bool {
+	return !o.design() && !o.rereview && o.review != nil && o.review.Head != head &&
+		o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope())
 }
 
 // laneEntry is o's place in the merge order, false without an open pull request.

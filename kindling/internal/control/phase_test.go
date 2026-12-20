@@ -786,12 +786,15 @@ func TestDeriveRecheck(t *testing.T) {
 			review: &Review{Head: "h1", Verdict: outcomeApprove}, ledger: Ledger{Attempts: ledger},
 		}
 	}
+	design := at("h2", wrote, resolved)
+	design.author = config.RoleDesigner
 	tests := []struct {
 		name string
 		o    observed
 		want actionKind
 	}{
 		{"a resolved rebase of the reviewed head is rechecked", at("h2", wrote, resolved), actRecheck},
+		{"a design change with a rebased review merges without recheck", design, actMerge},
 		{"a fix on top of a resolved rebase is rechecked", at("h3", wrote, resolved, fixed), actRecheck},
 		{"a head the rechecker found stale is reviewed", at("h2", wrote, resolved, recheck(outcomeStale, "h2")), actReview},
 		{"a head whose recheck failed to run is reviewed", at("h2", wrote, resolved, failedRow(config.RoleRechecker, "", withHead("h2"))), actReview},
