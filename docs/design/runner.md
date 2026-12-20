@@ -461,7 +461,8 @@ Slots belong to steps, and leases belong to jobs. A lease lasts from its grant t
 | Rebase ([delivery.md](delivery.md#rebases)) | Rebase | Runner | None |
 | | Check | Runner | `build` |
 | | Resolver or fixer turn | Model | `agent` |
-| Review, re-check | Shared worktree for the head | Runner | None |
+| [Change spread](delivery.md#how-far-a-change-spreads) | Read a head diff or a window of the default branch from the mirror | Runner | None |
+| Review, re-check | Shared worktree for the head or window end | Runner | None |
 | | Review turn | Model | `agent` |
 | Journey | Boot the VMs and run the turn, as one step | Runner, then model | `vm` per VM and `agent`, together |
 | Decision, groom, triage | The call | Model | `ask` |

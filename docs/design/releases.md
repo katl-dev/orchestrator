@@ -239,7 +239,7 @@ A reviewer's follow-ups have no cap ([delivery.md](delivery.md#review-convergenc
 
 Found work is filed through intake ([issues.md](issues.md#filing-an-issue)) and gets, without a model call of its own:
 
-- **a priority**, from a Choice in the result of the role that drafted it, over the configured priorities without the top one, or `priority.found_work` where the result has none ([target-repository.md](target-repository.md#intake-and-queue-data)). An architecture review's `issue` takes its priority from its Risk ([delivery.md](delivery.md#what-code-does-with-it)). Only the maintainer gives the top priority, apart from what admission after a cut makes a release blocker.
+- **a priority**, from a Choice in the result of the role that drafted it, over the configured priorities without the top one, or `priority.found_work` where the result has none ([target-repository.md](target-repository.md#intake-and-queue-data)). A consolidation takes its priority from its Risk ([delivery.md](delivery.md#what-code-does-with-it)). A [spread correction](delivery.md#what-the-reviewer-decides) takes `priority.found_work` and counts against the same filing and admission bounds. Only the maintainer gives the top priority, apart from what admission after a cut makes a release blocker.
 - **a lane**, copied from the issue or pull request it came from, as its area labels are ([issues.md](issues.md#labels)).
 
 The scheduled Groomer may later change the priority or lane of an issue the App filed, never to the top priority and never a priority the maintainer set ([issues.md](issues.md#priority)).
@@ -508,7 +508,10 @@ The **record** is what the store holds for the window. Code builds it, so the wo
 - spend by role and by item against the item's `work.spend_cap`, and the attempts charged to the release;
 - how long each item waited in each state (for a runner, for CI, for review, in the queue, on a blocker and on the maintainer), and its time from admission to merge;
 - found work filed, joined and not filed, and intake's batch report of likely duplicates and clusters of related bugs without an audit ([issues.md](issues.md#filing-an-issue));
+- [change spread](delivery.md#how-far-a-change-spreads) summaries completed during the window, with their own first and last commits, file counts by class, cost comparisons and coverage, thresholds crossed, decisions, review spend, missed reviews, standing issues and comparisons after corrections;
 - the drafts of the last three washups, each with the issue that stands for it and that issue's state.
+
+Code includes the spread rows in the report table, including the latest available summary with its date if no new one finished. Show comparisons completed during the washup window even if the original signal predates it. Each row links to the changes and issues it measures. A spread window spans milestones and its counts can overlap those of its neighbours. Keep them separate from the washup's totals. The Washup may use the rows to explain another recurring cause. It never rejudges spread or drafts its correction. That belongs to Review, whose trigger works without a release or washup.
 
 Text in the record that a model wrote, such as a need's statement, is text the App posted or recorded, so it is admitted ([delivery.md](delivery.md#what-a-model-may-read)). The record holds no text from an account that is not trusted. A row carries numbers and links. When a row needs more, the worker opens the issue, pull request or run with its tracker tools.
 
@@ -687,7 +690,7 @@ The Release resource's phase is kept in the store, like a WorkItem's ([control-p
 | The washup's report | A keyed create; the marker holds the release, or an interval washup's window start, and `washup` |
 | The washup's drafts | Intake's keys: the source and the draft key ([issues.md](issues.md#filing-an-issue)) |
 
-An attempt for a release, the Release planner's, the Release-notes check's, the fix-release Decision's, the Journey judge's on a release run and the Washup's, is charged to the release issue. An interval washup's attempt is charged to the control issue.
+An attempt for a release, the Release planner's, the Release-notes check's, the fix-release Decision's, the Journey judge's on a release run and the Washup's, is charged to the release issue. An interval washup and an architecture review over merged changes are charged to the control issue.
 
 ### An unconfirmed release issue
 

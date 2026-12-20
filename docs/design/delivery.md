@@ -292,7 +292,7 @@ Resuming comes first because it is the cheapest context there is; a fresh sessio
 
 Status: proposal
 
-The direction is the maintainer's: a pull request gets an explicit, targeted architectural review, separate from the correctness review, that asks whether the change added a similar or duplicate way of doing something, how the two could diverge, and whether an abstraction is worth its cost now.
+The direction is the maintainer's: a pull request gets an explicit, targeted architectural review, separate from the correctness review, that asks whether the change added a similar or duplicate way of doing something, how the two could diverge, and whether an abstraction is worth its cost now. The scout and instance rules here concern duplication. Code supplies a second kind of candidate when [one decision takes many edits](#how-far-a-change-spreads).
 
 ### Evidence
 
@@ -348,7 +348,7 @@ A group that finds nothing costs nothing worth saving while its spend is smaller
 
 The scout names ranges and code reads them. Code validates that every path exists in the head and every range lies in its file, that each Added range includes a line the change added, that each site includes a line it did not add and does not overlap its candidate's Added range, and that a design's location is under the documentation paths; an invalid report gets the one repair turn. Code then builds the reviewer's material itself: the excerpt of each range, cut from the head, and for each site any recorded duplication within or beside its range. An excerpt is therefore always what the file holds, and the scout spends no output on copying code. A range may mix added and existing lines, because a change that edits part of a function leaves the whole function neither new nor untouched, and the scout must still be able to report it.
 
-**When the reviewer is skipped.** A valid report with no candidates ends the architectural review for that head unless a consolidation still needs judgment. Search terms are recorded either way. Most small changes go straight from the empty report to correctness review, at the cost of one cheap attempt. When the head changes before a report is judged, the pending candidates carry forward with locations translated to the new head if the cited ranges survive. If a range was replaced or removed, the scout refreshes the report before correctness review can start.
+**When the reviewer is skipped.** A valid report with no candidates ends the architectural review for that head unless a consolidation or a [repeated edit](#repeated-edits-on-a-head) still needs judgment. Search terms are recorded either way. Most small changes go straight from the empty report to correctness review, at the cost of one cheap attempt. When the head changes before a report is judged, the pending candidates carry forward with locations translated to the new head if the cited ranges survive. If a range was replaced or removed, the scout refreshes the report before correctness review can start.
 
 ### The architecture reviewer
 
@@ -439,7 +439,7 @@ Code files it as it files an `issue` decision ([What code does with it](#what-co
 - **The same failure in places no change comes near**, as in katl#1107. A correctness review that meets one instance names the other sites it knows of ([Failures found elsewhere](#failures-found-elsewhere)), but sites the finder does not know of stay unseen. Intake's recurrence decision, which opens an audit issue when a third bug of one class is filed, is the trigger for that. It is slice 1b of [Moving katl-queue](issues.md#moving-katl-queue). No scheduled audit is added: katl's evidence shows no case that a review of each change, plus this trigger, would have left unseen and that a schedule would have found sooner than the next change or bug.
 - **Two things that are alike in purpose and unlike in every word.** The reviewer searches by nouns, literals and commands. katl#1054, two classifiers of a release version built on different expressions, is the kind that a search misses.
 - **Two pull requests in flight that each add the same thing.** Neither review sees the other, and a clean rebase keeps a review. The second is met at the next instance.
-- **Whatever the scout does not report.** The reviewer judges only what the report holds, so the scout's recall, on a cheap model, is the ceiling of the whole review. Code validates that what it reported exists and cannot tell what it left out.
+- **Whatever the scout does not report.** The reviewer judges only what the report holds, so the scout's recall, on a cheap model, limits the search for duplicates. Code validates that what it reported exists and cannot tell what it left out.
 - **Behaviour that is inconsistent across commands without any shared or copied code**, which is a matter for journeys ([journeys.md](journeys.md)).
 
 ### When the scout misses
@@ -467,6 +467,92 @@ A list of added declarations and literals, computed without a model and handed t
 | A scheduled audit of the repository | Rejected on the evidence above. |
 | One strong reviewer that both searches the repository and judges | Replaced by the maintainer's direction. It pays a strong model's price for reading code at large, on nearly every pull request. |
 | A separate review after the change, split into a cheap scout that reports and a reviewer that judges from the report, with `leave` as a first-class answer and its record in the code | Chosen. |
+
+## How far a change spreads
+
+Status: proposal
+
+A change can have one owner and still make every caller repeat a decision. For example, a validator can live in one function while every path builder must remember to call it. Renaming the function touches all the builders once. Requiring every new builder to validate the same identity charges for that decision again. The architecture reviewer asks **what the next change of the same kind would have to edit, and which of those edits could disappear while preserving the behaviour**.
+
+Code finds candidates in two places. On a pull request it can see one edit made many times. On the default branch it can see many edits that keep reaching the same places. Neither a large change nor a high bill establishes the cause. In particular, changing an installation step in katl can quite properly change the image, a VM scenario, the operator instructions and the release guidance together.
+
+### Repeated edits on a head
+
+On a checked implementation head, use the diff from the merge base with the pull request's own base. This keeps a stack parent's edits out. Use the configured code and test paths together, including a change confined to tests. Documentation alone, design and spike reports are outside this trigger.
+
+In each text hunk, pair the lines of a deletion run with those of the immediately following addition run in order, up to the shorter length. Trim outer whitespace on each line, skip blank or equal pairs and strip the longest common prefix and then the longest remaining common suffix, both in whole characters. Group by the exact ordered pair of remaining strings, preserving internal whitespace and allowing one empty side. This finds a parameter inserted in otherwise different calls. It misses some reordered lines and can group unrelated punctuation. Count distinct paths, once each regardless of repetitions. Keep the original lines and locations as evidence.
+
+At `repeat_files` (four to start), code gives the architecture reviewer a numbered candidate with the edit, file count and sites. The [prototype on this repository](https://github.com/katl-dev/orchestrator/issues/977) flagged ten of 300 changes at four Go files, including an outcome changed in eleven files. That motivates the floor without predicting the rate for other path classes. Take the five widest edits, breaking ties by edit text, and show the omitted count. Send the issue, plan if any, diff and previous judgments as for [duplicate review](#the-architecture-reviewer). These candidates need no scout, count even with an empty scout report or below its line floor, and occupy none of its fifteen places. Judge them together on the head. When both kinds are due, include them in the same judgment. A request for a wider search concerns only the scout's candidates. Return spread answers with the final judgment. Below the floor spread adds no model call.
+
+The identity within the pull request is the edit and sorted set of paths. Recompute on later heads, carry an unchanged identity across line moves and rebases, retire one that disappeared and judge new identities. An unchanged head never starts another judgment of the edit. For a grouped decision keep only surviving candidates and their citations. File only if the decision still has supporting candidates at merge. Publish the answer with the architectural review. There is no `consolidate`, fix round or required comment for spread. The edits need not be duplicate implementations. A separately evidenced duplicate follows its own rules. If it already accounts for the same correction, keep just that finding and link the spread evidence to it.
+
+### Changes on the default branch
+
+Use the last `window` changes (300) at installation and advance by `stride` (50) changes from the last evaluated end. Wait for a full window. Count first-parent steps on the default branch, each against its first parent. With [squash](#delivery-loop) this is one observation per merged pull request. A direct change also counts. Neither the commits inside a branch, a queue trial nor a backport made only to a release branch counts again. A count keeps the denominator stable through a quiet release. Overlap gives an answer before another 300 changes land.
+
+For a head or a window, seter leases a read of pinned trees from the runner's mirror. It uses no model or target command. Kindling does the same computation on its own mirror. Both signals use the target's `[paths]` (Kindling's `[architecture]` code, tests and docs) and the same `[spread]` defaults. Tests take precedence over documentation, then code, then other. Count each changed path once, including deletions, binary paths and both sides of a rename, with no rename inference. Other paths count in the total and as companions of classified paths, so the example configuration can follow its parser even if neither code nor documentation globs name it. Only text supplies line evidence. Use the configuration at evaluation for the whole window. When the path classes or window size change, compare afresh at the next end, retaining open issue links. A change to a floor alone keeps the earlier answers. An incomplete history read is retried without advancing the end.
+
+| Measure | Value and first level for review |
+| --- | --- |
+| Files per change | Record total and each class, including zeroes. Report median and 90th percentile by nearest rank. The upper tail triggers separately for total, code, tests and documentation at `total_p90`, `code_p90`, `tests_p90`, `docs_p90` (21, 12, 8, 6 files). The evidence is the changes at or above that percentile. |
+| Frequently edited file | Changes touching a classified path divided by all changes, at least `hot_percent` (10%). |
+| Files edited together | For each classified path A and any other path B, changes touching both divided by changes touching A. Require `together_percent` (75%) and at least `together_count` (8) joint changes. Exclude changes over `pair_files` (50 paths) from both counts for this measure only. Group qualifying companions of A for display and give each pair its actual support. |
+| Edits to existing tests | Per test path, count changes editing that existing file with at least one nonblank deletion and no more nonblank additions than deletions in each hunk. Exclude removed files. At `test_count` (8) ask why. Also report the number of such paths per change. |
+| Cost | Alongside each change show recorded dollars, attempts and fix rounds. Compare medians for the changes behind each signal with the rest of the window. Cost alone never starts a review. |
+
+The test measure approximates editing tests without adding a test. A replacement can introduce a case and a fixture repair can add lines. The reviewer checks the excerpts before calling it maintenance. Counting test declarations would require knowing the target's languages.
+
+Join by merge commit to pull request and by the work branch to the issue. Use the [merged PR charges](budget.md#classes-and-charges) without the dashboard's time cutoff, counting each charged model attempt once per pull request, failures included. Count fix rounds as further delivery rounds after failed checks within those attempts, excluding the initial round and result repairs. Kindling uses its persisted ledger over the same merge boundaries. Missing attribution or round evidence is unknown, never an observed zero. Show coverage for each median and inexact spend counts. A missing price or a change made by hand cannot hide a structural signal.
+
+The first two file limits and the window come from the sample here. A file changed 42 times in 300 clears the frequency floor. In 26 of 31 configuration changes, the example and manual changed too. This is the pattern the directional measure seeks even when the manual changes often on its own. As in [Code Maat's coupling analysis](https://github.com/adamtornhill/code-maat#mining-logical-coupling), require several shared changes and limit the size of a change used to infer pairs. Eight protects against a pair introduced together and edited once. The test and documentation limits are starting judgments. Tune [the settings](target-repository.md#the-file) per target by replaying its history. Compare review spend, omissions, leaves for necessary work and corrections filed per signal. Raise a floor that mostly selects required work and lower one that missed the examples behind later corrections. Code never ratchets a floor up just because changes grew larger.
+
+### One judgment per crossing
+
+A signal's key is the measure and class, path or ordered pair above. Its level is the measured value, using **joint count** for a pair once the share qualifies. A first qualifying observation is a crossing. Before selecting it, check the standing issues recorded for the key against the open issues, including issues intake matched and earlier corrections still in flight. An open one covers it. A path mentioned in an unrelated issue proves nothing. For unlinked work give the reviewer the top five open matches at or above [intake’s match floor](issues.md#filing-an-issue) for the measure and paths, with their numbers and admitted excerpts. Do this for head candidates too. A reviewer can identify coverage, and intake checks the actual draft again.
+
+A `leave` records the reason, level and next level in the store. Ask again at the greater of the configured floor and `revisit_percent` (150%) of the judged level, rounding counts up. Compare shares without rounding. For example, a file left at 42 changes in 300 comes back at 63 in 300. A pair left at eight joint changes comes back at twelve if the share still qualifies. A fall and rise to the old level does not erase the answer. If the new share would exceed 100%, the leave stands under those settings. A closed issue with no identified correction starts the same rule from the filed level. A merged correction gets the comparison below.
+
+Take at most five uncovered keys in one review per window, oldest eligible first, then largest multiple of the floor, then key. Keep the first eligible end for overflow while it still qualifies and show the count deferred. Reserve the keys in a pending review or filing so a later end cannot select them again. No eligible key means no model call. The window never waits for a release or a washup. No pull request, gate, journey or cut waits for the window.
+
+The Review controller and Kindling each keep a cursor in their own store, the latter in `kindling.db` outside individual issue ledgers. Process missed ends in first-parent order. Commit the end hash, resolved settings, selected keys and levels, and pending review together before dispatch. With no candidates checkpoint just the evaluation and its summary. The window end identifies the review. Reconciliation finds its recorded demand, attempt or result, including after a restart. A started attempt with no recoverable result after expiry counts as a failed review. Never start a second review for that end. Save the validated result before filing and resume outstanding writes by their keys. If a rewritten branch has lost the cursor, report the gap and start with the latest full window, skipping ends already recorded. Keep the dispositions, comparisons and compact summaries for reporting. Rebuild excerpts from Git rather than keeping a second history of patches.
+
+### What the reviewer decides
+
+For a window use one read-only architecture reviewer on its first available profile at the end commit, with the ordinary limits, slot and budget. Charge it to the [control issue](releases.md#the-control-issue) in seter and report it separately from delivery in Kindling. Code has done the search. There is no scout, wider search, web access, build or execution of target code.
+
+Number the evidence in the brief. For each key give the numerator, denominator where applicable, threshold, previous answer, cost comparison and contributing commits with pull request numbers where known. Show before and after lines from the first changed hunk at the implicated paths for the five most recent contributors, up to five paths in lexical order per change and 20 lines per path. For a wide change use paths in the measured class. On a head show the actual replacement at up to five distinct paths in lexical order. Cap the evidence at 64 KiB shared equally among candidates, keeping counts and the most recent identifiers first. Mark omissions and unavailable text. The reviewer may open cited files and definitions. Only [admitted text](#what-a-model-may-read) enters the brief.
+
+The reviewer names the next likely edit, what each caller must still decide, and the smallest change that would remove the extra work. The least similar caller must still get the behaviour it needs. A one-time rename, a migration that removes the burden, or genuinely independent examples warrant `leave`. A parameter every caller must derive the same way or a fixture tied to a store's layout can warrant `issue`. One actual edit across sites can demonstrate that obligation on a head. Respect the plan and distinguish necessary variation from a choice that can move to a single owner. In a window require evidence from at least two different changes. Co-occurrence and expense alone warrant no issue.
+
+A window returns `done` with answers or `stopped` with the usual need. On a head the answers accompany the judgment. Answer each candidate exactly once. Group candidates that one correction would resolve in one answer, naming the evidence for each. Each answer uses the [result types](#what-a-result-may-cause):
+
+| Field | Meaning |
+| --- | --- |
+| Candidates, evidence | One to five candidate identifiers, each with one to five distinct identifiers from its supplied evidence, all Lines. For `issue` cite at least two distinct paths on a head or two distinct changes in a window per candidate |
+| Decision, reason | Choice `leave` or `issue`, and a Line explaining why |
+| Obligation, next edit, cost | A Line naming the decision, Prose describing what would change where, and Prose weighing the correction against continuing to pay |
+| Covered by | Optional Issue reference from the open matches for an `issue` |
+| Correction | For an uncovered `issue`, a Line title, Choice `task` or `design`, Prose describing the change, scope and behaviour to preserve, and Prose giving an observable acceptance criterion. Use `design` for a change to a requirement or design mechanism. For tasks give the [planning choice and reason](#which-issues-are-planned). |
+
+Validate exact coverage, citations, field combinations and the rendered draft's bounds, with one repair turn. A stop, failure or invalid answer after repair is visible as unjudged. A failed window review spends its crossing. Require a full window of fresh changes before retrying that level. A failed head review leaves correctness review free to proceed. A `leave` records the answer and files nothing. Recheck cited coverage before binding the key to the open issue. If it has closed, defer the key for fresh evidence.
+
+For each uncovered `issue`, code writes the evidence, trade-off, correction and the target's required acceptance section. File through intake as [found work](releases.md#found-work), at `priority.found_work`. The observation establishes maintenance cost, with no claim of a product defect or release risk. Kindling uses its ordinary draft priority (p1 for a follow-up touching Kindling, otherwise unprioritised). A head files from the merged pull request. A window files from the control issue with no parent (Kindling uses its repository source). As with an interval washup the control issue supplies no product area or lane. Derive a stable draft key from the review identity and sorted candidate keys. Retry through the [keyed create](control-plane.md#repeated-github-writes) for that source and key. Record the standing issue even when intake matched existing work. A refusal or a filing cap is reported as unfiled, never as coverage. For an unfiled window answer apply the same revisit rule as for `leave`, so a cap cannot cause a new review on every pass.
+
+### After a correction
+
+Identify a correction by the merged work branch of the standing issue or a merged pull request linked as closing it. Compare the full window immediately before that default-branch merge with the first full window after it, excluding the correction itself. Recompute both using the same settings. Show the original measure even below the floor, support, spread by class and cost for the affected cohort and the whole window. For a head track the number of changes making any one repeated edit across at least `repeat_files` of the original paths. Report missing paths, insufficient history and empty cohorts explicitly. A moved file can make an old path quiet without reducing cost. This comparison is evidence, never an automatic success verdict.
+
+While the later window fills, show progress and suppress the corrected keys. Then clear their old levels and judge a still qualifying window signal again on the next evaluation. Kindling shows the latest window, decisions, review cost, standing issues and comparisons in `kindling status`. seter includes them in the [washup table](releases.md#the-record), even if that worker returns no findings.
+
+### Why both signals
+
+| Alternative | What it misses |
+| --- | --- |
+| The pull request alone | A field, its example and its manual can move together in every change without sharing one replacement. |
+| Only the washup record | Its release and time windows vary in size and overlap. It would decide the same cause again, and Kindling has no washup. |
+| Ask the Planner | It sees intended callers before the actual edits, retries and spend exist. Some changes have no plan. |
+| An author rule and a target check | A target can enforce a known invariant. It cannot infer the next useful boundary from a file count, and rejecting legitimate wide changes penalises the very corrections sought. |
+| A scheduled repository audit | katl's [duplicate evidence](#evidence) supports looking when a change or bug exposes another owner. It says nothing about the price of repeatedly changing a single owner. The sequence of actual edits supplies evidence a scan of today's tree lacks. Only measured crossings buy judgment. |
 
 ## Agent boundary
 
@@ -626,6 +712,7 @@ The posted fields, by the role that returns them:
 | Handover: tried, state, concluded, suggestion | Any authoring role | Prose, Prose, Prose and Choice | The next attempt's brief and the triager's. Not posted. |
 | Candidate: ranges, what each does and is used for, callers, differences | Scout | Locations and Lines; code cuts the excerpts | The architecture reviewer's brief. Not posted as text; the ranges are kept with the attempt |
 | Instance of a similar or duplicate way | Architecture reviewer | The fields of [What it answers](#what-it-answers) | A comment on the pull request; findings to the author for `consolidate`; a new issue for `issue` |
+| Repeated edit or change spread across merges | Architecture reviewer | [Answers on the supplied evidence](#what-the-reviewer-decides) | A pull request comment or a row of the washup report, and a follow-up through intake for an uncovered `issue` |
 | Cause, hypotheses ruled out | Debugger | Prose | A comment on the pull request |
 | Issue update | Groomer | Prose, with a Choice of label | A comment or an edit from the App, and a label |
 | Priority of found work | The role that drafts it; Groomer | Choice from the configured priorities without the top one | The filed issue's priority field ([issues.md](issues.md#priority), [releases.md](releases.md#found-work)) |
