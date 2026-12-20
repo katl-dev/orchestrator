@@ -393,23 +393,31 @@ func TestPriorityGrace(t *testing.T) {
 }
 
 // Reject resetting readiness on reconcile, leaking a session to another
-// runner, or making urgent work wait for a busy holder.
+// runner, delaying zero-wait work for a busy holder, or losing a
+// resume on a free holder with zero wait.
 func TestSessionAffinity(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		p0     bool
-		holder bool
-		expire bool
+		name      string
+		p0        bool
+		holder    bool
+		expire    bool
+		zeroOther bool
 	}{
 		{name: "holder", holder: true},
 		{name: "fallback", expire: true},
 		{name: "expired holder", holder: true, expire: true},
 		{name: "urgent fallback", p0: true},
 		{name: "urgent holder", p0: true, holder: true},
+		{name: "zero wait holder", zeroOther: true, holder: true},
+		{name: "zero wait fallback", zeroOther: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			leases, offset := testLeases(t)
-			if err := leases.store.RecordTarget([]byte(leaseTestTarget+"[work]\nsession_wait = { top = \"0s\", other = \"7m\" }\n"), "work"); err != nil {
+			work := "[work]\nsession_wait = { top = \"0s\", other = \"7m\" }\n"
+			if tc.zeroOther {
+				work = "[work]\nsession_wait = { top = \"0s\", other = \"0s\" }\n"
+			}
+			if err := leases.store.RecordTarget([]byte(leaseTestTarget+work), "work"); err != nil {
 				t.Fatal(err)
 			}
 			job := Job{
@@ -419,7 +427,7 @@ func TestSessionAffinity(t *testing.T) {
 			}
 			wantJob(t, leases, job)
 			free := SyncReport{FreeSlots: map[string]int{"agent": 1}}
-			if !tc.p0 {
+			if !tc.p0 && !tc.zeroOther {
 				*offset = 6 * time.Minute
 				wantJob(t, leases, job)
 				if got := syncRunner(t, leases, "b", free).Granted; len(got) != 0 {
