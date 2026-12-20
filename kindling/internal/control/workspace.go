@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // workspace owns kindling's clone of the target repository: one bare mirror
@@ -629,17 +630,24 @@ func addedLines(diff string) map[string]map[int]bool {
 // reads added lines from a patch. countAdded uses the text to filter lines
 // for the scout threshold. Parse locations and text together if a caller needs
 // both results from the same patch.
-func countAdded(diff string, comments []string) int {
+func countAdded(diff string, paths, comments []string) int {
 	total := 0
-	for line, inHunk := range gitdiff.PatchLines(diff) {
-		if !inHunk || !strings.HasPrefix(line, "+") {
+	for hunk := range gitdiff.Hunks(diff) {
+		// Even literal pathspecs include descendants if a file becomes a
+		// directory. Count only the paths selected by the architecture globs.
+		if !slices.Contains(paths, hunk.New.Path) {
 			continue
 		}
-		code := strings.TrimLeftFunc(line[1:], unicode.IsSpace)
-		if code != "" && !slices.ContainsFunc(comments, func(prefix string) bool {
-			return strings.HasPrefix(code, prefix)
-		}) {
-			total++
+		for _, line := range hunk.Lines {
+			if !strings.HasPrefix(line, "+") {
+				continue
+			}
+			code := strings.TrimLeftFunc(line[1:], unicode.IsSpace)
+			if code != "" && !slices.ContainsFunc(comments, func(prefix string) bool {
+				return strings.HasPrefix(code, prefix)
+			}) {
+				total++
+			}
 		}
 	}
 	return total
@@ -719,21 +727,29 @@ func exitedWith(err error, code int) bool {
 	return ok && got == code
 }
 
+// added uses target.MatchPath for architecture globs, as Architecture.Classify does.
 func (w *workspace) added(ctx context.Context, base, head string, code, tests, comments []string) (int, error) {
 	if len(code) == 0 {
 		return 0, nil
 	}
-	args := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", base + "..." + head, "--"}
-	args = append(args, globPathspecs(code)...)
-	for _, path := range tests {
-		args = append(args, ":(exclude,glob)"+path)
+	paths, err := w.branchChanges(ctx, base, head, nil)
+	if err != nil {
+		return 0, err
 	}
+	paths = slices.DeleteFunc(paths, func(path string) bool {
+		return !target.MatchPath(code, path) || target.MatchPath(tests, path)
+	})
+	if len(paths) == 0 {
+		return 0, nil
+	}
+	args := []string{"--literal-pathspecs", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base + "..." + head, "--"}
+	args = append(args, paths...)
 	out, err := w.gitRaw(ctx, w.mirror(), nil, args...)
 	if err != nil {
 		return 0, err
 	}
 
-	return countAdded(out, comments), nil
+	return countAdded(out, paths, comments), nil
 }
 
 func (w *workspace) changeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error) {
@@ -880,15 +896,15 @@ func globPathspecs(patterns []string) []string {
 	return paths
 }
 
+// matching uses target.MatchPath for architecture globs, as Architecture.Classify does.
 func (w *workspace) matching(ctx context.Context, dir string, patterns []string) (map[string]bool, error) {
 	paths := map[string]bool{}
 	if len(patterns) == 0 {
 		return paths, nil
 	}
-	args := append([]string{"ls-files", "-z", "--"}, globPathspecs(patterns)...)
-	out, err := w.gitRaw(ctx, dir, nil, args...)
+	out, err := w.gitRaw(ctx, dir, nil, "ls-files", "-z")
 	for path := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
-		if path != "" {
+		if path != "" && target.MatchPath(patterns, path) {
 			paths[path] = true
 		}
 	}

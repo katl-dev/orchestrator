@@ -380,11 +380,11 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 		}
 		cfg.Gates[name] = gate
 	}
-	if err := validateGlobs("risk.paths", cfg.Risk.Paths); err != nil {
+	if err := ValidateGlobs("risk.paths", cfg.Risk.Paths); err != nil {
 		return err
 	}
 	for _, class := range slices.Sorted(maps.Keys(cfg.Paths)) {
-		if err := validateGlobs("paths."+class, cfg.Paths[class]); err != nil {
+		if err := ValidateGlobs("paths."+class, cfg.Paths[class]); err != nil {
 			return err
 		}
 	}
@@ -577,7 +577,7 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 				return gate, fmt.Errorf("%s.request.max must be positive", key)
 			}
 		}
-		return gate, validateGlobs(key+".paths", gate.Paths)
+		return gate, ValidateGlobs(key+".paths", gate.Paths)
 	}
 	for _, field := range []string{"command", "requires", "host", "request"} {
 		if defined(field) {
@@ -600,7 +600,7 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 			return gate, fmt.Errorf("%s.base glob %q: %w", entryKey, entry.Base, err)
 		}
 	}
-	if err := validateGlobs(key+".paths", gate.Paths); err != nil {
+	if err := ValidateGlobs(key+".paths", gate.Paths); err != nil {
 		return gate, err
 	}
 	if gate.Label != nil {
@@ -610,7 +610,7 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 		if !defined("label", "paths") {
 			return gate, fmt.Errorf("%s.label.paths is required", key)
 		}
-		if err := validateGlobs(key+".label.paths", gate.Label.Paths); err != nil {
+		if err := ValidateGlobs(key+".label.paths", gate.Label.Paths); err != nil {
 			return gate, err
 		}
 	}
@@ -631,7 +631,8 @@ func validateCommand(key string, args []string) error {
 	return nil
 }
 
-func validateGlobs(key string, globs []string) error {
+// ValidateGlobs checks the syntax of globs used by MatchPath.
+func ValidateGlobs(key string, globs []string) error {
 	for _, glob := range globs {
 		for segment := range strings.SplitSeq(glob, "/") {
 			if segment == "**" {

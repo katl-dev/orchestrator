@@ -51,6 +51,7 @@ exclude = ["kindling/skip"]
 # about kindling/ gets p1, or p0 if its draft lists an open issue in blocks.
 # Epic acceptance tasks are exempt from that count.
 
+# These globs match whole paths, ** matches any number of segments, and dir alone does not cover dir/….
 [architecture]
 # Scout changes that add code, excluding tests.
 code = ["**/*.go"]

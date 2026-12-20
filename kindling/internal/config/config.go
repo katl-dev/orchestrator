@@ -527,6 +527,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if err := checkPaths(group.name, group.paths); err != nil {
 			return err
 		}
+		if err := target.ValidateGlobs(group.name, group.paths); err != nil {
+			return err
+		}
 	}
 	if c.Limits.AuthorFollowUps < 0 {
 		return fmt.Errorf("limits.author_followups must not be negative")
