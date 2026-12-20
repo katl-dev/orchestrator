@@ -452,6 +452,35 @@ func TestParseGateRequest(t *testing.T) {
 	}
 }
 
+// Reject both a colliding runner gate and overbroad reservations that match
+// partial names or prevent CI gates from using the same name.
+func TestParseReservedReviewCheckName(t *testing.T) {
+	const command = "command = [\"gate\"]\n"
+	const checks = "checks = [{ base = \"*\", name = \"CI\" }]\n"
+	reviewName := issues.ReviewCheckName(issues.ToolPrefix)
+	for _, tt := range []struct {
+		name, gateName, gate, wantErr string
+	}{
+		{"reserved runner gate", reviewName, command, "gates." + reviewName + " name is reserved for the review check"},
+		{"unprefixed runner gate", "review", command, ""},
+		{"longer runner gate name", reviewName + "-vm", command, ""},
+		{"other prefix runner gate", "other/review", command, ""},
+		{"CI gate", reviewName, checks, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := labelsTable(validLabels...) + "[gates.\"" + tt.gateName + "\"]\ntimeout = \"1h\"\n" + tt.gate
+			_, err := Parse([]byte(input))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Parse error = %v, want an error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestParseRejectsInvalidGateForms(t *testing.T) {
 	const head = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\ntimeout = \"1h\"\n"
 	const checks = "checks = [{ base = \"*\", name = \"CI\" }]\n"

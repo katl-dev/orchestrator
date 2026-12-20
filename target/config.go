@@ -534,6 +534,9 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 				return gate, fmt.Errorf("%s.%s belongs to a CI gate, not a runner gate", key, field)
 			}
 		}
+		if name == issues.ReviewCheckName(issues.ToolPrefix) {
+			return gate, fmt.Errorf("%s name is reserved for the review check", key)
+		}
 		if err := validateCommand(key+".command", gate.Command); err != nil {
 			return gate, err
 		}

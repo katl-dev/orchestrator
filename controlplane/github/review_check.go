@@ -3,6 +3,7 @@ package github
 import (
 	"fmt"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/review"
 )
 
@@ -53,7 +54,7 @@ func NoReviewNeededCheck(prefix, head string, risky bool) Check {
 
 func reviewCheck(prefix, head string, risky bool, state CheckState) Check {
 	state.Title += " (" + reviewRiskClass(risky) + ")"
-	name := prefix + "/review"
+	name := issues.ReviewCheckName(prefix)
 	return Check{Head: head, Name: name, Key: head + "/" + name, CheckState: state}
 }
 
