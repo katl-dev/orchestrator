@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -297,7 +298,9 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 	for i, c := range selected {
 		id := windowKey(c.Key)
 		e := spread.Evidence{ID: id, Sites: map[string]string{}, Matches: map[int]bool{}}
-		fmt.Fprintf(&b, "\nCandidate %d %s: %+v\nPrevious: %+v\n", i+1, id, c.Key, doc.Dispositions[id].Disposition)
+		previous := doc.Dispositions[id].Disposition
+		fmt.Fprintf(&b, "\nCandidate %d %s: %+v\nPrevious: {Judged:%+v Next:%+v EligibleSince:%d RetryAfter:%d Issue:%d Reason:%s}\n",
+			i+1, id, c.Key, previous.Judged, previous.Next, previous.EligibleSince, previous.RetryAfter, previous.Issue, windowReason(previous.Reason))
 		for j, change := range excerpts[i].Changes {
 			e.Sites[strconv.Itoa(j+1)] = change.Commit
 			fmt.Fprintf(&b, "Evidence %d: %s\n", j+1, change.Commit)
@@ -448,6 +451,11 @@ func (s *Kindling) checkpointWindow(rec Attempt, answers []roles.SpreadAnswer, d
 	})
 }
 
+func windowReason(s string) string {
+	// Neutralisation can add runes, so cap the rendered line as well.
+	return oneLine(neutralise(oneLine(s, field.LineCap)), field.LineCap)
+}
+
 func (s *Kindling) failWindow(rec Attempt) error {
 	return s.store.editSpread(func(d *spreadDocument) {
 		summary := d.Summaries[d.Pending.End]
@@ -456,7 +464,7 @@ func (s *Kindling) failWindow(rec Attempt) error {
 		for _, c := range d.Pending.Selected {
 			id := windowKey(c.Key)
 			k := d.Dispositions[id]
-			k.Fail(c.Level(), d.Sequence, d.Settings, rec.Detail)
+			k.Fail(c.Level(), d.Sequence, d.Settings, windowReason(rec.Detail))
 			d.Dispositions[id] = k
 		}
 		d.Pending = nil
