@@ -155,7 +155,7 @@ func (k *KeyedCreate) Step(ctx context.Context, now time.Time, kind, key string,
 		}
 	}
 	if found != 0 {
-		k.checkpoint(now, found)
+		k.Checkpoint(now, found)
 		if duplicates && scope.Delete != nil {
 			// Save the checkpoint before deleting its strays. Leave cleanup
 			// due on retry until the deletes have settled.
@@ -221,7 +221,7 @@ func (k *KeyedCreate) create(ctx context.Context, now time.Time, scope Scope, re
 	}
 	switch ending {
 	case Created:
-		k.checkpoint(now, id)
+		k.Checkpoint(now, id)
 	case Refused:
 		k.Refused = true
 		if saveErr := scope.Save(ctx); saveErr != nil {
@@ -238,9 +238,12 @@ func (k *KeyedCreate) create(ctx context.Context, now time.Time, scope Scope, re
 	return k.save(ctx, now, scope)
 }
 
-func (k *KeyedCreate) checkpoint(now time.Time, id int64) {
+// Checkpoint records a positively identified object for this intent. A caller
+// observing the object outside Step must persist this with its own checkpoint.
+func (k *KeyedCreate) Checkpoint(now time.Time, id int64) {
 	k.ObjectID = id
 	k.Unknown, k.Landed = false, false
+	k.Refused, k.Unconfirmed, k.Permitted = false, false, false
 	k.EmptyLookups = 0
 	k.scheduleWatch(now)
 }

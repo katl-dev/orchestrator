@@ -10,6 +10,7 @@ const (
 	ToolPrefix         = "kindling"
 	ActionNeededSuffix = "/action-needed"
 	ActionNeededLabel  = ToolPrefix + ActionNeededSuffix
+	NoPlanLabel        = ToolPrefix + "/no-plan"
 )
 
 // ReviewCheckName is the check run name reserved for the review verdict.

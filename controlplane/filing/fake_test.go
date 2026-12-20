@@ -61,23 +61,24 @@ type fakeGitHub struct {
 	mu  sync.Mutex
 	url string
 
-	accountID     int
-	issues        []testIssue
-	parents       map[int]github.IssueRef
-	comments      map[int][]testComment
-	labels        map[int]string
-	writes        []string
-	lookups       []time.Time
-	created       []postedIssue
-	issueOutcomes []string
-	hideComment   bool
-	hideParent    bool
-	corpusScans   int
-	nextComment   int64
-	afterWrite    func(string)
-	fieldValues   map[int]map[string]string
-	dropPriority  bool
-	hidePriority  bool
+	accountID       int
+	issues          []testIssue
+	parents         map[int]github.IssueRef
+	comments        map[int][]testComment
+	labels          map[int]string
+	writes          []string
+	lookups         []time.Time
+	created         []postedIssue
+	issueOutcomes   []string
+	hideComment     bool
+	hideIssueLookup bool
+	hideParent      bool
+	corpusScans     int
+	nextComment     int64
+	afterWrite      func(string)
+	fieldValues     map[int]map[string]string
+	dropPriority    bool
+	hidePriority    bool
 }
 
 func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +147,10 @@ func (g *fakeGitHub) graph(w http.ResponseWriter, r *http.Request) {
 						"name":       value, "field": map[string]string{"name": name},
 					})
 				}
-				response["issue"] = map[string]any{"number": n, "issueFieldValues": map[string]any{"nodes": values}}
+				response["issue"] = map[string]any{
+					"number": n, "issueFieldValues": map[string]any{"nodes": values},
+					"title": issue.Title, "body": issue.Body, "state": issue.state, "author": actor(issue.authorID),
+				}
 				break
 			}
 		}
@@ -246,6 +250,9 @@ func (g *fakeGitHub) lookupIssues(w http.ResponseWriter, r *http.Request) {
 	ordered := slices.Clone(g.issues)
 	slices.SortFunc(ordered, func(a, b testIssue) int { return cmp.Compare(b.Number, a.Number) })
 	for _, issue := range ordered {
+		if g.hideIssueLookup && issue.authorID == appID {
+			continue
+		}
 		rows = append(rows, map[string]any{
 			"number": issue.Number, "body": issue.Body, "state": issue.state,
 			"user": map[string]int{"id": issue.authorID},
@@ -378,14 +385,15 @@ func (testAdmitter) IssueAdmitted(_ context.Context, issue github.Issue, _ strin
 }
 
 type fixture struct {
-	t      *testing.T
-	api    *fakeGitHub
-	client *github.Client
-	cache  *github.Cache
-	store  *controlplane.Store
-	filer  *Filer
-	path   string
-	now    time.Time
+	t          *testing.T
+	api        *fakeGitHub
+	client     *github.Client
+	cache      *github.Cache
+	store      *controlplane.Store
+	filer      *Filer
+	path       string
+	now        time.Time
+	userFacing bool
 }
 
 func setup(t *testing.T, cap int) *fixture {
@@ -450,7 +458,11 @@ area_prefix = "area/"
 [intake]
 required_section = "Done when"
 `
-	if err := store.RecordTarget([]byte(config), "config"); err != nil {
+	targetConfig := config
+	if f.userFacing {
+		targetConfig = strings.Replace(config, "[labels]", "[labels]\nuser_facing = [\"operator-change\", \"legacy-ux\"]", 1)
+	}
+	if err := store.RecordTarget([]byte(targetConfig), "config"); err != nil {
 		f.t.Fatal(err)
 	}
 	now := func() time.Time { return f.now }

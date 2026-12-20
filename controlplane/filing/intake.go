@@ -2,6 +2,7 @@ package filing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -35,7 +37,12 @@ func (p *pass) validate() string {
 			return fmt.Sprintf("Draft %d needs a key of lower-case words joined by hyphens, at most 64 characters.", i+1)
 		case seen[draft.Key]:
 			return fmt.Sprintf("Draft key %s occurs more than once.", field.CodeSpan(draft.Key))
-		case strings.TrimSpace(draft.Title.Markdown()) == "" || strings.TrimSpace(draft.Body.Markdown()) == "":
+		}
+		seen[draft.Key] = true
+		if p.Drafts[draft.Key] != nil {
+			continue // A saved key's payload and decision are authoritative.
+		}
+		if strings.TrimSpace(draft.Title.Markdown()) == "" || strings.TrimSpace(draft.Body.Markdown()) == "" {
 			return fmt.Sprintf("Draft %s needs a title and body.", field.CodeSpan(draft.Key))
 		}
 		switch draft.Kind {
@@ -43,7 +50,11 @@ func (p *pass) validate() string {
 		default:
 			return fmt.Sprintf("Draft %s must be a task, design or spike.", field.CodeSpan(draft.Key))
 		}
-		seen[draft.Key] = true
+		if draft.Workflow != nil {
+			if err := draft.Workflow.Validate(draft.Kind); err != nil {
+				return fmt.Sprintf("Draft %s has an invalid workflow. %s.", field.CodeSpan(draft.Key), err)
+			}
+		}
 	}
 	return ""
 }
@@ -104,6 +115,10 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 			return draftRefusal(draft, outcome), nil
 		}
 		rec := &draftRecord{Match: outcome.Use, Resembles: outcome.Resembles, Reasons: outcome.Reasons}
+		if draft.Workflow != nil {
+			workflow := *draft.Workflow
+			rec.Workflow = &workflow
+		}
 		if outcome.File {
 			if draft.Priority != "" {
 				if err := p.planPriority(rec, cfg.Priority, draft.Priority); err != nil {
@@ -111,6 +126,12 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 				}
 			}
 			rec.Labels, _ = cfg.Labels.KindLabels(draft.Kind, draft.Defect, nil)
+			if draft.Kind == "task" && draft.NoPlan {
+				rec.Labels = append(rec.Labels, issues.NoPlanLabel)
+			}
+			if rec.Workflow != nil && len(cfg.Labels.UserFacing) != 0 {
+				rec.Labels = append(rec.Labels, cfg.Labels.UserFacing[0])
+			}
 			if len(draft.Areas) != 0 {
 				if !readLabels {
 					repoLabels, err = p.filer.gh.RepositoryLabels(ctx)
@@ -125,6 +146,9 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 					events = append(events, fmt.Sprintf("draft %s dropped unknown areas %q", draft.Key, dropped))
 				}
 			}
+		}
+		if err := p.planWrite(draft, rec); err != nil {
+			return fmt.Sprintf("Draft %s cannot be filed. %s.", field.CodeSpan(draft.Key), err), nil
 		}
 		planned[draft.Key] = rec
 	}
@@ -208,6 +232,7 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			continue
 		}
 		body := issue.Body
+		var origin string
 		if issue.Author.ID == app {
 			if key, ok := issues.MarkerKey(body, issues.ToolPrefix, originKind); ok {
 				if batchKeys[key] {
@@ -215,6 +240,7 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 				}
 				body = strings.TrimRight(body, "\r\n \t")
 				body = body[:strings.LastIndexByte(body, '\n')+1]
+				origin = key
 			}
 		}
 		admitted, err := p.filer.admitter.IssueAdmitted(ctx, issue, ready)
@@ -222,6 +248,12 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			return nil, err
 		}
 		if admitted {
+			if origin != "" {
+				body, err = p.filer.withoutFiledWorkflow(ctx, origin, body)
+				if err != nil {
+					return nil, err
+				}
+			}
 			closed := issue.State == "CLOSED"
 			corpus = append(corpus, issues.Issue{
 				Number: issue.Number, Closed: closed, Recent: closed, Bug: facts.Defect,
@@ -230,4 +262,30 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 		}
 	}
 	return corpus, nil
+}
+
+// withoutFiledWorkflow removes the display prefix owned by a saved original
+// draft. The caller has verified the App's origin marker. Only an exact
+// rendering from the store is removed, preserving the issue's current text,
+// including any maintainer edits to it.
+func (f *Filer) withoutFiledWorkflow(ctx context.Context, origin, body string) (string, error) {
+	source, key, ok := strings.Cut(origin, "/")
+	if !ok || source == "" || !draftKeyPattern.MatchString(key) {
+		return body, nil
+	}
+	row, err := f.store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: source})
+	if err != nil {
+		return "", err
+	}
+	if row.Revision == 0 {
+		return body, nil
+	}
+	var filed record
+	if err := json.Unmarshal(row.Data, &filed); err != nil {
+		return "", err
+	}
+	if rec := filed.Drafts[key]; rec != nil && rec.Match == 0 && rec.Workflow != nil && !rec.Create.IntentAt.IsZero() {
+		body = strings.TrimPrefix(body, rec.Workflow.Markdown())
+	}
+	return body, nil
 }

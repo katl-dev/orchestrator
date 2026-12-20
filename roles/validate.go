@@ -467,6 +467,10 @@ func workflowProblems(value any, kind, path string) []Problem {
 	if !ok {
 		return nil
 	}
+	return checkWorkflow(group, kind, path, false)
+}
+
+func checkWorkflow(group document, kind, path string, checkProse bool) []Problem {
 	if kind != "task" {
 		return []Problem{{path, "must be null for a design, spike or epic"}}
 	}
@@ -492,6 +496,9 @@ func workflowProblems(value any, kind, path string) []Problem {
 		*item.dest = text
 		if _, err := field.NewProse(text, field.ProseCap); err != nil {
 			complete = false
+			if checkProse {
+				problems = append(problems, Problem{path + "." + item.name, err.Error()})
+			}
 		}
 		if strings.TrimSpace(text) == "" {
 			problems = append(problems, Problem{path + "." + item.name, "must not be blank"})
