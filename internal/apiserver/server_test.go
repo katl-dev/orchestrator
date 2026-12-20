@@ -515,6 +515,112 @@ func TestSyncGrantsLeaseFilesAtTheLimit(t *testing.T) {
 	}
 }
 
+// Trimming against the remaining space would grant the third job with a short log.
+func TestSyncDefersLeaseFilesThatFitAlone(t *testing.T) {
+	leases := controlplane.NewLeases(testSyncStore(t), controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	const name = "build.log"
+	const brief = "Read the build log and fix the failure."
+	files := map[string][]byte{name: bytes.Repeat([]byte("log\n"), apitransport.MaxLeaseFilesSize/5)}
+	size := proto.Size(&apiv1.Lease{Brief: brief, Files: files})
+	if apitransport.LeaseFilesSize(files) > apitransport.MaxLeaseFilesSize ||
+		2*size >= apitransport.MaxMessageSize || 3*size <= apitransport.MaxMessageSize {
+		t.Fatal("fixture must fit the file limit and leave room for two of three leases")
+	}
+	for _, item := range []string{"a", "b", "c"} {
+		if err := leases.Want(controlplane.Job{
+			Grant: controlplane.Grant{WorkItem: item, Role: "author"},
+			Brief: brief, Files: files, TrimFileTails: true,
+			Slots: map[string]int{"agent": 1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		slots int32
+		items []string
+	}{
+		{slots: 3, items: []string{"a", "b"}},
+		{slots: 1, items: []string{"c"}},
+	} {
+		reply := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": tc.slots}})
+		if size := proto.Size(reply); size > apitransport.MaxMessageSize || len(reply.GetGranted()) != len(tc.items) {
+			t.Fatalf("granted %d leases in %d bytes, want %d within the reply limit", len(reply.GetGranted()), size, len(tc.items))
+		}
+		for i, item := range tc.items {
+			grant := reply.GetGranted()[i]
+			if grant.GetWorkItem() != item || grant.GetGeneration() != 1 || grant.GetBrief() != brief ||
+				len(grant.GetFiles()) != 1 || !bytes.Equal(grant.GetFiles()[name], files[name]) {
+				t.Fatalf("unexpected grant for %q: item %q, generation %d, log size %d",
+					item, grant.GetWorkItem(), grant.GetGeneration(), len(grant.GetFiles()[name]))
+			}
+		}
+	}
+}
+
+// Even a lease that needs trimming must wait if it would receive shorter
+// tails after another grant than it would receive alone.
+func TestSyncTrimsLeaseFilesToFitAlone(t *testing.T) {
+	leases := controlplane.NewLeases(testSyncStore(t), controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	files := map[string][]byte{
+		"build.log": append(bytes.Repeat([]byte("a"), apitransport.MaxLeaseFilesSize*2/5), 'x'),
+		"test.log":  append(bytes.Repeat([]byte("b"), apitransport.MaxLeaseFilesSize*2/5), 'y'),
+	}
+	brief := strings.Repeat("x", apitransport.MaxMessageSize*3/4)
+	if apitransport.LeaseFilesSize(files) > apitransport.MaxLeaseFilesSize ||
+		proto.Size(&apiv1.Lease{Brief: brief, Files: files}) <= apitransport.MaxMessageSize {
+		t.Fatal("fixture must fit the file limit but exceed the reply limit")
+	}
+	queue := func(item, brief string, files map[string][]byte) {
+		t.Helper()
+		if err := leases.Want(controlplane.Job{
+			Grant: controlplane.Grant{WorkItem: item, Role: "author"},
+			Brief: brief, Files: files, TrimFileTails: true,
+			Slots: map[string]int{"agent": 1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oneGrant := func(item string, slots int32) *apiv1.Lease {
+		t.Helper()
+		reply := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": slots}})
+		if size := proto.Size(reply); size > apitransport.MaxMessageSize || len(reply.GetGranted()) != 1 {
+			t.Fatalf("granted %d leases in %d bytes, want one within the reply limit", len(reply.GetGranted()), size)
+		}
+		grant := reply.GetGranted()[0]
+		if grant.GetWorkItem() != item || grant.GetGeneration() != 1 {
+			t.Fatalf("grant for %q: item %q, generation %d", item, grant.GetWorkItem(), grant.GetGeneration())
+		}
+		return grant
+	}
+	queue("a", brief, files)
+	alone := oneGrant("a", 1)
+	tailSize := len(alone.GetFiles()["build.log"])
+	if alone.GetBrief() != brief || len(alone.GetFiles()) != len(files) {
+		t.Fatal("trimmed grant lost its brief or files")
+	}
+	for name, original := range files {
+		tail := alone.GetFiles()[name]
+		if len(tail) == 0 || len(tail) >= len(original) || len(tail) != tailSize || !bytes.HasSuffix(original, tail) {
+			t.Fatalf("file %q did not retain a common tail: %d bytes of %d", name, len(tail), len(original))
+		}
+	}
+
+	queue("b", strings.Repeat("s", apitransport.MaxMessageSize/16), nil)
+	queue("c", brief, files)
+	oneGrant("b", 2)
+	deferred := oneGrant("c", 1)
+	if deferred.GetBrief() != brief || len(deferred.GetFiles()) != len(files) {
+		t.Fatal("deferred grant lost its brief or files")
+	}
+	for name, tail := range alone.GetFiles() {
+		if !bytes.Equal(deferred.GetFiles()[name], tail) {
+			t.Fatalf("deferred file %q has %d bytes, want the same %d-byte tail as the grant alone", name, len(deferred.GetFiles()[name]), len(tail))
+		}
+	}
+}
+
 func TestSyncReservesReplySpaceForReleasedWorkItems(t *testing.T) {
 	store := testSyncStore(t)
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
