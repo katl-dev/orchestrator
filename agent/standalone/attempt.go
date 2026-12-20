@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/roles"
+	"golang.org/x/sys/unix"
 )
 
 var errSpend = errors.New("attempt spend limit exceeded")
@@ -131,16 +131,23 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 }
 
 // Deliberate duplication: runner/collect.go's checkoutHeadLine reads lines
-// with the same semantics. Join these when standalone and the runner share an
-// attempt context.
+// with the same semantics, refusing non-regular files. Join these when
+// standalone and the runner share an attempt context.
 func openReviewerContext(dir string) (roles.Context, func() error, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return roles.Context{}, nil, err
 	}
-	head := root.FS()
 	return roles.Context{HeadLine: func(path string, n int) (string, bool) {
-		content, err := fs.ReadFile(head, path)
+		file, err := root.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return "", false
+		}
+		defer func() { _ = file.Close() }()
+		if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+			return "", false
+		}
+		content, err := io.ReadAll(file)
 		if err != nil {
 			return "", false
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent/fake/replaytest"
 	"github.com/katl-dev/orchestrator/agent/standalone"
 	"github.com/katl-dev/orchestrator/roles"
+	"golang.org/x/sys/unix"
 )
 
 const validReview = `{"summary":"Ready to merge.","findings":[],"open_decision":null}`
@@ -155,6 +156,34 @@ func testCosmeticEditRepair(t *testing.T, bin string) {
 				t.Fatalf("report = %+v, want the corrected result on turn two", report)
 			}
 		})
+	}
+}
+
+// An open of a FIFO without O_NONBLOCK hangs before the file type can be checked.
+func TestRunRepairsFIFOReview(t *testing.T) {
+	bin := buildFakeHarness(t)
+	dir := t.TempDir()
+	if err := unix.Mkfifo(filepath.Join(dir, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const invalid = `{"summary":"One finding.","findings":[{"question":"defect","at":{"path":"pipe","line":1},"origin":"change","trigger":"none","consequence":"cosmetic","effect":"The comment is vague.","on_main":"The code has a clearer comment.","elsewhere":[],"evidence":"The return line lacks context.","edit":[{"at":{"path":"pipe","line":1},"text":"return n","replace":["return n // total items"]}],"title":"Clarify the return value","done_when":"The comment names the total.","carries":null}],"open_decision":null}`
+	const resume = agent.Session("repair")
+	fresh := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":%q}\n", invalid, resume)
+	repaired := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\"}\n", validReview)
+	h := &repairRecordingHarness{Harness: fake.New(bin, fresh).WithResume(resume, repaired)}
+	report, err := standalone.Run(t.Context(), standalone.Attempt{
+		Harness: h, ModelID: "model", Template: reviewer(t), Dir: dir, LaunchDir: dir, Runtime: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.End != agent.EndDone || report.Turns != 2 || string(report.Result) != validReview {
+		t.Fatalf("report = %+v, want the corrected result on turn two", report)
+	}
+	for _, path := range []string{"findings[0].at", "findings[0].edit[0].at"} {
+		if !strings.Contains(h.repair, path+": file is missing from the head or is empty") {
+			t.Fatalf("repair brief = %q, want a problem at %s", h.repair, path)
+		}
 	}
 }
 

@@ -421,6 +421,7 @@ func TestReviewerRepairsInvalidResult(t *testing.T) {
 		outcome                           measures.Outcome
 	}{
 		{"missing file", missing, "findings[0].at: file is missing from the head or is empty", valid, measures.OutcomeDone},
+		{"FIFO", strings.Replace(valid, "flake.lock", "pipe", 1), "findings[0].at: file is missing from the head or is empty", valid, measures.OutcomeDone},
 		{"past end", strings.Replace(valid, `"line":1`, `"line":2`, 1), "findings[0].at: line 2 is past the end of the file", valid, measures.OutcomeDone},
 		{"blank title", strings.Replace(valid, "Handle empty input", " ", 1), "findings[0].title: must not be blank", valid, measures.OutcomeDone},
 		{"overflow", strings.Replace(valid, `"line":1`, `"line":99999999999999999999`, 1), "findings[0].at: line is out of range", valid, measures.OutcomeDone},
@@ -431,12 +432,22 @@ func TestReviewerRepairsInvalidResult(t *testing.T) {
 			first := withFileRepairSession(resultScript(t, tc.original))
 			second := withFileRepairSession(resultScript(t, tc.repaired))
 			harness := &readFileHarness{Harness: fake.New(bin, first).WithResume("repair", second)}
-			r := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
+			// The read-only launch is prepared before checkout. Pause decoding
+			// to create the FIFO in the actual worktree before validation.
+			gate, release := gateDecode(t, harness)
+			r := testRunner(t, runnerConfig(t, sys.client, "a-token", gate))
 			harness.runner = r
 			sys.wantRole(t, washupWork, "reviewer")
 			if err := r.sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			waitFor(t, gate.started)
+			if tc.name == "FIFO" {
+				if err := unix.Mkfifo(filepath.Join(r.layout.worktree(washupWork.ID), "pipe"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release()
 			waitForAttempts(t, r)
 			id := onlyReport(t, r).GetAttemptId()
 			if onlyReport(t, r).GetResult() != nil || len(harness.specs) != 2 {
