@@ -257,6 +257,55 @@ func TestWorkItemRetriesOpenGateLabels(t *testing.T) {
 	}
 }
 
+// Reject replaying a completed label write after another gate's label fails,
+// including when the controller restarts between passes.
+func TestWorkItemKeepsAppliedOpenGateLabelsAcrossFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		restart bool
+	}{
+		{"retry", false},
+		{"restart", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			config := gateTarget + `
+[gates.disk]
+checks = [{base = "release/*", name = "Disk CI"}]
+label = {name = "disktest", paths = ["**/disk.*"]}
+timeout = "1h"
+`
+			if err := f.store.RecordTarget([]byte(strings.ReplaceAll(config, "release/*", "trunk")), defaultHead); err != nil {
+				t.Fatal(err)
+			}
+			f.repo.changedPaths = github.ChangedPaths{Paths: []string{"nodes/disk.nix"}}
+			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+			failure := errors.New("interrupted publication")
+			f.repo.labelErr = failure
+			f.repo.labelErrFor = "vmtest"
+			if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, failure) {
+				t.Fatalf("publication error = %v, want %v", err, failure)
+			}
+			if !slices.Equal(f.repo.writes, []string{"create", "label:disktest"}) ||
+				!slices.Equal(f.repo.prs[0].Labels, []string{"disktest"}) {
+				t.Fatalf("interrupted publication writes %v, PRs %+v", f.repo.writes, f.repo.prs)
+			}
+			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+			f.repo.prs[0].Labels = nil
+			f.repo.labelErr = nil
+			if tc.restart {
+				restartPlanController(f)
+			}
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+			if !slices.Equal(f.repo.writes, []string{"create", "label:disktest", "label:vmtest"}) ||
+				!slices.Equal(f.repo.prs[0].Labels, []string{"vmtest"}) {
+				t.Fatalf("recovered publication writes %v, PRs %+v", f.repo.writes, f.repo.prs)
+			}
+		})
+	}
+}
+
 // A lagging branch list after settlement must not lease another implementer
 // from the default branch, even when the original plan is still in force.
 func TestWorkItemDoesNotRedispatchWhilePullRequestListingLags(t *testing.T) {
