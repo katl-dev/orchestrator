@@ -151,9 +151,7 @@ func (r reconciler) publishGateCheck(ctx context.Context, check gateCheck, head,
 	}
 	// Every writer uses the same checkpoint. KeepCheck observes head/name after
 	// a lost create response and only sets check runs carrying that key.
-	progress, err := r.repo.KeepCheck(ctx, now, &publication.Intent, github.Check{
-		Head: head, Name: name, Key: head + "/" + name, CheckState: state,
-	}, save)
+	progress, err := r.repo.KeepCheck(ctx, now, &publication.Intent, github.NewCheck(head, name, state), save)
 	if err != nil || !progress.Done {
 		return progress, err
 	}
