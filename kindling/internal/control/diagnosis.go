@@ -134,6 +134,10 @@ func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 		if a.Head != head || !a.PlanStarted.Equal(planStarted) {
 			return false
 		}
+		// An unsuccessful recheck leaves the full review to do.
+		if a.refusedRecheck() {
+			continue
+		}
 		if (!reviews(a.Role) && a.Role != config.RoleChecker) ||
 			(!harnessFailure(a.Outcome) && a.Outcome != outcomeLowRisk) {
 			return false

@@ -1158,11 +1158,15 @@ func (l Ledger) keptChange(head, scouted string) bool {
 // stuck ended without finding that the review still holds.
 func (l Ledger) recheckRefused(head string, planStarted time.Time) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleRechecker && a.Head == head && a.PlanStarted.Equal(planStarted) && a.Outcome != outcomeHolds && !a.operatorStopped() {
+		if a.Head == head && a.PlanStarted.Equal(planStarted) && a.refusedRecheck() {
 			return true
 		}
 	}
 	return false
+}
+
+func (a Attempt) refusedRecheck() bool {
+	return a.Role == config.RoleRechecker && a.Outcome != outcomeHolds && !a.operatorStopped()
 }
 
 // author returns the authoring attempt for open-PR plan and review logic.

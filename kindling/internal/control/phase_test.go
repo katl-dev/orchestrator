@@ -955,6 +955,73 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	}
 }
 
+// Reject restoring the erroneous rejection when a recovery recheck cannot
+// carry the earlier approval. The full review still needs the capped finding.
+func TestDiagnosedReviewRecoveryAfterUnsuccessfulRecheck(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
+	stale := mustJSON(recheckerResult{Verdict: outcomeStale, Summary: "The change moved."})
+	h := &scriptedReviewer{results: []string{stale, raw, confirmReview(raw)}}
+	f, earlier := reviewFixture(t, h, false, "")
+	lines := f.repo.run(f.repo.origin, "show", earlier+":a.go") + "\n"
+	head := f.repo.commit(branchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
+	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	prior := followUpAt("a.go", 9, tableDraft())
+	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
+	approval := Review{
+		Head: earlier, Verdict: outcomeApprove, Profile: "two/c/low",
+		Summary: "Earlier capped follow-up.", Findings: []Finding{prior},
+	}
+	block := blockingAt("a.go", 9, groundRule, 1)
+	block.Disposition = reviewpolicy.Block
+	f.seedReview(approval)
+	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "two/c/low", Findings: []Finding{block}})
+	history := f.postedReviews()
+
+	deferred := []Attempt{
+		impl(outcomeDone, earlier, 1),
+		{Role: config.RoleResolver, Outcome: outcomeDone, From: earlier, Head: head},
+		{Role: config.RoleRechecker, Outcome: outcomeStale, Head: head},
+		{Role: config.RoleReviewer, Outcome: outcomeChanges, Head: head},
+		{Role: config.RoleDiagnoser, Outcome: outcomeDone, Triage: &Triage{Action: triageExisting, BlockedBy: []int{41}}},
+		{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{41}},
+	}
+	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
+	for _, outcome := range []string{outcomeFailed, outcomeTimeout, outcomeAbandoned} {
+		f.record(append(slices.Clone(deferred), Attempt{Role: config.RoleRechecker, Head: head, Outcome: outcome})...)
+		if next := f.next(); next.kind != actReview {
+			t.Errorf("after recheck %s = %s (%s), want a full recovery review", outcome, next.kind, next.reason)
+		}
+	}
+	f.record(deferred...)
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := derive(o, testLimits); next.kind != actRecheck {
+		t.Fatalf("after deferral = %s (%s), want a recovery recheck", next.kind, next.reason)
+	}
+	if err := f.s.recheckJob(ctx, o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.lastAttempt(config.RoleRechecker); last.Outcome != outcomeStale {
+		t.Fatalf("recheck = %+v, want stale", last)
+	}
+	if next := f.next(); next.kind != actReview {
+		t.Fatalf("after stale recheck = %s (%s), want a full recovery review", next.kind, next.reason)
+	}
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, h.specs[1].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
+	reviews := f.postedReviews()
+	if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head ||
+		reviews[2].Verdict != outcomeApprove || len(reviews[2].Findings) != 1 ||
+		!reviews[2].Findings[0].Capped || reviews[2].Findings[0].Draft == nil {
+		t.Fatalf("after recovery = %+v, want the history and corrected approval", reviews)
+	}
+}
+
 func TestDeriveTriage(t *testing.T) {
 	limits := testLimits
 	limits.Triages = 2
