@@ -348,6 +348,12 @@ func TestValidateImplementer(t *testing.T) {
 		{name: "line contains a tab", result: strings.Replace(done, `"risks":[]`, `"risks":["has\ta tab"]`, 1), paths: []string{"risks[0]"}},
 		{name: "commit contains a directive", result: strings.Replace(done, "The old input fails.", "The old input fails. [skip ci]", 1), paths: []string{"commit"}},
 		{name: "commit missing subject", result: strings.Replace(done, `"subject":"Fix the input",`, "", 1), paths: []string{"commit.subject"}},
+		{name: "blank PR title", result: strings.Replace(done, "Fix the input", "   ", 1), paths: []string{"commit.subject"}},
+		{name: "summary ends in a trailer", result: strings.Replace(done, "The change.", "Summary: reuse the parser.", 1), paths: []string{"summary"}},
+		{name: "summary has a mention", result: strings.Replace(done, "The change.", "Ask @user.", 1), paths: []string{"summary"}},
+		{name: "risk has a comment opener", result: strings.Replace(done, `"risks":[]`, `"risks":["Input contains <!--."]`, 1), paths: []string{"summary/risks"}},
+		{name: "risk has a cross-repository reference", result: strings.Replace(done, `"risks":[]`, `"risks":["See owner/repo#7."]`, 1), paths: []string{"summary/risks"}},
+		{name: "risk has a CI skip directive", result: strings.Replace(done, `"risks":[]`, `"risks":["[skip ci]"]`, 1), paths: []string{"summary/risks"}},
 		{name: "done with need", result: withNeed(done, environment), paths: []string{"need"}},
 		{name: "stopped without need", result: stopped, paths: []string{"need"}},
 		{name: "environment with commands", result: withNeed(stopped, environment)},
@@ -365,6 +371,29 @@ func TestValidateImplementer(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assertProblems(t, role.Validate([]byte(tc.result), Context{}), tc.paths...)
+		})
+	}
+}
+
+func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
+	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"follow_ups":[],"need":null,"met":null}`
+	const debugger = `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","ruled_out":"The input was readable","need":null}`
+	for _, tc := range []struct {
+		role, result, body string
+	}{
+		{"implementer", implementer, "Summary: reuse the parser.\n\nRisks:\n\n- First risk.\n- Second risk."},
+		{"debugger", debugger, "The old input fails."},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			role := loadRole(t, tc.role)
+			message, err := role.PullRequestMessage([]byte(tc.result))
+			if err != nil || message.Subject() != "Fix the input" || message.Body() != tc.body {
+				t.Fatalf("publication message = %q / %q, error %v", message.Subject(), message.Body(), err)
+			}
+			for _, title := range []string{" Fix the input", "Fix the input ", "Fix the input\u00a0"} {
+				result := strings.Replace(tc.result, "Fix the input", title, 1)
+				assertProblems(t, role.Validate([]byte(result), Context{}), "commit.subject")
+			}
 		})
 	}
 }

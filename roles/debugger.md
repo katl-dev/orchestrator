@@ -22,7 +22,7 @@ name = "commit"
 type = "Commit message"
 when = { status = ["done"] }
 doc = '''
-Write a plain-text commit message with a single-line subject and a body in prose paragraphs.
+Write a plain-text commit message with a single-line subject containing non-whitespace text and a body in prose paragraphs. The subject is also the pull request title and must have no leading or trailing whitespace.
 Use valid UTF-8. Omit control characters except newlines and tabs in the body.
 In both fields, omit mentions, cross-repository references such as `owner/repo#12`, and HTML comment openers (`<!--`).
 Omit closing keywords followed by references, including forms such as `Fixes #12`, `Resolves GH-12`, and `Closes` followed by a GitHub issue or pull request URL.

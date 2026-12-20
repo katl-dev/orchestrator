@@ -1007,6 +1007,41 @@ func TestDeliveryRefusesWorkerTrailers(t *testing.T) {
 	assertNoPush(t, f.p.r)
 }
 
+// Even a mechanically passing worktree must wait for a valid publication
+// result. The repair turn belongs to the same round and contributes usage.
+func TestDeliveryRepairsPullRequestTextBeforePush(t *testing.T) {
+	for _, repairValid := range []bool{true, false} {
+		t.Run(fmt.Sprintf("valid repair %t", repairValid), func(t *testing.T) {
+			first := workerScript(deliveryBody, passingCheck, true, "repair", 7)
+			first = bytes.Replace(first, []byte(`"risks":[]`), []byte(`"risks":["Input contains <!--."]`), 1)
+			second := workerScript(deliveryBody, passingCheck, true, "another-turn", 11)
+			if !repairValid {
+				second = bytes.Replace(second, []byte(`"risks":[]`), []byte(`"risks":["[skip ci]"]`), 1)
+			}
+			f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("repair", second), 1, checkEditedFile, "")
+			assertNoPush(t, f.p.r)
+			if len(f.harness.briefs) != 2 || !strings.Contains(f.harness.briefs[1], "HTML comment opener") {
+				t.Fatalf("repair brief = %v", f.harness.briefs)
+			}
+			f.round(t)
+			if repairValid {
+				f.finishPush(t)
+			} else {
+				assertNoPush(t, f.p.r)
+				f.round(t)
+			}
+			want := "failed"
+			if repairValid {
+				want = "done"
+			}
+			result := onlyReport(t, f.p.r).GetResult()
+			if result.GetOutcome() != want || result.GetUsage()["model-a"].GetInput() != 18 || len(f.harness.briefs) != 2 {
+				t.Fatalf("result = %v with %d turns, want %s with both turns' usage", result, len(f.harness.briefs), want)
+			}
+		})
+	}
+}
+
 // Parsing in patch mode would skip the runner's trailer after either divider.
 func TestVerifyDeliveryTrailersAcceptsDividerInBody(t *testing.T) {
 	const want = "Attempt-Id: abc"

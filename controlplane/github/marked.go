@@ -1,8 +1,12 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
+
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 // AppCommentSource supplies fresh issue comments and the identity of their App author.
@@ -12,17 +16,61 @@ type AppCommentSource interface {
 }
 
 // MarkedComments returns App-authored comments with a matching footer, in ID order.
+//
+// Deliberate duplication: MarkedPullRequests also looks up App-authored
+// footers in ID order. Share the traversal if another object kind needs it.
 func MarkedComments(ctx context.Context, src AppCommentSource, n int, prefix string, kinds ...string) ([]Keyed, error) {
-	app, err := src.AppAccountID(ctx)
+	app, err := markedAppID(ctx, src)
 	if err != nil {
 		return nil, err
-	}
-	if app <= 0 {
-		return nil, fmt.Errorf("missing App account ID")
 	}
 	comments, err := src.IssueComments(ctx, n)
 	if err != nil {
 		return nil, err
 	}
 	return KeyedComments(AppComments(comments, app), prefix, kinds...), nil
+}
+
+// AppPullRequestSource supplies fresh branch pull requests and their App author's identity.
+type AppPullRequestSource interface {
+	AppAccountID(context.Context) (int64, error)
+	BranchPullRequests(context.Context, string) ([]PR, error)
+}
+
+// MarkedPullRequests returns matching App-authored pull requests in number
+// order, including ones since closed or merged.
+//
+// Deliberate duplication: MarkedComments also looks up App-authored footers
+// in ID order. Share the traversal if another object kind needs it.
+func MarkedPullRequests(ctx context.Context, src AppPullRequestSource, branch, prefix, kind string) ([]Keyed, error) {
+	app, err := markedAppID(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	prs, err := src.BranchPullRequests(ctx, branch)
+	if err != nil {
+		return nil, err
+	}
+	var objects []Keyed
+	for _, pr := range prs {
+		if pr.Author.ID != app {
+			continue
+		}
+		if key, ok := issues.MarkerKey(pr.Body, prefix, kind); ok {
+			objects = append(objects, Keyed{ID: int64(pr.Number), Kind: kind, Key: key})
+		}
+	}
+	slices.SortFunc(objects, func(a, b Keyed) int { return cmp.Compare(a.ID, b.ID) })
+	return objects, nil
+}
+
+func markedAppID(ctx context.Context, src interface {
+	AppAccountID(context.Context) (int64, error)
+},
+) (int64, error) {
+	app, err := src.AppAccountID(ctx)
+	if err == nil && app <= 0 {
+		err = fmt.Errorf("missing App account ID")
+	}
+	return app, err
 }

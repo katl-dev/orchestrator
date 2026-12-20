@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -127,7 +126,7 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 		if report.Turns == 2 || !caps.Resume || end.Resume == nil {
 			return report, nil
 		}
-		spec.Resume, spec.Brief = end.Resume, repairBrief(report.Problems)
+		spec.Resume, spec.Brief = end.Resume, invalid.RepairBrief()
 	}
 }
 
@@ -150,11 +149,4 @@ func openReviewerContext(dir string) (roles.Context, func() error, error) {
 		}
 		return "", false
 	}}, root.Close, nil
-}
-
-// Deliberate duplication: kindling/internal/control/brief.go renders the same
-// repair request. Share it once kindling and the agent layer use the same result validator.
-func repairBrief(problems []string) string {
-	return fmt.Sprintf("Your result was refused for these reasons:\n\n- %s\n\nReturn the whole result again with those problems corrected.",
-		strings.Join(problems, "\n- "))
 }

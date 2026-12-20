@@ -36,12 +36,32 @@ type Review struct {
 }
 
 type itemRecord struct {
-	Issue          int         `json:"issue"`
-	Plans          []Plan      `json:"plans,omitempty"`
-	NextRole       string      `json:"next_role,omitempty"`
-	ClosedObserved bool        `json:"closed_observed,omitempty"`
-	PublishedText  *queue.Text `json:"published_text,omitempty"`
-	Checks         *headChecks `json:"checks,omitempty"`
+	Issue          int                           `json:"issue"`
+	Plans          []Plan                        `json:"plans,omitempty"`
+	NextRole       string                        `json:"next_role,omitempty"`
+	ClosedObserved bool                          `json:"closed_observed,omitempty"`
+	PublishedText  *queue.Text                   `json:"published_text,omitempty"`
+	Checks         *headChecks                   `json:"checks,omitempty"`
+	Opens          map[string]github.KeyedCreate `json:"opens,omitempty"`
+}
+
+func attemptKey(issue int, attempt string) string {
+	return fmt.Sprintf("%d/%s", issue, attempt)
+}
+
+func (r reconciler) saveItemProgress(ctx context.Context, key controlplane.Key, row *controlplane.Resource, item itemRecord) error {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	// The revision fences replay against changes since this snapshot.
+	written, err := r.store.Write(ctx, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
+	})
+	if written {
+		row.Revision++
+	}
+	return err
 }
 
 type reviewRecord struct {
@@ -64,7 +84,7 @@ func BranchIssue(branch string) (int, bool) {
 	return n, err == nil && n > 0 && Branch(n) == branch
 }
 
-// RecordPullRequestText records the validated text published on a WorkItem's PR.
+// RecordPullRequestText records the observed text published on a WorkItem's PR.
 func RecordPullRequestText(ctx context.Context, store *controlplane.Store, issue, pr int, title, body string) error {
 	if issue <= 0 || pr <= 0 {
 		return fmt.Errorf("invalid issue or pull request number")
@@ -94,7 +114,7 @@ func RecordPullRequestText(ctx context.Context, store *controlplane.Store, issue
 	return err
 }
 
-// PullRequestText reads the validated text from a WorkItem snapshot.
+// PullRequestText reads the published text from a WorkItem snapshot.
 func PullRequestText(row controlplane.Resource) (queue.Text, error) {
 	var item itemRecord
 	if err := json.Unmarshal(row.Data, &item); err != nil {
