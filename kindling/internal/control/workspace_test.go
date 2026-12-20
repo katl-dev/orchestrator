@@ -478,6 +478,7 @@ func TestZeroContextDiffIgnoresRepoConfig(t *testing.T) {
 		"diff.external":       "false",
 	} {
 		r.run(work, "config", key, value)
+		r.run(r.ws.mirror(), "config", key, value)
 	}
 
 	diff, err := r.ws.changesSince(ctx, work, base)
@@ -503,6 +504,12 @@ func TestZeroContextDiffIgnoresRepoConfig(t *testing.T) {
 	added, err := r.ws.changeAdded(ctx, work, "origin/main")
 	if err != nil || !reflect.DeepEqual(added, want) {
 		t.Errorf("changeAdded = %v, %v, want %v", added, err, want)
+	}
+	for _, ref := range []string{base, "origin/main"} {
+		count, err := r.ws.added(ctx, ref, head, []string{"**/*.txt"}, nil, nil)
+		if err != nil || count != 5 {
+			t.Errorf("added from %s = %d, %v, want 5", ref, count, err)
+		}
 	}
 }
 
