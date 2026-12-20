@@ -13,6 +13,11 @@ const (
 	ActionNeededLabel  = ToolPrefix + ActionNeededSuffix
 )
 
+// ReviewCheckName is the check run name reserved for the review verdict.
+func ReviewCheckName(prefix string) string {
+	return prefix + "/review"
+}
+
 // Labels names the target's labels for each meaning (issues.md, Labels).
 type Labels struct {
 	Task       []string `toml:"task"`
