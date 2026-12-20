@@ -243,6 +243,8 @@ func TestParseRefuses(t *testing.T) {
 		shared  string
 		message string
 	}{
+		{"worlds on read role", strings.Replace(header, "write", "read", 1) + "development_worlds = true\n[limits]\nrequest_runtime = \"1h\"\n" + line, common, "development_worlds requires"},
+		{"worlds without request time", header + "development_worlds = true\n" + line, common, "development_worlds requires"},
 		{"unknown key", header + "unknown = true\n" + line, common, "unknown key"},
 		{"unknown entry key", header + line + "unknown = true\n", common, "unknown key"},
 		{"unknown limit", header + "[limits]\nunknown = 1\n" + line, common, "unknown key"},
@@ -366,5 +368,15 @@ func TestImplementerNamesNoTargetTool(t *testing.T) {
 	}
 	if strings.Contains(string(data), "katl-check") {
 		t.Error("implementer.md names a target tool; the brief names the focused check")
+	}
+}
+
+func TestDevelopmentWorldRoleInstructions(t *testing.T) {
+	for _, name := range Names() {
+		template := loadRole(t, name)
+		want := name == "implementer" || name == "debugger"
+		if template.AllowsWorlds() != want || strings.Contains(template.SandboxInstructions(), "world open [--nodes N]") != want {
+			t.Errorf("%s development world permission or instructions differ from %t", name, want)
+		}
 	}
 }

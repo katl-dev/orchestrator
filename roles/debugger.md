@@ -1,6 +1,7 @@
 +++
 role = "debugger"
 access = "write"
+development_worlds = true
 web = true
 differ_from_author = false
 

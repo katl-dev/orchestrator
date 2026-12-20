@@ -16,17 +16,18 @@ import (
 
 // Template holds a role's declaration and the two parts of its instructions.
 type Template struct {
-	Role             string
-	Access           agent.Access
-	Web              bool
-	DifferFromAuthor bool
-	Paths            []string
-	Credentials      []string
-	Limits           Limits
-	Result           []Entry
-	groups           map[string][]Entry
-	Body             string
-	CommonBody       string
+	Role              string
+	Access            agent.Access
+	Web               bool
+	DifferFromAuthor  bool
+	developmentWorlds bool
+	Paths             []string
+	Credentials       []string
+	Limits            Limits
+	Result            []Entry
+	groups            map[string][]Entry
+	Body              string
+	CommonBody        string
 }
 
 // Limits holds starting limits for a role. Zero means no limit, except for
@@ -118,15 +119,16 @@ func Parse(role string, common, body []byte) (*Template, error) {
 	}
 
 	var declared struct {
-		Role             string
-		Access           string
-		Web              bool
-		DifferFromAuthor bool `toml:"differ_from_author"`
-		Paths            []string
-		Credentials      []string
-		Limits           LimitOverrides
-		Result           []entryDeclaration
-		Group            map[string][]entryDeclaration
+		Role              string
+		Access            string
+		Web               bool
+		DifferFromAuthor  bool `toml:"differ_from_author"`
+		DevelopmentWorlds bool `toml:"development_worlds"`
+		Paths             []string
+		Credentials       []string
+		Limits            LimitOverrides
+		Result            []entryDeclaration
+		Group             map[string][]entryDeclaration
 	}
 	roleBody, err := decodeFrontMatter(body, &declared)
 	if err != nil {
@@ -163,6 +165,11 @@ func Parse(role string, common, body []byte) (*Template, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s.md: %w", role, err)
 	}
+
+	if declared.DevelopmentWorlds && !t.AllowsRequests() {
+		return nil, fmt.Errorf("%s.md: development_worlds requires write access and request_runtime", role)
+	}
+	t.developmentWorlds = declared.DevelopmentWorlds
 
 	for name, group := range shared.Group {
 		if _, exists := declared.Group[name]; exists {

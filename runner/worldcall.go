@@ -37,6 +37,10 @@ func usesWorld(role *roles.Template) bool {
 	return role.Role == "journey-runner" || role.Role == journeyJudge
 }
 
+func servesWorld(role *roles.Template) bool {
+	return usesWorld(role) || role.AllowsWorlds()
+}
+
 var (
 	errNoCallerWorld        = errors.New("the attempt has no world, or its world is gone")
 	errMultipleCallerWorlds = errors.New("the attempt has more than one ready world")
@@ -48,7 +52,7 @@ func (r *Runner) callerWorld(ctx context.Context, attempt string) (worldRecord, 
 	var w worldRecord
 	rows, err := r.db.QueryContext(ctx, selectWorlds+`
 		WHERE released = 0 AND up_output IS NOT NULL
-		AND (bound_attempt = ? OR (bound_attempt IS NULL AND attempt_id = ?))
+		AND (bound_attempt = ? OR (bound_attempt IS NULL AND worlds.attempt_id = ?))
 		ORDER BY bound_attempt IS NOT NULL DESC LIMIT 2`, attempt, attempt)
 	if err != nil {
 		return w, err
@@ -124,6 +128,7 @@ type worldCall struct {
 	Number     uint64     `json:"number"`
 	Attempt    string     `json:"attempt"`
 	World      string     `json:"world"`
+	Purpose    string     `json:"purpose"`
 	Position   string     `json:"position"`
 	Kind       string     `json:"kind"`
 	Tool       string     `json:"tool"`
@@ -164,12 +169,16 @@ func readWorldRequest(conn io.Reader, call *worldCall) []byte {
 			case 0:
 				call.Position = string(arg)
 			case 1:
-				call.Tool = string(arg)
+				if call.Position == "open" || call.Position == "close" {
+					call.Arguments = append(call.Arguments, string(arg))
+				} else {
+					call.Tool = string(arg)
+				}
 			default:
 				call.Arguments = append(call.Arguments, string(arg))
 			}
 		}
-		if len(args) < 2 && call.Refusal == "" {
+		if len(args) < 2 && call.Position != "open" && call.Position != "close" && call.Refusal == "" {
 			call.Refusal = "expected a position and a tool"
 		}
 	}
@@ -208,6 +217,9 @@ func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *worldCa
 		return w, nil
 	}
 	call.World = w.id
+	if w.develop {
+		call.Purpose = target.PurposeDevelop
+	}
 	if w.holdPassed(time.Now()) {
 		call.refuse(w.holdError().Error())
 		return w, nil
@@ -299,7 +311,7 @@ func worldCallKinds(dir string) (map[int]string, error) {
 		if call.Number != uint64(number) {
 			return nil, fmt.Errorf("world call %d has number %d", number, call.Number)
 		}
-		if call.Kind != "" {
+		if call.Kind != "" && call.Purpose != target.PurposeDevelop {
 			kinds[number] = call.Kind
 		}
 	}
@@ -322,7 +334,18 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 		input = readWorldRequest(conn, &call)
 		readDone()
 	}
-	w, argv := r.planWorldCall(ctx, caller, &call)
+	call.Purpose = target.PurposeJourney
+	if caller.worlds {
+		call.Purpose = target.PurposeDevelop
+	}
+	verb := caller.worlds && (call.Position == "open" || call.Position == "close")
+	var w worldRecord
+	var argv []string
+	if verb {
+		call.Tool, call.Position = call.Position, ""
+	} else {
+		w, argv = r.planWorldCall(ctx, caller, &call)
+	}
 	// Replies name files under the mount made when the attempt started.
 	// That directory still owns the calls after the world record goes away.
 	dir := caller.worldRecords
@@ -339,7 +362,9 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 
 	_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
 	replyBy := time.Now().Add(serviceHeaderTimeout)
-	if argv != nil {
+	if verb {
+		replyBy = replyBy.Add(r.developmentDeadline(caller.Attempt))
+	} else if argv != nil {
 		// Allow for shell preparation, the host unit's configured runtime,
 		// and the supervisor's start, observation and cleanup calls.
 		replyBy = replyBy.Add(millis(w.commandMillis)).Add(millis(w.cleanMillis)).Add(3 * hostManagerTimeout)
@@ -347,7 +372,13 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 	_, _ = fmt.Fprintf(conn, "call %s deadline %s\n", op, replyBy.Format(time.RFC3339Nano))
 	// The attempt's service context bounds the call, independent of the socket.
 	var spec unitSpec
-	if argv != nil {
+	if verb && call.Refusal == "" {
+		if err := spec.writeStreams(dir, op, input); err != nil {
+			call.Error = err.Error()
+		} else {
+			r.developmentCall(ctx, &call, spec)
+		}
+	} else if argv != nil {
 		var state unitState
 		state, spec, err = r.runWorldCommand(ctx, w.id, caller.Attempt, op, argv, input, dir, millis(w.cleanMillis))
 		call.TimedOut = state.TimedOut

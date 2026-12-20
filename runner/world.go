@@ -29,6 +29,7 @@ type worldRecord struct {
 	output, cleanArgv                 []byte
 	cleanMillis, commandMillis        int64
 	kept                              bool
+	develop                           bool
 	workItem, bound                   string
 	deadline                          time.Time
 	vm                                int
@@ -59,17 +60,18 @@ func (r *Runner) lockWorlds(ctx context.Context) (func(), error) {
 	}
 }
 
-const selectWorlds = `SELECT id, attempt_id, released, up_output, clean_argv,
+const selectWorlds = `SELECT id, worlds.attempt_id, released, up_output, clean_argv,
 	clean_timeout_millis, shell, cache_variable, command_timeout_millis,
-	world_id IS NOT NULL, COALESCE(work_item, ''), COALESCE(deadline_millis, 0),
-	COALESCE(vm_slots, 0), COALESCE(bound_attempt, '')
-	FROM worlds LEFT JOIN kept_worlds ON world_id = id`
+	kept_worlds.world_id IS NOT NULL, COALESCE(work_item, ''), COALESCE(deadline_millis, 0),
+	COALESCE(kept_worlds.vm_slots, development_worlds.vm_slots, 0), COALESCE(bound_attempt, ''), development_worlds.world_id IS NOT NULL
+	FROM worlds LEFT JOIN kept_worlds ON kept_worlds.world_id = id
+	LEFT JOIN development_worlds ON development_worlds.world_id = id`
 
 func (w *worldRecord) scan(row interface{ Scan(...any) error }) error {
 	var deadline int64
 	if err := row.Scan(&w.id, &w.attempt, &w.released, &w.output, &w.cleanArgv,
 		&w.cleanMillis, &w.shell, &w.cacheVariable, &w.commandMillis,
-		&w.kept, &w.workItem, &deadline, &w.vm, &w.bound); err != nil {
+		&w.kept, &w.workItem, &deadline, &w.vm, &w.bound, &w.develop); err != nil {
 		return err
 	}
 	if w.kept {
@@ -106,6 +108,10 @@ func (r *Runner) loadWorlds(ctx context.Context) ([]worldRecord, error) {
 func (r *Runner) worldLive(w worldRecord, now time.Time) bool {
 	if w.released {
 		return false
+	}
+	if w.develop {
+		a := r.attempts[w.attempt]
+		return a != nil && a.clock != nil && !a.stopRequested
 	}
 	if w.kept {
 		return !w.holdPassed(now) && (w.bound == "" || r.attempts[w.bound] != nil)
@@ -233,6 +239,7 @@ func (r *Runner) startWorld(ctx context.Context, lease *apiv1.Lease, input targe
 	}
 	w := worldRecord{
 		id: input.ID, attempt: lease.GetAttemptId(), cleanArgv: cleanArgv,
+		develop: input.Purpose == target.PurposeDevelop, vm: input.Setup.Nodes,
 		shell: lease.GetEnvironment().GetShell(), cacheVariable: lease.GetEnvironment().GetCacheVariable(),
 		cleanMillis: lease.GetJourneyTimeoutMillis(), commandMillis: lease.GetCommandTimeoutMillis(),
 	}
@@ -279,13 +286,26 @@ func (r *Runner) registerWorld(ctx context.Context, w worldRecord) (context.Cont
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.attempts[w.attempt] == nil {
+	if r.attempts[w.attempt] == nil || w.develop && !r.worldLive(w, time.Now()) {
 		return nil, nil, fmt.Errorf("world %s has no held attempt %s", w.id, w.attempt)
 	}
 	// The world ID detects a repeat before creating any world files or units.
-	if _, err := r.db.ExecContext(ctx, `INSERT INTO worlds
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worlds
 		(id, attempt_id, clean_argv, clean_timeout_millis, shell, cache_variable, command_timeout_millis)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, w.id, w.attempt, w.cleanArgv, w.cleanMillis, w.shell, w.cacheVariable, w.commandMillis); err != nil {
+		return nil, nil, err
+	}
+	if w.develop {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO development_worlds VALUES (?, ?, ?)", w.id, w.attempt, w.vm); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
 	call, done := r.beginWorldCommand(ctx, vmPrefix+w.id)
@@ -298,7 +318,12 @@ func (r *Runner) bringWorldUp(ctx context.Context, w worldRecord, argv []string,
 		return target.UpOutput{}, fmt.Errorf("%s: %w", worldUp, err)
 	}
 	defer release()
-	state, err := r.runRecordedCommand(ctx, w.attempt, worldUp, spec)
+	var state unitState
+	if w.develop {
+		state, err = r.runCommand(ctx, spec)
+	} else {
+		state, err = r.runRecordedCommand(ctx, w.attempt, worldUp, spec)
+	}
 	if err := worldCommandError(worldUp, spec, state, err); err != nil {
 		return target.UpOutput{}, err
 	}
@@ -557,10 +582,17 @@ func (r *Runner) tearDownWorld(ctx context.Context, w worldRecord) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM kept_worlds WHERE world_id = ?", w.id); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM development_worlds WHERE world_id = ?", w.id); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	r.mu.Lock()
+	if dev := r.developVM[w.id]; dev != nil {
+		dev.cleaned = true
+		r.forgetCleanedDevelopmentWorld(w.id, dev)
+	}
 	delete(r.keptVM, w.id)
 	r.mu.Unlock()
 	return nil
@@ -614,8 +646,9 @@ func (r *Runner) worldUnitNames(ctx context.Context) ([]string, error) {
 }
 
 func (r *Runner) adoptWorlds(ctx context.Context) error {
-	// A missing document identifies an interrupted up on every restart.
-	if _, err := r.db.ExecContext(ctx, "UPDATE worlds SET released = 1 WHERE up_output IS NULL AND released = 0"); err != nil {
+	// A missing document identifies an interrupted up. Development worlds
+	// belong to the original turn and never survive a runner restart.
+	if _, err := r.db.ExecContext(ctx, "UPDATE worlds SET released = 1 WHERE released = 0 AND (up_output IS NULL OR id IN (SELECT world_id FROM development_worlds))"); err != nil {
 		return err
 	}
 	return retrySweep(ctx, func() error {
@@ -635,6 +668,15 @@ func (r *Runner) adoptWorlds(ctx context.Context) error {
 }
 
 func (r *Runner) reconcileWorlds(ctx context.Context) {
+	// An opening world may still be building and have no durable world row.
+	r.mu.Lock()
+	for _, dev := range r.developVM {
+		a := r.attempts[dev.attempt]
+		if dev.opening && (a == nil || a.clock == nil || a.stopRequested) {
+			dev.cancel(errTurnEnded)
+		}
+	}
+	r.mu.Unlock()
 	unlock, err := r.lockWorlds(ctx)
 	if err != nil {
 		return
@@ -664,6 +706,15 @@ func (r *Runner) reconcileWorlds(ctx context.Context) {
 			}
 		}
 	}
+	// A failed release before registration cannot leave a durable world.
+	// Forget its reservation once the database again confirms that absence.
+	r.mu.Lock()
+	for id, dev := range r.developVM {
+		if !recorded[id] && !dev.opening && !dev.closing && !dev.building {
+			delete(r.developVM, id)
+		}
+	}
+	r.mu.Unlock()
 	// The record is written first and dropped last, so these orphans need
 	// no clean. An unobserved stop leaves its directory for another pass.
 	blocked := make(map[string]bool)

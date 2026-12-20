@@ -35,6 +35,7 @@ type Service struct {
 type Caller struct {
 	Attempt, WorkItem, Role string
 	worldRecords            string
+	worlds                  bool
 }
 
 // startServices returns the directory to bind, or an empty path if the role
@@ -52,7 +53,10 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 
 	id := lease.GetAttemptId()
 	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole()}
-	if usesWorld(role) {
+	if role.AllowsWorlds() {
+		caller.worlds = true
+		caller.worldRecords = r.layout.worldReportsDir(caller.WorkItem, id)
+	} else if usesWorld(role) {
 		records, err := r.loadWorldRecords(ctx, id)
 		if err != nil {
 			return "", fmt.Errorf("load world records mount: %w", err)

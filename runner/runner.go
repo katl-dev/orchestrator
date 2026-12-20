@@ -113,6 +113,7 @@ type Runner struct {
 	arrivals     uint64
 	held         map[string]int
 	keptVM       map[string]keptSlots
+	developVM    map[string]*developmentWorld
 	running      sync.WaitGroup
 	pushing      sync.WaitGroup // The pusher, which ends only with Run.
 	resultOffset int
@@ -239,6 +240,7 @@ func New(cfg Config) (_ *Runner, err error) {
 		worldGate:         make(chan struct{}, 1),
 		worldCommands:     make(map[string]worldCommand),
 		keptVM:            make(map[string]keptSlots),
+		developVM:         make(map[string]*developmentWorld),
 		credentialMatches: map[string]int64{credentialPush: 0, credentialResult: 0},
 		pendingMachines:   make(map[string][]byte),
 		releasing:         make(map[string]bool),
@@ -247,7 +249,7 @@ func New(cfg Config) (_ *Runner, err error) {
 	if r.cfg.Services == nil {
 		r.cfg.Services = make(map[string]Service)
 	}
-	r.cfg.Services[sandboxlayout.WorldCommand] = Service{Uses: usesWorld, Serve: r.serveWorld}
+	r.cfg.Services[sandboxlayout.WorldCommand] = Service{Uses: servesWorld, Serve: r.serveWorld}
 	r.cfg.Services[requestService] = Service{Uses: (*roles.Template).AllowsRequests, Serve: r.serveRequest}
 	r.observeMachine = r.readMachine
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
@@ -272,7 +274,7 @@ func New(cfg Config) (_ *Runner, err error) {
 		_ = r.db.Close()
 		return nil, fmt.Errorf("load runner attempts: %w", err)
 	}
-	if err := r.loadKeptSlots(); err != nil {
+	if err := r.loadWorldSlots(); err != nil {
 		_ = r.db.Close()
 		return nil, fmt.Errorf("load kept world slots: %w", err)
 	}
@@ -541,7 +543,7 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 		if err := r.stop(ctx, id); err != nil {
 			return err
 		}
-		if a := r.attempts[id]; a != nil && a.runningCommandStep() {
+		if a := r.attempts[id]; a != nil && (a.runningCommandStep() || r.developmentBuilding(id)) {
 			// The acknowledgement repeats while we report the attempt.
 			// Keep it held until the operation releases its writable mounts.
 			continue
@@ -691,7 +693,7 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 	claimed := make(map[string]bool)
 	busy := make(map[string]*attempt)
 	for _, a := range r.attempts {
-		if a.runningCommandStep() {
+		if a.runningCommandStep() || r.developmentBuilding(a.lease.GetAttemptId()) {
 			busy[a.lease.GetWorkItem()] = a
 		}
 	}
@@ -841,6 +843,9 @@ func (r *Runner) reserve(a *attempt, direction int) {
 func (r *Runner) heldSlot(slot string) int {
 	held := r.held[slot]
 	if slot == "vm" {
+		for _, dev := range r.developVM {
+			held += dev.vm
+		}
 		for _, kept := range r.keptVM {
 			if a := r.attempts[kept.start]; a == nil || !a.reserved {
 				held += kept.vm

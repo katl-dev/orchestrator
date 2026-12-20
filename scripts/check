@@ -28,7 +28,7 @@ go test -race ./...
 go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sandbox | tee "$generated/sandbox-hides-host"
 grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/systemd/private" && -c /dev/kvm ]]; then
-  go test -tags runnerhost -run '^TestWorldCommandOnRunner$' ./runner
+  go test -tags runnerhost -run '^Test(WorldCommand|DevelopmentWorld)OnRunner$' ./runner
 fi
 go test -count=1 -tags runnerhost -run '^TestRequestClientInSandbox$' ./runner
 
