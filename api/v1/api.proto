@@ -242,6 +242,7 @@ message Lease {
   // first turn. They are not results.
   map<string, bytes> files = 27;
   repeated string journey_requires = 32;
+  JourneySetup journey_setup = 34;
   // Present for a lease that runs one gate on start_head without a model.
   Gate run_gate = 29;
   // The PR base commit used to select the runner gate and compute its paths.
@@ -250,6 +251,11 @@ message Lease {
   ResultContext result_context = 30;
   // Present for a mechanical rebase of start_head.
   string rebase_onto = 31;
+}
+
+message JourneySetup {
+  int32 nodes = 1;
+  string config = 2;
 }
 
 message ResultContext {

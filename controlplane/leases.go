@@ -175,6 +175,7 @@ type LeaseGrant struct {
 	GateBase     string
 	Gates        []LeaseGate
 	Journeys     target.Journeys
+	JourneySetup *target.UpSetup
 	WorldHold    time.Duration
 	Files        map[string][]byte
 

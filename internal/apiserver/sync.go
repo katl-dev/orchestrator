@@ -190,6 +190,10 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 		runGate = encodeGate(*lease.RunGate)
 	}
 	journeys := lease.Journeys
+	var journeySetup *apiv1.JourneySetup
+	if setup := lease.JourneySetup; setup != nil {
+		journeySetup = &apiv1.JourneySetup{Nodes: int32(setup.Nodes), Config: setup.Config}
+	}
 	// This is the one place that decides where an operation runs
 	// (target-repository.md#how-a-command-runs). A gate and journeys.build run
 	// as host units only when the configuration marks them; journeys.up and
@@ -209,6 +213,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 		RunGate:              runGate,
 		GateBase:             lease.GateBase,
 		JourneyBuild:         encodeCommand(journeys.Build, journeys.BuildHost),
+		JourneySetup:         journeySetup,
 		JourneyUp:            encodeCommand(journeys.Up, true),
 		JourneyClean:         encodeCommand(journeys.Clean, true),
 		JourneyTimeoutMillis: journeys.Timeout.Milliseconds(),

@@ -536,6 +536,9 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		for range release {
 		}
 	}
+	if a.lease.GetRole() == "journey-runner" && decodeErr == nil && end == agent.EndDone {
+		r.disposeJourneyWorld(ctx, a, result.GetBody())
+	}
 	// The unit has exited and released its scratch. Record the result even
 	// when the remover has to retry the release.
 	r.layout.cleanup(r.layout.scratchDir(a.lease.GetWorkItem(), id))
