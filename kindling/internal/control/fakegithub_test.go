@@ -51,15 +51,15 @@ type ghState struct {
 	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
 	// lists each parent's sub-issues, and Others the other issues by number,
 	// with the parent and blockers each has.
-	Parent               int
-	Blockers             []github.Issue
-	SubIssues            map[int][]github.Issue
-	Others               map[int]otherIssue
-	Writes               []string
-	ProjectPresent       bool
-	ProjectOption        string
-	ProjectPermission    string
-	ProjectMissingOption string
+	Parent             int
+	Blockers           []github.Issue
+	SubIssues          map[int][]github.Issue
+	Others             map[int]otherIssue
+	Writes             []string
+	IssueStatusID      string
+	StatusSchemaError  bool
+	MissingIssueStatus string
+	StatusUnavailable  bool
 	// FailAt fails the write of that number, once. With Lost the write takes
 	// effect and only its response is lost.
 	FailAt int
@@ -242,7 +242,7 @@ var fakeAppKey = sync.OnceValues(func() ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
 })
 
-// Serialize fixture request transactions because project reads record calls
+// Serialize fixture request transactions because status reads record calls
 // while jobs may also be publishing their results.
 var fakeGitHubMu sync.Mutex
 
@@ -308,7 +308,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(map[string]int{"id": 34})
 		return
 	case "app/installations/34/access_tokens":
-		out(map[string]any{"token": "fixture-token", "expires_at": time.Now().Add(time.Hour), "permissions": map[string]string{"organization_projects": st.ProjectPermission}})
+		out(map[string]any{"token": "fixture-token", "expires_at": time.Now().Add(time.Hour)})
 		return
 	case "app":
 		out(map[string]string{"slug": "me"})
@@ -328,29 +328,35 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		vars := body["variables"].(map[string]any)
 		n, reading := vars["n"]
 		switch {
-		case strings.Contains(body["query"].(string), "projectV2(number:"):
-			st.Writes = append(st.Writes, "project field")
+		case strings.Contains(body["query"].(string), "planningStatuses("):
+			st.Writes = append(st.Writes, "status options")
 			st.save(g.file)
-			var options []map[string]string
-			for _, name := range []string{"Todo", "In Progress", "In Review", "Done"} {
-				if name != st.ProjectMissingOption {
-					options = append(options, map[string]string{"name": name, "id": "option-" + name})
+			if st.StatusSchemaError {
+				out(map[string]any{"errors": []any{map[string]string{"message": "Field planningStatuses does not exist"}}})
+				return
+			}
+			if st.StatusUnavailable {
+				out(map[string]any{"data": map[string]any{"repository": map[string]any{"planningStatuses": nil}}})
+				return
+			}
+			var options []map[string]any
+			for _, name := range []string{"Todo", "In Progress", "In Review", "Done", "Not planned", "Duplicate"} {
+				if name == st.MissingIssueStatus {
+					continue
 				}
+				state := "OPEN"
+				if name == "Done" || name == "Not planned" || name == "Duplicate" {
+					state = "CLOSED"
+				}
+				options = append(options, map[string]any{"name": name, "id": "option-" + name, "category": map[string]string{"state": state}})
 			}
-			project := map[string]any{"id": "project", "field": map[string]any{"id": "status", "options": options}}
-			out(map[string]any{"data": map[string]any{"organization": map[string]any{"projectV2": project}}})
-		case strings.Contains(body["query"].(string), "projectItems("):
-			st.Writes = append(st.Writes, "project item")
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"planningStatuses": map[string]any{"nodes": options}}}})
+		case strings.Contains(body["query"].(string), "status { id }"):
+			st.Writes = append(st.Writes, "status read")
 			st.save(g.file)
-			nodes := []any{}
-			if st.ProjectPresent {
-				nodes = append(nodes, map[string]any{
-					"id": "item", "project": map[string]any{"number": 1, "owner": map[string]string{"login": "o"}},
-					"fieldValueByName": map[string]string{"optionId": st.ProjectOption},
-				})
-			}
-			issue := map[string]any{"id": "content", "projectItems": map[string]any{"nodes": nodes}}
-			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": issue}}})
+			issue, _ := st.find(int(n.(float64)))
+			value := map[string]any{"id": "content", "state": strings.ToUpper(issue.State), "status": map[string]string{"id": st.IssueStatusID}}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": value}}})
 		case vars["branch"] != nil:
 			pr := g.pull(st)
 			if pr == nil || vars["pr"] != float64(pr.Number) {
@@ -427,10 +433,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		write := r.Method + " " + route
 		if route == "graphql" {
 			switch query := body["query"].(string); {
-			case strings.Contains(query, "addProjectV2ItemById"):
-				write = "project add"
-			case strings.Contains(query, "updateProjectV2ItemFieldValue"):
-				write = "project update"
+			case strings.Contains(query, "setIssueStatus"):
+				write = "status update"
 			}
 		}
 		st.Writes = append(st.Writes, write)
@@ -445,22 +449,25 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var answer any = map[string]any{}
 		switch {
-		case write == "project add":
+		case write == "status update":
 			vars := body["variables"].(map[string]any)
-			if vars["project"] != "project" || vars["content"] != "content" {
-				apiError(http.StatusUnprocessableEntity, "invalid project add")
+			if vars["issue"] != "content" {
+				apiError(http.StatusUnprocessableEntity, "invalid status update")
 				return
 			}
-			st.ProjectPresent = true
-			answer = map[string]any{"data": map[string]any{"addProjectV2ItemById": map[string]any{"item": map[string]string{"id": "item"}}}}
-		case write == "project update":
-			vars := body["variables"].(map[string]any)
-			if !st.ProjectPresent || vars["project"] != "project" || vars["item"] != "item" || vars["field"] != "status" {
-				apiError(http.StatusUnprocessableEntity, "invalid project update")
-				return
+			st.IssueStatusID = vars["status"].(string)
+			// Like GitHub, a status mutation can change the issue's state.
+			switch st.IssueStatusID {
+			case "option-Done":
+				st.Issue.State, st.Issue.StateReason = "closed", "completed"
+			case "option-Not planned", "option-Duplicate":
+				st.Issue.State, st.Issue.StateReason = "closed", "not_planned"
+			default:
+				if st.Issue.State == "closed" {
+					st.Issue.State, st.Issue.StateReason = "open", "reopened"
+				}
 			}
-			st.ProjectOption = vars["option"].(string)
-			answer = map[string]any{"data": map[string]any{"updateProjectV2ItemFieldValue": map[string]string{"clientMutationId": ""}}}
+			answer = map[string]any{"data": map[string]any{"setIssueStatus": map[string]string{"clientMutationId": ""}}}
 		case r.Method == "POST" && route == "pulls":
 			st.PRBody, _ = body["body"].(string)
 			if st.TrackPR {
@@ -558,6 +565,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			st.update(n, func(i *github.Issue) {
 				if state, ok := body["state"].(string); ok {
 					i.State, i.StateReason = state, body["state_reason"].(string)
+					if n == 7 && state == "closed" {
+						st.IssueStatusID = "option-Done"
+						if i.StateReason == "not_planned" {
+							st.IssueStatusID = "option-Not planned"
+						}
+					}
 				}
 				if text, ok := body["body"].(string); ok {
 					i.Body = text

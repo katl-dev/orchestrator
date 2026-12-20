@@ -229,7 +229,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 		return err
 	}
 	s.log.Info("closing merged issue", "issue", n, "pr", o.pr.Number, "drafts", len(stood))
-	return s.closeIssue(ctx, n)
+	return s.gh.CloseIssue(ctx, n)
 }
 
 // writeDrafts tells an attempt which drafts are in force and how its own

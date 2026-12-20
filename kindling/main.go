@@ -81,7 +81,7 @@ func usage() {
 	os.Exit(2)
 }
 
-// prepare validates the runtime and optional project before opening the store.
+// prepare validates the runtime and optional issue status mapping before opening the store.
 func prepare(ctx context.Context, configPath string, log *slog.Logger) (*control.Kindling, error) {
 	cfg, err := config.Load(configPath, agent.Known())
 	if err != nil {
@@ -110,7 +110,7 @@ func prepare(ctx context.Context, configPath string, log *slog.Logger) (*control
 	}
 	k := control.New(cfg, gh, hs, log)
 	k.CA = runtime.CA
-	if err := k.CheckProject(ctx); err != nil {
+	if err := k.CheckIssueStatus(ctx); err != nil {
 		return nil, err
 	}
 	return k, nil

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
@@ -31,6 +32,8 @@ type Client struct {
 	graphQL *api.GraphQLClient
 	auth    *appTransport
 	log     *slog.Logger
+	// Serialize native display updates with Kindling's own issue closes.
+	issueStatusMu sync.Mutex
 }
 
 // New returns a client for repo, owner/name, signed in as the given App.
@@ -406,6 +409,8 @@ func (c *Client) CloseObsoleteIssue(ctx context.Context, n int) error {
 }
 
 func (c *Client) closeIssue(ctx context.Context, n int, reason string) error {
+	c.issueStatusMu.Lock()
+	defer c.issueStatusMu.Unlock()
 	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"state": "closed", "state_reason": reason})
 	return err
 }

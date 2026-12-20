@@ -51,7 +51,9 @@ func prStage(o observed, act action) string {
 			return "Fixing CI"
 		}
 		return "Fixing findings"
-	case actTriage, actUnblock, actDiagnose, actAssessClosure, actApplyClosure:
+	case actDiagnose:
+		return "Diagnosis"
+	case actTriage, actUnblock, actAssessClosure, actApplyClosure:
 		return "Triage"
 	case actPlan, actPlanStop:
 		return "Planning"
@@ -121,79 +123,107 @@ func boardStatus(stage string) (status, bool) {
 	}
 }
 
-// CheckProject validates the optional display and caches its field for the run.
-func (s *Kindling) CheckProject(ctx context.Context) error {
-	if s.config().Project.Owner == "" {
+// CheckIssueStatus validates the mapping when the preview API is available.
+// An API error only delays the display; a successful lookup with invalid
+// options is a configuration error.
+func (s *Kindling) CheckIssueStatus(ctx context.Context) error {
+	if !s.config().IssueStatus.Enabled() {
 		return nil
 	}
-	permissions, err := s.gh.Permissions(ctx)
+	s.issueStatusMu.Lock()
+	defer s.issueStatusMu.Unlock()
+	if s.issueStatusIDs != nil {
+		return nil
+	}
+	statuses, err := s.gh.PlanningStatuses(ctx)
 	if err != nil {
-		return err
+		s.log.Warn("read issue statuses", "err", err)
+		return nil
 	}
-	if permissions["organization_projects"] != "write" {
-		return fmt.Errorf("project is set but the GitHub App lacks the organization permission Projects: Read and write")
-	}
-	_, err = s.statusField(ctx)
-	return err
-}
-
-func (s *Kindling) statusField(ctx context.Context) (github.ProjectField, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.projectField.ProjectID != "" {
-		return s.projectField, nil
-	}
-	p := s.config().Project
-	field, err := s.gh.ProjectStatusField(ctx, p.Owner, p.Number)
-	if err != nil {
-		return github.ProjectField{}, err
-	}
-	options := p.Status.Options()
+	options := s.config().IssueStatus.Options()
+	ids := make(map[status]string, len(options))
 	for _, key := range slices.Sorted(maps.Keys(options)) {
-		if field.Options[options[key]] == "" {
-			return github.ProjectField{}, fmt.Errorf("project.status.%s: Status option %q does not exist", key, options[key])
+		var match github.PlanningStatus
+		for _, candidate := range statuses {
+			if candidate.Name == options[key] {
+				match = candidate
+				break
+			}
 		}
+		if match.ID == "" {
+			return fmt.Errorf("issue_status.%s: status %q does not exist", key, options[key])
+		}
+		if match.Category.State != "OPEN" {
+			return fmt.Errorf("issue_status.%s: status %q must have an open category", key, options[key])
+		}
+		ids[status(key)] = match.ID
 	}
-	s.projectField = field
-	return field, nil
+	s.issueStatusIDs = ids
+	return nil
 }
 
 func (s *Kindling) showIssueStatus(ctx context.Context, n int, st status) {
-	if s.config().Project.Owner == "" {
+	if !s.config().IssueStatus.Enabled() || st == statusDone {
 		return
 	}
 	if err := s.updateIssueStatus(ctx, n, st); err != nil {
-		s.log.Warn("show issue project status", "issue", n, "err", err)
+		s.log.Warn("show issue status", "issue", n, "err", err)
 	}
 }
 
 func (s *Kindling) updateIssueStatus(ctx context.Context, n int, st status) error {
-	p := s.config().Project
-	field, err := s.statusField(ctx)
-	if err != nil {
+	if err := s.CheckIssueStatus(ctx); err != nil {
 		return err
 	}
-	want := field.Options[p.Status.Options()[string(st)]]
-	item, err := s.gh.ProjectItem(ctx, p.Owner, p.Number, n)
-	if err != nil {
-		return err
-	}
-	if item.ItemID == "" {
-		item.ItemID, err = s.gh.AddProjectItem(ctx, field.ProjectID, item.ContentID)
-		if err != nil {
-			return err
-		}
-	}
-	if item.OptionID == want {
+	s.issueStatusMu.Lock()
+	want := s.issueStatusIDs[st]
+	s.issueStatusMu.Unlock()
+	if want == "" {
 		return nil
 	}
-	return s.gh.SetProjectStatus(ctx, field.ProjectID, item.ItemID, field.FieldID, want)
+	return s.gh.SetIssueStatus(ctx, n, want)
 }
 
-func (s *Kindling) closeIssue(ctx context.Context, n int) error {
-	if err := s.gh.CloseIssue(ctx, n); err != nil {
-		return err
+// hasSlotClaimLocked reports a running job waiting to acquire a slot.
+func (s *Kindling) hasSlotClaimLocked(n int) bool {
+	return slices.ContainsFunc(s.claims, func(c *claim) bool {
+		return c.n == n && c.ctx.Err() == nil
+	})
+}
+
+func (s *Kindling) showIssueStage(ctx context.Context, n int, stage string, waiting bool) {
+	if waiting {
+		stage = "Blocked"
 	}
-	s.showIssueStatus(ctx, n, statusDone)
-	return nil
+	if st, ok := boardStatus(stage); ok {
+		s.showIssueStatus(ctx, n, st)
+	}
+}
+
+// A running job cannot be reconciled for work, but its display can be repaired
+// from its admitted stage and current slot claim. Read holds afresh.
+func (s *Kindling) showRunningIssueStage(ctx context.Context, n int, stage string) {
+	if !s.config().IssueStatus.Enabled() {
+		return
+	}
+	issue, err := s.gh.Issue(ctx, n)
+	if err != nil {
+		s.log.Warn("observe running issue for status", "issue", n, "err", err)
+		return
+	}
+	if issue.State != "open" || issue.HasLabel(labelActionNeeded) || !s.selects(issue) {
+		return
+	}
+	pr, err := s.gh.PRForBranch(ctx, branchName(n))
+	if err != nil {
+		s.log.Warn("observe running pull request for status", "issue", n, "err", err)
+		return
+	}
+	if held(issue, pr) {
+		return
+	}
+	s.mu.Lock()
+	waiting := s.hasSlotClaimLocked(n)
+	s.mu.Unlock()
+	s.showIssueStage(ctx, n, stage, waiting)
 }

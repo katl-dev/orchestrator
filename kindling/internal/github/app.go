@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -117,7 +116,6 @@ type appTransport struct {
 	installation int64
 	token        string
 	expires      time.Time
-	permissions  map[string]string
 }
 
 // Deliberate duplication: controlplane/github/app.go signs the same JWT.
@@ -147,16 +145,6 @@ func (c *Client) Token(ctx context.Context) (string, error) {
 	return c.auth.installationToken(ctx, false)
 }
 
-// Permissions returns the current installation token's granted permissions.
-func (c *Client) Permissions(ctx context.Context) (map[string]string, error) {
-	if _, err := c.Token(ctx); err != nil {
-		return nil, err
-	}
-	c.auth.mu.Lock()
-	defer c.auth.mu.Unlock()
-	return maps.Clone(c.auth.permissions), nil
-}
-
 func (a *appTransport) installationToken(ctx context.Context, force bool) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -184,9 +172,8 @@ func (a *appTransport) installationToken(ctx context.Context, force bool) (strin
 		return "", err
 	}
 	var mint struct {
-		Token       string
-		Expires     time.Time         `json:"expires_at"`
-		Permissions map[string]string `json:"permissions"`
+		Token   string
+		Expires time.Time `json:"expires_at"`
 	}
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", a.installation)
 	// The cached token and expiry record a successful mint. If the response
@@ -197,7 +184,7 @@ func (a *appTransport) installationToken(ctx context.Context, force bool) (strin
 	if mint.Token == "" || !mint.Expires.After(a.now()) {
 		return "", errors.New("GitHub returned an unusable installation token")
 	}
-	a.token, a.expires, a.permissions = mint.Token, mint.Expires, mint.Permissions
+	a.token, a.expires = mint.Token, mint.Expires
 	return a.token, nil
 }
 
