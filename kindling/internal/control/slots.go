@@ -229,3 +229,9 @@ var (
 	errSlotInterrupted   = errors.New("slot needed by a p0 issue")
 	errSwitchInterrupted = errors.New("kindling is switching to a newer build mid-turn")
 )
+
+// interruptedCause alone classifies a cancel cause as a resumable interruption
+// rather than a failure. Add new resumable interruption causes here.
+func interruptedCause(err error) bool {
+	return errors.Is(err, errSlotInterrupted) || errors.Is(err, errSwitchInterrupted)
+}

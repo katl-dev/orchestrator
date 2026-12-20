@@ -96,7 +96,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
-		if !errors.Is(err, errSlotInterrupted) && !errors.Is(err, errSwitchInterrupted) {
+		if !interruptedCause(err) {
 			if err == nil {
 				result := run.result
 				if run.outcome != "" {
@@ -273,7 +273,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	cmd, args, err := box.Command(runCtx, l.Argv)
 	if err != nil {
 		s.endTurn(n)
-		if cause := context.Cause(child); errors.Is(cause, errSlotInterrupted) || errors.Is(cause, errSwitchInterrupted) {
+		if cause := context.Cause(child); interruptedCause(cause) {
 			return agentRun{}, cause
 		}
 		return agentRun{}, err
@@ -361,7 +361,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	switch {
 	case ctx.Err() != nil:
 		return run, ctx.Err()
-	case errors.Is(cause, errSlotInterrupted), errors.Is(cause, errSwitchInterrupted):
+	case interruptedCause(cause):
 		if !completed {
 			return run, cause
 		}
