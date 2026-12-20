@@ -62,6 +62,7 @@ design = ["kind/design"]            # at least one
 spike = ["kind/spike"]              # at least one
 epic = ["kind/epic"]                # absent means empty; the issue type Epic decides either way
 bug = ["bug"]                       # a defect in merged code; at least one; not a kind
+user_facing = []                    # on the issue or pull request, requires a journey. Absent means none
 area_prefix = "area/"               # every label with this prefix is an area
 exclude = []                        # labels that leave an issue unselected; absent means none
 
