@@ -107,14 +107,15 @@ label = "risk"
 documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
 
 # What the target's labels mean (issues.md, Labels). This example shows this
-# repository's labels; a target lists its own, so none is relabelled. A filed
-# issue gets the first label of a list.
+# repository's labels. A target lists its own. A filed issue gets the first
+# label of its kind or the first bug label for a defect.
 [labels]
 task = ["kind/task"]                # absent means empty; an issue with no kind label is a task
 design = ["kind/design"]            # at least one
 spike = ["kind/spike"]              # at least one
 epic = ["kind/epic"]                # absent means empty; the issue type Epic decides either way
 bug = ["bug"]                       # a defect in merged code; at least one; not a kind
+user_facing = []                    # on the issue or pull request, requires a journey. Absent means none
 area_prefix = "area/"               # every label with this prefix is an area
 exclude = []                        # labels that leave an issue unselected; absent means none
 
@@ -315,7 +316,9 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 
 ### Intake and queue data
 
-`[labels]` names the target's labels for each kind, for a defect, for areas by prefix, and for exclusion. It is all the orchestrator knows of the names of the labels that describe the work: no code and no design fixes one, and what each meaning does, what an issue with no kind is taken to be and what the control loop writes are in [issues.md](issues.md#labels). The table has no defaults beyond those the schema's comments give, the empty task, epic and excluded lists, because a default name would be one target's name made every target's.
+`[labels]` names the target's labels for each kind, for a defect, for user-facing work, for areas by prefix, and for exclusion. [Labels](issues.md#labels) defines each meaning and what the control loop writes. The task, epic, user-facing and excluded lists default to empty because a default name would be one target's name made every target's.
+
+`user_facing` lists alternative names for the same mark. Each must be non-empty and distinct under case folding from the others, from every other listed label including the pull request priority labels, and from `journeys.passed_label`, a CI gate's label, `risk.label` and `work.ready_label`. None may start with the area prefix or the [tool prefix](issues.md#labels). In particular, a label written to report a pass or start CI cannot itself request a journey.
 
 `[priority]` names the single-select issue field that holds an issue's priority and its options, highest first ([issues.md](issues.md#priority)). `field` and `options` are required, for the reason `[labels]` has no default names. No option may be empty or listed twice. `found_work` names the option for found work whose result gives no priority ([releases.md](releases.md#found-work)). It may not be the first option, since only the maintainer gives found work the top priority; absent, it is the last option, and a target with a single option files found work with none. `pull_request_labels` is either absent or holds exactly one label for each option, and each follows the rules for a label in `[labels]`: it is in no other list and does not begin with the area prefix. There is no key that lists priority labels for issues, so a configuration that has one is refused like any with an unknown key.
 
