@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 func TestParseSchemaExample(t *testing.T) {
@@ -36,12 +38,18 @@ func TestParseSchemaExample(t *testing.T) {
 		Spike:      []string{"kind/spike"},
 		Epic:       []string{"kind/epic"},
 		Bug:        []string{"bug"},
-		Priorities: []string{"priority/p0", "priority/p1", "priority/p2"},
 		AreaPrefix: "area/",
 		Exclude:    []string{},
 	}
 	if !reflect.DeepEqual(cfg.Labels, wantLabels) {
 		t.Errorf("labels = %+v, want %+v", cfg.Labels, wantLabels)
+	}
+	wantPriority := issues.Priority{
+		Field: "Priority", Options: []string{"p0", "p1", "p2", "p3"}, FoundWork: "p2",
+		PullRequestLabels: []string{"priority/p0", "priority/p1", "priority/p2", "priority/p3"},
+	}
+	if !reflect.DeepEqual(cfg.Priority, wantPriority) {
+		t.Errorf("priority = %+v, want %+v", cfg.Priority, wantPriority)
 	}
 	if !cfg.Gates["vmtest"].Host || cfg.Gates["unit"].Host || !cfg.Journeys.BuildHost {
 		t.Errorf("host markers = vmtest %v, unit %v, build_host %v; want true, false, true",
@@ -124,17 +132,19 @@ func TestParseWorkDefaults(t *testing.T) {
 	}
 }
 
-const validBase = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+const (
+	validBase     = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	validPriority = "[priority]\nfield = \"Priority\"\noptions = [\"p0\", \"p1\"]\n"
+)
 
 func labelsTable(lines ...string) string {
-	return validBase + "[labels]\n" + strings.Join(lines, "\n") + "\n"
+	return validBase + validPriority + "[labels]\n" + strings.Join(lines, "\n") + "\n"
 }
 
 var validLabels = []string{
 	"design = [\"kind/design\"]",
 	"spike = [\"kind/spike\"]",
 	"bug = [\"bug\"]",
-	"priorities = [\"p0\", \"p1\"]",
 	"area_prefix = \"area/\"",
 }
 
@@ -179,11 +189,9 @@ func TestParseRejectsInvalidLabels(t *testing.T) {
 		{"empty design", withLabels("design", "design = []"), "labels.design"},
 		{"absent spike", withLabels("spike", ""), "labels.spike"},
 		{"empty bug", withLabels("bug", "bug = []"), "labels.bug"},
-		{"absent priorities", withLabels("priorities", ""), "labels.priorities"},
 		{"empty area prefix", withLabels("area_prefix", "area_prefix = \"\""), "labels.area_prefix"},
 		{"absent area prefix", withLabels("area_prefix", ""), "labels.area_prefix"},
 		{"label in two lists", withLabels("bug", "bug = [\"bug\"]", "task = [\"bug\"]"), "labels.bug"},
-		{"label twice in one list", withLabels("priorities", "priorities = [\"p0\", \"p0\"]"), "labels.priorities"},
 		{"excluded kind label", withLabels("bug", "bug = [\"bug\"]", "exclude = [\"kind/spike\"]"), "labels.exclude"},
 		{"label in two lists by case", withLabels("bug", "bug = [\"bug\"]", "task = [\"Bug\"]"), "labels.bug"},
 		{"kind in two lists by Unicode fold", withLabels("design", `design = ["kind/design"]`, `task = ["kind/deſign"]`), "labels.design"},
@@ -208,7 +216,7 @@ func TestParseRejectsInvalidLabels(t *testing.T) {
 func TestParseWithoutHostKeysKeepsSandbox(t *testing.T) {
 	cfg, err := Parse([]byte("[commands]\ncheck = [\"c\"]\ntimeout = \"1m\"\n" +
 		"[gates.a]\ncommand = [\"a\"]\ntimeout = \"1m\"\n[gates.b]\ncommand = [\"b\"]\ntimeout = \"1m\"\n" +
-		"[journeys]\nbuild = [\"build\"]\n[labels]\n" + strings.Join(validLabels, "\n")))
+		"[journeys]\nbuild = [\"build\"]\n[labels]\n" + strings.Join(validLabels, "\n") + "\n" + validPriority))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +501,7 @@ func TestParseRejectsInvalidGateForms(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const want = "gates.g.host belongs to a runner gate"
-			input := head + tt.gate + "[labels]\n" + strings.Join(validLabels, "\n")
+			input := head + tt.gate + "[labels]\n" + strings.Join(validLabels, "\n") + "\n" + validPriority
 			if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Parse error = %v, want an error containing %q", err, want)
 			}
@@ -872,5 +880,52 @@ func TestParseEnvironmentDevicePaths(t *testing.T) {
 		} else if err == nil || !strings.Contains(err.Error(), "environment.paths") {
 			t.Errorf("parse %q = %v, want configuration error", path, err)
 		}
+	}
+}
+
+// Reject accepting the former label key or an incomplete or ambiguous priority
+// configuration, including ambiguous display labels.
+func TestParseRejectsInvalidPriority(t *testing.T) {
+	base := validBase + "[labels]\n" + strings.Join(validLabels, "\n") + "\n"
+	for _, tt := range []struct {
+		name, input, want string
+	}{
+		{"legacy key", "priorities = [\"p0\"]\n" + validPriority, "labels.priorities"},
+		{"missing table", "", "priority.field"},
+		{"missing field", "[priority]\noptions = [\"p0\"]\n", "priority.field"},
+		{"missing options", "[priority]\nfield = \"Priority\"\n", "priority.options"},
+		{"empty options", "[priority]\nfield = \"Priority\"\noptions = []\n", "priority.options"},
+		{"empty option", "[priority]\nfield = \"Priority\"\noptions = [\"p0\", \"\"]\n", "priority.options"},
+		{"repeated option", "[priority]\nfield = \"Priority\"\noptions = [\"p0\", \"P0\"]\n", "priority.options"},
+		{"top found work", validPriority + "found_work = \"P0\"\n", "priority.found_work"},
+		{"unknown found work", validPriority + "found_work = \"p2\"\n", "priority.found_work"},
+		{"empty found work", validPriority + "found_work = \"\"\n", "priority.found_work"},
+		{"too few display labels", validPriority + "pull_request_labels = [\"p0\"]\n", "priority.pull_request_labels"},
+		{"empty display list", validPriority + "pull_request_labels = []\n", "priority.pull_request_labels"},
+		{"too many display labels", validPriority + "pull_request_labels = [\"p0\", \"p1\", \"p2\"]\n", "priority.pull_request_labels"},
+		{"overlapping labels", validPriority + "pull_request_labels = [\"BUG\", \"p1\"]\n", "priority.pull_request_labels"},
+		{"area label", validPriority + "pull_request_labels = [\"AREA/p0\", \"p1\"]\n", "priority.pull_request_labels"},
+		{"repeated display label", validPriority + "pull_request_labels = [\"p0\", \"P0\"]\n", "priority.pull_request_labels"},
+		{"empty display label", validPriority + "pull_request_labels = [\"\", \"p1\"]\n", "priority.pull_request_labels"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Parse([]byte(base + tt.input)); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Parse error = %v, want %s", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCloneDoesNotSharePriorityConfiguration(t *testing.T) {
+	cfg, err := Parse([]byte(labelsTable(validLabels...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Priority.PullRequestLabels = []string{"p0", "p1"}
+	clone := cfg.Clone()
+	clone.Priority.Options[0] = "changed"
+	clone.Priority.PullRequestLabels[0] = "changed"
+	if cfg.Priority.Options[0] != "p0" || cfg.Priority.PullRequestLabels[0] != "p0" {
+		t.Fatalf("clone changed original priority = %+v", cfg.Priority)
 	}
 }

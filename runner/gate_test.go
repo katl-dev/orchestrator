@@ -58,11 +58,13 @@ timeout = "30s"
 [environment]
 shell = "default"
 paths = ["/dev/null"]
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 [gates."vm/boot"]
 command = ["/bin/sh", "-ec", %q]

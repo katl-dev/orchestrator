@@ -24,6 +24,7 @@ const (
 
 type issueSource interface {
 	OpenIssues() []github.Issue
+	IssueFields() ([]issues.SingleSelectField, bool)
 	Issue(context.Context, int) (github.Issue, error)
 	RefreshIssue(context.Context, int) (github.Issue, error)
 	InvalidateIssue(int)
@@ -68,8 +69,9 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	if progress.After > 0 {
 		after = min(after, progress.After)
 	}
+	_, priorityErr := cfg.Priority.CheckFields(r.source.IssueFields())
 	if record.Issue.ObjectID == 0 {
-		return after, watchErr
+		return after, errors.Join(watchErr, priorityErr)
 	}
 
 	open := r.source.OpenIssues()
@@ -79,9 +81,9 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 		strayAfter, strayErr = r.retireStrays(ctx, &record, now, seen, open, app)
 		after = min(after, strayAfter)
 	}
-	cleanupErr := errors.Join(watchErr, strayErr)
+	cleanupErr := errors.Join(watchErr, strayErr, priorityErr)
 	allowed, err := controlAllowsWork(ctx, r.store, r.source, r.github.ReopenIssue, r.admitter.TrustedAccount)
-	if err != nil || !allowed {
+	if err != nil || !allowed || priorityErr != nil {
 		return after, errors.Join(cleanupErr, err)
 	}
 	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, open, record, app))
@@ -93,7 +95,7 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 	order := controlplane.OrderInput{
 		Open:        make([]controlplane.OrderIssue, 0, len(open)),
 		BlockedBy:   make(map[int][]int),
-		TopPriority: cfg.Labels.TopPriority(),
+		TopPriority: cfg.Priority.TopRank(),
 	}
 	foreignBlockers := make(map[int]bool)
 	var milestone int
@@ -126,7 +128,8 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		}
 		labels := slices.Collect(maps.Keys(issue.Labels))
 		facts := cfg.Labels.Read(labels, issue.Type)
-		selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && facts.Priority > 0))
+		priority := cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field])
+		selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && priority > 0))
 		skipped := slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, skipLabel) })
 		var blockers []int
 		for _, ref := range issue.BlockedBy {
@@ -139,9 +142,9 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		scopeIssues = append(scopeIssues, issues.ScopeIssue{
 			Number: issue.Number, Milestone: issue.Milestone.Number, Selected: selected,
 			Admitted: admitted, Skipped: skipped, InFlight: item.Revision != 0,
-			TopPriority: facts.Priority > 0 && facts.Priority == order.TopPriority, Blockers: blockers,
+			TopPriority: priority > 0 && priority == order.TopPriority, Blockers: blockers,
 		})
-		order.Open = append(order.Open, controlplane.OrderIssue{Number: issue.Number, Priority: facts.Priority, Selected: selected})
+		order.Open = append(order.Open, controlplane.OrderIssue{Number: issue.Number, Priority: priority, Selected: selected})
 		if len(blockers) != 0 {
 			order.BlockedBy[issue.Number] = blockers
 		}

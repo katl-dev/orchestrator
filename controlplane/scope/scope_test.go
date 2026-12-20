@@ -5,12 +5,14 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 const repository = "o/r"
@@ -20,16 +22,21 @@ check = ["test"]
 timeout = "1m"
 [work]
 ready_label = "vouched"
+[priority]
+field = "Urgency"
+options = ["p0", "p1", "p2", "p3"]
+pull_request_labels = ["priority/p0", "priority/p1", "priority/p2", "priority/p3"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0", "p1"]
 area_prefix = "area/"
 exclude = ["excluded"]
 `
 
 type fakeSource struct {
+	fields      []issues.SingleSelectField
+	fieldsRead  bool
 	open        []github.Issue
 	byNumber    map[int]github.Issue
 	readErrors  map[int]error
@@ -39,6 +46,14 @@ type fakeSource struct {
 }
 
 func (f *fakeSource) OpenIssues() []github.Issue { return f.open }
+
+func (f *fakeSource) IssueFields() ([]issues.SingleSelectField, bool) {
+	return f.fields, f.fieldsRead
+}
+
+func completeFields() []issues.SingleSelectField {
+	return []issues.SingleSelectField{{Name: "Urgency", Options: []string{"p3", "P2", "p1", "p0", "other"}}}
+}
 
 func (f *fakeSource) Issue(_ context.Context, n int) (github.Issue, error) {
 	f.reads = append(f.reads, n)
@@ -121,6 +136,7 @@ func configuredStore(t *testing.T, extra string) *controlplane.Store {
 }
 
 func setupScope(store *controlplane.Store, source *fakeSource, admitter *fakeAdmitter) reconciler {
+	source.fields, source.fieldsRead = completeFields(), true
 	if source.byNumber == nil {
 		source.byNumber = make(map[int]github.Issue)
 	}
@@ -236,7 +252,7 @@ func TestScopeAdmitsTopPriorityFirst(t *testing.T) {
 	store := recordedStore(t, "")
 	source := &fakeSource{open: []github.Issue{
 		{Number: 3},
-		{Number: 9, Labels: map[string]github.Attribution{"p0": {}}},
+		{Number: 9, FieldValues: map[string]string{"Urgency": "p0"}},
 	}}
 	r := setupScope(store, source, &fakeAdmitter{})
 	controller, err := newController(store, source, r.admitter, r.github, r.now)
@@ -278,7 +294,7 @@ func TestScopeAdmitsTopPriorityFirst(t *testing.T) {
 func TestScopeRequiresBothAdmissionChecks(t *testing.T) {
 	store := recordedStore(t, "")
 	source := &fakeSource{open: []github.Issue{
-		{Number: 1, Labels: map[string]github.Attribution{"p0": {}}}, {Number: 2}, {Number: 3}, {Number: 4},
+		{Number: 1, FieldValues: map[string]string{"Urgency": "p0"}}, {Number: 2}, {Number: 3}, {Number: 4},
 	}}
 	refreshErr := errors.New("refresh failed")
 	admitter := &fakeAdmitter{
@@ -335,5 +351,100 @@ func TestScopeAwaitsTarget(t *testing.T) {
 	pass(t, reconciler{store: store})
 	if got := events(t, store); len(got) != 0 {
 		t.Fatalf("admitted without a target configuration: %+v", got)
+	}
+}
+
+// Reject ranking by labels, assuming unknown options are faults, dropping
+// the lowest priority, or failing to pass a waiting issue's rank to WorkOrder.
+func TestScopeRanksFieldPriorities(t *testing.T) {
+	store := recordedStore(t, "")
+	source := &fakeSource{open: []github.Issue{
+		{Number: 1, Labels: map[string]github.Attribution{"priority/p0": {}}},
+		{Number: 2, FieldValues: map[string]string{"Urgency": "other"}},
+		{Number: 3, Labels: map[string]github.Attribution{"design": {}, "priority/p0": {}}},
+		{Number: 4, Labels: map[string]github.Attribution{"design": {}}, FieldValues: map[string]string{"Urgency": "p3"}},
+		{Number: 5, FieldValues: map[string]string{"Urgency": "p3"}, BlockedBy: []github.IssueRef{{Number: 8, Repository: repository}}},
+		{Number: 6, FieldValues: map[string]string{"Urgency": "p2"}},
+		{Number: 7, FieldValues: map[string]string{"Urgency": "P1"}, Labels: map[string]github.Attribution{"priority/p0": {}}},
+		{Number: 8},
+		{Number: 9, FieldValues: map[string]string{"Urgency": "p0"}},
+	}}
+	pass(t, setupScope(store, source, &fakeAdmitter{}))
+	var got []string
+	for _, event := range events(t, store) {
+		got = append(got, event.ResourceID)
+	}
+	want := []string{"9", "7", "6", "8", "4", "1", "2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("admission order = %v, want %v", got, want)
+	}
+}
+
+// Reject treating an unread or incomplete field list as an empty priority on
+// every issue. Admission resumes when the configured field is whole again.
+func TestScopeRequiresCompletePriorityField(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields []issues.SingleSelectField
+		read   bool
+		fault  string
+	}{
+		{name: "unread", fault: "have not been read"},
+		{name: "missing field", read: true, fields: []issues.SingleSelectField{}, fault: "missing from repository single-select fields"},
+		{name: "missing option", read: true, fields: []issues.SingleSelectField{{Name: "Urgency", Options: []string{"p0", "p1", "p2"}}}, fault: "missing configured option \"p3\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := recordedStore(t, "")
+			source := &fakeSource{open: []github.Issue{{Number: 1}}}
+			r := setupScope(store, source, &fakeAdmitter{})
+			pass(t, r)
+			source.open = append(source.open, github.Issue{Number: 2, FieldValues: map[string]string{"Urgency": "p0"}})
+			source.fields, source.fieldsRead = tc.fields, tc.read
+			_, err := r.reconcile(t.Context(), controlplane.ScopeKey)
+			if err == nil || !strings.Contains(err.Error(), "Urgency") || !strings.Contains(err.Error(), tc.fault) {
+				t.Fatalf("reconcile error = %v, want priority fault %q", err, tc.fault)
+			}
+			if workItem(t, store, 1).Revision != 1 || workItem(t, store, 2).Revision != 0 {
+				t.Fatal("priority fault changed admitted work or allowed new admission")
+			}
+			source.fields, source.fieldsRead = completeFields(), true
+			pass(t, r)
+			if workItem(t, store, 2).Revision != 1 {
+				t.Fatal("admission did not resume after field recovery")
+			}
+		})
+	}
+}
+
+// Reject blocking the control issue's own maintenance on priority data.
+func TestScopeMaintainsControlIssueDuringPriorityFault(t *testing.T) {
+	now := testNow
+	r, api := freshScope(t, &now)
+	api.source.fields, api.source.fieldsRead = nil, false
+	if _, err := r.reconcile(t.Context(), controlplane.ScopeKey); err == nil || !strings.Contains(err.Error(), "have not been read") {
+		t.Fatalf("reconcile error = %v, want unread field fault", err)
+	}
+	if len(api.created) != 1 || workItem(t, r.store, 1).Revision != 0 {
+		t.Fatal("priority fault prevented keeping the control issue or allowed admission")
+	}
+}
+
+// Reject letting a priority label or a lower field option admit work outside
+// the named milestone under the top-priority exception.
+func TestScopeAdmitsTopFieldPriorityOutsideMilestone(t *testing.T) {
+	store := recordedStore(t, "[scope]\nmilestone = \"next\"\n")
+	source := &fakeSource{open: []github.Issue{
+		{Number: 1, Milestone: github.Milestone{Number: 10, Title: "next"}},
+		{Number: 2, Labels: map[string]github.Attribution{"priority/p0": {}}},
+		{Number: 3, FieldValues: map[string]string{"Urgency": "p1"}, Labels: map[string]github.Attribution{"priority/p0": {}}},
+		{Number: 4, FieldValues: map[string]string{"Urgency": "p0"}},
+	}}
+	pass(t, setupScope(store, source, &fakeAdmitter{}))
+	var got []string
+	for _, event := range events(t, store) {
+		got = append(got, event.ResourceID)
+	}
+	if !slices.Equal(got, []string{"4", "1"}) {
+		t.Fatalf("admitted = %v, want only top priority #4 and milestone issue #1", got)
 	}
 }

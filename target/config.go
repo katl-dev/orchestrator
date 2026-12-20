@@ -33,6 +33,7 @@ type Config struct {
 	Risk        Risk                `toml:"risk"`
 	Paths       map[string][]string `toml:"paths"`
 	Labels      Labels              `toml:"labels"`
+	Priority    issues.Priority     `toml:"priority"`
 	Intake      issues.Config       `toml:"intake"`
 	Scope       Scope               `toml:"scope"`
 	Work        Work                `toml:"work"`
@@ -395,6 +396,9 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 	if err := cfg.validateLabels(); err != nil {
 		return err
 	}
+	if err := cfg.validatePriority(metadata); err != nil {
+		return err
+	}
 	return cfg.Work.validate()
 }
 
@@ -411,7 +415,7 @@ func (cfg Config) validateLabels() error {
 		{"labels.spike", l.Spike, true},
 		{"labels.epic", l.Epic, false},
 		{"labels.bug", l.Bug, true},
-		{"labels.priorities", l.Priorities, true},
+		{"priority.pull_request_labels", cfg.Priority.PullRequestLabels, false},
 		{"labels.exclude", l.Exclude, false},
 	}
 	for _, list := range lists {
@@ -443,6 +447,36 @@ func (cfg Config) validateLabels() error {
 			}
 			seen = append(seen, configuredLabel{name: label, key: list.key})
 		}
+	}
+	return nil
+}
+
+func (cfg Config) validatePriority(metadata toml.MetaData) error {
+	p := cfg.Priority
+	if p.Field == "" {
+		return fmt.Errorf("priority.field must not be empty")
+	}
+	if len(p.Options) == 0 {
+		return fmt.Errorf("priority.options must list at least one option")
+	}
+	for i, option := range p.Options {
+		if option == "" {
+			return fmt.Errorf("priority.options must not list an empty option")
+		}
+		for _, previous := range p.Options[:i] {
+			if issues.SameLabel(option, previous) {
+				return fmt.Errorf("priority.options repeats option %q", option)
+			}
+		}
+	}
+	if metadata.IsDefined("priority", "found_work") {
+		rank := p.Rank(p.FoundWork)
+		if rank == 0 || rank == p.TopRank() {
+			return fmt.Errorf("priority.found_work must name a configured option below the top priority")
+		}
+	}
+	if metadata.IsDefined("priority", "pull_request_labels") && len(p.PullRequestLabels) != len(p.Options) {
+		return fmt.Errorf("priority.pull_request_labels must list one label per priority option")
 	}
 	return nil
 }
@@ -657,7 +691,8 @@ func (cfg Config) Clone() Config {
 	cfg.Labels.Spike = slices.Clone(cfg.Labels.Spike)
 	cfg.Labels.Epic = slices.Clone(cfg.Labels.Epic)
 	cfg.Labels.Bug = slices.Clone(cfg.Labels.Bug)
-	cfg.Labels.Priorities = slices.Clone(cfg.Labels.Priorities)
+	cfg.Priority.Options = slices.Clone(cfg.Priority.Options)
+	cfg.Priority.PullRequestLabels = slices.Clone(cfg.Priority.PullRequestLabels)
 	cfg.Labels.Exclude = slices.Clone(cfg.Labels.Exclude)
 	cfg.Release = cfg.Release.clone()
 	return cfg

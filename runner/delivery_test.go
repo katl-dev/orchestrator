@@ -185,11 +185,13 @@ check = ["/bin/sh", "-c", %q]
 timeout = "10s"
 [environment]
 shell = "default"
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 [check]
 flakes = "flakes.txt"

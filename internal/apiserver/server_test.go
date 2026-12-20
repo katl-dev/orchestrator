@@ -151,7 +151,7 @@ func testSyncStore(t *testing.T) *controlplane.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config"); err != nil {
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[priority]\nfield = \"Priority\"\noptions = [\"p0\"]\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\narea_prefix = \"area/\"\n"), "config"); err != nil {
 		t.Fatal(err)
 	}
 	return store
@@ -255,11 +255,13 @@ check = ["check"]
 timeout = "1m500ms"
 [check]
 flakes = "dev/flakes.txt"
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 `)
 	if err := store.RecordTarget(data, "config-head"); err != nil {
@@ -326,7 +328,7 @@ func TestSyncMarksHostOperations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := testSyncStore(t)
-			if err := store.RecordTarget([]byte(tc.config+"[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config-head"); err != nil {
+			if err := store.RecordTarget([]byte(tc.config+"[priority]\nfield = \"Priority\"\noptions = [\"p0\"]\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\narea_prefix = \"area/\"\n"), "config-head"); err != nil {
 				t.Fatal(err)
 			}
 			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{WorldHold: worldHold})

@@ -11,7 +11,6 @@ var testLabels = Labels{
 	Spike:      []string{"kind/spike", "investigation"},
 	Epic:       []string{"kind/epic", "deliverable"},
 	Bug:        []string{"regression", "bug"},
-	Priorities: []string{"priority/p0", "priority/p1", "priority/p2"},
 	AreaPrefix: "area/",
 	Exclude:    []string{"declined", "deferred"},
 }
@@ -33,22 +32,6 @@ func TestReadLabelKindPrecedence(t *testing.T) {
 				t.Errorf("kind = %q, want %q", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestReadLabelPriority(t *testing.T) {
-	unlabelled := testLabels.Read(nil, "")
-	if unlabelled.Kind != "task" || unlabelled.Priority != 0 {
-		t.Errorf("unlabelled issue = %+v, want task with no priority", unlabelled)
-	}
-	if got := testLabels.Read([]string{"priority/p2"}, "").Priority; got != 1 || got <= unlabelled.Priority {
-		t.Errorf("lowest priority = %d, want 1, ahead of the unlabelled issue", got)
-	}
-	if got := testLabels.TopPriority(); got != 3 {
-		t.Errorf("top priority = %d, want 3", got)
-	}
-	if got := testLabels.Read([]string{"priority/p2", "PRIORITY/P0"}, "").Priority; got != testLabels.TopPriority() {
-		t.Errorf("issue carrying bottom then top priority = %d, want top priority", got)
 	}
 }
 
@@ -90,23 +73,6 @@ func TestKindLabels(t *testing.T) {
 	for _, kind := range []string{"task", "epic"} {
 		if add, remove := config.KindLabels(kind, false, nil); len(add)+len(remove) != 0 {
 			t.Errorf("unconfigured %s label changes = +%v -%v, want none", kind, add, remove)
-		}
-	}
-}
-
-func TestSetPriority(t *testing.T) {
-	add, remove, err := testLabels.SetPriority(2, []string{"priority/p0", "area/runner", "PRIORITY/P2"})
-	if err != nil || !slices.Equal(add, []string{"priority/p1"}) || !slices.Equal(remove, []string{"priority/p0", "PRIORITY/P2"}) {
-		t.Errorf("replace priorities = +%v -%v, %v, want second added and both other priorities removed", add, remove, err)
-	}
-	add, remove, err = testLabels.SetPriority(2, []string{"PRIORITY/P1", "area/runner"})
-	if err != nil || len(add)+len(remove) != 0 {
-		t.Errorf("repeat priority = +%v -%v, %v, want no changes", add, remove, err)
-	}
-	for _, position := range []int{0, 4} {
-		add, remove, err := testLabels.SetPriority(position, []string{"priority/p0"})
-		if err == nil || len(add)+len(remove) != 0 {
-			t.Errorf("priority position %d = +%v -%v, %v, want an error with no changes", position, add, remove, err)
 		}
 	}
 }

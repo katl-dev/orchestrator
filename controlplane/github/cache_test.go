@@ -180,11 +180,13 @@ func TestResyncRecordsTargetConfiguration(t *testing.T) {
 	const config = `[commands]
 check = ["check"]
 timeout = "1m"
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 [scope]
 milestone = %q
