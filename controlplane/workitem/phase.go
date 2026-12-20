@@ -75,6 +75,7 @@ type Facts struct {
 	releasedStops                   []string
 	activeStopHolds                 []string
 	lastRelease                     time.Time
+	journeyRequestGeneration        int64
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	Replan                                     Replan
@@ -104,7 +105,9 @@ func Compute(f Facts) (Phase, int) {
 		return Ready, 3
 	case f.PR != nil && f.PR.Closed && stop.phase == "":
 		return Ready, 4
-	case f.UnackedResult || slices.ContainsFunc(f.Attempts, busy):
+	case f.UnackedResult || slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
+		return a.JourneyRequestGeneration == 0 && busy(a)
+	}):
 		return AtWork, 5
 	case f.Unanswered:
 		return WaitAnswer, 6

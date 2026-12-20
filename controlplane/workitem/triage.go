@@ -138,7 +138,7 @@ func appliedAuthor(a controlplane.AttemptRecord) bool {
 
 func (f Facts) latestAuthor() (latest controlplane.AttemptRecord) {
 	for _, a := range f.Attempts {
-		if appliedAuthor(a) && a.Generation > latest.Generation {
+		if a.JourneyRequestGeneration == f.journeyRequestGeneration && appliedAuthor(a) && a.Generation > latest.Generation {
 			latest = a
 		}
 	}
@@ -199,6 +199,9 @@ func (f Facts) plannerFirstStop(before int64) workStop {
 		if a.Generation >= before {
 			continue
 		}
+		if a.JourneyRequestGeneration != f.journeyRequestGeneration {
+			continue
+		}
 		if a.Role == triager && a.EnvironmentError == "" {
 			break
 		}
@@ -237,7 +240,7 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 	}
 	if stop.phase == ToTriage || stop.phase == ToPlan {
 		for _, a := range f.Attempts {
-			if a.Role != triager || a.Generation <= generation || a.EnvironmentError != "" {
+			if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Role != triager || a.Generation <= generation || a.EnvironmentError != "" {
 				continue
 			}
 			stop.phase = ToTriage
@@ -257,7 +260,7 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 			if a.Generation <= plannerAfter {
 				break
 			}
-			if a.Role != planner || a.EnvironmentError != "" {
+			if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Role != planner || a.EnvironmentError != "" {
 				continue
 			}
 			if !failed(a) {
@@ -399,6 +402,21 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 		}
 	}
 	return wait, stepErr
+}
+
+// keepStopHold holds a stop that a journey request answers to, without
+// polling other holds. A repeat call with the same stop finds the same hold
+// record, so it is safe across requeues and restarts.
+func (r reconciler) keepStopHold(ctx context.Context, key controlplane.Key, issue int, stop workStop, wait time.Duration, watchErr error) (time.Duration, error) {
+	state, next, err := r.decisions.Hold(ctx, stop.holdRequest(issue))
+	if next > 0 && (wait == 0 || next < wait) {
+		wait = next
+	}
+	if err == nil && state == decisions.Released {
+		r.issues.InvalidateIssue(issue)
+		r.store.Requeue(key)
+	}
+	return wait, errors.Join(watchErr, err)
 }
 
 var maintainerReasons = map[string]string{

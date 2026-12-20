@@ -39,11 +39,13 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		return brief.String(), true, nil
 	}
 	if role == planner || role == implementer || role == debugger {
-		if item.JourneyRequired {
-			brief.WriteString("\nThis change is user-facing. A journey is required.\n")
-		} else {
-			brief.WriteString("\nThis change has no recorded user-facing mark. No journey is required.\n")
+		if err := appendJourneyContext(&brief, item); err != nil {
+			return "", false, err
 		}
+	}
+	if grant.JourneyRequestGeneration != 0 && role == planner {
+		fmt.Fprintf(&brief, "\nSupply only the missing journey spec for pull request #%d at head %s. Return status journey, without a plan.\n", grant.BriefPR, grant.BriefPRHead)
+		appendPlan(&brief, latestPlan(item.Plans))
 	}
 	if role == planner && f.activeStop().phase == ToPlan {
 		appendHandovers(&brief, f)
@@ -68,6 +70,24 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		appendMaterial(&brief, material)
 	}
 	return brief.String(), true, nil
+}
+
+func appendJourneyContext(brief *strings.Builder, item itemRecord) error {
+	if item.JourneyRequired {
+		brief.WriteString("\nThis change is user-facing. A journey is required.\n")
+	} else {
+		brief.WriteString("\nThis change has no recorded user-facing mark. No journey is required.\n")
+	}
+	if item.Journey == nil {
+		brief.WriteString("No journey spec is in force.\n")
+		return nil
+	}
+	spec, err := json.MarshalIndent(item.Journey.Spec, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(brief, "\n## Journey spec in force\n\n%s\n", field.CodeBlock(string(spec)))
+	return nil
 }
 
 func appendMaterial(brief *strings.Builder, material admission.Material) {
@@ -144,7 +164,7 @@ func appendNeed(brief *strings.Builder, need typedNeed) {
 func appendHandovers(brief *strings.Builder, f Facts) {
 	releasedThrough := f.releasedThrough()
 	for _, a := range f.Attempts {
-		if a.Generation <= releasedThrough || a.Need != "handover" || !authorStop(a) ||
+		if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Generation <= releasedThrough || a.Need != "handover" || !authorStop(a) ||
 			a.State != measures.StateSettled || a.Settlement != measures.SettlementApplied {
 			continue
 		}
