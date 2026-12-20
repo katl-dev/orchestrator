@@ -519,7 +519,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	desired := areaLabels(o.issue)
 	for _, label := range []string{labelTask, labelEpic, labelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
 		if label != "" && o.issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") &&
-			!strings.HasPrefix(label, "priority/") && !slices.Contains(desired, label) {
+			!strings.HasPrefix(label, labelPriorityPrefix) && !slices.Contains(desired, label) {
 			desired = append(desired, label)
 		}
 	}
@@ -585,7 +585,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	}
 	want := explicitPriority(o.issue)
 	for option := p3; option <= p0; option++ {
-		label := "priority/" + priorityOptions[option]
+		label := labelPriorityPrefix + priorityOptions[option]
 		if option != want && o.pr.HasLabel(label) {
 			if err := s.gh.RemoveLabel(ctx, o.pr.Number, label); err != nil {
 				return err
@@ -593,7 +593,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 		}
 	}
 	if want != unprioritised {
-		label := "priority/" + priorityOptions[want]
+		label := labelPriorityPrefix + priorityOptions[want]
 		if !o.pr.HasLabel(label) {
 			return s.gh.AddLabel(ctx, o.pr.Number, label)
 		}

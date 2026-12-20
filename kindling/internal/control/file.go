@@ -559,7 +559,7 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 		labels = append(labels, labelBug)
 	}
 	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
-		return l == labelActionNeeded || l == labelDuplicate || strings.HasPrefix(l, "priority/")
+		return l == labelActionNeeded || l == labelDuplicate || strings.HasPrefix(l, labelPriorityPrefix)
 	})
 	slices.Sort(labels)
 	labels = slices.Compact(labels)
