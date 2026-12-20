@@ -392,7 +392,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				defer func() { <-scopeDone }()
 			}
 			if holds != nil {
-				filer, err := filing.New(store, cfg.githubClient, issueAdmitter, holds, filing.Config{})
+				filer, err := filing.New(store, cfg.githubClient, cache, issueAdmitter, holds, filing.Config{})
 				if err != nil {
 					log.Error("start filing service", "error", err)
 				}

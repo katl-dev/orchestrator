@@ -30,7 +30,7 @@ const (
 type controlGitHub interface {
 	AppAccountID(context.Context) (int64, error)
 	AppIssuesSince(context.Context, time.Time) ([]github.Issue, error)
-	CreateIssue(context.Context, string, string, []string) (int64, error)
+	CreateIssue(context.Context, string, string, []string, []github.IssueFieldValue) (int64, error)
 	ReopenIssue(context.Context, int) error
 	CloseIssueAsDuplicate(context.Context, int, int) error
 	IssueComments(context.Context, int) ([]github.Comment, error)
@@ -119,7 +119,7 @@ func (r reconciler) stepControl(ctx context.Context, record *controlRecord, now 
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// The fixed marker lets a lookup find a create whose response was lost.
-			return r.github.CreateIssue(ctx, controlTitle, controlBody+"\n\n"+issues.Marker(prefix, controlKind, controlKey), nil)
+			return r.github.CreateIssue(ctx, controlTitle, controlBody+"\n\n"+issues.Marker(prefix, controlKind, controlKey), nil, nil)
 		},
 		Save: func(ctx context.Context) error {
 			previous := record.Issue

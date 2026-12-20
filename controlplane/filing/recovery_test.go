@@ -154,6 +154,7 @@ func TestFilingRefusesWholeBatchAndRevalidatesOnRelease(t *testing.T) {
 		{name: "invalid final key", edit: func(d *Draft) { d.Key = "bad--key" }},
 		{name: "duplicate final key", edit: func(d *Draft) { d.Key = "gateway" }},
 		{name: "invalid final kind", edit: func(d *Draft) { d.Kind = "epic" }},
+		{name: "invalid final priority", edit: func(d *Draft) { d.Priority = "unlisted" }},
 		{name: "missing final title", edit: func(d *Draft) { d.Title = field.Line{} }},
 		{name: "missing final body", edit: func(d *Draft) { d.Body = field.Prose{} }},
 		{name: "missing final section", edit: func(d *Draft) { d.Body, _ = field.NewProse("No acceptance criteria here.", field.ProseCap) }},

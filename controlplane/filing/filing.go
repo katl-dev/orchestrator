@@ -28,14 +28,15 @@ type admitter interface {
 type Filer struct {
 	store    *controlplane.Store
 	gh       *github.Client
+	cache    *github.Cache
 	comments github.AppCommentSource
 	admitter admitter
 	gates    *decisions.Decisions
 	cfg      Config
 }
 
-func New(store *controlplane.Store, gh *github.Client, admitter admitter, gates *decisions.Decisions, cfg Config) (*Filer, error) {
-	if store == nil || gh == nil || admitter == nil || gates == nil || cfg.MaxBatch < 0 {
+func New(store *controlplane.Store, gh *github.Client, cache *github.Cache, admitter admitter, gates *decisions.Decisions, cfg Config) (*Filer, error) {
+	if store == nil || gh == nil || cache == nil || admitter == nil || gates == nil || cfg.MaxBatch < 0 {
 		return nil, errors.New("invalid filing configuration")
 	}
 	if cfg.MaxBatch == 0 {
@@ -44,7 +45,7 @@ func New(store *controlplane.Store, gh *github.Client, admitter admitter, gates 
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Filer{store: store, gh: gh, comments: gh, admitter: admitter, gates: gates, cfg: cfg}, nil
+	return &Filer{store: store, gh: gh, cache: cache, comments: gh, admitter: admitter, gates: gates, cfg: cfg}, nil
 }
 
 type Batch struct {
@@ -60,6 +61,7 @@ type Draft struct {
 	Kind      string
 	Defect    bool
 	Areas     []string
+	Priority  string
 	Decisions []issues.Decision
 }
 
@@ -85,6 +87,12 @@ type draftRecord struct {
 	Create        github.KeyedCreate `json:"create"`
 	Standing      int                `json:"standing,omitempty"`
 	ParentSettled bool               `json:"parent_settled,omitempty"`
+	// Every create and repair carries this same option. Once settled, it
+	// remains the record of what the App wrote, even if the issue changes.
+	Priority        string `json:"priority,omitempty"`
+	PriorityField   string `json:"priority_field,omitempty"`
+	PriorityFieldID int64  `json:"priority_field_id,omitempty"`
+	PrioritySettled bool   `json:"priority_settled,omitempty"`
 }
 
 type hold struct {
@@ -176,6 +184,9 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		}
 	}
 	if err := p.settleParents(ctx); err != nil {
+		return p.result(Filing), 0, err
+	}
+	if err := p.settlePriorities(ctx); err != nil {
 		return p.result(Filing), 0, err
 	}
 	if len(p.batch.Drafts) != 0 && p.row.Phase != string(Filed) {

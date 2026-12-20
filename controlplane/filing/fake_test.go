@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -38,6 +39,7 @@ type postedIssue struct {
 	Number      int
 	Title, Body string
 	Labels      []string
+	Fields      []github.IssueFieldValue `json:"issue_field_values"`
 }
 
 type testIssue struct {
@@ -73,6 +75,9 @@ type fakeGitHub struct {
 	corpusScans   int
 	nextComment   int64
 	afterWrite    func(string)
+	fieldValues   map[int]map[string]string
+	dropPriority  bool
+	hidePriority  bool
 }
 
 func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +124,32 @@ func (g *fakeGitHub) graph(w http.ResponseWriter, r *http.Request) {
 	n := request.Variables.Number
 	response := make(map[string]any)
 	switch {
+	case strings.HasPrefix(request.Query, "query TargetConfig("):
+		response["issueFields"] = map[string]any{"nodes": []any{
+			map[string]any{
+				"__typename": "IssueFieldSingleSelect", "name": "Priority", "id": "P", "fullDatabaseId": 8000,
+				"options": []map[string]string{{"name": "p0"}, {"name": "p1"}},
+			},
+		}}
+		response["defaultBranchRef"] = map[string]any{"target": map[string]any{
+			"oid": "config", "file": map[string]any{"object": map[string]string{"text": "config"}},
+		}}
+	case strings.HasPrefix(request.Query, "query PRs("):
+		response["pullRequests"] = map[string]any{"nodes": []any{}}
+	case strings.HasPrefix(request.Query, "query Issue("):
+		for _, issue := range g.issues {
+			if issue.Number == n {
+				var values []map[string]any
+				for name, value := range g.fieldValues[n] {
+					values = append(values, map[string]any{
+						"__typename": "IssueFieldSingleSelectValue",
+						"name":       value, "field": map[string]string{"name": name},
+					})
+				}
+				response["issue"] = map[string]any{"number": n, "issueFieldValues": map[string]any{"nodes": values}}
+				break
+			}
+		}
 	case strings.HasPrefix(request.Query, "query Issues("):
 		g.corpusScans++
 		if !strings.Contains(request.Query, "closedAt") {
@@ -178,6 +209,17 @@ func (g *fakeGitHub) createIssue(w http.ResponseWriter, r *http.Request) {
 	if len(g.issueOutcomes) != 0 {
 		outcome, g.issueOutcomes = g.issueOutcomes[0], g.issueOutcomes[1:]
 	}
+	if outcome != "missing" {
+		g.fieldValues[issue.Number] = map[string]string{"Other": "small"}
+		for _, value := range issue.Fields {
+			if value.FieldID != 8000 {
+				g.t.Errorf("unexpected create field %+v", value)
+			}
+			if !g.dropPriority {
+				g.fieldValues[issue.Number]["Priority"] = value.Value
+			}
+		}
+	}
 	g.wrote("issue")
 	switch outcome {
 	case "missing":
@@ -222,6 +264,21 @@ func (g *fakeGitHub) issueRoute(w http.ResponseWriter, r *http.Request) {
 	number, suffix, _ := strings.Cut(issuePath, "/")
 	n, _ := strconv.Atoi(number)
 	switch r.Method + " " + suffix {
+	case "POST issue-field-values":
+		var request struct {
+			Fields []github.IssueFieldValue `json:"issue_field_values"`
+		}
+		g.decode(r, &request)
+		if len(request.Fields) != 1 || request.Fields[0].FieldID != 8000 || request.Fields[0].Value == "" {
+			g.t.Errorf("unsafe field write %+v", request)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		if !g.hidePriority {
+			g.fieldValues[n]["Priority"] = request.Fields[0].Value
+		}
+		g.wrote(fmt.Sprintf("priority-%d", n))
+		g.reply(w, nil)
 	case "GET ":
 		g.reply(w, map[string]int{"id": 1000 + n})
 	case "POST sub_issues":
@@ -324,6 +381,7 @@ type fixture struct {
 	t      *testing.T
 	api    *fakeGitHub
 	client *github.Client
+	cache  *github.Cache
 	store  *controlplane.Store
 	filer  *Filer
 	path   string
@@ -335,6 +393,7 @@ func setup(t *testing.T, cap int) *fixture {
 	api := &fakeGitHub{
 		t: t, parents: map[int]github.IssueRef{home: {Number: epic, Repository: testRepo}},
 		comments: make(map[int][]testComment), labels: make(map[int]string), accountID: appID,
+		fieldValues: make(map[int]map[string]string),
 	}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
@@ -353,6 +412,7 @@ func setup(t *testing.T, cap int) *fixture {
 		t: t, api: api, client: client, path: filepath.Join(t.TempDir(), "state.db"),
 		now: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC),
 	}
+	f.cache = github.NewCache(client, nil, nil)
 	if _, err := controlplane.Init(t.Context(), f.path, testRepo, false); err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +439,8 @@ check = ["test"]
 timeout = "1m"
 [priority]
 field = "Priority"
-options = ["p0"]
+options = ["p0", "p1"]
+pull_request_labels = ["prio-0", "prio-1"]
 [labels]
 task = ["task"]
 design = ["design"]
@@ -398,10 +459,25 @@ required_section = "Done when"
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.filer, err = New(store, f.client, testAdmitter{}, gates, Config{MaxBatch: cap, Now: now})
+	f.filer, err = New(store, f.client, f.cache, testAdmitter{}, gates, Config{MaxBatch: cap, Now: now})
 	if err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+func (f *fixture) loadFields() {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
+	defer cancel()
+	f.cache = github.NewCache(f.client, nil, func([]byte, string) error {
+		cancel()
+		return nil
+	})
+	f.cache.Run(ctx, slog.New(slog.NewTextHandler(f.t.Output(), nil)))
+	if _, read := f.cache.IssueFields(); !read {
+		f.t.Fatal("repository fields were not read")
+	}
+	f.reopen(f.filer.cfg.MaxBatch)
 }
 
 func (f *fixture) file(batch Batch) (Result, time.Duration) {

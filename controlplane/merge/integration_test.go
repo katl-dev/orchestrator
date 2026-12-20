@@ -963,7 +963,7 @@ func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 	admitter := admission.New(f.cache, f.client, heads.New(f.store, f.client), nil)
 	start := func() (*controlplane.Leases, func()) {
 		holds := f.newDecisions(nil)
-		filer, err := filing.New(f.store, f.client, admitter, holds, filing.Config{})
+		filer, err := filing.New(f.store, f.client, f.cache, admitter, holds, filing.Config{})
 		if err != nil {
 			t.Fatal(err)
 		}
