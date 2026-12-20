@@ -81,7 +81,10 @@ timeout = "10m"
 func wantGate(t *testing.T, sys *leaseTestSystem, head string) {
 	t.Helper()
 	if err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: "1", StartHead: head}, Gate: gateTestName,
+		Grant: controlplane.Grant{
+			WorkItem: "1", StartHead: head,
+			Inputs: controlplane.LeaseInputs{KindInputs: controlplane.GateWant{Name: gateTestName}},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,8 +140,12 @@ exit 1`, true, false},
 			}
 			config, _, _ := sys.store.Target()
 			if err := sys.leases.Want(controlplane.Job{
-				Grant: controlplane.Grant{WorkItem: "1", StartHead: head}, Gate: gateTestName,
-				GateBase: release, GateConfigCommit: base,
+				Grant: controlplane.Grant{
+					WorkItem: "1", StartHead: head,
+					Inputs: controlplane.LeaseInputs{KindInputs: controlplane.GateWant{
+						Name: gateTestName, Base: release, ConfigCommit: base,
+					}},
+				},
 			}); err != nil {
 				t.Fatal(err)
 			}

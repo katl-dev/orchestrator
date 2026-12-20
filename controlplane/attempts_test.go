@@ -73,6 +73,7 @@ func TestAttemptGenerationsSurviveReopen(t *testing.T) {
 
 		grant := Grant{
 			WorkItem: test.item, Role: "implementer", TemplateDigest: "template",
+			Inputs:  LeaseInputs{RoleInputs{}},
 			Profile: "harness/model/effort", WritesBranch: true, Branch: "wi-a",
 			Charged: []int{7, 8}, StartHead: "head",
 			Rates: map[string]agent.Price{"model": {Input: 2}},
@@ -398,8 +399,8 @@ func TestAttemptStoredWithLaneLoads(t *testing.T) {
 func TestMechanicalGrantRejectsReviewedHead(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	for _, grant := range []Grant{
-		{WorkItem: "1", Role: RebaseRole, StartHead: "head", Onto: "onto", Branch: "wi-1", WritesBranch: true, ReviewedHead: "reviewed"},
-		{WorkItem: "1", StartHead: "head", GateRun: &GateRun{}, ReviewedHead: "reviewed"},
+		{WorkItem: "1", Role: RebaseRole, StartHead: "head", Inputs: LeaseInputs{RebaseInputs{Onto: "onto"}}, Branch: "wi-1", WritesBranch: true, ReviewedHead: "reviewed"},
+		{WorkItem: "1", StartHead: "head", Inputs: LeaseInputs{&GateRun{}}, ReviewedHead: "reviewed"},
 	} {
 		if _, err := store.GrantAttempt(t.Context(), grant); err == nil {
 			t.Errorf("accepted mechanical grant with a reviewed head: %+v", grant)

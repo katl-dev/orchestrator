@@ -185,7 +185,14 @@ func LeaseFits(lease controlplane.LeaseGrant) bool {
 	return proto.Size(reply) <= apitransport.MaxMessageSize-pushTokenReserve-syncAnswerReserve
 }
 
+var wireKinds = map[controlplane.LeaseKind]string{
+	controlplane.KindRole:   apitransport.KindRole,
+	controlplane.KindGate:   apitransport.KindGate,
+	controlplane.KindRebase: apitransport.KindRebase,
+}
+
 func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
+	kind := lease.Kind()
 	slots := make(map[string]int32, len(lease.Slots))
 	for name, count := range lease.Slots {
 		slots[name] = int32(count)
@@ -197,27 +204,25 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	// configuration makes one. Host selects host execution only: the sandbox
 	// profile of any other operation belongs to that operation.
 	wire := &apiv1.Lease{
-		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
+		Kind: wireKinds[kind], AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Slots: slots, TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
 		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false),
 		CommandTimeoutMillis: lease.Timeout.Milliseconds(),
 		Environment:          encodeEnvironment(lease.Environment), ConfigCommit: lease.ConfigCommit,
 	}
-	if lease.RunGate != nil {
-		wire.Kind = apitransport.KindGate
-		wire.RunGate = encodeGate(*lease.RunGate)
-		wire.GateBase = lease.GateBase
+	if kind == controlplane.KindGate {
+		gate := lease.Inputs.(controlplane.GateLease)
+		wire.RunGate = encodeGate(gate.Gate)
+		wire.GateBase = gate.Base
 		return wire
 	}
 	wire.Role = lease.Role
 	wire.Check = encodeCommand(lease.Check, false)
 	wire.Flakes = lease.Flakes
-	if lease.Onto != "" {
-		wire.Kind = apitransport.KindRebase
-		wire.RebaseOnto = lease.Onto
+	if kind == controlplane.KindRebase {
+		wire.RebaseOnto = lease.Inputs.(controlplane.RebaseInputs).Onto
 		return wire
 	}
-	wire.Kind = apitransport.KindRole
 	wire.Profile, wire.Brief = lease.Profile, lease.Brief
 	wire.ResumeSession, wire.ResumeBrief = lease.Resume, lease.ResumeBrief
 	wire.ReviewedHead = lease.ReviewedHead

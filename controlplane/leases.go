@@ -41,11 +41,6 @@ type Job struct {
 	// grant it was prepared for. Zero permits any generation.
 	Generation int64
 
-	Gate string
-	// GateConfigCommit binds a path decision to the configuration it used.
-	// GateBase is the PR base commit used for the path comparison and gate input.
-	GateConfigCommit, GateBase string
-
 	// Resume is opaque and can be used only on Holder. Brief remains the
 	// full context for a fresh turn when the session cannot be resumed.
 	Resume, Holder, ResumeBrief string
@@ -167,7 +162,7 @@ type LeaseGrant struct {
 	TimeLeft     time.Duration
 	StartHead    string
 	ReviewedHead string
-	Onto         string
+	Inputs       KindInputs
 	Prepare      []string
 	Refresh      []string
 	Fix          [][]string
@@ -179,8 +174,6 @@ type LeaseGrant struct {
 	Environment  target.Environment
 	ConfigCommit string
 	Rounds       int
-	RunGate      *LeaseGate
-	GateBase     string
 	Gates        []LeaseGate
 	Journeys     target.Journeys
 	JourneySetup *target.UpSetup
@@ -229,41 +222,11 @@ func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 
 // Want posts or replaces demand for a WorkItem.
 func (l *Leases) Want(job Job) error {
-	if job.Resume != "" && (job.Gate != "" || job.Onto != "" || !job.WritesBranch || job.Holder == "" || job.ResumeBrief == "") {
+	if job.Resume != "" && (job.Kind() != KindRole || !job.WritesBranch || job.Holder == "" || job.ResumeBrief == "") {
 		return errors.New("session resume requires a delivery job, holder and resume brief")
 	}
-	if job.GateRun != nil {
-		return errors.New("job cannot supply a resolved gate")
-	}
-	if job.Onto != "" {
-		if job.StartHead == "" || job.Branch == "" || job.Role != "" || job.Profile != "" ||
-			job.Brief != "" || job.Gate != "" || len(job.Files) != 0 || len(job.Slots) != 0 ||
-			job.InitialBranchHead != nil || job.ResultContext != nil {
-			return errors.New("rebase job requires a head and branch and cannot carry model or gate inputs")
-		}
-		job.Role, job.WritesBranch = RebaseRole, true
-	}
-	if job.Gate == "" && (job.GateConfigCommit != "" || job.GateBase != "") {
-		return errors.New("only a gate job can bind a gate configuration or base")
-	}
-	grant := job.Grant
-	if job.Gate != "" {
-		if job.StartHead == "" || job.Role != "" || job.Profile != "" || job.Brief != "" ||
-			job.WritesBranch || job.Branch != "" || job.InitialBranchHead != nil {
-			return errors.New("gate job requires a head and cannot carry model or branch write inputs")
-		}
-		cfg, commit, _ := l.store.Target()
-		if job.GateConfigCommit != "" && job.GateConfigCommit != commit {
-			l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
-			return nil
-		}
-		resolved, err := resolveGate(cfg, commit, job.Gate)
-		if err != nil {
-			return err
-		}
-		grant.GateRun = resolved
-	}
-	if err := validateGrant(grant); err != nil {
+	posted, err := leaseKinds[job.Kind()].want(l, &job)
+	if err != nil || !posted {
 		return err
 	}
 	job.Rounds = cmp.Or(job.Rounds, 3)
@@ -549,24 +512,6 @@ func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result At
 	return ended, nil
 }
 
-func resolveGate(cfg target.Config, commit, name string) (*GateRun, error) {
-	if commit == "" {
-		return nil, errors.New("gate job requires a recorded target configuration")
-	}
-	gate, ok := cfg.Gates[name]
-	if !ok || len(gate.Command) == 0 {
-		return nil, fmt.Errorf("%q is not a configured runner gate", name)
-	}
-	return &GateRun{Name: name, Definition: gate, ConfigCommit: commit}, nil
-}
-
-func leaseGate(name string, gate target.Gate) LeaseGate {
-	return LeaseGate{
-		Name: name, Command: gate.Command, Host: gate.Host, Timeout: gate.Timeout.Duration,
-		Request: gate.Request, Requires: gate.Requires,
-	}
-}
-
 func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {
 	cfg, commit, configured := l.store.Target()
 	if !configured {
@@ -593,32 +538,14 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	})
 
 	for _, job := range jobs {
-		if job.Gate != "" {
-			if job.GateConfigCommit != "" && job.GateConfigCommit != commit {
-				delete(l.demand, job.WorkItem)
-				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
-				continue
-			}
-			if job.GateBase != "" && !report.SupportsGateBase {
-				continue
-			}
-			resolved, err := resolveGate(cfg, commit, job.Gate)
-			if err != nil {
-				slog.Warn("drop gate job", "work_item", job.WorkItem, "error", err)
-				delete(l.demand, job.WorkItem)
-				continue
-			}
-			job.GateRun = resolved
-			job.GateRun.Base = job.GateBase
-			job.Labels = resolved.Definition.Requires
+		def := leaseKinds[job.Kind()]
+		boundCommit := boundConfigCommit(job)
+		skip, drop := def.resolve(l, &job, cfg, commit, report)
+		if drop {
+			delete(l.demand, job.WorkItem)
 		}
-		if job.GateRun != nil || job.Role == RebaseRole {
-			if len(cfg.Environment.Systems) != 0 && !slices.ContainsFunc(cfg.Environment.Systems, func(system string) bool {
-				return labels[systemLabelPrefix+system]
-			}) {
-				continue
-			}
-			job.Slots, job.Build = map[string]int{"build": 1}, true
+		if skip {
+			continue
 		}
 		wait := cfg.Work.SessionWait.Other.Duration
 		if job.P0 {
@@ -654,43 +581,14 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Timeout: cfg.Commands.Timeout.Duration,
 			Environment: cfg.Environment, ConfigCommit: commit,
 		}
-		if job.GateRun != nil {
-			gate := leaseGate(job.GateRun.Name, job.GateRun.Definition)
-			lease.RunGate, lease.GateBase = &gate, job.GateBase
-		} else if job.Role == RebaseRole {
-			lease.Role, lease.Onto = job.Role, job.Onto
-			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
-		} else {
-			lease.Role, lease.Profile, lease.Brief = job.Role, job.Profile, job.Brief
-			// With zero wait, work of either priority resumes on its holder
-			// when that runner can take the lease now.
-			if runner == job.Holder && (waiting || wait == 0) {
-				lease.Resume, lease.ResumeBrief = job.Resume, job.ResumeBrief
-			}
-			lease.ReviewedHead = job.ReviewedHead
-			lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
-			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
-			lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
-			lease.WorldHold = l.cfg.WorldHold
-			// Reply admission can shorten tails on this candidate without
-			// changing the files in queued demand.
-			lease.Files = maps.Clone(job.Files)
-			lease.ResultContext = job.ResultContext
-			lease.TrimFileTails = job.TrimFileTails
-			for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
-				gate := cfg.Gates[name]
-				if len(gate.Command) != 0 {
-					lease.Gates = append(lease.Gates, leaseGate(name, gate))
-				}
-			}
-		}
+		def.lease(l, &lease, job, cfg, runner == job.Holder && (waiting || wait == 0))
 		var stale bool
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			stale = job.Generation != 0 && job.Generation != candidate.Generation
-			if job.GateConfigCommit != "" {
+			if boundCommit != "" {
 				// Resync can change the target while Sync prepares this grant.
 				l.store.mu.Lock()
-				stale = stale || l.store.targetCommit != job.GateConfigCommit
+				stale = stale || l.store.targetCommit != boundCommit
 				l.store.mu.Unlock()
 			}
 			if stale {
@@ -704,7 +602,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		if stale {
 			delete(l.demand, job.WorkItem)
-			if job.GateConfigCommit != "" {
+			if boundCommit != "" {
 				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
 			}
 			continue

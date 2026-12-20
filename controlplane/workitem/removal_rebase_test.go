@@ -25,8 +25,9 @@ func (f *fixture) grantRebase() controlplane.LeaseGrant {
 		f.t.Fatalf("grants = %+v, want one rebase", grants)
 	}
 	grant := grants[0]
-	if grant.Role != controlplane.RebaseRole || grant.Generation != 1 ||
-		grant.StartHead != removalHead || grant.Onto != defaultHead ||
+	rebase, ok := grant.Inputs.(controlplane.RebaseInputs)
+	if !ok || grant.Role != controlplane.RebaseRole || grant.Generation != 1 ||
+		grant.StartHead != removalHead || rebase.Onto != defaultHead ||
 		grant.Brief != "" || grant.Profile != "" {
 		f.t.Fatalf("rebase lease = %+v", grant)
 	}
@@ -288,7 +289,7 @@ func TestRebaseRemovalHandsOverExpiredLease(t *testing.T) {
 // Rejects overfilling the brief or cutting a multibyte character in half.
 func TestRebaseRemovalBriefFitsBudget(t *testing.T) {
 	attempt := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Onto: defaultHead},
+		Grant: controlplane.Grant{Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: defaultHead}}},
 		RebaseResult: &controlplane.RebaseResult{
 			Status: "checks", Report: strings.Repeat("é", 500),
 		},

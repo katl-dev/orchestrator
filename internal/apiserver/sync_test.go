@@ -35,8 +35,8 @@ func TestEncodeLeaseKindFields(t *testing.T) {
 		Prepare: []string{"prepare"}, Refresh: []string{"refresh"}, Timeout: time.Minute,
 		Environment: target.Environment{Shell: "default"}, ConfigCommit: "config",
 		Role: "author", Profile: "profile", Brief: "brief", Resume: "session", ResumeBrief: "resume",
-		ReviewedHead: "reviewed", Onto: "onto", RunGate: &gate, GateBase: "base",
-		Fix: [][]string{{"fix"}}, Context: []string{"context"}, Focused: []string{"focused"},
+		ReviewedHead: "reviewed",
+		Fix:          [][]string{{"fix"}}, Context: []string{"context"}, Focused: []string{"focused"},
 		Check: []string{"check"}, Flakes: "flakes", Rounds: 1, Gates: []controlplane.LeaseGate{gate},
 		Journeys: target.Journeys{
 			Build: []string{"build"}, Up: []string{"up"}, Clean: []string{"clean"}, Requires: []string{"libvirt"},
@@ -48,19 +48,15 @@ func TestEncodeLeaseKindFields(t *testing.T) {
 	common := strings.Fields("kind attempt_id generation work_item slots time_left_millis start_head prepare refresh command_timeout_millis environment config_commit")
 	for _, tc := range []struct {
 		kind, fields string
+		inputs       controlplane.KindInputs
 	}{
-		{apitransport.KindGate, "run_gate gate_base"},
-		{apitransport.KindRebase, "role rebase_onto check flakes"},
-		{apitransport.KindRole, "role profile brief resume_session resume_brief reviewed_head fix context focused check flakes round_limit gates journey_build journey_setup journey_up journey_clean journey_timeout_millis world_hold_millis files result_context journey_requires"},
+		{apitransport.KindGate, "run_gate gate_base", controlplane.GateLease{Gate: gate, Base: "base"}},
+		{apitransport.KindRebase, "role rebase_onto check flakes", controlplane.RebaseInputs{Onto: "onto"}},
+		{apitransport.KindRole, "role profile brief resume_session resume_brief reviewed_head fix context focused check flakes round_limit gates journey_build journey_setup journey_up journey_clean journey_timeout_millis world_hold_millis files result_context journey_requires", controlplane.RoleInputs{}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			grant := lease
-			if tc.kind != apitransport.KindGate {
-				grant.RunGate = nil
-			}
-			if tc.kind == apitransport.KindRole {
-				grant.Onto = ""
-			}
+			grant.Inputs = tc.inputs
 			wire := encodeLease(grant)
 			if wire.GetKind() != tc.kind {
 				t.Fatalf("kind = %q, want %q", wire.GetKind(), tc.kind)
@@ -131,6 +127,14 @@ func TestLeaseFits(t *testing.T) {
 		}
 		if got, want := LeaseFits(lease), delta <= 0; got != want {
 			t.Errorf("LeaseFits at %d bytes = %t, want %t", size(), got, want)
+		}
+	}
+}
+
+func TestWireLeaseKinds(t *testing.T) {
+	for _, kind := range controlplane.LeaseKinds() {
+		if wireKinds[kind] == "" {
+			t.Errorf("no wire kind for %s", kind)
 		}
 	}
 }

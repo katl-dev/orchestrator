@@ -14,15 +14,15 @@ func TestRebaseLeaseAdmissionAndMeasures(t *testing.T) {
 	if err := leases.store.RecordTarget([]byte(config), "config"); err != nil {
 		t.Fatal(err)
 	}
-	job := Job{Grant: Grant{WorkItem: "1", Branch: "wi-1", StartHead: "head", Onto: "onto"}}
+	job := Job{Grant: Grant{WorkItem: "1", Branch: "wi-1", StartHead: "head", Inputs: LeaseInputs{RebaseInputs{Onto: "onto"}}}}
 	for name, change := range map[string]func(*Job){
 		"missing head":   func(j *Job) { j.StartHead = "" },
-		"missing onto":   func(j *Job) { j.Onto = "" },
+		"missing onto":   func(j *Job) { j.Inputs = LeaseInputs{RebaseInputs{}} },
 		"missing branch": func(j *Job) { j.Branch = "" },
 		"role":           func(j *Job) { j.Role = "reviewer" },
 		"profile":        func(j *Job) { j.Profile = "test/m/default" },
 		"brief":          func(j *Job) { j.Brief = "review" },
-		"gate":           func(j *Job) { j.Gate = "vm" },
+		"gate":           func(j *Job) { j.Inputs = LeaseInputs{GateWant{Name: "vm"}} },
 		"files":          func(j *Job) { j.Files = map[string][]byte{"input": nil} },
 		"slots":          func(j *Job) { j.Slots = map[string]int{"build": 1} },
 		"initial head":   func(j *Job) { j.InitialBranchHead = &j.StartHead },
@@ -48,7 +48,9 @@ func TestRebaseLeaseAdmissionAndMeasures(t *testing.T) {
 		FreeSlots: map[string]int{"build": 1}, Labels: []string{"system/x86_64-linux"},
 	}))
 	record, err := leases.store.Attempt(t.Context(), granted.ID)
-	if err != nil || record.Role != RebaseRole || !record.WritesBranch || record.Onto != job.Onto {
+	rebase, _ := record.Rebase()
+	want, _ := job.Rebase()
+	if err != nil || record.Role != RebaseRole || !record.WritesBranch || rebase.Onto != want.Onto {
 		t.Fatalf("rebase grant = %+v (%v)", record, err)
 	}
 	result := AttemptResult{Outcome: measures.OutcomeDone, Rebase: &RebaseResult{Status: "checks", Report: "failed"}}

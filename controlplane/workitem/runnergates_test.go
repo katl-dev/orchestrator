@@ -228,8 +228,12 @@ func (f *runnerGateFixture) grant(head, name string) controlplane.LeaseGrant {
 	if name == "" && len(leases) == 0 {
 		return controlplane.LeaseGrant{}
 	}
-	if len(leases) != 1 || leases[0].RunGate == nil || leases[0].RunGate.Name != name ||
-		leases[0].StartHead != head || leases[0].GateBase != runnerGateBase || leases[0].Role != "" {
+	if len(leases) != 1 {
+		f.t.Fatalf("leases = %+v, want gate %q on %q", leases, name, head)
+	}
+	gate, ok := leases[0].Inputs.(controlplane.GateLease)
+	if !ok || gate.Gate.Name != name ||
+		leases[0].StartHead != head || gate.Base != runnerGateBase || leases[0].Role != "" {
 		f.t.Fatalf("leases = %+v, want gate %q on %q", leases, name, head)
 	}
 	return leases[0]
@@ -895,7 +899,7 @@ func TestRunnerGateSharedPassKeepsDirectAndCarriedEvidence(t *testing.T) {
 
 func TestRunnerGateCheckSummarySeparatesCarriedHeads(t *testing.T) {
 	attempt := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{StartHead: thirdGateHead, GateRun: &controlplane.GateRun{Name: "vm"}},
+		Grant: controlplane.Grant{StartHead: thirdGateHead, Inputs: controlplane.LeaseInputs{KindInputs: &controlplane.GateRun{Name: "vm"}}},
 		GateResult: &controlplane.GateResult{
 			Status: "pass",
 			Report: json.RawMessage(`{"status":"pass","summary":"gate report","failures":[]}`),
@@ -923,7 +927,7 @@ func TestRunnerGateNeedsAdmittedOpenHead(t *testing.T) {
 	f.pass()
 	// Rule 4 may post a role job. It must post no gate job.
 	for _, lease := range f.sync() {
-		if lease.RunGate != nil {
+		if lease.Kind() == controlplane.KindGate {
 			t.Fatalf("closed PR leased a gate: %+v", lease)
 		}
 	}

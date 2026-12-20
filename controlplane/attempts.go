@@ -15,9 +15,6 @@ import (
 // ErrUnknownAttempt means the store holds no lease with that attempt ID.
 var ErrUnknownAttempt = errors.New("unknown attempt")
 
-// RebaseRole identifies a branch-writing lease that runs without a model.
-const RebaseRole = "rebase"
-
 // Grant holds the facts fixed when the control plane grants a lease.
 type Grant struct {
 	Runner         string        `json:"runner"`
@@ -40,8 +37,7 @@ type Grant struct {
 	StartHead    string                 `json:"start_head"`
 	ReviewedHead string                 `json:"reviewed_head,omitempty"`
 	Rates        map[string]agent.Price `json:"rates"`
-	GateRun      *GateRun               `json:"gate_run,omitempty"`
-	Onto         string                 `json:"onto,omitempty"`
+	Inputs       LeaseInputs            `json:"inputs,omitempty"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.
@@ -217,8 +213,21 @@ func readAttempt(ctx context.Context, q rowQuerier, id string) (AttemptRecord, e
 
 func decodeAttempt(data []byte) (AttemptRecord, error) {
 	var record AttemptRecord
-	err := json.Unmarshal(data, &record)
-	return record, err
+	if err := json.Unmarshal(data, &record); err != nil {
+		return record, err
+	}
+	if record.Inputs.KindInputs == nil {
+		var legacy struct {
+			Gate *GateRun `json:"gate_run"`
+			Onto string   `json:"onto"`
+			Role string   `json:"role"`
+		}
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return record, err
+		}
+		record.Inputs = LeaseInputs{legacyInputs(legacy.Gate, legacy.Onto, legacy.Role)}
+	}
+	return record, nil
 }
 
 // Attempt returns the store's record for the attempt.
@@ -245,7 +254,7 @@ func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error)
 	}
 	var attempts []measures.Attempt
 	for _, record := range records {
-		if record.GateRun == nil && record.Role != RebaseRole {
+		if leaseKinds[record.Kind()].measured {
 			attempts = append(attempts, record.Measure())
 		}
 	}
@@ -329,13 +338,10 @@ func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, e
 }
 
 func validateGrant(grant Grant) error {
-	if (grant.Onto != "") != (grant.Role == RebaseRole) {
-		return errors.New("attempt grant requires an onto commit exactly for a rebase")
+	if err := leaseKinds[grant.Kind()].validate(grant); err != nil {
+		return err
 	}
-	if grant.ReviewedHead != "" && (grant.Role == RebaseRole || grant.GateRun != nil) {
-		return errors.New("a mechanical grant cannot carry a reviewed head")
-	}
-	if grant.WorkItem == "" || (grant.Role == "" && grant.GateRun == nil) {
+	if grant.WorkItem == "" {
 		return errors.New("attempt grant requires a WorkItem and a role or gate")
 	}
 	if grant.WritesBranch && grant.Branch == "" {
@@ -347,6 +353,9 @@ func validateGrant(grant Grant) error {
 func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, admit func(AttemptRecord) bool) (AttemptRecord, error) {
 	if err := validateGrant(grant); err != nil {
 		return AttemptRecord{}, err
+	}
+	if grant.Inputs.KindInputs == nil {
+		grant.Inputs = LeaseInputs{RoleInputs{}}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -477,12 +486,7 @@ func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult,
 	record.Session = result.Session
 	record.EnvironmentError = result.EnvironmentError
 	if apply && result.Outcome == measures.OutcomeDone {
-		if record.GateRun != nil {
-			record.GateResult = result.Gate
-		}
-		if record.Role == RebaseRole {
-			record.RebaseResult = result.Rebase
-		}
+		leaseKinds[record.Kind()].accept(&record, result)
 	}
 	// Expiry already sets the end time when a lease ends before its result arrives.
 	if record.Ended.IsZero() {

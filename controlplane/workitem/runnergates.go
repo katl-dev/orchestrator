@@ -156,13 +156,14 @@ func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issu
 	}
 	// Want replaces demand by WorkItem, and Sync consumes the generation once.
 	return wait, r.leases.Want(controlplane.Job{
-		Gate: next, GateConfigCommit: configCommit, GateBase: pr.BaseOID, Generation: nextGeneration(attempts),
-		Grant: controlplane.Grant{WorkItem: item.ID, Charged: []int{issue}, StartHead: pr.Head},
+		Generation: nextGeneration(attempts),
+		Grant:      controlplane.Grant{WorkItem: item.ID, Charged: []int{issue}, StartHead: pr.Head, Inputs: controlplane.LeaseInputs{KindInputs: controlplane.GateWant{Name: next, ConfigCommit: configCommit, Base: pr.BaseOID}}},
 	})
 }
 
 func (r reconciler) keepFinishedGate(ctx context.Context, item controlplane.Key, pr *PRFact, attempt controlplane.AttemptRecord) (github.Progress, error) {
-	check, err := r.loadGateCheck(ctx, item, attempt.StartHead, attempt.GateRun.Name)
+	gate, _ := attempt.Gate()
+	check, err := r.loadGateCheck(ctx, item, attempt.StartHead, gate.Name)
 	if err != nil {
 		return github.Progress{}, err
 	}
@@ -171,7 +172,7 @@ func (r reconciler) keepFinishedGate(ctx context.Context, item controlplane.Key,
 	if prNumber == 0 && current {
 		prNumber = pr.Number
 	}
-	return r.keepGateCheck(ctx, check, prNumber, attempt.StartHead, attempt.GateRun.Name, attempt.ID,
+	return r.keepGateCheck(ctx, check, prNumber, attempt.StartHead, gate.Name, attempt.ID,
 		current && pr.Number == prNumber)
 }
 
@@ -179,7 +180,8 @@ func gateRetryDelay(now time.Time, attempts []controlplane.AttemptRecord, head, 
 	var last controlplane.AttemptRecord
 	var backoff time.Duration
 	for _, attempt := range slices.Backward(attempts) {
-		if attempt.GateRun == nil || attempt.GateRun.Name != name || attempt.StartHead != head {
+		gate, ok := attempt.Gate()
+		if !ok || gate.Name != name || attempt.StartHead != head {
 			continue
 		}
 		if attempt.GateResult != nil || attempt.Ended.IsZero() {

@@ -193,8 +193,10 @@ func (r reconciler) gateCheckAttempt(ctx context.Context, check gateCheck, publi
 	// Prefer evidence for the definition in force. When distinct items
 	// disagree under that definition, a failure wins over a success.
 	// A direct pass takes precedence over a carried pass so its report is shown.
-	candidateCurrent := sameGate(candidate.GateRun.Definition, gate)
-	publishedCurrent := sameGate(published.GateRun.Definition, gate)
+	candidateGate, _ := candidate.Gate()
+	publishedGate, _ := published.Gate()
+	candidateCurrent := sameGate(candidateGate.Definition, gate)
+	publishedCurrent := sameGate(publishedGate.Definition, gate)
 	if candidateCurrent != publishedCurrent {
 		if candidateCurrent {
 			return candidate, nil
@@ -235,8 +237,9 @@ func (r reconciler) carriedGateHeads(ctx context.Context, head, name string, gat
 		if err != nil {
 			return nil, err
 		}
-		if attempt.GateResult != nil && attempt.GateRun != nil && attempt.GateResult.Status == "pass" &&
-			attempt.StartHead != head && sameGate(attempt.GateRun.Definition, gate) {
+		run, ok := attempt.Gate()
+		if attempt.GateResult != nil && ok && attempt.GateResult.Status == "pass" &&
+			attempt.StartHead != head && sameGate(run.Definition, gate) {
 			heads[attempt.StartHead] = struct{}{}
 		}
 	}
@@ -245,7 +248,8 @@ func (r reconciler) carriedGateHeads(ctx context.Context, head, name string, gat
 
 func gateCheckState(head string, attempt controlplane.AttemptRecord, carried []string) (github.CheckState, error) {
 	result := attempt.GateResult
-	name := attempt.GateRun.Name
+	gate, _ := attempt.Gate()
+	name := gate.Name
 	state := github.CheckState{Status: "completed", Conclusion: "failure", Title: name + " " + result.Status}
 	if result.Status == "pass" {
 		state.Conclusion = "success"
@@ -281,7 +285,8 @@ func gateReportText(attempt controlplane.AttemptRecord) (string, error) {
 	}
 	report, err := target.ParseCheckReport(result.Report, exit)
 	if err != nil {
-		return "", fmt.Errorf("read report for gate %q on %s: %w", attempt.GateRun.Name, attempt.StartHead, err)
+		gate, _ := attempt.Gate()
+		return "", fmt.Errorf("read report for gate %q on %s: %w", gate.Name, attempt.StartHead, err)
 	}
 	return report.Render(""), nil
 }
