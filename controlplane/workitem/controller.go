@@ -678,14 +678,14 @@ func nextRole(phase Phase, f Facts) string {
 	var role string
 	switch phase {
 	case ToPlan:
-		if f.currentStop().phase == ToPlan {
+		if f.activeStop().phase == ToPlan {
 			return planner
 		}
 		role = planner
 	case Ready, ToImplement, ToFix:
 		role = implementer
 	case ToTriage:
-		if f.currentStop().grantTriager {
+		if f.activeStop().grantTriager {
 			return triager
 		}
 		return ""

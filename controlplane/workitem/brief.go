@@ -45,7 +45,7 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 			brief.WriteString("\nThis change has no recorded user-facing mark. No journey is required.\n")
 		}
 	}
-	if role == planner && f.currentStop().phase == ToPlan {
+	if role == planner && f.activeStop().phase == ToPlan {
 		appendHandovers(&brief, f)
 		appendLatestReview(&brief, f)
 	}
@@ -89,9 +89,13 @@ func appendPlan(brief *strings.Builder, plan Plan) {
 }
 
 func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant, requiredSection string) {
-	stop := f.currentStop()
-	fmt.Fprintf(brief, "\n## Typed need from attempt %d\n", stop.attempt.Generation)
-	appendNeed(brief, stop.need)
+	stop := f.activeStop()
+	if stop.review.Generation != 0 {
+		fmt.Fprintf(brief, "\n## Review stop\n\n%s\n", stop.reviewWhat)
+	} else {
+		fmt.Fprintf(brief, "\n## Typed need from attempt %d\n", stop.attempt.Generation)
+		appendNeed(brief, stop.need)
+	}
 	appendHandovers(brief, f)
 	plan := latestPlan(f.Plans)
 	appendPlan(brief, plan)
@@ -153,12 +157,7 @@ func appendHandovers(brief *strings.Builder, f Facts) {
 }
 
 func appendLatestReview(brief *strings.Builder, f Facts) {
-	var latest Review
-	for _, r := range f.Reviews {
-		if r.Generation > latest.Generation {
-			latest = r
-		}
-	}
+	latest := f.latestReview()
 	if latest.Generation == 0 {
 		return
 	}
