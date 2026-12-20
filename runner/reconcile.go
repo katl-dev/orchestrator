@@ -208,20 +208,6 @@ func (r *Runner) claimDiskOrphan(path, owner string) (bool, error) {
 	return true, nil
 }
 
-func readOwnerDirectory(path string) ([]fs.DirEntry, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", path)
-	}
-	return os.ReadDir(path)
-}
-
 func (r *Runner) reconcileEnvironments(ctx context.Context) {
 	dir := r.layout.envTemp()
 	entries, err := readOwnerDirectory(dir)

@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +125,38 @@ func TestHostSweepRemovesRuntimeDirectories(t *testing.T) {
 	}
 	if _, err := os.Stat(lockPath); err != nil {
 		t.Errorf("runner lock after host sweep and drain: %v", err)
+	}
+}
+
+func TestHostSweepRejectsSymlinkedRuntimeRoot(t *testing.T) {
+	// Following the runtime directory symlink would attempt cleanup of an
+	// orphan even though the remover refuses to traverse the symlink.
+	d := diskLayout{root: t.TempDir(), runtimeRoot: t.TempDir()}
+	outside := t.TempDir()
+	file := filepath.Join(outside, "seter-host-gone", "file")
+	writeTestFile(t, file, "runtime state")
+	if err := os.Symlink(outside, d.hostRuntimes()); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	if err := sweepHostUnitsOnce(t.Context(), newProcessUnits(t), &d); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log.String(), "release runner directory") || len(d.removal.retries) != 0 {
+		t.Fatalf("attempted removal through symlinked runtime root: %s", &log)
+	}
+	if !strings.Contains(log.String(), "read host unit runtime directories") {
+		t.Errorf("missing runtime root warning: %s", &log)
+	}
+	if got, err := os.Readlink(d.hostRuntimes()); err != nil || got != outside {
+		t.Errorf("host runtimes = %q, %v, want symlink to %s", got, err, outside)
+	}
+	if got := readTestFile(t, file); got != "runtime state" {
+		t.Errorf("runtime file = %q", got)
 	}
 }
 
