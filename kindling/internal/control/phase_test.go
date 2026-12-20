@@ -977,12 +977,11 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	}
 }
 
-// Reject restoring the erroneous rejection when a recovery recheck cannot
-// carry the earlier approval. The full review still needs the capped finding.
-func TestDiagnosedReviewRecoveryAfterUnsuccessfulRecheck(t *testing.T) {
+// Reject rechecking instead of reviewing during recovery, or restoring the
+// erroneous rejection after a recheck attempt, including an interrupted carry.
+func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
-	stale := mustJSON(recheckerResult{Verdict: outcomeStale, Summary: "The change moved."})
-	h := &scriptedReviewer{results: []string{stale, raw, confirmReview(raw)}}
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, earlier := reviewFixture(t, h, false, "")
 	lines := f.repo.run(f.repo.origin, "show", earlier+":a.go") + "\n"
 	head := f.repo.commit(branchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
@@ -1008,34 +1007,36 @@ func TestDiagnosedReviewRecoveryAfterUnsuccessfulRecheck(t *testing.T) {
 		{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{41}},
 	}
 	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
-	for _, outcome := range []string{outcomeFailed, outcomeTimeout, outcomeAbandoned} {
+	for _, outcome := range []string{outcomeHolds, outcomeStale, outcomeFailed, outcomeTimeout, outcomeAbandoned} {
 		f.record(append(slices.Clone(deferred), Attempt{Role: config.RoleRechecker, Head: head, Outcome: outcome})...)
-		if next := f.next(); next.kind != actReview {
+		o, err := f.s.observe(context.Background(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next := derive(o, testLimits); next.kind != actReview {
 			t.Errorf("after recheck %s = %s (%s), want a full recovery review", outcome, next.kind, next.reason)
+		}
+		if !o.rereview || o.review == nil || o.review.Head != earlier || o.review.Verdict != outcomeApprove || o.review.Summary != approval.Summary {
+			t.Errorf("after recheck %s: review = %+v, rereview = %t, want recovery with the earlier approval", outcome, o.review, o.rereview)
+		}
+	}
+	for _, attempt := range []Attempt{
+		{Role: config.RoleRechecker, Head: earlier, Outcome: outcomeHolds},
+		{Role: config.RoleRechecker, Head: head, PlanStarted: time.Unix(1, 0), Outcome: outcomeHolds},
+	} {
+		f.record(append(slices.Clone(deferred), attempt)...)
+		if next := f.next(); next.kind != actImplement {
+			t.Errorf("after recheck on head %s with plan %v = %s (%s), want to fix the rejection", attempt.Head, attempt.PlanStarted, next.kind, next.reason)
 		}
 	}
 	f.record(deferred...)
-	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next := derive(o, testLimits); next.kind != actRecheck {
-		t.Fatalf("after deferral = %s (%s), want a recovery recheck", next.kind, next.reason)
-	}
-	if err := f.s.recheckJob(ctx, o, "two/c/low"); err != nil {
-		t.Fatal(err)
-	}
-	if last := f.lastAttempt(config.RoleRechecker); last.Outcome != outcomeStale {
-		t.Fatalf("recheck = %+v, want stale", last)
-	}
 	if next := f.next(); next.kind != actReview {
-		t.Fatalf("after stale recheck = %s (%s), want a full recovery review", next.kind, next.reason)
+		t.Fatalf("after deferral = %s (%s), want a full recovery review", next.kind, next.reason)
 	}
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	briefHas(t, h.specs[1].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
+	briefHas(t, h.specs[0].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
 	reviews := f.postedReviews()
 	if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head ||
 		reviews[2].Verdict != outcomeApprove || len(reviews[2].Findings) != 1 ||
