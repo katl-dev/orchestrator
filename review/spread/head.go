@@ -136,35 +136,27 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 	for i := range result.Candidates {
 		candidate := &result.Candidates[i]
 		candidate.Number = i + 1
-		// Share the JSON budget equally, including array delimiters and commas.
 		// Keep counts and identity first, then edit text, sites and path names.
-		allowance := (evidenceBytes-1)/len(result.Candidates) - 1
+		allowance := evidenceAllowance(len(result.Candidates))
 		fullEdit, fullPaths := candidate.Edit, candidate.Paths
 		candidate.Edit.Before, candidate.OmittedBeforeBytes = fitString(fullEdit.Before, allowance/4)
 		candidate.Edit.After, candidate.OmittedAfterBytes = fitString(fullEdit.After, allowance/4)
 		candidate.Paths = nil
 		candidate.OmittedPaths = candidate.FileCount
 		candidate.OmittedSites = candidate.FileCount
-		encoded, _ := json.Marshal(candidate)
-		remaining := allowance - len(encoded)
-		// Charge each element and a comma. This also covers the first element's
-		// transition from null to an array. Omission counts can only shrink.
+		budget := newElementBudget(allowance, candidate)
 		for _, path := range fullPaths[:min(maxSites, candidate.FileCount)] {
 			site := groups[fullEdit][path]
-			encoded, _ := json.Marshal(site)
-			if len(encoded)+1 > remaining {
+			if !budget.admit(site) {
 				break
 			}
-			remaining -= len(encoded) + 1
 			candidate.Sites = append(candidate.Sites, site)
 		}
 		candidate.OmittedSites = candidate.FileCount - len(candidate.Sites)
 		for _, path := range fullPaths {
-			encoded, _ := json.Marshal(path)
-			if len(encoded)+1 > remaining {
+			if !budget.admit(path) {
 				break
 			}
-			remaining -= len(encoded) + 1
 			candidate.Paths = append(candidate.Paths, path)
 		}
 		candidate.OmittedPaths = candidate.FileCount - len(candidate.Paths)
