@@ -32,6 +32,9 @@ type Context struct {
 	HeadLine func(path string, line int) (string, bool)
 	// AllowCosmeticWithoutEdit permits null for a cosmetic finding's edit.
 	AllowCosmeticWithoutEdit bool
+	// AllowMissingInactive permits a stored result written before a conditional
+	// property existed to omit that property when its condition does not hold.
+	AllowMissingInactive bool
 	// Record lists the issue and pull request numbers in a washup's record.
 	Record []int
 	// Priorities lists the target's configured priorities, highest first.
@@ -229,12 +232,15 @@ func (t *Template) validateObject(entries []Entry, doc document, parent string, 
 		properties[entry.Name] = true
 		path := propertyPath(parent, entry.Name)
 		value, exists := doc[entry.Name]
+		active := entry.active(doc)
 		if !exists {
+			if c.AllowMissingInactive && !active {
+				continue
+			}
 			invalid.Problems = append(invalid.Problems, Problem{path, "required property is missing"})
 			continue
 		}
 
-		active := entry.active(doc)
 		switch {
 		case value == nil:
 			if active && !entry.Optional {

@@ -1117,6 +1117,32 @@ func TestWorkItemIgnoresStopSupersededByNonqualifyingStop(t *testing.T) {
 	}
 }
 
+// Reject holding a valid stored stop solely because a later template adds
+// an inactive field.
+func TestWorkItemRoutesHistoricalStopWithoutJourney(t *testing.T) {
+	for _, role := range []string{planner, implementer} {
+		t.Run(role, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.settleHistoricalStop(role, "prerequisite", "", func(body string) string {
+				// Journey is the first property of the planner's marshaled object.
+				withoutJourney := strings.NewReplacer(`,"journey":null`, "", `"journey":null,`, "").Replace(body)
+				if !strings.Contains(body, `"journey":null`) || strings.Contains(withoutJourney, `"journey"`) {
+					t.Fatalf("could not remove journey from fixture: %s", withoutJourney)
+				}
+				return withoutJourney
+			})
+			f.pass()
+			f.phase(ToTriage)
+			f.grant(triager, 2)
+			holds, err := decisions.ListHolds(t.Context(), f.store)
+			if err != nil || len(holds) != 0 || len(gh.comments) != 0 || len(gh.labels) != 0 {
+				t.Fatalf("historical stop raised a hold: %v, %v, %v, %v", holds, gh.comments, gh.labels, err)
+			}
+		})
+	}
+}
+
 // A corrupt applied result must neither escape routing nor supply hold text.
 func TestWorkItemHoldsInvalidStoredStop(t *testing.T) {
 	f := setup(t)
