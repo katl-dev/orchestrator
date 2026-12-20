@@ -199,12 +199,15 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	j := s.running[n]
 	risky := j != nil && j.risky
 	s.mu.Unlock()
-	doc, err := s.store.load(n)
-	if err != nil {
-		return agentRun{}, err
-	}
-	if !doc.admitsAttempt(rec.Started, cfg.Limits, risky) {
-		return agentRun{}, errSpendCap
+	if n != windowJob {
+		// The window job has no issue ledger, so issue spend admission does not apply.
+		doc, err := s.store.load(n)
+		if err != nil {
+			return agentRun{}, err
+		}
+		if !doc.admitsAttempt(rec.Started, cfg.Limits, risky) {
+			return agentRun{}, errSpendCap
+		}
 	}
 	p, model := cfg.Profile(profile)
 	brief, resume := turn.text, turn.resume

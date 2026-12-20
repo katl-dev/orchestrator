@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -104,6 +105,42 @@ func TestWindowCrossingsAndRestart(t *testing.T) {
 	f.windowPass()
 	if len(h.specs) != 2 || f.windowDoc().Dispositions[windowKey(hotKey("a.go"))].Judged.Count != 3 {
 		t.Fatal("higher level did not cross")
+	}
+}
+
+// Reject applying issue spend admission to the window job, or treating a
+// zero cap as unlimited or exempting ordinary issue grants from admission.
+func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.s.config().Limits.SpendCap.Ordinary = 0
+	f.s.config().Limits.RescopeAt.Ordinary = 0
+	f.windowStep("unclassified", 1)
+	f.windowStep("unclassified", 2)
+	for i := range 2 {
+		f.repo.commit("main", map[string]string{"a.go": fmt.Sprintf("var a = %d\n", i), "b.go": fmt.Sprintf("var b = %d\n", i)}, "both crossing")
+	}
+	f.reserveSpread()
+	if p := f.windowDoc().Pending; p == nil || len(p.Selected) != 2 {
+		t.Fatalf("expected both hot crossings, got %+v", p)
+	}
+	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave"), windowAnswer(hotKey("b.go"), "leave")}}))
+	f.windowPass()
+	if len(h.specs) != 1 {
+		t.Fatalf("window launched %d specs, want 1", len(h.specs))
+	}
+	doc := f.windowDoc()
+	if doc.Pending != nil {
+		t.Fatalf("window did not settle: %+v", doc.Pending)
+	}
+	for _, path := range []string{"a.go", "b.go"} {
+		d := doc.Dispositions[windowKey(hotKey(path))]
+		if d.Judged.Count != 2 || d.RetryAfter != 0 {
+			t.Fatalf("%s disposition = %+v, want a successful judgment at count 2", path, d)
+		}
+	}
+	if err := f.s.store.grantRunning(7, Attempt{Started: time.Now(), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
+		t.Fatalf("ordinary issue grant at zero cap = %v, want %v", err, errSpendCap)
 	}
 }
 
