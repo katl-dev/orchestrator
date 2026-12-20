@@ -209,7 +209,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	return &apiv1.Lease{
 		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
-		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead, RebaseOnto: lease.Onto,
+		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead, ReviewedHead: lease.ReviewedHead, RebaseOnto: lease.Onto,
 		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false), Fix: fix,
 		Context: encodeCommand(lease.Context, false), Focused: encodeCommand(lease.Focused, false), Check: encodeCommand(lease.Check, false),
 		CommandTimeoutMillis: lease.Timeout.Milliseconds(), Flakes: lease.Flakes,

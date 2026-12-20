@@ -48,6 +48,31 @@ func TestValidatePlannerRisk(t *testing.T) {
 	}
 }
 
+// A free-text verdict or an optional reason would let an ambiguous judgment pass.
+func TestValidateRechecker(t *testing.T) {
+	template := loadRole(t, "rechecker")
+	if template.Access != agent.ReadOnly || template.Web || !template.DifferFromAuthor || template.Limits != loadRole(t, "checker").Limits {
+		t.Fatalf("unexpected rechecker role settings: %+v", template)
+	}
+	for _, tc := range []struct{ name, body, problem string }{
+		{"holds", `{"verdict":"holds","reason":"The change is identical."}`, ""},
+		{"stale", `{"verdict":"stale","reason":"The condition changed."}`, ""},
+		{"unknown", `{"verdict":"yes","reason":"The change is identical."}`, "verdict"},
+		{"null reason", `{"verdict":"holds","reason":null}`, "reason"},
+		{"absent reason", `{"verdict":"holds"}`, "reason"},
+		{"blank reason", `{"verdict":"holds","reason":"  "}`, "reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := template.Validate([]byte(tc.body), Context{})
+			if tc.problem == "" {
+				assertProblems(t, err)
+			} else {
+				assertProblems(t, err, tc.problem)
+			}
+		})
+	}
+}
+
 // A map decode alone accepts repeated properties and retains the last value.
 func TestValidatePlannerResultDuplicateProperties(t *testing.T) {
 	template := loadRole(t, "planner")

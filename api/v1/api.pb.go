@@ -1363,27 +1363,29 @@ func (x *PushToken) GetTimeLeftMillis() int64 {
 }
 
 type Lease struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	AttemptId            string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
-	Generation           int64                  `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
-	WorkItem             string                 `protobuf:"bytes,3,opt,name=work_item,json=workItem,proto3" json:"work_item,omitempty"`
-	Role                 string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
-	Profile              string                 `protobuf:"bytes,5,opt,name=profile,proto3" json:"profile,omitempty"`
-	Brief                string                 `protobuf:"bytes,6,opt,name=brief,proto3" json:"brief,omitempty"`
-	Slots                map[string]int32       `protobuf:"bytes,7,rep,name=slots,proto3" json:"slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	TimeLeftMillis       int64                  `protobuf:"varint,8,opt,name=time_left_millis,json=timeLeftMillis,proto3" json:"time_left_millis,omitempty"`
-	StartHead            string                 `protobuf:"bytes,9,opt,name=start_head,json=startHead,proto3" json:"start_head,omitempty"`
-	Prepare              *Command               `protobuf:"bytes,10,opt,name=prepare,proto3" json:"prepare,omitempty"`
-	Refresh              *Command               `protobuf:"bytes,11,opt,name=refresh,proto3" json:"refresh,omitempty"`
-	Fix                  []*Command             `protobuf:"bytes,12,rep,name=fix,proto3" json:"fix,omitempty"`
-	Context              *Command               `protobuf:"bytes,13,opt,name=context,proto3" json:"context,omitempty"`
-	Focused              *Command               `protobuf:"bytes,14,opt,name=focused,proto3" json:"focused,omitempty"`
-	Check                *Command               `protobuf:"bytes,15,opt,name=check,proto3" json:"check,omitempty"`
-	CommandTimeoutMillis int64                  `protobuf:"varint,16,opt,name=command_timeout_millis,json=commandTimeoutMillis,proto3" json:"command_timeout_millis,omitempty"`
-	Flakes               string                 `protobuf:"bytes,17,opt,name=flakes,proto3" json:"flakes,omitempty"`
-	Environment          *Environment           `protobuf:"bytes,18,opt,name=environment,proto3" json:"environment,omitempty"`
-	ConfigCommit         string                 `protobuf:"bytes,19,opt,name=config_commit,json=configCommit,proto3" json:"config_commit,omitempty"`
-	RoundLimit           int32                  `protobuf:"varint,20,opt,name=round_limit,json=roundLimit,proto3" json:"round_limit,omitempty"`
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId      string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	Generation     int64                  `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	WorkItem       string                 `protobuf:"bytes,3,opt,name=work_item,json=workItem,proto3" json:"work_item,omitempty"`
+	Role           string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
+	Profile        string                 `protobuf:"bytes,5,opt,name=profile,proto3" json:"profile,omitempty"`
+	Brief          string                 `protobuf:"bytes,6,opt,name=brief,proto3" json:"brief,omitempty"`
+	Slots          map[string]int32       `protobuf:"bytes,7,rep,name=slots,proto3" json:"slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	TimeLeftMillis int64                  `protobuf:"varint,8,opt,name=time_left_millis,json=timeLeftMillis,proto3" json:"time_left_millis,omitempty"`
+	StartHead      string                 `protobuf:"bytes,9,opt,name=start_head,json=startHead,proto3" json:"start_head,omitempty"`
+	// The approved head that a Re-checker compares with start_head.
+	ReviewedHead         string       `protobuf:"bytes,35,opt,name=reviewed_head,json=reviewedHead,proto3" json:"reviewed_head,omitempty"`
+	Prepare              *Command     `protobuf:"bytes,10,opt,name=prepare,proto3" json:"prepare,omitempty"`
+	Refresh              *Command     `protobuf:"bytes,11,opt,name=refresh,proto3" json:"refresh,omitempty"`
+	Fix                  []*Command   `protobuf:"bytes,12,rep,name=fix,proto3" json:"fix,omitempty"`
+	Context              *Command     `protobuf:"bytes,13,opt,name=context,proto3" json:"context,omitempty"`
+	Focused              *Command     `protobuf:"bytes,14,opt,name=focused,proto3" json:"focused,omitempty"`
+	Check                *Command     `protobuf:"bytes,15,opt,name=check,proto3" json:"check,omitempty"`
+	CommandTimeoutMillis int64        `protobuf:"varint,16,opt,name=command_timeout_millis,json=commandTimeoutMillis,proto3" json:"command_timeout_millis,omitempty"`
+	Flakes               string       `protobuf:"bytes,17,opt,name=flakes,proto3" json:"flakes,omitempty"`
+	Environment          *Environment `protobuf:"bytes,18,opt,name=environment,proto3" json:"environment,omitempty"`
+	ConfigCommit         string       `protobuf:"bytes,19,opt,name=config_commit,json=configCommit,proto3" json:"config_commit,omitempty"`
+	RoundLimit           int32        `protobuf:"varint,20,opt,name=round_limit,json=roundLimit,proto3" json:"round_limit,omitempty"`
 	// work_order is the item's place in the work order as the control plane last
 	// computed it (docs/design/control-plane.md#the-work-order): 1 is first and a
 	// lower number ranks higher. Zero means no place and ranks after every placed
@@ -1503,6 +1505,13 @@ func (x *Lease) GetTimeLeftMillis() int64 {
 func (x *Lease) GetStartHead() string {
 	if x != nil {
 		return x.StartHead
+	}
+	return ""
+}
+
+func (x *Lease) GetReviewedHead() string {
+	if x != nil {
+		return x.ReviewedHead
 	}
 	return ""
 }
@@ -4158,7 +4167,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05moved\x18\x03 \x01(\bR\x05moved\"K\n" +
 	"\tPushToken\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xe1\f\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\x86\r\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -4172,7 +4181,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05slots\x18\a \x03(\v2!.orchestrator.v1.Lease.SlotsEntryR\x05slots\x12(\n" +
 	"\x10time_left_millis\x18\b \x01(\x03R\x0etimeLeftMillis\x12\x1d\n" +
 	"\n" +
-	"start_head\x18\t \x01(\tR\tstartHead\x122\n" +
+	"start_head\x18\t \x01(\tR\tstartHead\x12#\n" +
+	"\rreviewed_head\x18# \x01(\tR\freviewedHead\x122\n" +
 	"\aprepare\x18\n" +
 	" \x01(\v2\x18.orchestrator.v1.CommandR\aprepare\x122\n" +
 	"\arefresh\x18\v \x01(\v2\x18.orchestrator.v1.CommandR\arefresh\x12*\n" +

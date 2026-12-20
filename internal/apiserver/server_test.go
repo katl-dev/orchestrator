@@ -296,6 +296,20 @@ area_prefix = "area/"
 	}
 }
 
+func TestSyncCarriesReviewedHead(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "rechecker", StartHead: "current", ReviewedHead: "reviewed"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := syncWithLeases(t, leases)(&apiv1.SyncRequest{}).GetGranted()
+	if len(got) != 1 || got[0].GetReviewedHead() != "reviewed" || got[0].GetStartHead() != "current" {
+		t.Fatalf("granted leases = %v, want one rechecker lease with both heads", got)
+	}
+}
+
 func TestSyncMarksHostOperations(t *testing.T) {
 	const worldHold = 90 * time.Minute
 	base := "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
