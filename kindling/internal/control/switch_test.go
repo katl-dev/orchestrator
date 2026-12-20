@@ -952,6 +952,14 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 			if resumed.Resume != "" || !strings.Contains(resumed.Brief, "The previous launch was interrupted") {
 				t.Fatalf("interrupted turn did not relaunch with its interruption brief: %+v", resumed)
 			}
+			if tc.name == "repeated failure" {
+				if !strings.HasPrefix(resumed.Brief, h.specs[0].Brief) ||
+					!strings.Contains(resumed.Brief, "## Previous round") ||
+					!strings.Contains(resumed.Brief, "repeated-failure") ||
+					!strings.Contains(resumed.Brief, "## Previous result\n\n"+replanDelivery) {
+					t.Fatalf("interrupted repair lost its original brief or feedback: %q", resumed.Brief)
+				}
+			}
 			if tc.wantOutcome == outcomeStopped && (got.Need == nil || got.Need.Kind != needPrerequisite || !strings.Contains(got.Need.What, "Development shell reload report:")) {
 				t.Fatalf("exhausted reload allowance or its report was lost: %+v", got.Need)
 			}

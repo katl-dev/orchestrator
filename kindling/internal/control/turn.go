@@ -71,7 +71,8 @@ type agentTurn struct {
 // logical round, keeping recorded spend and starting a fresh session. During
 // a switch, beginTurn suspends the round until the next process adopts it.
 // A killed stream may report usage, but its session is unsafe to resume. An
-// interrupted launch keeps its round progress across a suspension.
+// interrupted launch keeps its round progress across a suspension and
+// relaunches using the stored fresh-session brief.
 func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
@@ -93,6 +94,9 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 	fresh := turn.freshBrief
 	if fresh == "" {
 		fresh = turn.text
+	}
+	if saved != nil && saved.Brief != "" {
+		fresh = saved.Brief
 	}
 	for {
 		if interrupted {
@@ -119,7 +123,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 			}
 			return run, err
 		}
-		s.noteRun(n, rec.Started, &storedRun{Interrupted: true, Progress: turn.progress})
+		s.noteRun(n, rec.Started, &storedRun{Interrupted: true, Brief: fresh, Progress: turn.progress})
 		interrupted = true
 	}
 }

@@ -34,9 +34,11 @@ type suspendedAttempt struct {
 
 // Spend and launch evidence belong to Attempt. Replaying a result never bills it.
 type storedRun struct {
-	// An interrupted launch holds no result. Only Progress applies, and a
-	// resume relaunches the interrupted turn instead of replaying it.
+	// An interrupted launch holds no result. Progress and the fresh-session
+	// Brief apply, and a resume relaunches the interrupted turn instead of
+	// replaying it.
 	Interrupted  bool            `json:"interrupted,omitempty"`
+	Brief        string          `json:"brief,omitempty"`
 	Outcome      string          `json:"outcome,omitempty"`
 	Detail       string          `json:"detail,omitempty"`
 	Session      string          `json:"session,omitempty"`
