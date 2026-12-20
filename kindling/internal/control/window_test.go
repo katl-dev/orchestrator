@@ -105,6 +105,91 @@ func TestWindowCrossingsAndRestart(t *testing.T) {
 	}
 }
 
+// Reject persisting only selected keys, losing the deferred key's age across
+// a reopen, or dropping the deferred count from the summary or review brief.
+func TestWindowDeferredOverflowAcrossReopen(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.configure(func(c *config.Config) { c.Spread.Stride = 2 })
+	f.windowStep("unclassified", 1)
+	f.windowStep("unclassified", 2)
+	paths := []string{"a.go", "b.go", "c.go", "d.go", "e.go", "f.go"}
+	for i := range 2 {
+		files := map[string]string{}
+		for _, path := range paths {
+			files[path] = fmt.Sprintf("var a = %d\n", i)
+		}
+		f.repo.commit("main", files, "initial crossings")
+	}
+	f.reserveSpread()
+	doc := f.windowDoc()
+	if doc.Pending == nil || len(doc.Pending.Selected) != 5 {
+		t.Fatalf("expected five initial crossings, got %+v", doc.Pending)
+	}
+	var answers []roles.SpreadAnswer
+	for i, path := range paths[:5] {
+		key := hotKey(path)
+		if got := doc.Pending.Selected[i].Key; got != key {
+			t.Fatalf("initial selection %d = %+v, want %+v", i, got, key)
+		}
+		answers = append(answers, windowAnswer(key, "leave"))
+	}
+	deferredKey := windowKey(hotKey("f.go"))
+	first := doc.Dispositions[deferredKey].EligibleSince
+	if doc.Summaries[doc.Cursor].Deferred != 1 || first == 0 || first != doc.Sequence {
+		t.Fatalf("initial overflow: deferred %d, eligible since %d, sequence %d", doc.Summaries[doc.Cursor].Deferred, first, doc.Sequence)
+	}
+	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: answers}))
+	f.reopenStore()
+	f.windowPass()
+	if len(h.specs) != 1 || !strings.Contains(h.specs[0].Brief, "1 deferred candidates") {
+		t.Fatalf("first window specs: %+v", h.specs)
+	}
+	doc = f.windowDoc()
+	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
+		t.Fatalf("first judgment did not complete: %+v", doc)
+	}
+	if got := doc.Dispositions[deferredKey].EligibleSince; got != first {
+		t.Fatalf("deferred age after reopen = %d, want %d", got, first)
+	}
+
+	// The newcomers have the same share as f.go and sort before it by path.
+	// The five judged keys remain below their revisit level.
+	for i := range 2 {
+		files := map[string]string{}
+		for _, path := range []string{"0.go", "1.go", "2.go", "3.go", "4.go"} {
+			files[path] = fmt.Sprintf("var a = %d\n", i)
+		}
+		f.repo.commit("main", files, "new crossings")
+	}
+	f.reopenStore()
+	f.reserveSpread()
+	doc = f.windowDoc()
+	if doc.Pending == nil || len(doc.Pending.Selected) != 5 {
+		t.Fatalf("expected five next crossings, got %+v", doc.Pending)
+	}
+	answers = nil
+	for i, path := range []string{"f.go", "0.go", "1.go", "2.go", "3.go"} {
+		key := hotKey(path)
+		if got := doc.Pending.Selected[i].Key; got != key {
+			t.Fatalf("next selection %d = %+v, want %+v", i, got, key)
+		}
+		answers = append(answers, windowAnswer(key, "leave"))
+	}
+	if got := doc.Summaries[doc.Cursor].Deferred; got != 1 {
+		t.Fatalf("next deferred count = %d, want 1", got)
+	}
+	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: answers}))
+	f.windowPass()
+	if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "1 deferred candidates") {
+		t.Fatalf("second window specs: %+v", h.specs)
+	}
+	doc = f.windowDoc()
+	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
+		t.Fatalf("second judgment did not complete: %+v", doc)
+	}
+}
+
 // Reject replaying either a validated result or the create after its response
 // is lost, including across an actual store reopen.
 func TestWindowRecoveryLostCreate(t *testing.T) {
