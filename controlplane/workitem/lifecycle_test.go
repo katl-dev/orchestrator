@@ -21,18 +21,28 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 		restartPlanController(f)
 		f.pass()
 	}
+	replay := func() {
+		t.Helper()
+		creates, deletes := f.repo.creates, f.repo.deletes
+		restart()
+		if f.repo.creates != creates || f.repo.deletes != deletes {
+			t.Fatalf("replay made %d comment creates and %d deletes", f.repo.creates-creates, f.repo.deletes-deletes)
+		}
+	}
 	restart()
 	plan := f.grant(planner, 1)
 	restart()
 	f.noGrant()
 	reportPlan(f, plan, planText)
 	restart()
-	restart()
+	replay()
 	f.phase(ToImplement)
 	author := f.grant(implementer, 2)
 	if !strings.Contains(author.Brief, planText) || len(f.repo.comments) != 1 {
 		t.Fatalf("plan was not recorded and posted once: %+v", f.repo.comments)
 	}
+	planComment := f.repo.comments[0]
+	assertPlanComment(t, planComment, plan, planText)
 	restart()
 	f.noGrant()
 
@@ -47,7 +57,7 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 		}
 		syncPush()
 		restart()
-		restart()
+		replay()
 		if answer := syncPush(); len(answer.PushAcks) != 1 || !answer.PushAcks[0].Moved || f.repo.branch != head {
 			t.Fatalf("push acknowledgements = %+v, branch = %q", answer.PushAcks, f.repo.branch)
 		}
@@ -68,7 +78,7 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart()
-	f.pass()
+	replay()
 	f.phase(ToFix)
 	other, err := f.leases.Sync(ctx, "other", controlplane.SyncReport{
 		Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
@@ -108,21 +118,25 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 	f.noGrant()
 	f.repo.prs[0].State = "MERGED"
 	restart()
-	restart()
+	replay()
 	f.phase(Done)
 	f.noGrant()
-	if f.repo.closes != 1 || f.repo.prCreates != 1 || f.repo.prEdits != 0 || f.repo.creates != 1 || f.repo.moves != 2 {
-		t.Fatalf("writes: %d closes, %d PRs, %d edits, %d comments, %d branch moves", f.repo.closes, f.repo.prCreates, f.repo.prEdits, f.repo.creates, f.repo.moves)
+	if f.repo.closes != 1 || f.repo.prCreates != 1 || f.repo.prEdits != 0 || f.repo.moves != 2 {
+		t.Fatalf("writes: %d closes, %d PRs, %d edits, %d branch moves", f.repo.closes, f.repo.prCreates, f.repo.prEdits, f.repo.moves)
 	}
-	edits := f.repo.prEdits
-	restart()
+	// The issue's plan is distinct from head evidence posted on the PR.
+	if len(f.repo.comments) != 1 || f.repo.comments[0] != planComment {
+		t.Fatalf("issue comments after closure = %+v, want the original plan", f.repo.comments)
+	}
+	creates, deletes := f.repo.creates, f.repo.deletes
+	replay()
 	f.sync(controlplane.AttemptReport{ID: plan.ID, Generation: plan.Generation, Result: harnessResult(t, planResult)}, authored, fixed)
 	f.pass()
 	f.noGrant()
 	attempts, err := f.store.WorkItemAttempts(ctx, f.key.ID)
-	if err != nil || len(attempts) != 3 || f.repo.closes != 1 || f.repo.prCreates != 1 || f.repo.creates != 1 || f.repo.prEdits != edits || f.repo.moves != 2 {
-		t.Fatalf("replay: %d attempts, %d closes, %d PR creates, %d comments, %d edits, error %v",
-			len(attempts), f.repo.closes, f.repo.prCreates, f.repo.creates, f.repo.prEdits, err)
+	if err != nil || len(attempts) != 3 || f.repo.closes != 1 || f.repo.prCreates != 1 || f.repo.creates != creates || f.repo.deletes != deletes || f.repo.prEdits != 0 || f.repo.moves != 2 {
+		t.Fatalf("replay: %d attempts, %d closes, %d PR creates, %d new comments, %d deleted comments, %d edits, error %v",
+			len(attempts), f.repo.closes, f.repo.prCreates, f.repo.creates-creates, f.repo.deletes-deletes, f.repo.prEdits, err)
 	}
 }
 
