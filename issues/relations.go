@@ -1,0 +1,30 @@
+package issues
+
+import (
+	"slices"
+	"strings"
+)
+
+// RelationLimit is GitHub's maximum number of blocked-by or sub-issue links.
+// Closed issues count toward both limits.
+const RelationLimit = 100
+
+// IssueRef identifies an issue in a relation, including across repositories.
+type IssueRef struct {
+	Number     int
+	Repository string
+}
+
+func (r IssueRef) same(other IssueRef) bool {
+	return r.Number == other.Number && strings.EqualFold(r.Repository, other.Repository)
+}
+
+// RelationCapacity reports whether a requested relation already exists and
+// whether it fits (including an existing relation). Relations must include
+// closed issues and any preceding additions in the batch.
+func RelationCapacity(relations []IssueRef, requested IssueRef) (settled, fits bool) {
+	if slices.ContainsFunc(relations, requested.same) {
+		return true, true
+	}
+	return false, len(relations) < RelationLimit
+}

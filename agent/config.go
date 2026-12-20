@@ -26,6 +26,14 @@ type Config struct {
 	Pools    map[string]Pool      // pools by name
 }
 
+// ProfilesForRole returns the configured profiles for an attempt's role.
+func (c *Config) ProfilesForRole(role string) []Profile {
+	if role == "designer-split" {
+		role = "designer"
+	}
+	return c.Roles[role]
+}
+
 // Pool describes the limits of one harness account.
 type Pool struct {
 	Harness string

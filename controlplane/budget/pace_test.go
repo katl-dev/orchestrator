@@ -219,3 +219,13 @@ func TestFleetUsesSmallestPoolLead(t *testing.T) {
 		t.Fatalf("leads 16 and 17: level %v, want step 4", got)
 	}
 }
+
+// The read-only mode must use the configured Designer list, including changes
+// to that list, while retaining its own template identity.
+func TestDesignerSplitProfiles(t *testing.T) {
+	cfg := agentConfig(t)
+	cfg.Roles["designer"] = cfg.Roles["designer"][1:]
+	b := &Budget{agents: cfg}
+	assertChoice(t, b, "designer-split", 0, nil, cfg.Roles["designer"][0].String())
+	assertChoice(t, b, "designer-split", 1, nil, cfg.Roles["designer"][1].String())
+}

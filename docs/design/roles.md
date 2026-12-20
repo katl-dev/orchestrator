@@ -368,12 +368,13 @@ The same profile makes the nits of an approving review ([delivery.md](delivery.m
 
 ### Designs, spikes and triage
 
-**Proposed.** Five roles beyond the table above, specified in [issues.md](issues.md). The architectural review adds two more below, and the review's checker one.
+**Proposed.** Five roles beyond the table above, specified in [issues.md](issues.md). The Designer's full-epic mode has its own read-only template and uses the Designer profiles. The architectural review adds two more below, and the review's checker one.
 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
 | Design proposer | [Profiles](#profiles) | WorkItem, for a design issue that blocks selected work | A short proposal and the unknowns that would change it |
 | Designer | [Profiles](#profiles) | WorkItem, once the proposals are in and the spikes and any follow-ups blocking the design have closed, or read-only for an obsolete issue or a full epic | For a design, a documentation change and the tracker changes it makes, or `settled` with where the designs already decide it. For closure, `close` with the requirement account, integrated replacement bodies and drafts, `stands` with the reason, or `unsure` with the gap. For a [full epic](issues.md#splitting-a-full-epic), groups of existing children, each with a key, title, outcome in its body and member numbers |
+| Designer split | [Designer profiles](#profiles) | WorkItem, read-only for a full epic | Groups of existing children ([template](../../roles/designer-split.md)) |
 | Investigator | [Profiles](#profiles) | WorkItem, for a spike that blocks selected work | A report under `docs/spikes/`, `answered` or `inconclusive`, and up to five typed follow-ups that name which of the spike's dependants wait for each |
 | Spike reviewer | [Profiles](#profiles), preferably from another family than the Investigator's | Review, for an Investigator's report | Verdict against the spike criteria, on the report and its follow-ups together |
 | Triager | [Profiles](#profiles) | WorkItem, when the controller cannot link a `prerequisite` need, an attempt stops on a `design` need or a limit is spent | Checks the issue against its linked work, the tracker and the current default branch, then returns `retry`, `existing`, `task`, `design`, `maintainer`, `change`, `redo`, `split` or `close_issue`. A close finding carries the reason and evidence. Replans carry guidance, a replacement issue body and a disposition when a pull request is open ([template](../../roles/triager.md)) |
