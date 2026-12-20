@@ -64,12 +64,12 @@ func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
 
 func TestRunnerReservesRoomForHeartbeatsAndRotatesResults(t *testing.T) {
 	r := testRunner(t, Config{Root: t.TempDir()})
-	r.attempts["running"] = &attempt{lease: &apiv1.Lease{Generation: 1}}
+	r.attempts["running"] = &attempt{lease: &apiv1.Lease{Kind: apitransport.KindRole, Generation: 1}}
 	for id, size := range map[string]int{"oversized": apitransport.MaxMessageSize, "first": 600 << 10, "second": 600 << 10} {
 		r.attempts[id] = &attempt{
 			phase:  ended,
-			lease:  &apiv1.Lease{Generation: 1},
-			result: &apiv1.AttemptResult{Outcome: "done", Body: []byte(`"` + strings.Repeat("x", size) + `"`)},
+			lease:  &apiv1.Lease{Kind: apitransport.KindRole, Generation: 1},
+			result: &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "done", Body: []byte(`"` + strings.Repeat("x", size) + `"`)},
 		}
 	}
 	sent := make(map[string]bool)
@@ -241,6 +241,7 @@ func TestRunnerGatesResultOnUploads(t *testing.T) {
 
 func workItemLease(id, item string, slots int32) *apiv1.Lease {
 	return &apiv1.Lease{
+		Kind:      apitransport.KindRole,
 		AttemptId: id, Generation: 1, WorkItem: item, Role: "author", Profile: testProfile,
 		Slots: map[string]int32{"agent": slots},
 	}

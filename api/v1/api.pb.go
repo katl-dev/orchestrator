@@ -696,7 +696,9 @@ type AttemptResult struct {
 	Gate             *GateResult   `protobuf:"bytes,9,opt,name=gate,proto3" json:"gate,omitempty"`
 	Rebase           *RebaseResult `protobuf:"bytes,10,opt,name=rebase,proto3" json:"rebase,omitempty"`
 	// Opaque session reference from the last delivery turn.
-	Session       string `protobuf:"bytes,11,opt,name=session,proto3" json:"session,omitempty"`
+	Session string `protobuf:"bytes,11,opt,name=session,proto3" json:"session,omitempty"`
+	// role, gate or rebase. Any other value, including empty, names no kind.
+	Kind          string `protobuf:"bytes,12,opt,name=kind,proto3" json:"kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -804,6 +806,13 @@ func (x *AttemptResult) GetRebase() *RebaseResult {
 func (x *AttemptResult) GetSession() string {
 	if x != nil {
 		return x.Session
+	}
+	return ""
+}
+
+func (x *AttemptResult) GetKind() string {
+	if x != nil {
+		return x.Kind
 	}
 	return ""
 }
@@ -1424,7 +1433,9 @@ type Lease struct {
 	// Present only on a delivery lease continuing the holder's session.
 	ResumeSession string `protobuf:"bytes,36,opt,name=resume_session,json=resumeSession,proto3" json:"resume_session,omitempty"`
 	// Present only on a delivery lease continuing the holder's session.
-	ResumeBrief   string `protobuf:"bytes,37,opt,name=resume_brief,json=resumeBrief,proto3" json:"resume_brief,omitempty"`
+	ResumeBrief string `protobuf:"bytes,37,opt,name=resume_brief,json=resumeBrief,proto3" json:"resume_brief,omitempty"`
+	// role, gate or rebase. Any other value, including empty, names no kind.
+	Kind          string `protobuf:"bytes,38,opt,name=kind,proto3" json:"kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1714,6 +1725,13 @@ func (x *Lease) GetResumeSession() string {
 func (x *Lease) GetResumeBrief() string {
 	if x != nil {
 		return x.ResumeBrief
+	}
+	return ""
+}
+
+func (x *Lease) GetKind() string {
+	if x != nil {
+		return x.Kind
 	}
 	return ""
 }
@@ -4125,7 +4143,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x03R\n" +
 	"generation\x126\n" +
-	"\x06result\x18\x03 \x01(\v2\x1e.orchestrator.v1.AttemptResultR\x06result\"\xf6\x03\n" +
+	"\x06result\x18\x03 \x01(\v2\x1e.orchestrator.v1.AttemptResultR\x06result\"\x8a\x04\n" +
 	"\rAttemptResult\x12\x18\n" +
 	"\aoutcome\x18\x01 \x01(\tR\aoutcome\x12\x12\n" +
 	"\x04need\x18\x02 \x01(\tR\x04need\x12\x18\n" +
@@ -4139,7 +4157,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x04gate\x18\t \x01(\v2\x1b.orchestrator.v1.GateResultR\x04gate\x125\n" +
 	"\x06rebase\x18\n" +
 	" \x01(\v2\x1d.orchestrator.v1.RebaseResultR\x06rebase\x12\x18\n" +
-	"\asession\x18\v \x01(\tR\asession\x1aQ\n" +
+	"\asession\x18\v \x01(\tR\asession\x12\x12\n" +
+	"\x04kind\x18\f \x01(\tR\x04kind\x1aQ\n" +
 	"\n" +
 	"UsageEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
@@ -4195,7 +4214,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05moved\x18\x03 \x01(\bR\x05moved\"K\n" +
 	"\tPushToken\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xd0\r\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xe4\r\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -4242,7 +4261,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\vrebase_onto\x18\x1f \x01(\tR\n" +
 	"rebaseOnto\x12%\n" +
 	"\x0eresume_session\x18$ \x01(\tR\rresumeSession\x12!\n" +
-	"\fresume_brief\x18% \x01(\tR\vresumeBrief\x1a8\n" +
+	"\fresume_brief\x18% \x01(\tR\vresumeBrief\x12\x12\n" +
+	"\x04kind\x18& \x01(\tR\x04kind\x1a8\n" +
 	"\n" +
 	"SlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +

@@ -17,7 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/target"
 )
 
-func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease) prepareOutcome {
+func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease, _ string) prepareOutcome {
 	if err := validateCommandIdentity(lease.GetAttemptId(), lease.GetWorkItem()); err != nil {
 		return prepareOutcome{err: err}
 	}
@@ -145,7 +145,7 @@ func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbo
 	if report.Passed {
 		status = "pass"
 	}
-	return prepareOutcome{gate: &apiv1.GateResult{Status: status, Environment: env.ID, Report: data}}
+	return prepareOutcome{step: &apiv1.GateResult{Status: status, Environment: env.ID, Report: data}}
 }
 
 func gateError(ctx context.Context, environment, log string, err error) prepareOutcome {
@@ -153,7 +153,7 @@ func gateError(ctx context.Context, environment, log string, err error) prepareO
 	if ctx.Err() != nil || errors.As(err, &stop) {
 		return prepareOutcome{err: err}
 	}
-	return prepareOutcome{gate: &apiv1.GateResult{
+	return prepareOutcome{step: &apiv1.GateResult{
 		Status: "error", Environment: environment,
 		Error: target.RenderError(gateOperation, log+"\n"+err.Error()),
 	}}

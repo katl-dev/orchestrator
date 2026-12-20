@@ -44,12 +44,8 @@ type prepared struct {
 
 // prepareOutcome is how the preparing step of an attempt ended.
 type prepareOutcome struct {
-	prepared *prepared
-	gate     *apiv1.GateResult
-	rebased  string
-	rebase   *apiv1.RebaseResult
-	env      sandbox.Env
-	err      error
+	step any
+	err  error
 	// The old directory belongs to the remover, including its report paths.
 	blockedWorkDir bool
 	// defaultBranch is set with an *envError whose commit the default branch holds.
@@ -108,28 +104,10 @@ func (r *Runner) prepare(ctx context.Context, a *attempt) {
 
 // finishPrepare runs with mu held.
 func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
-	if outcome.rebase != nil {
-		result := &apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Rebase: outcome.rebase}
-		if outcome.rebase.GetStatus() == "pushed" {
-			return r.finishPassingPush(a, outcome.rebase.GetCommit(), outcome.env.ID, result)
+	if kind, ok := kindOf(a.lease); ok {
+		if handled, err := kind.finish(r, a, outcome); handled {
+			return err
 		}
-		return r.endAttempt(a, result)
-	}
-	if outcome.rebased != "" {
-		a.rebased = outcome.rebased
-		return nil
-	}
-	if outcome.gate != nil {
-		return r.endAttempt(a, &apiv1.AttemptResult{
-			Outcome: string(measures.OutcomeDone), UsageSequence: 1, Gate: outcome.gate,
-		})
-	}
-	if outcome.err == nil {
-		a.prepared = outcome.prepared
-		if a.prepared.role.Access == agent.Write {
-			a.delivery = &deliveryJob{round: 1, usageFinal: true}
-		}
-		return nil
 	}
 	if outcome.blockedWorkDir {
 		slog.Warn("prepare could not release the work directory", "attempt", a.lease.GetAttemptId(), "error", outcome.err)
@@ -190,12 +168,14 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 			r.layout.pruneReleasedWorktrees(ctx)
 		}
 	}
-	if lease.GetRunGate() != nil {
-		return r.prepareGate(ctx, lease)
+	kind, ok := kindOf(lease)
+	if !ok {
+		return prepareOutcome{err: fmt.Errorf("unknown lease kind %q", lease.GetKind())}
 	}
-	if lease.GetRebaseOnto() != "" {
-		return r.prepareRebase(ctx, lease, rebased)
-	}
+	return kind.prepare(r, ctx, lease, rebased)
+}
+
+func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ string) prepareOutcome {
 	p, err := r.prepareRole(lease)
 	if err != nil {
 		return prepareOutcome{err: err}
@@ -311,7 +291,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 			return prepareOutcome{err: err}
 		}
 	}
-	return prepareOutcome{prepared: p}
+	return prepareOutcome{step: p}
 }
 
 // prepareEnvironment realises the head's shell, classifies Nix failures by

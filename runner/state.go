@@ -375,6 +375,11 @@ func writeAttempt(db stateWriter, a *attempt) error {
 	if err != nil {
 		return err
 	}
+	// Both sync and the upload fallback replay the same durable result,
+	// including its kind, after a restart.
+	if a.result != nil && a.result.GetKind() != a.lease.GetKind() {
+		a.result.Kind = a.lease.GetKind()
+	}
 	result, err := proto.Marshal(a.result)
 	if err != nil {
 		return err

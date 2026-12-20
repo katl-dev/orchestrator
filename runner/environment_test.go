@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
@@ -692,7 +693,7 @@ func TestInterruptedPrepareReportsStoppedAfterLeaseExpiry(t *testing.T) {
 	cfg := Config{Client: client, Root: t.TempDir(), Slots: map[string]int{"build": 1}}
 	before := testRunner(t, cfg)
 	before.nixReady = false
-	lease := &apiv1.Lease{AttemptId: "attempt", WorkItem: "1", Generation: 1}
+	lease := &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "attempt", WorkItem: "1", Generation: 1}
 	receiveOnce(t, before, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
 
 	// The log made it to disk before the interrupted Prepare saved its result.

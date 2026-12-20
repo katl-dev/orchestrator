@@ -18,6 +18,7 @@ import (
 	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 )
 
@@ -282,6 +283,7 @@ func (f *fakeNix) devEnv(ctx context.Context, args []string, log io.Writer) ([]b
 // testLease is a lease for the work item whose worktree starts at commit.
 func testLease(id, commit string) *apiv1.Lease {
 	return &apiv1.Lease{
+		Kind:      apitransport.KindRole,
 		AttemptId: id, Generation: 1, WorkItem: "1", Role: "reviewer", Profile: testProfile,
 		Slots: map[string]int32{"agent": 1}, StartHead: commit, CommandTimeoutMillis: 60_000, ConfigCommit: commit,
 		Environment: &apiv1.Environment{Shell: "default", CacheVariable: "TEST_CACHE"},

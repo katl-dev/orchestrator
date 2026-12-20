@@ -792,7 +792,7 @@ func (a *attempt) waitingSlots() map[string]int32 {
 		if a.cancelPrepare == nil {
 			preparation = a.prepareSlots()
 		}
-		if a.lease.GetRunGate() != nil || a.lease.GetRebaseOnto() != "" {
+		if kind, ok := kindOf(a.lease); !ok || !kind.reservesModelSlots {
 			return preparation
 		}
 		// Admission also reserves the upcoming model slots while preparation
@@ -811,10 +811,10 @@ func (a *attempt) waitingSlots() map[string]int32 {
 }
 
 func (a *attempt) prepareSlots() map[string]int32 {
-	if a.lease.GetRebaseOnto() != "" && a.rebased == "" {
-		return nil
+	if kind, ok := kindOf(a.lease); ok {
+		return kind.prepareSlots(a)
 	}
-	return map[string]int32{"build": 1}
+	return nil
 }
 
 func (a *attempt) waitsForEvents() bool {
