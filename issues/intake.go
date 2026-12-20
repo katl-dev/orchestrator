@@ -292,6 +292,7 @@ func (in *Intake) findAudit(earlier []int) (int, error) {
 var (
 	issueHeading   = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
 	issueBoldLabel = regexp.MustCompile(`^\*\*[^*]+:\*\*`)
+	issueListItem  = regexp.MustCompile(`^(?:[-*+]|[0-9]+[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)`)
 )
 
 // HasSection reports whether the named section has content outside fenced code.
@@ -320,7 +321,7 @@ type issueSection struct {
 	prefix   string
 	text     string
 	ok       bool
-	criteria []string // contiguous unfenced text, excluding section markers
+	criteria []string // unfenced paragraphs and list items with whitespace folded
 }
 
 func readSection(body, name string) issueSection {
@@ -328,10 +329,10 @@ func readSection(body, name string) issueSection {
 	var s issueSection
 	var section, criteria strings.Builder
 	endCriteria := func() {
-		if criteria.Len() > 0 {
-			s.criteria = append(s.criteria, criteria.String())
-			criteria.Reset()
+		if text := criterionText(criteria.String()); hasCriteriaText(text) {
+			s.criteria = append(s.criteria, text)
 		}
+		criteria.Reset()
 	}
 	inSection := false
 	offset := 0
@@ -372,6 +373,10 @@ func readSection(body, name string) issueSection {
 		}
 		if inSection {
 			section.WriteString(line.raw)
+			trimmed := strings.TrimSpace(criterion)
+			if trimmed == "" || issueListItem.MatchString(trimmed) {
+				endCriteria()
+			}
 			criteria.WriteString(criterion)
 			if hasCriteriaText(line.trimmed) {
 				s.ok = true
@@ -381,6 +386,13 @@ func readSection(body, name string) issueSection {
 	endCriteria()
 	s.text = strings.TrimRightFunc(section.String(), unicode.IsSpace)
 	return s
+}
+
+// criterionText keeps the wording and punctuation while ignoring list markers
+// and line wrapping, including in a quote of the criterion.
+func criterionText(text string) string {
+	text = issueListItem.ReplaceAllString(strings.TrimSpace(text), "")
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func hasCriteriaText(text string) bool {

@@ -46,6 +46,24 @@ func TestValidateCeilingSplit(t *testing.T) {
 		{"remainder list markers only", source, part, "**Done when:**\n-\n1.", moved, "Done when", "substantive"},
 		{"remainder fenced criteria only", source, part, "**Done when:**\n~~~\n" + remaining + "\n~~~", moved, "Done when", "substantive"},
 		{"quote in remainder outside acceptance section", source, part, remainder + "\n**Design:** " + moved, moved, "Done when", ""},
+		{
+			"source hard wraps outcome",
+			"## Acceptance criteria\n- A user can export\n  a report.\n- " + remaining,
+			"## Acceptance criteria\n- " + moved,
+			"## Acceptance criteria\n- " + remaining, moved, "Acceptance criteria", "",
+		},
+		{"part hard wraps outcome", source, "**Done when:**\n1. A user can export\n   a report.", remainder, moved, "Done when", ""},
+		{"quote itself wraps", source, part, remainder, "A user can export\n  a report.", "Done when", ""},
+		{"distinct remaining outcome contains quote", source, part, "**Done when:** The log contains the message \"" + moved + "\"", moved, "Done when", ""},
+		{
+			"distinct remaining outcome starts with quote", source, part,
+			"**Done when:** A user can export a report template.", "A user can export a report", "Done when", "",
+		},
+		{"remainder retains wrapped outcome", source, part, "**Done when:**\n* " + remaining + "\n* A user can export\n  a report.", moved, "Done when", "omit"},
+		{"remainder retains checklist outcome", source, part, "**Done when:**\n- [ ] " + moved + "\n- [x] " + remaining, moved, "Done when", "omit"},
+		{"remainder checklist markers only", source, part, "**Done when:**\n- [ ]\n- [x]", moved, "Done when", "substantive"},
+		{"remainder retains standalone sentence", source, part, "**Done when:** " + remaining + " " + moved, moved, "Done when", "omit"},
+		{"remainder retains quote without terminal punctuation", source, part, part, "A user can export a report", "Done when", "omit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := ValidateCeilingSplit(tc.source, tc.part, tc.remainder, tc.quote, tc.section)
