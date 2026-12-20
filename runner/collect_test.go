@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -60,10 +61,13 @@ func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {
 type readFileHarness struct {
 	*fake.Harness
 	runner                *Runner
+	out                   string
 	makeFiles             func(string) error
 	breakSignIn           string
 	readsUntilSignInBreak int
-	spec                  agent.Spec
+	specs                 []agent.Spec
+	repairHarness         *fake.Harness
+	noResume              bool
 }
 
 // testAttemptOutput is used during the first Prepare, which runs outside mu.
@@ -77,22 +81,34 @@ func testAttemptOutput(r *Runner) (string, error) {
 }
 
 func (h *readFileHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
-	h.spec = spec
-	out, err := testAttemptOutput(h.runner)
-	if err != nil {
-		return agent.Launch{}, err
-	}
-	if h.makeFiles != nil {
-		if err := os.MkdirAll(out, 0o700); err != nil {
+	h.specs = append(h.specs, spec)
+	if h.out == "" {
+		var err error
+		h.out, err = testAttemptOutput(h.runner)
+		if err != nil {
 			return agent.Launch{}, err
 		}
-		if err := h.makeFiles(out); err != nil {
-			return agent.Launch{}, err
+		if h.makeFiles != nil {
+			if err := os.MkdirAll(h.out, 0o700); err != nil {
+				return agent.Launch{}, err
+			}
+			if err := h.makeFiles(h.out); err != nil {
+				return agent.Launch{}, err
+			}
 		}
 	}
 	spec.Dirs = slices.Clone(spec.Dirs)
-	spec.Dirs[1].Path = out
+	spec.Dirs[1].Path = h.out
+	if len(h.specs) > 1 && h.repairHarness != nil {
+		return h.repairHarness.Prepare(spec)
+	}
 	return h.Harness.Prepare(spec)
+}
+
+func (h *readFileHarness) Capabilities() agent.Capabilities {
+	caps := h.Harness.Capabilities()
+	caps.Resume = !h.noResume
+	return caps
 }
 
 // Bypassing the collector would report a plan whose file was missing,
@@ -131,7 +147,10 @@ func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
 			syncOnce(t, r)
 			waitForAttempts(t, r)
 			id := onlyReport(t, r).GetAttemptId()
-			if spec := harness.spec; spec.Access != agent.ReadOnly || !spec.Web ||
+			if len(harness.specs) != 1 {
+				t.Fatalf("planner prepared %d turns, want one", len(harness.specs))
+			}
+			if spec := harness.specs[0]; spec.Access != agent.ReadOnly || !spec.Web ||
 				!strings.Contains(spec.Instructions, "Plan the issue in the brief.") {
 				t.Fatalf("planner launch has access %q, web %t, instructions %q", spec.Access, spec.Web, spec.Instructions)
 			}
@@ -191,6 +210,11 @@ func fileResultScript(t *testing.T, body, name string, file *string) []byte {
 	return append(fileEvent(t, 1, name, *file), script...)
 }
 
+func withFileRepairSession(script []byte) []byte {
+	return bytes.Replace(script, []byte(`{"Kind":"end","End":"done"}`),
+		[]byte(`{"Kind":"end","End":"done","Resume":"repair"}`), 1)
+}
+
 func fileEvent(t *testing.T, dir int, name, contents string) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{"Kind": "file", "File": map[string]any{
@@ -204,14 +228,27 @@ func fileEvent(t *testing.T, dir int, name, contents string) []byte {
 
 type holdRoundFiles struct {
 	apiv1.APIClient
-	hold bool
+	hold    bool
+	results int
 }
 
 func (c *holdRoundFiles) Upload(ctx context.Context, req *apiv1.UploadRequest, opts ...grpc.CallOption) (*apiv1.UploadResponse, error) {
 	if c.hold && req.GetRoundFiles() != nil {
 		return nil, status.Error(codes.Unavailable, "round files temporarily unavailable")
 	}
+	if req.GetResult() != nil {
+		c.results++
+	}
 	return c.APIClient.Upload(ctx, req, opts...)
+}
+
+func (c *holdRoundFiles) Sync(ctx context.Context, req *apiv1.SyncRequest, opts ...grpc.CallOption) (*apiv1.SyncResponse, error) {
+	for _, a := range req.GetAttempts() {
+		if a.GetResult() != nil {
+			c.results++
+		}
+	}
+	return c.APIClient.Sync(ctx, req, opts...)
 }
 
 func assertFileBeforeResult(t *testing.T, sys *leaseTestSystem, r *Runner, client *holdRoundFiles, id, name, want string) {
@@ -239,6 +276,172 @@ func assertFileBeforeResult(t *testing.T, sys *leaseTestSystem, r *Runner, clien
 	syncOnce(t, r)
 }
 
+// Reject failing at the first invalid file, uploading it before repair,
+// starting a fresh turn when resume is available, and rewriting lease inputs.
+// Adoption must validate a repair's result even without the in-memory job.
+func TestWashupRepairsResultFiles(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	const (
+		report = "repaired report"
+		brief  = "original washup brief"
+		input  = "input.md"
+	)
+	for _, tc := range []struct {
+		name     string
+		link     bool
+		noResume bool
+		restart  bool
+	}{
+		{name: "oversized"},
+		{name: "symlink", link: true},
+		{name: "fresh turn", noResume: true},
+		{name: "adopt repair", restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			client := &holdRoundFiles{APIClient: sys.client}
+			first := withFileRepairSession(fileResultScript(t, washupDone, washupFile, new(strings.Repeat("x", 30001))))
+			second := fileResultScript(t, washupDone, washupFile, new(report))
+			problem := "expected at most 30000 characters"
+			harness := &readFileHarness{noResume: tc.noResume}
+			if tc.link {
+				first = withFileRepairSession(fileResultScript(t, washupDone, washupFile, nil))
+				harness.makeFiles = func(out string) error {
+					if err := os.WriteFile(filepath.Join(out, "sibling.md"), []byte("untouched"), 0o600); err != nil {
+						return err
+					}
+					return os.Symlink("sibling.md", filepath.Join(out, washupFile))
+				}
+				second = append([]byte(`{"Kind":"file","File":{"Dir":1,"Path":"washup.md","Delete":true}}`+"\n"), second...)
+				problem = "must be a regular file, not a link or special file"
+			}
+			first = append(fileEvent(t, 1, input, "edited input"), first...)
+			harness.Harness = fake.New(bin, first).WithResume("repair", second)
+			release := filepath.Join(t.TempDir(), "release")
+			if tc.noResume {
+				harness.repairHarness = fake.New(bin, second)
+			}
+			if tc.restart {
+				harness.repairHarness = harness.WithPause(1, release)
+			}
+			cfg := runnerConfig(t, client, "a-token", harness)
+			r := testRunner(t, cfg)
+			harness.runner = r
+			units := r.units.(*processUnits)
+			r.units = &attemptStartObserver{units: units, beforeStart: func(id string) {
+				if units.startCount(unitPrefix+id) == 1 {
+					data, err := os.ReadFile(filepath.Join(r.layout.outDir(washupWork.ID, id), input))
+					if err != nil || string(data) != "edited input" {
+						t.Errorf("input at repair launch = %q, %v", data, err)
+					}
+				}
+			}}
+			if err := sys.leases.Want(controlplane.Job{
+				Grant: controlplane.Grant{WorkItem: washupWork.ID, Role: "washup", Profile: testProfile, StartHead: testRepo(t).main},
+				Slots: map[string]int{"agent": 1}, Brief: brief, Files: map[string][]byte{input: []byte("lease input")},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			if err := r.sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitForAttempts(t, r)
+			id := onlyReport(t, r).GetAttemptId()
+			if onlyReport(t, r).GetResult() != nil || roundFileCount(t, r) != 0 {
+				t.Fatal("invalid first turn was recorded")
+			}
+			if len(harness.specs) != 2 || !strings.Contains(harness.specs[1].Brief, washupFile+": "+problem) {
+				t.Fatalf("repair brief missing file problem, got %v", harness.specs)
+			}
+			repair := harness.specs[1]
+			if tc.noResume {
+				if repair.Resume != nil || !strings.Contains(repair.Brief, brief) {
+					t.Fatal("fresh turn omitted the original brief or requested resume")
+				}
+			} else if repair.Resume == nil || *repair.Resume != "repair" {
+				t.Fatal("repair did not resume the first turn")
+			}
+			if err := r.upload(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sys.check(t, id, measures.StateOpen)
+			if client.results != 0 {
+				t.Fatal("first turn's result was uploaded")
+			}
+			if tc.restart {
+				waitUntil(t, "repair unit to start", func() bool {
+					state, err := units.state(ctx, unitPrefix+id)
+					return err == nil && state.Active && units.startCount(unitPrefix+id) == 2
+				})
+				stop()
+				waitForAttempts(t, r)
+				r = testRunner(t, cfg)
+				r.units = units
+				if err := r.adopt(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(release, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitForAttempts(t, r)
+			if roundFileCount(t, r) != 1 {
+				t.Fatal("repair did not record exactly one file")
+			}
+			assertFileBeforeResult(t, sys, r, client, id, washupFile, report)
+			result := sys.check(t, id, measures.StateEnded)
+			if result.Outcome != measures.OutcomeDone || string(result.Result) != washupDone ||
+				result.Usage["model-a"].Input != 26 || (!tc.restart && !result.UsageFinal) ||
+				units.startCount(unitPrefix+id) != 2 || client.results != 1 {
+				t.Fatalf("repaired result = %+v, starts = %d, result uploads = %d",
+					result, units.startCount(unitPrefix+id), client.results)
+			}
+		})
+	}
+}
+
+// A triager must start a fresh repair turn even if its harness can resume.
+func TestTriagerRepairsResultFileInFreshSession(t *testing.T) {
+	const (
+		body        = `{"action":"change","reason":"The requirements are clear.","guidance":"Use the existing parser.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
+		name        = "replacement.md"
+		replacement = "**Done when:** The parser accepts the input.\n"
+	)
+	bin := buildHarnessExecutable(t)
+	sys := startLeaseSystem(t)
+	client := &holdRoundFiles{APIClient: sys.client}
+	first := withFileRepairSession(fileResultScript(t, body, name, nil))
+	second := fileResultScript(t, body, name, new(replacement))
+	harness := &readFileHarness{
+		Harness:       fake.New(bin, first).WithResume("repair", second),
+		repairHarness: fake.New(bin, second),
+	}
+	r := testRunner(t, runnerConfig(t, client, "a-token", harness))
+	harness.runner = r
+	sys.wantRole(t, washupWork, "triager")
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	if len(harness.specs) != 2 {
+		t.Fatalf("prepared %d turns, want two", len(harness.specs))
+	}
+	repair := harness.specs[1]
+	if repair.Resume != nil || !strings.Contains(repair.Brief, "attempt brief") ||
+		!strings.Contains(repair.Brief, name+": required file is missing") {
+		t.Fatalf("triager repair did not start fresh with the original brief and problem: %q, resume %v", repair.Brief, repair.Resume)
+	}
+	uploadOnce(t, r)
+	waitForAttempts(t, r)
+	assertFileBeforeResult(t, sys, r, client, id, name, replacement)
+	if result := sys.check(t, id, measures.StateEnded); result.Outcome != measures.OutcomeDone {
+		t.Fatalf("triager repair outcome = %s, want done", result.Outcome)
+	}
+}
+
 // Reject unsafe opens, byte caps, and collection before validation and sign-in
 // screening. The undeclared file also detects enumeration or scanning of /out.
 func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
@@ -257,6 +460,7 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 		need        string
 		matches     int64
 		clean       bool
+		repair      bool
 	}{
 		{
 			name: "character cap and undeclared file", body: washupDone, file: &atCap, outcome: measures.OutcomeDone,
@@ -264,16 +468,16 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 				return os.WriteFile(filepath.Join(out, "undeclared.md"), []byte(signInFixtureValue), 0o600)
 			},
 		},
-		{name: "above character cap", body: washupDone, file: new(atCap + "🌿"), outcome: measures.OutcomeFailed},
-		{name: "missing required file", body: washupDone, outcome: measures.OutcomeFailed},
+		{name: "above character cap", body: washupDone, file: new(atCap + "🌿"), outcome: measures.OutcomeFailed, repair: true},
+		{name: "missing required file", body: washupDone, outcome: measures.OutcomeFailed, repair: true},
 		{
-			name: "invalid UTF-8", body: washupDone, outcome: measures.OutcomeFailed,
+			name: "invalid UTF-8", body: washupDone, outcome: measures.OutcomeFailed, repair: true,
 			makeFiles: func(out string) error {
 				return os.WriteFile(filepath.Join(out, washupFile), []byte{0xff}, 0o600)
 			},
 		},
 		{
-			name: "symlink inside output", body: washupDone, outcome: measures.OutcomeFailed,
+			name: "symlink inside output", body: washupDone, outcome: measures.OutcomeFailed, repair: true,
 			makeFiles: func(out string) error {
 				if err := os.WriteFile(filepath.Join(out, "sibling.md"), []byte("report"), 0o600); err != nil {
 					return err
@@ -282,27 +486,30 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 			},
 		},
 		{
-			name: "FIFO", body: washupDone, outcome: measures.OutcomeFailed,
+			name: "FIFO", body: washupDone, outcome: measures.OutcomeFailed, repair: true,
 			makeFiles: func(out string) error {
 				return unix.Mkfifo(filepath.Join(out, washupFile), 0o600)
 			},
 		},
 		{name: "invalid document", body: `{"status":"done"}`, file: new("report"), outcome: measures.OutcomeFailed},
 		{name: "stopped", body: washupStopped, outcome: measures.OutcomeStopped, need: "environment"},
-		{name: "present when forbidden", body: washupStopped, file: new("report"), outcome: measures.OutcomeFailed},
+		{name: "present when forbidden", body: washupStopped, file: new("report"), outcome: measures.OutcomeFailed, repair: true},
 		{name: "sign-in in document", body: secretBody, file: new("report"), outcome: measures.OutcomeFailed, matches: 2, clean: true},
 		{name: "raw sign-in in file", body: washupDone, file: new(signInFixtureValue), outcome: measures.OutcomeFailed, matches: 1},
+		{name: "sign-in in oversized file", body: washupDone, file: new(signInFixtureValue + atCap), outcome: measures.OutcomeFailed, matches: 1},
 		{
 			name: "base64 sign-in in file", body: washupDone, file: new(base64.StdEncoding.EncodeToString([]byte(signInFixtureValue))),
 			outcome: measures.OutcomeFailed, matches: 1,
 		},
 		{name: "file scan error", body: washupDone, file: new("report"), breakSignIn: true, outcome: measures.OutcomeFailed},
+		{name: "oversized file scan error", body: washupDone, file: new(atCap + "🌿"), breakSignIn: true, outcome: measures.OutcomeFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sys := startLeaseSystem(t)
 			client := &holdRoundFiles{APIClient: sys.client}
+			script := withFileRepairSession(fileResultScript(t, tc.body, washupFile, tc.file))
 			harness := &readFileHarness{
-				Harness:   fake.New(bin, fileResultScript(t, tc.body, washupFile, tc.file)).WithSignIn(signInFixturePath),
+				Harness:   fake.New(bin, script).WithResume("repair", script).WithSignIn(signInFixturePath),
 				makeFiles: tc.makeFiles,
 			}
 			cfg := runnerConfig(t, client, "a-token", harness)
@@ -318,6 +525,18 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 			}
 			waitForAttempts(t, r)
 			id := onlyReport(t, r).GetAttemptId()
+			turns := 1
+			if tc.repair {
+				if onlyReport(t, r).GetResult() != nil || roundFileCount(t, r) != 0 {
+					t.Fatal("invalid first turn was recorded")
+				}
+				uploadOnce(t, r)
+				waitForAttempts(t, r)
+				turns = 2
+			}
+			if len(harness.specs) != turns || r.units.(*processUnits).startCount(unitPrefix+id) != turns {
+				t.Fatalf("prepared %d turns, want %d", len(harness.specs), turns)
+			}
 			if count := requestOnce(t, r).GetCredentialMatches()[credentialResult]; count != tc.matches {
 				t.Fatalf("sign-in matches = %d, want %d", count, tc.matches)
 			}
@@ -340,7 +559,7 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 				wantBody = ""
 			}
 			if result.Outcome != tc.outcome || result.Need != tc.need || string(result.Result) != wantBody ||
-				result.Usage["model-a"].Input != 13 || !result.UsageFinal {
+				result.Usage["model-a"].Input != int64(13*turns) || !result.UsageFinal {
 				t.Fatalf("outcome = %s, need = %q, body matches = %t, usage = %v (final %t)",
 					result.Outcome, result.Need, string(result.Result) == wantBody, result.Usage, result.UsageFinal)
 			}

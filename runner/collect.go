@@ -13,6 +13,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
@@ -21,7 +22,13 @@ import (
 )
 
 // readTurnEnded runs with mu held, including when an adopted unit exits.
-func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
+func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport) error {
+	if job := a.delivery; job != nil {
+		result.UsageFinal = job.usageFinal && result.UsageFinal
+	} else if a.turn != nil && a.turn.eventsBase > 0 {
+		// Adoption knows the earlier usage totals but not their finality.
+		result.UsageFinal = false
+	}
 	if result.GetOutcome() != string(measures.OutcomeDone) {
 		return r.endAttempt(a, result)
 	}
@@ -40,7 +47,13 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
 		slog.Warn("invalid read-only result", "attempt", id)
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
-	result, files := r.screenResultFiles(a, template, result)
+	result, files, invalid := r.screenResultFiles(a, template, result)
+	if invalid != nil {
+		if a.prepared != nil && a.delivery == nil && session != nil {
+			return r.prepareReadRepair(a, result, session, usage, invalid)
+		}
+		return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
 	if result.GetOutcome() != string(measures.OutcomeDone) {
 		return r.saveEndedAttempt(a, result)
 	}
@@ -74,6 +87,27 @@ func (r *Runner) attemptResultContext(a *attempt) (roles.Context, error) {
 		}
 	}
 	return resultContext, err
+}
+
+// prepareReadRepair schedules the only repair turn using the delivery scheduler.
+func (r *Runner) prepareReadRepair(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
+	p := a.prepared
+	brief, resume := invalid.RepairBrief(), session
+	// The triager is an ask, so even its repair turn starts a fresh session.
+	if p.role.Role == "triager" || !p.harness.Capabilities().Resume {
+		brief, resume = p.brief+"\n\n"+brief, nil
+	}
+	if err := r.prepareLaunch(p, brief, resume); err != nil {
+		slog.Warn("prepare read-only repair turn", "attempt", a.lease.GetAttemptId(), "error", err)
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	a.delivery = &deliveryJob{round: 2, step: nextTurn, session: session, result: result, usageFinal: result.UsageFinal}
+	a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
+	if err := r.saveAttempt(a); err != nil {
+		return err
+	}
+	r.enqueue(a)
+	return nil
 }
 
 func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
@@ -118,17 +152,22 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 }
 
 // screenResultFiles screens a validated document before collecting its files.
-// A failure returns a failed result ready to save, with no files to record.
-func (r *Runner) screenResultFiles(a *attempt, template *roles.Template, result *apiv1.AttemptResult) (*apiv1.AttemptResult, map[string][]byte) {
+// A validation problem is eligible for repair. Other failures return a failed
+// result ready to save, with no files to record.
+func (r *Runner) screenResultFiles(a *attempt, template *roles.Template, result *apiv1.AttemptResult) (*apiv1.AttemptResult, map[string][]byte, *roles.Invalid) {
 	result, valid := r.screenResult(a, result)
 	if !valid {
-		return result, nil
+		return result, nil, nil
 	}
 	files, err := r.collectFiles(a, template, result.GetBody())
 	if err != nil {
-		return deliveryResult(result, measures.OutcomeFailed, ""), nil
+		var invalid *roles.Invalid
+		if errors.As(err, &invalid) {
+			return result, nil, invalid
+		}
+		return deliveryResult(result, measures.OutcomeFailed, ""), nil, nil
 	}
-	return result, files
+	return result, files, nil
 }
 
 // collectFiles reads and screens a validated result's files with mu held.
@@ -141,9 +180,16 @@ func (r *Runner) collectFiles(a *attempt, template *roles.Template, body []byte)
 	id := a.lease.GetAttemptId()
 	out := r.layout.outDir(a.lease.GetWorkItem(), id)
 	files := make(map[string][]byte, len(entries))
+	var invalid roles.Invalid
+	refused := make(map[string]bool)
 	for _, entry := range entries {
 		data, err := readResultFile(filepath.Join(out, entry.File), entry.Cap())
 		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, errNotRegular) {
+			refused[entry.File] = true
+			invalid.Problems = append(invalid.Problems, roles.Problem{Path: entry.File, Message: "must be a regular file, not a link or special file"})
 			continue
 		}
 		if err != nil {
@@ -152,31 +198,44 @@ func (r *Runner) collectFiles(a *attempt, template *roles.Template, body []byte)
 		}
 		files[entry.File] = data
 	}
+	// Screen every readable file before offering repair, even if validation
+	// would also fail. Sign-in failures must never be repairable.
+	if len(files) != 0 {
+		patterns, err := a.signIn.patterns()
+		if err != nil {
+			slog.Warn("could not scan result files for model sign-in", "attempt", id, "files", slices.Sorted(maps.Keys(files)))
+			return nil, err
+		}
+		matched := false
+		for _, entry := range entries {
+			matches := scanText(patterns, files[entry.File])
+			r.recordSignInMatches(a, credentialResult, entry.File, matches)
+			matched = matched || len(matches) != 0
+		}
+		if matched {
+			return nil, errors.New("model sign-in in result files")
+		}
+	}
 	if err := template.ValidateFiles(body, files); err != nil {
-		var invalid *roles.Invalid
-		if errors.As(err, &invalid) {
-			for _, problem := range invalid.Problems {
-				slog.Warn("invalid result file presence or content", "attempt", id, "file", problem.Path)
+		var validation *roles.Invalid
+		if !errors.As(err, &validation) {
+			return nil, err
+		}
+		for _, problem := range validation.Problems {
+			// A refused open already explains why this file could not be read.
+			if !refused[problem.Path] {
+				invalid.Problems = append(invalid.Problems, problem)
 			}
 		}
-		return nil, err
+	}
+	if len(invalid.Problems) != 0 {
+		for _, problem := range invalid.Problems {
+			slog.Warn("invalid result file presence or content", "attempt", id, "file", problem.Path)
+		}
+		return nil, &invalid
 	}
 	if len(files) == 0 {
 		return nil, nil
-	}
-	patterns, err := a.signIn.patterns()
-	if err != nil {
-		slog.Warn("could not scan result files for model sign-in", "attempt", id, "files", slices.Sorted(maps.Keys(files)))
-		return nil, err
-	}
-	matched := false
-	for _, entry := range entries {
-		matches := scanText(patterns, files[entry.File])
-		r.recordSignInMatches(a, credentialResult, entry.File, matches)
-		matched = matched || len(matches) != 0
-	}
-	if matched {
-		return nil, errors.New("model sign-in in result files")
 	}
 	return files, nil
 }
@@ -192,6 +251,8 @@ func readResultFile(path string, maxChars int) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(file, int64(utf8.UTFMax*maxChars)+1))
 }
 
+var errNotRegular = errors.New("not a regular file")
+
 // openRegularFile rejects special files left by a command without waiting
 // for another process to open a pipe.
 func openRegularFile(path string) (*os.File, error) {
@@ -206,7 +267,7 @@ func openRegularFile(path string) (*os.File, error) {
 	}
 	if !info.Mode().IsRegular() {
 		_ = file.Close()
-		return nil, fmt.Errorf("%q is not a regular file", path)
+		return nil, fmt.Errorf("%q is %w", path, errNotRegular)
 	}
 	return file, nil
 }

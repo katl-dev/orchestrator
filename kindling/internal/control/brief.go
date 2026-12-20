@@ -570,7 +570,7 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 // repairBrief asks the agent whose result was refused for the whole result
 // again.
 //
-// Deliberate duplication: agent/standalone/attempt.go renders the same repair
+// Deliberate duplication: roles/validate.go renders the same repair
 // request. Share it once kindling and the agent layer use the same result validator.
 func repairBrief(problems []string, what string) string {
 	var b strings.Builder

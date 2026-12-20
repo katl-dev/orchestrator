@@ -591,9 +591,12 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		}
 		result.Usage = encodeTokens(total.Tokens)
 		result.UsageSequence = max(a.usageLatest.GetSequence(), a.usageHeld) + 1
-		var err error
-		if turn == nil {
-			err = r.readTurnEnded(a, result)
+		role, err := r.loadRole(a.lease.GetRole())
+		if err != nil {
+			slog.Warn("could not load the result template", "attempt", id)
+			err = r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+		} else if role.Access == agent.ReadOnly {
+			err = r.readTurnEnded(a, result, session, total)
 		} else {
 			err = r.deliveryTurnEnded(a, result, session, total)
 		}
