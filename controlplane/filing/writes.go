@@ -21,39 +21,32 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	if newIssue && rec.Standing != 0 {
 		return github.Progress{Done: true}, nil
 	}
+	if rec.Write == nil && rec.Create.ObjectID == 0 {
+		// Older records had only the decision. Preserve it and materialise
+		// the write from the submitted draft on the first resumed pass.
+		if err := p.planWrite(draft, rec); err != nil {
+			return github.Progress{}, err
+		}
+		if err := p.save(ctx, p.activeState(), ""); err != nil {
+			return github.Progress{}, err
+		}
+	}
 	key := p.markerKey(draft.Key)
 	kind := originKind
 	scope := github.Scope{
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
-			found, err := p.filer.gh.AppIssuesSince(ctx, rec.Create.IssueLookupSince())
-			if err != nil {
-				return nil, fmt.Errorf("look up filed issue %s: %w", key, err)
-			}
-			slices.SortFunc(found, func(a, b github.Issue) int { return cmp.Compare(a.Number, b.Number) })
-			var objects []github.Keyed
-			for _, issue := range found {
-				if marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, originKind); ok && marker == key {
-					objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: originKind, Key: key})
-				}
-			}
-			return objects, nil
+			return p.filer.originIssues(ctx, key, rec)
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// The App-only marker lookup finds a successful POST on retry.
-			body := p.issueBody(draft, rec) + "\n\n" + issues.Marker(issues.ToolPrefix, originKind, key)
 			var fields []github.IssueFieldValue
 			if rec.Priority != "" {
 				fields = append(fields, rec.priorityValue())
 			}
-			return p.filer.gh.CreateIssue(ctx, draft.Title.Markdown(), body, rec.Labels, fields)
+			return p.filer.gh.CreateIssue(ctx, rec.Write.Title, rec.Write.Body, rec.Labels, fields)
 		},
 		Save: func(ctx context.Context) error {
-			if rec.Create.ObjectID != 0 {
-				rec.Standing = rec.Match
-				if newIssue {
-					rec.Standing = int(rec.Create.ObjectID)
-				}
-			}
+			rec.checkpointStanding()
 			return p.save(ctx, p.activeState(), "")
 		},
 	}
@@ -64,9 +57,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 		}
 		scope.Create = func(ctx context.Context) (int64, error) {
 			// A repeat finds the App's draft comment by its marker.
-			body := fmt.Sprintf("Draft from #%d\n\n**%s**\n\n%s\n\n%s",
-				p.batch.Source, draft.Title.Markdown(), draft.Body.Markdown(), issues.Marker(issues.ToolPrefix, draftKind, key))
-			return p.filer.gh.CreateComment(ctx, rec.Match, body)
+			return p.filer.gh.CreateComment(ctx, rec.Match, rec.Write.Body)
 		}
 		scope.Repeat = true
 		scope.Delete = p.filer.gh.DeleteComment
@@ -79,9 +70,53 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	return progress, err
 }
 
-func (p *pass) issueBody(draft Draft, rec *draftRecord) string {
+func (rec *draftRecord) checkpointStanding() {
+	if rec.Create.ObjectID != 0 {
+		rec.Standing = rec.Match
+		if rec.Match == 0 {
+			rec.Standing = int(rec.Create.ObjectID)
+		}
+	}
+}
+
+func (f *Filer) originIssues(ctx context.Context, key string, rec *draftRecord) ([]github.Keyed, error) {
+	found, err := f.gh.AppIssuesSince(ctx, rec.Create.IssueLookupSince())
+	if err != nil {
+		return nil, fmt.Errorf("look up filed issue %s: %w", key, err)
+	}
+	slices.SortFunc(found, func(a, b github.Issue) int { return cmp.Compare(a.Number, b.Number) })
+	var objects []github.Keyed
+	for _, issue := range found {
+		if marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, originKind); ok && marker == key {
+			objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: originKind, Key: key})
+		}
+	}
+	return objects, nil
+}
+
+func (p *pass) planWrite(draft Draft, rec *draftRecord) error {
+	title := draft.Title.Markdown()
+	body := draft.Body.Markdown()
+	if rec.Workflow != nil {
+		body = rec.Workflow.Markdown() + body
+	}
+	key := p.markerKey(draft.Key)
+	if rec.Match == 0 {
+		body = p.issueBody(body, rec) + "\n\n" + issues.Marker(issues.ToolPrefix, originKind, key)
+	} else {
+		body = fmt.Sprintf("Draft from #%d\n\n**%s**\n\n%s\n\n%s",
+			p.batch.Source, title, body, issues.Marker(issues.ToolPrefix, draftKind, key))
+	}
+	if len(body) > github.TextLimit {
+		return fmt.Errorf("assembled body exceeds %d bytes", github.TextLimit)
+	}
+	rec.Write = &draftWrite{Title: title, Body: body}
+	return nil
+}
+
+func (p *pass) issueBody(submitted string, rec *draftRecord) string {
 	var body strings.Builder
-	body.WriteString(draft.Body.Markdown())
+	body.WriteString(submitted)
 	for _, reason := range rec.Reasons {
 		switch reason.Choice {
 		case issues.ChoiceDistinct:

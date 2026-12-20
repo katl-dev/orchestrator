@@ -35,7 +35,12 @@ func (p *pass) validate() string {
 			return fmt.Sprintf("Draft %d needs a key of lower-case words joined by hyphens, at most 64 characters.", i+1)
 		case seen[draft.Key]:
 			return fmt.Sprintf("Draft key %s occurs more than once.", field.CodeSpan(draft.Key))
-		case strings.TrimSpace(draft.Title.Markdown()) == "" || strings.TrimSpace(draft.Body.Markdown()) == "":
+		}
+		seen[draft.Key] = true
+		if p.Drafts[draft.Key] != nil {
+			continue // A saved key's payload and decision are authoritative.
+		}
+		if strings.TrimSpace(draft.Title.Markdown()) == "" || strings.TrimSpace(draft.Body.Markdown()) == "" {
 			return fmt.Sprintf("Draft %s needs a title and body.", field.CodeSpan(draft.Key))
 		}
 		switch draft.Kind {
@@ -43,7 +48,11 @@ func (p *pass) validate() string {
 		default:
 			return fmt.Sprintf("Draft %s must be a task, design or spike.", field.CodeSpan(draft.Key))
 		}
-		seen[draft.Key] = true
+		if draft.Workflow != nil {
+			if err := draft.Workflow.Validate(draft.Kind); err != nil {
+				return fmt.Sprintf("Draft %s has an invalid workflow. %s.", field.CodeSpan(draft.Key), err)
+			}
+		}
 	}
 	return ""
 }
@@ -104,6 +113,10 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 			return draftRefusal(draft, outcome), nil
 		}
 		rec := &draftRecord{Match: outcome.Use, Resembles: outcome.Resembles, Reasons: outcome.Reasons}
+		if draft.Workflow != nil {
+			workflow := *draft.Workflow
+			rec.Workflow = &workflow
+		}
 		if outcome.File {
 			if draft.Priority != "" {
 				if err := p.planPriority(rec, cfg.Priority, draft.Priority); err != nil {
@@ -111,6 +124,12 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 				}
 			}
 			rec.Labels, _ = cfg.Labels.KindLabels(draft.Kind, draft.Defect, nil)
+			if draft.Kind == "task" && draft.NoPlan {
+				rec.Labels = append(rec.Labels, issues.NoPlanLabel)
+			}
+			if rec.Workflow != nil && len(cfg.Labels.UserFacing) != 0 {
+				rec.Labels = append(rec.Labels, cfg.Labels.UserFacing[0])
+			}
 			if len(draft.Areas) != 0 {
 				if !readLabels {
 					repoLabels, err = p.filer.gh.RepositoryLabels(ctx)
@@ -125,6 +144,9 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 					events = append(events, fmt.Sprintf("draft %s dropped unknown areas %q", draft.Key, dropped))
 				}
 			}
+		}
+		if err := p.planWrite(draft, rec); err != nil {
+			return fmt.Sprintf("Draft %s cannot be filed. %s.", field.CodeSpan(draft.Key), err), nil
 		}
 		planned[draft.Key] = rec
 	}

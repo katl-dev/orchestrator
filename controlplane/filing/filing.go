@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 type Config struct {
@@ -63,6 +64,9 @@ type Draft struct {
 	Areas     []string
 	Priority  string
 	Decisions []issues.Decision
+	Workflow  *roles.OperatorWorkflow
+	// NoPlan is set for direct tasks, including tasks drafted by the Designer.
+	NoPlan bool
 }
 
 type State string
@@ -80,19 +84,28 @@ type Result struct {
 }
 
 type draftRecord struct {
-	Match         int                `json:"match,omitempty"`
-	Resembles     int                `json:"resembles,omitempty"`
-	Reasons       []issues.Decision  `json:"reasons,omitempty"`
-	Labels        []string           `json:"labels,omitempty"`
-	Create        github.KeyedCreate `json:"create"`
-	Standing      int                `json:"standing,omitempty"`
-	ParentSettled bool               `json:"parent_settled,omitempty"`
+	Match         int                     `json:"match,omitempty"`
+	Resembles     int                     `json:"resembles,omitempty"`
+	Reasons       []issues.Decision       `json:"reasons,omitempty"`
+	Labels        []string                `json:"labels,omitempty"`
+	Create        github.KeyedCreate      `json:"create"`
+	Standing      int                     `json:"standing,omitempty"`
+	ParentSettled bool                    `json:"parent_settled,omitempty"`
+	Workflow      *roles.OperatorWorkflow `json:"workflow,omitempty"`
+	Write         *draftWrite             `json:"write,omitempty"`
 	// Every create and repair carries this same option. Once settled, it
 	// remains the record of what the App wrote, even if the issue changes.
 	Priority        string `json:"priority,omitempty"`
 	PriorityField   string `json:"priority_field,omitempty"`
 	PriorityFieldID int64  `json:"priority_field_id,omitempty"`
 	PrioritySettled bool   `json:"priority_settled,omitempty"`
+}
+
+// draftWrite is the validated display text planned before filing. Labels and
+// priority are saved alongside it in the draft record.
+type draftWrite struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 type hold struct {
@@ -176,7 +189,7 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		}
 		if progress.Unconfirmed {
 			what := fmt.Sprintf("Draft %s (%s) has an unconfirmed create. Lookups read the App's open and closed issues updated since %s.",
-				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(draft.Title.Markdown()), rec.Create.IssueLookupSince().Format(time.RFC3339))
+				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Create.IssueLookupSince().Format(time.RFC3339))
 			return p.raise(ctx, hold{What: what, DraftKey: draft.Key})
 		}
 		if !progress.Done {
