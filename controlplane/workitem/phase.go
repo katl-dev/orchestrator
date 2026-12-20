@@ -42,6 +42,7 @@ type PRFact struct {
 	Base, BaseOID, Head string
 	AuthorID            int64
 	Merged, Closed      bool
+	UserFacing          bool
 }
 
 type Replan struct {
@@ -57,6 +58,7 @@ type Removal struct {
 type Facts struct {
 	IssueClosed, ReopenedAfterMerge bool
 	P0                              bool
+	IssueUserFacing                 bool
 	PR                              *PRFact
 	Hold, Unanswered                bool
 	Attempts                        []controlplane.AttemptRecord

@@ -46,7 +46,7 @@ func (f *fixture) approveCIHead() {
 func (f *fixture) ciFacts(item itemRecord) Facts {
 	f.t.Helper()
 	cfg, _, _ := f.store.Target()
-	facts, err := f.observe(f.t.Context(), f.key, item, cfg.Risk.Label, cfg.Work.ReviewRounds, false)
+	facts, err := f.observe(f.t.Context(), f.key, item, cfg, false)
 	if err != nil {
 		f.t.Fatal(err)
 	}

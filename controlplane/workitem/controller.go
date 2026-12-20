@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -161,8 +162,11 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return 0, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
 	}
-	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds, false)
+	facts, err := r.observe(ctx, key, item, cfg, false)
 	if err != nil {
+		return 0, err
+	}
+	if err := r.reconcileJourneyMark(ctx, key, &row, &item, facts, cfg.Labels); err != nil {
 		return 0, err
 	}
 	newHead := item.observeCheckHead(facts.PR, r.now())
@@ -208,7 +212,7 @@ func (r reconciler) mergeReady(ctx context.Context, key controlplane.Key) (int, 
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return 0, "", fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
 	}
-	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds, true)
+	facts, err := r.observe(ctx, key, item, cfg, true)
 	if err != nil {
 		return 0, "", err
 	}
@@ -229,8 +233,8 @@ func readyHead(f Facts) (int, string) {
 	return 0, ""
 }
 
-func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, riskLabel string, reviewRounds int, liveIssue bool) (Facts, error) {
-	f := Facts{Plans: item.Plans, ReviewRounds: reviewRounds}
+func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
+	f := Facts{Plans: item.Plans, ReviewRounds: cfg.Work.ReviewRounds}
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err
@@ -244,6 +248,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		issue, err := item.cachedIssue(ctx, r.issues)
 		if errors.Is(err, github.ErrNotFound) || err == nil && issue.State == "CLOSED" {
 			f.IssueClosed = true
+			f.IssueUserFacing = cfg.Labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type).UserFacing
 			return f, nil
 		}
 		if err != nil {
@@ -267,6 +272,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		f.PR = &PRFact{
 			Number: pr.Number, Base: pr.BaseRef, BaseOID: pr.BaseOID, Head: pr.HeadOID, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
+			UserFacing: cfg.Labels.Read(pr.Labels, "").UserFacing,
 		}
 		if merge.PR == pr.Number {
 			f.Queued = row.Phase == MergeQueued
@@ -310,11 +316,16 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	for label := range snapshot.Labels {
 		f.Hold = f.Hold || isActionNeeded(label)
 	}
-	f.Risky = hasRiskLabel(snapshot, riskLabel)
+	f.IssueUserFacing = cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type).UserFacing
+	f.Risky = hasRiskLabel(snapshot, cfg.Risk.Label)
 	if f.IssueClosed {
-		return f, nil
+		if f.PR != nil && f.PR.Merged {
+			// A merged PR may still need the label for release tooling.
+			// Consult recorded holds before any such write.
+			err = r.readSteering(ctx, item.Issue, &f)
+		}
+		return f, err
 	}
-	cfg, _, _ := r.store.Target()
 	open := r.issues.OpenIssues()
 	if !slices.ContainsFunc(open, func(issue github.Issue) bool { return issue.Number == item.Issue }) {
 		open = append(open, snapshot)
@@ -338,6 +349,31 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	f.Reviews, err = itemReviews(ctx, r.store, key)
 	return f, err
+}
+
+func (r reconciler) reconcileJourneyMark(ctx context.Context, key controlplane.Key, row *controlplane.Resource, item *itemRecord, f Facts, labels issues.Labels) error {
+	if !item.JourneyRequired && (f.IssueUserFacing || f.PR != nil && f.PR.UserFacing) {
+		item.JourneyRequired = true
+		if err := r.saveItemProgress(ctx, key, row, *item); err != nil {
+			return err
+		}
+	}
+	if !item.JourneyRequired || len(labels.UserFacing) == 0 || f.PR == nil || f.PR.UserFacing || f.Hold || f.PR.Closed || f.IssueClosed && !f.PR.Merged {
+		return nil
+	}
+	// Finish delivery (including its initial CI labels) before copying the
+	// mark, even if a previous create or gate-label response was lost.
+	if slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
+		return a.State == measures.StateEnded && (a.Role == implementer || a.Role == debugger)
+	}) {
+		return nil
+	}
+	// BranchPullRequests refreshes membership on each pass, including aliases;
+	// EnsureLabel also detects a repeated write from its own live label read.
+	if err := r.repo.EnsureLabel(ctx, f.PR.Number, labels.UserFacing[0]); err != nil {
+		return fmt.Errorf("copy user-facing label to pull request #%d: %w", f.PR.Number, err)
+	}
+	return nil
 }
 
 func isActionNeeded(label string) bool {

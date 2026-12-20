@@ -81,6 +81,8 @@ type fakeRepository struct {
 	prCreates, prEdits              int
 	writes                          []string
 	labelErr                        error
+	landLabelOnError                bool
+	beforeEnsureLabel               func(string)
 	refreshPRErr                    error
 	hideBranchPRs                   bool
 	hideBranchPRNumber              int
@@ -107,7 +109,7 @@ func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 	if g.cachedState != "" {
 		return github.Issue{Number: n, State: g.cachedState, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 	}
-	return github.Issue{Number: n, State: g.state, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
+	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 }
 
 func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, error) {
@@ -260,6 +262,9 @@ func (*fakeRepository) KeepCheck(context.Context, time.Time, *github.KeyedCreate
 }
 
 func (g *fakeRepository) EnsureLabel(_ context.Context, number int, label string) error {
+	if g.beforeEnsureLabel != nil {
+		g.beforeEnsureLabel(label)
+	}
 	for i := range g.prs {
 		pr := &g.prs[i]
 		if pr.Number != number {
@@ -270,12 +275,12 @@ func (g *fakeRepository) EnsureLabel(_ context.Context, number int, label string
 		}) {
 			return nil
 		}
-		if g.labelErr != nil {
+		if g.labelErr != nil && !g.landLabelOnError {
 			return g.labelErr
 		}
 		pr.Labels = append(pr.Labels, label)
 		g.writes = append(g.writes, "label:"+label)
-		return nil
+		return g.labelErr
 	}
 	return errors.New("labelled unknown pull request")
 }
@@ -663,7 +668,8 @@ func TestWorkItemLifecycle(t *testing.T) {
 		}
 	}
 	row, item := f.phase(WaitChecks)
-	facts, err := f.observe(ctx, f.key, item, "", 3, false)
+	cfg, _, _ := f.store.Target()
+	facts, err := f.observe(ctx, f.key, item, cfg, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1230,7 +1236,8 @@ func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 			if err := RecordReview(t.Context(), f.store, issueNumber, 1, pr.HeadOID, review.Approve); err != nil {
 				t.Fatal(err)
 			}
-			facts, err := f.observe(t.Context(), f.key, itemRecord{Issue: issueNumber}, "", 3, true)
+			cfg, _, _ := f.store.Target()
+			facts, err := f.observe(t.Context(), f.key, itemRecord{Issue: issueNumber}, cfg, true)
 			if err != nil {
 				t.Fatal(err)
 			}
