@@ -364,9 +364,28 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 		long.Body = formBody(strings.Repeat("x", 70000), "it fits.")
 
 		report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []draft{long}, 20, nil)
-		if err != nil || !strings.Contains(report, "65536") {
-			t.Errorf("report %q, err %v; want one naming 65536", report, err)
+		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
+			t.Errorf("report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
 		}
+
+		// Reject excluding workflows from the recorded size or the refusal.
+		var drafts []draft
+		for i := 1; i <= 5; i++ {
+			d := named(leaseDraft(), fmt.Sprintf("lease-parser-%d", i), fmt.Sprintf("Parse lease file %d", i))
+			d.Workflow = &roles.OperatorWorkflow{
+				Start:    "A lease file on disk.",
+				Commands: "echo " + strings.Repeat("x", 15000),
+				Progress: "The command prints its output.",
+				Errors:   "Rerun if interrupted.",
+				End:      "The command has completed.",
+			}
+			drafts = append(drafts, d)
+		}
+		report, err = f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, drafts, 20, nil)
+		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
+			t.Errorf("workflow report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
+		}
+
 		if report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []draft{leaseDraft()}, 20, nil); report != "" || err != nil {
 			t.Errorf("fileable drafts: report %q, err %v", report, err)
 		}

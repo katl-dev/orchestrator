@@ -173,7 +173,7 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 	d := attemptDrafts{Drafts: drafts}
 	size := len(renderDrafts(role, d)) + len(keyMarker(kindDrafts, timeKey(d.Started))) + len("\n\n\n")
 	if size > maxCommentBody {
-		return fmt.Sprintf("Your result's drafts are %d characters once recorded, and at most %d fit in the comment that keeps the drafts. Shorten the bodies, then end your turn with the result again.", size, maxCommentBody), nil
+		return fmt.Sprintf("Your result's drafts are %d characters once recorded, and at most %d fit in the comment that keeps the drafts. Shorten the bodies or workflows, then end your turn with the result again.", size, maxCommentBody), nil
 	}
 	return "", nil
 }
