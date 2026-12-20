@@ -138,6 +138,36 @@ func TestPlannerJourneyOnly(t *testing.T) {
 	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"journey":null`, `"journey":`+fullJourney, 1)), Context{}), "journey")
 }
 
+// Missing fields are tolerated only when requested and their conditions fail.
+// Reject both unconditional tolerance and tolerance of active properties.
+func TestValidateMissingInactive(t *testing.T) {
+	template := loadRole(t, "planner")
+	const stopped = `{"status":"stopped","steps":null,"risk":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
+	stored := Context{AllowMissingInactive: true}
+	for _, tc := range []struct {
+		name, body string
+		context    Context
+		problem    string
+	}{
+		{"fresh stop", stopped, Context{}, "journey"},
+		{"historical stop", stopped, stored, ""},
+		{"missing need", `{"status":"stopped","steps":null,"risk":null,"journey":null}`, stored, "need"},
+		{"missing steps", `{"status":"plan","risk":[],"need":null,"journey":null}`, stored, "steps"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := template.Validate([]byte(tc.body), tc.context)
+			if tc.problem == "" {
+				assertProblems(t, err)
+				return
+			}
+			assertProblems(t, err, tc.problem)
+			if err.Error() != tc.problem+": required property is missing" {
+				t.Errorf("unexpected missing property error: %v", err)
+			}
+		})
+	}
+}
+
 func TestJourneySpecNodeCount(t *testing.T) {
 	var spec JourneySpec
 	if err := json.Unmarshal([]byte(fullJourney), &spec); err != nil {
