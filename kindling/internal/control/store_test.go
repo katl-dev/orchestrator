@@ -261,7 +261,7 @@ func TestStoreUpgradesOlderFormats(t *testing.T) {
 	}
 }
 
-func testStoreUpgrade(t *testing.T, old int) {
+func olderTestStore(t *testing.T, old int) (*issueStore, string) {
 	t.Helper()
 	s := newIssueStore(t.TempDir())
 	t.Cleanup(func() { _ = s.close() })
@@ -278,7 +278,12 @@ func testStoreUpgrade(t *testing.T, old int) {
 	if err := s.close(); err != nil {
 		t.Fatal(err)
 	}
+	return s, document
+}
 
+func testStoreUpgrade(t *testing.T, old int) {
+	t.Helper()
+	s, document := olderTestStore(t, old)
 	if created, imported, err := s.create("o/r"); err != nil || created || imported != 0 {
 		t.Fatalf("upgrade = %t, %d documents, %v", created, imported, err)
 	}
@@ -296,6 +301,40 @@ func testStoreUpgrade(t *testing.T, old int) {
 	d, err := s.load(7)
 	if err != nil || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != 7 {
 		t.Fatalf("loaded document after upgrade = %+v, error = %v", d, err)
+	}
+}
+
+// Checking ownership only after committing the upgrade strands the old store.
+func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
+	for _, old := range []int{1, 2} {
+		t.Run(fmt.Sprint(old), func(t *testing.T) {
+			s, document := olderTestStore(t, old)
+			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)
+			if _, _, err := s.create("x/y"); err == nil || err.Error() != want {
+				t.Errorf("create with wrong repository = %v, want %s", err, want)
+			}
+			var version int
+			if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != old {
+				t.Fatalf("format after refusal = %d, want %d, error = %v", version, old, err)
+			}
+			var got string
+			if err := s.db.QueryRow("SELECT document FROM issues WHERE number = 7").Scan(&got); err != nil || got != document {
+				t.Fatalf("document after refusal = %s, error = %v", got, err)
+			}
+
+			if err := s.close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.create("o/r"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.open("o/r"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+				t.Fatalf("format after corrected upgrade = %d, error = %v", version, err)
+			}
+		})
 	}
 }
 

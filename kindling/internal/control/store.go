@@ -295,6 +295,9 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 		// The document schema needs no rewrite. A repeat sees the current
 		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
+			if err := checkStore(tx, repo, version, version); err != nil {
+				return err
+			}
 			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", storeVersion))
 			return err
 		}); err != nil {
@@ -366,18 +369,28 @@ func (s *issueStore) importLegacy(tx *sql.Tx, repo string) (int, error) {
 	return len(numbers), nil
 }
 
+func checkStore(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, repo string, version, want int,
+) error {
+	var repository string
+	if err := q.QueryRow("SELECT repository FROM store WHERE id = 1").Scan(&repository); err != nil {
+		return fmt.Errorf("read repository for format %d: %w", version, err)
+	}
+	if version != want || repository != repo {
+		return fmt.Errorf("repository %q and format %d, expected %q and %d", repository, version, repo, want)
+	}
+	return nil
+}
+
 // open settles every interrupted issue together before reconciliation starts.
 func (s *issueStore) open(repo string) ([]int, error) {
 	var version int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return nil, fmt.Errorf("%s: read format: %w", s.path, err)
 	}
-	var repository string
-	if err := s.db.QueryRow("SELECT repository FROM store WHERE id = 1").Scan(&repository); err != nil {
-		return nil, fmt.Errorf("%s: read repository for format %d: %w", s.path, version, err)
-	}
-	if version != storeVersion || repository != repo {
-		return nil, fmt.Errorf("%s: repository %q and format %d, expected %q and %d", s.path, repository, version, repo, storeVersion)
+	if err := checkStore(s.db, repo, version, storeVersion); err != nil {
+		return nil, fmt.Errorf("%s: %w", s.path, err)
 	}
 
 	var pending []int
