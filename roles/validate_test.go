@@ -642,11 +642,15 @@ func TestValidateJourneyRunner(t *testing.T) {
 
 func TestValidateWashup(t *testing.T) {
 	role := loadRole(t, "washup")
-	const task = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"The same check stalled across changes.","priority":"priority/p1","evidence":[12,13],"mode":"direct","reason":"The affected check is known."}`
-	const design = `{"key":"settle-ci-ownership","kind":"design","title":"Settle CI ownership","body":"Two controllers retry the same check.","priority":"priority/p1","evidence":[12,13],"mode":null,"reason":null}`
+	const task = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"The same check stalled across changes.","workflow":null,"priority":"priority/p1","evidence":[12,13],"mode":"direct","reason":"The affected check is known."}`
+	const design = `{"key":"settle-ci-ownership","kind":"design","title":"Settle CI ownership","body":"Two controllers retry the same check.","workflow":null,"priority":"priority/p1","evidence":[12,13],"mode":null,"reason":null}`
 	result := func(drafts ...string) string {
 		return `{"status":"done","need":null,"drafts":[` + strings.Join(drafts, ",") + `]}`
 	}
+	taskWithWorkflow := strings.Replace(task, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
+	designWithWorkflow := strings.Replace(design, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
+	spike := strings.Replace(design, `"kind":"design"`, `"kind":"spike"`, 1)
+	spikeWithWorkflow := strings.Replace(spike, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
 
 	for _, tc := range []struct {
 		name, result string
@@ -655,6 +659,10 @@ func TestValidateWashup(t *testing.T) {
 		paths        []string
 	}{
 		{name: "valid task and design", result: result(task, design), cap: 2},
+		{name: "mixed workflow classification", result: result(taskWithWorkflow, strings.Replace(task, "fix-ci-wait", "fix-review-wait", 1), design)},
+		{name: "ineligible workflow classified per draft", result: result(designWithWorkflow, taskWithWorkflow), paths: []string{"drafts[0].workflow"}},
+		{name: "spike without workflow", result: result(spike)},
+		{name: "spike with workflow", result: result(spikeWithWorkflow), paths: []string{"drafts[0].workflow"}},
 		{name: "no findings", result: result()},
 		{name: "one cited item", result: result(strings.Replace(task, "[12,13]", "[12]", 1)), paths: []string{"drafts[0].evidence"}},
 		{name: "repeated citation", result: result(strings.Replace(task, "[12,13]", "[12,12]", 1)), paths: []string{"drafts[0].evidence"}},
@@ -677,6 +685,12 @@ func TestValidateWashup(t *testing.T) {
 			assertProblems(t, role.Validate([]byte(tc.result), ctx), tc.paths...)
 		})
 	}
+
+	t.Run("task workflow", func(t *testing.T) {
+		checkDraftWorkflow(t, role, []byte(result(task)), Context{
+			Record: []int{12, 13}, Priorities: []string{"priority/p0", "priority/p1"},
+		}, "drafts[0].workflow")
+	})
 }
 
 // Each action must enforce its own fields. An all-optional result would accept
@@ -686,7 +700,7 @@ func TestValidateTriager(t *testing.T) {
 	draft := func(defect string, pullRequest any) document {
 		return document{
 			"title": "Resolve the prerequisite", "body": "**Done when:** The prerequisite check passes.",
-			"blocked_by": []int{}, "defect": defect, "defect_pull_request": pullRequest,
+			"blocked_by": []int{}, "defect": defect, "defect_pull_request": pullRequest, "workflow": nil,
 		}
 	}
 	statement := document{
@@ -753,6 +767,23 @@ func TestValidateTriager(t *testing.T) {
 			valid := withField(base, "action", tc.action)
 			maps.Copy(valid, tc.values)
 			assertProblems(t, role.Validate(encode(t, valid), Context{}))
+			if valid["draft"] != nil {
+				spec, err := decodeDocument([]byte(completeWorkflow))
+				if err != nil {
+					t.Fatal(err)
+				}
+				withWorkflow := withField(valid, "draft.workflow", spec)
+				var paths []string
+				if tc.action == "design" {
+					paths = []string{"draft.workflow"}
+				}
+				assertProblems(t, role.Validate(encode(t, withWorkflow), Context{}), paths...)
+				if tc.action == "task" {
+					t.Run("task workflow", func(t *testing.T) {
+						checkDraftWorkflow(t, role, encode(t, valid), Context{}, "draft.workflow")
+					})
+				}
+			}
 			if tc.replacement {
 				assertProblems(t, role.ValidateFiles(encode(t, valid), replacement))
 				assertProblems(t, role.ValidateFiles(encode(t, valid), nil), "replacement.md")

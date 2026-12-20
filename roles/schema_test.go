@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/field"
 )
 
 type schemaNode struct {
@@ -422,6 +423,81 @@ func TestJourneySchema(t *testing.T) {
 		}
 		if fieldType != wantType {
 			t.Errorf("JourneySpec.%s type = %v, want %v", entry.Name, fieldType, wantType)
+		}
+	}
+}
+
+// Both draft schemas must require the same nullable workflow. The Go type
+// must retain every field, with the Prose bounds declared once.
+func TestOperatorWorkflowSchema(t *testing.T) {
+	var shared json.RawMessage
+	for _, name := range []string{"triager", "washup"} {
+		role := loadRole(t, name)
+		_, root := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+		var draft schemaNode
+		if name == "triager" {
+			node := readSchema(t, root["draft"])
+			if len(node.AnyOf) != 2 {
+				t.Fatalf("triager draft must be nullable: %s", root["draft"])
+			}
+			draft = readSchema(t, node.AnyOf[0])
+		} else {
+			list := readSchema(t, root["drafts"])
+			draft = readSchema(t, list.Items)
+		}
+		_, properties := orderedProperties(t, draft.Properties)
+		workflow := readSchema(t, properties["workflow"])
+		if !slices.Contains(draft.Required, "workflow") || len(workflow.AnyOf) != 2 {
+			t.Fatalf("%s workflow must be required and nullable: %s", name, properties["workflow"])
+		}
+		requireSchemaType(t, readSchema(t, workflow.AnyOf[1]), "null", false)
+		for _, fragment := range []string{"task that changes an operator workflow", "defect task", "split's first part", "direct task", "every design, spike or epic", "on its own", "16,384 UTF-8 bytes"} {
+			if !strings.Contains(workflow.Description, fragment) {
+				t.Errorf("%s workflow description omits %q", name, fragment)
+			}
+		}
+		if shared == nil {
+			shared = workflow.AnyOf[0]
+		} else if !bytes.Equal(shared, workflow.AnyOf[0]) {
+			t.Error("triager and Washup workflow objects differ")
+		}
+	}
+	object := readSchema(t, shared)
+	requireSchemaType(t, object, "object", false)
+	keys, properties := orderedProperties(t, object.Properties)
+	want := []string{"start", "commands", "progress", "errors", "end"}
+	if !slices.Equal(keys, want) || !slices.Equal(object.Required, want) {
+		t.Fatalf("workflow properties = %v, required = %v, want %v", keys, object.Required, want)
+	}
+	for _, name := range keys {
+		node := readSchema(t, properties[name])
+		requireSchemaType(t, node, "string", false)
+		if !strings.Contains(node.Description, "non-whitespace text") ||
+			!strings.Contains(node.Description, strconv.Itoa(field.ProseCap)) {
+			t.Errorf("%s omits Prose bounds or nonblank rule: %q", name, node.Description)
+		}
+	}
+	for _, fragment := range []string{"one per line", "no blank lines", "leading and trailing newlines", "<!--"} {
+		if !strings.Contains(readSchema(t, properties["commands"]).Description, fragment) {
+			t.Errorf("commands description omits %q", fragment)
+		}
+	}
+
+	typed := reflect.TypeFor[OperatorWorkflow]()
+	entries := loadRole(t, "triager").groups["workflow"]
+	if typed.NumField() != len(entries) {
+		t.Fatalf("OperatorWorkflow has %d fields, want %d", typed.NumField(), len(entries))
+	}
+	for _, entry := range entries {
+		var fieldType reflect.Type
+		for f := range typed.Fields() {
+			if f.Tag.Get("json") == entry.Name {
+				fieldType = f.Type
+				break
+			}
+		}
+		if entry.Type != proseType || entry.Optional || entry.Cap() != field.ProseCap || fieldType != reflect.TypeFor[string]() {
+			t.Errorf("OperatorWorkflow.%s must be required Prose with string representation, got %+v and %v", entry.Name, entry, fieldType)
 		}
 	}
 }

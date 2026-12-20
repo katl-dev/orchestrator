@@ -98,6 +98,12 @@ type = "Prose"
 doc = "The issue's body, including the acceptance section the target repository requires."
 
 [[group.draft]]
+name = "workflow"
+group = "workflow"
+optional = true
+doc = "Required for a task that changes an operator workflow, including a defect task, a split's first part or a direct task. Null for every other task and every design, spike or epic. Classify each draft on its own, independently of the source issue. The rendered workflow must fit within 16,384 UTF-8 bytes."
+
+[[group.draft]]
 name = "blocked_by"
 type = "Issue reference"
 list = 10
@@ -211,6 +217,11 @@ criteria. Leave the attempt history in the source issue. For a defect in
 merged code, state the root cause and the evidence for it, or what is needed
 to find it. If the merged pull request that introduced the defect is known,
 cite it on a line of its own in the draft body before the acceptance section.
+
+A task that changes an operator workflow carries a workflow, including a
+defect task, a split's first part and a direct task. Every other task carries
+null, as does every design, spike or epic. Judge each draft on its own without
+inheriting the source issue's classification.
 
 In `draft.body` and `replacement.md`, use the target's `[intake].required_section`
 name from the brief, with its exact spelling and case. If the brief omits it,

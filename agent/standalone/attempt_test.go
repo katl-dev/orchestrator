@@ -266,7 +266,7 @@ func TestRunWashupRepairsInvalidDrafts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const draft = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"The same check stalled across changes.","priority":"priority/p1","evidence":[12,13],"mode":"plan","reason":null}`
+	const draft = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"The same check stalled across changes.","workflow":null,"priority":"priority/p1","evidence":[12,13],"mode":"plan","reason":null}`
 	result := func(drafts ...string) string {
 		return `{"status":"done","need":null,"drafts":[` + strings.Join(drafts, ",") + `]}`
 	}
