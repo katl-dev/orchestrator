@@ -235,7 +235,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	}
 	entry := doc.Suspended.Attempts[0]
 	a := entry.Attempt
-	if entry.Run != nil || !a.SwitchInterrupted || a.Outcome != "" ||
+	if entry.Run == nil || !entry.Run.Interrupted || !a.SwitchInterrupted || a.Outcome != "" ||
 		!a.Started.Equal(live[0].Started) || a.Rounds != live[0].Rounds || a.Cost != 3 ||
 		len(a.Usage) != 1 || a.Usage[0].Tokens.Input != 3 {
 		t.Fatalf("interrupted checkpoint lost identity, round or usage: %+v", entry)
@@ -784,6 +784,99 @@ func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
 	if got == nil || got.Need == nil || got.Need.Kind != needPrerequisite ||
 		len(h.specs) != 3 || got.Rounds != 2 {
 		t.Fatalf("exhausted reload allowance was not preserved: %+v, launches %d", got, len(h.specs))
+	}
+}
+
+// Losing the interrupted launch's checkpoint resets the round progress on
+// restart. Replaying that checkpoint instead of relaunching loses the result.
+func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
+	environment := mustTemplated(implementerResult{Status: outcomeStopped, Need: environmentNeed()})
+	stopped := mustTemplated(implementerResult{Status: outcomeStopped, Need: Need{
+		Kind: needHandover, Summary: "The check keeps failing", What: "Tried the repair",
+		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
+	}})
+	for _, tc := range []struct {
+		name        string
+		results     []string
+		scripts     []string
+		resumeAt    int // zero-based launch index after restart
+		max         int
+		wantOutcome string
+		wantRounds  int
+	}{
+		{
+			name: "repeated failure", results: []string{replanDelivery, replanDelivery, replanDelivery, stopped},
+			scripts: []string{"", holdChild}, resumeAt: 2, max: 3,
+			wantOutcome: outcomeNoProgress, wantRounds: 2,
+		},
+		{
+			name: "exhausted reload", results: []string{environment, replanDelivery, replanDelivery, environment},
+			scripts: []string{"", "", holdChild}, resumeAt: 3, max: 2,
+			wantOutcome: outcomeStopped, wantRounds: 2,
+		},
+		{
+			name: "earned refusal round", results: []string{`{"status":"invalid"}`, replanDelivery, replanDelivery, replanDelivery},
+			scripts: []string{"", holdChild, "", "printf fixed > fixed"}, resumeAt: 2, max: 2,
+			wantOutcome: outcomeDone, wantRounds: 3,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := switchAuthorFixture(t, tc.results, tc.scripts...)
+			s := f.s
+			s.config().Limits.Rounds = tc.max
+			s.config().Limits.Reloads = 1
+			s.config().Commands.Check = []string{"bash", "-ec", "if test -e fixed; then exit 0; fi; echo repeated-failure; exit 1"}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			if err := s.reconcile(ctx, 7); err != nil {
+				t.Fatal(err)
+			}
+			waitSwitchMarker(t, s.ws.issueWorktree(7), "ready")
+
+			// A p0 claimant interrupts the child and holds the freed slot.
+			s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
+			held, release := make(chan struct{}), make(chan struct{})
+			finish := sync.OnceFunc(func() { close(release) })
+			defer finish()
+			startSlotless(t, ctx, s, 8, func(ctx context.Context) error {
+				return s.withSlot(ctx, 8, func() error {
+					close(held)
+					<-release
+					return nil
+				})
+			})
+			select {
+			case <-held:
+			case <-ctx.Done():
+				t.Fatal("p0 did not acquire the interrupted turn's slot")
+			}
+			eventually(t, "interrupted turn waiting for slot", func() bool { return s.claimCount() == 1 })
+			s.drainForSwitch()
+			finish()
+			s.jobs.Wait()
+			doc := f.document()
+			if doc.Suspended == nil || len(doc.Suspended.Attempts) != 1 || len(h.specs) != tc.resumeAt {
+				t.Fatalf("interrupted round did not suspend: %+v, launches %d", doc.Suspended, len(h.specs))
+			}
+			entry := doc.Suspended.Attempts[0].Attempt
+			if entry.Rounds != 2 {
+				t.Fatalf("suspended after %d rounds, want 2", entry.Rounds)
+			}
+
+			f.restartReplan()
+			f.replanStep(actImplement)
+			got := f.document().Ledger.last()
+			if got == nil || got.Outcome != tc.wantOutcome || got.Rounds != tc.wantRounds || !got.Started.Equal(entry.Started) || len(h.specs) != len(tc.results) {
+				t.Fatalf("resumed attempt lost round progress: %+v, launches %d", got, len(h.specs))
+			}
+			resumed := h.specs[tc.resumeAt]
+			if resumed.Resume != "" || !strings.Contains(resumed.Brief, "The previous launch was interrupted") {
+				t.Fatalf("interrupted turn did not relaunch with its interruption brief: %+v", resumed)
+			}
+			if tc.wantOutcome == outcomeStopped && (got.Need == nil || got.Need.Kind != needPrerequisite || !strings.Contains(got.Need.What, "Development shell reload report:")) {
+				t.Fatalf("exhausted reload allowance or its report was lost: %+v", got.Need)
+			}
+		})
 	}
 }
 
