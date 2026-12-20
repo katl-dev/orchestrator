@@ -71,7 +71,8 @@ func assertRecheckPatches(t *testing.T, inputs map[string][]byte, currentLine, i
 }
 
 // Reject writing the comparison after the unit starts or accepting an invalid
-// model verdict. A branch-writing role must never receive this comparison.
+// model verdict. A branch-writing role must fail at the reviewed-head refusal
+// itself, before any later preparation failure.
 func TestRecheckerLease(t *testing.T) {
 	bin := buildHarnessExecutable(t)
 	for _, tc := range []struct {
@@ -80,11 +81,13 @@ func TestRecheckerLease(t *testing.T) {
 		files            map[string][]byte
 		outcome          measures.Outcome
 		starts           int
+		rounds           int
+		log              string
 	}{
 		{name: "holds", role: "rechecker", body: `{"verdict":"holds","reason":"The change is identical."}`, outcome: measures.OutcomeDone, starts: 1},
 		{name: "stale", role: "rechecker", body: `{"verdict":"stale","reason":"The line changed."}`, changed: true, outcome: measures.OutcomeDone, starts: 1},
 		{name: "invalid verdict", role: "rechecker", body: `{"verdict":"yes","reason":"The change is identical."}`, outcome: measures.OutcomeFailed, starts: 1},
-		{name: "write role", role: "implementer", body: `{"verdict":"holds","reason":"The change is identical."}`, outcome: measures.OutcomeFailed},
+		{name: "write role", role: "implementer", body: `{"verdict":"holds","reason":"The change is identical."}`, outcome: measures.OutcomeFailed, rounds: 1, log: "prepare failed: reviewed head requires a commit hash and a read-only role\n"},
 		{name: "collision", role: "rechecker", body: `{"verdict":"holds","reason":"The change is identical."}`, files: map[string][]byte{"interdiff.patch": nil}, outcome: measures.OutcomeFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,7 +103,7 @@ func TestRecheckerLease(t *testing.T) {
 			const item = "1"
 			if err := sys.leases.Want(controlplane.Job{
 				Grant: controlplane.Grant{WorkItem: item, Role: tc.role, Profile: testProfile, StartHead: current, ReviewedHead: reviewed},
-				Slots: map[string]int{"agent": 1}, Files: tc.files,
+				Slots: map[string]int{"agent": 1}, Files: tc.files, Rounds: tc.rounds,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -133,6 +136,12 @@ func TestRecheckerLease(t *testing.T) {
 				t.Errorf("rechecker launch access = %s, web = %t", harness.specs[0].Access, harness.specs[0].Web)
 			}
 			id := onlyReport(t, r).GetAttemptId()
+			if tc.log != "" {
+				log, err := os.ReadFile(r.layout.reports(item, id).log)
+				if err != nil || string(log) != tc.log {
+					t.Fatalf("attempt log = %q (%v), want %q", log, err, tc.log)
+				}
+			}
 			uploadOnce(t, r)
 			syncOnce(t, r)
 			result := sys.check(t, id, measures.StateEnded)
