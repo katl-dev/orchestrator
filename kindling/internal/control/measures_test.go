@@ -240,6 +240,69 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	}
 }
 
+// Reject double attribution, empty windows for both tied PRs, and tie-breaking
+// based on the order of the input slices.
+func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
+	store := newIssueStore(t.TempDir())
+	if _, _, err := store.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.close() })
+	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
+	row := func(n int, role string, dollars float64) Attempt {
+		return Attempt{Role: role, Started: day(n), Outcome: outcomeDone, Cost: dollars}
+	}
+	if err := store.edit(7, func(d *issueDocument) {
+		d.Ledger.Attempts = []Attempt{
+			row(1, config.RoleImplementer, 1),
+			row(2, config.RoleImplementer, 2),
+			row(3, config.RoleReviewer, 4),
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pr := func(number, issue, date int, sha string) github.PR {
+		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
+		p.Head.Ref, p.Base.Ref = branchName(issue), "main"
+		return p
+	}
+	for _, order := range []string{"ascending", "descending"} {
+		t.Run(order, func(t *testing.T) {
+			prs := []github.PR{pr(20, 7, 4, "first"), pr(21, 7, 4, "second")}
+			changes := []spread.Change{{Commit: "first"}, {Commit: "second"}}
+			if order == "descending" {
+				slices.Reverse(prs)
+				slices.Reverse(changes)
+			}
+			if err := attributeHistory(changes, prs, "main", store); err != nil {
+				t.Fatal(err)
+			}
+			total := 0
+			for _, change := range changes {
+				cost := change.Cost
+				if cost.Attempts != nil {
+					total += *cost.Attempts
+				}
+				switch change.PR {
+				case 20:
+					if cost.Attempts == nil || *cost.Attempts != 3 || cost.Dollars == nil || *cost.Dollars != 7 {
+						t.Errorf("PR 20 attribution = %+v, want 3 attempts and 7 dollars", cost)
+					}
+				case 21:
+					if cost.Attempts != nil || cost.Dollars != nil {
+						t.Errorf("PR 21 attribution = %+v, want none", cost)
+					}
+				default:
+					t.Errorf("unexpected PR for change: %+v", change)
+				}
+			}
+			if total != 3 {
+				t.Errorf("total attempts = %d, want 3", total)
+			}
+		})
+	}
+}
+
 // Partial observations retain their recorded spend, but cannot represent the
 // entire cost of the change. The applied fallback price remains an estimate.
 func TestSpreadCostCoverage(t *testing.T) {
