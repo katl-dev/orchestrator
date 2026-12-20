@@ -58,6 +58,9 @@ type issueDocument struct {
 	ClosureAssessments []displayRecord[closureResult] `json:"closure_assessments,omitempty"`
 	Duplicates         []display                      `json:"duplicates,omitempty"`
 	Filed              map[int]map[string]int         `json:"filed,omitempty"`
+	// SpreadPaths records the original cohort of surviving candidates for
+	// each spread correction, indexed by the same source and key as Filed.
+	SpreadPaths map[int]map[string][]string `json:"spread_paths,omitempty"`
 }
 
 // The ledger is append-only. The pending push owns this half-open span and

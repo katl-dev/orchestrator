@@ -16,6 +16,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // These markers identify Kindling displays, a maintainer's closing input,
@@ -285,7 +287,9 @@ type Attempt struct {
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
 	PR        int        `json:"pr,omitempty"`        // pull request the hold labels or the architecture attempt reviews
 
-	JudgedLines []string `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
+	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`
+	SpreadAnswers    []roles.SpreadAnswer `json:"spread_answers,omitempty"`
+	JudgedLines      []string             `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
 }
 
 func (a *Attempt) UnmarshalJSON(data []byte) error {
@@ -856,7 +860,7 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 			break
 		}
 		n++
-		onlyArchRefusals = onlyArchRefusals && cur[i].archRefused()
+		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0)
 	}
 	return n, n > 0 && onlyArchRefusals
 }

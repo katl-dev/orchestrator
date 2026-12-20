@@ -259,7 +259,7 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 	}
 	var missing []Attempt
 	for _, a := range o.ledger.Attempts {
-		if a.Role != config.RoleArchitecture || (!a.archJudgment() && a.Outcome != outcomeMore) ||
+		if a.Role != config.RoleArchitecture || (!a.archJudgment() && a.Outcome != outcomeMore && len(a.SpreadCandidates) == 0) ||
 			a.Started.IsZero() || recorded[timeKey(a.Started)] {
 			continue
 		}

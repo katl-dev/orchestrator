@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // draftItemSchema is the schema of one draft, shared by every result that
@@ -108,9 +109,10 @@ var scoutSchema = json.RawMessage(strings.NewReplacer("RANGE_ITEM", rangeSchema,
 var architectureSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "more", "summary", "instances"],
+  "required": ["status", "more", "summary", "instances", "spread_answers"],
   "properties": {
     "status": {"type": "string", "enum": ["judged", "more"]},
+    "spread_answers": `+roles.SpreadAnswersSchema+`,
     "more": {"type": "string"},
     "summary": {"type": "string"},
     "instances": {

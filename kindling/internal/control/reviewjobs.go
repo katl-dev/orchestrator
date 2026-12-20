@@ -13,6 +13,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // reviewJob reviews the pull request head and posts the verdict.
@@ -32,7 +34,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	files := map[string]string{"diff.patch": diff}
 	var archDrafts []draft
 	if !o.spike() {
-		archDrafts, err = s.architectureDraftsForHead(ctx, o)
+		archDrafts, err = s.architectureDraftsForHead(ctx, &o)
 		if err != nil {
 			return fmt.Errorf("preview architectural follow-ups: %w", err)
 		}
@@ -413,7 +415,15 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 	if err != nil {
 		return err
 	}
-	moreAllowed := !o.scoutRan(head, scoutMore)
+	moreAllowed := o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 && !o.scoutRan(head, scoutMore)
+	if o.scoutReport == nil {
+		o.scoutReport = &scoutReport{}
+	}
+	rec.SpreadCandidates = o.spreadHead.Candidates
+	spreadText, evidence, err := s.spreadBrief(ctx, o)
+	if err != nil {
+		return err
+	}
 	files := map[string]string{"diff.patch": diff}
 	added, err := s.ws.changeAdded(ctx, work, s.defaultRef())
 	if err != nil {
@@ -463,6 +473,8 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return err
 	}
 
+	brief += spreadText
+
 	var result archResult
 	var judgedLines []string
 	read := func(run agentRun) ([]string, error) {
@@ -481,6 +493,24 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		}
 		check.lines = counts.counts
 		problems := validateInstances(check, result)
+		if result.Status == outcomeMore {
+			if len(result.SpreadAnswers) != 0 {
+				problems = append(problems, "more requires empty spread_answers")
+			}
+		} else {
+			problems = append(problems, spread.ValidateAnswers(evidence, result.SpreadAnswers, func(a roles.SpreadAnswer) error {
+				_, err := spreadDraft(a, rec.SpreadCandidates, o.pr.Number)
+				return err
+			})...)
+		}
+		if result.Status == "judged" && len(problems) == 0 && len(rec.SpreadCandidates) > 0 {
+			display := rec
+			display.Outcome, display.Detail, display.Instances = outcomeStructured, result.Summary, result.Instances
+			display.SpreadAnswers = result.SpreadAnswers
+			if len(renderArchitecture(display)) > maxCommentBody-1024 {
+				problems = append(problems, "the combined architectural judgment exceeds the comment bound; shorten the answers")
+			}
+		}
 		if result.Status == "judged" && len(problems) == 0 && counts.err == nil {
 			judgedLines = make([]string, len(result.Instances))
 			for i, in := range result.Instances {
@@ -493,7 +523,13 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return s.recordRepairError(ctx, n, rec, err)
 	}
 	if rec.Outcome != "" {
-		return s.appendAttempt(ctx, n, rec)
+		if err := s.appendAttempt(ctx, n, rec); err != nil {
+			return err
+		}
+		if len(rec.SpreadCandidates) > 0 {
+			return s.recordArchitecture(ctx, n, o.pr.Number, rec)
+		}
+		return nil
 	}
 
 	if result.Status == outcomeMore {
@@ -501,6 +537,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 	} else {
 		rec.Outcome, rec.Detail, rec.Instances = outcomeStructured, result.Summary, result.Instances
 		rec.JudgedLines = judgedLines
+		rec.SpreadAnswers = result.SpreadAnswers
 	}
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err

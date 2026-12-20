@@ -201,6 +201,46 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 		return err
 	}
 
+	// Record the surviving cohort for comparison, and bind spread answers
+	// covered by existing work or duplicate drafts to their standing issues.
+	// Assignment by source and key makes the recording safe to repeat.
+	var spreadCoverage []string
+	if len(o.spreadBindings) > 0 {
+		if err := s.store.edit(n, func(doc *issueDocument) {
+			if doc.Filed == nil {
+				doc.Filed = map[int]map[string]int{}
+			}
+			if doc.Filed[source] == nil {
+				doc.Filed[source] = map[string]int{}
+			}
+			if doc.SpreadPaths == nil {
+				doc.SpreadPaths = map[int]map[string][]string{}
+			}
+			if doc.SpreadPaths[source] == nil {
+				doc.SpreadPaths[source] = map[string][]string{}
+			}
+			for _, binding := range o.spreadBindings {
+				issue := binding.Issue
+				if binding.DuplicateKey != "" {
+					issue = doc.Filed[source][binding.DuplicateKey]
+				}
+				covered := issue > 0
+				if issue == 0 {
+					issue = doc.Filed[source][binding.Key]
+				}
+				if issue > 0 {
+					doc.Filed[source][binding.Key] = issue
+					doc.SpreadPaths[source][binding.Key] = binding.Paths
+					if covered {
+						spreadCoverage = append(spreadCoverage, fmt.Sprintf("- Repeated-edit correction %s is covered by #%d.", binding.Key, issue))
+					}
+				}
+			}
+		}); err != nil {
+			return err
+		}
+	}
+
 	if len(o.unassignedDrafts) > 0 && !slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
 		return a.Outcome == outcomeReleased && a.Head == o.pr.Head.SHA
 	}) {
@@ -224,6 +264,12 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 			fmt.Fprintf(&b, " (an existing issue stands for draft %q)", drafts[i].Key)
 		}
 		b.WriteString("\n")
+	}
+	for _, coverage := range spreadCoverage {
+		fmt.Fprintf(&b, "\n%s", coverage)
+	}
+	for _, unfiled := range o.spreadUnfiled {
+		fmt.Fprintf(&b, "\n- Repeated-edit correction unfiled (%s).", unfiled)
 	}
 	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
 		return err
