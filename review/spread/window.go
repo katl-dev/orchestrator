@@ -3,6 +3,7 @@ package spread
 import (
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 )
@@ -140,6 +141,11 @@ type Key struct {
 	Measure         Measure
 	Class           Class
 	Path, Companion string
+	// Active paths are relative to the pinned window end. History qualifies
+	// a retired or unresolved name by its last known revision and state.
+	PathHistory, CompanionHistory string `json:",omitempty"`
+	Unit                          bool   `json:",omitempty"`
+	Members                       string `json:",omitempty"`
 }
 
 type Signal struct {
@@ -150,12 +156,22 @@ type Signal struct {
 }
 
 type Window struct {
-	Changes  []Change
-	Files    map[Class]Distribution
-	Signals  []Signal
-	settings Settings
-	support  map[Key][]int
-	pairBase map[string]int
+	End     string
+	Changes []Change
+	Files   map[Class]Distribution
+	Signals []Signal
+	// Historical observations retain their support but cannot be selected.
+	Historical   []Signal
+	settings     Settings
+	support      map[Key][]int
+	pairBase     map[Key]int
+	observations []map[string]fileObservation
+	translation  Translation
+}
+
+type fileObservation struct {
+	name     Name
+	revision string // the original side of the step, for unit evidence
 }
 
 // MeasureWindow computes structural signals independent of cost coverage.
@@ -167,19 +183,40 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 		return Window{}, fmt.Errorf("window has %d changes, want %d", len(changes), settings.Window)
 	}
 	w := Window{
-		Changes: changes, Files: map[Class]Distribution{}, settings: settings,
-		support: map[Key][]int{}, pairBase: map[string]int{},
+		End: changes[len(changes)-1].Commit, Changes: changes, Files: map[Class]Distribution{}, settings: settings,
+		support: map[Key][]int{}, pairBase: map[Key]int{}, observations: make([]map[string]fileObservation, len(changes)),
 	}
 	counts := map[Class][]int{}
 	for _, class := range []Class{Total, Code, Tests, Docs, Other, Maintenance} {
 		counts[class] = make([]int, len(changes))
 	}
+	w.translation = NewTranslation(w.End, changes)
 	for i, change := range changes {
 		paths := change.remainingPaths()
+		observed := map[string]fileObservation{}
+		deleted := map[string]bool{}
+		for _, p := range change.Structure.Deletions {
+			deleted[p] = true
+		}
+		for _, split := range change.Structure.Splits {
+			if !split.Retained {
+				deleted[split.Source] = true
+			}
+		}
+		for _, p := range paths {
+			revision := change.Commit
+			// A deletion observes the name on the old side of the step.
+			if deleted[p.Path] {
+				revision = change.Parent
+			}
+			observed[p.Path] = fileObservation{w.translation.Follow(Name{Path: p.Path, Revision: revision}).Name, revision}
+		}
+		w.observations[i] = observed
 		counts[Total][i] = len(paths)
 		counts[Maintenance][i] = len(change.TestEdits)
 		for _, path := range change.TestEdits {
-			key := Key{Measure: TestMaintenance, Path: path}
+			name := observed[path].name
+			key := Key{Measure: TestMaintenance, Path: name.Path, PathHistory: name.history()}
 			w.support[key] = append(w.support[key], i)
 		}
 		for _, path := range paths {
@@ -187,15 +224,17 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 			if path.Class == Other {
 				continue
 			}
-			key := Key{Measure: Hot, Path: path.Path}
+			name := observed[path.Path].name
+			key := Key{Measure: Hot, Path: name.Path, PathHistory: name.history()}
 			w.support[key] = append(w.support[key], i)
 			if len(paths) > settings.PairFiles {
 				continue
 			}
-			w.pairBase[path.Path]++
+			w.pairBase[key]++
 			for _, companion := range paths {
 				if path.Path != companion.Path {
-					key := Key{Measure: Together, Path: path.Path, Companion: companion.Path}
+					other := observed[companion.Path].name
+					key := Key{Measure: Together, Path: name.Path, PathHistory: name.history(), Companion: other.Path, CompanionHistory: other.history()}
 					w.support[key] = append(w.support[key], i)
 				}
 			}
@@ -210,19 +249,25 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 		}
 	}
 	for key := range w.support {
-		if s := w.Observation(key); s.Qualifies() {
+		s := w.Observation(key)
+		if !key.Active() {
+			w.Historical = append(w.Historical, s)
+		} else if s.Qualifies() {
 			w.Signals = append(w.Signals, s)
 		}
 	}
 	slices.SortFunc(w.Signals, func(a, b Signal) int {
 		return compareKeys(a.Key, b.Key)
 	})
+	slices.SortFunc(w.Historical, func(a, b Signal) int {
+		return compareKeys(a.Key, b.Key)
+	})
 	return w, nil
 }
 
-// Observation returns the value and exact support of a key even below its
-// floor. A quiet path has zero support, and a directional pair can have a
-// nonzero denominator without any joint changes.
+// Observation returns the value and exact support of a key at End, even below
+// its floor or after retirement. A quiet path has zero support, and a
+// directional pair can have a nonzero denominator without any joint changes.
 func (w Window) Observation(key Key) Signal {
 	s := Signal{Key: key, Support: w.support[key]}
 	s.Count = len(s.Support)
@@ -243,7 +288,7 @@ func (w Window) Observation(key Key) Signal {
 		s.Threshold, s.Denominator = w.settings.HotPercent, len(w.Changes)
 	case Together:
 		s.Threshold, s.CountThreshold = w.settings.TogetherPercent, w.settings.TogetherCount
-		s.Denominator = w.pairBase[key.Path]
+		s.Denominator = w.pairBase[Key{Measure: Hot, Path: key.Path, PathHistory: key.PathHistory}]
 	case TestMaintenance:
 		s.Threshold = w.settings.TestCount
 	}
@@ -251,7 +296,7 @@ func (w Window) Observation(key Key) Signal {
 }
 
 func (s Signal) Qualifies() bool {
-	if s.Threshold <= 0 {
+	if s.Threshold <= 0 || !s.Key.Active() {
 		return false
 	}
 	switch s.Key.Measure {
@@ -337,12 +382,26 @@ func (w Window) Companions() map[string][]Signal {
 }
 
 // evidencePaths selects the implicated paths in lexical order.
-func evidencePaths(key Key, change Change) []string {
+func (w Window) evidencePaths(key Key, index int) []string {
+	change := w.Changes[index]
 	paths := map[string]bool{}
+	names := key.Names(w.End)
 	for _, p := range change.remainingPaths() {
-		if key.Measure == Wide && (key.Class == Total || key.Class == p.Class) ||
-			p.Path == key.Path || p.Path == key.Companion {
+		name := Name{Path: p.Path, Revision: w.End}
+		revision := change.Commit
+		if w.observations != nil {
+			observation := w.observations[index][p.Path]
+			name, revision = observation.name, observation.revision
+		}
+		if key.Measure == Wide && (key.Class == Total || key.Class == p.Class) || slices.Contains(names, name) {
 			paths[p.Path] = true
+		} else if key.Unit && p.Class == Code {
+			// Earlier unit activity stays at the directory of the edit,
+			// except when the whole directory moved.
+			unit := w.translation.Follow(Name{Path: path.Dir(p.Path), Revision: revision, Unit: true}).Name
+			if slices.Contains(names, unit) {
+				paths[p.Path] = true
+			}
 		}
 	}
 	return slices.Sorted(maps.Keys(paths))

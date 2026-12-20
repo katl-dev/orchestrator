@@ -48,6 +48,7 @@ type Candidate struct {
 }
 
 type Head struct {
+	Revision string
 	// Paths is the complete changed path list. RemainingPaths has the paths
 	// with residual edits after applying Structure.
 	Paths             []ChangedPath
@@ -55,6 +56,43 @@ type Head struct {
 	Structure         Structure
 	Candidates        []Candidate
 	OmittedCandidates int
+	// Identities includes every qualifying candidate, with complete edit and
+	// membership before display limits. Keep it with the measured revision.
+	Identities []HeadIdentity
+}
+
+type HeadIdentity struct {
+	ID   string
+	Edit Edit
+	Key  Key
+}
+
+// MatchHead matches earlier candidate IDs to current IDs after translating
+// their complete file memberships. The IDs of both reviews remain unchanged.
+func MatchHead(previous, current Head, translation Translation) map[string]string {
+	matches := map[string]string{}
+	if translation.End != current.Revision || previous.Revision == "" || current.Revision == "" {
+		return matches
+	}
+	currentIDs := map[string]bool{}
+	for _, item := range current.Identities {
+		currentIDs[item.ID] = true
+	}
+	for _, item := range previous.Identities {
+		key, _ := translation.TranslateKey(item.Key, previous.Revision)
+		if !key.Active() {
+			continue
+		}
+		var paths []string
+		for _, name := range key.Names(current.Revision) {
+			paths = append(paths, name.Path)
+		}
+		id := identity(item.Edit, paths)
+		if currentIDs[id] {
+			matches[item.ID] = id
+		}
+	}
+	return matches
 }
 
 // MeasureHead compares a checked head with the merge base of its own base.
@@ -89,7 +127,7 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 			eligible[path.Path] = true
 		}
 	}
-	result := Head{Paths: change.paths, RemainingPaths: change.remaining, Structure: change.structure}
+	result := Head{Revision: head, Paths: change.paths, RemainingPaths: change.remaining, Structure: change.structure}
 	if len(eligible) < settings.RepeatFiles {
 		return result, nil
 	}
@@ -121,6 +159,11 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		}
 		paths := slices.Sorted(maps.Keys(sites))
 		id := identity(edit, paths)
+		var names []Name
+		for _, path := range paths {
+			names = append(names, Name{Path: path, Revision: head})
+		}
+		result.Identities = append(result.Identities, HeadIdentity{ID: id, Edit: edit, Key: (Key{}).WithMembers(names)})
 		if selected != nil && !selected[id] {
 			continue
 		}
@@ -128,6 +171,7 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 			ID: id, Edit: edit, Paths: paths, FileCount: len(paths),
 		})
 	}
+	slices.SortFunc(result.Identities, func(a, b HeadIdentity) int { return cmp.Compare(a.ID, b.ID) })
 	slices.SortFunc(result.Candidates, func(a, b Candidate) int {
 		return cmp.Or(cmp.Compare(b.FileCount, a.FileCount),
 			cmp.Compare(a.Edit.Before, b.Edit.Before), cmp.Compare(a.Edit.After, b.Edit.After))

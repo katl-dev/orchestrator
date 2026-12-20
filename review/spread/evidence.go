@@ -9,6 +9,7 @@ const maxEvidenceLines = 20
 
 type PathEvidence struct {
 	Path             string
+	Class            Class `json:",omitempty"`
 	OldLine, NewLine int
 	Lines            []string
 	OmittedLines     int
@@ -75,7 +76,7 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 			change := w.Changes[index]
 			e.Changes = append(e.Changes, ChangeEvidence{
 				Commit: change.Commit, PR: change.PR,
-				OmittedPaths: len(evidencePaths(signal.Key, change)),
+				OmittedPaths: len(w.evidencePaths(signal.Key, index)),
 			})
 			e.OmittedChanges--
 		}
@@ -86,7 +87,7 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 		}
 		for i, index := range indices {
 			change := w.Changes[index]
-			paths := evidencePaths(signal.Key, change)
+			paths := w.evidencePaths(signal.Key, index)
 			paths = paths[:min(maxSites, len(paths))]
 			classes := map[string]Class{}
 			for _, p := range change.Paths {
@@ -108,7 +109,7 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 			for _, path := range paths {
 				h, ok := hunks[path]
 				lines, total := excerpt(h)
-				p := PathEvidence{Path: path, Unavailable: !ok, OmittedLines: total}
+				p := PathEvidence{Path: path, Class: classes[path], Unavailable: !ok, OmittedLines: total}
 				if ok {
 					p.OldLine, p.NewLine = h.Old.Line, h.New.Line
 				}

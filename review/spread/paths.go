@@ -89,6 +89,8 @@ type Structure struct {
 	NameEdits   []NameEdit
 	// Creations and Deletions exclude attributed moves and split parts.
 	Creations, Deletions []string
+	// EmptiedDirectories had direct files before the step and none after.
+	EmptiedDirectories []string
 	// PossibleExtractionDirs includes the directories of ordinary new code
 	// files and code files with remaining deletions, even without a block match.
 	PossibleExtractionDirs []string
@@ -202,7 +204,7 @@ func readTreeChange(git func(...string) ([]byte, error), from, to string, classi
 			result.hunks = append(result.hunks, newResidualHunk(h))
 		}
 	}
-	if len(moves) > 0 {
+	if slices.ContainsFunc(changes, func(c gitdiff.Change) bool { return c.Status == "D" }) {
 		before, err := gitdiff.Inventory(git, from)
 		if err != nil {
 			return treeChange{}, err
@@ -212,6 +214,11 @@ func readTreeChange(git func(...string) ([]byte, error), from, to string, classi
 			return treeChange{}, err
 		}
 		result.structure.Directories = directoryMoves(moves, before, after)
+		for _, dir := range slices.Sorted(maps.Keys(before)) {
+			if len(after[dir]) == 0 {
+				result.structure.EmptiedDirectories = append(result.structure.EmptiedDirectories, dir)
+			}
+		}
 		result.structure.NameEdits = filterNameEdits(result.hunks, moves, result.structure.Directories)
 	}
 	// A path with no text evidence still counts unless it was an exact move.
