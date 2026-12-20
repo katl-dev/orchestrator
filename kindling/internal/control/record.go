@@ -16,6 +16,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // These markers identify Kindling displays, a maintainer's closing input,
@@ -245,8 +247,8 @@ type Attempt struct {
 	Resumed    bool                `json:"resumed,omitempty"`
 	Need       *Need               `json:"need,omitempty"`
 	Nit        bool                `json:"nit,omitempty"`
-	Refused    bool                `json:"refused,omitempty"` // failed because kindling refused the result, not because the harness broke
-	Candidates int                 `json:"candidates,omitempty"`
+	Refused    bool                `json:"refused,omitempty"`    // failed because kindling refused the result, not because the harness broke
+	Candidates int                 `json:"candidates,omitempty"` // scout candidates found or supplied to architecture
 	Instances  []Instance          `json:"instances,omitempty"`
 	Trigger    string              `json:"trigger,omitempty"`
 	Role       string              `json:"role"`
@@ -285,7 +287,9 @@ type Attempt struct {
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
 	PR        int        `json:"pr,omitempty"`        // pull request the hold labels or the architecture attempt reviews
 
-	JudgedLines []string `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
+	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`
+	SpreadAnswers    []roles.SpreadAnswer `json:"spread_answers,omitempty"`
+	JudgedLines      []string             `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
 }
 
 func (a *Attempt) UnmarshalJSON(data []byte) error {
@@ -882,8 +886,8 @@ func harnessFailure(outcome string) bool {
 }
 
 // trailingHarnessFailures counts consecutive harness failures since the last
-// reset and reports whether all were architectural refusals. An operator stop
-// leaves the streak in force.
+// reset and reports whether all were architectural refusals or spread-only
+// failures. An operator stop leaves the streak in force.
 func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 	cur := l.current()
 	onlyArchRefusals = true
@@ -907,7 +911,8 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 			break
 		}
 		n++
-		onlyArchRefusals = onlyArchRefusals && cur[i].archRefused()
+		// A mixed review still uses the duplicate review's harness-failure policy.
+		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0 && cur[i].Candidates == 0)
 	}
 	return n, n > 0 && onlyArchRefusals
 }

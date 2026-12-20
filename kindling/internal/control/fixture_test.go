@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -34,7 +35,7 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 	}
 
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits,
+		Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Spread: spread.Defaults(),
 		GitHub: config.GitHub{Trusted: []string{"a", "b"}},
 		Self:   config.Self{Paths: []string{"kindling/"}},
 		// The implementer's result schema and decoding derive from its template.

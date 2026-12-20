@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // maxHarnessFailures bounds consecutive failures, including when a harness is
@@ -84,6 +85,9 @@ type observed struct {
 	architectureStats     ArchitectureStats
 	addedSince            int
 	minAdded              int
+	spreadHead            spread.Head
+	spreadBindings        []spreadBinding
+	spreadUnfiled         []string
 	archFollowUps         []draft
 	headFollowUps         []draft // author drafts that would file if this open head merged
 	// own lists the paths of kindling's own that the open PR changes. Any
@@ -986,17 +990,23 @@ func (o observed) archFollowsScout() bool {
 func architectureStep(o observed, head string) action {
 	// The carried approval also settles scouting for the nit edit, even
 	// when the approved head had too little code to trigger a scout.
-	if o.review != nil && o.review.Head == head && o.review.Nits.Status == nitMade {
+	if o.review != nil && o.review.Head == head && o.review.Nits.Status == nitMade && len(o.spreadHead.Candidates) == 0 {
 		return action{}
 	}
 	if o.ledger.incompleteArchitecture(head, o.planScope()) != nil {
+		// Exhausting the scout's repair budget does not settle independent
+		// repeated-edit evidence.
+		if len(o.spreadHead.Candidates) > 0 {
+			return action{kind: actArchReview, reason: "judge repeated edits on " + shortSHA(head)}
+		}
 		return action{}
 	}
 	scout := func(trigger, line string) action {
 		return action{kind: actScout, reason: "scout " + shortSHA(head) + " for similar code", scout: &scoutInput{trigger: trigger, line: line}}
 	}
 	archOnHead := o.arch != nil && o.ledger.keptChange(head, o.arch.Head)
-	if o.addedSince >= max(o.minAdded, 1) {
+	spreadSettledOnHead := archOnHead && len(o.arch.SpreadCandidates) > 0 && o.arch.Outcome != outcomeMore
+	if o.addedSince >= max(o.minAdded, 1) && !spreadSettledOnHead {
 		return scout(scoutAdded, "")
 	}
 	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
@@ -1010,6 +1020,9 @@ func architectureStep(o observed, head string) action {
 		if o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 {
 			return action{kind: actArchReview, reason: "judge the scout's candidates on " + shortSHA(head)}
 		}
+	}
+	if len(o.spreadHead.Candidates) > 0 {
+		return action{kind: actArchReview, reason: "judge repeated edits on " + shortSHA(head)}
 	}
 	return action{}
 }

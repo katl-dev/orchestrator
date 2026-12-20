@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 type scoutResult struct {
@@ -18,10 +20,11 @@ type scoutResult struct {
 }
 
 type archResult struct {
-	Status    string     `json:"status"`
-	More      string     `json:"more"`
-	Summary   string     `json:"summary"`
-	Instances []Instance `json:"instances"`
+	Status        string               `json:"status"`
+	More          string               `json:"more"`
+	Summary       string               `json:"summary"`
+	Instances     []Instance           `json:"instances"`
+	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
 }
 
 const (
@@ -385,8 +388,12 @@ func renderScoutReport(report scoutReport) string {
 }
 
 func renderArchitecture(a Attempt) string {
-	if a.archRefused() {
-		return neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. The head goes to the correctness review without it.\n", shortSHA(a.Head), a.Role, a.Detail))
+	if a.archRefused() || len(a.SpreadCandidates) > 0 && !a.archJudgment() && a.Outcome != outcomeMore {
+		next := "The head goes to the correctness review without it."
+		if len(a.SpreadCandidates) > 0 && a.Candidates > 0 {
+			next = "The repeated edits remain unjudged. The scout's duplicate candidates retain their normal review policy."
+		}
+		return neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. %s\n", shortSHA(a.Head), a.Role, a.Detail, next))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Architectural review on %s\n\n", shortSHA(a.Head))
@@ -395,17 +402,18 @@ func renderArchitecture(a Attempt) string {
 	} else {
 		fmt.Fprintln(&b, a.Detail)
 		writeInstances(&b, a.Instances)
+		writeSpreadAnswers(&b, a)
 	}
 	return neutralise(b.String())
 }
 
 // architectureDraftsForHead previews the drafts while reviewing and selects
 // the same surviving judgments at merge.
-func (s *Kindling) architectureDraftsForHead(ctx context.Context, o observed) ([]draft, error) {
+func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) ([]draft, error) {
 	head := o.pr.Head.SHA
 	synced := false
 	available := map[string]bool{}
-	return architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
+	duplicates, err := architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
 		if _, checked := available[rev]; !checked {
 			found := s.ws.hasCommit(ctx, rev)
 			if !found && !synced {
@@ -440,4 +448,23 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o observed) ([
 		lines, _, err := s.ws.blobLines(ctx, rev, path)
 		return lines, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	spreadDrafts, err := s.spreadDraftsForHead(ctx, o, duplicates)
+	if err != nil {
+		return nil, err
+	}
+	if o.pr.Merged {
+		// Existing author and review drafts have their usual allocation. A
+		// spread correction that cannot fit is reported without blocking closure.
+		remaining := max(0, s.config().Limits.FiledDrafts-len(o.followUps)-len(reviewFollowUps(*o))-len(duplicates))
+		if remaining < len(spreadDrafts) {
+			for _, d := range spreadDrafts[remaining:] {
+				o.spreadUnfiled = append(o.spreadUnfiled, d.Key+": filing limit")
+			}
+			spreadDrafts = spreadDrafts[:remaining]
+		}
+	}
+	return append(duplicates, spreadDrafts...), nil
 }

@@ -673,8 +673,9 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 				},
 				Display: published(110),
 			}},
-			Duplicates: []display{published(111)},
-			Filed:      map[int]map[string]int{70: {followUp.Key: 41}},
+			Duplicates:  []display{published(111)},
+			Filed:       map[int]map[string]int{70: {followUp.Key: 41, "spread-lease": 42}},
+			SpreadPaths: map[int]map[string][]string{70: {"spread-lease": {"kindling/lease.go", "kindling/new.go", "kindling/store.go", "kindling/main.go"}}},
 		},
 		{
 			Running:       []Attempt{attemptRow(config.RoleDesigner, withProfile("one/a/low"), withStarted(start.Add(time.Minute)))},

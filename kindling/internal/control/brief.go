@@ -501,8 +501,14 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 	var b strings.Builder
 	b.WriteString(text)
 	head := o.pr.Head.SHA
-	fmt.Fprintf(&b, "\n# Task\n\nJudge the scout's candidates for pull request #%d. The read-only head is %s and /launch/diff.patch shows the change against the merge base.\n", o.pr.Number, head)
+	fmt.Fprintf(&b, "\n# Task\n\nJudge the supplied architecture candidates for pull request #%d. The read-only head is %s and /launch/diff.patch shows the change against the merge base.\n", o.pr.Number, head)
 	writePlan(&b, o.plan)
+	for _, a := range o.ledger.Attempts {
+		if a.PR == o.pr.Number && len(a.SpreadAnswers) > 0 {
+			b.WriteString("\nEarlier spread judgment, already answered. Do not repeat it.\n")
+			writeSpreadAnswers(&b, a)
+		}
+	}
 	if earlier := o.latestJudged; earlier != nil {
 		fmt.Fprintf(&b, "\n## Earlier architectural judgment on %s\n\n%s\n", shortSHA(earlier.Head), earlier.Detail)
 		if o.ledger.keptChange(head, earlier.Head) {
@@ -521,7 +527,7 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 	if moreAllowed {
 		b.WriteString("\nA wider search is available once on this head. Return more with a specific search instruction if you need it.\n")
 	} else {
-		b.WriteString("\nThis head has already had its wider search. Return judged.\n")
+		b.WriteString("\nNo wider scout search is available. Return judged.\n")
 	}
 
 	writeRange := func(r Range) error {

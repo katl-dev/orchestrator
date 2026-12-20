@@ -71,3 +71,39 @@ search and the report is insufficient to decide, return `status: more`, one
 specific search instruction in `more`, an empty `summary`, and an empty
 `instances` array. After that wider search, return `judged` based on the
 available evidence.
+
+## Repeated edits
+
+Alongside the scout's instances, judge the numbered spread candidates when
+supplied. They can be the only candidates, including edits confined to tests.
+Use the supplied evidence, issue, plan, diff and earlier judgments. Name the
+next likely edit, what each caller must decide, and the smallest correction
+that would remove the extra work while preserving the least similar caller's
+behaviour. A one-time rename or migration, or necessary independent variation,
+can warrant leaving the edit. Expense alone does not establish an obligation.
+
+For `judged`, return `spread_answers` as an array, empty when no spread
+candidates are supplied. Answer every supplied spread candidate exactly once.
+Group candidates resolved by one correction. Each answer has:
+
+- `candidates`: one to five objects with `candidate` (the supplied identifier)
+  and `evidence` (one to five distinct supplied evidence identifiers, strings).
+- `decision`: `leave` or `issue`.
+- `reason`, `obligation`: one line each. `next_edit` and `cost`: prose.
+- `covered_by`: null or the number of an offered open issue covering every
+  candidate in the answer.
+- `correction`: null or an object with `title`, `kind` (task or design),
+  `change` (scope and behaviour to preserve), `acceptance` (observable
+  criterion), `planning` (plan or direct for a task, empty for a design), and
+  `planning_reason` (one line for direct, otherwise empty). Use direct only
+  when the task already meets the plan's standard or needs no plan.
+
+For leave, both covered_by and correction are null. For issue, cite two
+distinct paths per candidate and supply exactly one of covered_by or
+correction. Use a design for a changed requirement or design mechanism.
+Keep the rendered draft within 4000 characters, including evidence. When an
+instance already accounts for the correction, describe the same responsibility
+in the spread correction so intake can keep the instance's draft.
+
+Spread never asks for consolidation or a duplication record. On `more` return
+an empty spread_answers array; the wider search concerns scout candidates only.

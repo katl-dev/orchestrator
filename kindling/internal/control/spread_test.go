@@ -1,0 +1,379 @@
+package control
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
+)
+
+func spreadFixture(t *testing.T, h *scriptedReviewer, tests bool, minAdded int) (*fixture, string, map[string]string) {
+	t.Helper()
+	f := newFiling(t)
+	f.fakeDelivery(h)
+	f.configure(func(c *config.Config) {
+		c.Architecture = config.Architecture{
+			Code: []string{"**/*.go"}, Tests: []string{"**/*_test.go"},
+			MinAdded: minAdded, Marker: "Deliberate duplication:",
+		}
+		c.Roles = map[string]config.RoleSpec{
+			config.RoleScout:        {Profiles: []string{"two/c/low"}},
+			config.RoleArchitecture: {Profiles: []string{"two/c/low"}},
+		}
+		c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "independent"}}
+	})
+	old, changed := map[string]string{}, map[string]string{}
+	for _, name := range []string{"a", "b", "c", "d"} {
+		if tests {
+			name += "_test"
+		}
+		old[name+".go"] = "package fixture\n\nvar " + name + " = resolveOld()\n"
+		changed[name+".go"] = strings.ReplaceAll(old[name+".go"], "resolveOld", "resolveNew")
+	}
+	old["existing.go"] = "package fixture\n\nvar existing = resolveNew()\n"
+	f.repo.commit("main", old, "old callers")
+	const branch = "kindling/issue-7"
+	head := f.repo.commit(branch, changed, "rename callers")
+	f.edit(func(st *ghState) {
+		st.PR = openPR(head, true)
+		st.PR.Head.Ref = branch
+		st.PR.Base.Ref = "main"
+	})
+	f.record(implemented(head, 0))
+	return f, head, old
+}
+
+func spreadObserve(t *testing.T, f *fixture) observed {
+	t.Helper()
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func answerSpread(c spread.Candidate, decision string) roles.SpreadAnswer {
+	return roles.SpreadAnswer{
+		Candidates: []roles.SpreadCitation{{Candidate: c.ID, Evidence: []string{"1", "2"}}},
+		Decision:   decision, Reason: "The callers all share the same resolver choice.",
+		Obligation: "Resolve the repository name", NextEdit: "Change which resolver all callers use.",
+		Cost: "One shared resolver removes edits to every caller.",
+	}
+}
+
+// Reject gating spread on scout output or code-only paths, and using separate
+// reviewer calls for the two kinds of evidence.
+func TestSpreadJudgmentWithScout(t *testing.T) {
+	for _, name := range []string{"empty scout", "test only", "mixed"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			h := &scriptedReviewer{}
+			minAdded := 1
+			if name == "test only" {
+				minAdded = 100
+			}
+			f, head, _ := spreadFixture(t, h, name == "test only", minAdded)
+			o := spreadObserve(t, f)
+			if len(o.spreadHead.Candidates) != 1 {
+				t.Fatalf("repeated edits = %+v", o.spreadHead)
+			}
+			c := o.spreadHead.Candidates[0]
+			var instances []Instance
+			if name != "test only" {
+				report := scoutResult{Searched: []string{"resolver"}}
+				if name == "mixed" {
+					candidate := duplicateCandidate()
+					candidate.Sites[0].At.Path = "existing.go"
+					report.Candidates = []Candidate{candidate}
+					instance := duplicateInstance()
+					instance.Existing[0].Path = "existing.go"
+					instances = []Instance{instance}
+				}
+				h.results = append(h.results, mustJSON(report))
+				act := derive(o, f.s.config().Limits)
+				if act.kind != actScout {
+					t.Fatalf("first action = %+v", act)
+				}
+				if err := f.s.scoutJob(ctx, o, act); err != nil {
+					t.Fatal(err)
+				}
+				o = spreadObserve(t, f)
+			}
+			answer := answerSpread(c, "leave")
+			answer.Reason = "This is a one-time rename."
+			h.results = append(h.results, mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{answer}}))
+			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
+				t.Fatalf("action = %+v, want architectural judgment", act)
+			}
+			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+			last := f.lastAttempt(config.RoleArchitecture)
+			if !last.archJudgment() || len(last.SpreadAnswers) != 1 || len(last.Instances) != len(instances) {
+				t.Fatalf("judgment = %+v", last)
+			}
+			if !strings.Contains(h.specs[len(h.specs)-1].Brief, c.ID) || len(h.specs) != len(h.results) {
+				t.Fatalf("expected one joint judgment with evidence, got %d runs", len(h.specs))
+			}
+			if act := f.next(); act.kind != actReview {
+				t.Fatalf("unchanged head action = %+v", act)
+			}
+			f.repo.commit("main", map[string]string{"unrelated.txt": "new base\n"}, "advance base")
+			f.repo.run(f.repo.origin, "checkout", "-q", "kindling/issue-7")
+			f.repo.run(f.repo.origin, "rebase", "main")
+			rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			f.repo.run(f.repo.origin, "checkout", "-q", "main")
+			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+			f.record(append(f.ledger(), rebasedRow(head, rebased))...)
+			o = spreadObserve(t, f)
+			if len(o.spreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+				t.Fatalf("unchanged rebase repeats review: %+v", o.spreadHead)
+			}
+			if len(f.commentsOn(70, "Repeated-edit answers")) != 1 {
+				t.Fatal("spread decision not published once")
+			}
+		})
+	}
+}
+
+// A refused combined judgment must get one repair, then let correctness
+// proceed, even if all supplied candidate decisions were omitted.
+func TestSpreadRefusedJudgment(t *testing.T) {
+	h := &scriptedReviewer{}
+	f, _, _ := spreadFixture(t, h, true, 100)
+	o := spreadObserve(t, f)
+	c := o.spreadHead.Candidates[0]
+	a := answerSpread(c, "consolidate")
+	a.Candidates[0].Evidence = []string{"unknown"}
+	h.results = []string{
+		mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}}),
+		mustJSON(archResult{Status: "judged"}),
+	}
+	if err := f.s.archReviewJob(context.Background(), o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 2 || h.specs[1].Resume != "s1" ||
+		!strings.Contains(h.specs[1].Brief, "unknown") || !strings.Contains(h.specs[1].Brief, "leave or issue") {
+		t.Fatalf("repair did not explain invalid citations and decision: %+v", h.specs)
+	}
+	if last := f.lastAttempt(config.RoleArchitecture); !last.Refused {
+		t.Fatalf("accepted missing spread answer: %+v", last)
+	}
+	if act := f.next(); act.kind != actReview {
+		t.Fatalf("refused judgment blocked correctness: %+v", act)
+	}
+}
+
+// A failed mixed judgment spends the spread candidate's turn, but must leave
+// the scout report available for the duplicate review's existing retries.
+func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
+	for _, name := range []string{"refused then judged", "refusal limit", outcomeTimeout, outcomeAbandoned, "timeout then refused"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			h := &scriptedReviewer{}
+			f, head, _ := spreadFixture(t, h, false, 1)
+			o := spreadObserve(t, f)
+			candidate := duplicateCandidate()
+			candidate.Sites[0].At.Path = "existing.go"
+			h.results = []string{mustJSON(scoutResult{Searched: []string{"resolver"}, Candidates: []Candidate{candidate}})}
+			act := derive(o, f.s.config().Limits)
+			if act.kind != actScout {
+				t.Fatalf("first action = %+v", act)
+			}
+			if err := f.s.scoutJob(ctx, o, act); err != nil {
+				t.Fatal(err)
+			}
+			o = spreadObserve(t, f)
+			if len(o.spreadHead.Candidates) != 1 || o.scoutReport == nil || len(o.scoutReport.Candidates) != 1 {
+				t.Fatalf("expected both kinds of candidate, got %+v and %+v", o.spreadHead, o.scoutReport)
+			}
+			instance := duplicateInstance()
+			instance.Existing[0].Path = "existing.go"
+			judgment := mustJSON(archResult{Status: "judged", Instances: []Instance{instance}})
+			if name == outcomeTimeout || name == outcomeAbandoned || name == "timeout then refused" {
+				// Recover the failed combined attempt from the ledger, as
+				// observation does after a timeout or interrupted launch.
+				outcome := outcomeTimeout
+				if name == outcomeAbandoned {
+					outcome = outcomeAbandoned
+				}
+				f.record(append(f.ledger(), Attempt{
+					Role: config.RoleArchitecture, Head: head, PR: 70, PlanStarted: o.planScope(),
+					Outcome: outcome, Candidates: 1, SpreadCandidates: o.spreadHead.Candidates,
+				})...)
+			} else {
+				// A valid duplicate decision without the spread answer
+				// cannot pass either the initial judgment or its repair.
+				h.results = append(h.results, judgment, judgment)
+				if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+					t.Fatal(err)
+				}
+				if last := f.lastAttempt(config.RoleArchitecture); !last.Refused || last.Candidates != 1 {
+					t.Fatalf("combined judgment was not refused: %+v", last)
+				}
+			}
+			o = spreadObserve(t, f)
+			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
+				t.Fatalf("failed combined judgment lost duplicate retry: %+v", act)
+			}
+			if len(o.spreadHead.Candidates) != 0 || o.scoutReport == nil || len(o.scoutReport.Candidates) != 1 {
+				t.Fatalf("retry evidence = %+v and %+v", o.spreadHead, o.scoutReport)
+			}
+			refuseRetry := name == "refusal limit" || name == "timeout then refused"
+			if refuseRetry {
+				instance.Added.Line = 99
+				bad := mustJSON(archResult{Status: "judged", Instances: []Instance{instance}})
+				h.results = append(h.results, bad, bad)
+			} else {
+				h.results = append(h.results, judgment)
+			}
+			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+			last := f.lastAttempt(config.RoleArchitecture)
+			if len(last.SpreadCandidates) != 0 {
+				t.Fatalf("duplicate retry judged spread again: %+v", last)
+			}
+			if refuseRetry {
+				if !last.Refused {
+					t.Fatalf("invalid duplicate retry accepted: %+v", last)
+				}
+			} else if !last.archJudgment() || len(last.Instances) != 1 {
+				t.Fatalf("duplicate retry did not record its judgment: %+v", last)
+			}
+			want := actReview
+			if name == "timeout then refused" {
+				want = actEscalate
+			}
+			if act := f.next(); act.kind != want {
+				t.Fatalf("duplicate review did not settle at its usual limit: %+v", act)
+			}
+		})
+	}
+}
+
+// Reject filing judgments eagerly, filing a removed edit, losing the standing
+// issue on an intake match, or filing a second issue after a repeated merge.
+func TestSpreadFilesAtMerge(t *testing.T) {
+	for _, name := range []string{"survives", "removed", "covered", "intake", "duplicate", "cap"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			h := &scriptedReviewer{}
+			f, head, old := spreadFixture(t, h, false, 100)
+			if name == "covered" {
+				f.add(github.Issue{Number: 91, Title: "Repeated edit Old New", Body: "a.go b.go c.go d.go\n\n**Done when:** Resolve the repository name."})
+			}
+			o := spreadObserve(t, f)
+			c := o.spreadHead.Candidates[0]
+			a := answerSpread(c, "issue")
+			a.Correction = &roles.SpreadCorrection{
+				Title: "Resolve the repository name", Kind: "task",
+				Change:     "One implementation serves the sites at b.go:3 and existing.go:3.",
+				Acceptance: "One implementation serves the sites at b.go:3 and existing.go:3.", Planning: "plan",
+			}
+			var instances []Instance
+			if name == "covered" {
+				_, matches, err := f.s.spreadBrief(ctx, o)
+				if err != nil || !matches[0].Matches[91] {
+					t.Fatalf("missing offered match: %v, %v", matches, err)
+				}
+				number := 91
+				a.CoveredBy, a.Correction = &number, nil
+			}
+			if name == "intake" {
+				d, err := spreadDraft(a, o.spreadHead.Candidates, 70)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.add(github.Issue{Number: 91, Title: d.Title, Body: d.Body})
+			}
+			if name == "duplicate" {
+				in := duplicateInstance()
+				in.Existing[0].Path = "existing.go"
+				instances = []Instance{in}
+				// A scout supplies the existing site for the joint judgment.
+				candidate := duplicateCandidate()
+				candidate.Sites[0].At.Path = "existing.go"
+				o.scoutReport = &scoutReport{Candidates: []Candidate{candidate}}
+			}
+			h.results = []string{mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{a}})}
+			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+			if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() {
+				t.Fatalf("invalid judgment: %+v", last)
+			}
+			if len(f.created()) != 0 {
+				t.Fatal("filed correction before merge")
+			}
+			if name == "removed" {
+				delete(old, "existing.go")
+				head = f.repo.commit("kindling/issue-7", old, "remove repeated edit")
+			}
+			// Squash onto main so merge selection can read the actual merged change.
+			f.repo.run(f.repo.origin, "merge", "--squash", "kindling/issue-7")
+			if name == "removed" {
+				// A squash without a remaining diff cannot commit; keep an unrelated change.
+				f.repo.commit("main", map[string]string{"unrelated.txt": "remaining change\n"}, "squash")
+			} else {
+				f.repo.run(f.repo.origin, "commit", "-m", "squash")
+			}
+			merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			f.edit(func(st *ghState) {
+				st.PR.Head.SHA = head
+				st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
+			})
+			if name == "cap" {
+				f.configure(func(c *config.Config) { c.Limits.FiledDrafts = 0 })
+			}
+			f.must()
+			f.must()
+			want := 1
+			if name == "removed" || name == "covered" || name == "intake" || name == "cap" {
+				want = 0
+			}
+			if len(f.created()) != want {
+				t.Fatalf("filed %d corrections, want %d: %+v", len(f.created()), want, f.created())
+			}
+			doc := f.document()
+			key := spreadKey(a, 70)
+			standing := doc.Filed[70][key]
+			if paths := doc.SpreadPaths[70][key]; standing > 0 && len(paths) != 4 || standing == 0 && len(paths) != 0 {
+				t.Fatalf("stored comparison paths = %v for standing issue %d", paths, standing)
+			}
+			if (name == "removed" || name == "cap") && standing != 0 || (name == "covered" || name == "intake") && standing != 91 ||
+				want == 1 && standing != f.created()[0].Number {
+				t.Fatalf("standing issue = %d", standing)
+			}
+			if name == "cap" && (f.state().Issue.State != "closed" || len(f.commentsOn(7, "filing limit")) != 1) {
+				t.Fatal("filing cap was not reported without blocking closure")
+			}
+		})
+	}
+}
+
+// A change below the floor, or an edit already present in a stack parent,
+// must not trigger an architecture call on the child.
+func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
+	h := &scriptedReviewer{}
+	f, head, _ := spreadFixture(t, h, false, 100)
+	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 5 })
+	if o := spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+		t.Fatalf("below-floor change reached architectural review: %+v", o.spreadHead)
+	}
+	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 4 })
+	f.repo.run(f.repo.origin, "branch", "stack-parent", head)
+	child := f.repo.commit("kindling/issue-7", map[string]string{"unrelated.txt": "child change\n"}, "child")
+	f.edit(func(st *ghState) {
+		st.PR.Head.SHA = child
+		st.PR.Base.Ref = "stack-parent"
+	})
+	f.record(implemented(child, 0))
+	if o := spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+		t.Fatalf("stack parent's edits reached child's architectural review: %+v", o.spreadHead)
+	}
+}

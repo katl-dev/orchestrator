@@ -57,6 +57,16 @@ type Head struct {
 // The callback supplies Git stdout verbatim and owns execution and timeouts.
 // The classifier supplies the resolved class of each changed path.
 func MeasureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings) (Head, error) {
+	return measureHead(git, base, head, classify, settings, nil)
+}
+
+// SurvivingHead selects previously judged identities even if newer edits push
+// them below the display limit.
+func SurvivingHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool) (Head, error) {
+	return measureHead(git, base, head, classify, settings, selected)
+}
+
+func measureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool) (Head, error) {
 	if err := settings.Validate(); err != nil {
 		return Head{}, err
 	}
@@ -107,15 +117,19 @@ func MeasureHead(git func(...string) ([]byte, error), base, head string, classif
 			continue
 		}
 		paths := slices.Sorted(maps.Keys(sites))
+		id := identity(edit, paths)
+		if selected != nil && !selected[id] {
+			continue
+		}
 		result.Candidates = append(result.Candidates, Candidate{
-			ID: identity(edit, paths), Edit: edit, Paths: paths, FileCount: len(paths),
+			ID: id, Edit: edit, Paths: paths, FileCount: len(paths),
 		})
 	}
 	slices.SortFunc(result.Candidates, func(a, b Candidate) int {
 		return cmp.Or(cmp.Compare(b.FileCount, a.FileCount),
 			cmp.Compare(a.Edit.Before, b.Edit.Before), cmp.Compare(a.Edit.After, b.Edit.After))
 	})
-	if len(result.Candidates) > maxCandidates {
+	if selected == nil && len(result.Candidates) > maxCandidates {
 		result.OmittedCandidates = len(result.Candidates) - maxCandidates
 		result.Candidates = result.Candidates[:maxCandidates]
 	}

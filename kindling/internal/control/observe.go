@@ -206,7 +206,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	}
 	if pr.Merged {
 		if o.issue.State == "open" && !o.design() {
-			o.archFollowUps, err = s.architectureDraftsForHead(ctx, o)
+			o.archFollowUps, err = s.architectureDraftsForHead(ctx, &o)
 			if err != nil {
 				return o, fmt.Errorf("observe architectural follow-ups: %w", err)
 			}
@@ -346,6 +346,13 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {
 	head := o.pr.Head.SHA
 	cfg := s.config().Architecture
+	if !o.spike() {
+		measured, err := s.measureSpread(ctx, *o, nil)
+		if err != nil {
+			return err
+		}
+		o.spreadHead = pendingSpread(measured, o.ledger.Attempts, o.pr.Number)
+	}
 	o.minAdded = cfg.MinAdded
 	scope := o.planScope()
 	pending := map[string]*Attempt{}
@@ -363,6 +370,11 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 				pending[timeKey(a.Started)] = a
 			}
 		case a.Role == config.RoleArchitecture && a.PlanStarted.Equal(scope):
+			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != outcomeMore && !a.archJudgment() && a.PR == o.pr.Number {
+				// Spread is settled by the attempt. A pending scout report,
+				// however, keeps its usual retries until a valid judgment.
+				o.arch = a
+			}
 			switch a.Outcome {
 			case outcomeMore:
 				o.arch = a
