@@ -46,6 +46,47 @@ func TestReadLabelFacts(t *testing.T) {
 	}
 }
 
+// Reject default names, case-sensitive or partial matches, and changes to other facts.
+func TestReadUserFacing(t *testing.T) {
+	names := []string{"operator-workflow", "visible-change"}
+	for _, tt := range []struct {
+		name       string
+		configured []string
+		label      string
+		want       bool
+	}{
+		{"absent list", nil, "operator-workflow", false},
+		{"empty list", []string{}, "operator-workflow", false},
+		{"first name", names, "OPERATOR-WORKFLOW", true},
+		{"second name", names, "VISIBLE-CHANGE", true},
+		{"unrelated", names, "documentation", false},
+		{"partial match", names, "visible-change-extra", false},
+		{"unconfigured literal", names, "user-facing", false},
+		{"no default literal", nil, "user-facing", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := testLabels
+			config.UserFacing = tt.configured
+			for _, source := range []struct {
+				issueType string
+				labels    []string
+			}{
+				{"Epic", []string{"AREA/runner", "BUG", "DEFERRED", "PROPOSAL", "area/control-plane"}},
+				{"", nil}, // A pull request with no other labels.
+			} {
+				want := testLabels.Read(source.labels, source.issueType)
+				got := config.Read(append(slices.Clone(source.labels), tt.label), source.issueType)
+				if got.UserFacing != tt.want {
+					t.Errorf("UserFacing = %v, want %v", got.UserFacing, tt.want)
+				}
+				if got.Kind != want.Kind || got.Defect != want.Defect || got.Excluded != want.Excluded || !slices.Equal(got.Areas, want.Areas) {
+					t.Errorf("other facts changed: got %+v, originally %+v", got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestKindLabels(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

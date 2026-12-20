@@ -417,6 +417,7 @@ func (cfg Config) validateLabels() error {
 		{"labels.bug", l.Bug, true},
 		{"priority.pull_request_labels", cfg.Priority.PullRequestLabels, false},
 		{"labels.exclude", l.Exclude, false},
+		{"labels.user_facing", l.UserFacing, false},
 	}
 	for _, list := range lists {
 		if list.required && len(list.labels) == 0 {
@@ -446,6 +447,27 @@ func (cfg Config) validateLabels() error {
 				return fmt.Errorf("%s label %q begins with labels.area_prefix %q", list.key, label, l.AreaPrefix)
 			}
 			seen = append(seen, configuredLabel{name: label, key: list.key})
+		}
+	}
+	// Labels used elsewhere to mark handling or evidence cannot request a journey.
+	reserved := []configuredLabel{
+		{name: cfg.Journeys.PassedLabel, key: "journeys.passed_label"},
+		{name: cfg.Risk.Label, key: "risk.label"},
+		{name: cfg.Work.ReadyLabel, key: "work.ready_label"},
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
+		if label := cfg.Gates[name].Label; label != nil {
+			reserved = append(reserved, configuredLabel{name: label.Name, key: "gates." + name + ".label.name"})
+		}
+	}
+	for _, label := range l.UserFacing {
+		if issues.HasLabelPrefix(label, issues.ToolPrefix+"/") {
+			return fmt.Errorf("labels.user_facing label %q begins with the tool prefix %q", label, issues.ToolPrefix+"/")
+		}
+		for _, other := range reserved {
+			if issues.SameLabel(label, other.name) {
+				return fmt.Errorf("label %q is in both labels.user_facing and %s", label, other.key)
+			}
 		}
 	}
 	return nil
@@ -698,6 +720,7 @@ func (cfg Config) Clone() Config {
 	cfg.Labels.Spike = slices.Clone(cfg.Labels.Spike)
 	cfg.Labels.Epic = slices.Clone(cfg.Labels.Epic)
 	cfg.Labels.Bug = slices.Clone(cfg.Labels.Bug)
+	cfg.Labels.UserFacing = slices.Clone(cfg.Labels.UserFacing)
 	cfg.Priority.Options = slices.Clone(cfg.Priority.Options)
 	cfg.Priority.PullRequestLabels = slices.Clone(cfg.Priority.PullRequestLabels)
 	cfg.Labels.Exclude = slices.Clone(cfg.Labels.Exclude)

@@ -38,6 +38,7 @@ func TestParseSchemaExample(t *testing.T) {
 		Spike:      []string{"kind/spike"},
 		Epic:       []string{"kind/epic"},
 		Bug:        []string{"bug"},
+		UserFacing: []string{},
 		AreaPrefix: "area/",
 		Exclude:    []string{},
 	}
@@ -169,8 +170,8 @@ func TestParseLabelsOptionalLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Labels.Task) != 0 || len(cfg.Labels.Epic) != 0 || len(cfg.Labels.Exclude) != 0 {
-		t.Errorf("labels = %+v, want empty task, epic and exclude lists", cfg.Labels)
+	if len(cfg.Labels.Task) != 0 || len(cfg.Labels.Epic) != 0 || len(cfg.Labels.Exclude) != 0 || len(cfg.Labels.UserFacing) != 0 {
+		t.Errorf("labels = %+v, want empty task, epic, exclude and user-facing lists", cfg.Labels)
 	}
 }
 
@@ -178,6 +179,54 @@ func TestParseExcludedLabelsWithoutAreaPrefix(t *testing.T) {
 	input := withLabels("area_prefix", `area_prefix = "s/"`, `exclude = ["hold", "needs/hold"]`)
 	if _, err := Parse([]byte(input)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Reject a user-facing label sharing any other configured meaning, including
+// labels the control loop writes to pull requests.
+func TestParseRejectsInvalidUserFacingLabels(t *testing.T) {
+	for _, tt := range []struct {
+		name, labels, extra, want string
+	}{
+		{"empty name", `[""]`, "", "empty label"},
+		{"repeated name", `["workflow", "WORKFLOW"]`, "", "both labels.user_facing"},
+		{"area prefix", `["AREA/workflow"]`, "", "labels.area_prefix"},
+		{"tool prefix", `["KINDLING/skip"]`, "", "tool prefix"},
+		{"task", `["TASK"]`, `task = ["task"]` + "\n", "labels.task"},
+		{"design", `["KIND/DESIGN"]`, "", "labels.design"},
+		{"spike", `["KIND/SPIKE"]`, "", "labels.spike"},
+		{"epic", `["EPIC"]`, `epic = ["epic"]` + "\n", "labels.epic"},
+		{"bug", `["BUG"]`, "", "labels.bug"},
+		{"excluded", `["HOLD"]`, `exclude = ["hold"]` + "\n", "labels.exclude"},
+		{"pass label", `["JOURNEY: PASSED"]`, "[journeys]\npassed_label = \"journey: passed\"\n", "journeys.passed_label"},
+		{"gate label", `["VMTEST"]`, "[gates.ci]\nchecks = [{base = \"*\", name = \"CI\"}]\ntimeout = \"1h\"\nlabel = {name = \"vmtest\", paths = []}\n", "gates.ci.label.name"},
+		{"risk label", `["RISK"]`, "[risk]\nlabel = \"risk\"\n", "risk.label"},
+		{"ready label", `["APPROVED"]`, "[work]\nready_label = \"approved\"\n", "work.ready_label"},
+		{"default ready label", `["READY"]`, "", "work.ready_label"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := labelsTable(append(slices.Clone(validLabels), "user_facing = "+tt.labels)...) + tt.extra
+			_, err := Parse([]byte(input))
+			if err == nil || !strings.Contains(err.Error(), "labels.user_facing") || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Parse error = %v, want labels.user_facing error for %s", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCloneDoesNotShareUserFacingLabels(t *testing.T) {
+	cfg, err := Parse([]byte(labelsTable(append(slices.Clone(validLabels), `user_facing = ["workflow", "interface"]`)...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"workflow", "interface"}
+	if !slices.Equal(cfg.Labels.UserFacing, want) {
+		t.Fatalf("user_facing = %v, want %v", cfg.Labels.UserFacing, want)
+	}
+	clone := cfg.Clone()
+	clone.Labels.UserFacing[0] = "changed"
+	if !slices.Equal(cfg.Labels.UserFacing, want) {
+		t.Fatalf("clone changed original user-facing labels = %v", cfg.Labels.UserFacing)
 	}
 }
 
@@ -943,6 +992,7 @@ func TestParseRejectsInvalidPriority(t *testing.T) {
 		{"empty display list", validPriority + "pull_request_labels = []\n", "priority.pull_request_labels"},
 		{"too many display labels", validPriority + "pull_request_labels = [\"p0\", \"p1\", \"p2\"]\n", "priority.pull_request_labels"},
 		{"overlapping labels", validPriority + "pull_request_labels = [\"BUG\", \"p1\"]\n", "priority.pull_request_labels"},
+		{"overlapping user-facing label", "user_facing = [\"P0\"]\n" + validPriority + "pull_request_labels = [\"p0\", \"p1\"]\n", "labels.user_facing"},
 		{"area label", validPriority + "pull_request_labels = [\"AREA/p0\", \"p1\"]\n", "priority.pull_request_labels"},
 		{"repeated display label", validPriority + "pull_request_labels = [\"p0\", \"P0\"]\n", "priority.pull_request_labels"},
 		{"empty display label", validPriority + "pull_request_labels = [\"\", \"p1\"]\n", "priority.pull_request_labels"},

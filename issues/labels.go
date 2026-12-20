@@ -24,25 +24,28 @@ type Labels struct {
 	Spike      []string `toml:"spike"`
 	Epic       []string `toml:"epic"`
 	Bug        []string `toml:"bug"`
+	UserFacing []string `toml:"user_facing"`
 	AreaPrefix string   `toml:"area_prefix"`
 	Exclude    []string `toml:"exclude"`
 }
 
-// LabelFacts describes an issue according to its type and the target's labels.
+// LabelFacts describes an issue or pull request according to its type and the target's labels.
 type LabelFacts struct {
-	Kind     string
-	Defect   bool
-	Areas    []string
-	Excluded bool
+	Kind       string
+	Defect     bool
+	UserFacing bool
+	Areas      []string
+	Excluded   bool
 }
 
 const epicType = "Epic"
 
-// Read interprets the issue's type and labels, preserving the order of its areas.
+// Read interprets the type (empty for a pull request) and labels, preserving the order of areas.
 func (l Labels) Read(labels []string, issueType string) LabelFacts {
 	facts := LabelFacts{
-		Defect:   hasAnyLabel(labels, l.Bug),
-		Excluded: hasAnyLabel(labels, l.Exclude),
+		Defect:     hasAnyLabel(labels, l.Bug),
+		UserFacing: hasAnyLabel(labels, l.UserFacing),
+		Excluded:   hasAnyLabel(labels, l.Exclude),
 	}
 	switch {
 	case strings.EqualFold(issueType, epicType):
