@@ -192,14 +192,7 @@ func Compute(r Records, now time.Time) (Figures, error) {
 		Inexact:              map[InexactKey]int{},
 	}
 
-	// Each issue's merges, earliest first.
-	merges := map[int][]MergedPR{}
-	for _, pr := range r.MergedPRs {
-		merges[pr.Issue] = append(merges[pr.Issue], pr)
-	}
-	for _, prs := range merges {
-		slices.SortFunc(prs, func(a, b MergedPR) int { return a.Merged.Compare(b.Merged) })
-	}
+	merges := MergesByIssue(r.MergedPRs)
 
 	attributed := map[int][]share{} // by PR number
 	for _, a := range attempts {
@@ -418,16 +411,43 @@ func classOf(a Attempt) Class {
 	}
 }
 
+// MergesByIssue groups merged PRs for the budget design's attribution rule.
+// Each issue's merges are ordered by merge time, then by PR number.
+func MergesByIssue(prs []MergedPR) map[int][]MergedPR {
+	merges := map[int][]MergedPR{}
+	for _, pr := range prs {
+		merges[pr.Issue] = append(merges[pr.Issue], pr)
+	}
+	for _, prs := range merges {
+		slices.SortFunc(prs, func(a, b MergedPR) int {
+			if byTime := a.Merged.Compare(b.Merged); byTime != 0 {
+				return byTime
+			}
+			return cmp.Compare(a.Number, b.Number)
+		})
+	}
+	return merges
+}
+
+// MergeFor assigns an attempt to the earliest merge strictly after at, as
+// required by the budget design. Merges is one issue's list from MergesByIssue.
+func MergeFor(at time.Time, merges []MergedPR) (MergedPR, bool) {
+	for _, pr := range merges {
+		if pr.Merged.After(at) {
+			return pr, true
+		}
+	}
+	return MergedPR{}, false
+}
+
 // chargeOf returns the charge for an issue's share and its PR number if merged.
 // Merges are ordered earliest first.
 func chargeOf(issue int, granted time.Time, merges []MergedPR, closed bool) (Charge, int) {
 	if issue == 0 {
 		return ChargeUnattributed, 0
 	}
-	for _, pr := range merges {
-		if pr.Merged.After(granted) {
-			return ChargeMerged, pr.Number
-		}
+	if pr, ok := MergeFor(granted, merges); ok {
+		return ChargeMerged, pr.Number
 	}
 	if closed {
 		return ChargeAbandoned, 0

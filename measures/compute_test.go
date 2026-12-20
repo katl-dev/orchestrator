@@ -36,7 +36,8 @@ func TestReopenedIssueChargesEachAttemptOnce(t *testing.T) {
 	figures := compute(t, measures.Records{
 		Attempts: []measures.Attempt{
 			attempt("first", 1, 1, at(7, 0, 0), at(7, 1, 0)),
-			attempt("second", 1, 2, at(9, 0, 0), at(9, 1, 0)),
+			// A grant exactly at the previous merge belongs to the next one.
+			attempt("second", 1, 2, at(8, 0, 0), at(9, 1, 0)),
 			attempt("third", 1, 3, at(11, 0, 0), at(11, 1, 0)),
 		},
 		// Listed latest first: attribution goes by merge time.
@@ -53,6 +54,24 @@ func TestReopenedIssueChargesEachAttemptOnce(t *testing.T) {
 	}
 	near(t, "merged", charged(measures.ChargeMerged), 2)
 	near(t, "open", charged(measures.ChargeOpen), 1)
+}
+
+// Reject attributing spend to both tied PRs or choosing the input's first PR.
+func TestEqualTimeMergesChargeOnce(t *testing.T) {
+	figures := compute(t, measures.Records{
+		Attempts: []measures.Attempt{
+			attempt("first", 1, 1, at(7, 0, 0), at(7, 1, 0)),
+		},
+		MergedPRs: []measures.MergedPR{
+			{Number: 11, Issue: 1, Merged: at(8, 0, 0)},
+			{Number: 10, Issue: 1, Merged: at(8, 0, 0)},
+		},
+	})
+	near(t, "PR 10 dollars", figures.PRDollars[measures.PRRole{PR: 10, Issue: 1, Role: "implementer"}], 1)
+	near(t, "PR 11 dollars", figures.PRDollars[measures.PRRole{PR: 11, Issue: 1, Role: "implementer"}], 0)
+	for _, window := range []measures.Window{measures.Window7Days, measures.Window28Days} {
+		near(t, "merged PR dollars", figures.MergedPRDollars[measures.WindowRole{Window: window, Role: "implementer"}], 1)
+	}
 }
 
 func TestChargeWithoutMerge(t *testing.T) {

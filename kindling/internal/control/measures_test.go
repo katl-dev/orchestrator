@@ -242,7 +242,8 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 }
 
 // Reject double attribution, empty windows for both tied PRs, and tie-breaking
-// based on the order of the input slices.
+// based on the order of the input slices. A start exactly at the shared merge
+// time belongs to the following merge.
 func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	store := newIssueStore(t.TempDir())
 	if _, _, err := store.create("o/r"); err != nil {
@@ -258,6 +259,7 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 			row(1, config.RoleImplementer, 1),
 			row(2, config.RoleImplementer, 2),
 			row(3, config.RoleReviewer, 4),
+			row(4, config.RoleImplementer, 8),
 		}
 	}); err != nil {
 		t.Fatal(err)
@@ -269,8 +271,8 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	}
 	for _, order := range []string{"ascending", "descending"} {
 		t.Run(order, func(t *testing.T) {
-			prs := []github.PR{pr(20, 7, 4, "first"), pr(21, 7, 4, "second")}
-			changes := []spread.Change{{Commit: "first"}, {Commit: "second"}}
+			prs := []github.PR{pr(20, 7, 4, "first"), pr(21, 7, 4, "second"), pr(22, 7, 5, "next")}
+			changes := []spread.Change{{Commit: "first"}, {Commit: "second"}, {Commit: "next"}}
 			if order == "descending" {
 				slices.Reverse(prs)
 				slices.Reverse(changes)
@@ -293,12 +295,16 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 					if cost.Attempts != nil || cost.Dollars != nil {
 						t.Errorf("PR 21 attribution = %+v, want none", cost)
 					}
+				case 22:
+					if cost.Attempts == nil || *cost.Attempts != 1 || cost.Dollars == nil || *cost.Dollars != 8 {
+						t.Errorf("PR 22 attribution = %+v, want 1 attempt and 8 dollars", cost)
+					}
 				default:
 					t.Errorf("unexpected PR for change: %+v", change)
 				}
 			}
-			if total != 3 {
-				t.Errorf("total attempts = %d, want 3", total)
+			if total != 4 {
+				t.Errorf("total attempts = %d, want 4", total)
 			}
 		})
 	}
@@ -313,12 +319,12 @@ func TestSpreadCostCoverage(t *testing.T) {
 		cost:  4,
 		usage: []modelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
 	})
-	c := mergeCost(Ledger{Attempts: []Attempt{attempt}}, time.Time{}, start.Add(time.Hour))
+	c := mergeCost(Ledger{Attempts: []Attempt{attempt}}, func(time.Time) bool { return true })
 	if c.Dollars == nil || *c.Dollars != 4 || c.InexactAttempts != 1 || c.FixRounds == nil || *c.FixRounds != 0 {
 		t.Fatalf("fallback-priced observation = %+v", c)
 	}
 	attempt.addRun(agentRun{cost: 2, usage: []modelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, costIncomplete: true})
-	c = mergeCost(Ledger{Attempts: []Attempt{attempt}}, time.Time{}, start.Add(time.Hour))
+	c = mergeCost(Ledger{Attempts: []Attempt{attempt}}, func(time.Time) bool { return true })
 	if c.Dollars != nil || c.RecordedDollars != 6 || c.InexactAttempts != 1 {
 		t.Fatalf("partial observation = %+v", c)
 	}
@@ -348,7 +354,7 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(a Attempt) {
 				t.Helper()
-				c := mergeCost(Ledger{Attempts: []Attempt{a}}, time.Time{}, a.Started.Add(time.Hour))
+				c := mergeCost(Ledger{Attempts: []Attempt{a}}, func(time.Time) bool { return true })
 				if c.RecordedDollars != 4 || c.InexactAttempts != 1 {
 					t.Fatalf("legacy spend = %+v", c)
 				}
@@ -391,7 +397,7 @@ func TestSpreadCompleteCostCoverageAfterRewrite(t *testing.T) {
 	if err := json.Unmarshal(data, &rewritten); err != nil {
 		t.Fatal(err)
 	}
-	c := mergeCost(Ledger{Attempts: []Attempt{rewritten}}, time.Time{}, start.Add(time.Hour))
+	c := mergeCost(Ledger{Attempts: []Attempt{rewritten}}, func(time.Time) bool { return true })
 	if c.Dollars == nil || *c.Dollars != 4 || c.RecordedDollars != 4 || c.InexactAttempts != 0 {
 		t.Fatalf("complete observation = %+v", c)
 	}
