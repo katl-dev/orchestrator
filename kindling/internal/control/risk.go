@@ -70,7 +70,7 @@ func (l Ledger) judgedRisk(head string, scope time.Time) (mark *Attempt, unjudge
 		case a.Role == config.RoleRiskJudge && a.Outcome == outcomeOrdinary,
 			a.Role == config.RoleRiskyReviewer && a.Outcome == outcomeLowRisk:
 			mark, unjudged, failures = nil, !l.keptChange(head, a.Head), 0
-		case a.Role == config.RoleRiskJudge && harnessFailure(a.Outcome) && !a.operatorStopped() && l.keptChange(head, a.Head):
+		case a.Role == config.RoleRiskJudge && harnessFailure(a.Outcome) && a.class().active(kindJudge) && l.keptChange(head, a.Head):
 			if failures++; unjudged && failures >= maxHarnessFailures {
 				mark, unjudged = a, false
 			}

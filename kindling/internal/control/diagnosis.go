@@ -100,7 +100,7 @@ func (l Ledger) withoutSpentDiagnosis() Ledger {
 func (l Ledger) lastDiagnosis() (diagnosis *Attempt, refused string) {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
-		if attempts[i].Role != config.RoleDiagnoser || attempts[i].operatorStopped() {
+		if attempts[i].Role != config.RoleDiagnoser || !attempts[i].class().active(kindJudge) {
 			continue
 		}
 		if i+1 < len(attempts) && attempts[i+1].Outcome == outcomeRefused {

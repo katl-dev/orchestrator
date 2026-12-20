@@ -273,7 +273,7 @@ func writeHandovers(b *strings.Builder, l Ledger, role string) {
 
 	heading := false
 	for _, a := range l.Attempts[start:] {
-		if a.Nit {
+		if !a.class().is(kindAuthor, kindReviewAttempt, kindJudge, kindMechanical, kindClosureAttempt, kindKindling) {
 			continue
 		}
 		n := a.Need

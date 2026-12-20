@@ -593,7 +593,7 @@ func step(o observed, limits config.Limits) action {
 	if n := o.ledger.trailingPushFailures(); n >= maxPushFailures {
 		reason := fmt.Sprintf("%d pushes failed to deliver a checked head", n)
 		for _, a := range slices.Backward(o.ledger.current()) {
-			if !a.Nit && a.Outcome == outcomePushFailed {
+			if a.class().is(kindAuthor, kindReviewAttempt, kindJudge, kindMechanical, kindClosureAttempt, kindKindling) && a.Outcome == outcomePushFailed {
 				return escalation(causeDelivery, reason, a.Detail)
 			}
 		}
@@ -889,7 +889,7 @@ func chooseAuthor(l Ledger, role string, profiles []string, canResume func(profi
 	steps := 0
 	timedOut := make(map[string]bool)
 	for _, a := range cur[start:] {
-		if !authored(a, role) || a.operatorStopped() {
+		if !authored(a, role) || a.class().operatorStopped {
 			continue
 		}
 		if a.Outcome == outcomeTimeout && !timedOut[a.Profile] {
@@ -911,7 +911,7 @@ func escalate(l Ledger, role string, profiles []string, misses int) string {
 	cur := l.current()
 	failures := 0
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Role != role || cur[i].Nit || cur[i].operatorStopped() {
+		if cur[i].Role != role || !cur[i].class().active(kindAuthor, kindReviewAttempt, kindJudge, kindMechanical, kindClosureAttempt, kindKindling) {
 			continue
 		}
 		if !harnessFailure(cur[i].Outcome) {

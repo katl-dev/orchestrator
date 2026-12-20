@@ -494,7 +494,7 @@ func (s *Kindling) settlePush(n int, landed bool) error {
 			}
 			a.Outcome = outcomePushFailed
 			a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, branchName(n), p.Expected, diagnostic)
-			if a.Nit && p.Carry != nil {
+			if a.class().is(kindNit) && p.Carry != nil {
 				d.dropNits(p.Carry.PR, p.Carry.Source, a.Detail)
 			}
 			for i := p.Start; i < p.End; i++ {
