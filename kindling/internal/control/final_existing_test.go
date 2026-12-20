@@ -218,7 +218,8 @@ func requireFinalLinkHold(t *testing.T, f *fixture, details ...string) {
 	f.replanStep(actEscalate)
 	f.replanStep(actNone)
 	statements := f.statements()
-	if !f.state().Issue.HasLabel(labelActionNeeded) || len(statements) != 1 ||
+	assertHeld(t, f)
+	if len(statements) != 1 ||
 		f.writes(postPrerequisite) != 0 || len(f.created()) != 0 {
 		t.Fatalf("labels = %v, statements = %v, writes = %v, want Action needed without linking or filing",
 			f.labels(), statements, f.state().Writes)

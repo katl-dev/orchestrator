@@ -280,10 +280,11 @@ func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
 			before := len(f.state().Writes)
 			pass()
 			statements := f.statements()
+			assertHeld(t, f)
 			if len(f.created()) != 0 || len(statements) != 1 ||
 				!strings.Contains(statements[0], "Pull request: #70") ||
 				!strings.Contains(statements[0], "missing from the store") ||
-				!f.state().Issue.HasLabel(labelActionNeeded) || f.state().Issue.State != state ||
+				f.state().Issue.State != state ||
 				len(f.state().Writes) != before {
 				t.Fatalf("unrecorded design merge: writes %q, ledger %q, statements %q", f.state().Writes, f.outcomes(), statements)
 			}

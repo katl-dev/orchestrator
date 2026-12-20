@@ -1288,7 +1288,8 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 
 	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
 	f.must()
-	if len(f.created()) != 0 || !f.state().Issue.HasLabel(labelActionNeeded) {
+	assertHeld(t, f)
+	if len(f.created()) != 0 {
 		t.Errorf("want the over-limit batch refused before any draft is filed")
 	}
 }

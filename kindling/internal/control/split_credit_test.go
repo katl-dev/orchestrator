@@ -136,9 +136,7 @@ func expectSplitHold(f *fixture) {
 	f.t.Helper()
 	splitTriageStep(f, true)
 	f.replanStep(actEscalate)
-	if !f.state().Issue.HasLabel(labelActionNeeded) {
-		f.t.Fatalf("final triage did not lead to Action needed: %s", f.outcomes())
-	}
+	assertHeld(f.t, f)
 }
 
 // Reject credit for an open, dropped, duplicate, deleted or reopened part,

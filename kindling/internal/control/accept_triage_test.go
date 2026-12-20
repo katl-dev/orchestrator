@@ -52,8 +52,9 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 			f.replanStep(actEscalate)
 			f.replanStep(actNone)
 			l := f.document().Ledger
+			assertHeld(t, f)
 			if len(h.specs) != 1 || l.spentAttempts(config.RoleImplementer) != 1 ||
-				len(f.statements()) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) {
+				len(f.statements()) != 1 {
 				t.Fatalf("calls %d, ledger %q, statements %q, labels %q", len(h.specs), f.outcomes(), f.statements(), f.labels())
 			}
 			reason, other := "spent its ordinary triage allowance", "ends a chain of issues that triage filed"
@@ -353,7 +354,8 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			created := f.created()
 			closing := f.commentsOn(7, markerPrefix(kindClosing))
 			if tc.evidence == "" {
-				if st.Issue.State != "open" || !st.Issue.HasLabel(labelActionNeeded) ||
+				assertHeld(t, f)
+				if st.Issue.State != "open" ||
 					destination.Body != closureDestination || len(created) != 0 || len(closing) != 0 ||
 					st.PR == nil || st.PR.Number != 70 || st.PR.State != "open" || !branchPushed(f) {
 					t.Fatalf("a drop without a decision must preserve the work and ask the maintainer: issue %+v, writes %v", st.Issue, st.Writes)

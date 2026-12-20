@@ -300,7 +300,8 @@ func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
 			briefHas(t, h.specs[1].Brief, []string{tc.reason, "Return `existing`", "return `maintainer`"}, nil)
 			f.replanStep(actEscalate)
 			d := f.document()
-			if !f.state().Issue.HasLabel(labelActionNeeded) || len(f.created()) != 0 ||
+			assertHeld(t, f)
+			if len(f.created()) != 0 ||
 				d.Ledger.spentAttempts(config.RoleImplementer) != 0 {
 				t.Fatalf("ledger %q, labels %q, filed %d, want Action needed before filing or implementation",
 					f.outcomes(), f.labels(), len(f.created()))
@@ -919,7 +920,8 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	f.replanStep(actTriage)
 	f.replanStep(actEscalate)
 	f.replanStep(actNone)
-	if !f.state().Issue.HasLabel(labelActionNeeded) || len(h.specs) != 7 {
+	assertHeld(t, f)
+	if len(h.specs) != 7 {
 		t.Fatalf("repeated triage did not reach Action needed: %s, %d model calls", f.outcomes(), len(h.specs))
 	}
 	if spend := (Ledger{Attempts: f.ledger()}).totalSpend(); spend < 3 {

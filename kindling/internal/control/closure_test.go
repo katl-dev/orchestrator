@@ -220,7 +220,8 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			}
 			f.replanStep(actApplyClosure)
 			st := f.state()
-			if i, _ := st.find(30); i.Body != expected || !st.Issue.HasLabel(labelActionNeeded) ||
+			assertHeld(t, f)
+			if i, _ := st.find(30); i.Body != expected ||
 				st.Issue.State != "open" || st.PR.State != "open" || !branchPushed(f) ||
 				len(f.created()) != 0 || len(f.commentsOn(7, markerPrefix(kindClosing))) != 0 {
 				t.Errorf("refusal did not preserve the issue, destination and PR: %v", st.Writes)
@@ -257,7 +258,8 @@ func TestClosureVerifiesDependencyTransfer(t *testing.T) {
 				}
 			case "cycle":
 				f.replanStep(actApplyClosure)
-				if st := f.state(); st.Issue.State != "open" || !st.Issue.HasLabel(labelActionNeeded) {
+				assertHeld(t, f)
+				if st := f.state(); st.Issue.State != "open" {
 					t.Fatalf("a dependency cycle did not hold the source: %v", st.Edges)
 				}
 			case "unseen link":

@@ -1025,8 +1025,9 @@ func TestMergedSpikeObservation(t *testing.T) {
 			got := f.next()
 			if tc.want == actEscalate {
 				f.must()
-				if f.state().Issue.State != "open" || !f.state().Issue.HasLabel(labelActionNeeded) {
-					t.Fatal("an inconclusive spike with no follow-ups must stay open and Action needed")
+				assertHeld(t, f)
+				if f.state().Issue.State != "open" {
+					t.Fatal("an inconclusive spike with no follow-ups must stay open")
 				}
 			}
 			if got.kind != tc.want || tc.want == actEscalate && (got.statement == nil || got.statement.Cause != causeSpike) {

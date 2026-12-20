@@ -115,7 +115,8 @@ func TestDiagnosisThatSettlesNothingIsHandedOver(t *testing.T) {
 				t.Errorf("got %d model calls, want one diagnosis", len(h.specs))
 			}
 			statements := f.statements()
-			if len(statements) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) {
+			assertHeld(t, f)
+			if len(statements) != 1 {
 				t.Fatalf("labels %q, statements %q, ledger %q", f.labels(), statements, f.outcomes())
 			}
 			if !strings.Contains(statements[0], tt.want) || !strings.Contains(statements[0], "the site must not overlap") {

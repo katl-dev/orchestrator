@@ -351,7 +351,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			if tc.hasDrafts {
 				st := f.state()
 				statements := f.statements()
-				if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.State != tc.state || len(st.Writes) != before ||
+				assertHeld(t, f)
+				if st.Issue.State != tc.state || len(st.Writes) != before ||
 					len(statements) != 1 || !strings.Contains(statements[0], leaseDraft().Key) ||
 					!strings.Contains(statements[0], "Pull request: #70") ||
 					!strings.Contains(statements[0], "No recorded author wrote the merged head") {
