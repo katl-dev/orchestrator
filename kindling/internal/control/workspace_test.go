@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // Reject a lock that ignores cancellation or leaves the zero value unusable.
@@ -640,6 +642,91 @@ func TestArchitectureAddedCode(t *testing.T) {
 	}
 }
 
+// Reject Git directory and wildcard semantics for architecture globs, and
+// unfiltered diffs when no changed path matches code outside tests.
+func TestArchitectureAddedGlobs(t *testing.T) {
+	r := newGitRepo(t)
+	ctx := context.Background()
+	base := r.commit("main", map[string]string{"x[1].go": "package example\n", "x1.go": "package example\n"}, "literal paths")
+	src := r.commit("feature", map[string]string{"src/a.go": "package example\n"}, "code")
+	nonCode := r.commit("non-code", map[string]string{"docs/x.md": "notes\n", "a_test.go": "package example\n"}, "docs and tests")
+	literal := r.commit("literal", map[string]string{"x[1].go": "package example\nvar x int\n"}, "bracket path")
+	both := r.commit("literal", map[string]string{"x1.go": "package example\nvar y int\nvar z int\n"}, "similar path")
+	r.fetch()
+
+	for _, tt := range []struct {
+		name string
+		head string
+		code []string
+		want int
+	}{
+		{"directory alone", src, []string{"src"}, 0},
+		{"directory descendants", src, []string{"src/**"}, 1},
+		{"no matching paths", nonCode, []string{"**/*.go"}, 0},
+		{"literal bracket path", literal, []string{"**/*.go"}, 1},
+		{"literal path beside wildcard match", both, []string{`x\[1\].go`}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := r.ws.added(ctx, base, tt.head, tt.code, []string{"**/*_test.go"}, nil)
+			if err != nil || got != tt.want {
+				t.Errorf("added = %d, %v, want %d", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// Even literal Git pathspecs can include descendants when a selected file
+// becomes a directory. Only matched paths may supply added lines.
+func TestArchitectureAddedFileBecomesDirectory(t *testing.T) {
+	r := newGitRepo(t)
+	ctx := context.Background()
+	base := r.commit("main", map[string]string{"src": "package example\n"}, "file")
+	if err := os.Remove(filepath.Join(r.origin, "src")); err != nil {
+		t.Fatal(err)
+	}
+	head := r.commit("main", map[string]string{"src/a.go": "package newpkg\nvar x int\n"}, "directory")
+	r.fetch()
+	got, err := r.ws.added(ctx, base, head, []string{"src"}, nil, nil)
+	if err != nil || got != 0 {
+		t.Errorf("added = %d, %v, want 0", got, err)
+	}
+}
+
+// Reject Git's directory prefix and bracket negation semantics for the docs
+// list given to the scout. Spread classification must use the same matcher.
+func TestArchitectureMatchingGlobs(t *testing.T) {
+	r := newGitRepo(t)
+	ctx := context.Background()
+	head := r.commit("feature", map[string]string{"docs/x.md": "notes\n", "a.md": "a\n", "b.md": "b\n"}, "docs")
+	r.fetch()
+	dir, err := r.ws.checkout(ctx, 1, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		docs []string
+		want map[string]bool
+	}{
+		{"directory alone", []string{"docs"}, map[string]bool{}},
+		{"directory descendants", []string{"docs/**"}, map[string]bool{"docs/x.md": true}},
+		{"literal exclamation in set", []string{"[!a].md"}, map[string]bool{"a.md": true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := r.ws.matching(ctx, dir, tt.docs)
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("matching = %v, %v, want %v", got, err, tt.want)
+			}
+			a := config.Architecture{Docs: tt.docs}
+			for _, path := range []string{"docs/x.md", "a.md", "b.md", "a.txt", "b.txt"} {
+				if (a.Classify(path) == spread.Docs) != got[path] {
+					t.Errorf("Classify(%q) = %v, matching = %t", path, a.Classify(path), got[path])
+				}
+			}
+		})
+	}
+}
+
 func TestCountAdded(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -650,7 +737,7 @@ func TestCountAdded(t *testing.T) {
 		{"next file header", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +0,0 @@\n-x\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+// x\n", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := countAdded(tt.diff, []string{"//"}); got != tt.want {
+			if got := countAdded(tt.diff, []string{"a", "b"}, []string{"//"}); got != tt.want {
 				t.Errorf("countAdded = %d, want %d", got, tt.want)
 			}
 		})

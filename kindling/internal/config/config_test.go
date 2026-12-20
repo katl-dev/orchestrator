@@ -420,6 +420,7 @@ func TestValidateSettings(t *testing.T) {
 		{"architecture web", "[roles.architecture]", "[roles.architecture]\nweb = true", "roles.architecture.web: a role that judges a change has no web tools"},
 		{"one architecture family", "independently of the author.\nprofiles = [\"claude/opus/medium\", \"codex/sol/medium\"]", "independently of the author.\nprofiles = [\"claude/opus/medium\"]", `role "architecture"`},
 		{"no code paths", `code = ["**/*.go"]`, "code = []", "architecture requires code patterns"},
+		{"malformed docs glob", `docs = ["docs/**", "**/*.md"]`, `docs = ["docs/["]`, "architecture.docs"},
 		{"omitted comment prefixes", `comments = ["//"]`, "", ""},
 		{"blank comment prefix", `comments = ["//"]`, `comments = ["//", " \t"]`, "architecture requires nonblank comment prefixes"},
 		{"negative reloads", "reloads = 2", "reloads = -1", "limits.reloads must not be negative"},
