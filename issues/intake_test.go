@@ -234,7 +234,10 @@ func TestIssueIntakeInputs(t *testing.T) {
 	cfg := intakeConfig
 	cfg.RequiredSection = "Done when"
 	in = NewIntake(cfg, nil)
-	for _, body := range []string{"**Done when:** The check passes.", "**Done when:**\n\n- The check passes."} {
+	for _, body := range []string{"**Done when:** The check passes.", "**Done when:**\n\n- The check passes.", "## Done when\n\n- The check passes."} {
+		if !HasSection(body, "Done when") {
+			t.Fatalf("section not found in %q", body)
+		}
 		out, err := in.Decide(Draft{Text: Text{Title: "Issue", Body: body}, Kind: "task", Defect: true}, nil)
 		if err != nil || !out.File {
 			t.Fatalf("decision for %q = %+v, %v; want File", body, out, err)

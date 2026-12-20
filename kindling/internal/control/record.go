@@ -28,7 +28,8 @@ const (
 	kindLedger         = "ledger"
 	kindReview         = "review"
 	kindPlan           = "plan"
-	kindBlocked        = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
+	kindBlocked        = "blocked" // one comment saying which issue was linked as a blocker, or that kindling retries
+	kindIngest         = "ingest"
 	kindOrigin         = "origin"    // in the body of an issue kindling filed from a draft
 	kindDraft          = "draft"     // in the comment on an issue that a draft repeats
 	kindStatement      = "statement" // each comment saying what the maintainer must do

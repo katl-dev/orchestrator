@@ -42,6 +42,7 @@ type issueStore struct {
 }
 
 type issueDocument struct {
+	Ingest             *ingestion                     `json:"ingest,omitempty"`
 	Push               *pendingPush                   `json:"push,omitempty"`
 	Running            []Attempt                      `json:"running,omitempty"`
 	Suspended          *suspendedJob                  `json:"suspended,omitempty"`
@@ -128,6 +129,9 @@ func eachDisplay[T any](records []displayRecord[T], visit func(*display)) {
 }
 
 func (d *issueDocument) displays(visit func(*display)) {
+	if d.Ingest != nil && d.Ingest.Asked != nil {
+		visit(d.Ingest.Asked)
+	}
 	for _, single := range []*display{d.LedgerDisplay, d.Blocked, d.Closing} {
 		if single != nil {
 			visit(single)

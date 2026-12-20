@@ -40,6 +40,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		return
 	}
 
+	s.ingest(ctx)
 	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, nil)
 	if err != nil && ctx.Err() != nil {
 		return // interrupted by the drain or the hard stop
@@ -501,13 +502,19 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 
 // selectsIndependently applies the configured labels to ordinary work.
 func (s *Kindling) selectsIndependently(i github.Issue) bool {
-	if i.HasLabel(s.config().Issues.SpikeLabel) {
+	cfg := s.config().Issues
+	if i.HasLabel(cfg.SpikeLabel) {
 		return false
 	}
-	if i.HasLabel(s.config().Issues.DesignLabel) {
+	if i.HasLabel(cfg.DesignLabel) {
 		return explicitPriority(i) != unprioritised
 	}
-	return !slices.ContainsFunc(s.config().Issues.Labels, func(l string) bool { return !i.HasLabel(l) })
+	// Even a target without a selection label waits for intake to admit a
+	// hand-opened issue by giving it a kind.
+	if len(cfg.Labels) == 0 && s.handOpened(i) && !s.hasIngestKind(i) {
+		return false
+	}
+	return !slices.ContainsFunc(cfg.Labels, func(l string) bool { return !i.HasLabel(l) })
 }
 
 // selects applies admission to both ordinary work and selection exceptions.
