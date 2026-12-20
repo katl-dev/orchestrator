@@ -159,6 +159,7 @@ type LeaseGrant struct {
 	Slots        map[string]int
 	TimeLeft     time.Duration
 	StartHead    string
+	ReviewedHead string
 	Onto         string
 	Prepare      []string
 	Refresh      []string
@@ -638,6 +639,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 		} else {
 			lease.Role, lease.Profile, lease.Brief = job.Role, job.Profile, job.Brief
+			lease.ReviewedHead = job.ReviewedHead
 			lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 			lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
