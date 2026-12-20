@@ -92,6 +92,7 @@ type HoldView struct {
 	Number, PR int
 	Category   HoldCategory
 	Cause      string
+	Released   time.Time
 }
 
 // Active includes a hold whose statement or label is still being published.
@@ -121,7 +122,7 @@ func ListHolds(ctx context.Context, store *controlplane.Store) ([]HoldView, erro
 		}
 		views = append(views, HoldView{
 			ID: key.ID, Phase: row.Phase, Number: hold.Request.Number, PR: hold.PR,
-			Category: hold.Request.Category, Cause: hold.Request.Cause,
+			Category: hold.Request.Category, Cause: hold.Request.Cause, Released: hold.Released,
 		})
 	}
 	return views, nil

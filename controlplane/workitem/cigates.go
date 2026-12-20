@@ -125,7 +125,7 @@ type checkObservation struct {
 
 func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg target.Config, branch string, checks *headChecks, f *Facts) (*checkObservation, error) {
 	_, rule := Compute(*f)
-	if rule < 14 || rule > 16 || f.PR == nil {
+	if rule < fixRule || rule > fixRule+2 || f.PR == nil {
 		return nil, nil
 	}
 	var observed checkObservation

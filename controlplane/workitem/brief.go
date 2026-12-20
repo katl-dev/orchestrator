@@ -2,11 +2,14 @@ package workitem
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/measures"
 )
 
 type materialSource interface {
@@ -15,11 +18,12 @@ type materialSource interface {
 	HeadAdmitted(context.Context, controlplane.Key, string, string) (bool, error)
 }
 
-func (r reconciler) brief(ctx context.Context, item itemRecord, pr *PRFact, role string, generation int64, readyLabel string) (string, bool, error) {
+func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant controlplane.Grant, generation int64, readyLabel string) (string, bool, error) {
 	issue, err := r.material.IssueMaterial(ctx, item.Issue, readyLabel)
 	if err != nil || !issue.Admitted {
 		return "", false, err
 	}
+	role := grant.Role
 	id := fmt.Sprintf("%s/g%d", role, generation)
 	key := controlplane.IssueKey(item.Issue)
 	if err := admission.RecordWithheld(ctx, r.store, key, id+"/issue", issue); err != nil {
@@ -29,6 +33,11 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, pr *PRFact, role
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "## Issue #%d\n\n", item.Issue)
 	appendMaterial(&brief, issue)
+	if role == triager {
+		cfg, _, _ := r.store.Target()
+		appendTriageBrief(&brief, f, grant, cfg.Intake.RequiredSection)
+		return brief.String(), true, nil
+	}
 	if role == planner || role == implementer || role == debugger {
 		if item.JourneyRequired {
 			brief.WriteString("\nThis change is user-facing. A journey is required.\n")
@@ -36,15 +45,14 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, pr *PRFact, role
 			brief.WriteString("\nThis change has no recorded user-facing mark. No journey is required.\n")
 		}
 	}
-	if role == implementer || role == debugger {
-		if plan := latestPlan(item.Plans); plan.Generation != 0 {
-			fmt.Fprintf(&brief, "\n## Plan\n\n%s", plan.Text)
-			if !strings.HasSuffix(plan.Text, "\n") {
-				brief.WriteByte('\n')
-			}
-		}
+	if role == planner && f.currentStop().phase == ToPlan {
+		appendHandovers(&brief, f)
+		appendLatestReview(&brief, f)
 	}
-	if pr != nil {
+	if role == implementer || role == debugger {
+		appendPlan(&brief, latestPlan(item.Plans))
+	}
+	if pr := f.PR; pr != nil {
 		var title, body string
 		if text := item.PublishedText; text != nil && text.PR == pr.Number {
 			title, body = text.Title, text.Body
@@ -68,5 +76,97 @@ func appendMaterial(brief *strings.Builder, material admission.Material) {
 	}
 	for _, comment := range material.Comments {
 		fmt.Fprintf(brief, "\n%s\n", comment.Body.String())
+	}
+}
+
+func appendPlan(brief *strings.Builder, plan Plan) {
+	if plan.Generation != 0 {
+		fmt.Fprintf(brief, "\n## Plan\n\n%s", plan.Text)
+		if !strings.HasSuffix(plan.Text, "\n") {
+			brief.WriteByte('\n')
+		}
+	}
+}
+
+func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant, requiredSection string) {
+	stop := f.currentStop()
+	fmt.Fprintf(brief, "\n## Typed need from attempt %d\n", stop.attempt.Generation)
+	appendNeed(brief, stop.need)
+	appendHandovers(brief, f)
+	plan := latestPlan(f.Plans)
+	appendPlan(brief, plan)
+	appendLatestReview(brief, f)
+	if grant.BriefPR != 0 {
+		fmt.Fprintf(brief, "\n## Open pull request #%d\n\nHead `%s`\n", grant.BriefPR, grant.BriefPRHead)
+	}
+
+	fmt.Fprintf(brief, "\n## Intake and replan options\n\nRequired section: %s\n\n", requiredSection)
+	brief.WriteString("Replan decisions on offer: `redo`, `split`")
+	if canChangePlan(plan) {
+		brief.WriteString(", `change`")
+	}
+	brief.WriteString("\n\n## Attempt history\n\n")
+	for _, a := range f.Attempts {
+		fmt.Fprintf(brief, "- Generation %d, role %s, state %s, outcome %s, need %s\n",
+			a.Generation, a.Role, a.State, a.Outcome, a.Need)
+	}
+}
+
+func appendNeed(brief *strings.Builder, need typedNeed) {
+	section := func(heading, value string) {
+		fmt.Fprintf(brief, "\n### %s\n\n%s\n", heading, value)
+	}
+	section("Kind", need.Kind)
+	section("Missing", need.Missing)
+	if need.Kind != "handover" {
+		section("Blocks", need.Blocks)
+		section("Why", need.Why)
+	}
+	if need.Issue != "" {
+		section("Issue", "#"+need.Issue.String())
+	}
+	switch need.Kind {
+	case "handover":
+		section("Tried", need.Tried)
+		section("State", need.State)
+		section("Concluded", need.Concluded)
+		section("Suggest", need.Suggest)
+	case "maintainer":
+		section("Category", need.Category)
+		section("Steps", need.Steps)
+	}
+}
+
+func appendHandovers(brief *strings.Builder, f Facts) {
+	releasedThrough := f.releasedThrough()
+	for _, a := range f.Attempts {
+		if a.Generation <= releasedThrough || a.Need != "handover" || !authorStop(a) ||
+			a.State != measures.StateSettled || a.Settlement != measures.SettlementApplied {
+			continue
+		}
+		var result stoppedResult
+		if json.Unmarshal(a.Result, &result) == nil && result.Need.Kind == "handover" {
+			fmt.Fprintf(brief, "\n## Handover from attempt %d\n", a.Generation)
+			appendNeed(brief, result.Need)
+		}
+	}
+}
+
+func appendLatestReview(brief *strings.Builder, f Facts) {
+	var latest Review
+	for _, r := range f.Reviews {
+		if r.Generation > latest.Generation {
+			latest = r
+		}
+	}
+	if latest.Generation == 0 {
+		return
+	}
+	fmt.Fprintf(brief, "\n## Latest review\n\nVerdict `%s` on head `%s`\n", latest.Verdict, latest.Head)
+	for _, a := range f.Attempts {
+		if a.Generation == latest.Generation && len(a.Result) != 0 {
+			fmt.Fprintf(brief, "\n%s\n", field.CodeBlock(string(a.Result)))
+			break
+		}
 	}
 }

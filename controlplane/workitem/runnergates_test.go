@@ -613,14 +613,14 @@ func TestRunnerGateLatestFailureRequiresRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if role := nextRole(ToFix, attempts); role != implementer {
+	if role := nextRole(ToFix, Facts{Attempts: attempts}); role != implementer {
 		t.Fatalf("two failed gates changed the wanted role to %q", role)
 	}
 	roleFail := controlplane.AttemptRecord{
 		Grant: controlplane.Grant{Role: implementer},
 		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeFailed,
 	}
-	if role := nextRole(ToFix, []controlplane.AttemptRecord{roleFail, attempts[1], roleFail}); role != debugger {
+	if role := nextRole(ToFix, Facts{Attempts: []controlplane.AttemptRecord{roleFail, attempts[1], roleFail}}); role != debugger {
 		t.Fatalf("a passing gate reset role failures, wanted %q", role)
 	}
 }

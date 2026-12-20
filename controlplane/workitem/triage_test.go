@@ -1,0 +1,1019 @@
+package workitem
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/review"
+)
+
+const (
+	stopMissing     = "The original obstacle"
+	redoDecision    = `{"action":"redo","reason":"The scope needs replacing.","guidance":"Plan the remainder.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
+	replacementText = "**Done when:** A fresh delivery handles the reduced scope.\n"
+)
+
+func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest string) controlplane.AttemptReport {
+	t.Helper()
+	need := map[string]any{
+		"kind": kind, "missing": stopMissing, "blocks": nil, "why": nil, "issue": nil,
+		"commands": nil, "tried": nil, "state": nil, "concluded": nil, "suggest": nil,
+		"category": nil, "steps": nil,
+	}
+	switch kind {
+	case "environment":
+		need["commands"] = []string{"fixture"}
+	case "handover":
+		need["tried"], need["state"], need["concluded"], need["suggest"] =
+			"Tried both paths.", "The fixture fails.", "The contract needs work.", suggest
+	default:
+		need["blocks"], need["why"], need["issue"] = "The fixture cannot run.", "It requires a separate change.", 123
+	}
+	if kind == "maintainer" {
+		need["category"], need["steps"] = "access", "Grant the fixture access."
+	}
+	doc := map[string]any{"status": "stopped", "need": need}
+	switch grant.Role {
+	case planner:
+		doc["steps"], doc["risk"], doc["journey"] = nil, nil, nil
+	case implementer:
+		doc["summary"], doc["commit"], doc["risks"], doc["follow_ups"], doc["met"], doc["journey"] = nil, nil, nil, nil, nil, nil
+	case debugger:
+		doc["commit"], doc["cause"], doc["ruled_out"] = nil, nil, nil
+	}
+	body, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := harnessResult(t, string(body))
+	result.Outcome, result.Need = measures.OutcomeStopped, kind
+	return controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result}
+}
+
+func (f *fixture) restart() {
+	f.reconciler = newReconciler(f.store, f.newLeases(), f.budget, f.repo, f.repo, f.material, f.decisions)
+}
+
+func (f *fixture) planFirst() {
+	f.t.Helper()
+	f.pass()
+	g := f.grant(planner, 1)
+	f.uploadPlan(g, planText)
+	f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: harnessResult(f.t, planResult)})
+	f.pass()
+	f.pass()
+}
+
+func (f *fixture) requireAttempts(count int) []controlplane.AttemptRecord {
+	f.t.Helper()
+	attempts, err := f.store.WorkItemAttempts(f.t.Context(), f.key.ID)
+	if err != nil || len(attempts) != count {
+		f.t.Fatalf("attempts = %d, want %d (error %v)", len(attempts), count, err)
+	}
+	return attempts
+}
+
+// Reject an author grant after a qualifying stop, especially when a closed
+// PR would ordinarily make the item ready. The triager needs the full need.
+func TestWorkItemRoutesStopsToTriage(t *testing.T) {
+	for _, tc := range []struct{ kind, suggest string }{
+		{"prerequisite", ""}, {"design", ""}, {"handover", "design"}, {"handover", "split"},
+	} {
+		t.Run(tc.kind+tc.suggest, func(t *testing.T) {
+			f := setup(t)
+			f.planFirst()
+			author := f.grant(implementer, 2)
+			if tc.kind == "design" {
+				f.repo.prs = []github.PR{{Number: 42, State: "CLOSED", HeadOID: "closed-head"}}
+			}
+			f.sync(reportStop(t, author, tc.kind, tc.suggest))
+			f.pass()
+			f.noGrant()
+			f.restart()
+			f.pass()
+			f.phase(ToTriage)
+			g := f.grant(triager, 3)
+			f.requireAttempts(3)
+			a, err := f.store.Attempt(t.Context(), g.ID)
+			if err != nil || a.WritesBranch || a.Branch != "" || g.StartHead != defaultHead || g.Slots["agent"] != 1 {
+				t.Fatalf("triage grant = %+v, attempt = %+v, error = %v", g, a, err)
+			}
+			wants := []string{
+				"### Kind\n\n" + tc.kind, "### Missing\n\n" + stopMissing, planText,
+				"Required section: Done when", "`redo`, `split`, `change`",
+				"Generation 2, role implementer, state settled, outcome stopped, need " + tc.kind,
+			}
+			if tc.kind == "handover" {
+				wants = append(wants, "Handover from attempt 2", "### Tried\n\nTried both paths.",
+					"### State\n\nThe fixture fails.", "### Concluded\n\nThe contract needs work.", "### Suggest\n\n"+tc.suggest)
+			} else {
+				wants = append(wants, "### Blocks\n\nThe fixture cannot run.",
+					"### Why\n\nIt requires a separate change.", "### Issue\n\n#123")
+			}
+			for _, want := range wants {
+				if !strings.Contains(g.Brief, want) {
+					t.Errorf("triage brief missing %q:\n%s", want, g.Brief)
+				}
+			}
+			if strings.Contains(g.Brief, "closed-head") {
+				t.Errorf("triage brief includes closed PR: %s", g.Brief)
+			}
+			f.pass()
+			f.noGrant()
+		})
+	}
+}
+
+// The direct implementer gets one planning stage. Its planner cannot route
+// itself to planning with the same handover.
+func TestWorkItemPlansFirstHandover(t *testing.T) {
+	for _, planStops := range []bool{false, true} {
+		name := "plan delivered"
+		if planStops {
+			name = "planner stops"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.repo.prs = []github.PR{{Number: 42, State: "CLOSED", HeadOID: "closed-head"}}
+			f.pass()
+			author := f.grant(implementer, 1)
+			f.sync(reportStop(t, author, "handover", "split"))
+			f.pass()
+			f.pass()
+			p := f.grant(planner, 2)
+			if !strings.Contains(p.Brief, "Handover from attempt 1") {
+				t.Fatalf("planner brief = %s", p.Brief)
+			}
+			if planStops {
+				f.sync(reportStop(t, p, "handover", "split"))
+				f.pass()
+				f.pass()
+				triage := f.grant(triager, 3)
+				if !strings.Contains(triage.Brief, "Handover from attempt 1") ||
+					!strings.Contains(triage.Brief, "Typed need from attempt 2") ||
+					strings.Contains(triage.Brief, "`change`") {
+					t.Fatalf("triage brief = %s", triage.Brief)
+				}
+				return
+			}
+			// An open PR must receive the first author delivery after planning,
+			// even when there is no review verdict asking for changes.
+			f.repo.prs = []github.PR{{Number: 43, State: "OPEN", HeadOID: "open-head", Author: github.Actor{ID: botAccount}}}
+			f.uploadPlan(p, planText)
+			f.sync(controlplane.AttemptReport{ID: p.ID, Generation: p.Generation, Result: harnessResult(t, planResult)})
+			f.pass()
+			f.pass()
+			next := f.grant(implementer, 3)
+			if next.StartHead != "open-head" || !strings.Contains(next.Brief, planText) {
+				t.Fatalf("author brief = %s", next.Brief)
+			}
+		})
+	}
+}
+
+// A restarted reconciler must resume from the store at all three crash
+// boundaries, including a database commit of the decision before settlement.
+func TestWorkItemTriageSurvivesRestart(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	author := f.grant(planner, 1)
+	f.sync(reportStop(t, author, "design", ""))
+	f.pass()
+	f.restart()
+	f.pass()
+	g := f.grant(triager, 2)
+
+	f.restart()
+	f.pass()
+	f.phase(AtWork)
+	f.noGrant()
+	result := harnessResult(t, redoDecision)
+	if round, err := f.leases.RecordRoundFiles(t.Context(), "worker", g.ID, g.Generation, 1,
+		map[string][]byte{"replacement.md": []byte(replacementText)}); err != nil || round != 1 {
+		t.Fatalf("upload round = %d, error = %v", round, err)
+	}
+	f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: result})
+	attempts := f.requireAttempts(2)
+	if attempts[1].State != measures.StateEnded {
+		t.Fatalf("triager state = %s", attempts[1].State)
+	}
+	decision := triageDecision{Generation: g.Generation, Result: result.Body, Replacement: replacementText}
+	if err := recordTriageDecision(t.Context(), f.store, issueNumber, decision); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	f.pass()
+	f.noGrant()
+	f.pass()
+	_, item := f.phase(ToTriage)
+	if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != g.Generation ||
+		item.TriageDecisions[0].Replacement != replacementText || string(item.TriageDecisions[0].Result) != redoDecision {
+		t.Fatalf("decisions = %+v", item.TriageDecisions)
+	}
+	f.noGrant()
+	attempts = f.requireAttempts(2)
+	if attempts[0].Need != "design" || attempts[1].Settlement != measures.SettlementApplied {
+		t.Fatalf("stop or decision lost across restart: %+v", attempts)
+	}
+}
+
+type stopHoldGitHub struct {
+	comments []decisions.Comment
+	labels   []string
+	openErr  error
+}
+
+func (g *stopHoldGitHub) Comments(context.Context, int) ([]decisions.Comment, error) {
+	return slices.Clone(g.comments), nil
+}
+
+func (g *stopHoldGitHub) CreateComment(_ context.Context, _ int, body string) (int64, error) {
+	id := int64(len(g.comments) + 1)
+	g.comments = append(g.comments, decisions.Comment{ID: id, Body: body})
+	return id, nil
+}
+
+func (*stopHoldGitHub) DeleteComment(context.Context, int, int64) error {
+	return errors.New("unexpected comment deletion")
+}
+
+func (g *stopHoldGitHub) Labels(context.Context, int) ([]string, error) {
+	return slices.Clone(g.labels), nil
+}
+
+func (g *stopHoldGitHub) EnsureLabel(_ context.Context, _ int, label string) error {
+	if !slices.Contains(g.labels, label) {
+		g.labels = append(g.labels, label)
+	}
+	return nil
+}
+
+func (g *stopHoldGitHub) OpenPullRequest(context.Context, int) (int, error) {
+	return 0, g.openErr
+}
+
+func (f *fixture) setupStopHolds() *stopHoldGitHub {
+	f.t.Helper()
+	gh := &stopHoldGitHub{}
+	d, err := decisions.New(f.store, gh, nil, decisions.Config{Prefix: "seter", Now: func() time.Time { return f.now }})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.decisions = d
+	return gh
+}
+
+func (f *fixture) releaseHold(category decisions.HoldCategory) {
+	f.t.Helper()
+	gh := f.setupStopHolds()
+	req := decisions.HoldRequest{Number: issueNumber, Category: category, Cause: "fixture", What: "The fixture needs attention."}
+	step := func(want decisions.HoldState) {
+		f.t.Helper()
+		state, after, err := f.decisions.Hold(f.t.Context(), req)
+		if err != nil || state != want {
+			f.t.Fatalf("hold state = %q, want %q (error %v)", state, want, err)
+		}
+		f.now = f.now.Add(after)
+	}
+	for range 6 {
+		step(decisions.Held)
+	}
+	if len(gh.labels) != 1 {
+		f.t.Fatalf("hold labels = %v, want one label", gh.labels)
+	}
+	f.pass()
+	f.phase(WaitMaintainer)
+	f.noGrant()
+	gh.labels = nil
+	step(decisions.Released)
+	f.now = f.now.Add(time.Second)
+}
+
+// Reject a brief cutoff that considers only released stopped-attempt holds.
+func TestWorkItemBriefUsesLastHoldRelease(t *testing.T) {
+	f := setup(t)
+	f.planFirst()
+	first := f.grant(implementer, 2)
+	f.sync(reportStop(t, first, "handover", "retry"))
+	f.pass()
+	f.releaseHold(decisions.HoldSpend)
+
+	f.pass()
+	second := f.grant(implementer, 3)
+	f.sync(reportStop(t, second, "handover", "retry"))
+	f.pass()
+	f.pass()
+	third := f.grant(implementer, 4)
+	f.sync(reportStop(t, third, "prerequisite", ""))
+	f.pass()
+	f.pass()
+	triage := f.grant(triager, 5)
+	if strings.Contains(triage.Brief, "Handover from attempt 2") ||
+		!strings.Contains(triage.Brief, "Handover from attempt 3") {
+		t.Fatalf("triage brief around the hold release = %s", triage.Brief)
+	}
+}
+
+// Reject counting a plan recorded before the latest hold release, or
+// ignoring an earlier plan when the issue has never been released.
+func TestWorkItemPlannerFirstUsesLastHoldRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release bool
+		role    string
+	}{
+		{name: "released", release: true, role: planner},
+		{name: "unreleased", role: triager},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.planFirst()
+			if tc.release {
+				f.releaseHold(decisions.HoldQueueRemoval)
+				f.pass()
+			}
+			author := f.grant(implementer, 2)
+			f.sync(reportStop(t, author, "handover", "split"))
+			f.pass()
+			f.pass()
+			next := f.grant(tc.role, 3)
+			if tc.release {
+				f.uploadPlan(next, planText)
+				f.sync(controlplane.AttemptReport{ID: next.ID, Generation: next.Generation, Result: harnessResult(t, planResult)})
+				f.pass()
+				f.pass()
+				afterPlan := f.grant(implementer, 4)
+				f.sync(reportStop(t, afterPlan, "handover", "split"))
+				f.pass()
+				f.pass()
+				f.grant(triager, 5)
+			}
+		})
+	}
+}
+
+// A release may reset the planner-first cutoff, but cannot reroute a stop
+// that already has an unapplied decision. A valid change can revise a plan.
+func TestWorkItemTriageDecisionSurvivesHoldRelease(t *testing.T) {
+	f := setup(t)
+	f.planFirst()
+	author := f.grant(implementer, 2)
+	f.sync(reportStop(t, author, "handover", "split"))
+	f.pass()
+	f.pass()
+	g := f.grant(triager, 3)
+	result := harnessResult(t, strings.Replace(redoDecision, `"action":"redo"`, `"action":"change"`, 1))
+	if _, err := f.leases.RecordRoundFiles(t.Context(), "worker", g.ID, g.Generation, 1,
+		map[string][]byte{"replacement.md": []byte(replacementText)}); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: result})
+	f.pass()
+	f.pass()
+	f.releaseHold(decisions.HoldSpend)
+	f.restart()
+	for range 3 {
+		f.pass()
+		f.noGrant()
+		_, item := f.phase(ToTriage)
+		if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != g.Generation {
+			t.Fatalf("decision lost after release: %+v", item.TriageDecisions)
+		}
+	}
+	f.requireAttempts(3)
+}
+
+// Failing, stopping, expiring and returning a decision without usable
+// replacement text all hold the original stop. Releasing it resumes the ordinary author
+// role and never raises the same hold again.
+func TestWorkItemUnusableTriageRequiresAction(t *testing.T) {
+	for _, tc := range []string{"failed", "stopped", "expired", "missing replacement", "blank replacement", "change without plan"} {
+		t.Run(tc, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.pass()
+			a := f.grant(planner, 1)
+			f.sync(reportStop(t, a, "prerequisite", ""))
+			f.pass()
+			f.pass()
+			g := f.grant(triager, 2)
+			result := &controlplane.AttemptResult{Outcome: measures.Outcome(tc)}
+			switch tc {
+			case "expired":
+				f.now = f.now.Add(g.TimeLeft + time.Second)
+				f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation})
+			case "blank replacement", "missing replacement", "change without plan":
+				if tc != "missing replacement" {
+					text := " \n\t"
+					if tc == "change without plan" {
+						text = replacementText
+					}
+					files := map[string][]byte{"replacement.md": []byte(text)}
+					if _, err := f.leases.RecordRoundFiles(t.Context(), "worker", g.ID, g.Generation, 1, files); err != nil {
+						t.Fatal(err)
+					}
+				}
+				result = harnessResult(t, redoDecision)
+				if tc == "change without plan" {
+					result = harnessResult(t, strings.Replace(redoDecision, `"action":"redo"`, `"action":"change"`, 1))
+				}
+				fallthrough
+			default:
+				f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: result})
+			}
+			for range 7 {
+				f.pass()
+				f.noGrant()
+			}
+			_, item := f.phase(WaitMaintainer)
+			if len(item.TriageDecisions) != 0 || len(gh.labels) != 1 || len(gh.comments) != 1 ||
+				!strings.Contains(gh.comments[0].Body, "## Action needed: "+stopMissing) ||
+				!strings.Contains(gh.comments[0].Body, "#123") ||
+				!strings.Contains(gh.comments[0].Body, "triage attempt ended without a usable decision") {
+				t.Fatalf("hold = %v, comments = %v, decisions = %v", gh.labels, gh.comments, item.TriageDecisions)
+			}
+			if tc == "blank replacement" || tc == "change without plan" {
+				a := f.requireAttempts(2)[1]
+				if a.State != measures.StateSettled || a.Outcome != measures.OutcomeFailed {
+					t.Fatalf("%s settled as %s, %s", tc, a.State, a.Outcome)
+				}
+			}
+			gh.labels = nil
+			f.restart()
+			f.pass()
+			f.pass()
+			f.grant(planner, 3)
+			f.pass()
+			f.noGrant()
+			if len(gh.comments) != 1 || len(gh.labels) != 0 {
+				t.Fatalf("hold re-raised: %v, %v", gh.comments, gh.labels)
+			}
+		})
+	}
+}
+
+// Reject validating a replan against the current PR instead of the PR the
+// triager actually saw, including when reconciliation restarts.
+func TestWorkItemTriageRequiresDispositionForBriefedPR(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		openInBrief bool
+		disposition string
+		valid       bool
+	}{
+		{name: "open without disposition", openInBrief: true, disposition: "null"},
+		{name: "absent with keep", disposition: `"keep"`},
+		{name: "absent with close", disposition: `"close"`},
+		{name: "open with keep", openInBrief: true, disposition: `"keep"`, valid: true},
+		{name: "open with close", openInBrief: true, disposition: `"close"`, valid: true},
+		{name: "absent without disposition", disposition: "null", valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.pass()
+			a := f.grant(planner, 1)
+			f.sync(reportStop(t, a, "prerequisite", ""))
+			f.pass()
+			pr := github.PR{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}
+			if tc.openInBrief {
+				f.repo.prs = []github.PR{pr}
+			}
+			f.pass()
+			g := f.grant(triager, 2)
+			if strings.Contains(g.Brief, "## Open pull request #42") != tc.openInBrief {
+				t.Fatalf("unexpected PR in triage brief: %s", g.Brief)
+			}
+			if tc.openInBrief {
+				pr.State = "CLOSED"
+			}
+			f.repo.prs = []github.PR{pr}
+			f.restart()
+			if _, err := f.leases.RecordRoundFiles(t.Context(), "worker", g.ID, g.Generation, 1,
+				map[string][]byte{"replacement.md": []byte(replacementText)}); err != nil {
+				t.Fatal(err)
+			}
+			result := harnessResult(t, strings.Replace(redoDecision, `"pr_disposition":null`, `"pr_disposition":`+tc.disposition, 1))
+			f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: result})
+			for range 6 {
+				f.pass()
+				f.noGrant()
+			}
+			attempt := f.requireAttempts(2)[1]
+			if tc.valid {
+				_, item := f.phase(ToTriage)
+				if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != g.Generation ||
+					attempt.Settlement != measures.SettlementApplied || attempt.Outcome != measures.OutcomeDone {
+					t.Fatalf("valid decision not applied to the store: %+v, %+v", item.TriageDecisions, attempt)
+				}
+				return
+			}
+			_, item := f.phase(WaitMaintainer)
+			if len(item.TriageDecisions) != 0 || attempt.Outcome != measures.OutcomeFailed {
+				t.Fatalf("invalid decision recorded: %+v, %+v", item.TriageDecisions, attempt)
+			}
+			f.requireStopHold(gh, "## Action needed: "+stopMissing, "triage attempt ended without a usable decision")
+		})
+	}
+}
+
+// A limit stop has no agent need. Neither old applied records nor new
+// settlements should be turned into holds or counted as failed authors.
+func TestWorkItemMechanicalStops(t *testing.T) {
+	const deliveryResult = `{"status":"done","summary":"Updated the fixture.","commit":{"subject":"Update the fixture","body":"Exercise the fix."},"risks":[],"follow_ups":[],"need":null,"met":null}`
+	for _, need := range []string{"", measures.NeedNoProgress, measures.NeedRoundLimit} {
+		t.Run("need="+need, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.planFirst()
+			for generation := int64(2); generation <= 4; generation++ {
+				g := f.grant(implementer, generation)
+				result := harnessResult(t, deliveryResult)
+				result.Outcome, result.Need = measures.OutcomeStopped, need
+				if need == "" {
+					result.Body = nil
+				}
+				f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: result})
+				if generation == 2 {
+					// Simulate an applied result from before stop routing was introduced.
+					if ok, err := f.store.SettleApplied(t.Context(), g.ID); err != nil || !ok {
+						t.Fatalf("historical settlement = %v, error = %v", ok, err)
+					}
+				}
+				f.pass()
+				f.pass()
+				a := f.requireAttempts(int(generation))[generation-1]
+				if a.Settlement != measures.SettlementApplied || a.Outcome != measures.OutcomeStopped {
+					t.Fatalf("mechanical stop settled as %+v", a)
+				}
+			}
+			f.grant(implementer, 5)
+			if len(gh.labels) != 0 || len(gh.comments) != 0 {
+				t.Fatalf("mechanical stop raised a hold: %+v", gh)
+			}
+		})
+	}
+}
+
+// A maintainer need holds immediately, even if publishing the hold fails.
+// A malformed stop is settled as failed before it can raise a hold.
+func TestWorkItemMaintainerStop(t *testing.T) {
+	for _, name := range []string{"valid", "hold error", "malformed", "mismatched need"} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.pass()
+			p := f.grant(planner, 1)
+			report := reportStop(t, p, "maintainer", "")
+			if name == "mismatched need" {
+				report.Result.Need = "prerequisite"
+			}
+			if name == "malformed" {
+				report.Result.Body = []byte(strings.ReplaceAll(string(report.Result.Body),
+					`"steps":"Grant the fixture access."`, `"steps":null`))
+			}
+			f.sync(report)
+			f.pass()
+			if name == "malformed" || name == "mismatched need" {
+				if a := f.requireAttempts(1)[0]; a.Outcome != measures.OutcomeFailed {
+					t.Fatalf("malformed need settled with outcome %s", a.Outcome)
+				}
+				f.pass()
+				f.grant(planner, 2)
+				if len(gh.comments) != 0 || len(gh.labels) != 0 {
+					t.Fatalf("malformed need requested a hold: %+v", gh)
+				}
+				return
+			}
+			if name == "hold error" {
+				gh.openErr = errors.New("hold cannot read open pull request")
+				if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, gh.openErr) {
+					t.Fatalf("hold failure = %v", err)
+				}
+				f.phase(WaitMaintainer)
+				f.noGrant()
+				f.requireAttempts(1)
+				gh.openErr = nil
+			}
+			for range 6 {
+				f.pass()
+				f.noGrant()
+			}
+			f.phase(WaitMaintainer)
+			f.requireAttempts(1)
+			if len(gh.comments) != 1 || len(gh.labels) != 1 ||
+				!strings.Contains(gh.comments[0].Body, "Only the maintainer can provide the required access or credential") ||
+				!strings.Contains(gh.comments[0].Body, "Grant the fixture access.") {
+				t.Fatalf("hold = %v, comments = %v", gh.labels, gh.comments)
+			}
+		})
+	}
+}
+
+// A retry handover still grants an author, and the review phase by itself
+// does not dispatch the stopped-attempt triager.
+func TestWorkItemTriageScope(t *testing.T) {
+	t.Run("retry", func(t *testing.T) {
+		f := setup(t)
+		f.pass()
+		p := f.grant(planner, 1)
+		f.sync(reportStop(t, p, "handover", "retry"))
+		f.pass()
+		f.pass()
+		f.grant(planner, 2)
+	})
+	t.Run("review verdict", func(t *testing.T) {
+		f := setup(t)
+		f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head"}}
+		if err := RecordReview(t.Context(), f.store, issueNumber, 1, "head", review.Design); err != nil {
+			t.Fatal(err)
+		}
+		f.pass()
+		f.phase(ToTriage)
+		f.noGrant()
+	})
+}
+
+// The triager sees review evidence and the open PR's identity with the
+// admitted issue material. It records a valid decision without granting
+// the next author or carrying out the decision itself.
+func TestWorkItemTriageEvidenceAndDecision(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	f.planFirst()
+	author := f.grant(implementer, 2)
+	f.sync(reportStop(t, author, "handover", "retry"))
+	f.pass()
+
+	reviewer, err := f.store.GrantAttempt(ctx, controlplane.Grant{WorkItem: f.key.ID, Role: "reviewer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, applied, err := f.store.EndAttempt(ctx, reviewer.ID, controlplane.AttemptResult{
+		Outcome: measures.OutcomeDone, Body: json.RawMessage(`{"findings":["Recorded review evidence"]}`),
+	}); err != nil || !applied {
+		t.Fatalf("review result accepted = %v, error = %v", applied, err)
+	}
+	if _, err := f.store.SettleApplied(ctx, reviewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordReview(ctx, f.store, issueNumber, reviewer.Generation, "head", review.Changes); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
+	f.pass()
+	g := f.grant(implementer, 4)
+	f.sync(reportStop(t, g, "prerequisite", ""))
+	f.pass()
+
+	client := materialClient(t)
+	f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+	f.pass()
+	triage := f.grant(triager, 5)
+	for _, want := range []string{
+		"Issue title", "Issue body", "trusted issue note",
+		"Open pull request #42", "Head `head`", "Verdict `changes` on head `head`",
+		"Recorded review evidence", "Handover from attempt 2",
+	} {
+		if !strings.Contains(triage.Brief, want) {
+			t.Errorf("triage brief missing %q:\n%s", want, triage.Brief)
+		}
+	}
+	if strings.Contains(triage.Brief, "outsider note") {
+		t.Error("triage brief includes a withheld issue comment")
+	}
+	const maintainerDecision = `{"action":"maintainer","reason":"The operator owns the fixture.","guidance":null,"blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":{"category":"access","missing":"Fixture access","blocks":"The fixture is private.","why":"Access must be granted.","steps":"Grant fixture access."}}`
+	f.sync(controlplane.AttemptReport{ID: triage.ID, Generation: triage.Generation, Result: harnessResult(t, maintainerDecision)})
+	f.pass()
+	f.noGrant()
+	f.pass()
+	_, item := f.phase(ToTriage)
+	f.noGrant()
+	if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != triage.Generation ||
+		string(item.TriageDecisions[0].Result) != maintainerDecision {
+		t.Fatalf("recorded decisions = %+v", item.TriageDecisions)
+	}
+}
+
+// A debugger's handover goes to triage even before there is a plan. An
+// environment failure before the triager ran leaves that route available.
+func TestWorkItemTriageAfterDebuggerStop(t *testing.T) {
+	f := setup(t)
+	for generation := int64(1); generation <= 2; generation++ {
+		f.pass()
+		a := f.grant(planner, generation)
+		f.sync(controlplane.AttemptReport{
+			ID: a.ID, Generation: generation,
+			Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+		})
+		f.pass()
+	}
+	f.pass()
+	d := f.grant(debugger, 3)
+	f.sync(reportStop(t, d, "handover", "design"))
+	f.pass()
+	f.pass()
+	g := f.grant(triager, 4)
+	f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: &controlplane.AttemptResult{
+		Outcome: measures.OutcomeStopped, EnvironmentError: "shell did not realise",
+	}})
+	f.pass()
+	f.restart()
+	f.pass()
+	next := f.grant(triager, 5)
+	if !strings.Contains(next.Brief, "Typed need from attempt 3") {
+		t.Fatalf("triage brief lost the debugger's stop: %s", next.Brief)
+	}
+}
+
+// Inject a historical settlement that bypasses the current controller.
+func (f *fixture) settleHistoricalStop(role, kind, suggest string, edit func(string) string) {
+	f.t.Helper()
+	ctx := f.t.Context()
+	a, err := f.store.GrantAttempt(ctx, controlplane.Grant{WorkItem: f.key.ID, Role: role})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	stop := reportStop(f.t, controlplane.LeaseGrant{Role: role}, kind, suggest).Result
+	if edit != nil {
+		stop.Body = []byte(edit(string(stop.Body)))
+	}
+	if _, ok, err := f.store.EndAttempt(ctx, a.ID, *stop); err != nil || !ok {
+		f.t.Fatalf("historical stop accepted = %v, error = %v", ok, err)
+	}
+	if ok, err := f.store.SettleApplied(ctx, a.ID); err != nil || !ok {
+		f.t.Fatalf("historical stop applied = %v, error = %v", ok, err)
+	}
+}
+
+func (f *fixture) requireStopHold(gh *stopHoldGitHub, want ...string) {
+	f.t.Helper()
+	holds, err := decisions.ListHolds(f.t.Context(), f.store)
+	if err != nil || len(holds) != 1 || holds[0].Category != decisions.HoldStop || !holds[0].Active() {
+		f.t.Fatalf("holds = %+v, error = %v", holds, err)
+	}
+	if len(gh.comments) != 1 || len(gh.labels) != 1 {
+		f.t.Fatalf("hold = %v, comments = %v", gh.labels, gh.comments)
+	}
+	for _, part := range want {
+		if !strings.Contains(gh.comments[0].Body, part) {
+			f.t.Errorf("hold missing %q in %s", part, gh.comments[0].Body)
+		}
+	}
+}
+
+// Two unsuccessful planners on a planner-first route must hold the original
+// stop instead of triggering the ordinary debugger fallback.
+func TestWorkItemHoldsAfterPlannerFailuresOnStop(t *testing.T) {
+	f := setup(t)
+	gh := f.setupStopHolds()
+	f.repo.prs = []github.PR{{Number: 42, State: "CLOSED", HeadOID: "closed-head"}}
+	f.pass()
+	author := f.grant(implementer, 1)
+	f.sync(reportStop(t, author, "handover", "split"))
+	f.pass()
+	f.pass()
+
+	first := f.grant(planner, 2)
+	f.sync(controlplane.AttemptReport{
+		ID: first.ID, Generation: first.Generation,
+		Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+	})
+	f.pass()
+	f.pass()
+	second := f.grant(planner, 3)
+	f.now = f.now.Add(second.TimeLeft + time.Second)
+	f.sync(controlplane.AttemptReport{ID: second.ID, Generation: second.Generation})
+	f.restart()
+	for range 6 {
+		f.pass()
+		f.noGrant()
+	}
+	f.phase(WaitMaintainer)
+	f.requireAttempts(3)
+	f.requireStopHold(gh, "## Action needed: "+stopMissing, "The fixture fails.", "ended without a plan")
+}
+
+// A retry handover or mechanical stop by a fallback planner must keep
+// planning exclusive, even when a closed PR would normally make work ready.
+func TestWorkItemPlannerFirstRetries(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		name := "fail after retries"
+		if complete {
+			name = "complete after retries"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.repo.prs = []github.PR{{Number: 42, State: "CLOSED", HeadOID: "closed-head"}}
+			f.pass()
+			author := f.grant(implementer, 1)
+			f.sync(reportStop(t, author, "handover", "split"))
+			f.pass()
+			f.pass()
+			for generation := int64(2); generation <= 3; generation++ {
+				p := f.grant(planner, generation)
+				f.sync(reportStop(t, p, "handover", "retry"))
+				f.pass()
+				f.restart()
+				f.pass()
+			}
+			p := f.grant(planner, 4)
+			f.sync(controlplane.AttemptReport{
+				ID: p.ID, Generation: p.Generation,
+				Result: &controlplane.AttemptResult{Outcome: measures.OutcomeStopped},
+			})
+			f.pass()
+			f.pass()
+			p = f.grant(planner, 5)
+			if complete {
+				f.repo.prs = []github.PR{{Number: 43, State: "OPEN", HeadOID: "open-head", Author: github.Actor{ID: botAccount}}}
+				f.uploadPlan(p, planText)
+				f.sync(controlplane.AttemptReport{ID: p.ID, Generation: p.Generation, Result: harnessResult(t, planResult)})
+				f.pass()
+				f.pass()
+				f.grant(implementer, 6)
+				return
+			}
+			for generation := int64(5); generation <= 6; generation++ {
+				if generation == 6 {
+					p = f.grant(planner, generation)
+				}
+				f.sync(controlplane.AttemptReport{
+					ID: p.ID, Generation: p.Generation,
+					Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+				})
+				f.pass()
+				f.pass()
+			}
+			for range 6 {
+				f.pass()
+				f.noGrant()
+			}
+			f.phase(WaitMaintainer)
+			f.requireAttempts(6)
+			f.requireStopHold(gh, "## Action needed: "+stopMissing, "ended without a plan")
+		})
+	}
+}
+
+// An old stop must not win over a later successful planner or an author
+// delivery on the App's pull request after upgrading.
+func TestWorkItemIgnoresSupersededStop(t *testing.T) {
+	f := setup(t)
+	gh := f.setupStopHolds()
+	f.settleHistoricalStop(planner, "prerequisite", "", nil)
+
+	plan, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
+		WorkItem: f.key.ID, Role: planner, Runner: "worker",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := controlplane.LeaseGrant{ID: plan.ID, Generation: plan.Generation, Role: planner}
+	f.uploadPlan(p, planText)
+	f.sync(controlplane.AttemptReport{ID: p.ID, Generation: p.Generation, Result: harnessResult(t, planResult)})
+	f.pass()
+	f.pass()
+	a := f.grant(implementer, 3)
+	f.sync(controlplane.AttemptReport{ID: a.ID, Generation: a.Generation, Result: harnessResult(t, `{"status":"done"}`)})
+	f.repo.prs = []github.PR{{Number: 42, HeadOID: "delivered", State: "OPEN", Author: github.Actor{ID: botAccount}}}
+	f.pass()
+	f.restart()
+	f.pass()
+	f.phase(WaitChecks)
+	f.noGrant()
+	f.requireAttempts(3)
+	holds, err := decisions.ListHolds(t.Context(), f.store)
+	if err != nil || len(holds) != 0 || len(gh.comments) != 0 {
+		t.Fatalf("superseded stop raised a hold: %v, %v, %v", holds, gh.comments, err)
+	}
+}
+
+// A later applied retry or environment stop supersedes older triage work.
+func TestWorkItemIgnoresStopSupersededByNonqualifyingStop(t *testing.T) {
+	for _, tc := range []struct{ kind, suggest string }{{"handover", "retry"}, {"environment", ""}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.settleHistoricalStop(planner, "prerequisite", "", nil)
+			f.settleHistoricalStop(planner, tc.kind, tc.suggest, nil)
+			f.pass()
+			f.phase(ToPlan)
+			f.grant(planner, 3)
+			if len(gh.comments) != 0 || len(gh.labels) != 0 {
+				t.Fatalf("superseded stop requested a hold: %+v", gh)
+			}
+		})
+	}
+}
+
+// A corrupt applied result must neither escape routing nor supply hold text.
+func TestWorkItemHoldsInvalidStoredStop(t *testing.T) {
+	f := setup(t)
+	gh := f.setupStopHolds()
+	f.settleHistoricalStop(planner, "maintainer", "", func(body string) string {
+		return strings.Replace(body, stopMissing, "   ", 1)
+	})
+	for range 3 {
+		f.pass()
+		f.noGrant()
+	}
+	f.phase(WaitMaintainer)
+	f.requireAttempts(1)
+	f.requireStopHold(gh, "## Action needed: "+invalidStopHeading)
+	if strings.Contains(gh.comments[0].Body, "Grant the fixture access.") {
+		t.Fatalf("hold exposed fields from the invalid need: %s", gh.comments[0].Body)
+	}
+}
+
+// An empty reported kind must not hide an invalid stored agent stop.
+func TestWorkItemHoldsStoredStopWithoutReportedKind(t *testing.T) {
+	f := setup(t)
+	gh := f.setupStopHolds()
+	f.settleHistoricalStop(planner, "", "", nil)
+	for range 6 {
+		f.pass()
+		f.noGrant()
+	}
+	f.restart()
+	f.pass()
+	f.noGrant()
+	f.phase(WaitMaintainer)
+	f.requireAttempts(1)
+	f.requireStopHold(gh, "## Action needed: "+invalidStopHeading)
+}
+
+// A valid heading alone does not make an applied stop's required prose
+// usable. Reject whitespace in every required explanation field.
+func TestWorkItemHoldsBlankStoredNeedEvidence(t *testing.T) {
+	for _, tc := range []struct{ kind, suggest, field, value string }{
+		{"prerequisite", "", "blocks", "The fixture cannot run."},
+		{"prerequisite", "", "why", "It requires a separate change."},
+		{"design", "", "blocks", "The fixture cannot run."},
+		{"design", "", "why", "It requires a separate change."},
+		{"handover", "split", "tried", "Tried both paths."},
+		{"handover", "split", "state", "The fixture fails."},
+		{"handover", "split", "concluded", "The contract needs work."},
+	} {
+		t.Run(tc.kind+"/"+tc.field, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.settleHistoricalStop(planner, tc.kind, tc.suggest, func(body string) string {
+				return strings.Replace(body, tc.value, "   ", 1)
+			})
+			for range 6 {
+				f.pass()
+				f.noGrant()
+			}
+			f.phase(WaitMaintainer)
+			f.requireAttempts(1)
+			f.requireStopHold(gh, "## Action needed: "+invalidStopHeading)
+			if strings.Contains(gh.comments[0].Body, stopMissing) {
+				t.Fatalf("hold exposed fields from invalid need: %s", gh.comments[0].Body)
+			}
+		})
+	}
+}
+
+// Individually valid handovers can exceed the transport's aggregate limit.
+// A repeatedly unsendable lease would leave the WorkItem stalled in triage.
+func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
+	f := setup(t)
+	gh := f.setupStopHolds()
+	const fieldBytes = 4000 * len("🧪")
+	const handovers = apitransport.MaxMessageSize/(3*fieldBytes) + 1
+	rewrite := strings.NewReplacer(
+		"Tried both paths.", strings.Repeat("🧪", 4000),
+		"The fixture fails.", strings.Repeat("🧪", 4000),
+		"The contract needs work.", strings.Repeat("🧪", 4000),
+	)
+	for range handovers {
+		f.settleHistoricalStop(implementer, "handover", "retry", rewrite.Replace)
+	}
+	f.settleHistoricalStop(implementer, "prerequisite", "", nil)
+	for range 3 {
+		f.pass()
+		f.noGrant()
+	}
+	f.restart()
+	for range 3 {
+		f.pass()
+		f.noGrant()
+	}
+	f.phase(WaitMaintainer)
+	f.requireAttempts(handovers + 1)
+	f.requireStopHold(gh, "## Action needed: "+stopMissing, "The fixture cannot run.", oversizedTriageReason)
+}
