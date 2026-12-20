@@ -47,11 +47,13 @@ func (s *Kindling) ingest(ctx context.Context) {
 	known := map[int]github.Issue{}
 	candidates := map[int]*ingestion{}
 	for _, i := range all {
-		if _, out := s.inadmissible(i); out || i.PullRequest != nil {
+		if i.PullRequest != nil {
 			continue
 		}
+		// Admission limits which issues we ingest. The duplicate corpus
+		// also includes trusted issues being worked outside kindling.
 		known[i.Number] = i
-		if !s.handOpened(i) {
+		if _, out := s.inadmissible(i); out || !s.handOpened(i) {
 			continue
 		}
 		if i.State != "open" && !i.HasLabel(labelDuplicate) {
@@ -103,9 +105,10 @@ func (s *Kindling) ingest(ctx context.Context) {
 		if err := s.ingestIssue(ctx, i, state, corpus, parent); err != nil {
 			s.log.Error("ingest issue", "issue", n, "err", err)
 		}
-		if state.Matched > 0 {
-			// A duplicate cannot stand for a later issue, even when its
-			// closure still has to be retried.
+		if state.Matched != 0 {
+			// Only a task decided distinct can stand for a later candidate.
+			// Issues awaiting criteria and duplicates awaiting closure
+			// must not suppress work that can be selected.
 			delete(known, n)
 		}
 	}

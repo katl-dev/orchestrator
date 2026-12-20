@@ -91,6 +91,51 @@ func TestIngestDuplicate(t *testing.T) {
 	}
 }
 
+// Reject closing a well-formed issue in favour of an earlier issue that is
+// still awaiting its acceptance criteria.
+func TestIngestDoesNotMatchWaitingIssue(t *testing.T) {
+	f := newIngestion(t)
+	first := handIssue(20)
+	first.Body = "Read leases from disk and reject malformed entries.\n\nThe lease parser rejects a truncated entry."
+	f.add(first)
+	f.ingest()
+	if len(f.commentsOn(20, "## Done when")) != 1 || f.selectedForIngest(20) {
+		t.Fatal("first issue should be waiting for acceptance criteria")
+	}
+	f.add(handIssue(21))
+	f.ingest()
+	if !f.selectedForIngest(21) || f.state().view(21).HasLabel(labelDuplicate) {
+		t.Fatalf("waiting issue stood for well-formed work: %+v", f.state().view(21))
+	}
+	if f.selectedForIngest(20) {
+		t.Fatal("earlier issue was selected without acceptance criteria")
+	}
+}
+
+// Reject dropping trusted issues from the duplicate corpus merely because
+// the maintainer has excluded them from selection.
+func TestIngestMatchesExcludedIssue(t *testing.T) {
+	f := newIngestion(t)
+	first := handIssue(20)
+	first.Labels = []github.Label{{Name: "kindling/skip"}}
+	f.add(first)
+	f.add(handIssue(21))
+	f.ingest()
+	got := f.state().view(21)
+	if got.State != "closed" || !got.HasLabel(labelDuplicate) || f.selectedForIngest(21) {
+		t.Fatalf("hand-worked issue did not stand for its duplicate: %+v", got)
+	}
+	if f.writes("POST issues/20/labels") != 0 || f.writes("PATCH issues/20") != 0 ||
+		len(f.commentsOn(20, "#21 repeats this issue")) != 1 {
+		t.Fatalf("unexpected writes to excluded issue: %q", f.state().Writes)
+	}
+	before := len(f.state().Writes)
+	f.ingest()
+	if len(f.state().Writes) != before {
+		t.Fatalf("repeat wrote %q", f.state().Writes[before:])
+	}
+}
+
 // Reject filtering by kind alone, admitting outsiders or re-ingesting filings.
 func TestIngestLeavesOtherIssuesAlone(t *testing.T) {
 	f := newIngestion(t)
