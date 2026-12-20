@@ -921,8 +921,8 @@ func (a Attempt) archRefused() bool {
 	return a.Refused && (a.Role == config.RoleScout || a.Role == config.RoleArchitecture)
 }
 
-// archRefusals counts refused architectural results for the kept change since
-// the last successful architectural step in this plan.
+// archRefusals counts refused architectural judge attempts for the kept change
+// since the last successful architectural judge step in this plan.
 func archRefusals(l Ledger, head string, scope time.Time) (n int, last *Attempt) {
 	for i := range l.Attempts {
 		a := &l.Attempts[i]
@@ -930,10 +930,10 @@ func archRefusals(l Ledger, head string, scope time.Time) (n int, last *Attempt)
 			continue
 		}
 		switch {
-		case a.Role == config.RoleScout && a.Outcome == outcomeDone,
-			a.Role == config.RoleArchitecture && (a.Outcome == outcomeMore || a.archJudgment()):
+		case a.Role == config.RoleScout && a.Outcome == outcomeDone && a.class().is(kindJudge),
+			a.Role == config.RoleArchitecture && (a.Outcome == outcomeMore || a.archJudgment()) && a.class().is(kindJudge):
 			n, last = 0, nil
-		case a.archRefused() && l.keptChange(head, a.Head):
+		case a.archRefused() && a.class().active(kindJudge) && l.keptChange(head, a.Head):
 			n++
 			last = a
 		}
