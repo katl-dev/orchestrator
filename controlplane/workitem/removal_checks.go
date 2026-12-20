@@ -61,7 +61,7 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 		if cut.Done {
 			continue
 		}
-		if attempt := findRemovalAttempt(attempts, cut.Generation, logread.Role, removal.Head); attempt != nil {
+		if attempt := findRemovalAttempt(attempts, cut.Generation, controlplane.KindRole, logread.Role, removal.Head); attempt != nil {
 			return r.settleRemovalAttempt(ctx, key, issue, pr, *attempt)
 		}
 		log, err := r.removalLog(ctx, check.ID)
@@ -89,7 +89,7 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 		// lost on restart. Lease admission rejects a stale generation.
 		return r.leases.Want(job)
 	}
-	if attempt := findRemovalAttempt(attempts, removal.JudgeGeneration, journeyJudge, removal.Head); attempt != nil {
+	if attempt := findRemovalAttempt(attempts, removal.JudgeGeneration, controlplane.KindRole, journeyJudge, removal.Head); attempt != nil {
 		return r.settleRemovalAttempt(ctx, key, issue, pr, *attempt)
 	}
 	profile, ok := r.budget.Choose(journeyJudge, 0, nil)
@@ -117,9 +117,9 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 	})
 }
 
-func findRemovalAttempt(attempts []controlplane.AttemptRecord, generation int64, role, head string) *controlplane.AttemptRecord {
+func findRemovalAttempt(attempts []controlplane.AttemptRecord, generation int64, kind controlplane.LeaseKind, role, head string) *controlplane.AttemptRecord {
 	for i := range attempts {
-		if generation != 0 && attempts[i].Generation == generation && attempts[i].Role == role && attempts[i].StartHead == head {
+		if generation != 0 && attempts[i].Generation == generation && attempts[i].Kind() == kind && (role == "" || attempts[i].Role == role) && attempts[i].StartHead == head {
 			return &attempts[i]
 		}
 	}

@@ -522,10 +522,38 @@ func nextGeneration(attempts []controlplane.AttemptRecord) int64 {
 	return generation + 1
 }
 
-func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
-	if attempt.Role == controlplane.RebaseRole {
-		return 0, r.settleRebaseAttempt(ctx, key, attempt)
+type settleKind func(reconciler, context.Context, controlplane.Key, int, Facts, controlplane.AttemptRecord) (time.Duration, error)
+
+var settleKinds map[controlplane.LeaseKind]settleKind
+
+func init() {
+	settleKinds = map[controlplane.LeaseKind]settleKind{
+		controlplane.KindRole: reconciler.settleRoleAttempt,
+		controlplane.KindGate: reconciler.settleGateAttempt,
+		controlplane.KindRebase: func(r reconciler, ctx context.Context, key controlplane.Key, _ int, _ Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
+			return 0, r.settleRebaseAttempt(ctx, key, attempt)
+		},
 	}
+}
+
+func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
+	return settleKinds[attempt.Kind()](r, ctx, key, issue, f, attempt)
+}
+
+func (r reconciler) settleGateAttempt(ctx context.Context, key controlplane.Key, _ int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
+	var after time.Duration
+	if attempt.GateResult != nil {
+		progress, err := r.keepFinishedGate(ctx, key, f.PR, attempt)
+		if err != nil || !progress.Done {
+			return progress.After, err
+		}
+		after = progress.After
+	}
+	_, err := r.store.SettleApplied(ctx, attempt.ID)
+	return after, err
+}
+
+func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key, issue int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
 	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
 		return 0, r.settleRemovalAttempt(ctx, key, issue, f.PR, attempt)
 	}
@@ -533,15 +561,6 @@ func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, iss
 	var err error
 	ready := true
 	switch {
-	case attempt.GateRun != nil:
-		if attempt.GateResult != nil {
-			var progress github.Progress
-			progress, err = r.keepFinishedGate(ctx, key, f.PR, attempt)
-			if err != nil || !progress.Done {
-				return progress.After, err
-			}
-			after = progress.After
-		}
 	case authorStop(attempt):
 		_, err = validateStop(attempt)
 	case attempt.EnvironmentError == "" && attempt.Outcome == measures.OutcomeDone:
@@ -678,7 +697,7 @@ func nextRole(phase Phase, f Facts) string {
 	failures := 0
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
-		if a.GateRun != nil || a.Role == triager || a.EnvironmentError != "" || a.Role == controlplane.RebaseRole || a.Role == logread.Role || a.Role == journeyJudge {
+		if a.Kind() != controlplane.KindRole || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge {
 			continue
 		}
 		if !failed(a) {
@@ -757,7 +776,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				job.Brief += removal.jobEvidence(nil, nil, limit-len(reason)-32)
 			}
 		} else if removal := latestRebaseHandover(merge, f.PR.Number, f.PR.Head); removal != nil {
-			if attempt := findRemovalAttempt(f.Attempts, removal.RebaseGeneration, controlplane.RebaseRole, removal.Head); attempt != nil && limit > 0 {
+			if attempt := findRemovalAttempt(f.Attempts, removal.RebaseGeneration, controlplane.KindRebase, "", removal.Head); attempt != nil && limit > 0 {
 				job.Brief += rebaseBrief(*attempt, limit)
 			}
 		}

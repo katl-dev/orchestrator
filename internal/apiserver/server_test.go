@@ -1160,7 +1160,7 @@ func TestSyncRenewsRebaseWithInvalidResult(t *testing.T) {
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
 	sync := syncWithLeases(t, leases)
 	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{
-		WorkItem: "1", Branch: "wi-1", StartHead: "head", Onto: "onto",
+		WorkItem: "1", Branch: "wi-1", StartHead: "head", Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto"}},
 	}}); err != nil {
 		t.Fatal(err)
 	}

@@ -83,7 +83,8 @@ func (f *rebaseFixture) forbidRole(t *testing.T) {
 func (f *rebaseFixture) want(t *testing.T) {
 	t.Helper()
 	err := f.sys.leases.Want(controlplane.Job{Grant: controlplane.Grant{
-		WorkItem: "1", Branch: rebaseBranch, StartHead: f.head, Onto: f.onto, Charged: []int{1},
+		WorkItem: "1", Branch: rebaseBranch, StartHead: f.head, Charged: []int{1},
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: f.onto}},
 	}})
 	if err != nil {
 		t.Fatal(err)

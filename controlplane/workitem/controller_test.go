@@ -1341,7 +1341,7 @@ func TestManualRemovalWithPartialActor(t *testing.T) {
 // Mechanical rebases neither add to nor interrupt the model failure streak.
 func TestNextRoleIgnoresRebases(t *testing.T) {
 	rebase := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: controlplane.RebaseRole}, State: measures.StateExpired,
+		Grant: controlplane.Grant{Role: controlplane.RebaseRole, Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto"}}}, State: measures.StateExpired,
 	}
 	if got := nextRole(ToImplement, Facts{Attempts: []controlplane.AttemptRecord{rebase, rebase}}); got != implementer {
 		t.Fatalf("two expired rebases selected %q, want implementer", got)

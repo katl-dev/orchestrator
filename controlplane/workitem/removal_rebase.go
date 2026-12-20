@@ -21,7 +21,7 @@ func latestRebaseHandover(record MergeRecord, pr int, head string) *MergeRemoval
 
 func (r reconciler) stepRebaseRemoval(ctx context.Context, key controlplane.Key, row controlplane.Resource, record MergeRecord, index, issue int, pr *PRFact, attempts []controlplane.AttemptRecord) error {
 	removal := &record.Removals[index]
-	if attempt := findRemovalAttempt(attempts, removal.RebaseGeneration, controlplane.RebaseRole, removal.Head); attempt != nil {
+	if attempt := findRemovalAttempt(attempts, removal.RebaseGeneration, controlplane.KindRebase, "", removal.Head); attempt != nil {
 		// Ended attempts are settled by advance. Expired and fenced attempts
 		// have no admitted result and must also hand over instead of retrying.
 		if !busy(*attempt) {
@@ -45,7 +45,7 @@ func (r reconciler) stepRebaseRemoval(ctx context.Context, key controlplane.Key,
 	// attempt identifies this removal even across a controller restart.
 	return r.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: key.ID, Branch: Branch(issue), StartHead: removal.Head, Onto: onto,
+			WorkItem: key.ID, Branch: Branch(issue), StartHead: removal.Head, Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: onto}},
 		},
 		Generation: generation,
 	})
@@ -102,7 +102,8 @@ func (r reconciler) settleRebaseAttempt(ctx context.Context, key controlplane.Ke
 
 func rebaseBrief(attempt controlplane.AttemptRecord, limit int) string {
 	var brief strings.Builder
-	fmt.Fprintf(&brief, "\n## Rebase onto %s\n\nRebase the branch onto this commit.\n", attempt.Onto)
+	rebase, _ := attempt.Rebase()
+	fmt.Fprintf(&brief, "\n## Rebase onto %s\n\nRebase the branch onto this commit.\n", rebase.Onto)
 	if result := attempt.RebaseResult; result != nil {
 		switch result.Status {
 		case "conflict":

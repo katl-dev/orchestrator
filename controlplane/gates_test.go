@@ -106,7 +106,7 @@ func TestActiveGateChecks(t *testing.T) {
 func TestGateDemandResolvesAgainstCurrentConfiguration(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	leases := NewLeases(store, LeaseConfig{})
-	job := Job{Grant: Grant{WorkItem: "1", StartHead: "head"}, Gate: "vm"}
+	job := Job{Grant: Grant{WorkItem: "1", StartHead: "head", Inputs: LeaseInputs{GateWant{Name: "vm"}}}}
 	if err := leases.Want(job); err == nil {
 		t.Fatal("accepted a gate before there was a configuration")
 	}
@@ -115,7 +115,7 @@ func TestGateDemandResolvesAgainstCurrentConfiguration(t *testing.T) {
 	}
 	for _, name := range []string{"ci", "unknown"} {
 		invalid := job
-		invalid.Gate = name
+		invalid.Inputs = LeaseInputs{GateWant{Name: name}}
 		if err := leases.Want(invalid); err == nil {
 			t.Errorf("accepted gate %q", name)
 		}
@@ -126,7 +126,7 @@ func TestGateDemandResolvesAgainstCurrentConfiguration(t *testing.T) {
 		"profile":  func(j *Job) { j.Profile = "test/m/default" },
 		"brief":    func(j *Job) { j.Brief = "review" },
 		"branch":   func(j *Job) { j.WritesBranch, j.Branch = true, "wi-1" },
-		"resolved": func(j *Job) { j.GateRun = &GateRun{Name: "vm"} },
+		"resolved": func(j *Job) { j.Inputs = LeaseInputs{&GateRun{Name: "vm"}} },
 	} {
 		invalid := job
 		change(&invalid)
@@ -153,7 +153,7 @@ func TestGateDemandResolvesAgainstCurrentConfiguration(t *testing.T) {
 	}
 	status.BuildQueued = false
 	grant := oneGrant(t, syncRunner(t, leases, "worker", status))
-	if grant.RunGate == nil || grant.ConfigCommit != "updated" {
+	if grant.Kind() != KindGate || grant.ConfigCommit != "updated" {
 		t.Fatalf("grant = %+v", grant)
 	}
 
@@ -192,7 +192,7 @@ func TestGateResultsOpenLegacyStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	leases := NewLeases(store, LeaseConfig{})
-	job := Job{Grant: Grant{WorkItem: "1", StartHead: "head"}, Gate: "vm"}
+	job := Job{Grant: Grant{WorkItem: "1", StartHead: "head", Inputs: LeaseInputs{GateWant{Name: "vm"}}}}
 	status := SyncReport{Labels: []string{"kvm"}, FreeSlots: map[string]int{"build": 1}}
 	wantJob(t, leases, job)
 	expired := oneGrant(t, syncRunner(t, leases, "worker", status))
@@ -242,7 +242,7 @@ timeout = "5m"
 		t.Fatal(err)
 	}
 	leases := NewLeases(store, LeaseConfig{})
-	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", StartHead: "head"}, Gate: "vm"})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", StartHead: "head", Inputs: LeaseInputs{GateWant{Name: "vm"}}}})
 	report := SyncReport{Labels: []string{"kvm"}, FreeSlots: map[string]int{"build": 1}}
 	if reply := syncRunner(t, leases, "no-system", report); len(reply.Granted) != 0 {
 		t.Fatal("granted a gate to a runner without a Nix system")
