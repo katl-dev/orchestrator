@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
@@ -50,12 +51,48 @@ func (s *Store) GateResults(ctx context.Context, workItem string) ([]RecordedGat
 	return results, nil
 }
 
+const gatePublicationPrefix = "check"
+
+func gateCheckItemPrefix(item Key) string {
+	return item.ID + "/"
+}
+
+func gateCheckSuffix(head, name string) string {
+	return "/" + head + "/" + name
+}
+
+// GateCheckKey identifies an item's evidence for a head and gate.
+func GateCheckKey(item Key, head, name string) Key {
+	return Key{Kind: GateCheck, ID: gateCheckItemPrefix(item) + strings.TrimPrefix(gateCheckSuffix(head, name), "/")}
+}
+
+// GatePublicationKey identifies the publication shared by items on a head.
+func GatePublicationKey(head, name string) Key {
+	return Key{Kind: GateCheck, ID: gatePublicationPrefix + gateCheckSuffix(head, name)}
+}
+
+// SplitGateCheckKey parses a per-item evidence key, excluding shared publications.
+func SplitGateCheckKey(key Key) (item Key, head, name string, ok bool) {
+	if key.Kind != GateCheck {
+		return Key{}, "", "", false
+	}
+	itemID, rest, ok := strings.Cut(key.ID, "/")
+	if !ok || itemID == gatePublicationPrefix {
+		return Key{}, "", "", false
+	}
+	head, name, ok = strings.Cut(rest, "/")
+	if !ok {
+		return Key{}, "", "", false
+	}
+	return Key{Kind: WorkItem, ID: itemID}, head, name, true
+}
+
 // ActiveGateChecks returns an item's unfinished writes and stray watches.
 func (s *Store) ActiveGateChecks(ctx context.Context, item Key) ([]Key, error) {
 	// "/" sorts immediately before "0", so this range selects the item's prefix.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id FROM gate_checks WHERE id >= ? AND id < ? AND phase != '' ORDER BY id
-	`, item.ID+"/", item.ID+"0")
+	`, gateCheckItemPrefix(item), item.ID+"0")
 	if err != nil {
 		return nil, err
 	}
@@ -74,10 +111,10 @@ func (s *Store) ActiveGateChecks(ctx context.Context, item Key) ([]Key, error) {
 // GateChecksOn returns the per-item evidence rows for a head and gate,
 // including completed publications.
 func (s *Store) GateChecksOn(ctx context.Context, head, name string) ([]Key, error) {
-	suffix := "/" + head + "/" + name
+	suffix := gateCheckSuffix(head, name)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id FROM gate_checks WHERE substr(id, -length(?)) = ? AND id != ? ORDER BY id
-	`, suffix, suffix, "check"+suffix)
+	`, suffix, suffix, GatePublicationKey(head, name).ID)
 	if err != nil {
 		return nil, err
 	}

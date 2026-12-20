@@ -69,7 +69,7 @@ func (row *gateCheckRow) write(ctx context.Context, store *controlplane.Store, p
 
 func (r reconciler) loadGateCheck(ctx context.Context, item controlplane.Key, head, name string) (gateCheck, error) {
 	var check gateCheck
-	key := controlplane.Key{Kind: controlplane.GateCheck, ID: item.ID + "/" + head + "/" + name}
+	key := controlplane.GateCheckKey(item, head, name)
 	err := check.load(ctx, r.store, key, &check)
 	return check, err
 }
@@ -80,7 +80,7 @@ func (check *gateCheck) save(ctx context.Context, store *controlplane.Store, pha
 
 func (r reconciler) loadGatePublication(ctx context.Context, head, name string) (gatePublication, error) {
 	var publication gatePublication
-	key := controlplane.Key{Kind: controlplane.GateCheck, ID: "check/" + head + "/" + name}
+	key := controlplane.GatePublicationKey(head, name)
 	err := publication.load(ctx, r.store, key, &publication)
 	return publication, err
 }
@@ -104,7 +104,10 @@ func (r reconciler) maintainGateChecks(ctx context.Context, item controlplane.Ke
 	}
 	wait := interval
 	for _, key := range keys {
-		head, name, _ := strings.Cut(strings.TrimPrefix(key.ID, item.ID+"/"), "/")
+		keyItem, head, name, ok := controlplane.SplitGateCheckKey(key)
+		if !ok || keyItem.ID != item.ID {
+			continue
+		}
 		check, err := r.loadGateCheck(ctx, item, head, name)
 		if err != nil {
 			return 0, err
@@ -217,8 +220,11 @@ func (r reconciler) carriedGateHeads(ctx context.Context, head, name string, gat
 	}
 	heads := make(map[string]struct{})
 	for _, key := range keys {
-		itemID, _, _ := strings.Cut(key.ID, "/")
-		check, err := r.loadGateCheck(ctx, controlplane.Key{Kind: controlplane.WorkItem, ID: itemID}, head, name)
+		item, _, _, ok := controlplane.SplitGateCheckKey(key)
+		if !ok {
+			continue
+		}
+		check, err := r.loadGateCheck(ctx, item, head, name)
 		if err != nil {
 			return nil, err
 		}
