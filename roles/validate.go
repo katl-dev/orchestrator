@@ -362,10 +362,11 @@ func plannerProblems(doc document, c Context) []Problem {
 	return problems
 }
 
-// implementerProblems checks the journey and judges each follow-up's workflow
-// by that follow-up's own kind.
+// implementerProblems checks decisions, the journey and each follow-up's
+// workflow by that follow-up's own kind.
 func implementerProblems(doc document, c Context) []Problem {
-	problems := journeyProblems(doc, c)
+	problems := decisionProblems(doc)
+	problems = append(problems, journeyProblems(doc, c)...)
 	followUps, _ := doc["follow_ups"].([]any)
 	for i, item := range followUps {
 		followUp, ok := item.(document)
@@ -374,6 +375,39 @@ func implementerProblems(doc document, c Context) []Problem {
 		}
 		kind, _ := followUp["kind"].(string)
 		problems = append(problems, workflowProblems(followUp["workflow"], kind, fmt.Sprintf("follow_ups[%d].workflow", i))...)
+	}
+	return problems
+}
+
+// decisionProblems checks each group's nonblank choice and distinct sites.
+// The template checks their types and list bounds without consulting the tree.
+func decisionProblems(doc document) []Problem {
+	var problems []Problem
+	groups, _ := doc["decisions"].([]any)
+	for i, item := range groups {
+		group, _ := item.(document)
+		path := fmt.Sprintf("decisions[%d]", i)
+		if decision, ok := group["decision"].(string); ok && strings.TrimSpace(decision) == "" {
+			problems = append(problems, Problem{path + ".decision", "must not be blank"})
+		}
+		sites, _ := group["sites"].([]any)
+		seen := make(map[field.Location]bool, len(sites))
+		for j, item := range sites {
+			site, _ := item.(document)
+			file, pathOK := site["path"].(string)
+			line, lineOK := site["line"].(json.Number)
+			if !pathOK || !lineOK {
+				continue // The template reports malformed sites.
+			}
+			location, err := resultLocation(file, line)
+			if err != nil {
+				continue
+			}
+			if seen[location] {
+				problems = append(problems, Problem{fmt.Sprintf("%s.sites[%d]", path, j), "must cite a distinct location"})
+			}
+			seen[location] = true
+		}
 	}
 	return problems
 }

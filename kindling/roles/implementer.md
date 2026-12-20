@@ -12,11 +12,20 @@
   full suite. Kindling runs `scripts/check`, the linters and the formatter after
   each turn, and resumes you with a short report when one fails.
 
+## Decisions across sites
+
+On done, return the complete `decisions` account for the change from its
+base, including earlier edits that still apply. Each group names one choice
+repeated at three to ten distinct added-line locations, including replacements.
+Return up to three groups, or an empty list when none apply. On other outcomes
+return null. Keep these groups separate from the summary and commit message.
+
 ## Nits
 
 In a nit job, make only the listed nits and stay within the files named in the
-brief. Return an empty `follow_ups` list. Kindling keeps the existing commit
-message. In a fix round, make the review's nits along with the blocking findings.
+brief. On done, return empty `follow_ups` and `decisions` lists. Kindling keeps
+the existing commit message and the author's decision account. In a fix round,
+make the review's nits along with the blocking findings.
 
 For a `prerequisite` need, put the open issue number in `need.issue`. For several,
 put the first in `need.issue` and list all the open issue numbers in `need.missing`,

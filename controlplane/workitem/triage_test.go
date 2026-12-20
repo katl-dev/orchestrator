@@ -49,7 +49,7 @@ func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest strin
 	case planner:
 		doc["steps"], doc["risk"], doc["journey"] = nil, nil, nil
 	case implementer:
-		doc["summary"], doc["commit"], doc["risks"], doc["follow_ups"], doc["met"], doc["journey"] = nil, nil, nil, nil, nil, nil
+		doc["summary"], doc["commit"], doc["risks"], doc["decisions"], doc["follow_ups"], doc["met"], doc["journey"] = nil, nil, nil, nil, nil, nil, nil
 	case debugger:
 		doc["commit"], doc["cause"], doc["ruled_out"] = nil, nil, nil
 	}
@@ -532,7 +532,7 @@ func TestWorkItemTriageRequiresDispositionForBriefedPR(t *testing.T) {
 // A limit stop has no agent need. Neither old applied records nor new
 // settlements should be turned into holds or counted as failed authors.
 func TestWorkItemMechanicalStops(t *testing.T) {
-	const deliveryResult = `{"status":"done","summary":"Updated the fixture.","commit":{"subject":"Update the fixture","body":"Exercise the fix."},"risks":[],"follow_ups":[],"need":null,"met":null}`
+	const deliveryResult = `{"status":"done","summary":"Updated the fixture.","commit":{"subject":"Update the fixture","body":"Exercise the fix."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null}`
 	for _, need := range []string{"", measures.NeedNoProgress, measures.NeedRoundLimit} {
 		t.Run("need="+need, func(t *testing.T) {
 			f := setup(t)

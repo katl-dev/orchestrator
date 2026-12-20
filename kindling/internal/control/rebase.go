@@ -309,6 +309,9 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	if err != nil && !stopping(ctx, err) {
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
+	if role == config.RoleImplementer && rec.Outcome == outcomeDone {
+		rec.Decisions = res.result.Decisions
+	}
 	var drafts []draft
 	if keeps && rec.Outcome == outcomeDone {
 		drafts = res.result.Drafts

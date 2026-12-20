@@ -26,7 +26,7 @@ const (
 )
 
 func implementerResult(summary, risk string) string {
-	return fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":"Explain the parser fix."},"summary":%q,"risks":[%q],"follow_ups":[],"need":null,"met":null,"journey":null}`,
+	return fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":"Explain the parser fix."},"summary":%q,"risks":[%q],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}`,
 		deliveryTitle, summary, risk)
 }
 

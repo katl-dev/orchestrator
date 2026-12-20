@@ -32,10 +32,11 @@ type templateResult struct {
 		Subject string `json:"subject"`
 		Body    string `json:"body"`
 	} `json:"commit"`
-	Risks     []string      `json:"risks"`
-	FollowUps []followUp    `json:"follow_ups"`
-	Need      *templateNeed `json:"need"`
-	Met       *templateMet  `json:"met"`
+	Risks     []string              `json:"risks"`
+	Decisions []roles.DecisionGroup `json:"decisions"`
+	FollowUps []followUp            `json:"follow_ups"`
+	Need      *templateNeed         `json:"need"`
+	Met       *templateMet          `json:"met"`
 }
 
 type templateMet struct {
@@ -109,7 +110,7 @@ func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []draft) 
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return implementerResult{}, []string{"$: " + err.Error()}
 	}
-	out := implementerResult{Status: in.Status, Summary: deref(in.Summary)}
+	out := implementerResult{Status: in.Status, Summary: deref(in.Summary), Decisions: in.Decisions}
 	if in.Commit != nil {
 		out.CommitSubject, out.CommitBody = in.Commit.Subject, in.Commit.Body
 	}

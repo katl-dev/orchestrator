@@ -289,6 +289,10 @@ type Attempt struct {
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
 	PR        int        `json:"pr,omitempty"`        // pull request the hold labels or the architecture attempt reviews
 
+	// Decisions is the complete implementer account, including an empty list.
+	// Nil is also readable for attempts recorded before the account existed.
+	Decisions []roles.DecisionGroup `json:"decisions,omitzero"`
+
 	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`
 	SpreadAnswers    []roles.SpreadAnswer `json:"spread_answers,omitempty"`
 	JudgedLines      []string             `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
@@ -1264,6 +1268,18 @@ func (l Ledger) authorship(head, role string, requireWriter bool) (*Attempt, []A
 		}
 	}
 	return nil, nil
+}
+
+// authorDecisions returns the latest successful implementer's entire account
+// for head, following mechanical rewrites. Sites still refer to the author's
+// head. An empty or legacy account replaces earlier accounts just as a nonempty
+// one does.
+func (l Ledger) authorDecisions(head string) []roles.DecisionGroup {
+	author, _ := l.authorship(head, config.RoleImplementer, false)
+	if author == nil {
+		return nil
+	}
+	return author.Decisions
 }
 
 // writer returns the profile whose model wrote head, or nil when none did, as

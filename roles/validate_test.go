@@ -55,7 +55,7 @@ const fullJourney = `{"goal":"Recover a worker","nodes":"2","config":"A running 
 func TestValidateSharedJourney(t *testing.T) {
 	for _, role := range []struct{ name, result string }{
 		{"planner", `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"risk":[],"need":null,"journey":%s}`},
-		{"implementer", `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":%s}`},
+		{"implementer", `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":%s}`},
 	} {
 		t.Run(role.name, func(t *testing.T) {
 			template := loadRole(t, role.name)
@@ -507,9 +507,9 @@ func TestValidateChecker(t *testing.T) {
 
 func TestValidateImplementer(t *testing.T) {
 	role := loadRole(t, "implementer")
-	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
-	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":null,"journey":null}`
-	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]},"journey":null}`
+	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
+	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null}`
+	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]},"journey":null}`
 	const epic = `{"key":"input-epic","title":"Epic","body":"The work.","kind":"epic","areas":["area/roles"],"parent":12,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[3],"blocks":[4],"workflow":null}`
 	const acceptance = `{"key":"input-acceptance","title":"Accept","body":"The work.","kind":"task","areas":[],"parent":null,"parent_draft":"input-epic","accepts":"yes","after":["input-epic"],"blocked_by":[],"blocks":[],"workflow":null}`
 	withFollowUps := func(followUps ...string) string {
@@ -520,6 +520,14 @@ func TestValidateImplementer(t *testing.T) {
 	designWithWorkflow := strings.Replace(followUp, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
 	const environment = `{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}`
 	const handover = `{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null}`
+	const decision = `{"decision":"Accept empty input","sites":[{"path":"parse.go","line":2},{"path":"validate.go","line":5},{"path":"parse_test.go","line":12}]}`
+	withDecisions := func(groups ...string) string {
+		return strings.Replace(done, `"decisions":[]`, `"decisions":[`+strings.Join(groups, ",")+`]`, 1)
+	}
+	var extraSites strings.Builder
+	for line := 1; line <= 8; line++ {
+		fmt.Fprintf(&extraSites, `{"path":"extra.go","line":%d},`, line)
+	}
 	withNeed := func(result, need string) string {
 		return strings.Replace(result, `"need":null`, `"need":`+need, 1)
 	}
@@ -529,6 +537,25 @@ func TestValidateImplementer(t *testing.T) {
 		paths  []string
 	}{
 		{name: "complete done result", result: done},
+		// Reject accepting a missing account, invalid sites, or an account on
+		// an outcome that supplies no change.
+		{name: "decision at three locations", result: withDecisions(decision)},
+		{name: "three decisions", result: withDecisions(decision, decision, decision)},
+		{name: "four decisions", result: withDecisions(decision, decision, decision, decision), paths: []string{"decisions"}},
+		{name: "missing decisions", result: strings.Replace(done, `"decisions":[],`, "", 1), paths: []string{"decisions"}},
+		{name: "null decisions on done", result: strings.Replace(done, `"decisions":[]`, `"decisions":null`, 1), paths: []string{"decisions"}},
+		{name: "met with decisions", result: strings.Replace(metResult, `"decisions":null`, `"decisions":[]`, 1), paths: []string{"decisions"}},
+		{name: "stopped with decisions", result: strings.Replace(withNeed(stopped, environment), `"decisions":null`, `"decisions":[]`, 1), paths: []string{"decisions"}},
+		{name: "blank decision", result: withDecisions(strings.Replace(decision, "Accept empty input", "  ", 1)), paths: []string{"decisions[0].decision"}},
+		{name: "decision too long", result: withDecisions(strings.Replace(decision, "Accept empty input", strings.Repeat("a", 121), 1)), paths: []string{"decisions[0].decision"}},
+		{name: "decision with newline", result: withDecisions(strings.Replace(decision, "Accept empty input", `Accept\ninput`, 1)), paths: []string{"decisions[0].decision"}},
+		{name: "two sites", result: withDecisions(strings.Replace(decision, `,{"path":"parse_test.go","line":12}`, "", 1)), paths: []string{"decisions[0].sites"}},
+		{name: "eleven sites", result: withDecisions(strings.Replace(decision, `{"path":"parse_test.go","line":12}`, extraSites.String()+`{"path":"parse_test.go","line":12}`, 1)), paths: []string{"decisions[0].sites"}},
+		{name: "repeated site", result: withDecisions(strings.Replace(decision, `"path":"validate.go","line":5`, `"path":"parse.go","line":2`, 1)), paths: []string{"decisions[0].sites[1]"}},
+		{name: "distinct sites in one file", result: withDecisions(strings.Replace(decision, "validate.go", "parse.go", 1))},
+		{name: "unclean path", result: withDecisions(strings.Replace(decision, "validate.go", "../validate.go", 1)), paths: []string{"decisions[0].sites[1]"}},
+		{name: "zero line", result: withDecisions(strings.Replace(decision, `"line":5`, `"line":0`, 1)), paths: []string{"decisions[0].sites[1].line"}},
+		{name: "fractional line", result: withDecisions(strings.Replace(decision, `"line":5`, `"line":1.5`, 1)), paths: []string{"decisions[0].sites[1].line"}},
 		{name: "prose exceeds declared cap", result: strings.Replace(done, "The change.", strings.Repeat("é", 2001), 1), paths: []string{"summary"}},
 		{name: "line contains a tab", result: strings.Replace(done, `"risks":[]`, `"risks":["has\ta tab"]`, 1), paths: []string{"risks[0]"}},
 		{name: "commit contains a directive", result: strings.Replace(done, "The old input fails.", "The old input fails. [skip ci]", 1), paths: []string{"commit"}},
@@ -569,7 +596,7 @@ func TestValidateImplementer(t *testing.T) {
 }
 
 func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
-	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"follow_ups":[],"need":null,"met":null,"journey":null}`
+	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
 	const debugger = `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","ruled_out":"The input was readable","need":null}`
 	for _, tc := range []struct {
 		role, result, body string
@@ -596,7 +623,7 @@ func TestValidateCommitReportsConstructorRefusal(t *testing.T) {
 	result := document{
 		"status": "done", "summary": "The change.",
 		"commit": document{"subject": "Fix the input", "body": "Some prose.\nCo-authored-by: Name <n@example.com>"},
-		"risks":  []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "journey": nil,
+		"risks":  []any{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "journey": nil,
 	}
 	data, err := json.Marshal(result)
 	if err != nil {

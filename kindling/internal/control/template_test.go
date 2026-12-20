@@ -47,13 +47,14 @@ func mustTemplated(r implementerResult) string {
 func renderTemplated(r implementerResult) (string, error) {
 	out := map[string]any{
 		"status": r.Status, "summary": nil, "commit": nil, "risks": nil,
-		"follow_ups": nil, "need": nil, "met": nil, "journey": nil,
+		"decisions": nil, "follow_ups": nil, "need": nil, "met": nil, "journey": nil,
 	}
 	switch r.Status {
 	case outcomeDone:
 		out["summary"] = r.Summary
 		out["commit"] = map[string]any{"subject": r.CommitSubject, "body": r.CommitBody}
 		out["risks"] = []string{}
+		out["decisions"] = nonNil(r.Decisions)
 		out["follow_ups"] = renderFollowUps(r.Drafts)
 	case "stopped":
 		out["need"] = templateNeedOf(r.Need)
@@ -97,6 +98,7 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	  "status": "done", "summary": "Does the thing.",
 	  "commit": {"subject": "Do the thing", "body": "Because it matters."},
 	  "risks": ["The cache may go stale."],
+	  "decisions": [],
 	  "follow_ups": [
 	    {"key": "group", "title": "Group the work", "body": "Group.\n\n**Done when:** grouped.", "kind": "epic", "areas": ["area/x"],
 	     "parent": null, "parent_draft": null, "accepts": null, "after": [], "blocked_by": [], "blocks": [], "workflow": null},
@@ -275,7 +277,7 @@ func doneJSON(t *testing.T, followUps ...map[string]any) string {
 	followUps = append([]map[string]any{}, followUps...)
 	return marshal(t, map[string]any{
 		"status": "done", "summary": "Did it.", "commit": map[string]any{"subject": "Change the scheduler", "body": ""},
-		"risks": []string{}, "follow_ups": followUps, "need": nil, "met": nil, "journey": nil,
+		"risks": []string{}, "decisions": []roles.DecisionGroup{}, "follow_ups": followUps, "need": nil, "met": nil, "journey": nil,
 	})
 }
 
