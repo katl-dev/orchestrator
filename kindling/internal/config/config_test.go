@@ -404,6 +404,8 @@ func TestValidateSettings(t *testing.T) {
 		{"legacy maintainer", "[github]", "[github]\nmaintainer = \"a\"", "github.maintainer and issues.authors were replaced by github.trusted"},
 		{"legacy authors", "[issues]", "[issues]\nauthors = [\"b\"]", "github.maintainer and issues.authors were replaced by github.trusted"},
 		{"omitted App ID", "app_id = 123456", "", "github.app_id"},
+		{"nonpositive project number", "[issues]", "[project]\nowner = \"o\"\nnumber = 0\n[issues]", "project.number"},
+		{"missing project option", "[issues]", "[project]\nowner = \"o\"\nnumber = 1\n[project.status]\nwaiting = \"Todo\"\nin_progress = \"Doing\"\nin_review = \"Review\"\n[issues]", "project.status.done"},
 		{"omitted App key", `private_key = "~/.config/kindling/app.pem"`, "", "github.private_key is required"},
 		{"key under state dir", `private_key = "~/.config/kindling/app.pem"`, `private_key = "~/.local/share/kindling/app.pem"`, "github.private_key must be outside state_dir"},
 		{"reviewer web", "[roles.reviewer]", "[roles.reviewer]\nweb = true", "roles.reviewer.web: a role that judges a change has no web tools"},

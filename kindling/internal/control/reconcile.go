@@ -162,12 +162,30 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		delete(s.awaitingBuild, n)
 	}
 	s.mu.Unlock()
+	stage := prStage(o, act)
+	if act.kind == actEscalate && s.diagnosable(o, act.statement.Cause) {
+		stage = "Diagnosis"
+	}
+	defer func() {
+		if o.held() {
+			return
+		}
+		s.mu.Lock()
+		waiting := requestedSlot && s.waiting[n]
+		s.mu.Unlock()
+		switch {
+		case o.issue.State == "closed":
+			s.showIssueStatus(ctx, n, statusDone)
+		case waiting:
+			s.showIssueStatus(ctx, n, statusWaiting)
+		default:
+			if st, ok := boardStatus(stage); ok {
+				s.showIssueStatus(ctx, n, st)
+			}
+		}
+	}()
 	if o.pr != nil && o.pr.State == "open" && !o.pr.Merged {
 		// The display is best effort. The next observation repairs a partial update.
-		stage := prStage(o, act)
-		if act.kind == actEscalate && s.diagnosable(o, act.statement.Cause) {
-			stage = "Diagnosis"
-		}
 		if err := s.showStage(ctx, o.pr, stage); err != nil {
 			s.log.Warn("show pull request stage", "pr", o.pr.Number, "err", err)
 		}
@@ -207,7 +225,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actUnblock:
 		return s.unblock(ctx, o, limits)
 	case actAssessClosure:
-		return s.start(ctx, o, act, "closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
+		return start("closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
 	case actApplyClosure:
 		return s.applyClosure(ctx, o)
 	case actTriage:
@@ -456,7 +474,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 		return err
 	}
 	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.subIssues))
-	return s.gh.CloseIssue(ctx, n)
+	return s.closeIssue(ctx, n)
 }
 
 // showMaintainerMerge makes the PR's label agree with its changed paths. Both

@@ -51,11 +51,15 @@ type ghState struct {
 	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
 	// lists each parent's sub-issues, and Others the other issues by number,
 	// with the parent and blockers each has.
-	Parent    int
-	Blockers  []github.Issue
-	SubIssues map[int][]github.Issue
-	Others    map[int]otherIssue
-	Writes    []string
+	Parent               int
+	Blockers             []github.Issue
+	SubIssues            map[int][]github.Issue
+	Others               map[int]otherIssue
+	Writes               []string
+	ProjectPresent       bool
+	ProjectOption        string
+	ProjectPermission    string
+	ProjectMissingOption string
 	// FailAt fails the write of that number, once. With Lost the write takes
 	// effect and only its response is lost.
 	FailAt int
@@ -238,6 +242,10 @@ var fakeAppKey = sync.OnceValues(func() ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
 })
 
+// Serialize fixture request transactions because project reads record calls
+// while jobs may also be publishing their results.
+var fakeGitHubMu sync.Mutex
+
 func testApp(t *testing.T) github.App {
 	t.Helper()
 	key, err := fakeAppKey()
@@ -261,6 +269,8 @@ func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	fakeGitHubMu.Lock()
+	defer fakeGitHubMu.Unlock()
 	st := loadState(g.file)
 	var body map[string]any
 	if r.Body != nil {
@@ -298,7 +308,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(map[string]int{"id": 34})
 		return
 	case "app/installations/34/access_tokens":
-		out(map[string]any{"token": "fixture-token", "expires_at": time.Now().Add(time.Hour)})
+		out(map[string]any{"token": "fixture-token", "expires_at": time.Now().Add(time.Hour), "permissions": map[string]string{"organization_projects": st.ProjectPermission}})
 		return
 	case "app":
 		out(map[string]string{"slug": "me"})
@@ -318,6 +328,29 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		vars := body["variables"].(map[string]any)
 		n, reading := vars["n"]
 		switch {
+		case strings.Contains(body["query"].(string), "projectV2(number:"):
+			st.Writes = append(st.Writes, "project field")
+			st.save(g.file)
+			var options []map[string]string
+			for _, name := range []string{"Todo", "In Progress", "In Review", "Done"} {
+				if name != st.ProjectMissingOption {
+					options = append(options, map[string]string{"name": name, "id": "option-" + name})
+				}
+			}
+			project := map[string]any{"id": "project", "field": map[string]any{"id": "status", "options": options}}
+			out(map[string]any{"data": map[string]any{"organization": map[string]any{"projectV2": project}}})
+		case strings.Contains(body["query"].(string), "projectItems("):
+			st.Writes = append(st.Writes, "project item")
+			st.save(g.file)
+			nodes := []any{}
+			if st.ProjectPresent {
+				nodes = append(nodes, map[string]any{
+					"id": "item", "project": map[string]any{"number": 1, "owner": map[string]string{"login": "o"}},
+					"fieldValueByName": map[string]string{"optionId": st.ProjectOption},
+				})
+			}
+			issue := map[string]any{"id": "content", "projectItems": map[string]any{"nodes": nodes}}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": issue}}})
 		case vars["branch"] != nil:
 			pr := g.pull(st)
 			if pr == nil || vars["pr"] != float64(pr.Number) {
@@ -391,9 +424,18 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != "GET" {
-		st.Writes = append(st.Writes, r.Method+" "+route)
+		write := r.Method + " " + route
+		if route == "graphql" {
+			switch query := body["query"].(string); {
+			case strings.Contains(query, "addProjectV2ItemById"):
+				write = "project add"
+			case strings.Contains(query, "updateProjectV2ItemFieldValue"):
+				write = "project update"
+			}
+		}
+		st.Writes = append(st.Writes, write)
 		fail := len(st.Writes) == st.FailAt
-		if st.FailOn == r.Method+" "+route || (st.FailOn == "close "+route && r.Method == "PATCH" && body["state"] == "closed") {
+		if st.FailOn == write || (st.FailOn == "close "+route && r.Method == "PATCH" && body["state"] == "closed") {
 			fail, st.FailOn = true, ""
 		}
 		if fail && !st.Lost {
@@ -403,6 +445,22 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var answer any = map[string]any{}
 		switch {
+		case write == "project add":
+			vars := body["variables"].(map[string]any)
+			if vars["project"] != "project" || vars["content"] != "content" {
+				apiError(http.StatusUnprocessableEntity, "invalid project add")
+				return
+			}
+			st.ProjectPresent = true
+			answer = map[string]any{"data": map[string]any{"addProjectV2ItemById": map[string]any{"item": map[string]string{"id": "item"}}}}
+		case write == "project update":
+			vars := body["variables"].(map[string]any)
+			if !st.ProjectPresent || vars["project"] != "project" || vars["item"] != "item" || vars["field"] != "status" {
+				apiError(http.StatusUnprocessableEntity, "invalid project update")
+				return
+			}
+			st.ProjectOption = vars["option"].(string)
+			answer = map[string]any{"data": map[string]any{"updateProjectV2ItemFieldValue": map[string]string{"clientMutationId": ""}}}
 		case r.Method == "POST" && route == "pulls":
 			st.PRBody, _ = body["body"].(string)
 			if st.TrackPR {

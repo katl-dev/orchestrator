@@ -81,15 +81,8 @@ func usage() {
 	os.Exit(2)
 }
 
-// startup is what a run needs before it touches GitHub or the store.
-type startup struct {
-	cfg       *config.Config
-	app       github.App
-	runtime   agent.Runtime
-	harnesses map[string]agent.Harness
-}
-
-func prepare(ctx context.Context, configPath string) (*startup, error) {
+// prepare validates the runtime and optional project before opening the store.
+func prepare(ctx context.Context, configPath string, log *slog.Logger) (*control.Kindling, error) {
 	cfg, err := config.Load(configPath, agent.Known())
 	if err != nil {
 		return nil, err
@@ -111,14 +104,23 @@ func prepare(ctx context.Context, configPath string) (*startup, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &startup{cfg: cfg, app: github.App{ID: cfg.GitHub.AppID, Key: key}, runtime: runtime, harnesses: hs}, nil
+	gh, err := github.New(cfg.Repo, github.App{ID: cfg.GitHub.AppID, Key: key}, nil, log)
+	if err != nil {
+		return nil, err
+	}
+	k := control.New(cfg, gh, hs, log)
+	k.CA = runtime.CA
+	if err := k.CheckProject(ctx); err != nil {
+		return nil, err
+	}
+	return k, nil
 }
 
 // check reports whether this binary could run with the configuration.
 func check(configPath string) error {
 	ctx, stop := proc.TermContext(context.Background())
 	defer stop()
-	_, err := prepare(ctx, configPath)
+	_, err := prepare(ctx, configPath, slog.Default())
 	return err
 }
 
@@ -168,16 +170,10 @@ func run(configPath string, verbose bool) error {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	ctx, kill := context.WithCancel(context.Background())
 	defer kill()
-	st, err := prepare(ctx, configPath)
+	k, err := prepare(ctx, configPath, log)
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(st.cfg.Repo, st.app, nil, log)
-	if err != nil {
-		return err
-	}
-	k := control.New(st.cfg, gh, st.harnesses, log)
-	k.CA = st.runtime.CA
 
 	// The first signal drains and the second cancels the jobs' context.
 	sigs := make(chan os.Signal, 2)

@@ -56,18 +56,19 @@ type Kindling struct {
 	drained   chan struct{} // closed by Drain
 	stop      chan struct{} // closed by Stop
 
-	mu        sync.Mutex
-	draining  bool               // set by Drain
-	switching bool               // set only by a switch drain, never by Stop
-	running   map[int]*job       // runtime state: jobs in flight, lost on restart
-	status    map[int]IssueState // the last decision per issue, for the API
-	merged    map[int]Ledger     // issues observed merged during this process
-	waiting   map[int]bool       // fresh jobs that requested a slot and are waiting
-	selected  map[int]bool       // the last successful resync
-	holders   map[int]*slotHolder
-	held      int      // slots held by agent attempts, at most cfg.Slots
-	claims    []*claim // running jobs waiting for a slot
-	idle      string   // the idle summary last logged, or "" while there is work
+	mu           sync.Mutex
+	projectField github.ProjectField // resolved at startup, guarded by mu
+	draining     bool                // set by Drain
+	switching    bool                // set only by a switch drain, never by Stop
+	running      map[int]*job        // runtime state: jobs in flight, lost on restart
+	status       map[int]IssueState  // the last decision per issue, for the API
+	merged       map[int]Ledger      // issues observed merged during this process
+	waiting      map[int]bool        // fresh jobs that requested a slot and are waiting
+	selected     map[int]bool        // the last successful resync
+	holders      map[int]*slotHolder
+	held         int      // slots held by agent attempts, at most cfg.Slots
+	claims       []*claim // running jobs waiting for a slot
+	idle         string   // the idle summary last logged, or "" while there is work
 
 	buildMu      sync.Mutex // serializes resolution without blocking status reads
 	built        string     // build commit, guarded by buildMu
@@ -202,7 +203,7 @@ func (s *Kindling) config() *config.Config {
 // Reload replaces the configuration with what its file now says. The next
 // decision of every loop and job reads it; a running harness attempt keeps the
 // profile, instructions and timeout it started with. The repository, state
-// directory, GitHub settings and harnesses are fixed at startup. A file that
+// directory, GitHub settings, project and harnesses are fixed at startup. A file that
 // changes them is refused and the configuration in force stays.
 func (s *Kindling) Reload() error {
 	cur := s.config()
@@ -212,8 +213,8 @@ func (s *Kindling) Reload() error {
 	}
 	if next.Repo != cur.Repo || next.StateDir != cur.StateDir ||
 		next.GitHub.AppID != cur.GitHub.AppID || next.GitHub.PrivateKey != cur.GitHub.PrivateKey ||
-		!slices.Equal(next.GitHub.Trusted, cur.GitHub.Trusted) || !maps.Equal(next.Harnesses, cur.Harnesses) {
-		return errors.New("repo, state_dir, github.app_id, github.private_key, github.trusted and harnesses change only with a restart")
+		next.Project != cur.Project || !slices.Equal(next.GitHub.Trusted, cur.GitHub.Trusted) || !maps.Equal(next.Harnesses, cur.Harnesses) {
+		return errors.New("repo, state_dir, github.app_id, github.private_key, github.trusted, project and harnesses change only with a restart")
 	}
 	for _, h := range next.UsedHarnesses() {
 		if s.harnesses[h] == nil {

@@ -79,7 +79,7 @@ func (s *Kindling) closeMet(ctx context.Context, o observed) error {
 	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
 		return err
 	}
-	if err := s.gh.CloseIssue(ctx, n); err != nil {
+	if err := s.closeIssue(ctx, n); err != nil {
 		return err
 	}
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {

@@ -100,6 +100,7 @@ repository Kindling develops.
 | Workflows | Read and write |
 | Actions | Read |
 | Metadata | Read (required by GitHub) |
+| Projects (organization permission, only with `[project]`) | Read and write |
 
 Generate a private key for the App. Store it outside `state_dir` with mode
 `0600`, and add the App ID and key path to the configuration. Relative key
@@ -116,6 +117,27 @@ trusted = ["<your login>"]
 logins and its own login and recognises their issue and display markers as its
 own. Only logins listed in `trusted` can supply a `closing` marker. Restart
 Kindling to change the GitHub settings.
+
+To display issue progress on a GitHub project board, configure the organization
+that owns the project, its number and the exact names of its existing Status
+options. Kindling checks the App permission and option names at startup.
+Restart Kindling to change these settings.
+
+```toml
+[project]
+owner = "katl-dev"
+number = 1
+[project.status]
+waiting = "Todo"
+in_progress = "In Progress"
+in_review = "In Review"
+done = "Done"
+```
+
+Omit `[project]` to disable the board display. Kindling adds selected issues
+to the project as needed and updates their Status on each pass over them.
+It repairs manual changes to Status, leaves held issues alone and continues
+working if a display write fails.
 
 `run` needs `git`, `nix`, `bwrap` and
 coreutils on `PATH`. Set `sandbox = true` on the Nix build store. Kindling
@@ -537,6 +559,10 @@ and shows the issue's own Priority field as a `priority/` label. It puts back
 copies removed by hand and removes only its own copies when the issue drops a
 label. The priority label always follows the field, including when it is
 cleared.
+
+With `[project]` configured, the issue's project Status shows the same step
+as waiting, in progress, in review or done, including planning and slot waits
+before a pull request exists.
 
 ### Which pull request rebases
 

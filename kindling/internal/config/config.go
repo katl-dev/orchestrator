@@ -35,6 +35,7 @@ type Config struct {
 	Slots        int      `toml:"slots"`
 
 	GitHub       GitHub              `toml:"github"`
+	Project      Project             `toml:"project"`
 	Architecture Architecture        `toml:"architecture"`
 	Spread       spread.Settings     `toml:"spread"`
 	Issues       Issues              `toml:"issues"`
@@ -72,6 +73,25 @@ type GitHub struct {
 	Trusted    []string `toml:"trusted"`
 	AppID      int64    `toml:"app_id"`
 	PrivateKey string   `toml:"private_key"`
+}
+
+// Project configures the optional issue board display.
+type Project struct {
+	Owner  string        `toml:"owner"`
+	Number int           `toml:"number"`
+	Status ProjectStatus `toml:"status"`
+}
+
+type ProjectStatus struct {
+	Waiting    string `toml:"waiting"`
+	InProgress string `toml:"in_progress"`
+	InReview   string `toml:"in_review"`
+	Done       string `toml:"done"`
+}
+
+// Options names the configured option for each display bucket.
+func (s ProjectStatus) Options() map[string]string {
+	return map[string]string{"waiting": s.Waiting, "in_progress": s.InProgress, "in_review": s.InReview, "done": s.Done}
 }
 
 // Scratch describes an optional private repository for investigation experiments.
@@ -414,6 +434,17 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if err := validateKeyLocation(c.StateDir, c.GitHub.PrivateKey); err != nil {
 		return err
+	}
+	if c.Project.Owner != "" {
+		if c.Project.Number <= 0 {
+			return fmt.Errorf("project.number must be positive")
+		}
+		options := c.Project.Status.Options()
+		for _, key := range slices.Sorted(maps.Keys(options)) {
+			if strings.TrimSpace(options[key]) == "" {
+				return fmt.Errorf("project.status.%s is required", key)
+			}
+		}
 	}
 	if c.Scratch.Repo == "" && len(c.Scratch.Tokens) > 0 {
 		return fmt.Errorf("scratch.repo is required when scratch.tokens is set")

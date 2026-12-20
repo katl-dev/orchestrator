@@ -25,6 +25,16 @@ private_key = "~/.config/kindling/app.pem"
 # and closing markers. This list will also govern approval by review.
 trusted = ["<your login>"]
 
+# Optional organization-owned GitHub Project (requires Projects: Read and write).
+# [project]
+# owner = "katl-dev"
+# number = 1
+# [project.status]
+# waiting = "Todo"
+# in_progress = "In Progress"
+# in_review = "In Review"
+# done = "Done"
+
 [issues]
 # Kindling works on open issues that carry every one of these labels and none
 # of the excluded ones. Issues blocked by an open issue wait for it, so

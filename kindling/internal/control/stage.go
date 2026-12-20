@@ -2,6 +2,9 @@ package control
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -13,7 +16,7 @@ const stagePrefix = "kindling/status/"
 func prStage(o observed, act action) string {
 	switch act.kind {
 	case actRecordHold, actNone:
-		if o.pr.HasLabel(labelActionNeeded) {
+		if o.pr != nil && o.pr.HasLabel(labelActionNeeded) {
 			return ""
 		}
 		if o.held() {
@@ -93,5 +96,104 @@ func (s *Kindling) showStage(ctx context.Context, pr *github.PR, stage string) e
 			}
 		}
 	}
+	return nil
+}
+
+type status string
+
+const (
+	statusWaiting    status = "waiting"
+	statusInProgress status = "in_progress"
+	statusInReview   status = "in_review"
+	statusDone       status = "done"
+)
+
+func boardStatus(stage string) (status, bool) {
+	switch stage {
+	case "Blocked", "Waiting for build":
+		return statusWaiting, true
+	case "Planning", "Updating PR", "Fixing CI", "Fixing findings", "Rebase", "Resolving conflicts", "Triage", "Diagnosis":
+		return statusInProgress, true
+	case "Review", "Architectural review", "Running CI", "Waiting for CI", "Waiting to merge", "Ready to merge", "Queued", "Needs approval":
+		return statusInReview, true
+	default:
+		return "", false
+	}
+}
+
+// CheckProject validates the optional display and caches its field for the run.
+func (s *Kindling) CheckProject(ctx context.Context) error {
+	if s.config().Project.Owner == "" {
+		return nil
+	}
+	permissions, err := s.gh.Permissions(ctx)
+	if err != nil {
+		return err
+	}
+	if permissions["organization_projects"] != "write" {
+		return fmt.Errorf("project is set but the GitHub App lacks the organization permission Projects: Read and write")
+	}
+	_, err = s.statusField(ctx)
+	return err
+}
+
+func (s *Kindling) statusField(ctx context.Context) (github.ProjectField, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.projectField.ProjectID != "" {
+		return s.projectField, nil
+	}
+	p := s.config().Project
+	field, err := s.gh.ProjectStatusField(ctx, p.Owner, p.Number)
+	if err != nil {
+		return github.ProjectField{}, err
+	}
+	options := p.Status.Options()
+	for _, key := range slices.Sorted(maps.Keys(options)) {
+		if field.Options[options[key]] == "" {
+			return github.ProjectField{}, fmt.Errorf("project.status.%s: Status option %q does not exist", key, options[key])
+		}
+	}
+	s.projectField = field
+	return field, nil
+}
+
+func (s *Kindling) showIssueStatus(ctx context.Context, n int, st status) {
+	if s.config().Project.Owner == "" {
+		return
+	}
+	if err := s.updateIssueStatus(ctx, n, st); err != nil {
+		s.log.Warn("show issue project status", "issue", n, "err", err)
+	}
+}
+
+func (s *Kindling) updateIssueStatus(ctx context.Context, n int, st status) error {
+	p := s.config().Project
+	field, err := s.statusField(ctx)
+	if err != nil {
+		return err
+	}
+	want := field.Options[p.Status.Options()[string(st)]]
+	item, err := s.gh.ProjectItem(ctx, p.Owner, p.Number, n)
+	if err != nil {
+		return err
+	}
+	if item.ItemID == "" {
+		item.ItemID, err = s.gh.AddProjectItem(ctx, field.ProjectID, item.ContentID)
+		if err != nil {
+			return err
+		}
+	}
+	if item.OptionID == want {
+		return nil
+	}
+	return s.gh.SetProjectStatus(ctx, field.ProjectID, item.ItemID, field.FieldID, want)
+}
+
+func (s *Kindling) closeIssue(ctx context.Context, n int) error {
+	if err := s.gh.CloseIssue(ctx, n); err != nil {
+		return err
+	}
+	s.showIssueStatus(ctx, n, statusDone)
 	return nil
 }

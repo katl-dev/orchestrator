@@ -109,5 +109,5 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	}
 	// Closing a closed issue changes nothing. Until this write the spike
 	// still blocks its dependants, including those with new links.
-	return s.gh.CloseIssue(ctx, n)
+	return s.closeIssue(ctx, n)
 }
