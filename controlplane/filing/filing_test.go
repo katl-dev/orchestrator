@@ -147,6 +147,46 @@ func TestSavedOpenMatchSurvivesIssueClosing(t *testing.T) {
 	}
 }
 
+// Rejects treating an unavailable App identity as an empty lookup on the
+// observation that would otherwise permit another comment POST.
+func TestMatchedDraftLookupRequiresAppIdentity(t *testing.T) {
+	f := setup(t, 0)
+	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
+	f.seed(21, draft, 1, time.Time{})
+	rec := &draftRecord{Match: 21, Create: github.KeyedCreate{
+		IntentAt: f.now.Add(-5 * time.Minute), Unknown: true, EmptyLookups: 4,
+	}}
+	p := pass{
+		filer:  f.filer,
+		batch:  batch(draft),
+		now:    f.now,
+		key:    controlplane.Key{Kind: controlplane.Filing, ID: "90"},
+		record: record{Drafts: map[string]*draftRecord{draft.Key: rec}},
+	}
+	if err := p.save(t.Context(), Filing, "resume unconfirmed comment"); err != nil {
+		t.Fatal(err)
+	}
+	f.api.mu.Lock()
+	f.api.accountID = 0
+	f.api.comments[21] = []testComment{{
+		id: 1, authorID: appID, body: issues.Marker(issues.ToolPrefix, draftKind, p.markerKey(draft.Key)),
+	}}
+	f.api.nextComment = 1
+	f.api.mu.Unlock()
+
+	if _, err := p.writeDraft(t.Context(), draft, rec); err == nil || !strings.Contains(err.Error(), "App account ID") {
+		t.Errorf("lookup with missing App ID = %v", err)
+	}
+	if rec.Create.ObjectID != 0 {
+		t.Errorf("checkpoint without App identity = %d", rec.Create.ObjectID)
+	}
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	if len(f.api.writes) != 0 {
+		t.Errorf("writes without App identity = %v", f.api.writes)
+	}
+}
+
 // Rejects letting a closed task fall out of intake, treating a recent
 // update as a recent close, or preferring a closed match to an open duplicate.
 func TestIntakeUsesAdmittedOpenAndRecentlyClosedIssues(t *testing.T) {

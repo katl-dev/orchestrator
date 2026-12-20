@@ -56,7 +56,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	if !newIssue {
 		kind = draftKind
 		scope.Lookup = func(ctx context.Context) ([]github.Keyed, error) {
-			return p.lookupComments(ctx, rec.Match)
+			return github.MarkedComments(ctx, p.filer.gh, rec.Match, issues.ToolPrefix, draftKind)
 		}
 		scope.Create = func(ctx context.Context) (int64, error) {
 			// A repeat finds the App's draft comment by its marker.
@@ -73,18 +73,6 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 		progress.After = 0
 	}
 	return progress, err
-}
-
-func (p *pass) lookupComments(ctx context.Context, number int) ([]github.Keyed, error) {
-	app, err := p.filer.gh.AppAccountID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	comments, err := p.filer.gh.IssueComments(ctx, number)
-	if err != nil {
-		return nil, err
-	}
-	return github.KeyedComments(github.AppComments(comments, app), issues.ToolPrefix, draftKind), nil
 }
 
 func (p *pass) issueBody(draft Draft, rec *draftRecord) string {

@@ -59,6 +59,7 @@ type fakeGitHub struct {
 	mu  sync.Mutex
 	url string
 
+	accountID     int
 	issues        []testIssue
 	parents       map[int]github.IssueRef
 	comments      map[int][]testComment
@@ -85,7 +86,7 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/app":
 		g.reply(w, map[string]string{"slug": "seter"})
 	case "/users/seter[bot]":
-		g.reply(w, map[string]int{"id": appID})
+		g.reply(w, map[string]int{"id": g.accountID})
 	case "/graphql":
 		g.graph(w, r)
 	case "/repos/o/r/labels":
@@ -333,7 +334,7 @@ func setup(t *testing.T, cap int) *fixture {
 	t.Helper()
 	api := &fakeGitHub{
 		t: t, parents: map[int]github.IssueRef{home: {Number: epic, Repository: testRepo}},
-		comments: make(map[int][]testComment), labels: make(map[int]string),
+		comments: make(map[int][]testComment), labels: make(map[int]string), accountID: appID,
 	}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
