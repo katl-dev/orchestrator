@@ -277,7 +277,8 @@ func assertFileBeforeResult(t *testing.T, sys *leaseTestSystem, r *Runner, clien
 }
 
 // Reject failing at the first invalid file, uploading it before repair,
-// starting a fresh turn when resume is available, and rewriting lease inputs.
+// uploading a stopped original after repair, starting a fresh turn when resume
+// is available, and rewriting lease inputs.
 // Adoption must validate a repair's result even without the in-memory job.
 func TestWashupRepairsResultFiles(t *testing.T) {
 	bin := buildHarnessExecutable(t)
@@ -287,15 +288,17 @@ func TestWashupRepairsResultFiles(t *testing.T) {
 		input  = "input.md"
 	)
 	for _, tc := range []struct {
-		name     string
-		link     bool
-		noResume bool
-		restart  bool
+		name      string
+		link      bool
+		noResume  bool
+		restart   bool
+		forbidden bool
 	}{
 		{name: "oversized"},
 		{name: "symlink", link: true},
 		{name: "fresh turn", noResume: true},
 		{name: "adopt repair", restart: true},
+		{name: "forbidden file", forbidden: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sys := startLeaseSystem(t)
@@ -314,6 +317,10 @@ func TestWashupRepairsResultFiles(t *testing.T) {
 				}
 				second = append([]byte(`{"Kind":"file","File":{"Dir":1,"Path":"washup.md","Delete":true}}`+"\n"), second...)
 				problem = "must be a regular file, not a link or special file"
+			}
+			if tc.forbidden {
+				first = withFileRepairSession(fileResultScript(t, washupStopped, washupFile, new("report")))
+				problem = "file must be absent when its condition does not hold"
 			}
 			first = append(fileEvent(t, 1, input, "edited input"), first...)
 			harness.Harness = fake.New(bin, first).WithResume("repair", second)
@@ -405,6 +412,7 @@ func TestWashupRepairsResultFiles(t *testing.T) {
 // A triager must start a fresh repair turn even if its harness can resume.
 func TestTriagerRepairsResultFileInFreshSession(t *testing.T) {
 	const (
+		original    = `{"action":"change","reason":"The first reading.","guidance":"Use the existing parser.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
 		body        = `{"action":"change","reason":"The requirements are clear.","guidance":"Use the existing parser.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
 		name        = "replacement.md"
 		replacement = "**Done when:** The parser accepts the input.\n"
@@ -412,7 +420,7 @@ func TestTriagerRepairsResultFileInFreshSession(t *testing.T) {
 	bin := buildHarnessExecutable(t)
 	sys := startLeaseSystem(t)
 	client := &holdRoundFiles{APIClient: sys.client}
-	first := withFileRepairSession(fileResultScript(t, body, name, nil))
+	first := withFileRepairSession(fileResultScript(t, original, name, nil))
 	second := fileResultScript(t, body, name, new(replacement))
 	harness := &readFileHarness{
 		Harness:       fake.New(bin, first).WithResume("repair", second),
@@ -437,8 +445,8 @@ func TestTriagerRepairsResultFileInFreshSession(t *testing.T) {
 	uploadOnce(t, r)
 	waitForAttempts(t, r)
 	assertFileBeforeResult(t, sys, r, client, id, name, replacement)
-	if result := sys.check(t, id, measures.StateEnded); result.Outcome != measures.OutcomeDone {
-		t.Fatalf("triager repair outcome = %s, want done", result.Outcome)
+	if result := sys.check(t, id, measures.StateEnded); result.Outcome != measures.OutcomeDone || string(result.Result) != body {
+		t.Fatalf("triager repair outcome = %s, result = %s, want done and %s", result.Outcome, result.Result, body)
 	}
 }
 
