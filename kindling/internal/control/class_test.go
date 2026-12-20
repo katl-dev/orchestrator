@@ -135,8 +135,8 @@ func TestNitFixerAttemptClass(t *testing.T) {
 	}
 }
 
-// Both refusal queries must reject rechecker rows belonging to another class.
-// An operator stop leaves the diagnosed recovery pending without a refusal.
+// Both queries must reject rechecker rows belonging to another class.
+// Operator stops and holds leave diagnosed recovery pending without a refusal.
 func TestRecheckRefusalClass(t *testing.T) {
 	failed := failedRow(config.RoleRechecker, "", withHead("h1"))
 	failed.PlanStarted = planStarted
@@ -158,7 +158,7 @@ func TestRecheckRefusalClass(t *testing.T) {
 		{"nit", nit, false, false},
 		{"closure", closure, false, false},
 		{"operator stop", stopped, false, true},
-		{"holds", holds, false, false},
+		{"holds", holds, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := Ledger{Attempts: []Attempt{

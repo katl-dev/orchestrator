@@ -123,7 +123,7 @@ func (l Ledger) awaitsDiagnosedFix() bool {
 }
 
 // awaitsDiagnosedReview keeps the recovery review pending through attempts
-// on the same head and plan that produced no verdict. The ordinary harness
+// on the same head and plan that produced no full review verdict. The harness
 // failure limit still bounds retries.
 func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 	current := l.current()
@@ -134,8 +134,10 @@ func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 		if a.Head != head || !a.PlanStarted.Equal(planStarted) {
 			return false
 		}
-		// An unsuccessful recheck leaves the full review to do.
-		if a.refusedRecheck() {
+		// A recheck decides nothing about the rejection and never ends the
+		// recovery. A holds attempt whose carry was interrupted must not put
+		// the stale rejection back in force.
+		if a.Role == config.RoleRechecker && a.class().active(kindJudge) {
 			continue
 		}
 		if (!reviews(a.Role) && a.Role != config.RoleChecker) ||
