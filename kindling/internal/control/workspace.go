@@ -769,8 +769,9 @@ func (w *workspace) lineChanges(ctx context.Context, from, head string, paths []
 
 // lineDiff uses fixed flags so line validation sees the actual commit changes.
 func (w *workspace) lineDiff(ctx context.Context, from, head string, paths []string) (string, error) {
-	args := []string{"--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"}
-	return w.gitRaw(ctx, w.mirror(), nil, append(args, paths...)...)
+	return gitdiff.TextPatch(func(args ...string) ([]byte, error) {
+		return w.gitOutput(ctx, w.mirror(), "", nil, append([]string{"--literal-pathspecs"}, args...)...)
+	}, from, head, paths...)
 }
 
 func (shifts lineChanges) currentRange(r Range) (Range, bool) {
