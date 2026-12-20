@@ -346,8 +346,13 @@ func TestValidateReviewer(t *testing.T) {
 	cosmetic := strings.Replace(defectFinding, `"wrong_result"`, `"cosmetic"`, 1)
 	// The head comparison must ignore surrounding whitespace, check the named
 	// line's existence even for insertions, and allow callers without head data.
+	files := map[string][]string{"main.go": {"package main", "\treturn n  "}}
 	withHead := Context{HeadLine: func(path string, line int) (string, bool) {
-		return "\treturn n  ", path == "main.go" && line == 2
+		lines := files[path]
+		if line < 1 || line > len(lines) {
+			return "", false
+		}
+		return lines[line-1], true
 	}}
 	optionalEdit := withHead
 	optionalEdit.AllowCosmeticWithoutEdit = true
@@ -363,6 +368,13 @@ func TestValidateReviewer(t *testing.T) {
 		paths  []string
 	}{
 		{name: "defect with no edit", result: result},
+		{name: "missing finding file", result: strings.Replace(result, "main.go", "missing.go", 1), ctx: withHead, paths: []string{"findings[0].at"}},
+		{name: "line past end", result: strings.Replace(result, `"line":2`, `"line":3`, 1), ctx: withHead, paths: []string{"findings[0].at"}},
+		{name: "location overflow", result: strings.Replace(result, `"line":2`, `"line":99999999999999999999`, 1), ctx: withHead, paths: []string{"findings[0].at"}},
+		{name: "bad elsewhere site", result: strings.Replace(result, `"elsewhere":[]`, `"elsewhere":[{"path":"main.go","line":1},{"path":"main.go","line":3}]`, 1), ctx: withHead, paths: []string{"findings[0].elsewhere[1]"}},
+		{name: "no head data", result: strings.Replace(result, "main.go", "missing.go", 1)},
+		{name: "blank title", result: strings.Replace(result, "Handle empty input", " ", 1), paths: []string{"findings[0].title"}},
+		{name: "blank Done when", result: strings.Replace(result, "Empty input succeeds.", "", 1), paths: []string{"findings[0].done_when"}},
 		{name: "cosmetic with an edit", result: reviewResult(withEdit(cosmetic, lineEdit))},
 		{name: "cosmetic with null edit", result: reviewResult(cosmetic), ctx: withHead, paths: []string{"findings[0].edit"}},
 		{name: "cosmetic with null edit without head data", result: reviewResult(cosmetic), paths: []string{"findings[0].edit"}},
@@ -390,6 +402,30 @@ func TestValidateReviewer(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assertProblems(t, role.Validate([]byte(tc.result), tc.ctx), tc.paths...)
+		})
+	}
+}
+
+// Invalid path syntax must never reach the head reader, even for cosmetic
+// edits whose text is checked separately from their locations.
+func TestValidateReviewerLocationPaths(t *testing.T) {
+	role := loadRole(t, "reviewer")
+	cosmetic := strings.Replace(defectFinding, `"wrong_result"`, `"cosmetic"`, 1)
+	for _, path := range []string{"../x", "/etc/passwd"} {
+		t.Run(path, func(t *testing.T) {
+			var calls []string
+			ctx := Context{HeadLine: func(path string, _ int) (string, bool) {
+				calls = append(calls, path)
+				return "return n", true
+			}}
+			result := reviewResult(strings.Replace(defectFinding, "main.go", path, 1))
+			assertProblems(t, role.Validate([]byte(result), ctx), "findings[0].at")
+			edit := fmt.Sprintf(`[{"at":{"path":%q,"line":2},"text":"return n","replace":[]}]`, path)
+			result = reviewResult(strings.Replace(cosmetic, `"edit":null`, `"edit":`+edit, 1))
+			assertProblems(t, role.Validate([]byte(result), ctx), "findings[0].edit[0].at")
+			if slices.Contains(calls, path) {
+				t.Errorf("HeadLine called with invalid path %q", path)
+			}
 		})
 	}
 }
@@ -432,6 +468,11 @@ func TestValidateChecker(t *testing.T) {
 			assertProblems(t, role.Validate(tc.result, ctx), tc.paths...)
 		})
 	}
+	// A site may match the listed location while falling outside the checkout.
+	ctx.HeadLine = func(path string, line int) (string, bool) {
+		return "package main", path == "main.go" && line == 1
+	}
+	assertProblems(t, role.Validate(result(first, second, third), ctx), "checks[0].confirmed[0]")
 }
 
 func TestValidateImplementer(t *testing.T) {

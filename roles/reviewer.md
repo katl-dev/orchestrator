@@ -91,12 +91,12 @@ doc = "The exact behaviour-preserving edit, listing every line it touches. Every
 [[group.finding]]
 name = "title"
 type = "Line"
-doc = "The title the issue would have if this finding became a follow-up."
+doc = "A nonblank title the issue would have if this finding became a follow-up."
 
 [[group.finding]]
 name = "done_when"
 type = "Line"
-doc = "The observable behaviour the follow-up would require."
+doc = "A nonblank statement of the observable behaviour the follow-up would require."
 
 [[group.finding]]
 name = "carries"

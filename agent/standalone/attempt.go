@@ -130,6 +130,9 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 	}
 }
 
+// Deliberate duplication: runner/collect.go's checkoutHeadLine reads lines
+// with the same semantics. Join these when standalone and the runner share an
+// attempt context.
 func openReviewerContext(dir string) (roles.Context, func() error, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {

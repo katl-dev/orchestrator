@@ -409,6 +409,52 @@ func TestWashupRepairsResultFiles(t *testing.T) {
 	}
 }
 
+// Reject accepting invalid finding locations, failing at the first refusal,
+// or giving more than one repair turn to a result that stays invalid.
+func TestReviewerRepairsInvalidResult(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	valid := reviewerBody("null")
+	missing := strings.Replace(valid, "flake.lock", "missing.go", 1)
+	for _, tc := range []struct {
+		name, original, problem, repaired string
+		outcome                           measures.Outcome
+	}{
+		{"missing file", missing, "findings[0].at: file is missing from the head or is empty", valid, measures.OutcomeDone},
+		{"past end", strings.Replace(valid, `"line":1`, `"line":2`, 1), "findings[0].at: line 2 is past the end of the file", valid, measures.OutcomeDone},
+		{"blank title", strings.Replace(valid, "Handle empty input", " ", 1), "findings[0].title: must not be blank", valid, measures.OutcomeDone},
+		{"overflow", strings.Replace(valid, `"line":1`, `"line":99999999999999999999`, 1), "findings[0].at: line is out of range", valid, measures.OutcomeDone},
+		{"second invalid result", missing, "findings[0].at", missing, measures.OutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			first := withFileRepairSession(resultScript(t, tc.original))
+			second := withFileRepairSession(resultScript(t, tc.repaired))
+			harness := &readFileHarness{Harness: fake.New(bin, first).WithResume("repair", second)}
+			r := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
+			harness.runner = r
+			sys.wantRole(t, washupWork, "reviewer")
+			if err := r.sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			waitForAttempts(t, r)
+			id := onlyReport(t, r).GetAttemptId()
+			if onlyReport(t, r).GetResult() != nil || len(harness.specs) != 2 {
+				t.Fatalf("first invalid turn ended the attempt or did not prepare a repair, got %d prepared turns", len(harness.specs))
+			}
+			repair := harness.specs[1]
+			if repair.Resume == nil || *repair.Resume != "repair" || !strings.Contains(repair.Brief, tc.problem) {
+				t.Fatalf("repair brief = %q, resume = %v, want %q and a resumed turn", repair.Brief, repair.Resume, tc.problem)
+			}
+			uploadOnce(t, r)
+			waitForAttempts(t, r)
+			if starts := r.units.(*processUnits).startCount(unitPrefix + id); len(harness.specs) != 2 || starts != 2 {
+				t.Fatalf("prepared %d turns and started %d, want two of each", len(harness.specs), starts)
+			}
+			checkStoredReviewResult(t, sys, r, id, tc.repaired, tc.outcome)
+		})
+	}
+}
+
 // A triager must start a fresh repair turn even if its harness can resume.
 func TestTriagerRepairsResultFileInFreshSession(t *testing.T) {
 	const (
@@ -499,7 +545,7 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 				return unix.Mkfifo(filepath.Join(out, washupFile), 0o600)
 			},
 		},
-		{name: "invalid document", body: `{"status":"done"}`, file: new("report"), outcome: measures.OutcomeFailed},
+		{name: "invalid document", body: `{"status":"done"}`, file: new("report"), outcome: measures.OutcomeFailed, repair: true},
 		{name: "stopped", body: washupStopped, outcome: measures.OutcomeStopped, need: "environment"},
 		{name: "present when forbidden", body: washupStopped, file: new("report"), outcome: measures.OutcomeFailed, repair: true},
 		{name: "sign-in in document", body: secretBody, file: new("report"), outcome: measures.OutcomeFailed, matches: 2, clean: true},

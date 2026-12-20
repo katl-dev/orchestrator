@@ -190,7 +190,6 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 	f.fakeDelivery(h)
 
 	r := f.repo
-	r.commit("main", map[string]string{"kindling/main.go": "package main\n"}, "kindling")
 	lines := func(five string) string {
 		var b strings.Builder
 		for i := 1; i <= 10; i++ {
@@ -202,6 +201,12 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 		}
 		return b.String()
 	}
+	// The finder can cite both confirmed and unconfirmed sites on main.
+	r.commit("main", map[string]string{
+		"kindling/main.go":      "package main\n",
+		"kindling/confirmed.go": lines("line 5"),
+		"unconfirmed.go":        lines("line 5"),
+	}, "kindling")
 	reviewed := r.commit("kindling/issue-7", map[string]string{"a.go": lines("line 5")}, "first")
 	head := reviewed
 	if earlier {
