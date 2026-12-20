@@ -36,9 +36,14 @@ type Review struct {
 }
 
 type triageDecision struct {
-	Generation  int64           `json:"generation"`
-	Result      json.RawMessage `json:"result"`
-	Replacement string          `json:"replacement,omitempty"`
+	Generation     int64           `json:"generation"`
+	Result         json.RawMessage `json:"result"`
+	Replacement    string          `json:"replacement,omitempty"`
+	Attempt        string          `json:"attempt,omitempty"`
+	PlanGeneration int64           `json:"plan_generation,omitempty"`
+	PR             int             `json:"pr,omitempty"`
+	Head           string          `json:"head,omitempty"`
+	Split          *splitProgress  `json:"split,omitempty"`
 }
 
 type itemRecord struct {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -49,9 +50,11 @@ func New(store *controlplane.Store, gh *github.Client, cache *github.Cache, admi
 }
 
 type Batch struct {
-	Source int
-	Home   int // The issue whose parent the drafts inherit and where holds go.
-	Drafts []Draft
+	Source   int
+	Distinct bool // File by draft key without matching other issues.
+	HoldOnly bool // Advance an existing filing hold without starting new effects.
+	Home     int  // The issue whose parent the drafts inherit and where holds go.
+	Drafts   []Draft
 }
 
 type Draft struct {
@@ -125,6 +128,12 @@ func (f *Filer) File(ctx context.Context, batch Batch) (Result, time.Duration, e
 		return Result{}, 0, errors.New("filing requires positive source and home numbers")
 	}
 	key := controlplane.Key{Kind: controlplane.Filing, ID: strconv.Itoa(batch.Source)}
+	if batch.Distinct {
+		if len(batch.Drafts) != 1 {
+			return Result{}, 0, errors.New("distinct filing requires one draft")
+		}
+		key.ID += "/distinct/" + batch.Drafts[0].Key
+	}
 	row, err := f.store.Get(ctx, key)
 	if err != nil {
 		return Result{}, 0, err
@@ -149,6 +158,9 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		}
 	}
 
+	if p.batch.HoldOnly {
+		return p.result(p.activeState()), 0, nil
+	}
 	refusal := p.validate()
 	if refusal == "" {
 		var err error
@@ -250,7 +262,7 @@ func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {
 	gate := p.Hold
 	state, after, err := p.filer.gates.Hold(ctx, decisions.HoldRequest{
 		Number: p.batch.Home, Category: decisions.HoldFiling,
-		Cause: fmt.Sprintf("%d-%d", p.batch.Source, p.HoldSequence),
+		Cause: fmt.Sprintf("%s-%d", strings.ReplaceAll(p.key.ID, "/", "-"), p.HoldSequence),
 		What:  gate.What, Unconfirmed: gate.DraftKey != "",
 	})
 	if err != nil || state != decisions.Released {

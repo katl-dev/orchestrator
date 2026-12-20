@@ -75,6 +75,7 @@ type Facts struct {
 	releasedStops                   []string
 	activeStopHolds                 []string
 	lastRelease                     time.Time
+	splitThrough                    int64
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	Replan                                     Replan
@@ -102,7 +103,7 @@ func Compute(f Facts) (Phase, int) {
 		return Done, 3
 	case f.PR != nil && f.PR.Merged && stop.phase == "":
 		return Ready, 3
-	case f.PR != nil && f.PR.Closed && stop.phase == "":
+	case f.PR != nil && f.PR.Closed && stop.phase == "" && !f.ReplanPending && !f.SplitBlocked && (!f.Replan.Active || f.Replan.Delivered):
 		return Ready, 4
 	case f.UnackedResult || slices.ContainsFunc(f.Attempts, busy):
 		return AtWork, 5
@@ -189,14 +190,14 @@ func (f Facts) verdict() review.Verdict {
 	}
 	var current Review
 	for _, r := range f.Reviews {
-		if r.Head == f.PR.Head && r.Generation > current.Generation {
+		if r.Head == f.PR.Head && r.Generation > current.Generation && r.Generation > f.Replan.PlanGeneration {
 			current = r
 		}
 	}
 	if current.Generation != 0 {
 		return current.Verdict
 	}
-	if f.CarriedReview != nil {
+	if f.CarriedReview != nil && f.CarriedReview.Generation > f.Replan.PlanGeneration {
 		return f.CarriedReview.Verdict
 	}
 	return ""

@@ -161,7 +161,7 @@ func (f Facts) releasedThrough() int64 {
 }
 
 func (f Facts) stopRoute(a controlplane.AttemptRecord) workStop {
-	if !authorStop(a) || slices.Contains(f.releasedStops, a.ID) {
+	if !authorStop(a) || a.Generation < f.splitThrough || slices.Contains(f.releasedStops, a.ID) {
 		return workStop{}
 	}
 	need, err := validateStop(a)

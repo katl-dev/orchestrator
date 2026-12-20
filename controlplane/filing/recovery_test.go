@@ -317,3 +317,28 @@ func TestFilingWatchesMatchedCommentAfterFiled(t *testing.T) {
 		t.Errorf("stray cleanup = %v, comments %+v", f.api.writes, f.api.comments[21])
 	}
 }
+
+// A split has its own filing identity even when a similar issue exists.
+// Losing the create response and finding a closed part must settle to that
+// part, rather than adopt the similar issue or create another.
+func TestDistinctFilingRecoversClosedPart(t *testing.T) {
+	f := setup(t, 0)
+	draft := makeDraft(t, "split-2", "Gateway timeout", "HTTP requests stop after their deadline.")
+	f.api.mu.Lock()
+	f.api.issues = []testIssue{{postedIssue: postedIssue{Number: 98, Title: draft.Title.Markdown(), Body: draft.Body.Markdown()}, authorID: appID, state: "OPEN"}}
+	f.api.issueOutcomes = []string{"closed"}
+	f.api.mu.Unlock()
+	b := batch(draft)
+	b.Distinct = true
+	result, _ := f.file(b)
+	if result.State != Filing {
+		t.Fatalf("lost response settled early: %+v", result)
+	}
+	f.reopen(0)
+	result, _ = f.until(b, filed)
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	if !slices.Equal(result.Issues, []int{100}) || f.api.corpusScans != 0 || !slices.Equal(f.api.writes, []string{"issue", "parent-100"}) {
+		t.Fatalf("distinct filing = %+v, scans %d, writes %v", result, f.api.corpusScans, f.api.writes)
+	}
+}

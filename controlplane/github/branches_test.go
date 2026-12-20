@@ -90,8 +90,11 @@ func TestUpdateBranchSendsOneUpdateRefs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if lookups != 1 || len(updates) != 2 {
-		t.Fatalf("%d repository lookups and %d updates, want 1 and 2", lookups, len(updates))
+	if err := fake.DeleteBranch(t.Context(), "wi/1", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if lookups != 1 || len(updates) != 3 {
+		t.Fatalf("%d repository lookups and %d updates, want 1 and 3", lookups, len(updates))
 	}
 	for i, before := range []string{"old", zero} {
 		want := map[string]any{"name": "refs/heads/wi/1", "beforeOid": before, "afterOid": "new", "force": true}
@@ -99,6 +102,9 @@ func TestUpdateBranchSendsOneUpdateRefs(t *testing.T) {
 			got["afterOid"] != "new" || got["force"] != true {
 			t.Errorf("update %d = %v, want %v", i, got, want)
 		}
+	}
+	if got := updates[2]; got["name"] != "refs/heads/wi/1" || got["beforeOid"] != "old" || got["afterOid"] != zero {
+		t.Errorf("deletion did not carry the expected head: %v", got)
 	}
 }
 
