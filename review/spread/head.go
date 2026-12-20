@@ -8,6 +8,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -34,13 +35,16 @@ type Site struct {
 }
 
 type Candidate struct {
-	Number       int
-	ID           string
-	Edit         Edit
-	Paths        []string
-	FileCount    int
-	Sites        []Site
-	OmittedSites int
+	Number             int
+	ID                 string
+	Edit               Edit
+	Paths              []string
+	FileCount          int
+	Sites              []Site
+	OmittedSites       int
+	OmittedPaths       int
+	OmittedBeforeBytes int
+	OmittedAfterBytes  int
 }
 
 type Head struct {
@@ -118,11 +122,21 @@ func MeasureHead(git func(...string) ([]byte, error), base, head string, classif
 	for i := range result.Candidates {
 		candidate := &result.Candidates[i]
 		candidate.Number = i + 1
-		// Site evidence has an equal byte allowance per selected candidate.
-		// Full edit and path identities and counts are independent of excerpts.
-		remaining := evidenceBytes/len(result.Candidates) - 2 // array delimiters
-		for _, path := range candidate.Paths[:min(maxSites, candidate.FileCount)] {
-			site := groups[candidate.Edit][path]
+		// Share the JSON budget equally, including array delimiters and commas.
+		// Keep counts and identity first, then edit text, sites and path names.
+		allowance := (evidenceBytes-1)/len(result.Candidates) - 1
+		fullEdit, fullPaths := candidate.Edit, candidate.Paths
+		candidate.Edit.Before, candidate.OmittedBeforeBytes = fitString(fullEdit.Before, allowance/4)
+		candidate.Edit.After, candidate.OmittedAfterBytes = fitString(fullEdit.After, allowance/4)
+		candidate.Paths = nil
+		candidate.OmittedPaths = candidate.FileCount
+		candidate.OmittedSites = candidate.FileCount
+		encoded, _ := json.Marshal(candidate)
+		remaining := allowance - len(encoded)
+		// Charge each element and a comma. This also covers the first element's
+		// transition from null to an array. Omission counts can only shrink.
+		for _, path := range fullPaths[:min(maxSites, candidate.FileCount)] {
+			site := groups[fullEdit][path]
 			encoded, _ := json.Marshal(site)
 			if len(encoded)+1 > remaining {
 				break
@@ -131,8 +145,38 @@ func MeasureHead(git func(...string) ([]byte, error), base, head string, classif
 			candidate.Sites = append(candidate.Sites, site)
 		}
 		candidate.OmittedSites = candidate.FileCount - len(candidate.Sites)
+		for _, path := range fullPaths {
+			encoded, _ := json.Marshal(path)
+			if len(encoded)+1 > remaining {
+				break
+			}
+			remaining -= len(encoded) + 1
+			candidate.Paths = append(candidate.Paths, path)
+		}
+		candidate.OmittedPaths = candidate.FileCount - len(candidate.Paths)
 	}
 	return result, nil
+}
+
+// fitString keeps the longest whole-character prefix within the JSON byte
+// limit. Encoding can expand bytes, so only offsets up to limit can fit.
+func fitString(s string, limit int) (kept string, omittedBytes int) {
+	var boundaries []int
+	for end := range s {
+		if end > limit {
+			break
+		}
+		boundaries = append(boundaries, end)
+	}
+	if len(s) <= limit {
+		boundaries = append(boundaries, len(s))
+	}
+	firstTooLarge := sort.Search(len(boundaries), func(i int) bool {
+		encoded, _ := json.Marshal(s[:boundaries[i]])
+		return len(encoded) > limit
+	})
+	end := boundaries[max(0, firstTooLarge-1)]
+	return s[:end], len(s) - end
 }
 
 // pairedLines pairs each deletion run only with its following addition run.
