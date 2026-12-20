@@ -163,7 +163,8 @@ concurrent = 5                      # WorkItems in flight
 review_rounds = 3                   # before triage, count the first rejection in the plan cycle, then only rejections after an author delivery or answer
 triages = 2                         # triage attempts per item since its last release from a hold, less its credited splits
 ready_label = "ready"               # applied by an account on the maintainer's list, it vouches for an outside issue
-spend_cap = { ordinary = 20.0, risky = 40.0 }       # dollars per item since its last release from a hold, by risk class
+rescope_at = { ordinary = 5.0, risky = 10.0 }       # dollars before the same scope stops, by risk at first grant
+spend_cap = { ordinary = 20.0, risky = 40.0 }       # dollars including recovery, by current risk class
 grace = { top = "5m", other = "45m" }               # before a lease that stopped renewing is reassigned, by priority
 session_wait = { top = "0s", other = "15m" }        # before a fix attempt may start fresh away from its session
 
@@ -175,6 +176,8 @@ session_wait = { top = "0s", other = "15m" }        # before a fix attempt may s
 A command is an argument list, never a shell string, and a relative program path is resolved in the checkout it runs from. Every command runs inside the development shell named by `environment.shell`, evaluated at the commit it runs from. The shell's exported variables are its environment and its `shellHook` is never run, so a variable the repository's tools need is set as an attribute of the shell; the flake's `flake.lock` must lock every input, because an unlocked one is an error and never resolved from the runner's machine ([runner.md](runner.md#naming-the-environment)).
 
 [Change spread](delivery.md#how-far-a-change-spreads) uses the code, tests and documentation globs in `[paths]`. An absent class matches nothing. With none of the three present, spread measurement is off. Each omitted setting in `[spread]` takes the value above. Values are positive integers. The window, repeat and pair sizes and the two support counts must be at least two. The stride and support counts cannot exceed the window. The two share floors cannot exceed 100 and the revisit percentage must exceed 100.
+
+**Item limits.** Each omitted class takes the default above. Both tables take finite list-price dollars. A ceiling must be positive and a cap nonnegative. A cap of zero stops the first grant. A cap at or below the ceiling leaves no room for rescoping and wins. Compare both with [all recorded attempt shares since the last maintainer release or reset](budget.md#the-issue-ceiling). Reaching the ceiling first invokes [one resolution of the stop](issues.md#rescoping-at-the-ceiling). Only the cap makes the total alone a reason for Action needed. Choose both tables from the target's merge costs. The numbers shown for these two tables are defaults based on Kindling's costs. Katl needs its own values.
 
 ## How a command runs
 
