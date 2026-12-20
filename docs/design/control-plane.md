@@ -274,6 +274,8 @@ A WorkItem's phase is kept in the store. One pure function computes it on every 
 
 The **review in force** for a head is the store's latest Review of it, or of an earlier head that the latest Re-checker attempt for this head says holds. A **current plan** is the latest plan the store holds, when the head it names is still the pull request's head, or when it names none and no pull request exists. After a triage replan, the plan in force is the one that replan's Planner attempt recorded. An open pull request can await that plan or its first checked author delivery. The superseded plans and reviews remain on GitHub for people to read. The store may cache the phase, and no controller acts on a phase the function would not give.
 
+**Workflow coverage.** For [operator workflows](delivery.md#checking-the-workflow), the Review also names the workflow revision in force when the reviewer started. A review for another revision cannot be current or carried forward. A missing required workflow or its pending publication keeps the head out of review and merge readiness. These checks concern the intended behaviour. Journey evidence gates a release candidate independently.
+
 The first rule that holds gives the phase:
 
 1. The issue is closed: done.
@@ -306,6 +308,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Phase | Store | The function above |
 | Brief | Rendered at each dispatch | From admitted text, the plan and the hand-back; never read back as state |
 | Plan | Store | The Planner attempt's plan, with the head it was made from. No role reviews a plan ([roles.md](roles.md)). The plan comment on the issue is written for people ([Reviews and plans](#reviews-and-plans)) |
+| Operator workflow | Store | The WorkItem's [current route and source revision](delivery.md#from-filing-to-delivery), seeded from the original filing or supplied by a Planner or author. The journey requirement comes from observing the configured label on the issue or pull request |
 | Pull request, head and stack position | GitHub | The pull request whose head branch is the WorkItem's branch name; its base branch gives the stack position |
 | Review in force, reviewer's profile | Store | As defined above; the Review names the reviewer attempt, and that attempt names its profile. The review and the review check on GitHub are written for people and for the target's branch rules ([Reviews and plans](#reviews-and-plans)) |
 | Verdicts posted nowhere: Re-checker, Journey judge | Store | The attempt's verdict, with the head it judged |
@@ -467,6 +470,8 @@ The last column names where the lookup reads when an intent has no checkpoint; a
 | Runner gate result on a head, a carried pass included | WorkItem controller | Check run; key: the head and the gate, in `external_id` | The head's check runs of the App with the gate's name; each one carrying the key is updated |
 | Evidence of a head | WorkItem controller | Keyed record; key: the pull request and the head | The pull request's comments |
 | Plan | WorkItem controller | Keyed create; key: the issue and the Planner attempt | The issue's comments |
+| [Intended operator workflow](delivery.md#from-filing-to-delivery) | Filing for an original draft or a match, WorkItem controller for later issue revisions and the pull request | Part of the filed issue or matched draft comment below, otherwise a keyed create per destination and workflow revision | The original filing checkpoint, otherwise the App's comments on that issue or pull request |
+| User-facing mark | Filing at creation, WorkItem controller on discovery and on the pull request | Part of the issue create, otherwise set | Check for any configured name before adding the first one. Preserve unrelated labels |
 | Architecture reviewer's instance, Debugger's cause | Review and WorkItem controllers | Keyed create; key: the pull request, the attempt and the item's position | The pull request's comments |
 | A design issue's proposals; a designer's `settled` answer | WorkItem controller | Keyed create; key: the design issue and the attempt | The design issue's comments ([issues.md](issues.md#design-issues)) |
 | Drafts of an attempt | WorkItem controller | Keyed create; key: the issue and the attempt | The issue's comments ([issues.md](issues.md#design-issues)) |

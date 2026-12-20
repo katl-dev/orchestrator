@@ -8,10 +8,10 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 
 | Role | Started by | Returns |
 | --- | --- | --- |
-| Implementer | WorkItem, once a plan is in force or for an issue marked `no-plan` ([delivery.md](delivery.md#which-issues-are-planned)) | A change with its summary, commit message, open risks, follow-ups and optional [journey spec](#the-journey-spec), or a stop with a need ([template](../../roles/implementer.md)) |
+| Implementer | WorkItem, once a plan is in force or for an issue marked `no-plan` ([delivery.md](delivery.md#which-issues-are-planned)) | A change with its summary, commit message, open risks, follow-ups and optional [journey spec](#the-journey-spec), a newly discovered [operator workflow](#the-operator-workflow) or a stop with a need ([template](../../roles/implementer.md)) |
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
-| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) or to supply a missing [journey spec](#the-journey-spec) | A plan with files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope, planned or mechanical steps, [risk categories](control-plane.md#risk-class) and an optional journey spec. On a request for the spec alone, just the spec ([template](../../roles/planner.md)) |
-| Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed or hand-back ([template](../../roles/debugger.md)) |
+| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) or to supply a missing [operator workflow](#the-operator-workflow) or [journey spec](#the-journey-spec) | A plan with files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope, planned or mechanical steps, [risk categories](control-plane.md#risk-class) and any applicable workflow and journey spec. On a request for one alone, just that group ([template](../../roles/planner.md)) |
+| Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed, newly discovered [operator workflow](#the-operator-workflow) or hand-back ([template](../../roles/debugger.md)) |
 | Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Findings as facts with no severity, a cosmetic finding with its line edits ([delivery.md](delivery.md#nits)), and an optional open decision. The review's checker verifies the facts, and code decides each finding's disposition and the verdict ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Findings as facts, as the reviewer returns them |
 | Rechecker | Review, for a new head after approval | Whether approval `holds` or is `stale`, with a reason; for a nit edit, whether it is exactly the listed edits and preserves behaviour ([delivery.md](delivery.md#nits)) ([template](../../roles/rechecker.md)) |
@@ -72,7 +72,7 @@ A template is Markdown with TOML front matter between `+++` lines, the conventio
 | `credentials` | List, optional | Credentials beyond the harness's own sign-in, from a fixed set: `other-sign-ins` and `scratch-tokens`. Only the Investigator's template has it ([issues.md](issues.md#what-this-accepts)) |
 | `[limits]` | `turn_runtime`, `handover_runtime`, `request_runtime`, `turn_spend`, `attempt_spend`, `compactions`, `rounds` | Starting values; `request_runtime` bounds the time a turn waits on its requests and development world, during which `turn_runtime` does not run ([runner.md](runner.md#the-request-command)). Configuration may override each per role, because a limit bounds cost and not authority, and the measures tune it. An absent spend limit means none until the measures set one ([delivery.md](delivery.md#the-inner-loop)) |
 | `[[result]]` | Entries, in order | The result document |
-| `[[group.<name>]]` | Entries, in order | A group of fields that an entry names. `common.md` declares the shared groups `need`, `follow_up` and `journey`. A role declares its own, and a name declared twice is an error |
+| `[[group.<name>]]` | Entries, in order | A group of fields that an entry names. `common.md` declares shared groups including `need`, `follow_up`, `workflow` and `journey`. A role declares its own, and a name declared twice is an error |
 
 An entry of a result or a group is a **field**, which has a type, or a **group**, which holds fields:
 
@@ -123,6 +123,36 @@ doc = "mechanical: renames, moves, wording or configuration, for the mechanical 
 ```
 
 Loading a template fails at start on an unknown key; a type or group that does not exist; `values` on anything but a Choice, or a Choice without them; `file` on anything but a File, or a File without it; a list of File; a `max` above the type's cap; a `when` that names anything but a Choice beside it, or a value that Choice lacks; `paths` on a read role; and `web` on a role that differs from the author.
+
+### The operator workflow
+
+Status: proposal
+
+The shared `workflow` group describes [intended behaviour](delivery.md#operator-workflows). Every key is required. Each value is non-null, nonblank Prose within its normal limit.
+
+| Key | What the author supplies |
+| --- | --- |
+| `start` | The operator's starting state and prerequisites, including where example inputs come from |
+| `commands` | The exact public commands in order, one per line, including flags and concrete example arguments. Use safe examples without secrets. |
+| `progress` | What the operator should see as the commands run, in the same order |
+| `errors` | Expected failures, diagnostics and recovery, or an explicit statement that no failure path applies |
+| `end` | The resulting state and how the operator can verify it publicly |
+
+Code renders the group under **Intended operator workflow** with fixed headings. Render `commands` literally in a code block fenced by more backticks than the text contains, so even a command containing `@` survives copying. Refuse blank command lines and HTML comment openers there. Use [neutralised Markdown](delivery.md#what-a-result-may-cause) for the other fields. Limit the rendered group to 16,384 UTF-8 bytes, leaving room for the issue and filing metadata. Check the complete destination body against its limit before writing. No truncation, shell parsing, execution or use as target configuration. Review checks the meaning.
+
+The templates show these fields and the following conditions. A nullable property is still required.
+
+| Property | When it carries the group |
+| --- | --- |
+| `workflow` on a draft, including `follow_ups[]`, `drafts[]` and the triager's `draft` | For a task that changes an operator workflow, including a defect, a split's first part or a direct task. Null for other work, always null for a design, spike or epic |
+| `findings[].workflow` | As for the task the finding would cause. The checker's `checks[].workflow` is null except on the lowest numbered member of a group, where it describes the group's single task under the same rule. Require a group workflow if any grouped task has one. |
+| `workflow` on an architecture decision | As for a task when the decision is `issue`, null otherwise |
+| Planner's `workflow` | On `plan`, a new or corrected workflow, required if marked and none was supplied in the brief. Null keeps the current workflow. On a request solely for a missing workflow, return `status = "workflow"` and the group, or stop with a need. |
+| Implementer's, mechanical implementer's or debugger's `workflow` | Only with `status = "workflow"`, for a discovery or correction before continuing work. A marked direct task missing a workflow needs that answer before a change can be delivered. |
+
+For `status = "workflow"` the group is mandatory, every other result property apart from `status` is null and there are no result files. This supplies neither a plan nor a journey spec. A plan that first identifies a user-facing change on a target with a configured mark also supplies `journey`. On a journey-only answer, a completed delivery, a stop, a hand-back or `met`, the top-level `workflow` is null. Follow-ups on a completed delivery have their own independent field.
+
+The lease supplies the request kind, whether a mark is configured, whether the change is marked and whether a workflow is in force. For a checker it indicates which findings carry workflows. Use those facts for the [shared checks](#what-code-derives-from-it) on the runner and again on the control plane. Reject a wrong request or status, a missing required workflow, a group on an ineligible result or malformed text at the field path, with the usual single repair turn. Whether a public route is missing from an apparently internal task needs judgment, first from the author and then from review.
 
 ### The journey spec
 
