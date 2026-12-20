@@ -1,0 +1,528 @@
+package control
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
+)
+
+// windowJob is a repository slot claimant, never an issue number or queue item.
+const windowJob = -1
+
+type spreadDocument struct {
+	Cursor       string
+	Sequence     int
+	Settings     spread.Settings
+	Paths        config.Architecture
+	Dispositions map[string]windowDisposition
+	Pending      *windowReview
+	Summaries    map[string]windowSummary
+	Filed        map[string]int
+}
+
+type windowDisposition struct {
+	Key spread.Key
+	spread.Disposition
+}
+
+type windowSummary struct {
+	Sequence int
+	Settings spread.Settings
+	Paths    config.Architecture
+	Files    map[spread.Class][2]int // median, p90
+	Selected []spread.Signal
+	Deferred int
+	Gap      bool
+	Attempt  *Attempt
+	Answers  []roles.SpreadAnswer
+	Unfiled  map[string]string
+}
+
+type windowReview struct {
+	End       string
+	Selected  []spread.Signal   // levels only; support is rebuilt from history
+	Evidence  []spread.Evidence // admitted citation and match IDs
+	Attempt   *Attempt
+	Raw       json.RawMessage
+	Answers   []roles.SpreadAnswer
+	Drafts    []draft
+	Validated bool
+}
+
+func (d *spreadDocument) bind(key string, number int) {
+	if d.Filed == nil {
+		d.Filed = map[string]int{}
+	}
+	d.Filed[key] = number
+}
+
+func windowKey(key spread.Key) string {
+	data, _ := json.Marshal(key)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (s *Kindling) startSpreadWindow(ctx context.Context) {
+	if len(s.config().Roles[config.RoleArchitecture].Profiles) == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.draining || s.switching || s.windowBusy || ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.windowBusy = true
+	s.jobs.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.jobs.Done()
+		defer func() {
+			s.mu.Lock()
+			s.windowBusy = false
+			s.mu.Unlock()
+		}()
+		if err := s.reconcileSpreadWindow(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("reconcile spread window", "err", err)
+		}
+	}()
+}
+
+// nextWindowEnd uses first-parent order, ignoring branch commits and refusing
+// to advance a cursor until a complete evaluation can be checkpointed.
+func nextWindowEnd(history []string, doc spreadDocument, settings spread.Settings) (end string, steps int, gap bool) {
+	if len(history) <= settings.Window {
+		return "", 0, false
+	}
+	if doc.Cursor == "" {
+		return history[0], settings.Window, false
+	}
+	at := slices.Index(history, doc.Cursor)
+	if at < 0 {
+		return history[0], settings.Stride, true
+	}
+	// A larger configured window may need more history than existed at the
+	// next stride. Start at the first stride that can supply a full window.
+	steps = settings.Stride
+	for len(history)-1-at+steps < settings.Window {
+		steps += settings.Stride
+	}
+	if at < steps {
+		return "", 0, false
+	}
+	return history[at-steps], steps, false
+}
+
+func (s *Kindling) reconcileSpreadWindow(ctx context.Context) error {
+	doc, err := s.store.loadSpread()
+	if err != nil {
+		return err
+	}
+	if doc.Pending != nil {
+		return s.resumeWindow(ctx, doc)
+	}
+	if err := s.reserveWindow(ctx, doc); err != nil {
+		return err
+	}
+	doc, err = s.store.loadSpread()
+	if err != nil || doc.Pending == nil {
+		return err
+	}
+	return s.resumeWindow(ctx, doc)
+}
+
+func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error {
+	cfg := s.config()
+	if err := cfg.Spread.Validate(); err != nil {
+		return err
+	}
+	// Read the mirror outside the issue resync lock.
+	syncCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	err := s.ws.sync(syncCtx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	git := s.historyGit(ctx)
+	shallow, err := git("rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(shallow)) == "true" {
+		return fmt.Errorf("spread history is shallow")
+	}
+	raw, err := git("rev-list", "--first-parent", s.defaultRef())
+	if err != nil {
+		return err
+	}
+	end, steps, gap := nextWindowEnd(strings.Fields(string(raw)), doc, cfg.Spread)
+	if end == "" {
+		return nil
+	}
+	if gap {
+		s.log.Warn("spread history lost its cursor", "cursor", doc.Cursor, "end", end)
+	}
+	if _, seen := doc.Summaries[end]; seen {
+		return s.store.editSpread(func(d *spreadDocument) {
+			d.Cursor = end
+			d.Sequence += steps
+			if gap {
+				summary := d.Summaries[end]
+				summary.Gap = true
+				d.Summaries[end] = summary
+			}
+		})
+	}
+	paths := windowPaths(cfg.Architecture)
+	w, err := s.measurePinnedHistory(ctx, end, cfg.Spread, paths)
+	if err != nil {
+		return err
+	}
+	all, err := s.gh.Items(ctx, time.Time{})
+	if err != nil {
+		return err
+	}
+	open := map[int]bool{}
+	for _, i := range all {
+		open[i.Number] = i.State == "open" && i.PullRequest == nil
+	}
+	state := map[spread.Key]spread.Disposition{}
+	reset := doc.Settings.Window != cfg.Spread.Window ||
+		!slices.Equal(doc.Paths.Code, paths.Code) ||
+		!slices.Equal(doc.Paths.Tests, paths.Tests) ||
+		!slices.Equal(doc.Paths.Docs, paths.Docs)
+	for _, k := range doc.Dispositions {
+		d := k.Disposition
+		if reset {
+			d = spread.Disposition{Issue: d.Issue}
+		}
+		state[k.Key] = d
+	}
+	sequence := doc.Sequence + steps
+	selected, deferred := spread.SelectCrossings(w.Signals, state, func(n int) bool { return open[n] }, sequence)
+	dispositions := map[string]windowDisposition{}
+	for k, d := range state {
+		dispositions[windowKey(k)] = windowDisposition{Key: k, Disposition: d}
+	}
+	summary := windowSummary{Sequence: sequence, Settings: cfg.Spread, Paths: paths, Deferred: deferred, Gap: gap, Files: map[spread.Class][2]int{}}
+	for class, dist := range w.Files {
+		summary.Files[class] = [2]int{dist.Median, dist.P90}
+	}
+	for i := range selected {
+		selected[i].Support = nil
+	}
+	summary.Selected = selected
+	// End, settings and selection become visible atomically before dispatch.
+	return s.store.editSpread(func(d *spreadDocument) {
+		d.Cursor, d.Sequence, d.Settings, d.Paths = end, sequence, cfg.Spread, paths
+		d.Dispositions = dispositions
+		if d.Summaries == nil {
+			d.Summaries = map[string]windowSummary{}
+		}
+		d.Summaries[end] = summary
+		if len(selected) > 0 {
+			d.Pending = &windowReview{End: end, Selected: selected}
+		}
+	})
+}
+
+func windowPaths(paths config.Architecture) config.Architecture {
+	// Path globs within each class form a union. Reordering them or editing
+	// the scout's other settings does not invalidate earlier judgments.
+	ordered := func(globs []string) []string {
+		globs = slices.Clone(globs)
+		slices.Sort(globs)
+		return slices.Compact(globs)
+	}
+	return config.Architecture{Code: ordered(paths.Code), Tests: ordered(paths.Tests), Docs: ordered(paths.Docs)}
+}
+
+const windowInstructions = `You are the read-only architecture reviewer for a window of first-parent changes.
+Code has selected the candidates. Read the numbered evidence and open only cited files and definitions.
+Change nothing. Do not build, test, execute project code, search the web or ask for wider search.
+Name the next likely edit, what each caller must decide, and the smallest correction that would remove extra work while preserving the least similar caller's behaviour.
+Return status "done" with spread_answers answering every supplied candidate exactly once, and an empty need object (empty strings, zero issue, empty tools).
+Or return status "stopped" with empty spread_answers and a need.
+The need has kind ("prerequisite", "design" or "maintainer"), one-line summary, what is missing and what you tried in what, and why you cannot provide it in why.
+Use issue for a known prerequisite number, otherwise zero. For maintainer give category (access, spend, requirement, outside or installation) and concrete steps in do. Leave unused strings empty and tools empty.
+Each answer groups one to five candidates resolved by the same correction. Each candidate gives its supplied identifier and one to five distinct evidence identifiers.
+Use decision "leave" or "issue", one-line reason and obligation, and prose next_edit and cost.
+A one-time migration, rename or necessary variation can warrant leave. Expense and co-occurrence alone never establish an obligation.
+For leave, covered_by and correction are null. For issue cite two distinct changes per candidate, and give either covered_by (an offered open match for every candidate) or correction.
+A correction gives title, kind ("task" or "design"), change (scope and behaviour to preserve), acceptance (observable criterion), planning ("plan" or "direct" for a task, empty for design) and planning_reason (one line for direct, otherwise empty).
+Use design for a changed requirement or mechanism, and direct only for work already at the plan's standard or needing no plan.
+If the correction touches ` + kindlingPathMention + `, name that path in its title or change so it receives Kindling's ordinary priority.
+Keep the rendered draft within 4000 characters including evidence. There is no scout or consolidation decision.`
+
+const windowSchema = `{"type":"object","additionalProperties":false,"required":["status","spread_answers","need"],"properties":{"status":{"type":"string","enum":["done","stopped"]},"spread_answers":` + roles.SpreadAnswersSchema + `,"need":` + needSchema + `}}`
+
+type windowResult struct {
+	Status        string               `json:"status"`
+	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
+	Need          Need                 `json:"need"`
+}
+
+func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string, []spread.Evidence, error) {
+	p := doc.Pending
+	w, err := s.measurePinnedHistory(ctx, p.End, doc.Settings, doc.Paths)
+	if err != nil {
+		return "", nil, err
+	}
+	var selected []spread.Signal
+	for _, c := range p.Selected {
+		selected = append(selected, w.Observation(c.Key))
+	}
+	excerpts, err := w.Evidence(s.historyGit(ctx), selected)
+	if err != nil {
+		return "", nil, err
+	}
+	all, err := s.gh.Items(ctx, time.Time{})
+	if err != nil {
+		return "", nil, err
+	}
+	corpus := s.spreadCorpus(all, 0)
+	scorer := issues.NewScorer(corpus)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Window ending %s, %d changes, %d deferred candidates.\n", p.End, doc.Settings.Window, doc.Summaries[p.End].Deferred)
+	var evidence []spread.Evidence
+	for i, c := range selected {
+		id := windowKey(c.Key)
+		e := spread.Evidence{ID: id, Sites: map[string]string{}, Matches: map[int]bool{}}
+		fmt.Fprintf(&b, "\nCandidate %d %s: %+v\nPrevious: %+v\n", i+1, id, c.Key, doc.Dispositions[id].Disposition)
+		for j, change := range excerpts[i].Changes {
+			e.Sites[strconv.Itoa(j+1)] = change.Commit
+			fmt.Fprintf(&b, "Evidence %d: %s\n", j+1, change.Commit)
+		}
+		data, _ := json.Marshal(excerpts[i])
+		b.Write(data)
+		b.WriteByte('\n')
+		query := issues.Text{Title: fmt.Sprintf("%s %s spread", c.Key.Measure, c.Key.Class), Body: c.Key.Path + " " + c.Key.Companion}
+		writeSpreadMatches(&b, scorer, corpus, query, &e)
+		evidence = append(evidence, e)
+	}
+	return b.String(), evidence, nil
+}
+
+func windowDraft(p *windowReview, a roles.SpreadAnswer) (draft, error) {
+	var evidence strings.Builder
+	fmt.Fprintf(&evidence, "Default-branch spread evidence at %s:", p.End)
+	for _, citation := range a.Candidates {
+		for i, c := range p.Selected {
+			if windowKey(c.Key) != citation.Candidate {
+				continue
+			}
+			fmt.Fprintf(&evidence, "\n- %+v: %d (denominator %d, thresholds %d/%d)", c.Key, c.Count, c.Denominator, c.Threshold, c.CountThreshold)
+			for _, id := range citation.Evidence {
+				fmt.Fprintf(&evidence, "\n  - commit %s", p.Evidence[i].Sites[id])
+			}
+		}
+	}
+	return renderSpreadDraft(a, spreadReviewKey(a, p.End), evidence.String())
+}
+
+// validateWindow does no filing. The result and rendered drafts are committed
+// together before any write, including when recovering a completed raw result.
+func validateWindow(p *windowReview, raw json.RawMessage) (windowResult, []draft, []string) {
+	var result windowResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return result, nil, []string{err.Error()}
+	}
+	if result.Status == "stopped" {
+		problems := validateNeed(config.RoleArchitecture, result.Need)
+		if len(result.SpreadAnswers) != 0 {
+			problems = append(problems, "stopped must have empty spread_answers")
+		}
+		return result, nil, problems
+	}
+	if result.Status != "done" || result.Need.Kind != "" {
+		return result, nil, []string{"done requires empty need"}
+	}
+	var drafts []draft
+	problems := spread.ValidateAnswers(p.Evidence, result.SpreadAnswers, func(a roles.SpreadAnswer) error {
+		d, err := windowDraft(p, a)
+		if err == nil {
+			drafts = append(drafts, d)
+		}
+		return err
+	})
+	return result, drafts, problems
+}
+
+func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
+	p := doc.Pending
+	if p.Validated {
+		return s.fileWindow(ctx, doc)
+	}
+	if p.Attempt != nil {
+		// Started is durable before the child is launched. A recovered valid
+		// result can finish; an absent or invalid result spends this crossing.
+		result, drafts, problems := validateWindow(p, p.Raw)
+		if len(problems) != 0 || result.Status != "done" {
+			rec := *p.Attempt
+			rec.Outcome, rec.Detail = outcomeFailed, "interrupted or unjudged window review"
+			if len(problems) == 0 && result.Status == "stopped" {
+				rec.stop(result.Need)
+			} else if len(p.Raw) > 0 {
+				rec.Refused = true
+				rec.Detail = strings.Join(problems, "; ")
+			}
+			return s.failWindow(rec)
+		}
+		rec := *p.Attempt
+		rec.Outcome = outcomeStructured
+		if err := s.checkpointWindow(rec, result.SpreadAnswers, drafts); err != nil {
+			return err
+		}
+	} else {
+		brief, evidence, err := s.windowBrief(ctx, doc)
+		if err != nil {
+			return err
+		}
+		p.Evidence = evidence
+		if err := s.store.editSpread(func(d *spreadDocument) { d.Pending.Evidence = evidence }); err != nil {
+			return err
+		}
+		if err := s.withSlot(ctx, windowJob, func() error {
+			return s.judgeWindow(ctx, doc, brief)
+		}); err != nil {
+			return err
+		}
+	}
+	doc, err := s.store.loadSpread()
+	if err != nil || doc.Pending == nil {
+		return err
+	}
+	return s.fileWindow(ctx, doc)
+}
+
+func (s *Kindling) judgeWindow(ctx context.Context, doc spreadDocument, brief string) error {
+	p := doc.Pending
+	profiles := s.config().Roles[config.RoleArchitecture].Profiles
+	if len(profiles) == 0 {
+		return nil
+	}
+	setup, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
+	work, env, _, err := s.readOnlyCheckout(setup, windowJob, p.End)
+	cancel()
+	if err != nil {
+		return err
+	}
+	rec := Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: env.ID}
+	var result windowResult
+	var drafts []draft
+	read := func(run agentRun) ([]string, error) {
+		rec.Outcome, rec.Detail = run.outcome, run.detail
+		if run.outcome != "" {
+			return nil, nil
+		}
+		var problems []string
+		result, drafts, problems = validateWindow(p, run.result)
+		return problems, nil
+	}
+	if err := s.runWithRepair(ctx, windowJob, &rec, env, work, brief, nil, read, json.RawMessage(windowSchema)); err != nil {
+		return err // a started checkpoint will be settled on the next pass
+	}
+	if rec.Outcome != "" || result.Status != "done" {
+		if rec.Outcome == "" {
+			rec.stop(result.Need)
+		}
+		return s.failWindow(rec)
+	}
+	rec.Outcome = outcomeStructured
+	return s.checkpointWindow(rec, result.SpreadAnswers, drafts)
+}
+
+func (s *Kindling) checkpointWindow(rec Attempt, answers []roles.SpreadAnswer, drafts []draft) error {
+	return s.store.editSpread(func(d *spreadDocument) {
+		p := d.Pending
+		p.Attempt, p.Answers, p.Drafts, p.Validated, p.Raw = &rec, answers, drafts, true, nil
+	})
+}
+
+func (s *Kindling) failWindow(rec Attempt) error {
+	return s.store.editSpread(func(d *spreadDocument) {
+		summary := d.Summaries[d.Pending.End]
+		summary.Attempt = &rec
+		d.Summaries[d.Pending.End] = summary
+		for _, c := range d.Pending.Selected {
+			id := windowKey(c.Key)
+			k := d.Dispositions[id]
+			k.Fail(c.Level(), d.Sequence, d.Settings, rec.Detail)
+			d.Dispositions[id] = k
+		}
+		d.Pending = nil
+	})
+}
+
+func (s *Kindling) fileWindow(ctx context.Context, doc spreadDocument) error {
+	p := doc.Pending
+	if !p.Validated {
+		return nil
+	}
+	bindings := map[string]int{}
+	unfiled := map[string]string{}
+	for _, a := range p.Answers {
+		if a.CoveredBy == nil {
+			continue
+		}
+		i, problem, err := s.openIssueByNumber(ctx, *a.CoveredBy)
+		if err != nil {
+			return err
+		}
+		key := spreadReviewKey(a, p.End)
+		if problem == "" && s.trusts(i.User.Login) && !isEpic(i) {
+			bindings[key] = i.Number
+		} else {
+			unfiled[key] = "cited coverage is no longer admitted open work"
+		}
+	}
+	stood, err := s.fileDrafts(ctx, 0, 0, "_Filed by kindling from a default-branch spread review._", p.Drafts)
+	var refused refusal
+	if errors.As(err, &refused) {
+		for _, d := range p.Drafts {
+			unfiled[d.Key] = refused.Error()
+		}
+	} else if err != nil {
+		return err
+	} else {
+		for i, d := range p.Drafts {
+			bindings[d.Key] = stood[i].Issue.Number
+		}
+	}
+	return s.store.editSpread(func(d *spreadDocument) {
+		summary := d.Summaries[p.End]
+		summary.Attempt, summary.Answers, summary.Unfiled = p.Attempt, p.Answers, unfiled
+		d.Summaries[p.End] = summary
+		for key, issue := range bindings {
+			d.bind(key, issue)
+		}
+		for _, a := range p.Answers {
+			key := spreadReviewKey(a, p.End)
+			for _, citation := range a.Candidates {
+				k := d.Dispositions[citation.Candidate]
+				for _, c := range p.Selected {
+					if c.Key != k.Key {
+						continue
+					}
+					k.Judge(c.Level(), d.Settings, a.Reason)
+					k.Issue = bindings[key]
+					if a.CoveredBy != nil && k.Issue == 0 {
+						// Closed cited matches await the next fresh observation.
+						k.Next = spread.Level{}
+					}
+				}
+				d.Dispositions[citation.Candidate] = k
+			}
+		}
+		d.Pending = nil
+	})
+}

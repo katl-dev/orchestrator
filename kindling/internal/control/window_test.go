@@ -1,0 +1,341 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
+)
+
+func windowFixture(t *testing.T, h *scriptedReviewer) *fixture {
+	t.Helper()
+	f := newFiling(t)
+	f.fakeDelivery(h)
+	f.configure(func(c *config.Config) {
+		c.Slots = 1
+		c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
+		c.Spread.Window, c.Spread.Stride = 4, 1
+		c.Spread.HotPercent = 50
+		c.Spread.TogetherCount, c.Spread.TestCount = 4, 4
+		c.Roles = map[string]config.RoleSpec{config.RoleArchitecture: {Profiles: []string{"two/c/low"}}}
+		c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "independent"}}
+	})
+	return f
+}
+
+func (f *fixture) windowStep(path string, i int) string {
+	return f.repo.commit("main", map[string]string{path: fmt.Sprintf("var a = %d\n", i)}, "window change")
+}
+
+func (f *fixture) windowDoc() spreadDocument {
+	f.t.Helper()
+	doc, err := f.s.store.loadSpread()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return doc
+}
+
+func (f *fixture) windowPass() {
+	f.t.Helper()
+	if err := f.s.reconcileSpreadWindow(context.Background()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) reserveSpread() {
+	f.t.Helper()
+	if err := f.s.reserveWindow(context.Background(), f.windowDoc()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
+	a := answerSpread(spread.Candidate{ID: windowKey(key)}, decision)
+	if decision == "issue" {
+		a.Correction = &roles.SpreadCorrection{Title: "Centralize the resolver", Kind: "task", Change: "Move the resolver selection to its callers' shared boundary.", Acceptance: "Both affected callers use the same resolver.", Planning: "plan"}
+	}
+	return a
+}
+
+func hotKey(path string) spread.Key { return spread.Key{Measure: spread.Hot, Path: path} }
+
+// Reject a separate call per candidate, a call below the floor, forgetting
+// a judged level between windows, or ignoring open recorded coverage.
+func TestWindowCrossingsAndRestart(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.windowStep("unclassified", 1)
+	f.windowStep("unclassified", 2)
+	f.windowStep("a.go", 3)
+	f.windowStep("b.go", 4)
+	f.windowPass()
+	if len(h.specs) != 0 || f.windowDoc().Cursor == "" {
+		t.Fatalf("below threshold: %d calls, %+v", len(h.specs), f.windowDoc())
+	}
+	// Both keys cross together after the window slides.
+	f.repo.commit("main", map[string]string{"a.go": "var a = 5\n", "b.go": "var b = 5\n"}, "both crossing")
+	f.reserveSpread()
+	p := f.windowDoc().Pending
+	if p == nil || len(p.Selected) != 2 {
+		t.Fatalf("expected both hot crossings, got %+v", p)
+	}
+	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave"), windowAnswer(hotKey("b.go"), "leave")}}))
+	f.reopenStore()
+	f.windowPass()
+	if len(h.specs) != 1 || h.specs[0].Web || !strings.Contains(h.specs[0].Instructions, "window of first-parent changes") {
+		t.Fatalf("window specs %+v", h.specs)
+	}
+	f.windowPass()
+	if len(h.specs) != 1 {
+		t.Fatal("rejudged unchanged end")
+	}
+	f.windowStep("a.go", 6)
+	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave")}}))
+	f.windowPass()
+	if len(h.specs) != 2 || f.windowDoc().Dispositions[windowKey(hotKey("a.go"))].Judged.Count != 3 {
+		t.Fatal("higher level did not cross")
+	}
+}
+
+// Reject replaying either a validated result or the create after its response
+// is lost, including across an actual store reopen.
+func TestWindowRecoveryLostCreate(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	for i := range 2 {
+		f.windowStep("unclassified", i)
+	}
+	for i := range 2 {
+		f.windowStep("a.go", i)
+	}
+	f.reserveSpread()
+	p := f.windowDoc().Pending
+	if p == nil || len(p.Selected) != 1 {
+		t.Fatalf("pending: %+v", p)
+	}
+	h.results = []string{mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}})}
+	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
+	if err := f.s.reconcileSpreadWindow(context.Background()); err == nil {
+		t.Fatal("expected lost create response")
+	}
+	if p := f.windowDoc().Pending; p == nil || !p.Validated {
+		t.Fatalf("no validated checkpoint: %+v", p)
+	}
+	f.reopenStore()
+	f.windowPass()
+	doc := f.windowDoc()
+	if len(h.specs) != 1 || len(f.created()) != 1 || doc.Pending != nil || doc.Dispositions[windowKey(hotKey("a.go"))].Issue == 0 {
+		t.Fatalf("recovery: calls %d, issues %d, doc %+v", len(h.specs), len(f.created()), doc)
+	}
+	f.windowStep("a.go", 5)
+	f.windowPass()
+	if len(h.specs) != 1 {
+		t.Fatal("covered key rejudged")
+	}
+	var zero int
+	if err := f.s.store.db.QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&zero); err != nil || zero != 0 {
+		t.Fatalf("repository persisted as issue: %d, %v", zero, err)
+	}
+}
+
+// Reject a new judgment after the launch has a recorded result or after a
+// started attempt has no recoverable result. The latter waits a full window.
+func TestWindowStartedRecovery(t *testing.T) {
+	for _, completed := range []bool{false, true} {
+		t.Run(fmt.Sprint(completed), func(t *testing.T) {
+			h := &scriptedReviewer{}
+			f := windowFixture(t, h)
+			for i := range 4 {
+				f.windowStep("a.go", i)
+			}
+			f.reserveSpread()
+			doc := f.windowDoc()
+			_, ev, err := f.s.windowBrief(context.Background(), doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.store.editSpread(func(d *spreadDocument) {
+				d.Pending.Evidence = ev
+				d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture, Head: d.Cursor}
+				if completed {
+					d.Pending.Raw = json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave")}}))
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.reopenStore()
+			f.windowPass()
+			got := f.windowDoc()
+			if got.Pending != nil || len(h.specs) != 0 {
+				t.Fatalf("recovery %+v, specs %d", got, len(h.specs))
+			}
+			if completed && got.Summaries[got.Cursor].Attempt.Outcome != outcomeStructured {
+				t.Fatalf("lost recovered result: %+v", got)
+			}
+			if !completed && got.Dispositions[windowKey(hotKey("a.go"))].RetryAfter != got.Sequence+4 {
+				t.Fatalf("failure retry: %+v", got)
+			}
+			f.windowStep("a.go", 5)
+			f.windowPass()
+			if len(h.specs) != 0 {
+				t.Fatal("immediate re-review")
+			}
+		})
+	}
+}
+
+// A match closed between validation and binding cannot become coverage.
+func TestWindowClosedMatch(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	for i := range 4 {
+		f.windowStep("a.go", i)
+	}
+	f.reserveSpread()
+	f.add(github.Issue{Number: 90, Title: "Consolidate the resolver", State: "closed"})
+	a := windowAnswer(hotKey("a.go"), "issue")
+	a.Correction = nil
+	a.CoveredBy = new(90)
+	doc := f.windowDoc()
+	if err := f.s.checkpointWindow(Attempt{Role: config.RoleArchitecture}, []roles.SpreadAnswer{a}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.windowPass()
+	got := f.windowDoc()
+	disposition := got.Dispositions[windowKey(hotKey("a.go"))]
+	if len(f.created()) != 0 || len(got.Summaries[doc.Cursor].Unfiled) != 1 || disposition.Issue != 0 || disposition.Next != (spread.Level{}) {
+		t.Fatalf("closed match: %+v", got)
+	}
+}
+
+// A repository-source intake match is checkpointed before its duplicate
+// comment. Losing the comment response cannot create a second issue.
+func TestWindowIntakeMatchRecovery(t *testing.T) {
+	f := newFiling(t)
+	d := draft{Key: "spread-correction", Kind: draftTask, Title: "Centralize shared resolver selection", Body: "The resolver choice belongs at the shared boundary.\n\n**Done when:** Both callers use the same shared resolver."}
+	f.add(github.Issue{Number: 90, Title: d.Title, Body: d.Body})
+	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
+	ctx := context.Background()
+	if _, err := f.s.fileDrafts(ctx, 0, 0, note, []draft{d}); err == nil {
+		t.Fatal("expected loss of duplicate comment response")
+	}
+	f.reopenStore()
+	stood, err := f.s.fileDrafts(ctx, 0, 0, note, []draft{d})
+	if err != nil || len(stood) != 1 || stood[0].Issue.Number != 90 || len(f.created()) != 0 {
+		t.Fatalf("recovered intake match = %+v, error %v, created %d", stood, err, len(f.created()))
+	}
+	if len(f.commentsOn(90, "repository review draft")) != 1 || f.windowDoc().Filed[d.Key] != 90 {
+		t.Fatal("duplicate display or binding was lost")
+	}
+}
+
+func TestWindowFirstParentEnds(t *testing.T) {
+	settings := spread.Defaults()
+	settings.Window, settings.Stride = 3, 2
+	history := []string{"g", "f", "e", "d", "c", "b", "a"}
+	doc := spreadDocument{Cursor: "c"}
+	if end, steps, gap := nextWindowEnd(history, doc, settings); end != "e" || steps != 2 || gap {
+		t.Fatalf("end %s %d %t", end, steps, gap)
+	}
+	doc.Cursor = "lost"
+	if end, _, gap := nextWindowEnd(history, doc, settings); end != "g" || !gap {
+		t.Fatalf("gap %s %t", end, gap)
+	}
+	doc.Cursor = "b"
+	settings.Window = 5
+	if end, steps, gap := nextWindowEnd(history, doc, settings); end != "f" || steps != 4 || gap {
+		t.Fatalf("larger window end %s %d %t", end, steps, gap)
+	}
+}
+
+// A malformed judgment is repaired once. A filing cap records the valid
+// answer as unfiled and spends its level, without restarting the review.
+func TestWindowRepairAndFilingCap(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.configure(func(c *config.Config) { c.Limits.FiledDrafts = 0 })
+	for i := range 4 {
+		f.windowStep("a.go", i)
+	}
+	h.results = []string{
+		mustJSON(windowResult{Status: "done"}),
+		mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}}),
+	}
+	f.windowPass()
+	doc := f.windowDoc()
+	summary := doc.Summaries[doc.Cursor]
+	if len(h.specs) != 2 || h.specs[1].Resume != "s1" || len(summary.Unfiled) != 1 || len(f.created()) != 0 {
+		t.Fatalf("repair or refusal: specs %d, summary %+v, created %d", len(h.specs), summary, len(f.created()))
+	}
+	f.windowStep("a.go", 5)
+	f.windowPass()
+	if len(h.specs) != 2 || doc.Dispositions[windowKey(hotKey("a.go"))].Issue != 0 {
+		t.Fatal("unfiled answer became coverage or retried immediately")
+	}
+}
+
+// Missing pinned history leaves the reservation untouched and spends no turn.
+func TestWindowMissingHistory(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.windowStep("a.go", 1)
+	f.windowPass()
+	if f.windowDoc().Cursor != "" || len(h.specs) != 0 {
+		t.Fatal("short history advanced cursor")
+	}
+	for i := range 3 {
+		f.windowStep("a.go", i+2)
+	}
+	f.reserveSpread()
+	if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.reconcileSpreadWindow(context.Background()); err == nil {
+		t.Fatal("missing history accepted")
+	}
+	if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || len(h.specs) != 0 {
+		t.Fatalf("missing history spent a crossing: %+v", p)
+	}
+}
+
+func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(fmt.Sprint(busy), func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{"{}"}, scripts: []string{"sleep 60"}}
+			f := windowFixture(t, h)
+			for i := range 4 {
+				f.windowStep("a.go", i)
+			}
+			f.reserveSpread()
+			f.approvedPR(write(t, "change.md"))
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if busy {
+				f.s.startSpreadWindow(ctx)
+				eventually(t, "window attempt started", func() bool {
+					p := f.windowDoc().Pending
+					return p != nil && p.Attempt != nil
+				})
+			} else {
+				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture} }); err != nil {
+					t.Fatal(err)
+				}
+				f.windowPass()
+			}
+			f.must()
+			if !merged(f.state()) {
+				t.Fatal("window delayed ready merge")
+			}
+			cancel()
+			f.s.jobs.Wait()
+		})
+	}
+}

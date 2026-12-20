@@ -1,7 +1,6 @@
 package spread
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -210,7 +209,7 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 		}
 	}
 	slices.SortFunc(w.Signals, func(a, b Signal) int {
-		return cmp.Or(cmp.Compare(a.Key.Measure, b.Key.Measure), cmp.Compare(a.Key.Class, b.Key.Class), cmp.Compare(a.Key.Path, b.Key.Path), cmp.Compare(a.Key.Companion, b.Key.Companion))
+		return compareKeys(a.Key, b.Key)
 	})
 	return w, nil
 }

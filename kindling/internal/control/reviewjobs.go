@@ -282,11 +282,17 @@ func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (wo
 	if work, err = s.jobCheckout(ctx, n, head); err != nil {
 		return
 	}
-	if diff, err = s.ws.diff(ctx, work, s.defaultRef()); err != nil {
-		return
+	if n != windowJob {
+		if diff, err = s.ws.diff(ctx, work, s.defaultRef()); err != nil {
+			return
+		}
 	}
 	// A head whose shell does not load is judged in the base's: the diff shows why.
-	env, _, err = s.loadEnv(ctx, n, work, false)
+	var report string
+	env, report, err = s.loadEnv(ctx, n, work, false)
+	if err == nil && n == windowJob && report != "" {
+		err = fmt.Errorf("window shell: %s", report)
+	}
 	return
 }
 

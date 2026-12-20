@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -70,12 +71,7 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	if err != nil {
 		return "", nil, err
 	}
-	corpus := map[int]issues.Text{}
-	for _, i := range all {
-		if i.State == "open" && i.PullRequest == nil && i.Number != o.issue.Number && s.trusts(i.User.Login) && !isEpic(i) {
-			corpus[i.Number] = issueText(i)
-		}
-	}
+	corpus := s.spreadCorpus(all, o.issue.Number)
 	scorer := issues.NewScorer(corpus)
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## Repeated edits (threshold %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, o.spreadHead.OmittedCandidates)
@@ -89,26 +85,44 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 			fmt.Fprintf(&b, "Evidence %s at %s (old line %d, new line %d): %q -> %q\n", id, site.Path, site.OldLine, site.NewLine, site.Before, site.After)
 		}
 		query := issues.Text{Title: "Repeated edit " + c.Edit.Before + " " + c.Edit.After, Body: strings.Join(c.Paths, " ")}
-		for _, match := range scorer.Rank(query, -1) {
-			if match.Score < issues.MatchFloor || len(e.Matches) >= 5 {
-				break
-			}
-			e.Matches[match.Number] = true
-			t := corpus[match.Number]
-			fmt.Fprintf(&b, "Possible coverage #%d: %s\n%s\n", match.Number, t.Title, truncateBytes(t.Body, 2000))
-		}
+		writeSpreadMatches(&b, scorer, corpus, query, &e)
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
 }
 
+func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.Text {
+	corpus := map[int]issues.Text{}
+	for _, i := range all {
+		if i.State == "open" && i.PullRequest == nil && i.Number != exclude && s.trusts(i.User.Login) && !isEpic(i) {
+			corpus[i.Number] = issueText(i)
+		}
+	}
+	return corpus
+}
+
+func writeSpreadMatches(b *strings.Builder, scorer *issues.Scorer, corpus map[int]issues.Text, query issues.Text, e *spread.Evidence) {
+	for _, match := range scorer.Rank(query, -1) {
+		if match.Score < issues.MatchFloor || len(e.Matches) >= 5 {
+			break
+		}
+		e.Matches[match.Number] = true
+		t := corpus[match.Number]
+		fmt.Fprintf(b, "Possible coverage #%d: %s\n%s\n", match.Number, t.Title, truncateBytes(t.Body, 2000))
+	}
+}
+
 func spreadKey(a roles.SpreadAnswer, pr int) string {
+	return spreadReviewKey(a, strconv.Itoa(pr))
+}
+
+func spreadReviewKey(a roles.SpreadAnswer, identity string) string {
 	var keys []string
 	for _, c := range a.Candidates {
 		keys = append(keys, c.Candidate)
 	}
 	slices.Sort(keys)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", pr, strings.Join(keys, ","))))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%s", identity, strings.Join(keys, ","))))
 	return fmt.Sprintf("spread-%x", sum[:12])
 }
 
@@ -143,9 +157,13 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 		}
 	}
 	paths := spreadPaths(a, candidates)
+	return renderSpreadDraft(a, spreadKey(a, pr), fmt.Sprintf("Repeated-edit evidence:%s\nAffected paths: %s", evidence.String(), strings.Join(paths, ", ")))
+}
+
+func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string) (draft, error) {
 	c := a.Correction
-	body := fmt.Sprintf("Repeated-edit evidence:%s\nAffected paths: %s\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
-		evidence.String(), strings.Join(paths, ", "), a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
+	body := fmt.Sprintf("%s\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
+		evidence, a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
 	if c.PlanningReason != "" {
 		body += "\n\nPlanning: " + c.PlanningReason
 	}
@@ -159,7 +177,7 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 		return draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
 	}
 	return draft{
-		Key: spreadKey(a, pr), Title: title, Body: body, Kind: c.Kind,
+		Key: key, Title: title, Body: body, Kind: c.Kind,
 		KindlingChange: mentionsKindling(c.Title, body), NoPlan: c.Planning == "direct",
 	}, nil
 }

@@ -47,12 +47,19 @@ func measure(ledgers map[int]Ledger) Measures {
 // The caller owns scheduling and retries. No process-lifetime totals are used.
 func (s *Kindling) measureHistory(ctx context.Context, end string) (spread.Window, error) {
 	cfg := s.config()
-	git := func(args ...string) ([]byte, error) {
+	return s.measurePinnedHistory(ctx, end, cfg.Spread, cfg.Architecture)
+}
+
+func (s *Kindling) historyGit(ctx context.Context) func(...string) ([]byte, error) {
+	return func(args ...string) ([]byte, error) {
 		command, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		return s.ws.gitOutput(command, s.ws.mirror(), "", nil, args...)
 	}
-	changes, err := spread.ReadWindow(git, end, cfg.Spread.Window, cfg.Architecture.Classify)
+}
+
+func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, settings spread.Settings, paths config.Architecture) (spread.Window, error) {
+	changes, err := spread.ReadWindow(s.historyGit(ctx), end, settings.Window, paths.Classify)
 	if err != nil {
 		return spread.Window{}, err
 	}
@@ -65,7 +72,7 @@ func (s *Kindling) measureHistory(ctx context.Context, end string) (spread.Windo
 	if err := attributeHistory(changes, prs, s.defaultBranch, s.store); err != nil {
 		return spread.Window{}, err
 	}
-	return spread.MeasureWindow(changes, cfg.Spread)
+	return spread.MeasureWindow(changes, settings)
 }
 
 type mergeBoundary struct {

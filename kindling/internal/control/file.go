@@ -189,6 +189,17 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 	}
 	filedFor := s.filedFor(source, known)
+	if home == 0 {
+		doc, err := s.store.loadSpread()
+		if err != nil {
+			return nil, err
+		}
+		for key, number := range doc.Filed {
+			if i, ok := known[number]; ok {
+				filedFor[key] = i
+			}
+		}
+	}
 	for _, d := range drafts {
 		if i, ok := filedFor[d.originKey()]; ok && d.OriginKey != "" && i.State != "open" {
 			return nil, refusal(fmt.Sprintf("Draft %q was filed as #%d, which has since closed.", d.Key, i.Number))
@@ -241,6 +252,12 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 		if i, ok := filedFor[d.originKey()]; ok {
 			stood[k] = standing{Issue: i}
+			if home == 0 && !s.ownedByBatch(i, source, batch) {
+				if err := s.commentDraft(ctx, home, source, d, i); err != nil {
+					return nil, err
+				}
+				stood[k].Matched = true
+			}
 			parents[i.Number] = parent
 			continue
 		}
@@ -258,6 +275,15 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			// drafts of a batch are distinct work, so none is compared with another.
 			matched, ok := duplicateIssue(issues.Text{Title: d.Title, Body: d.Body}, corpus, near)
 			if ok && matched.State == "open" {
+				if home == 0 {
+					// Record the matching decision before publishing the display.
+					// A repeat uses this binding even if the match has since closed.
+					if err := s.store.editSpread(func(doc *spreadDocument) {
+						doc.bind(d.originKey(), matched.Number)
+					}); err != nil {
+						return nil, err
+					}
+				}
 				if err := s.commentDraft(ctx, home, source, d, matched); err != nil {
 					return nil, err
 				}
@@ -277,7 +303,15 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		parents[i.Number] = parent
 	}
 
-	if err := s.store.edit(home, func(d *issueDocument) {
+	if home == 0 {
+		if err := s.store.editSpread(func(doc *spreadDocument) {
+			for i, result := range stood {
+				doc.bind(drafts[i].originKey(), result.Issue.Number)
+			}
+		}); err != nil {
+			return nil, err
+		}
+	} else if err := s.store.edit(home, func(d *issueDocument) {
 		if d.Filed == nil {
 			d.Filed = make(map[int]map[string]int)
 		}
@@ -494,6 +528,10 @@ func (s *Kindling) commentDraft(ctx context.Context, home, source int, d draft, 
 		return err
 	}
 	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n", source, neutralise(oneLine(d.Title, 200)))
+	if home == 0 {
+		home = on.Number
+		body = fmt.Sprintf("**A repository review draft repeats this issue:** %s\n\n", neutralise(oneLine(d.Title, 200)))
+	}
 	if d.Workflow != nil {
 		body += d.Workflow.Markdown()
 	}

@@ -47,6 +47,7 @@ type Kindling struct {
 	// mainHandled is the default-branch head whose failure has an issue. Only
 	// the resync loop reads or writes it.
 	mainHandled string
+	windowBusy  bool // repository review job in flight, guarded by mu
 	tracker     *tracker.Server
 
 	queue *queue
@@ -445,10 +446,15 @@ func (s *Kindling) Run(ctx context.Context) error {
 		}
 	}()
 
-	go s.resyncLoop(loop)
+	go s.resyncLoop(loop, ctx)
 	for {
 		n, ok := s.queue.get(loop)
 		if !ok {
+			// Close admission under the same lock as the repository job's
+			// WaitGroup.Add, including when a hard stop bypasses Drain.
+			s.mu.Lock()
+			s.draining = true
+			s.mu.Unlock()
 			err := s.finish(ctx)
 			if err == nil && ctx.Err() == nil {
 				s.rebuildAfterDrain(ctx)
