@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/gitdiff"
 )
 
 // A deletion in another hunk must not offset a new test, and newly added or
@@ -16,7 +18,11 @@ func TestWindowTestEdits(t *testing.T) {
 		filePatch("blank_test.go", "@@ -1 +1 @@\n- \n+\t\n") +
 		"diff --git a/added_test.go b/added_test.go\n--- /dev/null\n+++ b/added_test.go\n@@ -0,0 +1 @@\n+new\n" +
 		"diff --git a/removed_test.go b/removed_test.go\n--- a/removed_test.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
-	if got := testEdits(patch, testClass); !slices.Equal(got, []string{"replacement_test.go"}) {
+	var hunks []*residualHunk
+	for h := range gitdiff.Hunks(patch) {
+		hunks = append(hunks, newResidualHunk(h))
+	}
+	if got := testEdits(hunks, testClass); !slices.Equal(got, []string{"replacement_test.go"}) {
 		t.Fatalf("test edit proxy = %v", got)
 	}
 }
@@ -62,6 +68,13 @@ func TestWindowEvidenceBounds(t *testing.T) {
 	patch := filePatch("1.go", hunk) +
 		filePatch("2.go", "@@ -1 +1 @@\n-short\n+"+strings.Repeat("\\界", evidenceBytes)+"\n")
 	git := func(args ...string) ([]byte, error) {
+		if args[0] == "diff-tree" {
+			var raw strings.Builder
+			for _, p := range paths {
+				fmt.Fprintf(&raw, ":100644 100644 old new M\x00%s\x00", p.Path)
+			}
+			return []byte(raw.String()), nil
+		}
 		if args[0] != "diff" {
 			t.Fatalf("unexpected command %v", args)
 		}

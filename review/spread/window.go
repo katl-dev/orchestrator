@@ -5,8 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/katl-dev/orchestrator/gitdiff"
 )
 
 // Cost records coverage independently for each measure. RecordedDollars can
@@ -23,9 +21,21 @@ type Cost struct {
 type Change struct {
 	Commit, Parent string
 	PR             int
+	// Paths retains the complete diff's path list, including movement.
 	Paths          []ChangedPath
+	RemainingPaths []ChangedPath
+	Structure      Structure
 	TestEdits      []string
 	Cost           Cost
+}
+
+// A Change assembled without a tree read has only ordinary changed paths.
+// A read with no remaining edits instead supplies a non-nil empty slice.
+func (c Change) remainingPaths() []ChangedPath {
+	if c.RemainingPaths == nil {
+		return c.Paths
+	}
+	return c.RemainingPaths
 }
 
 // ReadWindow reads exactly size first-parent steps ending at a pinned commit.
@@ -46,17 +56,12 @@ func ReadWindow(git func(...string) ([]byte, error), end string, size int, class
 			break
 		}
 		change := Change{Commit: fields[0], Parent: fields[1]}
-		change.Paths, err = ChangedPaths(git, change.Parent, change.Commit, classify)
+		facts, err := readTreeChange(git, change.Parent, change.Commit, classify)
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(change.Paths, func(p ChangedPath) bool { return p.Class == Tests }) {
-			patch, err := gitdiff.Patch(git, change.Parent, change.Commit)
-			if err != nil {
-				return nil, err
-			}
-			change.TestEdits = testEdits(patch, classify)
-		}
+		change.Paths, change.RemainingPaths, change.Structure = facts.paths, facts.remaining, facts.structure
+		change.TestEdits = testEdits(facts.hunks, classify)
 		changes = append(changes, change)
 	}
 	if len(changes) != size {
@@ -67,22 +72,22 @@ func ReadWindow(git func(...string) ([]byte, error), end string, size int, class
 }
 
 // testEdits is a maintenance proxy only. It cannot count test declarations.
-func testEdits(patch string, classify func(string) Class) []string {
+func testEdits(hunks []*residualHunk, classify func(string) Class) []string {
 	type counts struct {
 		deleted int
 		grows   bool
 	}
 	edits := map[string]counts{}
-	for h := range gitdiff.Hunks(patch) {
-		if h.Old.Path == "" || h.Old.Path != h.New.Path || classify(h.New.Path) != Tests {
+	for _, h := range hunks {
+		if h.Old.Path == "" || h.New.Path == "" || classify(h.New.Path) != Tests {
 			continue
 		}
 		added, deleted := 0, 0
-		for _, line := range h.Lines {
-			if strings.TrimSpace(line[1:]) == "" {
+		for _, line := range h.lines {
+			if line.removed || strings.TrimSpace(line.text) == "" {
 				continue
 			}
-			switch line[0] {
+			switch line.side {
 			case '+':
 				added++
 			case '-':
@@ -170,24 +175,25 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 		counts[class] = make([]int, len(changes))
 	}
 	for i, change := range changes {
-		counts[Total][i] = len(change.Paths)
+		paths := change.remainingPaths()
+		counts[Total][i] = len(paths)
 		counts[Maintenance][i] = len(change.TestEdits)
 		for _, path := range change.TestEdits {
 			key := Key{Measure: TestMaintenance, Path: path}
 			w.support[key] = append(w.support[key], i)
 		}
-		for _, path := range change.Paths {
+		for _, path := range paths {
 			counts[path.Class][i]++
 			if path.Class == Other {
 				continue
 			}
 			key := Key{Measure: Hot, Path: path.Path}
 			w.support[key] = append(w.support[key], i)
-			if len(change.Paths) > settings.PairFiles {
+			if len(paths) > settings.PairFiles {
 				continue
 			}
 			w.pairBase[path.Path]++
-			for _, companion := range change.Paths {
+			for _, companion := range paths {
 				if path.Path != companion.Path {
 					key := Key{Measure: Together, Path: path.Path, Companion: companion.Path}
 					w.support[key] = append(w.support[key], i)
@@ -333,7 +339,7 @@ func (w Window) Companions() map[string][]Signal {
 // evidencePaths selects the implicated paths in lexical order.
 func evidencePaths(key Key, change Change) []string {
 	paths := map[string]bool{}
-	for _, p := range change.Paths {
+	for _, p := range change.remainingPaths() {
 		if key.Measure == Wide && (key.Class == Total || key.Class == p.Class) ||
 			p.Path == key.Path || p.Path == key.Companion {
 			paths[p.Path] = true

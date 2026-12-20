@@ -3,8 +3,6 @@ package spread
 import (
 	"fmt"
 	"slices"
-
-	"github.com/katl-dev/orchestrator/gitdiff"
 )
 
 const maxEvidenceLines = 20
@@ -34,14 +32,20 @@ type WindowEvidence struct {
 
 // excerpt takes leading lines from both sides when they exist. A long
 // deletion run must not consume all the room for the replacement.
-func excerpt(h gitdiff.Hunk) (lines []string, total int) {
+func excerpt(h *residualHunk) (lines []string, total int) {
+	if h == nil {
+		return nil, 0
+	}
 	var before, after []string
-	for _, line := range h.Lines {
-		switch line[0] {
+	for _, line := range h.lines {
+		if line.removed {
+			continue
+		}
+		switch line.side {
 		case '-':
-			before = append(before, line)
+			before = append(before, "-"+line.text)
 		case '+':
-			after = append(after, line)
+			after = append(after, "+"+line.text)
 		}
 	}
 	oldCount := min(len(before), max(maxEvidenceLines/2, maxEvidenceLines-len(after)))
@@ -84,17 +88,18 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 			change := w.Changes[index]
 			paths := evidencePaths(signal.Key, change)
 			paths = paths[:min(maxSites, len(paths))]
-			patch, err := gitdiff.Patch(git, change.Parent, change.Commit)
+			classes := map[string]Class{}
+			for _, p := range change.Paths {
+				classes[p.Path] = p.Class
+			}
+			facts, err := readTreeChange(git, change.Parent, change.Commit, func(p string) Class { return classes[p] })
 			if err != nil {
 				return nil, err
 			}
-			hunks := map[string]gitdiff.Hunk{}
-			for h := range gitdiff.Hunks(patch) {
-				path := h.New.Path
-				if path == "" {
-					path = h.Old.Path
-				}
-				if slices.Contains(paths, path) {
+			hunks := map[string]*residualHunk{}
+			for _, h := range facts.hunks {
+				path := h.path()
+				if slices.Contains(paths, path) && slices.ContainsFunc(h.lines, func(l *changedLine) bool { return !l.removed }) {
 					if _, exists := hunks[path]; !exists {
 						hunks[path] = h
 					}
@@ -103,7 +108,10 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 			for _, path := range paths {
 				h, ok := hunks[path]
 				lines, total := excerpt(h)
-				p := PathEvidence{Path: path, OldLine: h.Old.Line, NewLine: h.New.Line, Unavailable: !ok, OmittedLines: total}
+				p := PathEvidence{Path: path, Unavailable: !ok, OmittedLines: total}
+				if ok {
+					p.OldLine, p.NewLine = h.Old.Line, h.New.Line
+				}
 				if !budget.admit(p) {
 					break
 				}

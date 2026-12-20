@@ -63,8 +63,10 @@ func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, setting
 	if err != nil {
 		return spread.Window{}, err
 	}
-	// Read all pages, including PRs older than the window that claimed an
-	// earlier portion of a reopened issue's ledger.
+	// Attribute costs to every pinned step, including those whose shared
+	// spread classification leaves no edits. Read all pages, including PRs
+	// older than the window that claimed an earlier portion of a reopened
+	// issue's ledger.
 	prs, err := s.gh.MergedPRs(ctx)
 	if err != nil {
 		return spread.Window{}, err
