@@ -32,7 +32,7 @@ func TestMeasureMergedWork(t *testing.T) {
 	}
 }
 
-// Reject a walk through branch commits, rename inference, text-only counts,
+// Reject a walk through branch commits, counting a pure rename as edits, text-only counts,
 // omission of zeroes, symmetric coupling, and allowing large changes into
 // either side of the directional fraction.
 func TestSpreadHistoryWindow(t *testing.T) {
@@ -102,11 +102,11 @@ func TestSpreadHistoryWindow(t *testing.T) {
 		t.Fatalf("rename and binary paths = %+v", renamed)
 	}
 	for class, want := range map[spread.Class]spread.Distribution{
-		spread.Total:       {Counts: []int{4, 3, 1, 3, 1, 1, 5, 6, 0, 1}, Median: 1, P90: 5},
+		spread.Total:       {Counts: []int{4, 3, 1, 1, 1, 1, 5, 6, 0, 1}, Median: 1, P90: 5},
 		spread.Code:        {Counts: []int{1, 1, 0, 0, 0, 0, 1, 1, 0, 0}, Median: 0, P90: 1},
 		spread.Tests:       {Counts: []int{1, 0, 0, 0, 1, 1, 0, 0, 0, 0}, Median: 0, P90: 1},
 		spread.Docs:        {Counts: []int{1, 1, 1, 0, 0, 0, 0, 1, 0, 1}, Median: 0, P90: 1},
-		spread.Other:       {Counts: []int{1, 1, 0, 3, 0, 0, 4, 4, 0, 0}, Median: 0, P90: 4},
+		spread.Other:       {Counts: []int{1, 1, 0, 1, 0, 0, 4, 4, 0, 0}, Median: 0, P90: 4},
 		spread.Maintenance: {Counts: []int{1, 0, 0, 0, 1, 0, 0, 0, 0, 0}, Median: 0, P90: 1},
 	} {
 		got := w.Files[class]

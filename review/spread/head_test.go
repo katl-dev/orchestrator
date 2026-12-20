@@ -32,7 +32,11 @@ func fakeGit(t *testing.T, paths []string, patch string) func(...string) ([]byte
 				t.Fatalf("must compare from merge base: %q", args)
 			}
 			if args[0] == "diff-tree" {
-				return []byte(strings.Join(paths, "\x00") + "\x00"), nil
+				var raw strings.Builder
+				for _, path := range paths {
+					fmt.Fprintf(&raw, ":100644 100644 old new M\x00%s\x00", path)
+				}
+				return []byte(raw.String()), nil
 			}
 			if !slices.Contains(args, "--no-renames") || slices.Contains(args, "--text") {
 				t.Fatalf("patch must preserve binary changes and not infer renames: %q", args)
@@ -359,6 +363,7 @@ func TestChangedPathsFromGit(t *testing.T) {
 	}
 	write("rename.go", "old\n")
 	write("binary.go", "\x00old")
+	write("mode.go", "unchanged\n")
 	run("add", ".")
 	run("commit", "-qm", "base")
 	baseOut, err := git("rev-parse", "HEAD")
@@ -371,6 +376,9 @@ func TestChangedPathsFromGit(t *testing.T) {
 		write(p, "before(new)\n")
 	}
 	write("binary.go", "\x00new")
+	if err := os.Chmod(filepath.Join(dir, "mode.go"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	run("add", ".")
 	run("commit", "-qm", "head")
 	got, err := MeasureHead(git, base, "HEAD", testClass, Defaults())
@@ -382,6 +390,7 @@ func TestChangedPathsFromGit(t *testing.T) {
 		{"b.go", Code},
 		{"binary.go", Code},
 		{"c.go", Code},
+		{"mode.go", Code},
 		{"rename.go", Code},
 		{"renamed.go", Code},
 		{"space name.go", Code},
@@ -391,6 +400,9 @@ func TestChangedPathsFromGit(t *testing.T) {
 	}
 	if !slices.Equal(got.Candidates[0].Paths, []string{"a.go", "b.go", "c.go", "space name.go"}) {
 		t.Fatalf("candidate paths = %q", got.Candidates[0].Paths)
+	}
+	if !slices.Equal(changedNames(got.RemainingPaths), []string{"a.go", "b.go", "binary.go", "c.go", "mode.go", "space name.go"}) {
+		t.Fatalf("remaining paths = %+v", got.RemainingPaths)
 	}
 }
 

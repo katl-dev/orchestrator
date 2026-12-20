@@ -32,3 +32,9 @@ func patch(git func(...string) ([]byte, error), text bool, from, to string, path
 	}
 	return string(out), nil
 }
+
+// BlobPatch compares two pinned blobs directly, with the same options as
+// Patch. Its hunk paths are object IDs; callers supply the tree paths.
+func BlobPatch(git func(...string) ([]byte, error), oldBlob, newBlob string) (string, error) {
+	return Patch(git, oldBlob, newBlob)
+}

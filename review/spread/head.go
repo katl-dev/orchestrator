@@ -48,7 +48,11 @@ type Candidate struct {
 }
 
 type Head struct {
+	// Paths is the complete changed path list. RemainingPaths has the paths
+	// with residual edits after applying Structure.
 	Paths             []ChangedPath
+	RemainingPaths    []ChangedPath
+	Structure         Structure
 	Candidates        []Candidate
 	OmittedCandidates int
 }
@@ -75,30 +79,29 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		return Head{}, err
 	}
 	from := strings.TrimSpace(string(mergeBase))
-	paths, err := ChangedPaths(git, from, head, classify)
+	change, err := readTreeChange(git, from, head, classify)
 	if err != nil {
 		return Head{}, err
 	}
 	eligible := map[string]bool{}
-	for _, path := range paths {
+	for _, path := range change.remaining {
 		if path.Class == Code || path.Class == Tests {
 			eligible[path.Path] = true
 		}
 	}
-	result := Head{Paths: paths}
+	result := Head{Paths: change.paths, RemainingPaths: change.remaining, Structure: change.structure}
 	if len(eligible) < settings.RepeatFiles {
 		return result, nil
 	}
-	patch, err := gitdiff.Patch(git, from, head)
-	if err != nil {
-		return Head{}, err
-	}
 	groups := map[Edit]map[string]Site{}
-	for hunk := range gitdiff.Hunks(patch) {
-		if hunk.Old.Path != hunk.New.Path || !eligible[hunk.New.Path] {
+	for _, hunk := range change.hunks {
+		if hunk.Old.Path == "" || !eligible[hunk.New.Path] {
 			continue
 		}
-		for site := range pairedLines(hunk) {
+		for site := range pairedLines(hunk.Hunk) {
+			if hunk.old[site.OldLine].removed || hunk.new[site.NewLine].removed {
+				continue
+			}
 			edit, ok := replacement(site.Before, site.After)
 			if !ok {
 				continue

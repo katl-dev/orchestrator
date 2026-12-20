@@ -75,6 +75,26 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	scorer := issues.NewScorer(corpus)
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## Repeated edits (threshold %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, o.spreadHead.OmittedCandidates)
+	structure := o.spreadHead.Structure
+	if len(structure.Moves)+len(structure.Splits)+len(structure.NameEdits) > 0 {
+		fmt.Fprintf(&b, "Spread uses %d remaining paths out of %d changed paths. Structural work includes %d moves, %d splits and %d paths with name substitutions.\n", len(o.spreadHead.RemainingPaths), len(o.spreadHead.Paths), len(structure.Moves), len(structure.Splits), len(structure.NameEdits))
+		// The complete records remain in the measurement. Only show a few
+		// examples here so the context cannot crowd out the actual candidates.
+		const examples = 3
+		for _, move := range structure.Moves[:min(examples, len(structure.Moves))] {
+			fmt.Fprintf(&b, "Move %q -> %q\n", truncateBytes(move.From, 128), truncateBytes(move.To, 128))
+		}
+		for _, split := range structure.Splits[:min(examples, len(structure.Splits))] {
+			fmt.Fprintf(&b, "Split %q into %d new paths, including", truncateBytes(split.Source, 128), len(split.Destinations))
+			for _, dest := range split.Destinations[:min(examples, len(split.Destinations))] {
+				fmt.Fprintf(&b, " %q", truncateBytes(dest, 128))
+			}
+			b.WriteByte('\n')
+		}
+		for _, edit := range structure.NameEdits[:min(examples, len(structure.NameEdits))] {
+			fmt.Fprintf(&b, "Name substitutions in %q (%d lines)\n", truncateBytes(edit.Path, 128), edit.Lines)
+		}
+	}
 	var evidence []spread.Evidence
 	for _, c := range o.spreadHead.Candidates {
 		fmt.Fprintf(&b, "\nSpread candidate %d, identifier %s, %d paths (%d sites omitted). Edit %q -> %q\n", c.Number, c.ID, c.FileCount, c.OmittedSites, truncateBytes(c.Edit.Before, 1024), truncateBytes(c.Edit.After, 1024))
