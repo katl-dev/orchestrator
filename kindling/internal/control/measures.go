@@ -150,7 +150,7 @@ func mergeCost(ledger Ledger, previous, merged time.Time) spread.Cost {
 		attempts++
 		result.RecordedDollars += a.Cost
 		unknown := a.Outcome == outcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
-		inexact := unknown
+		inexact := unknown || a.CostUnverified
 		for _, usage := range a.Usage {
 			inexact = inexact || usage.FallbackModel != ""
 		}

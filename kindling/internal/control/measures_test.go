@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -257,5 +258,78 @@ func TestSpreadCostCoverage(t *testing.T) {
 	c = mergeCost(Ledger{Attempts: []Attempt{attempt}}, time.Time{}, start.Add(time.Hour))
 	if c.Dollars != nil || c.RecordedDollars != 6 || c.InexactAttempts != 1 {
 		t.Fatalf("partial observation = %+v", c)
+	}
+}
+
+// Reject treating spend without completeness evidence as exact, losing the
+// uncertainty on a ledger rewrite, or treating a known interruption as complete.
+func TestSpreadLegacyCostCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		raw   string
+		known bool
+	}{
+		{
+			name: "unverified",
+			raw: `{"role":"implementer","outcome":"done","rounds":1,"cost":4,
+				"started":"2026-12-01T00:00:00Z","usage":[{"tokens":{"model":"m","input":100}}]}`,
+			known: true,
+		},
+		{
+			name: "switch interrupted",
+			raw: `{"role":"implementer","outcome":"done","rounds":1,"cost":4,
+				"started":"2026-12-01T00:00:00Z","usage":[{"tokens":{"model":"m","input":100}}],
+				"switch_interrupted":true}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(a Attempt) {
+				t.Helper()
+				c := mergeCost(Ledger{Attempts: []Attempt{a}}, time.Time{}, a.Started.Add(time.Hour))
+				if c.RecordedDollars != 4 || c.InexactAttempts != 1 {
+					t.Fatalf("legacy spend = %+v", c)
+				}
+				if tc.known {
+					if c.Dollars == nil || *c.Dollars != 4 {
+						t.Fatalf("legacy recorded cost = %+v", c)
+					}
+				} else if c.Dollars != nil {
+					t.Fatalf("legacy interrupted cost = %g, want unknown", *c.Dollars)
+				}
+			}
+			var a Attempt
+			if err := json.Unmarshal([]byte(tc.raw), &a); err != nil {
+				t.Fatal(err)
+			}
+			check(a)
+			data, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rewritten Attempt
+			if err := json.Unmarshal(data, &rewritten); err != nil {
+				t.Fatal(err)
+			}
+			check(rewritten)
+		})
+	}
+}
+
+// Reject omitting explicit completeness evidence for a new, complete attempt.
+func TestSpreadCompleteCostCoverageAfterRewrite(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	a := Attempt{Role: config.RoleImplementer, Started: start, Outcome: outcomeDone, Rounds: 1}
+	a.addRun(agentRun{cost: 4, usage: []modelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}})
+	data, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rewritten Attempt
+	if err := json.Unmarshal(data, &rewritten); err != nil {
+		t.Fatal(err)
+	}
+	c := mergeCost(Ledger{Attempts: []Attempt{rewritten}}, time.Time{}, start.Add(time.Hour))
+	if c.Dollars == nil || *c.Dollars != 4 || c.RecordedDollars != 4 || c.InexactAttempts != 0 {
+		t.Fatalf("complete observation = %+v", c)
 	}
 }

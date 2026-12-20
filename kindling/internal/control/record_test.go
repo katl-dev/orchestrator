@@ -211,6 +211,9 @@ func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {
 	if _, present := raw.Ledger.Attempts[0]["usage"]; present {
 		t.Errorf("legacy row acquired a usage field: %s", raw.Ledger.Attempts[0]["usage"])
 	}
+	if string(raw.Ledger.Attempts[0]["cost_unverified"]) != "true" {
+		t.Errorf("legacy row lost its cost uncertainty: %s", data)
+	}
 	rewritten := f.document().Ledger
 	if !slices.Equal(rewritten.sessionBaseline("s1"), wantBaseline) || rewritten.totalSpend() != 12.5 {
 		t.Errorf("rewritten ledger = %+v", rewritten)
