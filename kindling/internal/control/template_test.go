@@ -371,7 +371,7 @@ func refusingRounds(t *testing.T, results ...string) (rounds, *int) {
 	t.Helper()
 	var turns int
 	return rounds{
-		max: 1, role: config.RoleImplementer, canResume: true, refusalRound: true,
+		max: 1, role: config.RoleImplementer, canResume: func(string) bool { return true }, refusalRound: true,
 		decode: func(raw json.RawMessage) (implementerResult, []string) {
 			return decodeImplementer(implementerTemplate(t), raw, nil)
 		},

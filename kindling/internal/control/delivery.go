@@ -272,7 +272,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return runDesignFix()
 		},
 		giveUp:    func() string { return fixerFailure },
-		canResume: s.canResume(d.profile),
+		canResume: s.canResume,
 	}
 	limit := s.config().Limits.AuthorFollowUps
 	if o.design() {
