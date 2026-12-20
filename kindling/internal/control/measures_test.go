@@ -1,9 +1,17 @@
 package control
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // A resumed fix spends rounds and can pass its first check without starting
@@ -20,5 +28,234 @@ func TestMeasureMergedWork(t *testing.T) {
 	want := Measures{Merged: 1, Cost: 6, ReachedCheck: 2, PassedFirst: 1, Rounds: 3, FreshStarts: 1}
 	if got != want {
 		t.Errorf("measures = %+v, want %+v", got, want)
+	}
+}
+
+// Reject a walk through branch commits, rename inference, text-only counts,
+// omission of zeroes, symmetric coupling, and allowing large changes into
+// either side of the directional fraction.
+func TestSpreadHistoryWindow(t *testing.T) {
+	f := newFixture(t)
+	r := f.repo
+	r.commit("main", map[string]string{
+		"config.go": "a\n", "manual.md": "a\n", "example.toml": "a\n",
+		"case_test.go": "case A\n", "old.txt": "rename me\n",
+	}, "setup")
+	r.commit("squash", map[string]string{"config.go": "b\n", "manual.md": "b\n"}, "part one")
+	r.commit("squash", map[string]string{"example.toml": "b\n", "case_test.go": "case B\n"}, "part two")
+	r.run(r.origin, "merge", "--squash", "squash")
+	r.run(r.origin, "commit", "-qm", "squash")
+	squash := r.run(r.origin, "rev-parse", "HEAD")
+	r.commit("branch", map[string]string{"config.go": "c\n"}, "part one")
+	r.commit("branch", map[string]string{"manual.md": "c\n", "example.toml": "c\n"}, "part two")
+	r.run(r.origin, "merge", "--no-ff", "-qm", "branch merge", "branch")
+	merge := r.run(r.origin, "rev-parse", "HEAD")
+	r.commit("main", map[string]string{"manual.md": "d\n"}, "manual alone")
+	r.run(r.origin, "mv", "old.txt", "new.txt")
+	if err := os.WriteFile(filepath.Join(r.origin, "binary"), []byte{0, 1, 2}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.run(r.origin, "add", "-A")
+	r.run(r.origin, "commit", "-qm", "rename and binary")
+	r.commit("main", map[string]string{"case_test.go": "case C\n"}, "replace test")
+	r.commit("main", map[string]string{"case_test.go": "case C\ncase D\n"}, "add test")
+	r.commit("main", map[string]string{
+		"config.go": "d\n", "a": "a", "b": "b", "c": "c", "d": "d",
+	}, "large change without companion")
+	r.commit("main", map[string]string{
+		"config.go": "e\n", "manual.md": "e\n", "example.toml": "e\n",
+		"a": "aa", "b": "bb", "c": "cc",
+	}, "large change with companion")
+	r.run(r.origin, "commit", "--allow-empty", "-qm", "empty step")
+	end := r.commit("main", map[string]string{"manual.md": "f\n"}, "manual alone again")
+	r.fetch()
+
+	settings := spread.Defaults()
+	settings.Window, settings.Stride = 10, 1
+	settings.PairFiles, settings.TogetherCount, settings.TestCount = 4, 2, 2
+	settings.TotalP90, settings.CodeP90, settings.TestsP90, settings.DocsP90 = 5, 1, 1, 1
+	f.s.config().Spread = settings
+	f.s.config().Architecture = config.Architecture{
+		Code: []string{"**/*.go"}, Tests: []string{"**/*_test.go"}, Docs: []string{"**/*.md"},
+	}
+	f.edit(func(st *ghState) {
+		p := github.PR{Number: 70, State: "closed", MergedAt: new("2026-12-01T00:00:00Z"), MergeCommitSHA: squash}
+		p.Head.Ref, p.Base.Ref = branchName(7), "main"
+		st.OtherPRs = []github.PR{p}
+	})
+	git := func(args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return r.ws.gitOutput(ctx, r.ws.mirror(), "", nil, args...)
+	}
+	w, err := f.s.measureHistory(context.Background(), end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := w.Changes
+	if changes[0].Commit != squash || changes[0].PR != 70 || changes[1].Commit != merge || changes[9].Commit != end {
+		t.Fatalf("wrong first-parent steps: %+v", changes)
+	}
+	renamed := changes[3].Paths
+	if !slices.Equal(renamed, []spread.ChangedPath{{Path: "binary", Class: spread.Other}, {Path: "new.txt", Class: spread.Other}, {Path: "old.txt", Class: spread.Other}}) {
+		t.Fatalf("rename and binary paths = %+v", renamed)
+	}
+	for class, want := range map[spread.Class]spread.Distribution{
+		spread.Total:       {Counts: []int{4, 3, 1, 3, 1, 1, 5, 6, 0, 1}, Median: 1, P90: 5},
+		spread.Code:        {Counts: []int{1, 1, 0, 0, 0, 0, 1, 1, 0, 0}, Median: 0, P90: 1},
+		spread.Tests:       {Counts: []int{1, 0, 0, 0, 1, 1, 0, 0, 0, 0}, Median: 0, P90: 1},
+		spread.Docs:        {Counts: []int{1, 1, 1, 0, 0, 0, 0, 1, 0, 1}, Median: 0, P90: 1},
+		spread.Other:       {Counts: []int{1, 1, 0, 3, 0, 0, 4, 4, 0, 0}, Median: 0, P90: 4},
+		spread.Maintenance: {Counts: []int{1, 0, 0, 0, 1, 0, 0, 0, 0, 0}, Median: 0, P90: 1},
+	} {
+		got := w.Files[class]
+		if !slices.Equal(got.Counts, want.Counts) || got.Median != want.Median || got.P90 != want.P90 {
+			t.Errorf("%s distribution = %+v, want %+v", class, got, want)
+		}
+	}
+	find := func(key spread.Key) *spread.Signal {
+		for _, s := range w.Signals {
+			if s.Key == key {
+				return &s
+			}
+		}
+		return nil
+	}
+	pair := find(spread.Key{Measure: spread.Together, Path: "config.go", Companion: "manual.md"})
+	if pair == nil || pair.Count != 2 || pair.Denominator != 2 || !slices.Equal(pair.Support, []int{0, 1}) {
+		t.Fatalf("directional pair = %+v", pair)
+	}
+	if find(spread.Key{Measure: spread.Together, Path: "manual.md", Companion: "config.go"}) != nil {
+		t.Fatal("frequent manual incorrectly implies config change")
+	}
+	reverse := w.Observation(spread.Key{Measure: spread.Together, Path: "manual.md", Companion: "config.go"})
+	if reverse.Count != 2 || reverse.Denominator != 4 || reverse.Qualifies() {
+		t.Fatalf("below-floor reverse pair = %+v", reverse)
+	}
+	if companions := w.Companions()["config.go"]; len(companions) != 2 ||
+		companions[0].Key.Companion != "example.toml" || companions[1].Key.Companion != "manual.md" {
+		t.Fatalf("directional companions = %+v", companions)
+	}
+	hot := find(spread.Key{Measure: spread.Hot, Path: "manual.md"})
+	if hot == nil || hot.Count != 5 || hot.Denominator != 10 {
+		t.Fatalf("hot path = %+v", hot)
+	}
+	maint := find(spread.Key{Measure: spread.TestMaintenance, Path: "case_test.go"})
+	if maint == nil || !slices.Equal(maint.Support, []int{0, 4}) {
+		t.Fatalf("test maintenance = %+v", maint)
+	}
+	wide := find(spread.Key{Measure: spread.Wide, Class: spread.Total})
+	if wide == nil || !slices.Equal(wide.Support, []int{6, 7}) {
+		t.Fatalf("wide support = %+v", wide)
+	}
+	evidence, err := w.Evidence(git, []spread.Signal{*pair, *maint, *wide})
+	if err != nil || len(evidence) != 3 || evidence[0].Changes[0].Commit != merge ||
+		len(evidence[0].Changes[0].Paths) != 2 || evidence[0].Changes[0].Paths[0].Path != "config.go" {
+		t.Fatalf("evidence = %+v, %v", evidence, err)
+	}
+}
+
+// Reject process-local cost totals, attributing an older merge's attempts
+// again, treating zero-priced usage as missing, or treating unpriced work as zero.
+func TestSpreadMergeCostsFromStore(t *testing.T) {
+	dir := t.TempDir()
+	store := newIssueStore(dir)
+	if _, _, err := store.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
+	row := func(n int, role string, dollars float64) Attempt {
+		return Attempt{Role: role, Started: day(n), Outcome: outcomeDone, Cost: dollars}
+	}
+	old := row(1, config.RoleImplementer, 10)
+	old.Rounds = 3
+	author := row(3, config.RoleImplementer, 3)
+	author.Rounds, author.FixRounds = 4, new(2)
+	failed := row(4, config.RoleReviewer, 2)
+	failed.Outcome = outcomeFailed
+	// A persisted failure of preparation precedes the model launch. Counting
+	// it would add an attempt and make the known cost and rounds unknown.
+	prepare := row(3, config.RoleImplementer, 0)
+	prepare.Started = day(3).Add(-time.Hour)
+	prepare.Outcome, prepare.Detail = outcomeFailed, "prepare failed: dependency unavailable"
+	prepare.Resumed = true
+	unknown := row(6, config.RoleImplementer, 0)
+	unknown.Rounds = 2
+	unknown.Outcome, unknown.Detail = outcomeFailed, "prepare failed: model error"
+	later := row(8, config.RoleImplementer, 99)
+	zero := row(3, config.RoleImplementer, 0)
+	zero.FixRounds = new(0)
+	zero.Usage = []modelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
+	if err := store.edit(7, func(d *issueDocument) {
+		d.Ledger.Attempts = []Attempt{old, prepare, author, failed, unknown, later, row(3, roleKindling, 0)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.edit(8, func(d *issueDocument) {
+		d.Ledger.Attempts = []Attempt{zero}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.close(); err != nil {
+		t.Fatal(err)
+	}
+	store = newIssueStore(dir)
+	t.Cleanup(func() { _ = store.close() })
+	if err := store.connect(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.open("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	pr := func(number, issue, date int, sha string) github.PR {
+		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
+		p.Head.Ref, p.Base.Ref = branchName(issue), "main"
+		return p
+	}
+	changes := []spread.Change{{Commit: "second"}, {Commit: "direct"}, {Commit: "third"}, {Commit: "zero"}}
+	prs := []github.PR{pr(13, 7, 7, "third"), pr(10, 7, 2, "first"), pr(11, 7, 5, "second"), pr(12, 8, 5, "zero")}
+	if err := attributeHistory(changes, prs, "main", store); err != nil {
+		t.Fatal(err)
+	}
+	second := changes[0].Cost
+	if changes[0].PR != 11 || second.Dollars == nil || *second.Dollars != 5 || second.Attempts == nil || *second.Attempts != 2 ||
+		second.FixRounds == nil || *second.FixRounds != 2 {
+		t.Fatalf("second merge attribution = %+v", changes[0])
+	}
+	if changes[1].Cost.Dollars != nil || changes[1].Cost.Attempts != nil {
+		t.Fatalf("direct commit priced: %+v", changes[1])
+	}
+	third := changes[2].Cost
+	if third.Dollars != nil || third.Attempts == nil || *third.Attempts != 1 || third.FixRounds != nil || third.InexactAttempts != 1 {
+		t.Fatalf("unknown spend or legacy rounds treated as observed: %+v", third)
+	}
+	if changes[3].Cost.Dollars == nil || *changes[3].Cost.Dollars != 0 {
+		t.Fatalf("known zero lost: %+v", changes[3])
+	}
+	w := spread.Window{Changes: changes}
+	c := w.CompareCost(spread.Signal{Support: []int{0, 3}})
+	if c.Support.Dollars.Value == nil || *c.Support.Dollars.Value != 2.5 || c.Support.Dollars.Known != 2 ||
+		c.Rest.Dollars.Value != nil || c.Rest.Dollars.Total != 2 || c.Rest.InexactAttempts != 1 {
+		t.Fatalf("cost comparison = %+v", c)
+	}
+}
+
+// Partial observations retain their recorded spend, but cannot represent the
+// entire cost of the change. The applied fallback price remains an estimate.
+func TestSpreadCostCoverage(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	attempt := Attempt{Role: config.RoleImplementer, Started: start, Outcome: outcomeDone, Rounds: 1}
+	attempt.addRun(agentRun{
+		cost:  4,
+		usage: []modelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
+	})
+	c := mergeCost(Ledger{Attempts: []Attempt{attempt}}, time.Time{}, start.Add(time.Hour))
+	if c.Dollars == nil || *c.Dollars != 4 || c.InexactAttempts != 1 || c.FixRounds == nil || *c.FixRounds != 0 {
+		t.Fatalf("fallback-priced observation = %+v", c)
+	}
+	attempt.addRun(agentRun{cost: 2, usage: []modelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, costIncomplete: true})
+	c = mergeCost(Ledger{Attempts: []Attempt{attempt}}, time.Time{}, start.Add(time.Hour))
+	if c.Dollars != nil || c.RecordedDollars != 6 || c.InexactAttempts != 1 {
+		t.Fatalf("partial observation = %+v", c)
 	}
 }

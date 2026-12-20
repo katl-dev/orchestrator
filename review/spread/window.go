@@ -1,0 +1,344 @@
+package spread
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/gitdiff"
+)
+
+// Cost records coverage independently for each measure. RecordedDollars can
+// include partial or estimated charges even when Dollars is unknown.
+type Cost struct {
+	Dollars         *float64
+	RecordedDollars float64
+	Attempts        *int
+	FixRounds       *int
+	InexactAttempts int
+}
+
+// Change is one first-parent step, in chronological order within a window.
+type Change struct {
+	Commit, Parent string
+	PR             int
+	Paths          []ChangedPath
+	TestEdits      []string
+	Cost           Cost
+}
+
+// ReadWindow reads exactly size first-parent steps ending at a pinned commit.
+// The root has no first parent and is not an observation. A short or shallow
+// history cannot supply a full window.
+func ReadWindow(git func(...string) ([]byte, error), end string, size int, classify func(string) Class) ([]Change, error) {
+	if size < 1 {
+		return nil, fmt.Errorf("invalid window size %d", size)
+	}
+	out, err := git("rev-list", "--first-parent", "--parents", fmt.Sprintf("--max-count=%d", size), end)
+	if err != nil {
+		return nil, err
+	}
+	var changes []Change
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			break
+		}
+		change := Change{Commit: fields[0], Parent: fields[1]}
+		change.Paths, err = ChangedPaths(git, change.Parent, change.Commit, classify)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(change.Paths, func(p ChangedPath) bool { return p.Class == Tests }) {
+			patch, err := gitdiff.Patch(git, change.Parent, change.Commit)
+			if err != nil {
+				return nil, err
+			}
+			change.TestEdits = testEdits(patch, classify)
+		}
+		changes = append(changes, change)
+	}
+	if len(changes) != size {
+		return nil, fmt.Errorf("incomplete first-parent window at %s: %d of %d steps", end, len(changes), size)
+	}
+	slices.Reverse(changes)
+	return changes, nil
+}
+
+// testEdits is a maintenance proxy only. It cannot count test declarations.
+func testEdits(patch string, classify func(string) Class) []string {
+	type counts struct {
+		deleted int
+		grows   bool
+	}
+	edits := map[string]counts{}
+	for h := range gitdiff.Hunks(patch) {
+		if h.Old.Path == "" || h.Old.Path != h.New.Path || classify(h.New.Path) != Tests {
+			continue
+		}
+		added, deleted := 0, 0
+		for _, line := range h.Lines {
+			if strings.TrimSpace(line[1:]) == "" {
+				continue
+			}
+			switch line[0] {
+			case '+':
+				added++
+			case '-':
+				deleted++
+			}
+		}
+		c := edits[h.New.Path]
+		c.deleted += deleted
+		c.grows = c.grows || added > deleted
+		edits[h.New.Path] = c
+	}
+	var paths []string
+	for path, c := range edits {
+		if c.deleted > 0 && !c.grows {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// Total is the distribution of all paths. Maintenance counts the test proxy.
+const (
+	Total       Class = "total"
+	Maintenance Class = "test_edits"
+)
+
+type Distribution struct {
+	Counts      []int // aligned with Changes, including zeroes
+	Median, P90 int
+}
+
+func distribution(values []int) Distribution {
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	return Distribution{Counts: values, Median: sorted[(len(sorted)-1)/2], P90: sorted[len(sorted)-1-len(sorted)/10]}
+}
+
+type Measure string
+
+const (
+	Wide            Measure = "wide"
+	Hot             Measure = "hot"
+	Together        Measure = "together"
+	TestMaintenance Measure = "test_maintenance"
+)
+
+// Key distinguishes the directional pair Path -> Companion from its reverse.
+type Key struct {
+	Measure         Measure
+	Class           Class
+	Path, Companion string
+}
+
+type Signal struct {
+	Key                       Key
+	Count, Denominator        int
+	Threshold, CountThreshold int
+	Support                   []int // indices in chronological Changes
+}
+
+type Window struct {
+	Changes  []Change
+	Files    map[Class]Distribution
+	Signals  []Signal
+	settings Settings
+	support  map[Key][]int
+	pairBase map[string]int
+}
+
+// MeasureWindow computes structural signals independent of cost coverage.
+func MeasureWindow(changes []Change, settings Settings) (Window, error) {
+	if err := settings.Validate(); err != nil {
+		return Window{}, err
+	}
+	if len(changes) != settings.Window {
+		return Window{}, fmt.Errorf("window has %d changes, want %d", len(changes), settings.Window)
+	}
+	w := Window{
+		Changes: changes, Files: map[Class]Distribution{}, settings: settings,
+		support: map[Key][]int{}, pairBase: map[string]int{},
+	}
+	counts := map[Class][]int{}
+	for _, class := range []Class{Total, Code, Tests, Docs, Other, Maintenance} {
+		counts[class] = make([]int, len(changes))
+	}
+	for i, change := range changes {
+		counts[Total][i] = len(change.Paths)
+		counts[Maintenance][i] = len(change.TestEdits)
+		for _, path := range change.TestEdits {
+			key := Key{Measure: TestMaintenance, Path: path}
+			w.support[key] = append(w.support[key], i)
+		}
+		for _, path := range change.Paths {
+			counts[path.Class][i]++
+			if path.Class == Other {
+				continue
+			}
+			key := Key{Measure: Hot, Path: path.Path}
+			w.support[key] = append(w.support[key], i)
+			if len(change.Paths) > settings.PairFiles {
+				continue
+			}
+			w.pairBase[path.Path]++
+			for _, companion := range change.Paths {
+				if path.Path != companion.Path {
+					key := Key{Measure: Together, Path: path.Path, Companion: companion.Path}
+					w.support[key] = append(w.support[key], i)
+				}
+			}
+		}
+	}
+	for class, values := range counts {
+		w.Files[class] = distribution(values)
+	}
+	for _, class := range []Class{Total, Code, Tests, Docs} {
+		if s := w.Observation(Key{Measure: Wide, Class: class}); s.Qualifies() {
+			w.Signals = append(w.Signals, s)
+		}
+	}
+	for key := range w.support {
+		if s := w.Observation(key); s.Qualifies() {
+			w.Signals = append(w.Signals, s)
+		}
+	}
+	slices.SortFunc(w.Signals, func(a, b Signal) int {
+		return cmp.Or(cmp.Compare(a.Key.Measure, b.Key.Measure), cmp.Compare(a.Key.Class, b.Key.Class), cmp.Compare(a.Key.Path, b.Key.Path), cmp.Compare(a.Key.Companion, b.Key.Companion))
+	})
+	return w, nil
+}
+
+// Observation returns the value and exact support of a key even below its
+// floor. A quiet path has zero support, and a directional pair can have a
+// nonzero denominator without any joint changes.
+func (w Window) Observation(key Key) Signal {
+	s := Signal{Key: key, Support: w.support[key]}
+	s.Count = len(s.Support)
+	switch key.Measure {
+	case Wide:
+		s.Threshold = map[Class]int{
+			Total: w.settings.TotalP90, Code: w.settings.CodeP90,
+			Tests: w.settings.TestsP90, Docs: w.settings.DocsP90,
+		}[key.Class]
+		d := w.Files[key.Class]
+		s.Count = d.P90
+		for i, n := range d.Counts {
+			if n >= d.P90 {
+				s.Support = append(s.Support, i)
+			}
+		}
+	case Hot:
+		s.Threshold, s.Denominator = w.settings.HotPercent, len(w.Changes)
+	case Together:
+		s.Threshold, s.CountThreshold = w.settings.TogetherPercent, w.settings.TogetherCount
+		s.Denominator = w.pairBase[key.Path]
+	case TestMaintenance:
+		s.Threshold = w.settings.TestCount
+	}
+	return s
+}
+
+func (s Signal) Qualifies() bool {
+	if s.Threshold <= 0 {
+		return false
+	}
+	switch s.Key.Measure {
+	case Hot, Together:
+		return s.Count >= s.CountThreshold && qualifies(s.Count, s.Denominator, s.Threshold)
+	default:
+		return s.Count >= s.Threshold
+	}
+}
+
+func qualifies(count, total, percent int) bool {
+	return total > 0 && int64(count)*100 >= int64(total)*int64(percent)
+}
+
+type Median struct {
+	Value        *float64
+	Known, Total int
+}
+
+type CohortCost struct {
+	Dollars, Attempts, FixRounds Median
+	RecordedDollars              float64
+	InexactAttempts              int
+}
+
+type CostComparison struct {
+	Support, Rest CohortCost
+}
+
+// CompareCost compares supporting changes to all remaining changes.
+func (w Window) CompareCost(s Signal) CostComparison {
+	members := make(map[int]bool, len(s.Support))
+	for _, i := range s.Support {
+		members[i] = true
+	}
+	groups := map[bool][]Cost{}
+	for i, change := range w.Changes {
+		groups[members[i]] = append(groups[members[i]], change.Cost)
+	}
+	return CostComparison{Support: cohortCost(groups[true]), Rest: cohortCost(groups[false])}
+}
+
+func cohortCost(costs []Cost) CohortCost {
+	var dollars, attempts, fixes []float64
+	var result CohortCost
+	for _, c := range costs {
+		result.RecordedDollars += c.RecordedDollars
+		result.InexactAttempts += c.InexactAttempts
+		if c.Dollars != nil {
+			dollars = append(dollars, *c.Dollars)
+		}
+		if c.Attempts != nil {
+			attempts = append(attempts, float64(*c.Attempts))
+		}
+		if c.FixRounds != nil {
+			fixes = append(fixes, float64(*c.FixRounds))
+		}
+	}
+	result.Dollars = median(dollars, len(costs))
+	result.Attempts = median(attempts, len(costs))
+	result.FixRounds = median(fixes, len(costs))
+	return result
+}
+
+func median(values []float64, total int) Median {
+	m := Median{Known: len(values), Total: total}
+	if len(values) > 0 {
+		slices.Sort(values)
+		m.Value = new((values[(len(values)-1)/2] + values[len(values)/2]) / 2)
+	}
+	return m
+}
+
+// Companions groups qualifying pairs for display while retaining their own supports.
+func (w Window) Companions() map[string][]Signal {
+	pairs := map[string][]Signal{}
+	for _, s := range w.Signals {
+		if s.Key.Measure == Together {
+			pairs[s.Key.Path] = append(pairs[s.Key.Path], s)
+		}
+	}
+	return pairs
+}
+
+// evidencePaths selects the implicated paths in lexical order.
+func evidencePaths(key Key, change Change) []string {
+	paths := map[string]bool{}
+	for _, p := range change.Paths {
+		if key.Measure == Wide && (key.Class == Total || key.Class == p.Class) ||
+			p.Path == key.Path || p.Path == key.Companion {
+			paths[p.Path] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(paths))
+}

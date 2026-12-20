@@ -713,7 +713,8 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 	releaseSwitchChild(t, work)
 	f.s.jobs.Wait()
 	entry := assertSuspended(t, f, before)
-	if entry.Attempt.Rounds != 2 || entry.Attempt.Cost != 5 {
+	if entry.Attempt.Rounds != 2 || entry.Attempt.Cost != 5 ||
+		entry.Attempt.FixRounds == nil || *entry.Attempt.FixRounds != 1 {
 		t.Fatalf("suspended round or spend is wrong: %+v", entry.Attempt)
 	}
 
@@ -722,7 +723,8 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 	f.replanStep(actImplement)
 	got := f.document().Ledger.last()
 	if len(h.specs) != 2 || got == nil || got.Outcome != outcomeDone ||
-		got.Rounds != 2 || got.Cost != 5 || !got.Started.Equal(entry.Attempt.Started) {
+		got.Rounds != 2 || got.Cost != 5 || !got.Started.Equal(entry.Attempt.Started) ||
+		got.FixRounds == nil || *got.FixRounds != 1 {
 		t.Fatalf("resume made %d launches and settled %+v, want the original two rounds", len(h.specs), got)
 	}
 }

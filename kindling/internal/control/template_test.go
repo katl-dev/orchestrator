@@ -434,6 +434,9 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 	if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 2 || *turns != 2 {
 		t.Fatalf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 	}
+	if res.record.FixRounds == nil || *res.record.FixRounds != 0 {
+		t.Fatalf("result repair counted as a fix round: %+v", res.record)
+	}
 	if !strings.Contains(asked[1], "summary: required property is missing") || strings.Contains(asked[1], "The checks failed") {
 		t.Errorf("the second turn asked %q", asked[1])
 	}

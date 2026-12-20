@@ -156,7 +156,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			if len(d.conflicted) == 0 {
 				return s.appendAttempt(ctx, n, Attempt{
 					Role: o.authorRole(), Profile: d.profile, Outcome: outcomeFailed,
-					Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started, Resumed: d.resume != "",
+					Detail: prepareFailedPrefix + lastLines(report, 3), EnvID: env.ID, Started: started, Resumed: d.resume != "",
 				})
 			}
 			s.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(report, 3))
