@@ -419,6 +419,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 	if o.scoutReport == nil {
 		o.scoutReport = &scoutReport{}
 	}
+	rec.Candidates = len(o.scoutReport.Candidates)
 	rec.SpreadCandidates = o.spreadHead.Candidates
 	spreadText, evidence, err := s.spreadBrief(ctx, o)
 	if err != nil {

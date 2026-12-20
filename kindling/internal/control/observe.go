@@ -361,11 +361,10 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 				pending[timeKey(a.Started)] = a
 			}
 		case a.Role == config.RoleArchitecture && a.PlanStarted.Equal(scope):
-			if len(a.SpreadCandidates) > 0 && a.Outcome != outcomeMore && !a.archJudgment() && a.PR == o.pr.Number {
-				// The head's attempted combined judgment is unjudged. A new
-				// scout report or new repeated edit may still need review.
+			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != outcomeMore && !a.archJudgment() && a.PR == o.pr.Number {
+				// Spread is settled by the attempt. A pending scout report,
+				// however, keeps its usual retries until a valid judgment.
 				o.arch = a
-				clear(pending)
 			}
 			switch a.Outcome {
 			case outcomeMore:

@@ -247,8 +247,8 @@ type Attempt struct {
 	Resumed    bool                `json:"resumed,omitempty"`
 	Need       *Need               `json:"need,omitempty"`
 	Nit        bool                `json:"nit,omitempty"`
-	Refused    bool                `json:"refused,omitempty"` // failed because kindling refused the result, not because the harness broke
-	Candidates int                 `json:"candidates,omitempty"`
+	Refused    bool                `json:"refused,omitempty"`    // failed because kindling refused the result, not because the harness broke
+	Candidates int                 `json:"candidates,omitempty"` // scout candidates found or supplied to architecture
 	Instances  []Instance          `json:"instances,omitempty"`
 	Trigger    string              `json:"trigger,omitempty"`
 	Role       string              `json:"role"`
@@ -836,8 +836,8 @@ func harnessFailure(outcome string) bool {
 }
 
 // trailingHarnessFailures counts consecutive harness failures since the last
-// reset and reports whether all were architectural refusals. An operator stop
-// leaves the streak in force.
+// reset and reports whether all were architectural refusals or spread-only
+// failures. An operator stop leaves the streak in force.
 func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 	cur := l.current()
 	onlyArchRefusals = true
@@ -860,7 +860,8 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 			break
 		}
 		n++
-		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0)
+		// A mixed review still uses the duplicate review's harness-failure policy.
+		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0 && cur[i].Candidates == 0)
 	}
 	return n, n > 0 && onlyArchRefusals
 }
