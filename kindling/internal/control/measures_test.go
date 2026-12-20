@@ -157,7 +157,9 @@ func TestSpreadHistoryWindow(t *testing.T) {
 }
 
 // Reject process-local cost totals, attributing an older merge's attempts
-// again, treating zero-priced usage as missing, or treating unpriced work as zero.
+// again, letting a foreign or deleted head repository claim an issue's costs
+// or merge boundary, dropping its PR number, treating zero-priced usage as
+// missing, or treating unpriced work as zero.
 func TestSpreadMergeCostsFromStore(t *testing.T) {
 	dir := t.TempDir()
 	store := newIssueStore(dir)
@@ -211,11 +213,18 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	pr := func(number, issue, date int, sha string) github.PR {
 		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
 		p.Head.Ref, p.Base.Ref = branchName(issue), "main"
+		p.Head.Repo = new(struct {
+			FullName string `json:"full_name"`
+		}{FullName: "o/r"})
 		return p
 	}
-	changes := []spread.Change{{Commit: "second"}, {Commit: "direct"}, {Commit: "third"}, {Commit: "zero"}}
-	prs := []github.PR{pr(13, 7, 7, "third"), pr(10, 7, 2, "first"), pr(11, 7, 5, "second"), pr(12, 8, 5, "zero")}
-	if err := attributeHistory(changes, prs, "main", store); err != nil {
+	fork := pr(14, 7, 4, "fork")
+	fork.Head.Repo.FullName = "x/r"
+	deleted := pr(15, 7, 4, "deleted")
+	deleted.Head.Repo = nil
+	changes := []spread.Change{{Commit: "second"}, {Commit: "direct"}, {Commit: "third"}, {Commit: "zero"}, {Commit: "fork"}, {Commit: "deleted"}}
+	prs := []github.PR{pr(13, 7, 7, "third"), pr(10, 7, 2, "first"), fork, deleted, pr(11, 7, 5, "second"), pr(12, 8, 5, "zero")}
+	if err := attributeHistory(changes, prs, "main", "o/r", store); err != nil {
 		t.Fatal(err)
 	}
 	second := changes[0].Cost
@@ -233,10 +242,16 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	if changes[3].Cost.Dollars == nil || *changes[3].Cost.Dollars != 0 {
 		t.Fatalf("known zero lost: %+v", changes[3])
 	}
+	for i, pr := range []github.PR{fork, deleted} {
+		change := changes[i+4]
+		if change.PR != pr.Number || change.Cost != (spread.Cost{}) {
+			t.Errorf("foreign merge attribution = %+v, want PR %d and zero cost", change, pr.Number)
+		}
+	}
 	w := spread.Window{Changes: changes}
 	c := w.CompareCost(spread.Signal{Support: []int{0, 3}})
 	if c.Support.Dollars.Value == nil || *c.Support.Dollars.Value != 2.5 || c.Support.Dollars.Known != 2 ||
-		c.Rest.Dollars.Value != nil || c.Rest.Dollars.Total != 2 || c.Rest.InexactAttempts != 1 {
+		c.Rest.Dollars.Value != nil || c.Rest.Dollars.Total != 4 || c.Rest.InexactAttempts != 1 {
 		t.Fatalf("cost comparison = %+v", c)
 	}
 }
@@ -267,6 +282,7 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	pr := func(number, issue, date int, sha string) github.PR {
 		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
 		p.Head.Ref, p.Base.Ref = branchName(issue), "main"
+		defaultPRHeadRepo(&p)
 		return p
 	}
 	for _, order := range []string{"ascending", "descending"} {
@@ -277,7 +293,7 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 				slices.Reverse(prs)
 				slices.Reverse(changes)
 			}
-			if err := attributeHistory(changes, prs, "main", store); err != nil {
+			if err := attributeHistory(changes, prs, "main", "o/r", store); err != nil {
 				t.Fatal(err)
 			}
 			total := 0

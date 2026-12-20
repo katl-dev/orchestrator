@@ -32,6 +32,27 @@ func TestConflicts(t *testing.T) {
 	}
 }
 
+// Reject accepting any non-null head repository, or treating a deleted
+// repository as local. Repository names are case insensitive.
+func TestHeadIn(t *testing.T) {
+	for _, tt := range []struct {
+		headRepo string
+		want     bool
+	}{
+		{`{"full_name":"O/R"}`, true},
+		{`{"full_name":"x/r","fork":false}`, false},
+		{`null`, false},
+	} {
+		var pr PR
+		if err := json.Unmarshal([]byte(`{"head":{"repo":`+tt.headRepo+`}}`), &pr); err != nil {
+			t.Fatal(err)
+		}
+		if got := pr.HeadIn("o/r"); got != tt.want {
+			t.Errorf("head repo %s: HeadIn = %v, want %v", tt.headRepo, got, tt.want)
+		}
+	}
+}
+
 type roundTrip func(*http.Request) *http.Response
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -470,13 +491,14 @@ func TestSetIssueTypePatchesTheTypeAndReturnsTheAnswer(t *testing.T) {
 }
 
 // An old merge can have a newer updated time, so the first page alone cannot
-// establish the previous merge boundary of a reopened issue.
+// establish the previous merge boundary of a reopened issue. Foreign merges
+// also belong in the history, because their commits still have PR numbers.
 func TestMergedPRsPages(t *testing.T) {
 	calls := 0
 	c := newTestClient(t, func(r *http.Request) *http.Response {
 		calls++
 		if calls == 1 {
-			return jsonResponse(http.StatusOK, `[{"number":90,"head":{"ref":"kindling/issue-7"},"base":{"ref":"main"},"merge_commit_sha":"second","merged_at":"2026-12-02T00:00:00Z"},{"number":80,"merged_at":null}]`, http.Header{"Link": {`<https://api.github.com/repos/o/r/pulls?page=2>; rel="next"`}})
+			return jsonResponse(http.StatusOK, `[{"number":90,"head":{"ref":"kindling/issue-7","repo":{"full_name":"x/r","fork":true}},"base":{"ref":"main"},"merge_commit_sha":"second","merged_at":"2026-12-02T00:00:00Z"},{"number":80,"merged_at":null}]`, http.Header{"Link": {`<https://api.github.com/repos/o/r/pulls?page=2>; rel="next"`}})
 		}
 		if calls == 2 && r.URL.Query().Get("page") == "2" {
 			return jsonResponse(http.StatusOK, `[{"number":70,"head":{"ref":"kindling/issue-7"},"base":{"ref":"main"},"merge_commit_sha":"first","merged_at":"2026-11-15T00:00:00Z"}]`, nil)
