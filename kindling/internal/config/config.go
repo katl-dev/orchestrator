@@ -567,6 +567,20 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 			!meta.IsDefined("models", alias, "price", "cache_write") {
 			return fmt.Errorf("model %s has no price", alias)
 		}
+		for _, rate := range []struct {
+			key   string
+			value float64
+		}{
+			{"input", m.Price.Input},
+			{"output", m.Price.Output},
+			{"cache_read", m.Price.CacheRead},
+			{"cache_write", m.Price.CacheWrite},
+		} {
+			// Reject NaN as well as negative rates.
+			if !(rate.value >= 0) {
+				return fmt.Errorf("model %s: price.%s must be non-negative", alias, rate.key)
+			}
+		}
 	}
 	for _, role := range roles {
 		r, ok := c.Roles[role]

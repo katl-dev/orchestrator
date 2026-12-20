@@ -420,6 +420,39 @@ func TestExplicitZeroPriceLoads(t *testing.T) {
 	}
 }
 
+func TestInvalidModelPrice(t *testing.T) {
+	example, err := os.ReadFile("kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "kindling.toml")
+	for _, tt := range []struct {
+		name, price, field string
+	}{
+		{"negative input", "input = -1", "input"},
+		{"negative output", "output = -1", "output"},
+		{"negative cache read", "cache_read = -1", "cache_read"},
+		{"negative cache write", "cache_write = -1", "cache_write"},
+		{"nan input", "input = nan", "input"},
+		{"mixed rates", "input = 1, output = -1", "output"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			contents := string(example) + "\n[models.\"codex/neg\"]\nid = \"neg\"\nfamily = \"openai\"\nprice = { " + tt.price + " }\n"
+			if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want := "model codex/neg: price." + tt.field
+			if _, err := Load(path, caps); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("Load error = %v, want an error naming %s", err, want)
+			}
+		})
+	}
+}
+
 func TestValidateSettings(t *testing.T) {
 	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
