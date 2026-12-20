@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/controlplane/scope"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
@@ -27,6 +28,7 @@ import (
 const interval = time.Minute
 
 type issueSource interface {
+	OpenIssues() []github.Issue
 	Issue(context.Context, int) (github.Issue, error)
 	KnownIssue(context.Context, int) (github.Issue, error)
 	RefreshIssue(context.Context, int) (github.Issue, error)
@@ -309,12 +311,28 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		f.Hold = f.Hold || isActionNeeded(label)
 	}
 	f.Risky = hasRiskLabel(snapshot, riskLabel)
-	cfg, _, _ := r.store.Target()
-	priority := cfg.Priority.Rank(snapshot.FieldValues[cfg.Priority.Field])
-	f.P0 = priority > 0 && priority == cfg.Priority.TopRank()
 	if f.IssueClosed {
 		return f, nil
 	}
+	cfg, _, _ := r.store.Target()
+	open := r.issues.OpenIssues()
+	if !slices.ContainsFunc(open, func(issue github.Issue) bool { return issue.Number == item.Issue }) {
+		open = append(open, snapshot)
+	}
+	order := controlplane.OrderInput{
+		Open:        make([]controlplane.OrderIssue, 0, len(open)),
+		BlockedBy:   make(map[int][]int),
+		TopPriority: cfg.Priority.TopRank(),
+	}
+	repository := r.store.Identity().Repository
+	for _, issue := range open {
+		entry, blockers, _ := scope.OrderEntry(cfg, repository, issue)
+		order.Open = append(order.Open, entry)
+		if len(blockers) != 0 {
+			order.BlockedBy[issue.Number] = blockers
+		}
+	}
+	f.P0 = controlplane.EffectiveTop(order, item.Issue)
 	if err := r.readSteering(ctx, item.Issue, &f); err != nil {
 		return Facts{}, err
 	}
