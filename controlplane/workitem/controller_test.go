@@ -78,6 +78,7 @@ type fakeRepository struct {
 	createPullRequestErr            error
 	editPullRequestErr              error
 	afterCreatePullRequest          func()
+	afterEditPullRequest            func()
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
@@ -171,6 +172,9 @@ func (g *fakeRepository) EditPullRequest(_ context.Context, number int, title, b
 				title = strings.ToUpper(title)
 			}
 			g.prs[i].Title, g.prs[i].Body = title, body
+			if g.afterEditPullRequest != nil {
+				g.afterEditPullRequest()
+			}
 			return g.editPullRequestErr
 		}
 	}

@@ -76,14 +76,16 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		if err != nil || number == 0 {
 			return false, after, err
 		}
-		// The checkpoint identifies the object, but says nothing about its
-		// current title or body. Confirm them even after a recovered create.
+		// The checkpoint identifies the object. Confirm that its live text
+		// matches the validated rendering even after a recovered create.
 		pr, err = r.issues.RefreshPR(ctx, number)
 		if err != nil {
 			return false, 0, err
 		}
-	} else if pr.Title != title || pr.Body != body {
-		// A fresh branch read detects an edit whose response was lost.
+	}
+	if pr.Title != title || pr.Body != body {
+		// Comparing live text with the rendering detects a repeated edit,
+		// including one whose response was lost.
 		if err := r.repo.EditPullRequest(ctx, number, title, body); err != nil {
 			return false, 0, fmt.Errorf("edit pull request #%d: %w", number, err)
 		}
@@ -94,9 +96,11 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 			return false, 0, err
 		}
 	}
-	// Creation has its own durable checkpoint before recording text or settling.
-	// Record the stored text and settle even if GitHub normalized the write.
-	err = RecordPullRequestText(ctx, r.store, issue, number, pr.Title, pr.Body)
+	// Record only the validated rendering, once the live read-back matches it.
+	if pr.Title != title || pr.Body != body {
+		return false, interval, nil
+	}
+	err = RecordPullRequestText(ctx, r.store, issue, number, title, body)
 	return err == nil, 0, err
 }
 
