@@ -45,17 +45,8 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 	if r.budget == nil {
 		return nil
 	}
-	app, err := r.repo.AppAccountID(ctx)
-	if err != nil || app != pr.AuthorID {
-		return err
-	}
-	admitted, err := r.material.HeadAdmitted(ctx, key, Branch(issue), removal.Head)
+	admitted, err := r.removalAdmitted(ctx, key, issue, pr, removal.Head)
 	if err != nil || !admitted {
-		return err
-	}
-	cfg, _, _ := r.store.Target()
-	material, err := r.material.IssueMaterial(ctx, issue, cfg.Work.ReadyLabel)
-	if err != nil || !material.Admitted {
 		return err
 	}
 	var next int64 = 1

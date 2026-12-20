@@ -276,6 +276,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
 		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil
 		f.Removal.Judged = f.Removal.Real
+		f.Removal.Handover = latestRebaseHandover(merge, pr.Number, pr.HeadOID) != nil
 	}
 
 	read := r.issues.Issue
@@ -443,6 +444,9 @@ func nextGeneration(attempts []controlplane.AttemptRecord) int64 {
 }
 
 func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) (time.Duration, error) {
+	if attempt.Role == controlplane.RebaseRole {
+		return 0, r.settleRebaseAttempt(ctx, key, attempt)
+	}
 	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
 		return 0, r.settleRemovalAttempt(ctx, key, issue, pr, attempt)
 	}
@@ -605,13 +609,17 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		if err != nil {
 			return err
 		}
+		// Leave room in the sync reply for the lease's other fields.
+		limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief))
 		if removal := latestRealRemoval(merge, f.PR.Number, f.PR.Head); removal != nil {
-			// Leave room in the sync reply for the lease's other fields.
-			limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief))
 			if limit > 100 {
 				reason := evidencePrefix(removal.VerdictReason, limit/4)
 				job.Brief += "\n## Merge queue removal\n\n" + reason + "\n"
 				job.Brief += removal.jobEvidence(nil, nil, limit-len(reason)-32)
+			}
+		} else if removal := latestRebaseHandover(merge, f.PR.Number, f.PR.Head); removal != nil {
+			if attempt := findRemovalAttempt(f.Attempts, removal.RebaseGeneration, controlplane.RebaseRole, removal.Head); attempt != nil && limit > 0 {
+				job.Brief += rebaseBrief(*attempt, limit)
 			}
 		}
 	}
