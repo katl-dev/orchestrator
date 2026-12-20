@@ -154,6 +154,15 @@ func (c *Client) CreateComment(ctx context.Context, n int, body string) (int64, 
 	return result.ID, err
 }
 
+// UpdateComment rewrites the addressed comment. Repeating the same body is safe.
+//
+// Deliberate duplication: UpdateComment in kindling/internal/github/github.go
+// also rewrites a conversation comment. Share the write with a common REST transport.
+func (c *Client) UpdateComment(ctx context.Context, id int64, body string) error {
+	_, err := c.restJSON(ctx, http.MethodPatch, c.repoURL(fmt.Sprintf("/issues/comments/%d", id)), map[string]string{"body": body}, nil)
+	return err
+}
+
 // PRComments reads every conversation comment of a pull request.
 func (c *Client) PRComments(ctx context.Context, n int) ([]Comment, error) {
 	return c.conversation(ctx, n, true)

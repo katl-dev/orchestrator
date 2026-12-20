@@ -43,6 +43,8 @@ type itemRecord struct {
 	PublishedText  *queue.Text                   `json:"published_text,omitempty"`
 	Checks         *headChecks                   `json:"checks,omitempty"`
 	Opens          map[string]github.KeyedCreate `json:"opens,omitempty"`
+	// PreviousEvidence holds publication state by PR/head key, excluding Checks' current key.
+	PreviousEvidence map[string]evidencePublication `json:"previous_evidence,omitempty"`
 }
 
 func attemptKey(issue int, attempt string) string {

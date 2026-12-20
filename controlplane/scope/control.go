@@ -227,6 +227,7 @@ func (r reconciler) postStrayNotice(ctx context.Context, record *controlRecord, 
 	progress, err := notice.Step(ctx, now, strayNoticeKind, key, github.Scope{
 		Repeat: true,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
+			// Deliberate duplication: workitem.publishEvidence also looks up App-authored comment markers. Share the lookup across conversation types in #745.
 			comments, err := r.github.IssueComments(ctx, n)
 			if err != nil {
 				return nil, err

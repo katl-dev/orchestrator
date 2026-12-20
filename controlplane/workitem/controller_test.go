@@ -61,7 +61,9 @@ type fakeRepository struct {
 	activity                        []github.Activity
 	activityReads                   int
 	comments                        []github.Comment
+	prComments                      map[int][]github.Comment
 	commentReads, creates, deletes  int
+	patches                         int
 	createCommentErr                error
 	landCommentOnError              bool
 	afterCreateComment              func()
@@ -247,25 +249,54 @@ func (g *fakeRepository) IssueComments(_ context.Context, issue int) ([]github.C
 	return slices.Clone(g.comments), nil
 }
 
+func (g *fakeRepository) PRComments(_ context.Context, pr int) ([]github.Comment, error) {
+	g.commentReads++
+	return slices.Clone(g.prComments[pr]), nil
+}
+
 func (g *fakeRepository) CreateComment(_ context.Context, issue int, body string) (int64, error) {
 	g.creates++
-	if issue != issueNumber {
-		return 0, errors.New("unexpected issue comment create")
+	if issue != issueNumber && !slices.ContainsFunc(g.prs, func(pr github.PR) bool { return pr.Number == issue }) {
+		return 0, errors.New("unexpected conversation comment create")
 	}
 	if g.createCommentErr != nil && !g.landCommentOnError {
 		return 0, g.createCommentErr
 	}
 	id := 100 + int64(g.creates)
-	g.comments = append(g.comments, github.Comment{ID: id, Body: body, Author: github.Actor{ID: botAccount}})
+	comment := github.Comment{ID: id, Body: body, Author: github.Actor{ID: botAccount}}
+	if issue == issueNumber {
+		g.comments = append(g.comments, comment)
+	} else {
+		if g.prComments == nil {
+			g.prComments = make(map[int][]github.Comment)
+		}
+		g.prComments[issue] = append(g.prComments[issue], comment)
+	}
 	if g.afterCreateComment != nil {
 		g.afterCreateComment()
 	}
 	return id, g.createCommentErr
 }
 
+func (g *fakeRepository) UpdateComment(_ context.Context, id int64, body string) error {
+	g.patches++
+	for _, comments := range g.prComments {
+		for i := range comments {
+			if comments[i].ID == id {
+				comments[i].Body = body
+				return nil
+			}
+		}
+	}
+	return &github.StatusError{Status: 404}
+}
+
 func (g *fakeRepository) DeleteComment(_ context.Context, id int64) error {
 	g.deletes++
 	g.comments = slices.DeleteFunc(g.comments, func(comment github.Comment) bool { return comment.ID == id })
+	for pr, comments := range g.prComments {
+		g.prComments[pr] = slices.DeleteFunc(comments, func(comment github.Comment) bool { return comment.ID == id })
+	}
 	return nil
 }
 
