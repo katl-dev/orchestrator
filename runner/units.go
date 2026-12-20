@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -112,8 +111,8 @@ func sweepHostUnitsOnce(ctx context.Context, u units, d *diskLayout) error {
 		}
 	}
 	if d.runtimeRoot != "" {
-		entries, err := os.ReadDir(d.hostRuntimes())
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		entries, err := readOwnerDirectory(d.hostRuntimes())
+		if err != nil {
 			slog.Warn("read host unit runtime directories", "path", d.hostRuntimes(), "error", err)
 		}
 		for _, entry := range entries {

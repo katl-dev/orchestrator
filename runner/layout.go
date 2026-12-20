@@ -87,6 +87,23 @@ func (d *diskLayout) hostRuntime(name string) string {
 	return filepath.Join(d.hostRuntimes(), name)
 }
 
+// readOwnerDirectory lists a runner-owned root by path alone. A missing root
+// is empty, and a root that is not a real directory (including a symlink) is
+// an error. Entries returned alongside a read error are left to the caller.
+func readOwnerDirectory(path string) ([]fs.DirEntry, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", path)
+	}
+	return os.ReadDir(path)
+}
+
 // acquireRuntimeLock protects the units shared by all runners of this user.
 func (d *diskLayout) acquireRuntimeLock() (*os.File, error) {
 	if err := os.MkdirAll(d.runtimeRoot, 0o700); err != nil {

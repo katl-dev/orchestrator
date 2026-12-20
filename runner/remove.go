@@ -589,8 +589,8 @@ func allocatedBytes(ctx context.Context, root string, mounts []string, excluded 
 // The patterns name only temporary directories with no live creator at startup.
 func (d *diskLayout) removeAbandoned() {
 	dir := d.envTemp()
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	entries, err := readOwnerDirectory(dir)
+	if err != nil {
 		slog.Warn("read runner environment directory", "path", dir, "error", err)
 	}
 	for _, entry := range entries {
@@ -606,8 +606,8 @@ func (d *diskLayout) removeAbandoned() {
 // to the old runner process and no unit can still be using them.
 func (d *diskLayout) removeAbandonedChecks(ctx context.Context) {
 	dir := d.envTemp()
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	entries, err := readOwnerDirectory(dir)
+	if err != nil {
 		slog.Warn("read runner check checkouts", "path", dir, "error", err)
 	}
 	for _, entry := range entries {

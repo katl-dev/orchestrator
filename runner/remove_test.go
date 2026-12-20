@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -248,6 +250,44 @@ func TestRemoveAbandonedStaging(t *testing.T) {
 	}
 	if got := readTestFile(t, filepath.Join(keep, "file")); got != "environment" {
 		t.Fatalf("live profile = %q", got)
+	}
+}
+
+func TestRemoveAbandonedRejectsSymlinkedRoot(t *testing.T) {
+	// A sweep that follows the root's symlink still leaves the target intact,
+	// because the remover refuses the paths. Reject even offering those paths.
+	d := diskLayout{root: t.TempDir()}
+	outside := t.TempDir()
+	staging := filepath.Join(outside, ".src-old", "file")
+	check := filepath.Join(outside, checkWorktreePrefix+"old", "file")
+	writeTestFile(t, staging, "staging")
+	writeTestFile(t, check, "check")
+	if err := os.Symlink(outside, d.envTemp()); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	d.removeAbandoned()
+	d.removeAbandonedChecks(t.Context())
+	if strings.Contains(log.String(), "release runner directory") || len(d.removal.retries) != 0 {
+		t.Fatalf("attempted removal through symlinked environment root: %s", &log)
+	}
+	for _, warning := range []string{"read runner environment directory", "read runner check checkouts"} {
+		if !strings.Contains(log.String(), warning) {
+			t.Errorf("missing warning %q: %s", warning, &log)
+		}
+	}
+	if got, err := os.Readlink(d.envTemp()); err != nil || got != outside {
+		t.Errorf("environment root = %q, %v, want symlink to %s", got, err, outside)
+	}
+	if got := readTestFile(t, staging); got != "staging" {
+		t.Errorf("staging file = %q", got)
+	}
+	if got := readTestFile(t, check); got != "check" {
+		t.Errorf("check file = %q", got)
 	}
 }
 
