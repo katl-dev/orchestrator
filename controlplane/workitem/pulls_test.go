@@ -110,7 +110,7 @@ func TestWorkItemPublishesOnlyAfterCheckedPushMoves(t *testing.T) {
 		t.Fatalf("published PR = %+v, recorded = %+v, want %+v", pr, f.publishedPR(), want)
 	}
 
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	before, err := f.store.Get(t.Context(), f.key)
 	if err != nil {
@@ -150,7 +150,7 @@ func TestWorkItemDoesNotRedispatchWhilePullRequestListingLags(t *testing.T) {
 	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
 
 	f.repo.hideBranchPRs = true
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	f.phase(WaitChecks)
 	f.noGrant()
@@ -187,7 +187,7 @@ func TestWorkItemRecoversDuplicateCreateOfEarlierPullRequest(t *testing.T) {
 	f.deliveryState(second, measures.StateEnded, measures.OutcomeDone)
 
 	f.repo.hideBranchPRs = false
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)
 	want := queue.Text{PR: original.PR, Title: original.Title, Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
@@ -211,7 +211,7 @@ func TestWorkItemPublishesToKnownPullRequestWhileListingLags(t *testing.T) {
 	f.pass()
 	original := f.publishedPR()
 	f.repo.hideBranchPRs = true
-	restartController(f)
+	restartPlanController(f)
 
 	id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
 	f.pass()
@@ -230,7 +230,7 @@ func TestWorkItemPublishesToKnownPullRequestWhileListingLags(t *testing.T) {
 		t.Fatalf("publish = %t, %v", ready, err)
 	}
 	f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
 	want := queue.Text{PR: original.PR, Title: original.Title, Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
@@ -255,7 +255,7 @@ func TestWorkItemEditsDeliveryInPlace(t *testing.T) {
 	if f.publishedPR() != original {
 		t.Fatal("recorded title and body before recovering the edit")
 	}
-	restartController(f)
+	restartPlanController(f)
 	f.repo.hideBranchPRs = true
 	f.pass()
 	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)
@@ -294,7 +294,7 @@ func TestWorkItemSettlesNormalizedPullRequestEdit(t *testing.T) {
 	if f.publishedPR() != want || f.repo.prs[0].Body != want.Body || f.repo.prEdits != 1 {
 		t.Fatalf("published = %+v, want %+v after one edit call (got %d)", f.publishedPR(), want, f.repo.prEdits)
 	}
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	if f.repo.prCreates != 1 || f.repo.prEdits != 1 {
 		t.Fatal("replayed normalized edit")
@@ -351,7 +351,7 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
-			restartController(f)
+			restartPlanController(f)
 			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
 			if tc.loseCheckpoint {
 				f.repo.afterCreatePullRequest = func() {
@@ -379,7 +379,7 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 			}
 			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
 			if tc.loseCheckpoint {
-				restartController(f)
+				restartPlanController(f)
 				delay, err = f.reconcile(t.Context(), f.key)
 				if err != nil {
 					t.Fatal(err)
@@ -392,7 +392,7 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 			}
 			// A wakeup before the lookup is due must retain the scheduled time.
 			f.now = f.now.Add(delay / 2)
-			restartController(f)
+			restartPlanController(f)
 			remaining, err := f.reconcile(t.Context(), f.key)
 			if err != nil || remaining != open.NextAt.Sub(f.now) {
 				t.Fatalf("early wakeup delay = %v, want %v (error %v)", remaining, open.NextAt.Sub(f.now), err)
@@ -417,7 +417,7 @@ func TestWorkItemConfirmsCreatedPullRequestText(t *testing.T) {
 	for _, lostResponse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("lost response %t", lostResponse), func(t *testing.T) {
 			f := setup(t)
-			restartController(f)
+			restartPlanController(f)
 			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
 			f.repo.normalizePullRequestTitle = true
 			if lostResponse {
@@ -425,7 +425,7 @@ func TestWorkItemConfirmsCreatedPullRequestText(t *testing.T) {
 			}
 			f.pass()
 			if lostResponse {
-				restartController(f)
+				restartPlanController(f)
 				f.now = f.now.Add(time.Minute)
 				f.pass()
 			}
@@ -436,7 +436,7 @@ func TestWorkItemConfirmsCreatedPullRequestText(t *testing.T) {
 				f.repo.prCreates != 1 || f.repo.prEdits != 0 {
 				t.Fatalf("confirmed create: published %+v, PR %+v, %d creates, %d edits", f.publishedPR(), pr, f.repo.prCreates, f.repo.prEdits)
 			}
-			restartController(f)
+			restartPlanController(f)
 			f.pass()
 			if f.repo.prCreates != 1 || f.repo.prEdits != 0 {
 				t.Fatal("replayed normalized create")
@@ -468,7 +468,7 @@ func TestWorkItemKeepsReopenedEarlierPullRequest(t *testing.T) {
 
 	// The newer, closed PR is still listed while the reopened one is missing.
 	f.repo.hideBranchPRNumber = first.PR
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	f.phase(WaitChecks)
 	f.noGrant()

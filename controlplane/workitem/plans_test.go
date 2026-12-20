@@ -21,7 +21,7 @@ func reportPlan(f *fixture, grant controlplane.LeaseGrant, text string) {
 	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(f.t, planResult)})
 }
 
-func restartController(f *fixture) {
+func restartPlanController(f *fixture) {
 	f.reconciler = newReconciler(f.store, f.newLeases(), f.budget, f.repo, f.repo, fakeMaterial(true), nil)
 	f.reconciler.now = func() time.Time { return f.now }
 }
@@ -57,7 +57,7 @@ func TestWorkItemPostsEachPlanOnce(t *testing.T) {
 	assertPlanComment(t, f.repo.comments[1], replan, "## Revise the parser\n\nAvoid @\u200bsomeone, fixes \u200b#123 and &lt;!-- injected -->.")
 
 	// Replay the controller and isolate comment calls from its normal issue reads.
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	f.pass()
 	if f.repo.creates != 2 || f.repo.commentReads != 0 || f.repo.appIDReads != 0 || f.repo.deletes != 0 {
@@ -77,7 +77,7 @@ func assertPlanComment(t *testing.T, comment github.Comment, grant controlplane.
 // Returning a post refusal inside the phase step would withdraw the implementer.
 func TestWorkItemDispatchesWhilePlanPostIsRefused(t *testing.T) {
 	f := setup(t)
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	grant := f.grant(planner, 1)
 	reportPlan(f, grant, planText)
@@ -110,7 +110,7 @@ func TestWorkItemRecoversPlanComment(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
-			restartController(f)
+			restartPlanController(f)
 			f.pass()
 			grant := f.grant(planner, 1)
 			reportPlan(f, grant, planText)
@@ -137,7 +137,7 @@ func TestWorkItemRecoversPlanComment(t *testing.T) {
 				t.Fatalf("post after create = %+v with %d comments", post, len(f.repo.comments))
 			}
 			if intentOnly {
-				restartController(f)
+				restartPlanController(f)
 				f.pass()
 			}
 			f.now = f.now.Add(time.Minute)
@@ -150,7 +150,7 @@ func TestWorkItemRecoversPlanComment(t *testing.T) {
 			}
 			assertPlanComment(t, f.repo.comments[0], grant, planText)
 			idReads := f.repo.appIDReads
-			restartController(f)
+			restartPlanController(f)
 			f.pass()
 			if f.repo.creates != 1 || f.repo.commentReads != 1 || f.repo.appIDReads != idReads || f.repo.deletes != 0 {
 				t.Fatalf("settled recovery made further comment calls")
@@ -162,7 +162,7 @@ func TestWorkItemRecoversPlanComment(t *testing.T) {
 // A forged marker cannot settle a pending write. The App still posts its own.
 func TestWorkItemIgnoresForgedPlanComment(t *testing.T) {
 	f := setup(t)
-	restartController(f)
+	restartPlanController(f)
 	f.pass()
 	grant := f.grant(planner, 1)
 	reportPlan(f, grant, planText)
@@ -190,7 +190,7 @@ func TestWorkItemIgnoresForgedPlanComment(t *testing.T) {
 	stray := checkpoint
 	stray.ID = 2
 	f.repo.comments = append(f.repo.comments, stray)
-	restartController(f)
+	restartPlanController(f)
 	f.now = f.now.Add(5 * time.Minute)
 	f.pass()
 	if len(f.repo.comments) != 2 || f.repo.comments[1] != checkpoint || f.repo.deletes != 1 {
