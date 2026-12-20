@@ -86,15 +86,7 @@ func (r *Runner) buildJourney(ctx context.Context, lease *apiv1.Lease, env sandb
 	if err != nil {
 		return nil, err
 	}
-	paths, err := readBuildOutput(state, spec.Stdout, artifacts, dir)
-	if err != nil {
-		return nil, err
-	}
-	absolute := make([]string, len(paths))
-	for i, path := range paths {
-		absolute[i] = filepath.Join(artifacts, path)
-	}
-	return absolute, nil
+	return readBuildOutput(state, spec.Stdout, artifacts, dir)
 }
 
 // A valid result alone determines whether the world is kept for the judge.

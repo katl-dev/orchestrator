@@ -18,6 +18,9 @@ var templates embed.FS
 //go:embed sandbox/request.md
 var requestInstructions string
 
+//go:embed sandbox/world.md
+var worldInstructions string
+
 // Names returns the names of the embedded role templates, in sorted order.
 func Names() []string {
 	files, _ := fs.Glob(templates, "*.md")
@@ -52,6 +55,11 @@ func (t *Template) AllowsRequests() bool {
 	return t.Access == agent.Write && t.Limits.RequestRuntime > 0
 }
 
+// AllowsWorlds reports whether the template grants development worlds.
+func (t *Template) AllowsWorlds() bool {
+	return t.developmentWorlds
+}
+
 // SandboxInstructions renders the role's shared prefix for a runner attempt.
 func (t *Template) SandboxInstructions() string {
 	var instructions strings.Builder
@@ -60,6 +68,10 @@ func (t *Template) SandboxInstructions() string {
 	if t.AllowsRequests() {
 		instructions.WriteByte('\n')
 		instructions.WriteString(requestInstructions)
+	}
+	if t.AllowsWorlds() {
+		instructions.WriteByte('\n')
+		instructions.WriteString(worldInstructions)
 	}
 	files := t.Files()
 	if len(files) == 0 {

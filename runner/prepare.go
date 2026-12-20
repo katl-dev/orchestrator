@@ -372,7 +372,7 @@ func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session)
 		LaunchPath:     sandboxlayout.LaunchDir,
 		Dirs:           []agent.Dir{{Path: sandboxlayout.WorkDir, Access: p.role.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
 		Access:         p.role.Access,
-		RunnerCommands: usesWorld(p.role),
+		RunnerCommands: servesWorld(p.role),
 		Resume:         resume,
 		Instructions:   p.role.SandboxInstructions(),
 		Web:            p.role.Web,

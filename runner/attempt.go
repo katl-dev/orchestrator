@@ -74,6 +74,10 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		dirs = append(dirs, records)
 	} else {
 		dirs = append(dirs, cache)
+		if p.role.AllowsWorlds() {
+			records = r.layout.worldReportsDir(item, id)
+			dirs = append(dirs, records)
+		}
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -533,6 +537,13 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	}
 	if ctx.Err() != nil {
 		return nil
+	}
+	if err := r.closeDevelopmentWorld(ctx, a.lease.GetAttemptId()); err != nil && !errors.Is(err, errNoDevelopmentWorld) {
+		var stop *commandStopError
+		if errors.As(err, &stop) {
+			return err
+		}
+		slog.Warn("close development world", "attempt", id, "err", err)
 	}
 	// Wait for the release before publishing the result. The remover reports
 	// cleanup failures separately from the attempt's outcome.

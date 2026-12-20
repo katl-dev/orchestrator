@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -190,7 +191,7 @@ func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string) (
 	if missing := r.missingRequestLabels(op.requires); len(missing) > 0 {
 		return refuse("runner lacks " + strings.Join(missing, ", "))
 	}
-	if a.activeRequest != nil {
+	if a.activeRequest != nil || r.developmentBuilding(a.lease.GetAttemptId()) {
 		return refuse("a request is already in flight")
 	}
 	if r.machineDigest == "" {
@@ -277,15 +278,13 @@ func (r *Runner) fitsUnclaimed(slots map[string]int32) bool {
 		if count <= 0 {
 			continue
 		}
-		free := r.cfg.Slots[name] - r.held[name]
+		free := r.cfg.Slots[name] - r.heldSlot(name)
 		for _, waiting := range r.waiting {
 			if waiting.phase == ended || waiting.stopRequested || waiting.cancelPrepare != nil {
 				continue
 			}
-			if waiting.prepared == nil {
-				if name == "build" {
-					free--
-				}
+			if waiting.prepared == nil && name == "build" {
+				free--
 			} else {
 				free -= int(waiting.waitingSlots()[name])
 			}
@@ -318,16 +317,21 @@ func (r *Runner) newRequestFolder(lease *apiv1.Lease) (string, int, error) {
 	return folder, number, os.Mkdir(folder, 0o700)
 }
 
-func (r *Runner) serveOperation(ctx context.Context, a *attempt, run *requestRun, hold *turnHold, op operation, event requestEvent) {
-	watchDone := make(chan struct{})
+func watchRequestHold(ctx context.Context, hold *turnHold, cancel context.CancelCauseFunc) <-chan struct{} {
+	done := make(chan struct{})
 	go func() {
-		defer close(watchDone)
+		defer close(done)
 		select {
 		case <-ctx.Done():
 		case <-hold.spent:
-			run.cancel(errRequestSpent)
+			cancel(errRequestSpent)
 		}
 	}()
+	return done
+}
+
+func (r *Runner) serveOperation(ctx context.Context, a *attempt, run *requestRun, hold *turnHold, op operation, event requestEvent) {
+	watchDone := watchRequestHold(ctx, hold, run.cancel)
 	lease := a.lease
 	rendered, err := r.executeRequest(ctx, lease, run, op, &event)
 	cause := context.Cause(ctx)
@@ -411,7 +415,11 @@ func (r *Runner) cleanArtifacts(lease *apiv1.Lease, keep string) error {
 	}
 	for _, entry := range entries {
 		folder := filepath.Join(parent, entry.Name())
-		if entry.IsDir() && folder != keep {
+		r.mu.Lock()
+		dev := r.developVM[developmentID(lease.GetAttemptId())]
+		protected := dev != nil && dev.folder == folder
+		r.mu.Unlock()
+		if entry.IsDir() && folder != keep && !protected {
 			r.layout.cleanup(filepath.Join(folder, "artifacts"))
 		}
 	}
@@ -426,94 +434,45 @@ func (r *Runner) cleanEndedArtifacts(a *attempt) {
 }
 
 func (r *Runner) executeRequest(ctx context.Context, lease *apiv1.Lease, run *requestRun, op operation, event *requestEvent) (string, error) {
-	worktree := r.layout.worktree(lease.GetWorkItem())
-	evidence := filepath.Join(run.folder, "evidence")
-	if err := os.Mkdir(evidence, 0o700); err != nil {
-		return "", err
-	}
-	_, stdout, logPath := requestFiles(run.folder)
-	for _, path := range []string{stdout, logPath} {
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			return "", err
-		}
-	}
-	if run.build {
-		if err := r.cleanArtifacts(lease, run.folder); err != nil {
-			return "", err
-		}
-	}
-	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
-	inspect, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	git, err := r.worktreeGitArgs(inspect, worktree)
-	if err != nil {
-		return "", err
-	}
-	tree, err := r.worktreeTree(inspect, git)
-	if err != nil {
-		return "", err
-	}
-	event.Tree = tree
-	if err := os.WriteFile(filepath.Join(run.folder, "tree"), []byte(tree+"\n"), 0o600); err != nil {
-		return "", err
-	}
-
-	var input []byte
-	var artifactDir os.FileInfo
-	output := evidence
-	artifacts := filepath.Join(run.folder, "artifacts")
-	if run.build {
-		if err := os.Mkdir(artifacts, 0o700); err != nil {
-			return "", err
-		}
-		artifactDir, err = os.Lstat(artifacts)
-		if err != nil {
-			return "", err
-		}
-		output = artifacts
-		id := fmt.Sprintf("%s-r%d", lease.GetAttemptId(), run.number)
-		input, _ = json.Marshal(target.BuildInput{ID: id, Output: artifacts})
-	} else {
-		changed, err := r.requestChanged(inspect, git, tree)
-		if err != nil {
-			return "", err
-		}
-		input, _ = json.Marshal(target.GateInput{Changed: changed, Select: event.Selectors, Evidence: evidence})
-	}
-	env, err := r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
-	if err != nil {
-		return "", err
-	}
-	event.Environment = env.ID
-	identity, err := os.ReadFile(r.layout.cacheIdentity(lease.GetWorkItem()))
-	if err != nil {
-		return "", fmt.Errorf("read the worktree cache identity: %w", err)
-	}
-	if env.ID != string(identity) {
-		return "", errors.New("the worktree declares another environment. End the turn to reload it")
-	}
-	state, _, err := r.runOperation(ctx, lease, op, worktree, env, input, commandOptions{
-		output: output, requestDir: run.folder,
-	})
-	if err != nil {
-		return "", err
-	}
-	event.ExitStatus = &state.ExitStatus
 	visible := filepath.Join(sandboxlayout.RequestsDir, strconv.Itoa(run.number))
 	if run.build {
-		if _, err := readBuildOutput(state, stdout, artifacts, artifactDir); err != nil {
+		id := fmt.Sprintf("%s-r%d", lease.GetAttemptId(), run.number)
+		if _, err := r.buildWorktree(ctx, lease, run.folder, id, event); err != nil {
 			return "", err
 		}
 		event.Outcome = "pass"
 		return fmt.Sprintf("Build passed. Artifacts: %s\n", filepath.Join(visible, "artifacts")), nil
 	}
+	env, git, err := r.requestEnvironment(ctx, lease, run.folder, event)
+	if err != nil {
+		return "", err
+	}
+	evidence := filepath.Join(run.folder, "evidence")
+	if err := os.Mkdir(evidence, 0o700); err != nil {
+		return "", err
+	}
+	inspect, cancel := context.WithTimeout(ctx, millis(lease.GetCommandTimeoutMillis()))
+	defer cancel()
+	changed, err := r.requestChanged(inspect, git, event.Tree)
+	if err != nil {
+		return "", err
+	}
+	input, _ := json.Marshal(target.GateInput{Changed: changed, Select: event.Selectors, Evidence: evidence})
+	state, _, err := r.runOperation(ctx, lease, op, r.layout.worktree(lease.GetWorkItem()), env, input, commandOptions{
+		output: evidence, requestDir: run.folder,
+	})
+	if err != nil {
+		return "", err
+	}
+	event.ExitStatus = &state.ExitStatus
+	_, stdout, _ := requestFiles(run.folder)
 	if state.TimedOut {
 		return "", fmt.Errorf("%s timed out", op.name)
 	}
 	if state.Failed && state.ExitStatus == 0 {
 		return "", fmt.Errorf("%s did not exit normally", op.name)
 	}
-	report, err := r.readCheckReport(ctx, lease, state, stdout, tree, 0)
+	report, err := r.readCheckReport(ctx, lease, state, stdout, event.Tree, 0)
 	if err != nil {
 		return "", err
 	}
@@ -522,6 +481,74 @@ func (r *Runner) executeRequest(ctx context.Context, lease *apiv1.Lease, run *re
 		event.Outcome = "pass"
 	}
 	return report.Render(filepath.Join(visible, "log")), nil
+}
+
+// buildWorktree runs the same non-evidence build for requests and development worlds.
+func (r *Runner) buildWorktree(ctx context.Context, lease *apiv1.Lease, folder, id string, event *requestEvent) ([]string, error) {
+	if err := r.cleanArtifacts(lease, folder); err != nil {
+		return nil, err
+	}
+	env, _, err := r.requestEnvironment(ctx, lease, folder, event)
+	if err != nil {
+		return nil, err
+	}
+	artifacts := filepath.Join(folder, "artifacts")
+	if err := os.Mkdir(artifacts, 0o700); err != nil {
+		return nil, err
+	}
+	artifactDir, err := os.Lstat(artifacts)
+	if err != nil {
+		return nil, err
+	}
+	input, _ := json.Marshal(target.BuildInput{ID: id, Output: artifacts})
+	state, _, err := r.runOperation(ctx, lease, journeyBuild(lease), r.layout.worktree(lease.GetWorkItem()), env, input, commandOptions{
+		output: artifacts, requestDir: folder,
+	})
+	if err != nil {
+		return nil, err
+	}
+	event.ExitStatus = &state.ExitStatus
+	_, stdout, _ := requestFiles(folder)
+	return readBuildOutput(state, stdout, artifacts, artifactDir)
+}
+
+func (r *Runner) requestEnvironment(ctx context.Context, lease *apiv1.Lease, folder string, event *requestEvent) (sandbox.Env, []string, error) {
+	worktree := r.layout.worktree(lease.GetWorkItem())
+	_, stdout, logPath := requestFiles(folder)
+	for _, path := range []string{stdout, logPath} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			return sandbox.Env{}, nil, err
+		}
+	}
+	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+	inspect, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	git, err := r.worktreeGitArgs(inspect, worktree)
+	if err != nil {
+		return sandbox.Env{}, nil, err
+	}
+	tree, err := r.worktreeTree(inspect, git)
+	if err != nil {
+		return sandbox.Env{}, nil, err
+	}
+	event.Tree = tree
+	if err := os.WriteFile(filepath.Join(folder, "tree"), []byte(tree+"\n"), 0o600); err != nil {
+		return sandbox.Env{}, nil, err
+	}
+
+	env, err := r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
+	if err != nil {
+		return sandbox.Env{}, nil, err
+	}
+	event.Environment = env.ID
+	identity, err := os.ReadFile(r.layout.cacheIdentity(lease.GetWorkItem()))
+	if err != nil {
+		return sandbox.Env{}, nil, fmt.Errorf("read the worktree cache identity: %w", err)
+	}
+	if env.ID != string(identity) {
+		return sandbox.Env{}, nil, errors.New("the worktree declares another environment. End the turn to reload it")
+	}
+	return env, git, nil
 }
 
 // readBuildOutput validates a build's exit and artifacts before they are used.
@@ -553,7 +580,14 @@ func readBuildOutput(state unitState, stdout, artifacts string, artifactDir os.F
 	if !os.SameFile(dir, artifactDir) {
 		return nil, errors.New("journeys.build replaced its artifacts directory")
 	}
-	return target.ParseBuildOutput(data, artifacts)
+	paths, err := target.ParseBuildOutput(data, artifacts)
+	if err != nil {
+		return nil, err
+	}
+	for i, path := range paths {
+		paths[i] = filepath.Join(artifacts, path)
+	}
+	return paths, nil
 }
 
 func (r *Runner) requestChanged(ctx context.Context, git []string, tree string) ([]string, error) {

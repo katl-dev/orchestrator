@@ -127,6 +127,9 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(keptWorldsTable)
 	}
 	if err == nil {
+		_, err = db.Exec(developmentWorldsTable)
+	}
+	if err == nil {
 		_, err = db.Exec(attemptWorldRecordsTable)
 	}
 	if err == nil {
@@ -183,6 +186,12 @@ const keptWorldsTable = `CREATE TABLE IF NOT EXISTS kept_worlds (
 	bound_attempt TEXT
 )`
 
+const developmentWorldsTable = `CREATE TABLE IF NOT EXISTS development_worlds (
+	world_id TEXT PRIMARY KEY NOT NULL,
+	attempt_id TEXT NOT NULL,
+	vm_slots INTEGER NOT NULL
+)`
+
 // The mounted record directory belongs to the attempt and can outlive its
 // world. It is a table of its own because an existing runner.db is not migrated.
 const attemptWorldRecordsTable = `CREATE TABLE IF NOT EXISTS attempt_world_records (
@@ -210,7 +219,7 @@ func (r *Runner) loadWorldRecords(ctx context.Context, id string) (string, error
 	return dir, err
 }
 
-func (r *Runner) loadKeptSlots() error {
+func (r *Runner) loadWorldSlots() error {
 	ctx, cancel := context.WithTimeout(context.Background(), hostManagerTimeout)
 	defer cancel()
 	// A release mark can survive a failed cleanup. Its slots stay held until
@@ -220,6 +229,9 @@ func (r *Runner) loadKeptSlots() error {
 		return err
 	}
 	for _, w := range worlds {
+		if w.develop {
+			r.developVM[w.id] = &developmentWorld{attempt: w.attempt, vm: w.vm}
+		}
 		if w.kept {
 			r.keptVM[w.id] = keptSlots{start: w.attempt, vm: w.vm}
 		}

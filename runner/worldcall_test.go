@@ -208,6 +208,8 @@ func TestWorldCommand(t *testing.T) {
 		position, tool, reason string
 	}{
 		{"missing\nposition", "ping", "unknown position"},
+		{"open", "", "unknown position"},
+		{"close", "", "unknown position"},
 		{"operator", "other", "not allowed"},
 		{"operator", "pin", "not allowed"},
 		{"operator", "./ping", "not allowed"},
