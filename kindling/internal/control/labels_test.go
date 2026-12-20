@@ -255,3 +255,36 @@ func TestMirrorLabelsHeld(t *testing.T) {
 		}
 	}
 }
+
+// Reject letting either projection restore missing labels on an ineligible PR.
+func TestPRLabelProjectionsSkipIneligiblePR(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		makeIneligible func(*ghState)
+	}{
+		{"held issue", func(st *ghState) {
+			st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+			st.PR.Labels = labelsNamed(stagePrefix + "Action needed")
+		}},
+		{"closed PR", func(st *ghState) { st.PR.State = "closed" }},
+		{"closed issue", func(st *ghState) { st.Issue.State = "closed" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := waitingPR(t)
+			f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(labelTask, "area/x") })
+			f.must()
+			f.edit(func(st *ghState) {
+				// Remove projected labels and arrange the stage display so it needs no repair.
+				st.PR.Labels = nil
+				tc.makeIneligible(st)
+			})
+			before := len(f.state().Writes)
+			f.must()
+			for _, w := range f.state().Writes[before:] {
+				if strings.Contains(w, "issues/70/labels") {
+					t.Fatalf("ineligible PR wrote a label: %s", w)
+				}
+			}
+		})
+	}
+}
