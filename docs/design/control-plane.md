@@ -81,6 +81,8 @@ It then calls `enqueuePullRequest` with `expectedHeadOid` set to that head, so G
 
 A branch without a merge queue is squash-merged directly with the validated message and `sha` set to the reviewed head, once the head is up to date with the branch.
 
+Before either write apply [the ordering for a move or split](delivery.md#delivering-a-move-or-split) to the ready heads. Review supplies the affected directories from each head's diff. An older ready overlap can go first without changing admission, interrupting a job or disturbing the native queue.
+
 **It observes the outcome.** While a head is queued the controller only requeues: the `pull_request` and `merge_group` webhooks push its key, and the resync covers a lost one. When the pull request has merged, the Merge controller records the merge and leaves the issue to the WorkItem controller. When it is neither queued nor merged and its latest `RemovedFromMergeQueueEvent` is not the one the store recorded when it enqueued, the controller records a removal in the store: the head, the event's `reason` and actor, the merge group commit the event names as `beforeCommit` with its base, and that commit's failed, timed-out or cancelled check runs with their names and links. It compares events by identity, not by time.
 
 **It hands a removal back.** The WorkItem controller settles a recorded removal on its next pass, by its reason:
