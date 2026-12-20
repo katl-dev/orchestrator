@@ -63,16 +63,16 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 			f, h := replanFixture(t, []string{prerequisiteResult(t, tc.role, need), resumed}, "", "touch delivery.txt")
 			f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 			if tc.role == config.RoleImplementer {
-				f.seedReplan("", Attempt{})
+				f.seedReplan("", attemptRow(""))
 			}
 			f.markOrigin(origin{For: 9, Key: "prerequisite-test", Generation: tc.generation})
 			history := f.ledger()
 			for range tc.spent {
-				history = append(history, Attempt{Role: config.RoleTriager, Outcome: outcomeDone},
-					Attempt{Role: roleKindling, Outcome: outcomeDeferred})
+				history = append(history, doneRow(config.RoleTriager),
+					kindlingRow(outcomeDeferred))
 			}
-			f.record(append(history, Attempt{Role: config.RoleDiagnoser, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry}},
-				Attempt{Role: roleKindling, Outcome: outcomeDeferred})...)
+			f.record(append(history, doneRow(config.RoleDiagnoser, func(a *Attempt) { a.Triage = &Triage{Action: triageRetry} }),
+				kindlingRow(outcomeDeferred))...)
 			for _, n := range tc.open {
 				f.add(github.Issue{Number: n})
 			}
@@ -86,7 +86,8 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 			if got := f.state().Edges[7]; !slices.Equal(got, tc.open) {
 				t.Fatalf("blockers = %v, want %v", got, tc.open)
 			}
-			if len(h.specs) != 1 || f.state().Issue.HasLabel(labelActionNeeded) {
+			assertNotHeld(t, f)
+			if len(h.specs) != 1 {
 				t.Fatal("linking should neither run another agent nor raise Action needed")
 			}
 			for i, n := range tc.open {
@@ -97,8 +98,9 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 			}
 			f.replanStep(next)
 			l := f.document().Ledger
-			if len(h.specs) != 2 || l.triages() != tc.spent || l.runsSinceRelease(config.RoleDiagnoser) != 1 ||
-				f.state().Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			if len(h.specs) != 2 || l.triages() != tc.spent || l.runsSinceRelease(config.RoleDiagnoser) != 1 {
 				t.Fatalf("calls = %d, triages = %d, diagnoses = %d, labels = %v", len(h.specs), l.triages(),
 					l.runsSinceRelease(config.RoleDiagnoser), f.labels())
 			}
@@ -113,7 +115,7 @@ func TestPrerequisiteLinksPreserveAuthorAttemptLimits(t *testing.T) {
 			f, h := replanFixture(t, nil)
 			run := actPlan
 			if role == config.RoleImplementer {
-				f.seedReplan("", Attempt{})
+				f.seedReplan("", attemptRow(""))
 				run = actImplement
 			}
 			limit := f.s.config().Limits.Attempts
@@ -281,11 +283,11 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 				}
 			}
 			need := prerequisiteNeed(tc.numbers...)
-			history := []Attempt{{Role: config.RolePlanner, Outcome: outcomeStopped, Need: &need}}
+			history := []Attempt{stoppedRow(config.RolePlanner, need, withDetail(""))}
 			if triage {
-				history = append(history, Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{
+				history = append(history, triageRow(Triage{
 					Action: triageExisting, BlockedBy: tc.numbers,
-				}})
+				}))
 			}
 			f.record(history...)
 			if len(tc.numbers) > 0 {
@@ -394,7 +396,7 @@ func TestResolverPrerequisiteLinkLimitAcrossHeads(t *testing.T) {
 	l := Ledger{}
 	for i := range testLimits.Attempts + 1 {
 		need := prerequisiteNeed(30 + i)
-		l.Attempts = append(l.Attempts, Attempt{Role: config.RoleResolver, Outcome: outcomeNotMechanical, Need: &need, From: fmt.Sprint(i)})
+		l.Attempts = append(l.Attempts, endedRow(config.RoleResolver, outcomeNotMechanical, withFrom(fmt.Sprint(i)), func(a *Attempt) { a.Need = &need }))
 		o := observed{issue: openIssue(), ledger: l, pr: openPR(fmt.Sprint(i), true), conflict: true}
 		next := derive(o, testLimits)
 		if i == testLimits.Attempts {

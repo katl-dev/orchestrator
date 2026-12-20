@@ -79,7 +79,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil || o.plan == nil || o.plan.Text != "Keep the saved plan." || h.calls != 1 {
 			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.plan, h.calls, err)
 		}
-		if err := f.s.appendAttempt(ctx, 7, impl(outcomeFailed, "", 1)); err != nil {
+		if err := f.s.appendAttempt(ctx, 7, failedImpl("", 1)); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.commentsOn(7, "<!-- kindling:ledger "); len(got) != 0 {
@@ -90,7 +90,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	t.Run("drafts on a merged design", func(t *testing.T) {
 		f := newFiling(t, "kind/design")
 		f.initStore()
-		a := designed(outcomeDone, "h1")
+		a := designDone("h1")
 		a.Started = planStarted
 		mergedDesign(f, a)
 		d := leaseDraft()
@@ -302,7 +302,7 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	if err := s.saveRunning(7, Attempt{Role: config.RoleImplementer, Started: start, Cost: 3}); err != nil {
+	if err := s.saveRunning(7, attemptRow(config.RoleImplementer, withStarted(start), withCost(3))); err != nil {
 		t.Fatal(err)
 	}
 	runs := map[time.Time]*storedRun{start: {Result: json.RawMessage(replanDelivery)}}
@@ -348,7 +348,9 @@ func TestStoreRefusesNewerFormat(t *testing.T) {
 // A per-issue commit would leave issue 7 settled when decoding issue 8 fails.
 func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 	f := newFixture(t)
-	f.seed(func(d *issueDocument) { d.Running = []Attempt{{Started: planStarted, Role: config.RoleImplementer}} })
+	f.seed(func(d *issueDocument) {
+		d.Running = []Attempt{attemptRow(config.RoleImplementer, withStarted(planStarted))}
+	})
 	f.writeRawDocument(8, `{"running":[{}],"ledger":{"attempts":{}}}`)
 	path := f.s.store.path
 	if err := f.s.store.close(); err != nil {
@@ -494,7 +496,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
 	attempts := make([]Attempt, 1200)
 	for i := range attempts {
-		attempts[i] = Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Cost: 1}
+		attempts[i] = doneRow(config.RoleImplementer, withCost(1))
 	}
 	attempts[0].Profile = "oldest"
 	attempts[len(attempts)-1].Profile = "newest"
@@ -539,7 +541,7 @@ func TestStoredStatementCompletesHold(t *testing.T) {
 	d := display{Destination: 7, Marker: keyMarker(kindStatement, timeKey(st.Raised)), Body: st.Summary}
 	d.setAddress(posted)
 	f.seed(func(doc *issueDocument) {
-		doc.Ledger.Attempts = []Attempt{{Role: config.RoleImplementer, Outcome: outcomeStopped, Started: st.Raised, Need: &Need{Kind: needPrerequisite, Summary: "An answer."}}}
+		doc.Ledger.Attempts = []Attempt{stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "An answer."}, withDetail(""), withStarted(st.Raised))}
 		doc.Statements = []displayRecord[Statement]{{Value: st, Display: d}}
 	})
 	f.reopenStore()
@@ -635,14 +637,14 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	}
 	carried := pr.Reviews[0].Value
 	carried.Nits.Status = nitMade
+	push := donePush(1, 2, 1)
+	push.Expected, push.Error = "old", "remote rejected"
+	push.Carry = &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."}
 	docs := []issueDocument{
 		{
-			Ingest: &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
-			Push: &pendingPush{
-				Start: 1, End: 2, Attempt: 1, Outcome: outcomeDone, Expected: "old", Error: "remote rejected",
-				Carry: &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."},
-			},
-			Ledger:            Ledger{Attempts: []Attempt{{Outcome: outcomeDone, Started: start}, attempt}, Writers: map[string]string{"old": "one/a/low"}},
+			Ingest:            &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
+			Push:              push,
+			Ledger:            Ledger{Attempts: []Attempt{doneRow("", withStarted(start)), attempt}, Writers: map[string]string{"old": "one/a/low"}},
 			LedgerDisplay:     &ledgerDisplay,
 			Plans:             []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
 			Drafts:            []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
@@ -665,9 +667,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			Filed:      map[int]map[string]int{70: {followUp.Key: 41}},
 		},
 		{
-			Running: []Attempt{{
-				Role: config.RoleDesigner, Profile: "one/a/low", Started: start.Add(time.Minute),
-			}},
+			Running:       []Attempt{attemptRow(config.RoleDesigner, withProfile("one/a/low"), withStarted(start.Add(time.Minute)))},
 			LedgerDisplay: &pending,
 		},
 		{

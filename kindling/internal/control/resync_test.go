@@ -56,7 +56,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			ctx := context.Background()
 			f := newFiling(t)
 			started := time.Now()
-			mergedDesign(f, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Started: started})
+			mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
 			f.postDrafts(started, leaseDraft())
 			reviewDraft := tableDraft()
 			f.postReview("h1", followUpAt("a.go", 1, reviewDraft))
@@ -106,7 +106,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 func TestResyncPublishesPendingClosingAccount(t *testing.T) {
 	f := newFiling(t)
 	started := time.Now()
-	mergedDesign(f, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Started: started})
+	mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
 	f.postDrafts(started, leaseDraft())
 	f.closeBeforeFiling()
 	f.edit(func(st *ghState) { st.FailOn = "POST issues/7/comments" })
@@ -241,10 +241,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
-			f.seedReplan("", Attempt{
-				Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "Expiry is missing.",
-				Need: &Need{Kind: needPrerequisite, Summary: "Expiry is missing."},
-			})
+			f.seedReplan("", stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry is missing."}))
 			f.add(github.Issue{Number: 9, Title: "Fix expiry"})
 			built := f.repo.run(f.repo.origin, "rev-parse", "main")
 			absent := strings.Repeat("a", len(built))
@@ -285,8 +282,10 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 				before := f.outcomes()
 				for range 2 {
 					f.replanStep(actWait)
-					if len(h.specs) != 1 || len(f.statements()) != 0 || f.state().Issue.HasLabel(labelActionNeeded) ||
-						f.outcomes() != before || !f.s.awaitingBuild[7] {
+					assertNoStatements(t, f)
+					assertNotHeld(t, f)
+					assertOutcomes(t, f, before)
+					if len(h.specs) != 1 || !f.s.awaitingBuild[7] {
 						t.Fatalf("waiting for a build: ledger %q, want %q; statements %q, labels %q, model calls %d",
 							f.outcomes(), before, f.statements(), f.labels(), len(h.specs))
 					}
@@ -294,7 +293,8 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 				f.s.setBuildCommit(merged)
 			}
 			f.replanStep(actImplement)
-			if len(h.specs) != 2 || f.state().PR == nil || f.state().Issue.HasLabel(labelActionNeeded) {
+			assertNotHeld(t, f)
+			if len(h.specs) != 2 || f.state().PR == nil {
 				t.Errorf("author did not deliver after the blocker closed: ledger %q, labels %q, model calls %d", f.outcomes(), f.labels(), len(h.specs))
 			}
 			if err := f.s.checkBuild(context.Background()); err != nil {

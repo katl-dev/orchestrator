@@ -22,7 +22,7 @@ func splitResults(t *testing.T, count int) []string {
 
 func splitPlanResult(t *testing.T) string {
 	t.Helper()
-	return marshal(t, plannerResult{Status: outcomeStopped, Need: plannerSplitNeed()})
+	return marshal(t, plannerResult{Status: "stopped", Need: plannerSplitNeed()})
 }
 
 func splitTriageStep(f *fixture, final bool) {
@@ -113,7 +113,9 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 			if len(h.specs) != 6 || f.writes("POST issues") != 3 || len(parts) != 3 || !slices.Contains(st.Edges[7], parts[2].Number) {
 				t.Fatalf("calls %d, filed %v, blockers %v, writes %v", len(h.specs), parts, st.Edges[7], st.Writes)
 			}
-			if st.Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 || strings.Contains(f.outcomes(), outcomeReleased) {
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			if strings.Contains(f.outcomes(), outcomeReleased) {
 				t.Fatalf("third split should block without a hold or release: labels %v, ledger %s", f.labels(), f.outcomes())
 			}
 		})
@@ -134,9 +136,7 @@ func expectSplitHold(f *fixture) {
 	f.t.Helper()
 	splitTriageStep(f, true)
 	f.replanStep(actEscalate)
-	if !f.state().Issue.HasLabel(labelActionNeeded) {
-		f.t.Fatalf("final triage did not lead to Action needed: %s", f.outcomes())
-	}
+	assertHeld(f.t, f)
 }
 
 // Reject credit for an open, dropped, duplicate, deleted or reopened part,
@@ -301,7 +301,9 @@ func TestLandedSplitObservation(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("observe split part #%d", first)) {
 				t.Fatalf("observe error = %v, want the part read failure", err)
 			}
-			if len(h.specs) != 5 || f.state().Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			if len(h.specs) != 5 {
 				t.Fatalf("a failed observation started work or raised a hold: calls %d, ledger %s", len(h.specs), f.outcomes())
 			}
 			splitTriageStep(f, false)
@@ -318,7 +320,7 @@ func TestSplitPartCandidates(t *testing.T) {
 	var ledger Ledger
 	add := func(role, action string, completion *replanCompletion) {
 		started = started.Add(time.Second)
-		ledger.Attempts = append(ledger.Attempts, Attempt{Role: role, Outcome: outcomeDone, Started: started, Triage: &Triage{Action: action}})
+		ledger.Attempts = append(ledger.Attempts, doneRow(role, withStarted(started), func(a *Attempt) { a.Triage = &Triage{Action: action} }))
 		if completion != nil {
 			completion.TriageStarted = started
 			a := Attempt{Role: roleKindling, Outcome: outcomeReplanned, Replan: completion}
@@ -326,7 +328,7 @@ func TestSplitPartCandidates(t *testing.T) {
 		}
 	}
 	add(config.RoleTriager, triageSplit, &replanCompletion{SplitPart: 1})
-	ledger.Attempts = append(ledger.Attempts, Attempt{Outcome: outcomeReleased})
+	ledger.Attempts = append(ledger.Attempts, endedRow("", outcomeReleased))
 	add(config.RoleTriager, triageSplit, &replanCompletion{})
 	add(config.RoleTriager, triageSplit, &replanCompletion{Blockers: []int{2, 3}})
 	add(config.RoleTriager, triageSplit, nil)

@@ -55,7 +55,7 @@ func renderTemplated(r implementerResult) (string, error) {
 		out["commit"] = map[string]any{"subject": r.CommitSubject, "body": r.CommitBody}
 		out["risks"] = []string{}
 		out["follow_ups"] = renderFollowUps(r.Drafts)
-	case outcomeStopped:
+	case "stopped":
 		out["need"] = templateNeedOf(r.Need)
 	case outcomeMet:
 		out["met"] = map[string]any{"account": r.Met.Account, "references": nonNil(r.Met.Refs)}
@@ -139,7 +139,7 @@ func TestDecodeImplementerNeeds(t *testing.T) {
 		"maintainer":  {Kind: needMaintainer, Summary: "sign in", What: "blocks", Why: "why", Category: "access", Do: "log in"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{Status: outcomeStopped, Need: want})), nil)
+			got, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{Status: "stopped", Need: want})), nil)
 			if len(problems) != 0 {
 				t.Fatalf("problems %q", problems)
 			}
@@ -147,7 +147,7 @@ func TestDecodeImplementerNeeds(t *testing.T) {
 				// The template gives an environment need no explanation to carry over.
 				want.What, want.Why = "jq is missing", "The development shell lacks jq."
 			}
-			if got.Status != outcomeStopped || marshal(t, got.Need) != marshal(t, want) {
+			if got.Status != "stopped" || marshal(t, got.Need) != marshal(t, want) {
 				t.Errorf("need %s, want %s", marshal(t, got.Need), marshal(t, want))
 			}
 			if want.Kind == needEnvironment {
@@ -403,7 +403,7 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 		return true, "", nil
 	}
 
-	res, err := r.run(Attempt{}, "brief", "")
+	res, err := r.run(attemptRow(""), "brief", "")
 
 	if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 2 || *turns != 2 {
 		t.Fatalf("attempt %+v, err %v, turns %d", res.record, err, *turns)
@@ -416,7 +416,7 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 	t.Run("the same refusal twice", func(t *testing.T) {
 		r, _ := refusingRounds(t, `{"status":"done"}`)
-		res, err := r.run(Attempt{}, "brief", "")
+		res, err := r.run(attemptRow(""), "brief", "")
 		if err != nil || res.record.Outcome != outcomeNoProgress || !strings.Contains(res.record.Detail, "the same result validation failure twice in a row") {
 			t.Errorf("attempt %+v, err %v", res.record, err)
 		}
@@ -428,7 +428,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r, turns := refusingRounds(t, `{"status":"done","x":1}`, `{"status":"stopped","y":1}`, doneJSON(t))
 		r.max = 3
 
-		res, err := r.run(Attempt{}, "brief", "")
+		res, err := r.run(attemptRow(""), "brief", "")
 		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 2 ||
 			!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") {
 			t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
@@ -439,7 +439,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.max = 3
 		r.check = func() (bool, string, error) { return false, "fail A", nil }
 
-		res, err := r.run(Attempt{}, "brief", "")
+		res, err := r.run(attemptRow(""), "brief", "")
 		if err != nil || res.record.Outcome != outcomeNoProgress || res.record.Detail != "the same check failure twice in a row" {
 			t.Errorf("attempt %+v, err %v", res.record, err)
 		}
@@ -451,13 +451,13 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 // with.
 func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
 	need := Need{Kind: needEnvironment, Summary: "jq is missing", What: "jq is missing", Why: "needed", Tools: []string{"jq"}}
-	results := []string{doneJSON(t), mustTemplated(implementerResult{Status: outcomeStopped, Need: need}), doneJSON(t)}
+	results := []string{doneJSON(t), mustTemplated(implementerResult{Status: "stopped", Need: need}), doneJSON(t)}
 	r, turns := refusingRounds(t, results...)
 	r.max, r.reloads = 3, 1
 	r.reload = func([]string) (string, error) { return "reloaded", nil }
 	r.check = func() (bool, string, error) { return false, "fail X", nil }
 
-	res, err := r.run(Attempt{}, "brief", "")
+	res, err := r.run(attemptRow(""), "brief", "")
 
 	if err != nil || res.record.Outcome != outcomeNoProgress || *turns != 3 {
 		t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
@@ -503,7 +503,7 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 		return "", nil
 	}
 
-	res, err := r.run(Attempt{}, "brief", "")
+	res, err := r.run(attemptRow(""), "brief", "")
 
 	if err != nil || res.record.Outcome != outcomeDone || len(asked) != 2 ||
 		!strings.Contains(asked[1], "too many") || strings.Contains(asked[1], "The checks failed") {
@@ -514,18 +514,10 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 // Reject forwarding nit handovers, losing ordinary handovers before a nit,
 // and writing a heading when every handover is excluded.
 func TestWriteHandoversSkipsNits(t *testing.T) {
-	delivery := Attempt{Role: config.RoleImplementer, Outcome: outcomeDone}
-	ordinary := Attempt{
-		Role:    config.RoleFixer,
-		Outcome: outcomeStopped,
-		Need:    &Need{Kind: needHandover, What: "ordinary handover"},
-	}
-	nit := Attempt{
-		Role:    config.RoleImplementer,
-		Outcome: outcomeStopped,
-		Nit:     true,
-		Need:    &Need{Kind: needHandover, What: "nit handover"},
-	}
+	delivery := doneRow(config.RoleImplementer)
+	ordinary := stoppedRow(config.RoleFixer, Need{Kind: needHandover, What: "ordinary handover"})
+	nit := stoppedRow(config.RoleImplementer, Need{Kind: needHandover, What: "nit handover"})
+	nit.Nit = true
 
 	t.Run("ordinary and nit", func(t *testing.T) {
 		var brief strings.Builder
@@ -615,7 +607,7 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 		return "", nil
 	}
 
-	res, err := r.run(Attempt{}, "brief", "")
+	res, err := r.run(attemptRow(""), "brief", "")
 
 	if err != nil || *turns != 2 || res.record.Outcome != outcomeChecksFailed ||
 		!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") {
@@ -627,7 +619,7 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 // A separate retry for the need lets the resumable session start a third turn.
 func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 	need := Need{Kind: needEnvironment, Summary: "Tool is missing", Tools: []string{"go test"}}
-	invalidName := templated(t, implementerResult{Status: outcomeStopped, Need: need})
+	invalidName := templated(t, implementerResult{Status: "stopped", Need: need})
 	emptyCommands := strings.Replace(invalidName, `"commands":["go test"]`, `"commands":[]`, 1)
 	for _, tc := range []struct {
 		name, first, second, firstProblem, secondProblem string
@@ -650,7 +642,7 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 				return attempt(rec, turn)
 			}
 
-			res, err := r.run(Attempt{}, "brief", "")
+			res, err := r.run(attemptRow(""), "brief", "")
 
 			if err != nil || *turns != 2 || res.record.Outcome != outcomeChecksFailed ||
 				!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") ||

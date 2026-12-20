@@ -270,7 +270,7 @@ func TestStatusMarksStartedWork(t *testing.T) {
 
 	s.setStatus(observed{issue: fresh}, wait, nil)
 	s.setStatus(observed{issue: withPR, pr: &github.PR{Number: 31}}, wait, nil)
-	s.setStatus(observed{issue: withAttempt, ledger: Ledger{Attempts: []Attempt{{Role: "implementer"}}}}, wait, nil)
+	s.setStatus(observed{issue: withAttempt, ledger: Ledger{Attempts: []Attempt{attemptRow("implementer")}}}, wait, nil)
 
 	got := map[int]IssueState{}
 	for _, is := range s.snapshot().Issues {
@@ -323,7 +323,7 @@ func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
 	s := &Kindling{cfg: holding(&config.Config{}), status: map[int]IssueState{}}
 	o := observed{
 		issue: openIssue(), pr: &github.PR{Number: 70, Merged: true},
-		ledger: Ledger{Attempts: []Attempt{{Role: config.RoleImplementer, Outcome: outcomeDone, Cost: 4, Rounds: 1}}},
+		ledger: Ledger{Attempts: []Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *Attempt) { a.Rounds = 1 })}},
 	}
 	for range 2 {
 		s.setStatus(o, action{kind: actNone}, nil)

@@ -36,7 +36,7 @@ func (f *fixture) lastAttempt(role string) Attempt {
 		}
 	}
 	f.t.Fatalf("no %s attempt in %q", role, f.outcomes())
-	return Attempt{}
+	return attemptRow("")
 }
 
 // Wrong implementations: follow-ups that are not recorded, keyed to anything
@@ -122,7 +122,7 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent = 40 })
-	f.record(Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, Head: head, Started: started})
+	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead(head), withStarted(started)))
 	f.postDrafts(started, leaseDraft(), tableDraft())
 
 	f.must() // the open pull request is merged by the queue, not filed from
@@ -183,7 +183,7 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 func TestMergedPullRequestWithoutFollowUpsClosesItsIssue(t *testing.T) {
 	f := newFiling(t)
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	mergedDesign(f, Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, Head: "h1", Started: started})
+	mergedDesign(f, doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
 
 	f.must()
 	f.must()
@@ -191,7 +191,8 @@ func TestMergedPullRequestWithoutFollowUpsClosesItsIssue(t *testing.T) {
 	if st := f.state(); st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
 		t.Errorf("issue is %s (%s), want closed as completed", st.Issue.State, st.Issue.StateReason)
 	}
-	if len(f.created()) != 0 || len(f.commentsOn(7, markerPrefix(kindClosing))) != 1 || len(f.statements()) != 0 {
+	assertNoStatements(t, f)
+	if len(f.created()) != 0 || len(f.commentsOn(7, markerPrefix(kindClosing))) != 1 {
 		t.Errorf("%d filed, %d closing comments, %d statements; want 0, 1, 0", len(f.created()), len(f.commentsOn(7, markerPrefix(kindClosing))), len(f.statements()))
 	}
 }
@@ -200,7 +201,7 @@ func TestMergedPullRequestWithoutFollowUpsClosesItsIssue(t *testing.T) {
 func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 	f := newFiling(t)
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	f.record(Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, Head: "h1", Started: started})
+	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
 	f.postDrafts(started, leaseDraft())
 	f.edit(func(st *ghState) {
 		pr := &github.PR{Number: 70, State: "closed"}
@@ -223,10 +224,10 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
 	impl := func(h int, head string) Attempt {
-		return Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: at(h)}
+		return doneRow(config.RoleImplementer, withHead(head), withStarted(at(h)))
 	}
 	fix := func(h int, head string) Attempt {
-		return Attempt{Role: config.RoleFixer, Outcome: outcomeDone, Head: head, Started: at(h)}
+		return doneRow(config.RoleFixer, withHead(head), withStarted(at(h)))
 	}
 	a, b, c, d := named(leaseDraft(), "a", "A"), named(tableDraft(), "b", "B"), named(budgetDraft(), "c", "C"), named(leaseDraft(), "d", "D")
 	d.After = []int{1}
@@ -240,7 +241,7 @@ func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 	}{
 		{"a later implementer replaces the set", []Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]draft{9: {a}, 10: {c}}, []string{"c[]"}},
 		{"a later implementer without a comment leaves nothing", []Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]draft{9: {a}}, nil},
-		{"an implementer without a head is not in force", []Attempt{impl(9, "h0"), {Role: config.RoleImplementer, Outcome: outcomeChecksFailed, Started: at(10)}}, map[int][]draft{9: {a}, 10: {c}}, []string{"a[]"}},
+		{"an implementer without a head is not in force", []Attempt{impl(9, "h0"), endedRow(config.RoleImplementer, outcomeChecksFailed, withStarted(at(10)))}, map[int][]draft{9: {a}, 10: {c}}, []string{"a[]"}},
 		{"a fixer adds to the set and its indexes are shifted", []Attempt{impl(9, "h0"), fix(10, "h1")}, map[int][]draft{9: {a, b}, 10: {c, d}}, []string{"a[]", "b[1]", "c[]", "d[3]"}},
 		{"a fixer without a head is not filed", []Attempt{impl(9, "h0"), fix(10, "")}, map[int][]draft{9: {a}, 10: {c}}, []string{"a[]"}},
 		{"a fixer before the implementer is dropped with the set it joined", []Attempt{fix(9, "h0"), impl(10, "h1")}, map[int][]draft{9: {a}, 10: {c}}, []string{"c[]"}},
@@ -273,13 +274,13 @@ func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
 	f := newFiling(t)
 	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
 	mergedDesign(f,
-		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "authored", Started: at(9)},
-		Attempt{Role: "kindling", Outcome: outcomeRebased, From: "authored", Head: "rebased"},
-		Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "rebased", Head: "fixed", Started: at(10)},
-		Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "unrelated", Head: "other-fix", Started: at(11)},
-		Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "fixed", Head: "h1", Started: at(12)},
-		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Unchanged: true, Started: at(13)},
-		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "newer", Started: at(14)},
+		doneRow(config.RoleImplementer, withHead("authored"), withStarted(at(9))),
+		rebasedRow("authored", "rebased"),
+		doneRow(config.RoleFixer, withFrom("rebased"), withHead("fixed"), withStarted(at(10))),
+		doneRow(config.RoleFixer, withFrom("unrelated"), withHead("other-fix"), withStarted(at(11))),
+		doneRow(config.RoleFixer, withFrom("fixed"), withHead("h1"), withStarted(at(12))),
+		doneRow(config.RoleImplementer, withHead("h1"), withStarted(at(13)), func(a *Attempt) { a.Unchanged = true }),
+		doneRow(config.RoleImplementer, withHead("newer"), withStarted(at(14))),
 	)
 	a, b, c := leaseDraft(), tableDraft(), budgetDraft()
 	d := named(leaseDraft(), "renew-leases", "Renew expiring leases")
@@ -322,8 +323,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			f := newFiling(t)
 			started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 			mergedDesign(f,
-				Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "older", Started: started},
-				Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageRedo}},
+				doneRow(config.RoleImplementer, withHead("older"), withStarted(started)),
+				triageRow(Triage{Action: triageRedo}),
 				Attempt{Role: "kindling", Outcome: outcomeReplanned, Replan: &replanCompletion{}},
 			)
 			f.postReview("h1", followUpAt("a.go", 1, tableDraft()))
@@ -350,7 +351,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			if tc.hasDrafts {
 				st := f.state()
 				statements := f.statements()
-				if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.State != tc.state || len(st.Writes) != before ||
+				assertHeld(t, f)
+				if st.Issue.State != tc.state || len(st.Writes) != before ||
 					len(statements) != 1 || !strings.Contains(statements[0], leaseDraft().Key) ||
 					!strings.Contains(statements[0], "Pull request: #70") ||
 					!strings.Contains(statements[0], "No recorded author wrote the merged head") {
@@ -361,8 +363,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 				f.must()
 				f.must()
 			}
-			if st := f.state(); st.Issue.State != "closed" || st.Issue.HasLabel(labelActionNeeded) ||
-				f.writes("POST issues") != 1 || f.writes("PATCH issues/7") != 1 {
+			assertNotHeld(t, f)
+			if st := f.state(); st.Issue.State != "closed" || f.writes("POST issues") != 1 || f.writes("PATCH issues/7") != 1 {
 				t.Fatalf("issue did not close after filing the review once: %q", st.Writes)
 			}
 		})
@@ -482,7 +484,7 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 		st.PR, st.Parent = pr, 40
 	})
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	f.record(Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, Head: "h1", Started: started})
+	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
 	f.postDrafts(started, leaseDraft())
 	return f
 }
@@ -648,7 +650,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, 7, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h0", Started: started}); err != nil {
+	if err := f.s.appendAttempt(ctx, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))
@@ -718,7 +720,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, 7, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h0", Started: started}); err != nil {
+	if err := f.s.appendAttempt(ctx, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))

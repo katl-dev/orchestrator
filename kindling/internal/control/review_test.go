@@ -771,7 +771,7 @@ func TestReviewUsesVerifiedFindings(t *testing.T) {
 					t.Fatalf("checker did not see the fix line: %s, %v", patch, err)
 				}
 			}
-			f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head})
+			f.record(doneRow(config.RoleImplementer, withHead(head)))
 			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
 			f.must()
 			if tc.refuted {
@@ -897,7 +897,7 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 	for crash := range 2 {
 		started := time.Now()
 		for i, role := range []string{config.RoleReviewer, config.RoleChecker} {
-			if err := f.s.store.saveRunning(7, Attempt{Role: role, Head: head, Started: started.Add(time.Duration(i) * time.Second)}); err != nil {
+			if err := f.s.store.saveRunning(7, attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second)))); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -950,10 +950,11 @@ func TestSpikeReviewDoesNotDraftFollowUpFindings(t *testing.T) {
 	})
 	followUps := spikeFollowups()
 	followUps[1].After = []int{1}
-	f.record(Attempt{
-		Role: config.RoleInvestigator, Outcome: outcomeDone, Head: head,
-		Answer: "The experiment established the limit.", Followups: followUps, Dependants: []int{10},
-	})
+	investigation := doneRow(config.RoleInvestigator, withHead(head))
+	investigation.Answer = "The experiment established the limit."
+	investigation.Followups = followUps
+	investigation.Dependants = []int{10}
+	f.record(investigation)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -988,8 +989,8 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	started := time.Now()
 	unchanged := started.Add(time.Second)
 	f.record(
-		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: started},
-		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: unchanged, Unchanged: true},
+		doneRow(config.RoleImplementer, withHead(head), withStarted(started)),
+		doneRow(config.RoleImplementer, withHead(head), withStarted(unchanged), func(a *Attempt) { a.Unchanged = true }),
 	)
 	f.postDrafts(started, named(leaseDraft(), "review-finding-1", leaseDraft().Title))
 	f.postDrafts(unchanged, named(budgetDraft(), planOnly, budgetDraft().Title))
@@ -1167,7 +1168,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits.FiledDrafts = 4
-	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head})
+	f.record(doneRow(config.RoleImplementer, withHead(head)))
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -1229,7 +1230,7 @@ func TestReviewKeepsDuplicatesWithoutDraftTargets(t *testing.T) {
 			result := mustJSON(map[string][]any{"checks": {first, checks[1]}})
 			h := &scriptedReviewer{results: []string{raw, result}}
 			f, head := reviewFixture(t, h, false, "")
-			f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head})
+			f.record(doneRow(config.RoleImplementer, withHead(head)))
 
 			if err := f.runReview(); err != nil {
 				t.Fatal(err)
@@ -1262,7 +1263,7 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	removed := kept
 	removed.Added.Line = 4
 	f.record(
-		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: started},
+		doneRow(config.RoleImplementer, withHead(head), withStarted(started)),
 		Attempt{
 			Role: config.RoleArchitecture, Outcome: outcomeStructured, Head: head,
 			Started: started.Add(time.Second), Instances: []Instance{kept, removed},
@@ -1287,7 +1288,8 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 
 	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
 	f.must()
-	if len(f.created()) != 0 || !f.state().Issue.HasLabel(labelActionNeeded) {
+	assertHeld(t, f)
+	if len(f.created()) != 0 {
 		t.Errorf("want the over-limit batch refused before any draft is filed")
 	}
 }

@@ -17,10 +17,10 @@ var blockedNeed = &Need{
 // stoppedBy is the ledger of a hold that the maintainer released.
 func stoppedBy(role string, need *Need) []Attempt {
 	return []Attempt{
-		{Role: role, Outcome: outcomeStopped, Need: need},
-		{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageMaintainer}},
-		{Role: roleKindling, Outcome: outcomeEscalated},
-		{Role: roleKindling, Outcome: outcomeReleased},
+		stoppedRow(role, *need, withDetail("")),
+		triageRow(Triage{Action: triageMaintainer}),
+		kindlingRow(outcomeEscalated),
+		kindlingRow(outcomeReleased),
 	}
 }
 
@@ -54,8 +54,8 @@ func TestReleasedPrerequisite(t *testing.T) {
 		{"planner prerequisite", stoppedBy(config.RolePlanner, blockedNeed), true},
 		{"resolver prerequisite", mechanical, true},
 		{"another kind of need", stoppedBy(config.RolePlanner, other), false},
-		{"not the last entry", append(stoppedBy(config.RolePlanner, blockedNeed), Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed}), false},
-		{"an attempt between the stop and the hold", append([]Attempt{{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: blockedNeed}, {Role: config.RoleImplementer, Outcome: outcomeFailed}}, stoppedBy(config.RolePlanner, other)[1:]...), false},
+		{"not the last entry", append(stoppedBy(config.RolePlanner, blockedNeed), failedRow(config.RoleImplementer, "")), false},
+		{"an attempt between the stop and the hold", append([]Attempt{stoppedRow(config.RoleImplementer, *blockedNeed, withDetail("")), failedRow(config.RoleImplementer, "")}, stoppedBy(config.RolePlanner, other)[1:]...), false},
 	} {
 		if got := (Ledger{Attempts: tc.attempts}).releasedPrerequisite() != nil; got != tc.want {
 			t.Errorf("%s: found = %v, want %v", tc.name, got, tc.want)
@@ -66,7 +66,7 @@ func TestReleasedPrerequisite(t *testing.T) {
 func TestDeriveReleasedPrerequisite(t *testing.T) {
 	limits := withTriage
 	released := func(role string, need *Need) Ledger { return Ledger{Attempts: stoppedBy(role, need)} }
-	replan := &Attempt{Triage: &Triage{Action: triageChange}}
+	replan := new(attemptRow("", func(a *Attempt) { a.Triage = &Triage{Action: triageChange} }))
 	other := &Need{Kind: needDesign, Summary: "Blocked by #30: x"}
 
 	for _, tc := range []struct {
@@ -93,14 +93,14 @@ func TestDeriveReleasedPrerequisite(t *testing.T) {
 func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 	need := prerequisiteNeed(30)
 	linked := []Attempt{
-		{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &need},
+		stoppedRow(config.RoleImplementer, need, withDetail("")),
 		{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{30}},
 	}
 	hold := []Attempt{
-		{Role: roleKindling, Outcome: outcomeEscalated},
-		{Role: roleKindling, Outcome: outcomeReleased},
+		kindlingRow(outcomeEscalated),
+		kindlingRow(outcomeReleased),
 	}
-	operatorStop := Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped}
+	operatorStop := operatorStoppedRow(config.RoleImplementer)
 	pr := openPR("h1", false)
 	for _, tc := range []struct {
 		name     string
@@ -140,9 +140,7 @@ func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 func TestReleasedLinkedPullRequestWaits(t *testing.T) {
 	f, h := replanFixture(t, nil)
 	need := prerequisiteNeed(30)
-	head := f.seedReplan(outcomeApprove, Attempt{
-		Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &need,
-	})
+	head := f.seedReplan(outcomeApprove, stoppedRow(config.RoleImplementer, need, withDetail("")))
 	f.add(github.Issue{Number: 30})
 	f.replanStep(actUnblock)
 	f.edit(func(st *ghState) {
@@ -264,7 +262,8 @@ func TestLinkReleasedPrerequisite(t *testing.T) {
 				f.edit(func(st *ghState) { st.update(31, func(i *github.Issue) { i.State = "closed" }) })
 				requireNext(t, f, actPlan)
 			}
-			if len(h.specs) != 0 || f.state().Issue.HasLabel(labelActionNeeded) {
+			assertNotHeld(t, f)
+			if len(h.specs) != 0 {
 				t.Fatal("the release should neither run a model nor hold the issue")
 			}
 		})

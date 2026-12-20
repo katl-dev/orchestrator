@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +78,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if tc.writer == "" {
 				f.record()
 			} else {
-				f.record(Attempt{Role: config.RoleImplementer, Profile: tc.writer, Outcome: outcomeDone, Head: from})
+				f.record(doneRow(config.RoleImplementer, withProfile(tc.writer), withHead(from)))
 			}
 			f.repo.commit("main", map[string]string{"base.txt": "main\n"}, "move base")
 
@@ -139,7 +138,7 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 			}
 			head := f.approvedPR(write(t, path))
 			f.clearReviews()
-			f.record(Attempt{Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeDone, Head: head})
+			f.record(doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head)))
 			if tc.approval != "" {
 				f.seedReview(Review{Head: head, Verdict: outcomeApprove, Risky: tc.approval == "risky"})
 			}
@@ -220,9 +219,9 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 					f.approve("h1")
 				}
 				f.record(
-					Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: "h1"},
-					Attempt{Role: writer, Profile: "two/c/low", Outcome: outcomeDone, From: "h1", Head: head},
-					Attempt{Role: config.RoleFixer, Profile: "two/d/low", Outcome: outcomeChecksFailed, From: head, Head: head},
+					doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead("h1")),
+					doneRow(writer, withProfile("two/c/low"), withFrom("h1"), withHead(head)),
+					endedRow(config.RoleFixer, outcomeChecksFailed, withProfile("two/d/low"), withFrom(head), withHead(head)),
 				)
 				if job, profile := judged(f); job != judge || profile != "one/b/low" {
 					t.Errorf("started %s on %s, want %s on one/b/low", job, profile, judge)
@@ -480,14 +479,13 @@ func TestRemovedAuthorAliasUsesTheFirstProfile(t *testing.T) {
 	head := f.approvedPR(write(t, "file.txt"))
 	// Leave the head unreviewed, written by a profile no longer configured.
 	f.clearReviews()
-	f.record(Attempt{Role: config.RoleImplementer, Profile: "gone/e/low", Outcome: outcomeDone, Head: head})
+	f.record(doneRow(config.RoleImplementer, withProfile("gone/e/low"), withHead(head)))
 
 	if job, profile := judged(f); job != "review" || profile != "one/a/low" {
 		t.Errorf("started %s on %s, want review on one/a/low", job, profile)
 	}
-	if statements, labels := f.statements(), f.labels(); len(statements) != 0 || slices.Contains(labels, labelActionNeeded) {
-		t.Errorf("unexpected handover: statements %q, labels %q", statements, labels)
-	}
+	assertNoStatements(t, f)
+	assertNotHeld(t, f)
 }
 
 func TestSameFamilyJudgesWhenNoOtherIsConfigured(t *testing.T) {
@@ -504,16 +502,15 @@ func TestSameFamilyJudgesWhenNoOtherIsConfigured(t *testing.T) {
 				f.approve("h1")
 			}
 			f.record(
-				Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: "h1"},
-				Attempt{Role: config.RoleFixer, Profile: "two/c/low", Outcome: outcomeDone, From: "h1", Head: head},
+				doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead("h1")),
+				doneRow(config.RoleFixer, withProfile("two/c/low"), withFrom("h1"), withHead(head)),
 			)
 
 			if job, profile := judged(f); job != judge || profile != "one/a/low" {
 				t.Errorf("started %s on %s, want %s on one/a/low", job, profile, judge)
 			}
-			if statements, labels := f.statements(), f.labels(); len(statements) != 0 || slices.Contains(labels, labelActionNeeded) {
-				t.Errorf("unexpected handover: statements %q, labels %q", statements, labels)
-			}
+			assertNoStatements(t, f)
+			assertNotHeld(t, f)
 		})
 	}
 }
@@ -541,7 +538,7 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 			if tc.checkerSame {
 				f.s.config().Roles[config.RoleChecker] = config.RoleSpec{Profiles: []string{tc.checker}}
 			}
-			f.record(Attempt{Role: config.RoleImplementer, Profile: tc.writer, Outcome: outcomeDone, Head: head})
+			f.record(doneRow(config.RoleImplementer, withProfile(tc.writer), withHead(head)))
 
 			f.s.config().Slots = 1
 			f.must()

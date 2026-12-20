@@ -30,10 +30,12 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 			pr.Merged, pr.State = true, "closed"
 			pr.Head.Ref = branchName(7)
 			f.edit(func(st *ghState) { st.PR = pr })
-			f.record(Attempt{
-				Role: config.RoleInvestigator, Outcome: outcomeDone, Head: pr.Head.SHA,
-				Answer: "answered", Followups: spikeFollowups(), Dependants: []int{10}, Report: "docs/spikes/7-registry.md",
-			})
+			investigation := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
+			investigation.Answer = "answered"
+			investigation.Followups = spikeFollowups()
+			investigation.Dependants = []int{10}
+			investigation.Report = "docs/spikes/7-registry.md"
+			f.record(investigation)
 
 			if err := f.reconcile(); err == nil {
 				t.Fatal("grooming unexpectedly succeeded")

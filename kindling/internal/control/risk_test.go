@@ -10,19 +10,19 @@ import (
 )
 
 func verdict(outcome, head string) Attempt {
-	return Attempt{Role: config.RoleRiskJudge, Outcome: outcome, Head: head}
+	return reviewRow(config.RoleRiskJudge, outcome, head)
 }
 
 // Rejects a verdict that never expires, one that expires on a rebase that kept
 // the change, a risky mark that a fix drops, and a judge whose failures leave
 // the change unmarked or forever unjudged.
 func TestJudgedRisk(t *testing.T) {
-	returned := Attempt{Role: config.RoleRiskyReviewer, Outcome: outcomeLowRisk, Head: "h1"}
-	clean := Attempt{Outcome: outcomeRebased, From: "h1", Head: "h2"}
-	resolved := Attempt{Role: config.RoleResolver, Outcome: outcomeDone, From: "h1", Head: "h2"}
-	holds := Attempt{Role: config.RoleRechecker, Outcome: outcomeHolds, Head: "h2"}
-	stale := Attempt{Role: config.RoleRechecker, Outcome: outcomeStale, Head: "h2"}
-	released := Attempt{Outcome: outcomeReleased}
+	returned := reviewRow(config.RoleRiskyReviewer, outcomeLowRisk, "h1")
+	clean := endedRow("", outcomeRebased, withFrom("h1"), withHead("h2"))
+	resolved := doneRow(config.RoleResolver, withFrom("h1"), withHead("h2"))
+	holds := reviewRow(config.RoleRechecker, outcomeHolds, "h2")
+	stale := reviewRow(config.RoleRechecker, outcomeStale, "h2")
+	released := endedRow("", outcomeReleased)
 	otherPlan := verdict(outcomeRisky, "h1")
 	otherPlan.PlanStarted = planStarted
 
@@ -34,20 +34,20 @@ func TestJudgedRisk(t *testing.T) {
 	}{
 		{"nothing yet", "h1", nil, false, true},
 		{"ordinary", "h1", []Attempt{verdict(outcomeOrdinary, "h1")}, false, false},
-		{"ordinary, then a fix", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), impl(outcomeDone, "h2", 1)}, false, true},
+		{"ordinary, then a fix", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), implemented("h2", 1)}, false, true},
 		{"ordinary, then a clean rebase", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), clean}, false, false},
 		{"ordinary, then a resolved rebase whose review holds", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), resolved, holds}, false, false},
 		{"ordinary, then a resolved rebase whose review is stale", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), resolved, stale}, false, true},
 		{"risky", "h1", []Attempt{verdict(outcomeRisky, "h1")}, true, false},
-		{"risky, then a fix", "h2", []Attempt{verdict(outcomeRisky, "h1"), impl(outcomeDone, "h2", 1)}, true, false},
-		{"risky, then released", "h2", []Attempt{verdict(outcomeRisky, "h1"), released, impl(outcomeDone, "h2", 1)}, true, false},
+		{"risky, then a fix", "h2", []Attempt{verdict(outcomeRisky, "h1"), implemented("h2", 1)}, true, false},
+		{"risky, then released", "h2", []Attempt{verdict(outcomeRisky, "h1"), released, implemented("h2", 1)}, true, false},
 		{"risky, then returned", "h1", []Attempt{verdict(outcomeRisky, "h1"), returned}, false, false},
-		{"returned, then a fix", "h2", []Attempt{verdict(outcomeRisky, "h1"), returned, impl(outcomeDone, "h2", 1)}, false, true},
+		{"returned, then a fix", "h2", []Attempt{verdict(outcomeRisky, "h1"), returned, implemented("h2", 1)}, false, true},
 		{"returned, then risky again", "h2", []Attempt{verdict(outcomeRisky, "h1"), returned, verdict(outcomeRisky, "h2")}, true, false},
-		{"one failure", "h1", []Attempt{verdict(outcomeFailed, "h1")}, false, true},
-		{"repeated failures", "h1", []Attempt{verdict(outcomeFailed, "h1"), verdict(outcomeTimeout, "h1")}, true, false},
-		{"operator stops are not failures", "h1", []Attempt{verdict(outcomeStopped, "h1"), verdict(outcomeStopped, "h1")}, false, true},
-		{"failures on an earlier change", "h2", []Attempt{verdict(outcomeFailed, "h1"), verdict(outcomeFailed, "h1"), impl(outcomeDone, "h2", 1)}, false, true},
+		{"one failure", "h1", []Attempt{failedRow(config.RoleRiskJudge, "", withHead("h1"))}, false, true},
+		{"repeated failures", "h1", []Attempt{failedRow(config.RoleRiskJudge, "", withHead("h1")), verdict(outcomeTimeout, "h1")}, true, false},
+		{"operator stops are not failures", "h1", []Attempt{operatorStoppedRow(config.RoleRiskJudge, withHead("h1")), operatorStoppedRow(config.RoleRiskJudge, withHead("h1"))}, false, true},
+		{"failures on an earlier change", "h2", []Attempt{failedRow(config.RoleRiskJudge, "", withHead("h1")), failedRow(config.RoleRiskJudge, "", withHead("h1")), implemented("h2", 1)}, false, true},
 		{"a verdict under another plan", "h1", []Attempt{otherPlan}, false, true},
 	} {
 		mark, unjudged := Ledger{Attempts: tt.ledger}.judgedRisk(tt.head, observed{}.planScope())
@@ -60,8 +60,8 @@ func TestJudgedRisk(t *testing.T) {
 // A judge's failures must reach the risky-change reviewer instead of stopping
 // the issue, alone or beside one failure of another role.
 func TestJudgeFailuresDoNotStopTheIssue(t *testing.T) {
-	failed := verdict(outcomeFailed, "h1")
-	reviewer := Attempt{Role: config.RoleRiskyReviewer, Outcome: outcomeFailed, Head: "h1"}
+	failed := failedRow(config.RoleRiskJudge, "", withHead("h1"))
+	reviewer := failedRow(config.RoleRiskyReviewer, "", withHead("h1"))
 	for name, ledger := range map[string][]Attempt{
 		"judge only":              {failed, failed},
 		"judge then one reviewer": {failed, failed, reviewer},

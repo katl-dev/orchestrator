@@ -11,7 +11,7 @@ import (
 
 func finalLinkStop() Attempt {
 	need := prerequisiteNeed()
-	return Attempt{Role: config.RolePlanner, Outcome: outcomeStopped, Need: &need}
+	return stoppedRow(config.RolePlanner, need, withDetail(""))
 }
 
 // Raising the ordinary allowance cannot satisfy the generation-bound case.
@@ -31,7 +31,7 @@ func TestFinalExistingLinksAtTriageBounds(t *testing.T) {
 			var history []Attempt
 			if tc.name == "allowance" {
 				for range f.s.config().Limits.Triages {
-					history = append(history, Attempt{Role: config.RoleTriager, Outcome: outcomeFailed})
+					history = append(history, failedRow(config.RoleTriager, ""))
 				}
 			} else {
 				f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
@@ -171,13 +171,13 @@ func TestFinalExistingCap(t *testing.T) {
 			var history []Attempt
 			for range tc.prior {
 				history = append(history,
-					Attempt{Role: config.RoleTriager, Final: true, Outcome: outcomeDone, Triage: &decision},
-					Attempt{Role: roleKindling, Outcome: outcomeDeferred},
+					triageRow(decision, func(a *Attempt) { a.Final = true }),
+					kindlingRow(outcomeDeferred),
 				)
 			}
 			history = append(history, Attempt{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{29}})
 			if tc.release {
-				history = append(history, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+				history = append(history, kindlingRow(outcomeReleased))
 			}
 			f.record(append(history, finalLinkStop())...)
 			if tc.restart {
@@ -206,8 +206,8 @@ func requireFinalLinkWait(t *testing.T, f *fixture, blocker int) {
 	t.Helper()
 	requireNext(t, f, actWait)
 	st := f.state()
-	if !slices.Equal(st.Edges[7], []int{blocker}) || st.Issue.HasLabel(labelActionNeeded) ||
-		f.document().Ledger.last().Outcome != outcomeDeferred || len(f.created()) != 0 {
+	assertNotHeld(t, f)
+	if !slices.Equal(st.Edges[7], []int{blocker}) || f.document().Ledger.last().Outcome != outcomeDeferred || len(f.created()) != 0 {
 		t.Fatalf("dependencies = %v, labels = %v, ledger = %s, filed = %v, want to wait on #%d",
 			st.Edges, f.labels(), f.outcomes(), f.created(), blocker)
 	}
@@ -218,7 +218,8 @@ func requireFinalLinkHold(t *testing.T, f *fixture, details ...string) {
 	f.replanStep(actEscalate)
 	f.replanStep(actNone)
 	statements := f.statements()
-	if !f.state().Issue.HasLabel(labelActionNeeded) || len(statements) != 1 ||
+	assertHeld(t, f)
+	if len(statements) != 1 ||
 		f.writes(postPrerequisite) != 0 || len(f.created()) != 0 {
 		t.Fatalf("labels = %v, statements = %v, writes = %v, want Action needed without linking or filing",
 			f.labels(), statements, f.state().Writes)

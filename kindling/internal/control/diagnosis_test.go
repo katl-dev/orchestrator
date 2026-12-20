@@ -20,7 +20,8 @@ func diagnosisFixture(t *testing.T, results ...string) (*fixture, *scriptedRevie
 
 func refusedScouts() []Attempt {
 	at := time.Now().Add(-time.Hour)
-	refusal := Attempt{Role: config.RoleScout, Profile: "two/c/low", Outcome: outcomeFailed, Refused: true, Detail: "the site must not overlap", Started: at}
+	refusal := failedRow(config.RoleScout, "the site must not overlap", withProfile("two/c/low"), withStarted(at))
+	refusal.Refused = true
 	again := refusal
 	again.Started = at.Add(time.Minute)
 	return []Attempt{refusal, again}
@@ -78,9 +79,8 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	if _, decision := f.document().Ledger.deferral(config.RoleImplementer); decision == nil || decision.Triage.Guidance != "Cite the whole function." {
 		t.Errorf("the next author is given %+v, want the diagnosis's guidance", decision)
 	}
-	if len(f.statements()) != 0 || f.state().Issue.HasLabel(labelActionNeeded) {
-		t.Errorf("asked the maintainer: labels %q, statements %q", f.labels(), f.statements())
-	}
+	assertNoStatements(t, f)
+	assertNotHeld(t, f)
 }
 
 // Whatever becomes of the diagnosis, the maintainer still gets the stop, and
@@ -115,7 +115,8 @@ func TestDiagnosisThatSettlesNothingIsHandedOver(t *testing.T) {
 				t.Errorf("got %d model calls, want one diagnosis", len(h.specs))
 			}
 			statements := f.statements()
-			if len(statements) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) {
+			assertHeld(t, f)
+			if len(statements) != 1 {
 				t.Fatalf("labels %q, statements %q, ledger %q", f.labels(), statements, f.outcomes())
 			}
 			if !strings.Contains(statements[0], tt.want) || !strings.Contains(statements[0], "the site must not overlap") {
@@ -137,7 +138,7 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 	started := time.Now().Add(-time.Hour)
 	d := leaseDraft()
 	d.BlockedBy = []int{42}
-	mergedDesign(f, Attempt{Role: config.RoleDesigner, Profile: "two/c/low", Outcome: outcomeDone, Head: "h1", Started: started})
+	mergedDesign(f, doneRow(config.RoleDesigner, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
 	f.edit(func(st *ghState) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.DesignLabel})
 	})
@@ -151,7 +152,8 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 	if next := f.next(); next.kind != actWait || !strings.Contains(next.reason, "#41") {
 		t.Errorf("next = %s (%s), want to wait for #41; ledger %q", next.kind, next.reason, f.outcomes())
 	}
-	if len(h.specs) != 1 || len(f.statements()) != 0 {
+	assertNoStatements(t, f)
+	if len(h.specs) != 1 {
 		t.Errorf("%d model calls, statements %q", len(h.specs), f.statements())
 	}
 	f.edit(func(st *ghState) {
@@ -164,9 +166,10 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 
 func TestDiagnosable(t *testing.T) {
 	f, _ := diagnosisFixture(t)
-	diagnosis := Attempt{Role: config.RoleDiagnoser, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry}}
-	stopped := Attempt{Role: config.RoleDiagnoser, Outcome: outcomeStopped}
-	released := Attempt{Role: roleKindling, Outcome: outcomeReleased}
+	diagnosis := doneRow(config.RoleDiagnoser)
+	diagnosis.Triage = &Triage{Action: triageRetry}
+	stopped := operatorStoppedRow(config.RoleDiagnoser)
+	released := kindlingRow(outcomeReleased)
 	for _, tt := range []struct {
 		name  string
 		cause string
@@ -178,13 +181,13 @@ func TestDiagnosable(t *testing.T) {
 		{"an attempt's maintainer need", causeNeed, nil, false},
 		{"a sub-issue dropped", causeParent, nil, false},
 		{"drafts without an author", causeUnassignedDrafts, nil, false},
-		{"a second stop", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, {Outcome: outcomeDeferred}} }, false},
+		{"a second stop", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, endedRow("", outcomeDeferred)} }, false},
 		{"a stop after a release", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, released} }, true},
 		{"a diagnosis the operator stopped", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{stopped} }, true},
 		{"the end of a chain of filings", causeBudget, func(o *observed) { o.generation = maxTriageGeneration }, false},
 		{"a closed issue", causeDrafts, func(o *observed) { o.issue.State = "closed" }, false},
 		{"a closure under way", causeTriage, func(o *observed) {
-			o.ledger.Attempts = []Attempt{{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageClose}}}
+			o.ledger.Attempts = []Attempt{triageRow(Triage{Action: triageClose})}
 		}, false},
 	} {
 		o := observed{issue: openIssue()}

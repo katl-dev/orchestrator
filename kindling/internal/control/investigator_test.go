@@ -245,7 +245,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			rec := Attempt{Role: role, Profile: "two/c/low"}
+			rec := attemptRow(role, withProfile("two/c/low"))
 			run, err := f.s.runAgent(ctx, 7, &rec, env, work, agentTurn{}, nil, nil)
 			if err != nil {
 				return err

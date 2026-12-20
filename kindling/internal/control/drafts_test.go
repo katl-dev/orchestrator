@@ -257,7 +257,7 @@ func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
 	for _, state := range []string{"open", "closed"} {
 		t.Run(state, func(t *testing.T) {
 			f := newFiling(t, "kind/design")
-			a := designed(outcomeDone, "older")
+			a := designDone("older")
 			a.Started = time.Now()
 			mergedDesign(f, a)
 			f.postDrafts(a.Started, leaseDraft())
@@ -280,10 +280,11 @@ func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
 			before := len(f.state().Writes)
 			pass()
 			statements := f.statements()
+			assertHeld(t, f)
 			if len(f.created()) != 0 || len(statements) != 1 ||
 				!strings.Contains(statements[0], "Pull request: #70") ||
 				!strings.Contains(statements[0], "missing from the store") ||
-				!f.state().Issue.HasLabel(labelActionNeeded) || f.state().Issue.State != state ||
+				f.state().Issue.State != state ||
 				len(f.state().Writes) != before {
 				t.Fatalf("unrecorded design merge: writes %q, ledger %q, statements %q", f.state().Writes, f.outcomes(), statements)
 			}
@@ -384,7 +385,7 @@ func named(d draft, key, title string) draft {
 func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 	f := newFiling(t, "kind/design")
 	s0, s1 := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	a0, a1 := designed(outcomeDone, "h0"), designed(outcomeDone, "h1")
+	a0, a1 := designDone("h0"), designDone("h1")
 	a0.Started, a1.Started = s0, s1
 	mergedDesign(f, a0, a1)
 	stale := draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: draftTask, Body: formBody("Delete the cache that nothing reads.", "no cache remains.")}
@@ -440,7 +441,7 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 	f := newFiling(t, "kind/design")
 	head := f.approvedPR(write(t, "docs/design.md"))
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	attempt := designed(outcomeDone, head)
+	attempt := designDone(head)
 	attempt.Started = started
 	f.add(github.Issue{Number: 27})
 	f.addEpic(40)
@@ -489,14 +490,15 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 // close the issue and drop the work.
 func TestMissingDraftsMakeTheDesignActionNeeded(t *testing.T) {
 	f := newFiling(t, "kind/design")
-	a := designed(outcomeDone, "h1")
+	a := designDone("h1")
 	a.Started = time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	mergedDesign(f, a)
 
 	f.must()
 	f.must()
 
-	if len(f.statements()) != 1 || !slices.Contains(f.labels(), labelActionNeeded) {
+	assertHeld(t, f)
+	if len(f.statements()) != 1 {
 		t.Errorf("%d statements, labels %q; want one statement and the label", len(f.statements()), f.labels())
 	}
 	if f.state().Issue.State != "open" || f.writes("POST issues") != 0 {
@@ -538,7 +540,7 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 	t.Run("filing", func(t *testing.T) {
 		f := newFiling(t, "kind/design")
 		started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-		a := designed(outcomeDone, "h1")
+		a := designDone("h1")
 		a.Started = started
 		mergedDesign(f, a)
 		f.addEpic(41)
