@@ -165,9 +165,18 @@ func (d *issueDocument) editPR(n int, edit func(*pullRequestRecords)) {
 	d.PullRequests[n] = pr
 }
 
-func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review) error {
-	marker := keyMarker(kindReview, rand.Text())
+func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review, recovery ...Attempt) error {
+	key := rand.Text()
+	if len(recovery) > 0 {
+		key = timeKey(recovery[0].Started)
+	}
+	marker := keyMarker(kindReview, key)
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		// A bounded recovery cannot repeat a verdict if publication is
+		// interrupted. The attempt identities and review key are durable together.
+		for _, a := range recovery {
+			d.completeAttempt(n, a)
+		}
 		d.editPR(pr, func(p *pullRequestRecords) {
 			addRecord(&p.Reviews, r, pr, marker, renderReview(r))
 		})
@@ -177,9 +186,16 @@ func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review) error 
 // carryReview keeps the full review in the store and points its new display
 // to the original comment. As with recordReview, publication uses the stored
 // marker to recover a comment whose create response was lost.
-func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, head, note string) error {
-	marker := keyMarker(kindReview, rand.Text())
+func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, head, note string, recovery ...Attempt) error {
+	key := rand.Text()
+	if len(recovery) > 0 {
+		key = timeKey(recovery[0].Started)
+	}
+	marker := keyMarker(kindReview, key)
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		for _, a := range recovery {
+			d.completeAttempt(n, a)
+		}
 		d.carryReview(pushReview{PR: pr, Source: source, Note: note}, head, marker)
 	})
 }

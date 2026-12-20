@@ -62,14 +62,20 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err := s.repairResult(ctx, n, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
 		return s.recordRepairError(ctx, n, rec, err)
 	}
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
-		return err
+	if rec.Outcome != outcomeDone || rec.Purpose != purposeCeilingRecovery {
+		if err := s.appendAttempt(ctx, n, rec); err != nil {
+			return err
+		}
 	}
 	if rec.Outcome != outcomeDone {
 		return nil
 	}
 	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan}
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		if rec.Purpose == purposeCeilingRecovery {
+			// A replacement is bounded even if publication is interrupted.
+			d.completeAttempt(n, rec)
+		}
 		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
 	})
 }

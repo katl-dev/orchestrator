@@ -100,3 +100,21 @@ body: after it comes nothing but, optionally, one final line that begins
   `installation`. Replace a part only when yours is better. When you could not find
   the cause, leave all four empty. If the statement's steps say what removing the
   label does, keep that in yours. For other actions all four are empty.
+
+## At the issue ceiling
+
+When the brief has an Issue ceiling diagnosis section, determine whether the
+charged work demonstrates that the scope is too large, a Kindling fault
+interrupted a specific step, or the maintainer needs to act. High spend alone
+does not show which. Use `scope` only when the work itself needs shrinking.
+Use `existing`, `task` or `design` only for a Kindling fault, and identify
+the repair that must land before the interrupted step can be replaced. Do not
+name an unrelated bug or a prerequisite of the target's work. Use
+`maintainer` if you cannot explain the crossing or verify the connection.
+
+Return `affected_attempts` as the exact timestamps from Recorded charges and
+attempt identities for the affected attempts. Include the stopping attempt, or the latest
+rejected review on the current head or its checker if it caused a later stop.
+Explain the wrong behaviour and how the named fix corrects it in `reason`.
+For scope and maintainer conclusions return an empty affected_attempts array.
+The controller retains all spend. Retry is unavailable at this ceiling.

@@ -191,6 +191,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	o.ledger = o.ledger.withoutSpentDiagnosis()
 	n, last := o.issue.Number, o.ledger.last()
 	stop := o.prerequisiteToLink(limits)
+	ceilingFault := last != nil && last.Role == config.RoleDiagnoser && last.Purpose == purposeCeilingDiagnosis && last.CeilingDiagnosis != nil
 	var t Triage
 	if stop != nil {
 		t = Triage{Action: triageExisting, BlockedBy: stop.Need.namedIssues(n), Reason: stop.Need.Summary}
@@ -251,13 +252,19 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 			if stop != nil && b.State == "closed" {
 				continue
 			}
+			if ceilingFault && b.State == "closed" && b.PullRequest == nil && b.StateReason == "completed" {
+				// The fix may have landed while applying this diagnosis.
+				// Preserve its number for the rebuild verification.
+				blockers = append(blockers, number)
+				continue
+			}
 			if problem != "" {
 				return refuse(problem)
 			}
 			blockers = append(blockers, number)
 			links = append(links, link{waiting: o.issue, blocker: b})
 		}
-		if len(links) == 0 {
+		if len(links) == 0 && (!ceilingFault || len(blockers) == 0) {
 			return refuse(fmt.Sprintf("None of the named prerequisites (%s) is open.", issueRefs(named)))
 		}
 		// Released first, since a stale wait on this issue can be what makes a
@@ -325,10 +332,10 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		if t.Action == triageSplit {
 			splitPart = b.Number
 		}
-		if b.State != "open" && t.Action != triageSplit {
+		if b.State != "open" && t.Action != triageSplit && (!ceilingFault || b.StateReason != "completed") {
 			return refuse(fmt.Sprintf("The decision asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
 		}
-		if b.State == "open" {
+		if b.State == "open" || ceilingFault {
 			blockers = []int{b.Number}
 		}
 		// Filing read back each dependant's link to the part, so none is free to
@@ -370,6 +377,15 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		}
 		text += fmt.Sprintf("\n\nNo longer waiting on this issue: %s.", issueRefs(numbers))
 	}
+	if ceilingFault {
+		text += "\n\nAffected attempts, with their recorded charges:"
+		for _, a := range o.ledger.sinceRelease() {
+			if slices.ContainsFunc(last.CeilingDiagnosis.Affected, a.Started.Equal) {
+				text += fmt.Sprintf("\n- %s %s: $%.4f", a.Role, a.Started.Format(time.RFC3339Nano), a.Cost)
+			}
+		}
+		text += fmt.Sprintf("\n\nAll recorded spend ($%.2f) remains charged to this issue.", o.spend.total)
+	}
 	if err := s.stateBlocked(ctx, n, text); err != nil {
 		return err
 	}
@@ -379,6 +395,9 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	}
 	s.log.Info("unblocking", "issue", n, "action", t.Action, "reason", detail)
 	completed := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}
+	if ceilingFault {
+		completed.CeilingDiagnosis = last.CeilingDiagnosis
+	}
 	if stop != nil {
 		completed.Outcome = outcomeLinked
 	}
