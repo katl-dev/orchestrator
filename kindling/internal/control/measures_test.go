@@ -173,14 +173,21 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	author.Rounds, author.FixRounds = 4, new(2)
 	failed := row(4, config.RoleReviewer, 2)
 	failed.Outcome = outcomeFailed
+	// A persisted failure of preparation precedes the model launch. Counting
+	// it would add an attempt and make the known cost and rounds unknown.
+	prepare := row(3, config.RoleImplementer, 0)
+	prepare.Started = day(3).Add(-time.Hour)
+	prepare.Outcome, prepare.Detail = outcomeFailed, "prepare failed: dependency unavailable"
+	prepare.Resumed = true
 	unknown := row(6, config.RoleImplementer, 0)
 	unknown.Rounds = 2
+	unknown.Outcome, unknown.Detail = outcomeFailed, "prepare failed: model error"
 	later := row(8, config.RoleImplementer, 99)
 	zero := row(3, config.RoleImplementer, 0)
 	zero.FixRounds = new(0)
 	zero.Usage = []modelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
 	if err := store.edit(7, func(d *issueDocument) {
-		d.Ledger.Attempts = []Attempt{old, author, failed, unknown, later, row(3, roleKindling, 0)}
+		d.Ledger.Attempts = []Attempt{old, prepare, author, failed, unknown, later, row(3, roleKindling, 0)}
 	}); err != nil {
 		t.Fatal(err)
 	}

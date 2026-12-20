@@ -316,6 +316,16 @@ func (a Attempt) operatorStopped() bool {
 	return a.Outcome == outcomeStopped && a.Need == nil
 }
 
+const prepareFailedPrefix = "prepare failed: "
+
+// failedPreparation identifies the delivery ledger entry written before any
+// model launch, including entries already persisted with this detail prefix.
+func (a Attempt) failedPreparation() bool {
+	return a.Outcome == outcomeFailed && writes(a.Role) &&
+		a.Rounds == 0 && len(a.Turns) == 0 && a.Session == "" &&
+		a.Cost == 0 && len(a.Usage) == 0 && strings.HasPrefix(a.Detail, prepareFailedPrefix)
+}
+
 type attemptKind int
 
 const (

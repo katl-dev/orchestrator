@@ -133,7 +133,7 @@ func mergeCost(ledger Ledger, previous, merged time.Time) spread.Cost {
 	for _, a := range ledger.Attempts {
 		class := a.class()
 		if a.Started.IsZero() || a.Started.Before(previous) || !a.Started.Before(merged) ||
-			class.is(kindKindling) {
+			class.is(kindKindling) || a.failedPreparation() {
 			continue
 		}
 		if seen[a.Started.UTC()] {
