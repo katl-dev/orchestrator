@@ -52,6 +52,13 @@ when = { status = ["done"] }
 doc = "What a reviewer should know could still go wrong with the change, one line each; empty when none. Each line must obey the same text restrictions as the summary because it becomes a bullet in the pull request description."
 
 [[result]]
+name = "decisions"
+group = "decision"
+list = 3
+when = { status = ["done"] }
+doc = "Choices repeated at several sites across the whole change, including after a fix round. Return an empty list when there are none. Prefer different files and the least alike examples. Keep this account separate from the summary and commit message."
+
+[[result]]
 name = "follow_ups"
 group = "follow_up"
 list = 5
@@ -76,6 +83,18 @@ group = "journey"
 optional = true
 when = { status = ["done"] }
 doc = "For user-facing work supply a spec if none is in force, or replace the entire spec if the workflow changed. Otherwise return null."
+
+[[group.decision]]
+name = "decision"
+type = "Line"
+doc = "Name one nonblank choice you had to repeat across the change."
+
+[[group.decision]]
+name = "sites"
+type = "Location"
+list = 10
+min = 3
+doc = "Three to ten distinct path and line locations on added lines, including replacements, in the whole change."
 
 # Mirrors the met outcome of docs/design/issues.md#why-an-attempt-stops.
 [[group.met]]

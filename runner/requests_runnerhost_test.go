@@ -32,7 +32,7 @@ if (printf corrupted > /requests/1/evidence/test-summary.txt) 2>/dev/null; then
 	exit 7
 fi
 printf '%s\n' 'REQUEST EVIDENCE READ ONLY' >&2
-printf '%s\n' '{"Kind":"result","Result":{"status":"done","summary":"Run the install gate.","commit":{"subject":"Update install","body":"Exercise targeted install testing."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":null}}' '{"Kind":"end","End":"done"}'
+printf '%s\n' '{"Kind":"result","Result":{"status":"done","summary":"Run the install gate.","commit":{"subject":"Update install","body":"Exercise targeted install testing."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}}' '{"Kind":"end","End":"done"}'
 `}}, nil
 }
 

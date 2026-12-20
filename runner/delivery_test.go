@@ -61,7 +61,7 @@ func workerScript(body, report string, passed bool, session string, input int) [
 	_ = enc.Encode(map[string]any{"Kind": "result", "Result": map[string]any{
 		"status": "done", "summary": "Update the tested file.",
 		"commit": map[string]string{"subject": deliveryCommit, "body": body},
-		"risks":  []string{}, "follow_ups": []any{}, "need": nil, "met": nil, "journey": nil,
+		"risks":  []string{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "journey": nil,
 	}})
 	end := map[string]any{"Kind": "end", "End": "done"}
 	if session != "" {

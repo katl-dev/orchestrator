@@ -397,6 +397,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	// The ledger records delivery before opening or updating the PR, so
 	// reconcile can finish that write without running the author again.
 	rec.Head = head
+	if rec.Role == config.RoleImplementer {
+		rec.Decisions = res.result.Decisions
+	}
 	drafts := res.result.Drafts
 	if o.spike() {
 		rec.Answer, rec.Followups = investigation.Answer, investigation.Followups
@@ -432,9 +435,10 @@ func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, r
 	return paths[0], "", nil
 }
 
-// pushDelivery records the checked batch before its leased push. A repeat
-// settles the original row from GitHub's exact branch or PR head. An unchanged
-// kept PR only needs the durable plan application before its PR edit.
+// pushDelivery records the checked batch, including the author's complete
+// decision account, before its leased push. A repeat settles the original row
+// from GitHub's exact branch or PR head. An unchanged kept PR only needs the
+// durable plan application before its PR edit.
 func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected string, batch []Attempt, final int, drafts []draft, carry *pushReview) error {
 	a := batch[final]
 	if err := s.store.edit(n, func(d *issueDocument) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const makeNit = "sed -i '1s/^line/Line/' a.go"
@@ -68,7 +70,8 @@ func requireDroppedNit(t *testing.T, f *fixture, head, why string) {
 
 // Reject merging before nits settle, testing a different head than the one
 // pushed, re-reviewing the edit, and replacing the author or review follow-ups
-// with the optional implementer's result.
+// with the optional implementer's result, or replacing the original author's
+// decision account during a cosmetic rewrite.
 func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	raw := reviewResultJSON(outcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
 	unwanted := tableDraft()
@@ -82,7 +85,16 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	implementer.Paths = []string{"**/*.go"}
 	f.s.config().Roles[config.RoleImplementer] = implementer
 	author := f.lastAttempt(config.RoleImplementer)
-	f.seed(func(d *issueDocument) { d.addAttemptDrafts(7, author, []draft{tableDraft()}) })
+	decisions := []roles.DecisionGroup{{
+		Decision: "Use the new lease kind",
+		Sites: []roles.DecisionSite{
+			{Path: "a.go", Line: 1}, {Path: "a.go", Line: 2}, {Path: "a.go", Line: 3},
+		},
+	}}
+	f.seed(func(d *issueDocument) {
+		d.addAttemptDrafts(7, author, []draft{tableDraft()})
+		d.Ledger.Attempts[len(d.Ledger.Attempts)-1].Decisions = decisions
+	})
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +118,12 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	}
 	if got := f.document().Ledger.followUpAttempts(); len(got) != 1 || !got[0].Started.Equal(author.Started) {
 		t.Fatalf("follow-up attempts = %+v, want the original author", got)
+	}
+	if got := f.document().Ledger.authorDecisions(fixed); !reflect.DeepEqual(got, decisions) {
+		t.Fatalf("decision account = %+v, want original author's %+v", got, decisions)
+	}
+	if edit.Decisions == nil || len(edit.Decisions) != 0 {
+		t.Fatalf("nit attempt account = %+v, want an empty list", edit.Decisions)
 	}
 	reviews := f.postedReviews()
 	if len(reviews) != 2 || reviews[1].Nits.Status != nitMade || reviews[1].Family != reviews[0].Family || reviews[1].Author != reviews[0].Author {

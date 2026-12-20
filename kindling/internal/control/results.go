@@ -289,8 +289,9 @@ type implementerResult struct {
 	Need          Need   `json:"need"`
 	// Drafts is what the drafting schema adds: the designer's issues, or the
 	// follow-ups of an implementer or a fixer.
-	Drafts []draft  `json:"drafts,omitempty"`
-	Met    metClaim `json:"met,omitzero"`
+	Drafts    []draft               `json:"drafts,omitempty"`
+	Met       metClaim              `json:"met,omitzero"`
+	Decisions []roles.DecisionGroup `json:"decisions,omitzero"`
 }
 
 var toolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
