@@ -8,9 +8,9 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 
 | Role | Started by | Returns |
 | --- | --- | --- |
-| Implementer | WorkItem, once a plan is in force or for an issue marked `no-plan` ([delivery.md](delivery.md#which-issues-are-planned)) | A change with its summary, commit message, open risks and follow-ups, or a stop with a need ([template](../../roles/implementer.md)) |
+| Implementer | WorkItem, once a plan is in force or for an issue marked `no-plan` ([delivery.md](delivery.md#which-issues-are-planned)) | A change with its summary, commit message, open risks, follow-ups and optional [journey spec](#the-journey-spec), or a stop with a need ([template](../../roles/implementer.md)) |
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
-| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, or after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical; the risk categories the change falls in ([control-plane.md](control-plane.md#risk-class)) ([template](../../roles/planner.md)) |
+| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) or to supply a missing [journey spec](#the-journey-spec) | A plan with files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope, planned or mechanical steps, [risk categories](control-plane.md#risk-class) and an optional journey spec. On a request for the spec alone, just the spec ([template](../../roles/planner.md)) |
 | Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed or hand-back ([template](../../roles/debugger.md)) |
 | Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Findings as facts with no severity, a cosmetic finding with its line edits ([delivery.md](delivery.md#nits)), and an optional open decision. The review's checker verifies the facts, and code decides each finding's disposition and the verdict ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Findings as facts, as the reviewer returns them |
@@ -71,7 +71,7 @@ A template is Markdown with TOML front matter between `+++` lines, the conventio
 | `credentials` | List, optional | Credentials beyond the harness's own sign-in, from a fixed set: `other-sign-ins` and `scratch-tokens`. Only the Investigator's template has it ([issues.md](issues.md#what-this-accepts)) |
 | `[limits]` | `turn_runtime`, `handover_runtime`, `request_runtime`, `turn_spend`, `attempt_spend`, `compactions`, `rounds` | Starting values; `request_runtime` bounds the time a turn waits on its requests and development world, during which `turn_runtime` does not run ([runner.md](runner.md#the-request-command)). Configuration may override each per role, because a limit bounds cost and not authority, and the measures tune it. An absent spend limit means none until the measures set one ([delivery.md](delivery.md#the-inner-loop)) |
 | `[[result]]` | Entries, in order | The result document |
-| `[[group.<name>]]` | Entries, in order | A group of fields that an entry names. `common.md` declares the groups that more than one role returns, `need` and `follow_up`; a role declares its own, and a name declared twice is an error |
+| `[[group.<name>]]` | Entries, in order | A group of fields that an entry names. `common.md` declares the shared groups `need`, `follow_up` and `journey`. A role declares its own, and a name declared twice is an error |
 
 An entry of a result or a group is a **field**, which has a type, or a **group**, which holds fields:
 
@@ -123,6 +123,25 @@ doc = "mechanical: renames, moves, wording or configuration, for the mechanical 
 
 Loading a template fails at start on an unknown key; a type or group that does not exist; `values` on anything but a Choice, or a Choice without them; `file` on anything but a File, or a File without it; a list of File; a `max` above the type's cap; a `when` that names anything but a Choice beside it, or a value that Choice lacks; `paths` on a read role; and `web` on a role that differs from the author.
 
+### The journey spec
+
+The Planner and both implementers return a required, nullable property `journey` of the shared group of that name. A planner's `plan` and an implementer's `done` may carry a spec. A `stopped` or `met` result carries null. When asked [only for a missing spec](journeys.md#the-journey-spec), the Planner returns `status = "journey"` with a non-null spec, null `steps`, `risk` and `need`, and no plan file, or stops with a need. The controller accepts that success only for that request and requires `plan` for ordinary planning.
+
+Every key below is present. Only `before` may be null. Text, including each list entry, must contain a non-whitespace character. The shared declaration gives both roles the same field descriptions, bounds and choices.
+
+| Key | Result type | Meaning |
+| --- | --- | --- |
+| `goal` | Prose | What the user wants to accomplish |
+| `nodes` | Line | Initial VM count as a string of ASCII decimal digits, value 1 through 2147483647, the positive range of the lease's node count |
+| `config` | Prose | Starting configuration for the target to bring up |
+| `before` | Optional Prose | State to reach after startup and before the user acts, or null if none |
+| `steps` | List of up to 30 Lines | Ordered actions in user terms, without commands. At least one for `full`. May be empty for `exploratory` |
+| `expect` | List of 1 to 30 Lines | Observable outcomes in order, one Line for each `outcomes[].expected` the journey runner must return |
+| `try` | List of 2 or 3 Lines | Things that might go wrong, covering repeat, reboot and recovery where applicable |
+| `mode` | Choice of `full` or `exploratory` | Follow the given actions or find the route to the goal |
+
+The [role checks](#what-code-derives-from-it) validate the count, nonblank text, the step minimum for the mode and the spec required by `status = "journey"`. A decimal Line lets the two roles use the existing result types without treating a count as an issue reference. The outcome limit and type let the journey runner report each expectation verbatim.
+
 ### What code derives from it
 
 One package owns templates, and everything else asks it, so a field's name, type, cap and condition are stated once, in the template. A controller may read a result through a Go type for its role only if that type is generated from the template or held to it by a test.
@@ -145,7 +164,7 @@ One package owns templates, and everything else asks it, so a field's name, type
 
 A failure at any step gets the agent layer's one repair turn, with a message that names each failure by its path in the result, such as `findings[3].at: line 900 is past the end of the file`, and a second invalid result fails the attempt. A value is never truncated.
 
-**A result granted under another template.** **Proposed.** The control plane checks every result against the template its own build holds for the role, whatever digest the lease carried. When the digests differ, because an image with a changed template was deployed while the attempt ran, a result that passes is applied like any other: a change of wording, a cap raised or an entry added as `optional` leaves an earlier result valid. A result that fails is settled `fenced` ([control-plane.md](control-plane.md#attempts-and-leases)): it is recorded for its usage and the digest it ran under, it is not applied, it counts toward no attempt limit and moves no list forward, and the item's next grant runs the role again under the current template. The runner's check and its repair turn stay against the leased template, since that is what the agent was asked and the session can still be repaired there.
+**A result granted under another template.** **Proposed.** The control plane checks every result against the template its own build holds for the role, whatever digest the lease carried. When the digests differ, because an image with a changed template was deployed while the attempt ran, a result that passes is applied like any other. A change of wording or a raised cap leaves an earlier result valid. Adding a property such as `journey` makes an earlier result lacking that key invalid, since `optional` allows null but still requires the key. A result that fails is settled `fenced` ([control-plane.md](control-plane.md#attempts-and-leases)). It is recorded for its usage and the digest it ran under, counts toward no attempt limit and moves no list forward. The item's next grant runs the role again under the current template. The runner's check and its repair turn stay against the leased template, since that is what the agent was asked and the session can still be repaired there.
 
 Two things decide it. The fifth check is Go code in the build, not text in the template, so validating against a previous release's template kept by digest would pair an old declaration with new rules and reproduce neither release's check; doing it faithfully would need the old build. And the controllers read a result through types derived from the current template ([What code derives from it](#what-code-derives-from-it)), so a result that passes only an old template is one the current code cannot act on, however it was validated. A template change is merged by the maintainer and deployed with an image, so the cost is one rerun of each attempt of that role in flight across an incompatible change.
 

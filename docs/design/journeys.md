@@ -26,9 +26,17 @@ A **development world** is the same world opened for an implementer or a debugge
 | Post the record on the pull request | Control plane, through the App |
 | Tear down | Runner, with the target's `journeys.clean` from `trusted/main`, then its one remover for the world's state ([runner.md](runner.md#removing-a-tree)) |
 
-**Journey spec**, written in the plan or in the implementer's result for user-facing work: the goal in user terms; the setup (how many nodes, the starting configuration); the state to reach before the user acts, if any, such as a node that lost power; the steps as actions, not commands; what the user should see; and two or three things to try that could go wrong, including a repeat, a reboot and a recovery path where they apply. A full spec lets the cheap profile carry it out; "check it works" goes to the stronger one or back for a proper spec.
-
 **A built-in task kind.** The sequence is seter's code, and only the steps that touch the target's tooling (build, up, clean, and the commands behind each position) are configured. A journey is not a gate with a model step, which would put the model and the judging inside a target's command.
+
+### The journey spec
+
+The WorkItem controller tells the Planner and implementer in their briefs whether the change is [user-facing](#when) and gives them any spec in force. For marked work the Planner supplies the [structured `journey` group](roles.md#the-journey-spec) alongside its plan. The implementer supplies it if there is none, including on work that skips planning, or replaces it if the workflow changed. Otherwise the role returns null for `journey`. Keeping the spec separate from the plan file lets code read the setup and pick a profile without parsing prose.
+
+**Which spec applies.** The latest valid, non-null spec wins as a whole, in WorkItem attempt generation order. Count the plan in force, accepted deliveries of the change including fix rounds, and a spec requested on its own. A later implementer can replace the plan's setup and outcomes together. Combining fields could ask the runner to observe an outcome in the wrong starting state. Null keeps the previous spec within that plan cycle, including when there was no plan. A new plan supersedes the old cycle. Rejected, fenced or superseded attempts cannot replace a spec. The controller keeps the spec and its source in the store and records which spec and head each run used. Carrying a spec forward to a new head carries no evidence with it.
+
+**No spec.** Once a marked change has a head to test and no spec, the controller asks the read-only Planner just for the spec, with the admitted issue and change, even after merge. It records the request and requeues so a repeat finds the same request. The answer applies only while that head still needs a spec. It leaves the implementation plan and risk alone and starts no delivery. A stop follows the [rules for a need](issues.md#why-an-attempt-stops) and a malformed result goes through [result repair](roles.md#what-code-derives-from-it). Until there is a valid spec the controller leases no world and the candidate still waits.
+
+**What runs.** The controller fills the lease's setup and the journey runner's brief from the same spec. [`journeys.up`](target-repository.md#journeys) receives `nodes` as an integer and `config` as written. The brief gives the goal, setup, any `before` state to arrange, actions, ordered expectations and things to try. The runner finds commands through the public documentation and help. The controller chooses the [profile](roles.md#profiles) by `mode` alone. A `full` spec gives the route and selects the cheap profile. An `exploratory` spec leaves the route to the stronger profile. Both need a starting point and observable outcomes, so “check it works” alone suffices for neither.
 
 ## Positions
 
@@ -40,7 +48,22 @@ A **development world** is the same world opened for an implementer or a debugge
 | `world` | What the user's environment does to the world: power, hardware, a new machine, the console | `katldev world add-node`, `start`, `stop --force`, `console`, `bootstrap`, `status` | No |
 | `setup` | Reach into a node to set up a state or read one | `katldev world ssh NODE -- COMMAND`, a root command on the node | No |
 
-**An example.** A katl journey that installs a node, adds a second, cuts its power and checks recovery has the setup "one node, no cluster yet" and these calls, with the positions of [target-repository.md](target-repository.md#journeys):
+**An example.** For a katl change to node recovery the implementer's `journey` could be
+
+```json
+{
+  "goal": "Recover a worker after a power cut.",
+  "nodes": "1",
+  "config": "One installer, no cluster yet.",
+  "before": null,
+  "steps": ["Install the first node.", "Add a worker.", "Cut its power and start it again.", "Check its status."],
+  "expect": ["The worker joins the cluster.", "The same worker returns to Ready without another install."],
+  "try": ["Repeat the status check.", "Reboot the recovered worker and check it again."],
+  "mode": "full"
+}
+```
+
+With the positions of [target-repository.md](target-repository.md#journeys), the journey runner's calls for the main steps could be
 
 ```sh
 world operator katlctl ...          # install the first node, as its installer's printed command says
@@ -107,7 +130,7 @@ The agent's own sandbox has the Agent profile's network ([runner.md](runner.md#w
 
 The runner keeps the evidence record whole: each call's number, position and kind, tool, arguments, standard input, output, exit status and time, the setup, the tested head and the machine record's digest. The control plane posts it on the pull request through the App, rendered by code: the verdict, the tested head, the starting state, each call with its position marked as the user's, the world's or a setup, and each outcome with the calls it cites. A long record is posted as a summary with the full record attached to the journey's check run. The control plane's own record of the journey is what its controllers read ([control-plane.md](control-plane.md#resources-and-data-model)).
 
-**A label for a pass.** When `journeys.passed_label` is set, the App adds that label to the pull request once a journey passes for its change, and seter never reads it back. It exists for a target whose own release tooling counts passing journeys by label, as katl's hand release does with `journey: passed` until the Release controller cuts its releases ([releases.md](releases.md)); the target removes the key when it no longer has such tooling ([katl-migration.md](../katl-migration.md)). A pass counts for the change when the journey ran on the pull request's final head, or on a commit of the default branch that contains its merge.
+**A label for a pass.** When `journeys.passed_label` is set, the App adds that label to the pull request once a journey passes for its change, and seter never reads it back. It exists for a target whose own release tooling counts passing journeys by label, as katl's hand release does with `journey: passed` until the Release controller cuts its releases ([releases.md](releases.md)). The target removes the key when it no longer has such tooling ([katl-migration.md](../katl-migration.md)). A pass counts for the change when the journey ran on the pull request's final head, or on a commit containing its merge on the default branch or, for a backport, the release branch.
 
 | Considered | Outcome |
 | --- | --- |
@@ -117,7 +140,9 @@ The runner keeps the evidence record whole: each call's number, position and kin
 
 ## When
 
-The WorkItem controller adds a journey step for `user-facing` work. Those changes need a passing journey before the next release candidate, so the controller blocks the next candidate until each one passes, not every merge. Journeys run per pull request when slots are free, or catch up against the default branch after the merge. Release qualification runs its own set on the candidate.
+The WorkItem controller adds a journey step when it observes a [user-facing label](issues.md#labels) on the issue or its pull request. An empty or absent `labels.user_facing` list matches nothing. A spec alone requests nothing. The controller records the requirement once for the change, so losing a label or closing the issue on merge cannot cancel a journey. A [backport](releases.md#after-the-cut) inherits the mark and can reuse the spec, but needs its own pass even when the patch is identical.
+
+Journeys run per pull request when slots are free, or catch up after merge on the branch that took the change. The merge queue can proceed while the journey is outstanding. The [next candidate](releases.md#evidence) waits for a recorded pass for each such change it contains. Release qualification runs its own set on the candidate.
 
 **Cost.** A journey takes one `vm` slot per VM and an `agent` slot, and keeps the `vm` slots while a failed world waits for its judge. Boot time, not tokens, dominates, so per-commit image caching on each runner matters most.
 
