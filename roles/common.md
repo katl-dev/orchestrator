@@ -149,6 +149,32 @@ type = "Issue reference"
 list = 5
 doc = "Open issues that cannot start until this one closes; empty when none."
 
+# Intended operator behaviour: docs/design/roles.md#the-operator-workflow.
+[[group.workflow]]
+name = "start"
+type = "Prose"
+doc = "The operator's starting state and prerequisites, including where example inputs come from. Must contain non-whitespace text."
+
+[[group.workflow]]
+name = "commands"
+type = "Prose"
+doc = "The exact public commands in order, one per line, including flags and concrete example arguments. Use safe examples without secrets. Must contain non-whitespace text, with no blank lines (including leading and trailing newlines) and no <!--."
+
+[[group.workflow]]
+name = "progress"
+type = "Prose"
+doc = "What the operator should see as the commands run, in the same order. Must contain non-whitespace text."
+
+[[group.workflow]]
+name = "errors"
+type = "Prose"
+doc = "Expected failures, diagnostics and recovery, or an explicit statement that no failure path applies. Must contain non-whitespace text."
+
+[[group.workflow]]
+name = "end"
+type = "Prose"
+doc = "The resulting state and how the operator can verify it publicly. Must contain non-whitespace text."
+
 # User journey setup and acceptance: docs/design/roles.md#the-journey-spec.
 [[group.journey]]
 name = "goal"

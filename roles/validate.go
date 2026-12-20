@@ -380,6 +380,61 @@ func recheckerProblems(doc document, _ Context) []Problem {
 	return nil
 }
 
+// workflowProblems checks the shared workflow beyond the declaration's shape
+// and individual Prose bounds. Its presence on a task is a judgment for the
+// author and reviewer.
+func workflowProblems(value any, kind, path string) []Problem {
+	group, ok := value.(document)
+	if !ok {
+		return nil
+	}
+	if kind != "task" {
+		return []Problem{{path, "must be null for a design, spike or epic"}}
+	}
+
+	var workflow OperatorWorkflow
+	var problems []Problem
+	complete := true
+	for _, item := range []struct {
+		name string
+		dest *string
+	}{
+		{"start", &workflow.Start},
+		{"commands", &workflow.Commands},
+		{"progress", &workflow.Progress},
+		{"errors", &workflow.Errors},
+		{"end", &workflow.End},
+	} {
+		text, ok := group[item.name].(string)
+		if !ok {
+			complete = false
+			continue // The shape check reports missing or malformed values.
+		}
+		*item.dest = text
+		if _, err := field.NewProse(text, field.ProseCap); err != nil {
+			complete = false
+		}
+		if strings.TrimSpace(text) == "" {
+			problems = append(problems, Problem{path + "." + item.name, "must not be blank"})
+		}
+	}
+	if strings.TrimSpace(workflow.Commands) != "" {
+		for _, line := range strings.Split(workflow.Commands, "\n") {
+			if strings.TrimSpace(line) == "" {
+				problems = append(problems, Problem{path + ".commands", "must not contain blank command lines"})
+				break
+			}
+		}
+	}
+	if strings.Contains(workflow.Commands, "<!--") {
+		problems = append(problems, Problem{path + ".commands", "must not contain HTML comment openers"})
+	}
+	if complete && len(problems) == 0 && len(workflow.Markdown()) > operatorWorkflowLimit {
+		problems = append(problems, Problem{path, fmt.Sprintf("rendered workflow must be at most %d UTF-8 bytes", operatorWorkflowLimit)})
+	}
+	return problems
+}
+
 func triagerProblems(doc document, _ Context) []Problem {
 	var problems []Problem
 	check := func(object document, parent string, names ...string) {
@@ -392,6 +447,11 @@ func triagerProblems(doc document, _ Context) []Problem {
 	check(doc, "", "reason", "guidance", "mode_reason", "evidence")
 	draft, _ := doc["draft"].(document)
 	check(draft, "draft", "title", "body")
+	kind, _ := doc["action"].(string)
+	if kind == "split" {
+		kind = "task"
+	}
+	problems = append(problems, workflowProblems(draft["workflow"], kind, "draft.workflow")...)
 	statement, _ := doc["statement"].(document)
 	check(statement, "statement", "missing", "blocks", "why", "steps")
 	return problems
@@ -658,6 +718,8 @@ func washupProblems(doc document, c Context) []Problem {
 			continue
 		}
 		path := fmt.Sprintf("drafts[%d]", i)
+		kind, _ := draft["kind"].(string)
+		problems = append(problems, workflowProblems(draft["workflow"], kind, path+".workflow")...)
 		evidence, _ := draft["evidence"].([]any)
 		seen := make(map[int]bool, len(evidence))
 		for j, value := range evidence {
