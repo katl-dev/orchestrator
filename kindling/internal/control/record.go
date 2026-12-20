@@ -265,7 +265,8 @@ type Attempt struct {
 	EnvID          string              `json:"env,omitempty"`
 	Turns          []executionEvidence `json:"turns,omitempty"` // one entry per launch of the attempt
 	Cost           float64             `json:"cost"`
-	CostIncomplete bool                `json:"cost_incomplete,omitempty"` // at least one launch supplied incomplete usage
+	CostIncomplete bool                `json:"cost_incomplete"`           // at least one launch supplied incomplete usage
+	CostUnverified bool                `json:"cost_unverified,omitempty"` // written before launches recorded completeness: the recorded cost may be partial
 	Started        time.Time           `json:"started"`
 	Usage          []modelUsage        `json:"usage,omitempty"` // tokens and rates for this attempt
 	// SessionUsage is the session's cumulative usage per model when the
@@ -298,6 +299,19 @@ func (a *Attempt) UnmarshalJSON(data []byte) error {
 	type entry Attempt
 	if err := json.Unmarshal(data, (*entry)(a)); err != nil {
 		return err
+	}
+	var evidence struct {
+		CostIncomplete *bool `json:"cost_incomplete"`
+	}
+	if err := json.Unmarshal(data, &evidence); err != nil {
+		return err
+	}
+	if evidence.CostIncomplete == nil {
+		if a.SwitchInterrupted {
+			a.CostIncomplete = true
+		} else {
+			a.CostUnverified = true
+		}
 	}
 	switch a.Outcome {
 	case "blocked":
