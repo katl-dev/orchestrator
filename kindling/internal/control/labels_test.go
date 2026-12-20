@@ -206,11 +206,12 @@ func TestMirrorLabelsPriorityKind(t *testing.T) {
 			f.edit(func(st *ghState) {
 				st.CIStatus = "in_progress"
 				st.Issue.FieldValues = fakePriorityValue("p2")
-				if tc.copied {
-					st.PR.Labels = labelsNamed(tc.label)
-				}
 			})
 			if tc.copied {
+				// Simulate a copy kindling actually added through GitHub.
+				if err := f.s.gh.AddLabel(context.Background(), 70, tc.label); err != nil {
+					t.Fatal(err)
+				}
 				f.seed(func(d *issueDocument) {
 					d.editPR(70, func(p *pullRequestRecords) { p.Labels = []string{tc.label} })
 				})
