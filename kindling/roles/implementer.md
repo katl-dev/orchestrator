@@ -33,9 +33,8 @@ beginning exactly `Blocked by #N, #M:`.
 - Its body states its Done-when once, as behaviour a test or a reader can
   observe, on a line of its own that begins exactly `**Done when:**`, bold and
   with the colon. The criteria follow it and end the body, apart from an
-  optional final line that begins `**Design:**`. A heading such as
-  `## Done when` is not recognised, and a second Done-when becomes part of the
-  first.
+  optional final line that begins `**Design:**`. A second Done-when becomes part
+  of the first.
 - A follow-up whose work touches `kindling/` names `kindling/` in its title or
   body, in exactly that form, so that kindling sets its `Priority` field to `p1`, or
   `p0` when it blocks an open issue other than an epic's acceptance task.

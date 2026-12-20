@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
@@ -233,14 +234,14 @@ func (r closureResult) validate(source github.Issue) error {
 	}
 	for _, move := range r.Replacements {
 		if !coveredIssues[move.Issue] || strings.TrimSpace(move.Revision) == "" ||
-			replacementScope(0, move.Body) == "" || !hasDoneWhen(move.Body) || doneWhen(move.Body) == doneWhenHeading {
+			replacementScope(0, move.Body) == "" || !hasDoneWhen(move.Body) {
 			return refusal(fmt.Sprintf("Destination #%d needs one integrated body with a Done when and a body revision.", move.Issue))
 		}
 		delete(coveredIssues, move.Issue)
 	}
 	for _, d := range r.Drafts {
-		what, _, _ := strings.Cut(d.Body, doneWhenHeading)
-		if !coveredDrafts[d.Key] || strings.TrimSpace(what) == "" || !hasDoneWhen(d.Body) || doneWhen(d.Body) == doneWhenHeading {
+		what, _, ok := issues.SectionWithPrefix(d.Body, doneWhenName)
+		if !coveredDrafts[d.Key] || strings.TrimSpace(what) == "" || !ok {
 			return refusal(fmt.Sprintf("Draft %q needs its own scope and Done when and must carry an accounted requirement.", d.Key))
 		}
 		delete(coveredDrafts, d.Key)

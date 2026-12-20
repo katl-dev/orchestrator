@@ -84,10 +84,10 @@ optionally, one final line that begins `**Design:**` and names the designs.
 **Design:** `docs/design/issues.md`
 ```
 
-Kindling finds the Done when only by that line and reads everything after it,
-up to a `**Design:**` line, as the criteria. A heading such as `## Done when` is
-not recognised, a second Done when becomes part of the first, and a split whose
-`body` lacks the line is refused.
+Kindling finds the Done when by that line and reads everything after it,
+up to a heading or a line that begins with another bold label such as
+`**Design:**`, as the criteria. A second Done when becomes part of
+the first, and a split whose `body` lacks criteria is refused.
 
 When the issue you file fixes a defect in code that is already merged, its body
 states the root cause, with the file and the reasoning that show it, or, when

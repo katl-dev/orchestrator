@@ -58,7 +58,8 @@ const (
 	labelDuplicate = "duplicate"
 	labelBug       = "bug"
 
-	doneWhenHeading = "**Done when:**"
+	doneWhenName    = "Done when"
+	doneWhenHeading = "**" + doneWhenName + ":**"
 
 	// Leave space for filing's note and origin marker on generated drafts.
 	maxDraftBody = maxCommentBody - 1024
@@ -507,20 +508,18 @@ func (doc *issueDocument) setDuplicateDisplay(destination int, marker, body stri
 	doc.Duplicates = append(doc.Duplicates, display{Destination: destination, Marker: marker, Body: body, Pending: true})
 }
 
-// doneWhen returns the text of a body from its Done-when heading up to the
-// design line, or the whole body when it has no Done-when.
+// doneWhen renders the acceptance section, or the whole body when it lacks
+// acceptance criteria.
 func doneWhen(body string) string {
-	_, rest, found := strings.Cut("\n"+body, "\n"+doneWhenHeading)
-	if !found {
-		return strings.TrimSpace(body)
+	if text, ok := issues.Section(body, doneWhenName); ok {
+		return doneWhenHeading + text
 	}
-	rest, _, _ = strings.Cut(rest, "\n**Design:**")
-	return doneWhenHeading + strings.TrimRight(rest, " \t\n")
+	return strings.TrimSpace(body)
 }
 
-// hasDoneWhen reports whether body has a Done-when heading.
+// hasDoneWhen reports whether body has acceptance criteria.
 func hasDoneWhen(body string) bool {
-	return strings.Contains("\n"+body, "\n"+doneWhenHeading)
+	return issues.HasSection(body, doneWhenName)
 }
 
 // createDraft opens the issue for d, which resolved to the parent numbered

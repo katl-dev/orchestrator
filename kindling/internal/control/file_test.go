@@ -883,6 +883,8 @@ func accepting(d draft) draft {
 func TestEpicDraftNeedsDoneWhenAndAcceptance(t *testing.T) {
 	noDoneWhen := schedulerEpic()
 	noDoneWhen.Body = "Rewrite the scheduler so every slot is accounted for."
+	emptyDoneWhen := schedulerEpic()
+	emptyDoneWhen.Body = "**Done when:**\n**Design:** docs/design/issues.md"
 	onDesign := accepting(tableDraft())
 	onDesign.Kind = draftDesign
 	noParent := leaseDraft()
@@ -894,6 +896,7 @@ func TestEpicDraftNeedsDoneWhenAndAcceptance(t *testing.T) {
 		want   string
 	}{
 		"no done when":           {[]draft{noDoneWhen, accepting(leaseDraft())}, "Done when"},
+		"empty done when":        {[]draft{emptyDoneWhen, accepting(leaseDraft())}, "Done when"},
 		"no acceptance task":     {[]draft{schedulerEpic(), leaseDraft()}, "acceptance task"},
 		"two acceptance tasks":   {[]draft{schedulerEpic(), accepting(leaseDraft()), second}, "already has an acceptance task"},
 		"accepts on a design":    {[]draft{schedulerEpic(), onDesign}, "only a task"},
@@ -912,6 +915,21 @@ func TestEpicDraftNeedsDoneWhenAndAcceptance(t *testing.T) {
 				t.Errorf("%d writes %q before the refusal", got, f.state().Writes)
 			}
 		})
+	}
+}
+
+// A heading-form epic must pass the same validation as a bold-form epic.
+func TestEpicDraftHeadingDoneWhen(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(20)
+	epic := schedulerEpic()
+	epic.Body = "Rewrite the scheduler.\n\n## Done when\n\n- Every slot is accounted for."
+	f.mustFile(epic, accepting(leaseDraft()))
+}
+
+func TestDoneWhenRendering(t *testing.T) {
+	if got := doneWhen("A\n\n**Done when:** x\n**Design:** y"); got != "**Done when:** x" {
+		t.Fatalf("doneWhen = %q, want %q", got, "**Done when:** x")
 	}
 }
 
