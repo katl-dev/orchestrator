@@ -375,13 +375,20 @@ func (w *workspace) diff(ctx context.Context, dir, base string) (string, error) 
 
 // changesSince diffs prev and dir's HEAD with zero context, whatever their
 // ancestry. After a rebase the diff also includes what the base gained.
+// Renames appear as a deletion plus an addition.
 // It fails when prev is no longer in the mirror.
 //
 // Deliberate duplication: reviewJob, scoutJob and archReviewJob in delivery.go
 // each launch changes.patch with their own ancestry and error handling. Share
 // that launch setup if a fourth job needs the patch or its name or format changes.
 func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string, error) {
-	return w.git(ctx, dir, nil, "diff", "-U0", prev, "HEAD")
+	return w.zeroDiff(ctx, dir, prev, "HEAD")
+}
+
+func (w *workspace) zeroDiff(ctx context.Context, dir, from, to string) (string, error) {
+	return gitdiff.Patch(func(args ...string) ([]byte, error) {
+		return w.gitOutput(ctx, dir, "", nil, args...)
+	}, from, to)
 }
 
 func (w *workspace) stage(ctx context.Context, dir, index string) error {
@@ -753,7 +760,11 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests, c
 }
 
 func (w *workspace) changeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error) {
-	diff, err := w.gitRaw(ctx, dir, nil, "diff", "-U0", base+"...HEAD")
+	common, err := w.git(ctx, dir, nil, "merge-base", "HEAD", base)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := w.zeroDiff(ctx, dir, common, "HEAD")
 	if err != nil {
 		return nil, err
 	}

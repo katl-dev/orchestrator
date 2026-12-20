@@ -447,6 +447,65 @@ func TestChangesSince(t *testing.T) {
 	}
 }
 
+// Reject diffs that inherit repository settings for prefixes, rename detection,
+// the diff algorithm or external drivers, or compare against the moved base tip.
+func TestZeroContextDiffIgnoresRepoConfig(t *testing.T) {
+	r := newGitRepo(t)
+	base := r.commit("main", map[string]string{
+		"a.txt":   "repeat\nrepeat\nrepeat\nanchor\n",
+		"old.txt": "first unchanged line\nsecond unchanged line\nthird unchanged line\nlast\n",
+	}, "before")
+	r.run(r.origin, "checkout", "-q", "-b", "feature")
+	r.run(r.origin, "mv", "old.txt", "new.txt")
+	r.commit("feature", map[string]string{
+		"new.txt": "first unchanged line\nsecond unchanged line\nthird unchanged line\nedited\n",
+	}, "rename with edit")
+	head := r.commit("feature", map[string]string{
+		"a.txt": "anchor\nrepeat\nrepeat\nrepeat\n",
+	}, "move anchor")
+	r.commit("main", map[string]string{"b.txt": "base moved\n"}, "advance main")
+	r.fetch()
+	ctx := t.Context()
+	work, err := r.ws.checkout(ctx, 1, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"diff.noprefix":       "true",
+		"diff.mnemonicPrefix": "true",
+		"diff.renames":        "copies",
+		"diff.algorithm":      "patience",
+		"diff.external":       "false",
+	} {
+		r.run(work, "config", key, value)
+	}
+
+	diff, err := r.ws.changesSince(ctx, work, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := addedLines(diff)
+	// A renamed path is entirely new, and Myers moves just the unique anchor.
+	want := map[string]map[int]bool{
+		"new.txt": {1: true, 2: true, 3: true, 4: true},
+		"a.txt":   {1: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("addedLines(changesSince) = %v, want %v", got, want)
+	}
+	lineDiff, err := r.ws.lineDiff(ctx, base, head, []string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mapped := addedLines(lineDiff)["a.txt"]; !reflect.DeepEqual(got["a.txt"], mapped) {
+		t.Errorf("added lines = %v, mapped diff adds %v", got["a.txt"], mapped)
+	}
+	added, err := r.ws.changeAdded(ctx, work, "origin/main")
+	if err != nil || !reflect.DeepEqual(added, want) {
+		t.Errorf("changeAdded = %v, %v, want %v", added, err, want)
+	}
+}
+
 // A fix after a rebase joins the PR's last commit, whose message the merge
 // takes, and a failed fix leaves nothing behind.
 func TestAmendAndDiscard(t *testing.T) {
