@@ -50,7 +50,7 @@ type Replan struct {
 }
 
 type Removal struct {
-	Unsettled, Judged, Real bool
+	Unsettled, Judged, Real, Handover bool
 }
 
 // Facts is one WorkItem's snapshot. Head-specific facts apply to PR.Head.
@@ -103,7 +103,7 @@ func Compute(f Facts) (Phase, int) {
 		return ToImplement, 9
 	case f.Queued:
 		return Queued, 10
-	case f.Removal.Judged && f.Removal.Real && !f.NitHead:
+	case (f.Removal.Judged && f.Removal.Real || f.Removal.Handover) && !f.NitHead:
 		return ToFix, 11
 	case f.Removal.Unsettled:
 		return SettleRemoval, 11

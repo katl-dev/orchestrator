@@ -42,6 +42,7 @@ func TestCompute(t *testing.T) {
 		{"queue before removal", Facts{PR: pr, Queued: true, Removal: Removal{Unsettled: true}}, Queued, 10},
 		{"unsettled removal", Facts{PR: pr, Removal: Removal{Unsettled: true}}, SettleRemoval, 11},
 		{"judged real after settlement", Facts{PR: pr, Removal: Removal{Judged: true, Real: true}}, ToFix, 11},
+		{"rebase handover", Facts{PR: pr, Removal: Removal{Handover: true}}, ToFix, 11},
 		{"plan by default", Facts{}, ToPlan, 12},
 		{"only latest plan can be current", Facts{Plans: []Plan{{Head: "old", Generation: 2}, {Generation: 1}}}, ToPlan, 12},
 		{"design before failed checks", Facts{PR: pr, Reviews: design, ChecksFailed: true}, ToTriage, 13},

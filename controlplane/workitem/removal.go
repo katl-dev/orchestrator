@@ -20,7 +20,7 @@ func (removal MergeRemoval) holdPending() bool {
 
 func (removal MergeRemoval) needsJudgeOrRebase() bool {
 	switch removal.Reason {
-	case "merge_conflict", "failed_checks", "checks_timed_out":
+	case "failed_checks", "checks_timed_out":
 		return true
 	default:
 		return false
@@ -34,8 +34,11 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr 
 	}
 	for i := range record.Removals {
 		removal := &record.Removals[i]
-		if removal.PR != pr.Number || removal.Head != pr.Head || removal.Settled != "" || removal.Hold != "" || removal.Reason == "merge_conflict" {
+		if removal.PR != pr.Number || removal.Head != pr.Head || removal.Settled != "" || removal.Hold != "" {
 			continue
+		}
+		if removal.Reason == "merge_conflict" {
+			return r.stepRebaseRemoval(ctx, key, row, record, i, issue, pr, attempts)
 		}
 		if removal.needsJudgeOrRebase() {
 			return r.stepJudgedRemoval(ctx, key, row, record, i, issue, pr, attempts)
@@ -45,7 +48,7 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr 
 				return err
 			}
 		} else if slices.ContainsFunc(record.Removals[:i], func(earlier MergeRemoval) bool {
-			return earlier.PR == pr.Number && earlier.Head == pr.Head && earlier.Reason != "manual" && !earlier.needsJudgeOrRebase()
+			return earlier.PR == pr.Number && earlier.Head == pr.Head && earlier.Reason != "manual" && earlier.Reason != "merge_conflict" && !earlier.needsJudgeOrRebase()
 		}) {
 			removal.Hold = "GitHub removed the pull request again and gave no reason."
 			if removal.Reason != "" {
@@ -70,6 +73,20 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr 
 		return err
 	}
 	return nil
+}
+
+func (r reconciler) removalAdmitted(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, head string) (bool, error) {
+	app, err := r.repo.AppAccountID(ctx)
+	if err != nil || app != pr.AuthorID {
+		return false, err
+	}
+	admitted, err := r.material.HeadAdmitted(ctx, key, Branch(issue), head)
+	if err != nil || !admitted {
+		return false, err
+	}
+	cfg, _, _ := r.store.Target()
+	material, err := r.material.IssueMaterial(ctx, issue, cfg.Work.ReadyLabel)
+	return material.Admitted, err
 }
 
 func (r reconciler) decideManualRemoval(ctx context.Context, removal *MergeRemoval) error {

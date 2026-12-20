@@ -51,6 +51,7 @@ type fakeRepository struct {
 	changedPaths                    github.ChangedPaths
 	changedErr                      error
 	diffReads, checkReads           int
+	patchReads                      int
 	checkRuns                       []github.MergeCheckRun
 	checkErr                        error
 	annotations                     map[int64]*github.CheckAnnotation
@@ -122,6 +123,7 @@ func (g *fakeRepository) MergeCheckRuns(context.Context, string) ([]github.Merge
 }
 
 func (g *fakeRepository) ComparePatches(context.Context, string, string) ([]byte, error) {
+	g.patchReads++
 	return []byte("+change"), nil
 }
 
