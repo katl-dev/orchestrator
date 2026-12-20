@@ -493,7 +493,8 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	issues := s.config().Issues
 	desired := areaLabels(o.issue)
 	for _, label := range []string{labelTask, labelEpic, labelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
-		if label != "" && o.issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") && !slices.Contains(desired, label) {
+		if label != "" && o.issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") &&
+			!strings.HasPrefix(label, "priority/") && !slices.Contains(desired, label) {
 			desired = append(desired, label)
 		}
 	}

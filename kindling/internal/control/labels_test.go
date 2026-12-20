@@ -186,6 +186,50 @@ func TestMirrorLabelsConfiguredKinds(t *testing.T) {
 	}
 }
 
+// Reject copying configured kinds into the priority projection's namespace.
+func TestMirrorLabelsPriorityKind(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+		issues      config.Issues
+		copied      bool
+	}{
+		{"design kind", "priority/p1", config.Issues{DesignKind: "priority/p1"}, false},
+		{"design label", "priority/p1", config.Issues{DesignLabel: "priority/p1"}, false},
+		{"spike label", "priority/p1", config.Issues{SpikeLabel: "priority/p1"}, false},
+		{"custom priority", "priority/custom", config.Issues{DesignKind: "priority/custom"}, false},
+		{"previously copied priority", "priority/custom", config.Issues{DesignKind: "priority/custom"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, tc.label)
+			f.s.config().Issues = tc.issues
+			f.addOpenPR()
+			f.edit(func(st *ghState) {
+				st.CIStatus = "in_progress"
+				st.Issue.FieldValues = fakePriorityValue("p2")
+				if tc.copied {
+					st.PR.Labels = labelsNamed(tc.label)
+				}
+			})
+			if tc.copied {
+				f.seed(func(d *issueDocument) {
+					d.editPR(70, func(p *pullRequestRecords) { p.Labels = []string{tc.label} })
+				})
+			}
+			f.must()
+			if pr := f.state().PR; !pr.HasLabel("priority/p2") || pr.HasLabel(tc.label) {
+				t.Fatalf("PR labels = %v, want only priority/p2 in the priority namespace", f.prLabels())
+			}
+			before := len(f.state().Writes)
+			for range 2 {
+				f.must()
+				if len(f.state().Writes) != before {
+					t.Fatalf("unchanged pass wrote %v", f.state().Writes[before:])
+				}
+			}
+		})
+	}
+}
+
 // Rejects recording ownership after the label write: a lost response would
 // leave a copy kindling could not later remove.
 func TestMirrorLabelsInterruptedWrite(t *testing.T) {
