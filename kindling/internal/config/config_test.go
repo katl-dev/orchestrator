@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	shared "github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -62,6 +63,9 @@ func TestExampleLoads(t *testing.T) {
 	}
 	if c.Limits.FiledDrafts != 20 {
 		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
+	}
+	if got, want := (issues.IssueLimits{RescopeAt: c.Limits.RescopeAt, SpendCap: c.Limits.SpendCap}), issues.DefaultIssueLimits(); got != want {
+		t.Errorf("issue limits = %+v, want %+v", got, want)
 	}
 	if c.Merge.Queue {
 		t.Error("the example turns on the merge queue")
@@ -138,6 +142,32 @@ func TestSpreadConfiguration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A file written before issue limits existed, and a partial risk override,
+// both retain the shared defaults for omitted amounts.
+func TestIssueSpendConfiguration(t *testing.T) {
+	defaults := issues.DefaultIssueLimits()
+	for _, partial := range []bool{false, true} {
+		text := strings.Replace(example, "rescope_at = { ordinary = 5, risky = 10 }", "", 1)
+		text = strings.Replace(text, "spend_cap = { ordinary = 20, risky = 40 }", "", 1)
+		want := defaults
+		if partial {
+			text = strings.Replace(text, "[limits]", "[limits]\nrescope_at = { risky = 12 }\nspend_cap = { ordinary = 0 }", 1)
+			want.RescopeAt.Risky, want.SpendCap.Ordinary = 12, 0
+		}
+		path := filepath.Join(t.TempDir(), "kindling.toml")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path, caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (issues.IssueLimits{RescopeAt: c.Limits.RescopeAt, SpendCap: c.Limits.SpendCap}); got != want {
+			t.Fatalf("partial %t: issue limits = %+v, want %+v", partial, got, want)
+		}
 	}
 }
 
@@ -398,6 +428,9 @@ func TestValidateSettings(t *testing.T) {
 	tests := []struct {
 		name, old, new, want string
 	}{
+		{"zero ordinary ceiling", "rescope_at = { ordinary = 5, risky = 10 }", "rescope_at = { ordinary = 0 }", "limits.rescope_at.ordinary"},
+		{"negative risky cap", "spend_cap = { ordinary = 20, risky = 40 }", "spend_cap = { risky = -1 }", "limits.spend_cap.risky"},
+		{"nan risky ceiling", "rescope_at = { ordinary = 5, risky = 10 }", "rescope_at = { risky = nan }", "limits.rescope_at.risky"},
 		{"omitted trusted logins", `trusted = ["<your login>"]`, "", "github.trusted"},
 		{"empty trusted logins", `trusted = ["<your login>"]`, `trusted = []`, "github.trusted"},
 		{"blank trusted login", `trusted = ["<your login>"]`, `trusted = ["a", " "]`, "github.trusted"},

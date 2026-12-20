@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // Cancelling the job would kill the check and lose its report. A plain drain
@@ -237,7 +238,8 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	a := entry.Attempt
 	if entry.Run == nil || !entry.Run.Interrupted || !a.SwitchInterrupted || a.Outcome != "" ||
 		!a.Started.Equal(live[0].Started) || a.Rounds != live[0].Rounds || a.Cost != 3 ||
-		len(a.Usage) != 1 || a.Usage[0].Tokens.Input != 3 {
+		len(a.Usage) != 1 || a.Usage[0].Tokens.Input != 3 || a.Purpose != "ordinary" ||
+		doc.recordedSpend() != before.recordedSpend()+3 {
 		t.Fatalf("interrupted checkpoint lost identity, round or usage: %+v", entry)
 	}
 	assertSwitchAllowances(t, doc.Ledger, before, a.PlanStarted)
@@ -267,7 +269,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	doc = f.document()
 	if len(doc.Running) != 1 || !doc.Running[0].Started.Equal(a.Started) ||
 		!doc.Running[0].SwitchInterrupted || doc.Running[0].Rounds != a.Rounds ||
-		doc.Running[0].Cost != a.Cost {
+		doc.Running[0].Cost != a.Cost || doc.recordedSpend() != before.recordedSpend()+3 {
 		t.Fatalf("restart did not adopt the interrupted attempt: %+v", doc)
 	}
 	assertSwitchAllowances(t, doc.Ledger, before, a.PlanStarted)
@@ -304,7 +306,8 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	got := doc.Ledger.last()
 	if len(h.specs) != 2 || doc.Suspended != nil || len(doc.Running) != 0 ||
 		len(doc.Ledger.Attempts) != len(before.Attempts)+1 || got == nil || got.Outcome != outcomeDone ||
-		!got.Started.Equal(a.Started) || got.Rounds != a.Rounds || got.Cost != 8 || !got.SwitchInterrupted {
+		!got.Started.Equal(a.Started) || got.Rounds != a.Rounds || got.Cost != 8 || !got.SwitchInterrupted ||
+		doc.recordedSpend() != before.recordedSpend()+8 || got.Purpose != a.Purpose {
 		t.Fatalf("continuation did not settle exactly one successful attempt with all spend: %+v", doc)
 	}
 	if _, err := os.Stat(filepath.Join(work, "checked")); err != nil {
@@ -726,6 +729,50 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 		got.Rounds != 2 || got.Cost != 5 || !got.Started.Equal(entry.Attempt.Started) ||
 		got.FixRounds == nil || *got.FixRounds != 1 {
 		t.Fatalf("resume made %d launches and settled %+v, want the original two rounds", len(h.specs), got)
+	}
+}
+
+// A manual hold pauses a suspended round. Settling it as a switch stop would
+// discard its result and grant a replacement attempt on release.
+func TestSwitchResumesAfterManualHold(t *testing.T) {
+	f, h := switchAuthorFixture(t, []string{replanDelivery}, "printf finished > partial.txt\n"+holdChild)
+	h.reported = []int{0}
+	before := f.document().Ledger
+	f.must()
+	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, f.s.ws.issueWorktree(7))
+	f.s.jobs.Wait()
+	entry := assertSuspended(t, f, before)
+	total := f.document().recordedSpend()
+	if total == 0 {
+		t.Fatal("suspended round has no recorded spend")
+	}
+
+	f.restartReplan()
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+	})
+	f.replanStep(actRecordHold)
+	if d := f.document(); d.Suspended == nil || !d.Ledger.escalated() || d.recordedSpend() != total {
+		t.Fatalf("manual hold changed the suspended round: %+v", d)
+	}
+	f.removeLabel(labelActionNeeded)
+	f.replanStep(actRelease)
+	if d := f.document(); d.Suspended == nil || d.recordedSpend() != total {
+		t.Fatalf("release changed the suspended round: %+v", d)
+	}
+	f.replanStep(actImplement)
+	d := f.document()
+	got := d.Ledger.last()
+	if d.Suspended != nil || len(d.Running) != 0 || len(h.specs) != 1 || got == nil ||
+		got.Outcome != outcomeDone || !got.Started.Equal(entry.Attempt.Started) || d.recordedSpend() != total {
+		t.Fatalf("resume did not settle the original round at its recorded cost: %+v", d)
+	}
+	for _, a := range d.Ledger.Attempts {
+		if a.Detail == switchStopDetail {
+			t.Fatalf("manual hold stopped the suspended attempt: %+v", a)
+		}
 	}
 }
 

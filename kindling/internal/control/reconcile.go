@@ -131,6 +131,18 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	if o.suspended != nil {
 		switch act.kind {
+		case actEscalate:
+			if act.statement.Cause != causeSpend {
+				break
+			}
+			if _, err := s.store.takeSuspended(n, false); err != nil {
+				return err
+			}
+			doc, err := s.store.load(n)
+			if err != nil {
+				return err
+			}
+			o.ledger, o.suspended = doc.Ledger, nil
 		case actFileDrafts, actGroom:
 			// Filing may still need the diagnosis that suspended during filing.
 			if o.suspended.Kind == "diagnosis" {
@@ -395,7 +407,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	if o.pr != nil {
 		head = o.pr.Head.SHA
 	}
-	j := &job{stage: prStage(o, act), Kind: kind, Started: time.Now(), snapshot: suspendedJob{Kind: kind, Expected: head}}
+	j := &job{stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
@@ -425,6 +437,8 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 				}
 			} else if err != nil && !stopping(ctx, err) {
 				outcome, detail = outcomeFailed, err.Error()
+			} else if errors.Is(err, errSpendCap) {
+				detail = errSpendCap.Error()
 			}
 			if err == nil && ctx.Err() == nil {
 				// A resumed job can take a different path after rechecking. Any
@@ -452,7 +466,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		if s.draining {
 			return
 		}
-		if err == nil {
+		if err == nil || errors.Is(err, errSpendCap) {
 			s.queue.add(n)
 		}
 	}()

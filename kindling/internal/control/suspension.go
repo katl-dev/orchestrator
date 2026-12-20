@@ -211,6 +211,9 @@ func (s *Kindling) adoptRun(n int, rec *Attempt) (*storedRun, bool) {
 				continue
 			}
 			j.adopted[a.Started] = true
+			if a.Purpose == "" {
+				a.Purpose = attemptPurpose(a)
+			}
 			*rec = a
 			return entry.Run, true
 		}

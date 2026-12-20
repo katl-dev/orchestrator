@@ -130,6 +130,7 @@ type Kindling struct {
 const hardStopGrace = 10 * time.Second
 
 type job struct {
+	risky   bool      // risk class observed when this job was admitted
 	stage   string    // shared PR stage for the running job
 	Kind    string    `json:"kind"`
 	Started time.Time `json:"started"`

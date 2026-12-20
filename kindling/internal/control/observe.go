@@ -34,6 +34,18 @@ func (s *Kindling) recordedIssue(ctx context.Context, n int) (github.Issue, erro
 }
 
 func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
+	o, err := s.observeIssueState(ctx, v, doc)
+	if err != nil {
+		return o, err
+	}
+	// The spend class includes label marks even for designs and before a head exists.
+	risk := s.config().Risk.Label
+	risky := o.risk.risky() || risk != "" && (o.issue.HasLabel(risk) || o.pr != nil && o.pr.HasLabel(risk))
+	o.spend, err = s.store.observeSpend(o.issue.Number, doc, s.config().Limits, risky)
+	return o, err
+}
+
+func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
 	o := observed{
 		issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer,
 		queueConfigured: s.config().Merge.Queue, defaultBranch: s.defaultBranch,
@@ -237,13 +249,11 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			}
 		}
 		if !o.design() {
+			o.risk.label = risk != "" && (o.issue.HasLabel(risk) || pr.HasLabel(risk))
 			if len(s.config().Risk.Paths) > 0 {
 				if o.risk.paths, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
 					return o, err
 				}
-			}
-			if label := s.config().Risk.Label; label != "" {
-				o.risk.label = o.issue.HasLabel(label) || pr.HasLabel(label)
 			}
 			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.risk.risky() && !o.spike() {
 				o.risk.judged, o.risk.unjudged = o.ledger.judgedRisk(pr.Head.SHA, o.planScope())

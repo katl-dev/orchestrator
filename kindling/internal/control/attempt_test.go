@@ -194,12 +194,12 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		}
 		a := d.Ledger.Attempts[count-1]
 		if !a.Started.Equal(start) || a.Role != running.Role || a.Profile != running.Profile ||
-			a.Outcome != outcomeAbandoned || a.Detail == "" || a.Cost != 0 || len(a.Usage) != 0 ||
+			a.Outcome != outcomeAbandoned || a.Detail == "" || a.Cost != 4 || len(a.Usage) != 1 || !a.CostIncomplete ||
 			a.Session != "" || len(a.SessionUsage) != 0 {
-			t.Errorf("#%d lost identity or retained unknown spend or session: %+v", n, a)
+			t.Errorf("#%d lost identity or checkpointed spend, or retained an unusable session: %+v", n, a)
 		}
 		bodies := f.commentsOn(n, markerPrefix(kindLedger))
-		if len(bodies) != 1 || !strings.Contains(bodies[0], "| abandoned |  | 1 | unknown | unknown |") {
+		if len(bodies) != 1 || !strings.Contains(bodies[0], "| abandoned |  | 1 | 4 / 0 / 0 / 0 | $4.00 (incomplete) |") {
 			t.Errorf("#%d ledger comments = %q", n, bodies)
 		}
 	}

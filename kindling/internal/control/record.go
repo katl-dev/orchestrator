@@ -237,7 +237,8 @@ const (
 
 // Attempt is one ledger line.
 type Attempt struct {
-	SwitchInterrupted bool `json:"switch_interrupted,omitempty"` // at most one switch interruption per attempt
+	Purpose           string `json:"purpose,omitempty"`            // purpose of the grant, retained across suspension
+	SwitchInterrupted bool   `json:"switch_interrupted,omitempty"` // at most one switch interruption per attempt
 
 	Answer         string              `json:"answer,omitempty"`
 	Followups      []Followup          `json:"followups,omitempty"`
@@ -417,6 +418,7 @@ const (
 	causeRefused  = "refused" // attempts ran and kindling refused their results
 	causeDelivery = "delivery"
 	causeBudget   = "budget"
+	causeSpend    = "spend"
 	causeManual   = "manual"
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"
@@ -680,8 +682,14 @@ func (l Ledger) triageWindow() []Attempt {
 	return l.Attempts
 }
 
+type issueCeiling struct {
+	Dollars float64 `json:"dollars"`
+	Risky   bool    `json:"risky"`
+}
+
 type Ledger struct {
-	Attempts []Attempt `json:"attempts"`
+	Ceiling  *issueCeiling `json:"ceiling,omitempty"` // fixed for the current allowance
+	Attempts []Attempt     `json:"attempts"`
 	// Writers holds head profiles from ledgers that recorded them separately.
 	Writers map[string]string `json:"writers,omitempty"`
 }
@@ -736,6 +744,11 @@ func (l Ledger) sinceRelease() []Attempt {
 		}
 	}
 	return l.Attempts
+}
+
+// recordedSpend uses the cost saved at the time of each grant's launches.
+func (l Ledger) recordedSpend() float64 {
+	return (Ledger{Attempts: l.sinceRelease()}).totalSpend()
 }
 
 // lastGrant preserves the link to a blocker across holds and operator stops.
@@ -1363,7 +1376,11 @@ func renderLedger(l Ledger) string {
 		}
 		cost := fmt.Sprintf("$%.2f", a.Cost)
 		if a.Outcome == outcomeAbandoned {
-			tokens, cost = "unknown", "unknown"
+			if len(a.Usage) == 0 && a.Cost == 0 {
+				tokens, cost = "unknown", "unknown"
+			} else {
+				cost += " (incomplete)"
+			}
 		}
 		row := fmt.Sprintf("| %s | %s | `%s` | %s | %s | %s | %s | %s |\n",
 			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, turns, tokens, cost)
