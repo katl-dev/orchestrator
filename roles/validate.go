@@ -87,7 +87,7 @@ type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
 	"planner":        plannerProblems,
-	"implementer":    journeyProblems,
+	"implementer":    implementerProblems,
 	"reviewer":       reviewerProblems,
 	"checker":        checkerProblems,
 	"rechecker":      recheckerProblems,
@@ -358,6 +358,22 @@ func plannerProblems(doc document, c Context) []Problem {
 		if reason, ok := risk["reason"].(string); ok && strings.TrimSpace(reason) == "" {
 			problems = append(problems, Problem{fmt.Sprintf("risk[%d].reason", i), "must give a reason"})
 		}
+	}
+	return problems
+}
+
+// implementerProblems checks the journey and judges each follow-up's workflow
+// by that follow-up's own kind.
+func implementerProblems(doc document, c Context) []Problem {
+	problems := journeyProblems(doc, c)
+	followUps, _ := doc["follow_ups"].([]any)
+	for i, item := range followUps {
+		followUp, ok := item.(document)
+		if !ok {
+			continue
+		}
+		kind, _ := followUp["kind"].(string)
+		problems = append(problems, workflowProblems(followUp["workflow"], kind, fmt.Sprintf("follow_ups[%d].workflow", i))...)
 	}
 	return problems
 }

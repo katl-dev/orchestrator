@@ -99,11 +99,13 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	  "risks": ["The cache may go stale."],
 	  "follow_ups": [
 	    {"key": "group", "title": "Group the work", "body": "Group.\n\n**Done when:** grouped.", "kind": "epic", "areas": ["area/x"],
-	     "parent": null, "parent_draft": null, "accepts": null, "after": [], "blocked_by": [], "blocks": []},
+	     "parent": null, "parent_draft": null, "accepts": null, "after": [], "blocked_by": [], "blocks": [], "workflow": null},
 	    {"key": "first", "title": "First part", "body": "First.", "kind": "task", "areas": [],
-	     "parent": null, "parent_draft": "group", "accepts": "no", "after": [], "blocked_by": [9], "blocks": []},
+	     "parent": null, "parent_draft": "group", "accepts": "no", "after": [], "blocked_by": [9], "blocks": [],
+	     "workflow": {"start": "A running cluster", "commands": "seter issue graph --snapshot snapshot.json",
+	      "progress": "The issue counts appear.", "errors": "Supply a readable snapshot.", "end": "The counts are shown."}},
 	    {"key": "accept", "title": "Accept it", "body": "Accept.", "kind": "task", "areas": [],
-	     "parent": null, "parent_draft": "group", "accepts": "yes", "after": ["first"], "blocked_by": [], "blocks": [4]}
+	     "parent": null, "parent_draft": "group", "accepts": "yes", "after": ["first"], "blocked_by": [], "blocks": [4], "workflow": null}
 	  ],
 	  "need": null, "met": null, "journey": null}`
 	got, problems := decodeImplementer(tmpl, json.RawMessage(raw), nil)
@@ -127,6 +129,30 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	}
 	if d := got.Drafts[0]; d.ParentDraft != 0 || d.Parent != 0 || d.Accepts || len(d.After) != 0 {
 		t.Errorf("group = %+v", d)
+	}
+	// Each follow-up keeps its own workflow, and a null one stays nil.
+	workflow := roles.OperatorWorkflow{
+		Start: "A running cluster", Commands: "seter issue graph --snapshot snapshot.json",
+		Progress: "The issue counts appear.", Errors: "Supply a readable snapshot.", End: "The counts are shown.",
+	}
+	if w := got.Drafts[1].Workflow; w == nil || *w != workflow {
+		t.Errorf("first workflow = %+v, want %+v", w, workflow)
+	}
+	if got.Drafts[0].Workflow != nil || got.Drafts[2].Workflow != nil {
+		t.Errorf("workflows = %+v, %+v, want nil", got.Drafts[0].Workflow, got.Drafts[2].Workflow)
+	}
+	// A brief shows the drafts in the template's shape, and a result that
+	// returns them unchanged decodes to the same workflows.
+	again, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{
+		Status: outcomeDone, Summary: "Does the thing.", CommitSubject: "Do the thing", CommitBody: "Because it matters.", Drafts: got.Drafts,
+	})), got.Drafts)
+	if len(problems) != 0 {
+		t.Fatalf("round trip problems %q", problems)
+	}
+	for i, d := range again.Drafts {
+		if marshal(t, d.Workflow) != marshal(t, got.Drafts[i].Workflow) {
+			t.Errorf("round trip draft %d workflow = %+v, want %+v", i, d.Workflow, got.Drafts[i].Workflow)
+		}
 	}
 }
 
@@ -235,7 +261,7 @@ func followUpJSON(key, kind string, extra map[string]any) map[string]any {
 	f := map[string]any{
 		"key": key, "title": "Do " + key + " in the scheduler", "body": formBody("Work on "+key+" for the scheduler.", key+" is done."),
 		"kind": kind, "areas": []string{}, "parent": nil, "parent_draft": nil, "accepts": nil,
-		"after": []string{}, "blocked_by": []int{}, "blocks": []int{},
+		"after": []string{}, "blocked_by": []int{}, "blocks": []int{}, "workflow": nil,
 	}
 	if kind == draftTask {
 		f["accepts"] = "no"

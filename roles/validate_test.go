@@ -16,7 +16,7 @@ import (
 const defectFinding = `{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"ordinary","consequence":"wrong_result","effect":"The input fails.","on_main":"The input succeeds.","elsewhere":[],"evidence":"The changed parser rejects empty input.","edit":null,"title":"Handle empty input","done_when":"Empty input succeeds.","carries":null}`
 
 // followUp is a complete, valid follow-up that is not a task.
-const followUp = `{"key":"parse-empty-input","title":"Follow up","body":"The work.","kind":"design","areas":[],"parent":null,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[],"blocks":[]}`
+const followUp = `{"key":"parse-empty-input","title":"Follow up","body":"The work.","kind":"design","areas":[],"parent":null,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[],"blocks":[],"workflow":null}`
 
 func reviewResult(findings ...string) string {
 	return `{"summary":"The review.","findings":[` + strings.Join(findings, ",") +
@@ -510,11 +510,14 @@ func TestValidateImplementer(t *testing.T) {
 	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
 	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":null,"journey":null}`
 	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]},"journey":null}`
-	const epic = `{"key":"input-epic","title":"Epic","body":"The work.","kind":"epic","areas":["area/roles"],"parent":12,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[3],"blocks":[4]}`
-	const acceptance = `{"key":"input-acceptance","title":"Accept","body":"The work.","kind":"task","areas":[],"parent":null,"parent_draft":"input-epic","accepts":"yes","after":["input-epic"],"blocked_by":[],"blocks":[]}`
+	const epic = `{"key":"input-epic","title":"Epic","body":"The work.","kind":"epic","areas":["area/roles"],"parent":12,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[3],"blocks":[4],"workflow":null}`
+	const acceptance = `{"key":"input-acceptance","title":"Accept","body":"The work.","kind":"task","areas":[],"parent":null,"parent_draft":"input-epic","accepts":"yes","after":["input-epic"],"blocked_by":[],"blocks":[],"workflow":null}`
 	withFollowUps := func(followUps ...string) string {
 		return strings.Replace(done, `"follow_ups":[]`, `"follow_ups":[`+strings.Join(followUps, ",")+`]`, 1)
 	}
+	task := strings.Replace(strings.Replace(followUp, `"kind":"design"`, `"kind":"task"`, 1), `"accepts":null`, `"accepts":"no"`, 1)
+	taskWithWorkflow := strings.Replace(task, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
+	designWithWorkflow := strings.Replace(followUp, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
 	const environment = `{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}`
 	const handover = `{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null}`
 	withNeed := func(result, need string) string {
@@ -545,6 +548,12 @@ func TestValidateImplementer(t *testing.T) {
 		{name: "done with every follow-up field", result: withFollowUps(epic, acceptance)},
 		{name: "accepts on a non-task", result: withFollowUps(strings.Replace(followUp, `"accepts":null`, `"accepts":"no"`, 1)), paths: []string{"follow_ups[0].accepts"}},
 		{name: "task without accepts", result: withFollowUps(strings.Replace(followUp, `"kind":"design"`, `"kind":"task"`, 1)), paths: []string{"follow_ups[0].accepts"}},
+		{name: "task follow-up with workflow", result: withFollowUps(taskWithWorkflow)},
+		{name: "design follow-up without workflow", result: withFollowUps(followUp)},
+		{name: "follow-up omits workflow", result: withFollowUps(strings.Replace(followUp, `,"workflow":null`, "", 1)), paths: []string{"follow_ups[0].workflow"}},
+		{name: "design follow-up with workflow", result: withFollowUps(designWithWorkflow), paths: []string{"follow_ups[0].workflow"}},
+		{name: "mixed follow-ups classified each on its own", result: withFollowUps(taskWithWorkflow, designWithWorkflow, task), paths: []string{"follow_ups[1].workflow"}},
+		{name: "follow-up workflow with blank command line", result: withFollowUps(strings.Replace(taskWithWorkflow, "snapshot.json", `snapshot.json\n\nseter issue graph`, 1)), paths: []string{"follow_ups[0].workflow.commands"}},
 		{name: "met with references", result: metResult},
 		{name: "met with journey", result: strings.Replace(metResult, `"journey":null`, `"journey":`+fullJourney, 1), paths: []string{"journey"}},
 		{name: "met without a reference", result: strings.Replace(metResult, `["roles/common.md"]`, `[]`, 1), paths: []string{"met.references"}},

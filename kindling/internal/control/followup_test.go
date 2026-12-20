@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // newImplementer is a fixture for issue 7, which is not a design, whose
@@ -123,7 +124,12 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent = 40 })
 	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead(head), withStarted(started)))
-	f.postDrafts(started, leaseDraft(), tableDraft())
+	lease := leaseDraft()
+	lease.Workflow = &roles.OperatorWorkflow{
+		Start: "A runner with leases on disk", Commands: "seter-runner --check-leases",
+		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
+	}
+	f.postDrafts(started, lease, tableDraft())
 
 	f.must() // the open pull request is merged by the queue, not filed from
 	if f.writes("POST issues") != 0 || !merged(f.state()) {
@@ -154,6 +160,20 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	created := f.created()
 	if len(created) != 2 {
 		t.Fatalf("%d issues filed: %+v", len(created), created)
+	}
+	// The task with a workflow is filed with it; the one without has none.
+	for _, i := range created {
+		has := strings.Contains(i.Body, "**Intended operator workflow**")
+		switch i.Title {
+		case lease.Title:
+			if !has || !strings.Contains(i.Body, "seter-runner --check-leases") || !strings.Contains(i.Body, "Every lease parses.") {
+				t.Errorf("#%d body lacks its workflow:\n%s", i.Number, i.Body)
+			}
+		default:
+			if has {
+				t.Errorf("#%d body has a workflow it was not given:\n%s", i.Number, i.Body)
+			}
+		}
 	}
 	for _, i := range created {
 		o, err := f.s.originOf(i)

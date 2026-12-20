@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const note = "_Opened by a test._"
@@ -451,6 +453,54 @@ func TestDuplicateIsNotFiled(t *testing.T) {
 			t.Errorf("#40 blocked by %v", st.Edges[40])
 		}
 	})
+}
+
+// Reject filing that drops the workflow on a match, adds it to the acceptance
+// section of a new issue, or places it inside an unclosed fence in the draft.
+func TestDraftWorkflowIsPublished(t *testing.T) {
+	d := leaseDraft()
+	d.Body = "Read leases from disk.\n\n**Done when:** The command rejects a malformed lease."
+	d.Workflow = &roles.OperatorWorkflow{
+		Start: "A runner with leases on disk", Commands: "seter-runner --check-leases",
+		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
+	}
+	workflow := d.Workflow.Markdown()
+	t.Run("matching open issue", func(t *testing.T) {
+		f := newFiling(t)
+		f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body})
+
+		first := f.mustFile(d)
+		written := len(f.state().Writes)
+		second := f.mustFile(d)
+
+		if !first[0].Matched || first[0].Issue.Number != 50 || second[0].Issue.Number != 50 || f.writes("POST issues") != 0 {
+			t.Fatalf("standing %+v then %+v, writes %q", first[0], second[0], f.state().Writes)
+		}
+		if st := f.state(); st.view(50).Body != d.Body || len(st.Writes) != written {
+			t.Errorf("matched issue changed or repeat wrote again: %q", st.Writes)
+		}
+		comments := f.commentsOn(50, markerPrefix(kindDraft))
+		if len(comments) != 1 || !strings.Contains(comments[0], workflow+doneWhen(d.Body)) {
+			t.Errorf("duplicate comments lack the workflow and acceptance criteria: %q", comments)
+		}
+	})
+	for name, suffix := range map[string]string{"terminal acceptance section": "", "unclosed fence": "\n\n```text\nmalformed lease"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			d := d
+			d.Body += suffix
+			got := f.mustFile(d)[0].Issue
+
+			if !strings.HasPrefix(got.Body, workflow+d.Body) {
+				t.Errorf("workflow must precede the submitted body:\n%s", got.Body)
+			}
+			want, _ := issues.Section(d.Body, doneWhenName)
+			section, ok := issues.Section(got.Body, doneWhenName)
+			if !ok || !strings.HasPrefix(section, want) || strings.Contains(section, "**Intended operator workflow**") {
+				t.Errorf("filed acceptance section %q, want %q without the workflow", section, want)
+			}
+		})
+	}
 }
 
 // Only recent closed issues count: an implementation that compares with every
