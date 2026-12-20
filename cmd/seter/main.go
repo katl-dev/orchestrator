@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,21 +19,37 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/cli"
 	"github.com/katl-dev/orchestrator/internal/issuegraph"
+	"github.com/katl-dev/orchestrator/internal/local"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
 
 func main() {
+	if code, handled := runnerHelper(os.Args[0], os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func apiCredentials(lookup func(string) (string, bool)) (address, token string, err error) {
+	address, addressSet := lookup("SETER_ADDRESS")
+	token, tokenSet := lookup("SETER_TOKEN")
+	if !addressSet && !tokenSet {
+		return local.Credentials(lookup)
+	}
+	if address == "" || token == "" {
+		return "", "", errors.New("SETER_ADDRESS and SETER_TOKEN must be set together")
+	}
+	return address, token, nil
 }
 
 func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "decide", "approve", "logs":
-			address, token := os.Getenv("SETER_ADDRESS"), os.Getenv("SETER_TOKEN")
-			if address == "" || token == "" {
-				_, _ = fmt.Fprintln(stderr, "seter: SETER_ADDRESS and SETER_TOKEN must be set")
+			address, token, err := apiCredentials(os.LookupEnv)
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, "seter:", err)
 				return 2
 			}
 			conn, err := apitransport.Dial(address)
@@ -49,10 +66,12 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 			return runAttempt(ctx, args[1:], stdout, stderr)
 		case "issue":
 			return runIssue(ctx, args[1:], stdout, stderr)
+		case "local":
+			return runLocal(ctx, args[1:], stderr)
 		}
 	}
 	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
-	_, _ = fmt.Fprintln(stderr, "usage: seter decide|approve|logs <attempt>, or "+issueUsage+", or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]")
+	_, _ = fmt.Fprintln(stderr, "usage: seter decide|approve|logs <attempt>, or "+issueUsage+", or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]"+localUsage)
 	return 2
 }
 

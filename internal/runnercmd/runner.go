@@ -74,22 +74,42 @@ func Run(ctx context.Context, address string, cfg runner.Config) error {
 	return serve(ctx, address, cfg, systemDeps.dial)
 }
 
+// Prepare constructs the runner and acquires its lock before the caller starts
+// other services. The returned function must be run once to release its resources.
+func Prepare(address string, cfg runner.Config) (func(context.Context) error, error) {
+	return prepare(address, cfg, systemDeps.dial)
+}
+
 func serve(ctx context.Context, address string, cfg runner.Config, dial func(string) (grpc.ClientConnInterface, error)) error {
-	conn, err := dial(address)
+	run, err := prepare(address, cfg, dial)
 	if err != nil {
 		return err
 	}
-	if closer, ok := conn.(io.Closer); ok {
-		defer func() { _ = closer.Close() }()
+	return run(ctx)
+}
+
+func prepare(address string, cfg runner.Config, dial func(string) (grpc.ClientConnInterface, error)) (func(context.Context) error, error) {
+	conn, err := dial(address)
+	if err != nil {
+		return nil, err
+	}
+	closeConn := func() {
+		if closer, ok := conn.(io.Closer); ok {
+			_ = closer.Close()
+		}
 	}
 	// Runner applies its token and per-call deadline itself.
 	cfg.Client = apiv1.NewAPIClient(conn)
 
 	r, err := runner.New(cfg)
 	if err != nil {
-		return err
+		closeConn()
+		return nil, err
 	}
-	return r.Run(ctx)
+	return func(ctx context.Context) error {
+		defer closeConn()
+		return r.Run(ctx)
+	}, nil
 }
 
 // ReadConfig reads the control plane address and runner configuration.
