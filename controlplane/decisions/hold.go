@@ -86,7 +86,26 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 		return Held, nextPass, d.write(ctx, key, row, "requested", "requested", "", &record)
 	}
 
-	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
+	return d.stepHold(ctx, key, row, &record)
+}
+
+// PollHold steps an existing hold using its recorded request. A missing
+// hold remains absent.
+func (d *Decisions) PollHold(ctx context.Context, number int, category HoldCategory, cause string) (HoldState, time.Duration, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	key := holdKey(number, category, cause)
+	var record holdRecord
+	row, err := d.load(ctx, key, &record)
+	if err != nil || row.Revision == 0 {
+		return Held, 0, err
+	}
+	return d.stepHold(ctx, key, row, &record)
+}
+
+func (d *Decisions) stepHold(ctx context.Context, key controlplane.Key, row controlplane.Resource, record *holdRecord) (HoldState, time.Duration, error) {
+	finished, after, err := d.stepLabelGate(ctx, key, row, record, &record.Posts, labelGate{
 		number: record.Request.Number, pr: record.PR, kind: holdPost, pointerKind: holdPointer,
 		terminal: string(Released), body: d.renderHold(record.Request, record.PR), released: &record.Released,
 	})

@@ -795,6 +795,50 @@ func pointers(f *fixture, number int) []decisions.Comment {
 	return found
 }
 
+// Polling must not create a missing hold or require callers to reconstruct
+// the request for a recorded hold.
+func TestPollHold(t *testing.T) {
+	f := setup(t)
+	r := decisions.HoldRequest{
+		Number: 7, Category: decisions.HoldStop, Cause: "attempt",
+		Heading: "The attempt stopped", What: "The brief was too large.",
+		Why: "The triage lease cannot be sent.", Steps: "Leave guidance on the issue.",
+	}
+	poll := func(want decisions.HoldState) time.Duration {
+		t.Helper()
+		state, after, err := f.decisions.PollHold(t.Context(), r.Number, r.Category, r.Cause)
+		if err != nil || state != want {
+			t.Fatalf("poll = %q, %v, %v, want %q", state, after, err, want)
+		}
+		f.now = f.now.Add(after)
+		return after
+	}
+	if after := poll(decisions.Held); after != 0 {
+		t.Fatalf("missing hold poll delay = %v", after)
+	}
+	holds, err := decisions.ListHolds(t.Context(), f.store)
+	if err != nil || len(holds) != 0 {
+		t.Fatalf("poll of missing hold left rows: %+v, error %v", holds, err)
+	}
+	f.expectTargets()
+
+	f.holdPass(r)
+	for range 12 {
+		poll(decisions.Held)
+	}
+	f.expectTargets("comment:7", "label:7")
+	if !strings.Contains(f.gh.comments[7][0].Body, r.What) {
+		t.Fatalf("hold statement = %s", f.gh.comments[7][0].Body)
+	}
+	delete(f.gh.labels, r.Number)
+	poll(decisions.Released)
+	holds, err = decisions.ListHolds(t.Context(), f.store)
+	if err != nil || len(holds) != 1 || holds[0].Phase != string(decisions.Released) || holds[0].Released.IsZero() {
+		t.Fatalf("released holds = %+v, error %v", holds, err)
+	}
+	f.expectTargets("comment:7", "label:7")
+}
+
 // A hold on an issue with an open pull request labels both, posts the
 // statement on the issue and one pointer on the pull request, and does so
 // once however often the pass repeats.

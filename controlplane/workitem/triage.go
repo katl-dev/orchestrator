@@ -362,30 +362,43 @@ func (f Facts) needsFirstAuthor(latest controlplane.AttemptRecord) bool {
 }
 
 func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, issue int, f Facts, oversized bool, wait time.Duration) (time.Duration, error) {
-	var watchErr error
+	var stepErr error
 	for _, cause := range f.releasedStops {
 		next, err := r.decisions.WatchReleasedHold(ctx, issue, decisions.HoldStop, cause)
 		if next > 0 && (wait == 0 || next < wait) {
 			wait = next
 		}
-		watchErr = errors.Join(watchErr, err)
+		stepErr = errors.Join(stepErr, err)
 	}
+	polled := func(state decisions.HoldState, next time.Duration, err error) {
+		if next > 0 && (wait == 0 || next < wait) {
+			wait = next
+		}
+		if err == nil && state == decisions.Released {
+			r.issues.InvalidateIssue(issue)
+			r.store.Requeue(key)
+		}
+		stepErr = errors.Join(stepErr, err)
+	}
+
 	phase, _ := Compute(f)
 	stop := f.activeStop()
+	var polledCause string
 	if oversized {
 		stop.holdReason = oversizedTriageReason
-	} else if phase != WaitMaintainer || stop.phase != WaitMaintainer {
-		return wait, watchErr
 	}
-	state, next, err := r.decisions.Hold(ctx, stop.holdRequest(issue))
-	if next > 0 && (wait == 0 || next < wait) {
-		wait = next
+	if oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer {
+		polledCause = stop.attempt.ID
+		polled(r.decisions.Hold(ctx, stop.holdRequest(issue)))
 	}
-	if err == nil && state == decisions.Released {
-		r.issues.InvalidateIssue(issue)
-		r.store.Requeue(key)
+	// A release of another hold can change the stop's route. Every recorded
+	// active hold still needs to observe the maintainer's label removal.
+	for _, cause := range f.activeStopHolds {
+		if cause != polledCause {
+			polled(r.decisions.PollHold(ctx, issue, decisions.HoldStop, cause))
+		}
 	}
-	return wait, errors.Join(watchErr, err)
+	return wait, stepErr
 }
 
 var maintainerReasons = map[string]string{

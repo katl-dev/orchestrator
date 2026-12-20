@@ -808,7 +808,7 @@ func TestWorkItemReviewStopRequiresAction(t *testing.T) {
 				a := f.grant(implementer, 2)
 				f.sync(reportStop(t, a, "handover", "retry"))
 				f.pass()
-				f.oversizedHandovers()
+				f.oversizedHandovers("retry")
 				f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
 			}
 			var generation int64
@@ -1187,7 +1187,7 @@ func TestWorkItemHoldsBlankStoredNeedEvidence(t *testing.T) {
 
 // Individually valid handovers can exceed the transport's aggregate limit.
 // A repeatedly unsendable lease would leave the WorkItem stalled in triage.
-func (f *fixture) oversizedHandovers() int {
+func (f *fixture) oversizedHandovers(suggest string) int {
 	f.t.Helper()
 	const fieldBytes = 4000 * len("🧪")
 	const handovers = apitransport.MaxMessageSize/(3*fieldBytes) + 1
@@ -1197,7 +1197,7 @@ func (f *fixture) oversizedHandovers() int {
 		"The contract needs work.", strings.Repeat("🧪", 4000),
 	)
 	for range handovers {
-		f.settleHistoricalStop(implementer, "handover", "retry", rewrite.Replace)
+		f.settleHistoricalStop(implementer, "handover", suggest, rewrite.Replace)
 	}
 	return handovers
 }
@@ -1205,7 +1205,7 @@ func (f *fixture) oversizedHandovers() int {
 func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
 	f := setup(t)
 	gh := f.setupStopHolds()
-	handovers := f.oversizedHandovers()
+	handovers := f.oversizedHandovers("retry")
 	f.settleHistoricalStop(implementer, "prerequisite", "", nil)
 	for range 3 {
 		f.pass()
@@ -1219,4 +1219,79 @@ func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
 	f.phase(WaitMaintainer)
 	f.requireAttempts(handovers + 1)
 	f.requireStopHold(gh, "## Action needed: "+stopMissing, "The fixture cannot run.", oversizedTriageReason)
+}
+
+// Reject polling only the current stop when a spend release changes its
+// route from an oversized triage to planning.
+func TestWorkItemReleasesOverlappingHolds(t *testing.T) {
+	for _, first := range []decisions.HoldCategory{decisions.HoldSpend, decisions.HoldStop} {
+		name := "SpendReleasedFirst"
+		if first == decisions.HoldStop {
+			name = "StopReleasedFirst"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			f.planFirst()
+			handovers := f.oversizedHandovers("split")
+			// The historical attempts use the store's wall clock.
+			f.now = time.Now().Add(time.Second)
+			for range 6 {
+				f.pass()
+				f.noGrant()
+			}
+			f.phase(WaitMaintainer)
+			f.requireStopHold(gh, oversizedTriageReason)
+
+			req := decisions.HoldRequest{Number: issueNumber, Category: decisions.HoldSpend, Cause: "fixture", What: "Spend cap reached."}
+			stepSpend := func(want decisions.HoldState) {
+				t.Helper()
+				state, after, err := f.decisions.Hold(t.Context(), req)
+				if err != nil || state != want {
+					t.Fatalf("spend hold = %q, want %q (error %v)", state, want, err)
+				}
+				f.now = f.now.Add(after)
+			}
+			for range 6 {
+				stepSpend(decisions.Held)
+			}
+			checkHolds := func(stop, spend string) {
+				t.Helper()
+				holds, err := decisions.ListHolds(t.Context(), f.store)
+				if err != nil || len(holds) != 2 ||
+					!slices.ContainsFunc(holds, func(h decisions.HoldView) bool { return h.Category == decisions.HoldStop && h.Phase == stop }) ||
+					!slices.ContainsFunc(holds, func(h decisions.HoldView) bool { return h.Category == decisions.HoldSpend && h.Phase == spend }) {
+					t.Fatalf("holds = %+v, want stop %q and spend %q (error %v)", holds, stop, spend, err)
+				}
+			}
+			checkHolds("open", "open")
+			if len(gh.labels) != 1 {
+				t.Fatalf("labels = %v, want an action-needed label", gh.labels)
+			}
+			gh.labels = nil
+			if first == decisions.HoldSpend {
+				stepSpend(decisions.Released)
+			} else {
+				f.pass()
+				checkHolds("released", "open")
+				f.pass()
+				f.phase(WaitMaintainer)
+				f.noGrant()
+				stepSpend(decisions.Released)
+			}
+			for range 6 {
+				f.pass()
+			}
+			checkHolds("released", "released")
+			f.phase(ToImplement)
+			// A released stop is resolved. The next split handover requires
+			// planning because the release reset the earlier plan's cutoff.
+			author := f.grant(implementer, int64(handovers+2))
+			f.sync(reportStop(t, author, "handover", "split"))
+			f.pass()
+			f.pass()
+			f.phase(ToPlan)
+			f.grant(planner, author.Generation+1)
+		})
+	}
 }
