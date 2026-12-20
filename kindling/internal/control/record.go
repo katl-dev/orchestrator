@@ -637,17 +637,13 @@ const roleKindling = "kindling"
 // writes reports whether role's attempts change the worktree, and so can be
 // the writer of a head.
 func writes(role string) bool {
-	switch role {
-	case config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator, config.RoleResolver, config.RoleFixer:
-		return true
-	}
-	return false
+	return config.Declared(role).Writes
 }
 
 // readsReferences reports which roles are instructed to read another repository.
 // Judging roles read the repository under review and their brief.
 func readsReferences(role string) bool {
-	return role == config.RolePlanner || role == config.RoleDesigner
+	return config.Declared(role).ReadsReferences
 }
 
 // current begins after the last deferral, release, reopening of a met issue or
@@ -790,7 +786,7 @@ func (a *Attempt) prerequisiteStop() bool {
 }
 
 func mechanicalRole(role string) bool {
-	return role == config.RoleResolver || role == config.RoleFixer
+	return config.Declared(role).Mechanical
 }
 
 // linkedStops bounds waits introduced by mechanical jobs, which can run again
@@ -842,9 +838,7 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 	cur := l.current()
 	onlyArchRefusals = true
 	for i := len(cur) - 1; i >= 0; i-- {
-		// A risk judge that cannot run leaves the change marked risky, so its
-		// failures never stop the issue. See judgedRisk.
-		if cur[i].Nit || cur[i].operatorStopped() || cur[i].Role == config.RoleRiskJudge {
+		if cur[i].Nit || cur[i].operatorStopped() || config.Declared(cur[i].Role).FailuresExempt {
 			continue
 		}
 		// The finder completed its turn. The checker directly after it
@@ -1000,7 +994,7 @@ func (l Ledger) rejections(planStarted time.Time, author string) (count int, lat
 }
 
 func reviews(role string) bool {
-	return role == config.RoleReviewer || role == config.RoleRiskyReviewer
+	return config.Declared(role).Reviews
 }
 
 // fixerFailed reports whether the fixer was run on head since the issue was last

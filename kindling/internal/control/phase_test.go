@@ -17,6 +17,18 @@ var testLimits = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3}
 // withTriage lets a stop go to the triager instead of the maintainer.
 var withTriage = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3, Triages: 2}
 
+// Reject an action constant without a name, or two sharing a name.
+func TestActionKindNames(t *testing.T) {
+	seen := map[string]bool{}
+	for kind := actNone; kind < actCount; kind++ {
+		name := kind.String()
+		if name == "" || seen[name] {
+			t.Errorf("action kind %d has empty or duplicate name %q", kind, name)
+		}
+		seen[name] = true
+	}
+}
+
 func openIssue(labels ...string) github.Issue {
 	i := github.Issue{Number: 7, State: "open"}
 	for _, l := range labels {
