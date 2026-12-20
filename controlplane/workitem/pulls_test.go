@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,124 @@ func TestWorkItemSettlesDeliveryWithHeldPush(t *testing.T) {
 	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
 	if f.repo.prCreates != 0 || f.repo.prEdits != 0 || f.publishedPR() != (queue.Text{}) {
 		t.Fatal("published a delivery whose push was held")
+	}
+}
+
+// Reject labelling a stale PR head, labelling when either path rule misses,
+// and revisiting the label decision for a head already published.
+func TestWorkItemLabelsOpenedPullRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		diff    github.ChangedPaths
+		match   bool
+		present bool
+	}{
+		{"match", github.ChangedPaths{Paths: []string{"nodes/disk.nix"}}, true, false},
+		{"label paths miss", github.ChangedPaths{Paths: []string{"nodes/doc.md"}}, false, false},
+		{"gate paths miss", github.ChangedPaths{Paths: []string{"docs/disk.nix"}}, false, false},
+		{"preserve label", github.ChangedPaths{Paths: []string{"nodes/doc.md"}}, false, true},
+		{"truncated", github.ChangedPaths{Paths: []string{"docs/doc.md"}, Truncated: true}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			configureOpenGate(f)
+			f.repo.changedPaths = tc.diff
+			f.repo.afterCreatePullRequest = func() {
+				f.repo.prs[0].HeadOID = defaultHead
+				f.repo.prs[0].Labels = []string{"maintainer"}
+				if tc.present {
+					f.repo.prs[0].Labels = append(f.repo.prs[0].Labels, "vmtest")
+				}
+			}
+			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+			wantWrites := []string{"create"}
+			wantLabels := []string{"maintainer"}
+			if tc.match {
+				wantWrites = append(wantWrites, "label:vmtest")
+			}
+			if tc.match || tc.present {
+				wantLabels = append(wantLabels, "vmtest")
+			}
+			if !slices.Equal(f.repo.writes, wantWrites) ||
+				!slices.Equal(f.repo.prs[0].Labels, wantLabels) {
+				t.Fatalf("writes %v, want %v, labels %v", f.repo.writes, wantWrites, f.repo.prs[0].Labels)
+			}
+			if f.repo.diffReads != 1 || f.repo.diffBase != "trunk" || f.repo.diffHead != deliveryHead {
+				t.Fatalf("compared %s...%s (%d reads), want trunk...%s", f.repo.diffBase, f.repo.diffHead, f.repo.diffReads, deliveryHead)
+			}
+			attempt, err := f.store.Attempt(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restartPlanController(f)
+			// Repeat once with the label present and once after its removal.
+			for _, labels := range [][]string{wantLabels, {"maintainer"}} {
+				f.repo.prs[0].Labels = slices.Clone(labels)
+				if ready, _, err := f.publishDelivery(t.Context(), f.key, issueNumber, attempt); err != nil || !ready {
+					t.Fatalf("repeat publication = %t, %v", ready, err)
+				}
+				if !slices.Equal(f.repo.writes, wantWrites) || f.repo.diffReads != 1 ||
+					!slices.Equal(f.repo.prs[0].Labels, labels) {
+					t.Fatalf("repeat made writes %v, diff reads %d, labels %v", f.repo.writes, f.repo.diffReads, f.repo.prs[0].Labels)
+				}
+			}
+		})
+	}
+}
+
+func configureOpenGate(f *fixture) {
+	f.t.Helper()
+	// The fake opens against trunk.
+	if err := f.store.RecordTarget([]byte(strings.ReplaceAll(gateTargetWithPaths, "release/*", "trunk")), defaultHead); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// Reject applying labels only when the create POST succeeds in this pass.
+func TestWorkItemRetriesOpenGateLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		interrupt, restart bool
+	}{
+		{"failed label", false, false},
+		{"failed label then restart", false, true},
+		{"restart before label", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			configureOpenGate(f)
+			f.repo.changedPaths = github.ChangedPaths{Paths: []string{"nodes/disk.nix"}}
+			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+			failure := errors.New("interrupted publication")
+			if tc.interrupt {
+				f.repo.refreshPRErr = failure
+			} else {
+				f.repo.labelErr = failure
+			}
+			if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, failure) {
+				t.Fatalf("publication error = %v, want %v", err, failure)
+			}
+			_, item := f.phase(AtWork)
+			if !slices.Equal(f.repo.writes, []string{"create"}) || f.repo.prCreates != 1 ||
+				item.Opens[id].ObjectID != int64(f.repo.prs[0].Number) || f.publishedPR() != (queue.Text{}) {
+				t.Fatalf("interrupted publication writes %v, checkpoint %+v, published %+v", f.repo.writes, item.Opens[id], f.publishedPR())
+			}
+			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+			f.repo.refreshPRErr = nil
+			f.repo.labelErr = nil
+			if tc.restart {
+				restartPlanController(f)
+			}
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+			if !slices.Equal(f.repo.writes, []string{"create", "label:vmtest"}) ||
+				f.repo.prCreates != 1 || !slices.Equal(f.repo.prs[0].Labels, []string{"vmtest"}) ||
+				f.publishedPR().PR != f.repo.prs[0].Number {
+				t.Fatalf("recovered publication writes %v, PRs %+v, published %+v", f.repo.writes, f.repo.prs, f.publishedPR())
+			}
+		})
 	}
 }
 

@@ -50,6 +50,7 @@ type fakeRepository struct {
 	appIDReads                      int
 	changedPaths                    github.ChangedPaths
 	changedErr                      error
+	diffBase, diffHead              string
 	diffReads, checkReads           int
 	patchReads                      int
 	checkRuns                       []github.MergeCheckRun
@@ -75,6 +76,9 @@ type fakeRepository struct {
 	skipBlockWrite                  bool
 	blockerIssues                   map[int]github.Issue
 	prCreates, prEdits              int
+	writes                          []string
+	labelErr                        error
+	refreshPRErr                    error
 	hideBranchPRs                   bool
 	hideBranchPRNumber              int
 	normalizePullRequestTitle       bool
@@ -128,6 +132,9 @@ func (g *fakeRepository) BranchPullRequests(context.Context, string) ([]github.P
 }
 
 func (g *fakeRepository) RefreshPR(_ context.Context, number int) (github.PR, error) {
+	if g.refreshPRErr != nil {
+		return github.PR{}, g.refreshPRErr
+	}
 	for _, pr := range g.prs {
 		if pr.Number == number {
 			return pr, nil
@@ -158,6 +165,7 @@ func (g *fakeRepository) CreatePullRequest(_ context.Context, base, head, title,
 		Number: number, State: "OPEN", BaseRef: base, HeadRef: head, HeadOID: g.branch,
 		Title: title, Body: body, Author: github.Actor{ID: botAccount},
 	})
+	g.writes = append(g.writes, "create")
 	if g.afterCreatePullRequest != nil {
 		g.afterCreatePullRequest()
 	}
@@ -175,6 +183,7 @@ func (g *fakeRepository) EditPullRequest(_ context.Context, number int, title, b
 				title = strings.ToUpper(title)
 			}
 			g.prs[i].Title, g.prs[i].Body = title, body
+			g.writes = append(g.writes, "edit")
 			if g.afterEditPullRequest != nil {
 				g.afterEditPullRequest()
 			}
@@ -184,8 +193,9 @@ func (g *fakeRepository) EditPullRequest(_ context.Context, number int, title, b
 	return errors.New("edited unknown pull request")
 }
 
-func (g *fakeRepository) ChangedPaths(context.Context, string, string) (github.ChangedPaths, error) {
+func (g *fakeRepository) ChangedPaths(_ context.Context, base, head string) (github.ChangedPaths, error) {
 	g.diffReads++
+	g.diffBase, g.diffHead = base, head
 	return g.changedPaths, g.changedErr
 }
 
@@ -238,8 +248,25 @@ func (*fakeRepository) KeepCheck(context.Context, time.Time, *github.KeyedCreate
 	return github.Progress{}, errors.New("unexpected check write")
 }
 
-func (*fakeRepository) EnsureLabel(context.Context, int, string) error {
-	return errors.New("unexpected label write")
+func (g *fakeRepository) EnsureLabel(_ context.Context, number int, label string) error {
+	for i := range g.prs {
+		pr := &g.prs[i]
+		if pr.Number != number {
+			continue
+		}
+		if slices.ContainsFunc(pr.Labels, func(current string) bool {
+			return issues.SameLabel(current, label)
+		}) {
+			return nil
+		}
+		if g.labelErr != nil {
+			return g.labelErr
+		}
+		pr.Labels = append(pr.Labels, label)
+		g.writes = append(g.writes, "label:"+label)
+		return nil
+	}
+	return errors.New("labelled unknown pull request")
 }
 
 func (g *fakeRepository) AppAccountID(context.Context) (int64, error) {

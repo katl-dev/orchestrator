@@ -46,6 +46,7 @@ type itemRecord struct {
 	// PreviousEvidence holds publication state by PR/head key, excluding Checks' current key.
 	// Entries keep the rendered body while publication or stray retirement is outstanding.
 	PreviousEvidence map[string]previousEvidence `json:"previous_evidence,omitempty"`
+	OpenLabelled     map[string]bool             `json:"open_labelled,omitempty"`
 }
 
 type previousEvidence struct {
