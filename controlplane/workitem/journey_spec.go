@@ -3,7 +3,6 @@ package workitem
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"time"
 
@@ -42,24 +41,15 @@ func (r reconciler) recoverJourneySpec(ctx context.Context, key controlplane.Key
 				(plan.Attempt != "" && plan.Attempt != attempt.ID) {
 				continue
 			}
-			template, err := roles.Load(planner)
-			if err != nil {
-				return err
-			}
-			if err := template.Validate(attempt.Result, roles.Context{}); err != nil {
-				continue
-			}
+			// Recording the plan required validation under the template
+			// in force when the attempt was accepted.
 			head = plan.Head
 		case implementer, debugger:
+			if result.Status != "done" {
+				continue
+			}
 			// A settled author result without a moved push did not publish
 			// a delivery and need not even have passed result validation.
-			if _, err := deliveryMessage(attempt); err != nil {
-				var invalid *roles.Invalid
-				if errors.As(err, &invalid) {
-					continue
-				}
-				return err
-			}
 			pushes, err := r.store.Pushes(ctx, attempt.ID)
 			if err != nil {
 				return err
@@ -68,6 +58,9 @@ func (r reconciler) recoverJourneySpec(ctx context.Context, key controlplane.Key
 			if pending || commit == "" {
 				continue
 			}
+			// Applied settlement of a moved delivery attests to result
+			// validation under the original role template. Its other
+			// fields need not conform to the current template.
 			head = commit
 		default:
 			continue

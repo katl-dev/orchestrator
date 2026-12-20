@@ -172,9 +172,12 @@ func TestJourneySpecRecoversAcceptedPlan(t *testing.T) {
 	}
 }
 
-// Reject recovering a spec from a failed or unaccepted delivery, clearing it
-// on a null delivery, or selecting from a superseded plan cycle.
+// Reject revalidating an accepted delivery against a newer result schema,
+// recovering failed or unaccepted deliveries, clearing on null, or selecting
+// from a superseded plan cycle.
 func TestJourneySpecRecoversAcceptedDeliveries(t *testing.T) {
+	// Accepted before decisions became a required implementer result field.
+	const result = `{"status":"done","commit":{"subject":"Fix the parser","body":"Explain the parser fix."},"summary":"Reuse the registry parser.","risks":["Registry inputs may differ."],"follow_ups":[],"need":null,"met":null,"journey":null}`
 	for _, replan := range []bool{false, true} {
 		name := "current-cycle"
 		if replan {
@@ -182,7 +185,6 @@ func TestJourneySpecRecoversAcceptedDeliveries(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := setup(t, journeyLabels)
-			result := implementerResult(deliverySummary, deliveryRisk)
 			accepted := func(document string, push controlplane.PushOutcome) string {
 				t.Helper()
 				id := f.endDelivery(implementer, document, push)
