@@ -265,6 +265,7 @@ func (r *Runner) screenResult(a *attempt, result *apiv1.AttemptResult) (*apiv1.A
 		}{
 			{"Body", scanJSON(patterns, result.GetBody())},
 			{"Need", scanText(patterns, []byte(result.GetNeed()))},
+			{"Session", scanText(patterns, []byte(result.GetSession()))},
 			{"Verdict", scanText(patterns, []byte(result.GetVerdict()))},
 			{"EnvironmentError", scanText(patterns, []byte(result.GetEnvironmentError()))},
 			{"Gate.Report", scanJSON(patterns, result.GetGate().GetReport())},
@@ -280,6 +281,7 @@ func (r *Runner) screenResult(a *attempt, result *apiv1.AttemptResult) (*apiv1.A
 	clean := proto.CloneOf(result)
 	clean.Outcome, clean.Body = string(measures.OutcomeFailed), nil
 	clean.Need, clean.Verdict, clean.EnvironmentError, clean.Gate = "", "", "", nil
+	clean.Session = ""
 	return clean, false
 }
 

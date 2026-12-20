@@ -41,6 +41,7 @@ const (
 )
 
 type ciGateResult struct {
+	Attempt    string   `json:"attempt,omitempty"`
 	Gate       string   `json:"gate"`
 	Check      string   `json:"check,omitempty"`
 	RunID      int64    `json:"run_id,omitempty"`
@@ -181,11 +182,16 @@ func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg
 			if err != nil {
 				return nil, err
 			}
-			result := ciWait
-			if evidence, ok := gateResultOnHead(observed.gateResults, check, *f.PR, name, gate); ok && evidence.Status == "pass" {
-				result = ciPass
+			result := ciGateResult{Gate: name, Result: ciWait}
+			if evidence, ok := gateResultOnHead(observed.gateResults, check, *f.PR, name, gate); ok {
+				switch evidence.Status {
+				case "pass":
+					result.Result = ciPass
+				case "fail":
+					result.Result, result.Attempt = ciFail, evidence.AttemptID
+				}
 			}
-			results = append(results, ciGateResult{Gate: name, Result: result})
+			results = append(results, result)
 			continue
 		}
 		if observed.runs == nil {
@@ -315,6 +321,10 @@ func (r reconciler) failedChecks(ctx context.Context, id string, checks *headChe
 		case ciError:
 			failures = append(failures, failedGate{result: result})
 		case ciFail:
+			if result.Attempt != "" {
+				failures = append(failures, failedGate{result: result})
+				continue
+			}
 			index := slices.IndexFunc(runs, func(run github.MergeCheckRun) bool { return run.ID == result.RunID })
 			if index < 0 {
 				return ciReport{}, fmt.Errorf("missing observation for check run %d", result.RunID)
@@ -361,6 +371,18 @@ func (r reconciler) failedChecks(ctx context.Context, id string, checks *headChe
 		if gate.Result == ciError {
 			operation := fmt.Sprintf("CI gate %q (check %q)", gate.Gate, gate.Check)
 			blocks = append(blocks, target.RenderError(operation, gate.Problem))
+			continue
+		}
+		if gate.Attempt != "" {
+			attempt, err := r.store.Attempt(ctx, gate.Attempt)
+			if err != nil {
+				return ciReport{}, err
+			}
+			block, err := gateReportText(attempt)
+			if err != nil {
+				return ciReport{}, err
+			}
+			blocks = append(blocks, fmt.Sprintf("Gate %s\n\n%s", gate.Gate, block))
 			continue
 		}
 		block, err := r.renderFailedGate(ctx, logCtx, failure, annotations, report.files)

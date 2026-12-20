@@ -275,7 +275,7 @@ func newGateFixture(t *testing.T, api *gateAPI) gateFixture {
 	t.Cleanup(func() { _ = store.Close() })
 	work := controlplane.IssueKey(issueNumber)
 	attempt, err := store.GrantAttempt(ctx, controlplane.Grant{
-		Runner: "worker", Grace: time.Hour, WorkItem: work.ID, Role: implementer,
+		Runner: "worker", Grace: time.Hour, WorkItem: work.ID, Role: implementer, Profile: "fixture/write/medium",
 		WritesBranch: true, Branch: Branch(issueNumber), StartHead: initialGateHead,
 	})
 	if err != nil {

@@ -209,6 +209,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	return &apiv1.Lease{
 		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
+		ResumeSession: lease.Resume, ResumeBrief: lease.ResumeBrief,
 		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead, ReviewedHead: lease.ReviewedHead, RebaseOnto: lease.Onto,
 		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false), Fix: fix,
 		Context: encodeCommand(lease.Context, false), Focused: encodeCommand(lease.Focused, false), Check: encodeCommand(lease.Check, false),
@@ -311,7 +312,7 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 	return &controlplane.AttemptResult{
 		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
 		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body, EnvironmentError: result.GetEnvironmentError(),
-		Gate: gate, Rebase: rebase,
+		Gate: gate, Rebase: rebase, Session: result.GetSession(),
 	}
 }
 

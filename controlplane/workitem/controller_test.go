@@ -39,6 +39,8 @@ const (
 type fakeRepository struct {
 	state, cachedState              string
 	liveLabels                      map[string]github.Attribution
+	fieldValues                     map[string]string
+	milestone                       github.Milestone
 	cacheMissing                    bool
 	prs                             []github.PR
 	issueReads, prReads, freshReads int
@@ -90,9 +92,9 @@ func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 		return github.Issue{Number: n, State: g.causeState}, nil
 	}
 	if g.cachedState != "" {
-		return github.Issue{Number: n, State: g.cachedState}, nil
+		return github.Issue{Number: n, State: g.cachedState, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 	}
-	return github.Issue{Number: n, State: g.state}, nil
+	return github.Issue{Number: n, State: g.state, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 }
 
 func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, error) {
@@ -107,7 +109,7 @@ func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, e
 	if issue, ok := g.blockerIssues[n]; ok {
 		return issue, nil
 	}
-	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy}, nil
+	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 }
 
 func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
@@ -326,6 +328,11 @@ func (g *fakeRepository) UpdateBranch(_ context.Context, branch, before, after s
 	}
 	g.branch = after
 	g.moves++
+	for i := range g.prs {
+		if g.prs[i].State == "OPEN" && g.prs[i].HeadRef == branch {
+			g.prs[i].HeadOID = after
+		}
+	}
 	return nil
 }
 
@@ -510,13 +517,20 @@ func (f *fixture) phase(want Phase) (controlplane.Resource, itemRecord) {
 	return row, item
 }
 
-func harnessResult(t *testing.T, document string) *controlplane.AttemptResult {
+func harnessResult(t *testing.T, document string, session ...string) *controlplane.AttemptResult {
 	t.Helper()
 	stream, err := os.ReadFile("../../agent/fake/testdata/done.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
 	stream = bytes.Replace(stream, []byte(`"Result":{"status":"done"}`), []byte(`"Result":`+document), 1)
+	if len(session) != 0 {
+		end, err := json.Marshal(agent.Event{Kind: agent.EventEnd, End: agent.EndDone, Resume: (*agent.Session)(&session[0])})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream = bytes.Replace(stream, []byte(`{"Kind":"end","End":"done"}`), end, 1)
+	}
 	result := controlplane.AttemptResult{Outcome: measures.OutcomeDone, Usage: make(map[string]agent.Tokens)}
 	if err := fake.New("", nil).Decode(nil, bytes.NewReader(stream), func(event agent.Event) error {
 		if event.Kind == agent.EventResult {
@@ -524,6 +538,9 @@ func harnessResult(t *testing.T, document string) *controlplane.AttemptResult {
 		}
 		if event.Kind == agent.EventUsage {
 			result.Usage[event.Usage.ModelID] = event.Usage.Tokens
+		}
+		if event.Kind == agent.EventEnd && event.Resume != nil {
+			result.Session = string(*event.Resume)
 		}
 		return nil
 	}); err != nil {

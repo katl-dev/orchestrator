@@ -129,6 +129,8 @@ message AttemptResult {
   string environment_error = 8;
   GateResult gate = 9;
   RebaseResult rebase = 10;
+  // Opaque session reference from the last delivery turn.
+  string session = 11;
 }
 
 message GateResult {
@@ -253,6 +255,10 @@ message Lease {
   ResultContext result_context = 30;
   // Present for a mechanical rebase of start_head.
   string rebase_onto = 31;
+  // Present only on a delivery lease continuing the holder's session.
+  string resume_session = 36;
+  // Present only on a delivery lease continuing the holder's session.
+  string resume_brief = 37;
 }
 
 message JourneySetup {

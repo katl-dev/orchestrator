@@ -293,7 +293,13 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 		if err := r.prepareDelivery(ctx, lease, p); err != nil {
 			return prepareOutcome{err: err}
 		}
-		if err := r.prepareLaunch(p, p.brief, nil); err != nil {
+		brief := p.brief
+		var resume *agent.Session
+		if lease.GetResumeSession() != "" && p.harness.Capabilities().Resume {
+			session := agent.Session(lease.GetResumeSession())
+			brief, resume = lease.GetResumeBrief(), &session
+		}
+		if err := r.prepareLaunch(p, brief, resume); err != nil {
 			return prepareOutcome{err: err}
 		}
 	}
@@ -390,6 +396,9 @@ func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session)
 }
 
 func validateDeliveryLease(lease *apiv1.Lease) error {
+	if lease.GetResumeSession() != "" && lease.GetResumeBrief() == "" {
+		return errors.New("the delivery lease carries a session without a resume brief")
+	}
 	if lease.GetRoundLimit() <= 0 {
 		return errors.New("the delivery lease carries no positive round limit")
 	}

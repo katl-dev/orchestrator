@@ -80,6 +80,7 @@ type deliveryHarness struct {
 	briefs       []string
 	instructions []string
 	decoded      []agent.Session
+	resumes      []agent.Session
 }
 
 func (h *deliveryHarness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
@@ -91,6 +92,9 @@ func (h *deliveryHarness) Decode(resume *agent.Session, stream io.Reader, emit f
 
 func (h *deliveryHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	h.briefs = append(h.briefs, spec.Brief)
+	if spec.Resume != nil {
+		h.resumes = append(h.resumes, *spec.Resume)
+	}
 	h.instructions = append(h.instructions, spec.Instructions)
 	if h.out == "" {
 		var err error
@@ -123,6 +127,8 @@ test -f passed`
 type deliveryTestOptions struct {
 	role            string
 	brief           string
+	resume          string
+	resumeBrief     string
 	prepare         string
 	fix             string
 	refresh         string
@@ -223,6 +229,7 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 	if err := sys.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{WorkItem: "1", Role: settings.role, Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
 		Slots: map[string]int{"agent": 1}, Brief: settings.brief, P0: true, Rounds: rounds, Files: settings.files,
+		Resume: settings.resume, ResumeBrief: settings.resumeBrief, Holder: "a",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -986,6 +993,49 @@ func (f deliveryFixture) finishPush(t *testing.T) {
 	syncOnce(t, f.p.r)
 	if _, updates := f.branch.state(); updates != 1 {
 		t.Fatalf("branch was updated %d times, want one", updates)
+	}
+}
+
+type freshDeliveryHarness struct{ *fake.Harness }
+
+func (h freshDeliveryHarness) Capabilities() agent.Capabilities {
+	caps := h.Harness.Capabilities()
+	caps.Resume = false
+	return caps
+}
+
+// Reject starting a fresh turn on a resume-capable holder, sending a resume
+// to a harness without that capability, or losing the session on a checked push.
+func TestDeliveryResumesLeaseSession(t *testing.T) {
+	for _, resume := range []bool{true, false} {
+		t.Run(strconv.FormatBool(resume), func(t *testing.T) {
+			script := workerScript(deliveryBody, passingCheck, true, "next-session", 7)
+			h := fake.New(buildHarnessExecutable(t), script)
+			var harness agent.Harness = h.WithResume("previous-session", script)
+			if !resume {
+				harness = freshDeliveryHarness{h}
+			}
+			f := startDelivery(t, harness, 3, checkEditedFile, "", deliveryTestOptions{
+				resume: "previous-session", resumeBrief: "## Failed checks\n\nGate failed",
+			})
+			f.round(t)
+			f.finishPush(t)
+			result := onlyReport(t, f.p.r).GetResult()
+			syncOnce(t, f.p.r)
+			record, err := f.sys.store.Attempt(t.Context(), f.p.lease.GetAttemptId())
+			if err != nil || record.Session != result.GetSession() {
+				t.Fatalf("stored session = %q, reported session = %q, error %v", record.Session, result.GetSession(), err)
+			}
+			if resume {
+				if !slices.Equal(f.harness.resumes, []agent.Session{"previous-session"}) ||
+					!slices.Equal(f.harness.briefs, []string{"## Failed checks\n\nGate failed"}) ||
+					result.GetSession() != "next-session" {
+					t.Fatalf("resumes = %v, briefs = %v, result = %v", f.harness.resumes, f.harness.briefs, result)
+				}
+			} else if len(f.harness.resumes) != 0 || !strings.Contains(f.harness.briefs[0], deliveryBrief) || result.GetSession() != "" {
+				t.Fatalf("fresh turn: resumes = %v, briefs = %v, result = %v", f.harness.resumes, f.harness.briefs, result)
+			}
+		})
 	}
 }
 

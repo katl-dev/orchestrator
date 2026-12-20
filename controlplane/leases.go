@@ -46,6 +46,11 @@ type Job struct {
 	// GateBase is the PR base commit used for the path comparison and gate input.
 	GateConfigCommit, GateBase string
 
+	// Resume is opaque and can be used only on Holder. Brief remains the
+	// full context for a fresh turn when the session cannot be resumed.
+	Resume, Holder, ResumeBrief string
+	readyAt                     time.Time
+
 	Brief  string
 	Labels []string
 	Slots  map[string]int
@@ -156,6 +161,8 @@ type LeaseGrant struct {
 	Role         string
 	Profile      string
 	Brief        string
+	Resume       string
+	ResumeBrief  string
 	Slots        map[string]int
 	TimeLeft     time.Duration
 	StartHead    string
@@ -222,6 +229,9 @@ func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 
 // Want posts or replaces demand for a WorkItem.
 func (l *Leases) Want(job Job) error {
+	if job.Resume != "" && (job.Gate != "" || job.Onto != "" || !job.WritesBranch || job.Holder == "" || job.ResumeBrief == "") {
+		return errors.New("session resume requires a delivery job, holder and resume brief")
+	}
 	if job.GateRun != nil {
 		return errors.New("job cannot supply a resolved gate")
 	}
@@ -296,6 +306,11 @@ func (l *Leases) Want(job Job) error {
 	}
 	if phase == measures.StateEnded {
 		return nil
+	}
+	job.readyAt = l.cfg.Now()
+	// Reconciliation refreshes demand without extending a session wait.
+	if previous, ok := l.demand[job.WorkItem]; ok && previous.Resume == job.Resume && previous.Holder == job.Holder && previous.Generation == job.Generation {
+		job.readyAt = previous.readyAt
 	}
 	l.demand[job.WorkItem] = job
 	return nil
@@ -605,6 +620,14 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			}
 			job.Slots, job.Build = map[string]int{"build": 1}, true
 		}
+		wait := cfg.Work.SessionWait.Other.Duration
+		if job.P0 {
+			wait = cfg.Work.SessionWait.Top.Duration
+		}
+		waiting := job.Resume != "" && now.Before(job.readyAt.Add(wait))
+		if waiting && runner != job.Holder {
+			continue
+		}
 		if !job.fits(labels, free, report.BuildQueued) {
 			continue
 		}
@@ -639,6 +662,11 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 		} else {
 			lease.Role, lease.Profile, lease.Brief = job.Role, job.Profile, job.Brief
+			// With zero wait, urgent work may resume on its holder if that
+			// runner is the one that can take the lease now.
+			if runner == job.Holder && (waiting || job.P0 && wait == 0) {
+				lease.Resume, lease.ResumeBrief = job.Resume, job.ResumeBrief
+			}
 			lease.ReviewedHead = job.ReviewedHead
 			lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes

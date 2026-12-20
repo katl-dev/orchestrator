@@ -247,15 +247,11 @@ func gateCheckState(head string, attempt controlplane.AttemptRecord, carried []s
 	if result.Status == "error" {
 		state.Summary = result.Error
 	} else {
-		exit := 0
-		if result.Status == "fail" {
-			exit = 1
-		}
-		report, err := target.ParseCheckReport(result.Report, exit)
+		text, err := gateReportText(attempt)
 		if err != nil {
-			return github.CheckState{}, fmt.Errorf("read report for gate %q on %s: %w", name, attempt.StartHead, err)
+			return github.CheckState{}, err
 		}
-		state.Summary = report.Render("")
+		state.Summary = text
 	}
 	if head != attempt.StartHead {
 		state.Title = "Pass carried from " + attempt.StartHead[:min(len(attempt.StartHead), 7)]
@@ -269,4 +265,17 @@ func gateCheckState(head string, attempt controlplane.AttemptRecord, carried []s
 		}
 	}
 	return state, nil
+}
+
+func gateReportText(attempt controlplane.AttemptRecord) (string, error) {
+	result := attempt.GateResult
+	exit := 0
+	if result.Status == "fail" {
+		exit = 1
+	}
+	report, err := target.ParseCheckReport(result.Report, exit)
+	if err != nil {
+		return "", fmt.Errorf("read report for gate %q on %s: %w", attempt.GateRun.Name, attempt.StartHead, err)
+	}
+	return report.Render(""), nil
 }

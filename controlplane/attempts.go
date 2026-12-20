@@ -61,6 +61,7 @@ type AttemptRecord struct {
 	CompactionsObserved bool                                       `json:"compactions_observed"`
 	Loads               map[agent.LoadKind]map[string]agent.Tokens `json:"loads"`
 	LoadsObserved       bool                                       `json:"loads_observed"`
+	Session             string                                     `json:"session,omitempty"`
 	Result              json.RawMessage                            `json:"result,omitempty"`
 	// EnvironmentError is the log of a default-branch shell that did not
 	// realise. Such an attempt never ran and counts against no limit.
@@ -81,6 +82,7 @@ type AttemptResult struct {
 	CompactionsObserved bool
 	Loads               map[agent.LoadKind]map[string]agent.Tokens
 	LoadsObserved       bool
+	Session             string
 	Body                json.RawMessage
 	EnvironmentError    string
 	Gate                *GateResult
@@ -468,6 +470,7 @@ func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult,
 	record.Loads = result.Loads
 	record.LoadsObserved = result.LoadsObserved
 	record.Result = result.Body
+	record.Session = result.Session
 	record.EnvironmentError = result.EnvironmentError
 	if apply && result.Outcome == measures.OutcomeDone {
 		if record.GateRun != nil {
