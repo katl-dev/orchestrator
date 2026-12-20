@@ -187,6 +187,21 @@ func TestWorkItemRecoversDuplicateCreateOfEarlierPullRequest(t *testing.T) {
 	f.deliveryState(second, measures.StateEnded, measures.OutcomeDone)
 
 	f.repo.hideBranchPRs = false
+	// A closed PR with the pending key must take precedence over the older
+	// open PR, but a marker on someone else's PR must not prevent its update.
+	pendingKey := attemptKey(issueNumber, second)
+	f.repo.prs = append(f.repo.prs, github.PR{
+		Number: 43, State: "CLOSED", Author: github.Actor{ID: botAccount},
+		Body: issues.Marker(issues.ToolPrefix, pullRequestKind, pendingKey),
+	})
+	if pr, err := f.openAppPullRequest(t.Context(), item, pendingKey); err != nil || !reflect.DeepEqual(pr, github.PR{}) {
+		t.Fatalf("closed PR with pending key: selected %+v, want empty PR (error %v)", pr, err)
+	}
+	f.repo.prs[1].Author.ID = botAccount + 1
+	if pr, err := f.openAppPullRequest(t.Context(), item, pendingKey); err != nil || pr.Number != original.PR {
+		t.Fatalf("foreign PR with pending key: selected %+v, want PR #%d (error %v)", pr, original.PR, err)
+	}
+
 	restartPlanController(f)
 	f.pass()
 	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)

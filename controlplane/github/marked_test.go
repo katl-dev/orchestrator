@@ -96,6 +96,34 @@ func (s markedPullRequestSource) BranchPullRequests(context.Context, string) ([]
 	return s.prs, nil
 }
 
+func TestMarkedPullRequestKey(t *testing.T) {
+	const kind = "pull-request"
+	const appID = 42
+	const key = "7/attempt"
+	marker := issues.Marker(issues.ToolPrefix, kind, key)
+	app := Actor{ID: appID}
+	for _, tt := range []struct {
+		name string
+		pr   PR
+		app  int64
+		want string
+	}{
+		{"closed", PR{Author: app, State: "CLOSED", Body: marker}, appID, key},
+		{"merged", PR{Author: app, State: "MERGED", Merged: true, Body: marker}, appID, key},
+		{"other author", PR{Author: Actor{ID: 7}, State: "OPEN", Body: marker}, appID, ""},
+		{"unknown App", PR{State: "OPEN", Body: marker}, 0, ""},
+		{"wrong kind", PR{Author: app, State: "OPEN", Body: issues.Marker(issues.ToolPrefix, "plan", key)}, appID, ""},
+		{"no footer", PR{Author: app, State: "OPEN", Body: marker + "\n\nMore text"}, appID, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := MarkedPullRequestKey(tt.pr, tt.app, issues.ToolPrefix, kind)
+			if got != tt.want || ok != (tt.want != "") {
+				t.Fatalf("MarkedPullRequestKey = %q, %t, want %q, %t", got, ok, tt.want, tt.want != "")
+			}
+		})
+	}
+}
+
 func TestMarkedPullRequestsIncludesClosedAndMerged(t *testing.T) {
 	const kind = "pull-request"
 	marker := issues.Marker(issues.ToolPrefix, kind, "7/attempt")
