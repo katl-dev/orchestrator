@@ -481,7 +481,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 // showMaintainerMerge makes the PR's label agree with its changed paths. Both
 // writes are already-set safe. A held issue is left alone.
 func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
-	if o.issue.State != "open" || o.held() || o.pr == nil || o.pr.State != "open" {
+	if !o.labelsReconcilable() {
 		return nil
 	}
 	labelled := o.pr.HasLabel(labelMaintainerMerge)
@@ -492,6 +492,11 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
 		return s.gh.RemoveLabel(ctx, o.pr.Number, labelMaintainerMerge)
 	}
 	return nil
+}
+
+// Reconcile labels only on an open PR of an open, unheld issue.
+func (o observed) labelsReconcilable() bool {
+	return o.issue.State == "open" && !o.held() && o.pr != nil && o.pr.State == "open"
 }
 
 // Defer label displays while a decision may dispose of the pull request.
@@ -507,7 +512,7 @@ func (o observed) canShowPRLabels() bool {
 // confirm from its latest labeled event that kindling added it. Drop the
 // record after removal, observed absence or history without such confirmation.
 func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
-	if o.issue.State != "open" || o.held() || o.pr == nil || o.pr.State != "open" {
+	if !o.labelsReconcilable() {
 		return nil
 	}
 	issues := s.config().Issues
