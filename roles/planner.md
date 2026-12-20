@@ -11,8 +11,8 @@ compactions = 2
 [[result]]
 name = "status"
 type = "Choice"
-values = ["plan", "stopped"]
-doc = "Return plan when the plan is ready. Return stopped with a need when you cannot finish it."
+values = ["plan", "journey", "stopped"]
+doc = "Return plan when the plan is ready. Return journey when asked only for a missing journey spec and the spec is ready. Return stopped with a need when you cannot finish the request."
 
 [[result]]
 name = "plan"
@@ -40,7 +40,14 @@ doc = "The applicable risk categories and reasons. An empty list marks nothing."
 name = "need"
 group = "need"
 when = { status = ["stopped"] }
-doc = "The need that prevents a completed plan."
+doc = "The need that prevents a completed plan or journey spec."
+
+[[result]]
+name = "journey"
+group = "journey"
+optional = true
+when = { status = ["plan", "journey"] }
+doc = "The journey spec. Required and non-null for status journey. For status plan, supply it for user-facing work as marked in the brief; otherwise return null."
 
 [[group.step]]
 name = "title"
@@ -69,11 +76,22 @@ Plan the issue in the brief. Read the repository's guidance and the designs the
 issue names. Search the code for existing owners of each responsibility before
 deciding which code to call, extend or add.
 
-Write the plan in the declared plan file. Decide the files or packages and
-approach for each step, name the code to reuse, state Done-when as observable
-behavior, name the plausible wrong implementation a test must reject, and
-state what is out of scope. List the steps in order using their headings from
-the plan. Mark a step mechanical only when the edits are fully specified.
+When the brief asks only for a missing journey spec, return status journey
+with the complete journey object, null steps, risk and need, and no plan file.
+Stop with a need if you cannot supply the spec.
+
+For ordinary planning, supply a journey spec alongside the plan for work
+marked user-facing in the brief. Use the shared journey fields in the result
+schema. Describe the setup, user actions and observable outcomes in user terms.
+Give a full route where you know it, or select exploratory and let the journey
+runner find the route using the public documentation and help.
+
+Write the plan in the declared plan file for ordinary planning. Decide the
+files or packages and approach for each step, name the code to reuse, state
+Done-when as observable behavior, name the plausible wrong implementation a
+test must reject, and state what is out of scope. List the steps in order using
+their headings from the plan. Mark a step mechanical only when the edits are
+fully specified.
 
 For a rare failure, a step the operator takes is a valid answer: if a volume
 is lost, the operator restores it from backup, and what changed since is lost.

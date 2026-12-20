@@ -168,7 +168,7 @@ func (e Entry) nullRule() string {
 	case e.When != nil:
 		rule := "Null unless " + e.condition() + "."
 		if e.Optional {
-			rule += " It may be null when that holds too."
+			rule += " It may be null when that holds too, subject to the role's rules."
 		}
 		switch {
 		case emptyList:

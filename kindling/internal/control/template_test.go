@@ -47,7 +47,7 @@ func mustTemplated(r implementerResult) string {
 func renderTemplated(r implementerResult) (string, error) {
 	out := map[string]any{
 		"status": r.Status, "summary": nil, "commit": nil, "risks": nil,
-		"follow_ups": nil, "need": nil, "met": nil,
+		"follow_ups": nil, "need": nil, "met": nil, "journey": nil,
 	}
 	switch r.Status {
 	case outcomeDone:
@@ -105,7 +105,7 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	    {"key": "accept", "title": "Accept it", "body": "Accept.", "kind": "task", "areas": [],
 	     "parent": null, "parent_draft": "group", "accepts": "yes", "after": ["first"], "blocked_by": [], "blocks": [4]}
 	  ],
-	  "need": null, "met": null}`
+	  "need": null, "met": null, "journey": null}`
 	got, problems := decodeImplementer(tmpl, json.RawMessage(raw), nil)
 	if len(problems) != 0 {
 		t.Fatalf("problems %q", problems)
@@ -249,7 +249,7 @@ func doneJSON(t *testing.T, followUps ...map[string]any) string {
 	followUps = append([]map[string]any{}, followUps...)
 	return marshal(t, map[string]any{
 		"status": "done", "summary": "Did it.", "commit": map[string]any{"subject": "Change the scheduler", "body": ""},
-		"risks": []string{}, "follow_ups": followUps, "need": nil, "met": nil,
+		"risks": []string{}, "follow_ups": followUps, "need": nil, "met": nil, "journey": nil,
 	})
 }
 

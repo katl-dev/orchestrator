@@ -36,7 +36,7 @@ var washupWork = controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}
 
 // A whitespace-only plan must fail collection before it can be uploaded.
 func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {
-	const body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null}`
+	const body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"journey":null}`
 	template, err := roles.Load("planner")
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func (h *readFileHarness) Capabilities() agent.Capabilities {
 func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
 	const (
 		name = "plan.md"
-		body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null}`
+		body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"journey":null}`
 		plan = "## Use the parser\n\nReuse the existing code.\n"
 	)
 	bin := buildHarnessExecutable(t)

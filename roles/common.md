@@ -148,6 +148,54 @@ name = "blocks"
 type = "Issue reference"
 list = 5
 doc = "Open issues that cannot start until this one closes; empty when none."
+
+# User journey setup and acceptance: docs/design/roles.md#the-journey-spec.
+[[group.journey]]
+name = "goal"
+type = "Prose"
+doc = "What the user wants to accomplish. Must contain non-whitespace text."
+
+[[group.journey]]
+name = "nodes"
+type = "Line"
+doc = "Initial VM count as a string of ASCII decimal digits, with value 1 through 2147483647."
+
+[[group.journey]]
+name = "config"
+type = "Prose"
+doc = "Starting configuration for the target to bring up. Must contain non-whitespace text."
+
+[[group.journey]]
+name = "before"
+type = "Prose"
+optional = true
+doc = "State to reach after startup and before the user acts, or null if none. If present, must contain non-whitespace text."
+
+[[group.journey]]
+name = "steps"
+type = "Line"
+list = 30
+doc = "Ordered actions in user terms, without commands. Each must contain non-whitespace text. At least one for full mode; may be empty for exploratory mode."
+
+[[group.journey]]
+name = "expect"
+type = "Line"
+list = 30
+min = 1
+doc = "Observable outcomes in order, one line for each outcomes[].expected the journey runner must return. Each must contain non-whitespace text."
+
+[[group.journey]]
+name = "try"
+type = "Line"
+list = 3
+min = 2
+doc = "Things that might go wrong, covering repeat, reboot and recovery where applicable. Each must contain non-whitespace text."
+
+[[group.journey]]
+name = "mode"
+type = "Choice"
+values = ["full", "exploratory"]
+doc = "full: give the route to the goal in user actions. exploratory: leave the route for the journey runner to find. Both require a starting point and observable outcomes."
 +++
 You work alone, in one bounded attempt, and end it with a structured result.
 Nobody answers you during the attempt and nobody briefs you again, so decide
