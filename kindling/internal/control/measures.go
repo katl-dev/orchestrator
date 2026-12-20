@@ -7,6 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -79,13 +80,12 @@ func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, setting
 
 type mergeBoundary struct {
 	pr    github.PR
-	at    time.Time
 	issue int
 }
 
 func attributeHistory(changes []spread.Change, prs []github.PR, branch string, store *issueStore) error {
 	byCommit := map[string]mergeBoundary{}
-	byIssue := map[int][]mergeBoundary{}
+	var mergedPRs []measures.MergedPR
 	for _, pr := range prs {
 		if pr.MergedAt == nil {
 			continue
@@ -95,14 +95,15 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch string, s
 			return fmt.Errorf("PR %d merge time: %w", pr.Number, err)
 		}
 		issue, _ := branchIssue(pr.Head.Ref)
-		m := mergeBoundary{pr: pr, at: at, issue: issue}
+		m := mergeBoundary{pr: pr, issue: issue}
 		if pr.Base.Ref == branch && pr.MergeCommitSHA != "" {
 			byCommit[pr.MergeCommitSHA] = m
 		}
 		if issue > 0 {
-			byIssue[issue] = append(byIssue[issue], m)
+			mergedPRs = append(mergedPRs, measures.MergedPR{Number: pr.Number, Issue: issue, Merged: at})
 		}
 	}
+	merges := measures.MergesByIssue(mergedPRs)
 	ledgers := map[int]Ledger{}
 	for i := range changes {
 		change := &changes[i]
@@ -114,13 +115,6 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch string, s
 		if m.issue == 0 {
 			continue
 		}
-		var previous time.Time
-		for _, prior := range byIssue[m.issue] {
-			// At equal merge times, the lowest PR number claims the interval.
-			if (prior.at.Before(m.at) || (prior.at.Equal(m.at) && prior.pr.Number < m.pr.Number)) && prior.at.After(previous) {
-				previous = prior.at
-			}
-		}
 		ledger, ok := ledgers[m.issue]
 		if !ok {
 			doc, err := store.load(m.issue)
@@ -130,19 +124,22 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch string, s
 			ledger = doc.Ledger
 			ledgers[m.issue] = ledger
 		}
-		change.Cost = mergeCost(ledger, previous, m.at)
+		change.Cost = mergeCost(ledger, func(started time.Time) bool {
+			pr, ok := measures.MergeFor(started, merges[m.issue])
+			return ok && pr.Number == m.pr.Number
+		})
 	}
 	return nil
 }
 
-func mergeCost(ledger Ledger, previous, merged time.Time) spread.Cost {
+func mergeCost(ledger Ledger, assigned func(started time.Time) bool) spread.Cost {
 	var result spread.Cost
 	attempts, fixes := 0, 0
 	costKnown, fixesKnown := true, true
 	seen := map[time.Time]bool{}
 	for _, a := range ledger.Attempts {
 		class := a.class()
-		if a.Started.IsZero() || a.Started.Before(previous) || !a.Started.Before(merged) ||
+		if a.Started.IsZero() || !assigned(a.Started) ||
 			class.is(kindKindling) || a.failedPreparation() {
 			continue
 		}
