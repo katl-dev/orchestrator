@@ -19,11 +19,13 @@ import (
 const leaseTestTarget = `[commands]
 check = ["test"]
 timeout = "1m"
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 `
 
@@ -73,7 +75,7 @@ func TestLeaseRequiresValidTarget(t *testing.T) {
 	if reply := syncRunner(t, leases, "a", SyncReport{}); len(reply.Granted) != 0 {
 		t.Fatalf("granted work without a target: %+v", reply.Granted)
 	}
-	valid := []byte("[commands]\ncheck = [\"check-a\"]\nfix = [[\"fix-a\"]]\ntimeout = \"1m\"\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n")
+	valid := []byte("[commands]\ncheck = [\"check-a\"]\nfix = [[\"fix-a\"]]\ntimeout = \"1m\"\n[priority]\nfield = \"Priority\"\noptions = [\"p0\"]\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\narea_prefix = \"area/\"\n")
 	if err := store.RecordTarget(valid, "c1"); err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +142,13 @@ func TestLeaseCarriesOnlyRunnerGates(t *testing.T) {
 check = ["check"]
 timeout = "1m"
 
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 
 [gates.vm]
@@ -529,7 +533,7 @@ func TestReportWithoutResultIsAcknowledgedOnlyOnceSettled(t *testing.T) {
 func TestInvalidReleaseKeepsLastValidConfiguration(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
-		"[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n" +
+		"[priority]\nfield = \"Priority\"\noptions = [\"p0\"]\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\narea_prefix = \"area/\"\n" +
 		"[release]\nscheme = \"calendar\"\nbranch = \"release/{version}\"\nenvironment = \"release\"\nsoak = \"12h\"\n" +
 		"[release.cut]\nworkflow = \".github/workflows/cut.yml\"\nref = \"main\"\ninputs = { version = \"{version}\" }\n" +
 		"[release.publish]\nworkflow = \".github/workflows/release.yml\"\nretry_input = \"retry\"\ndecide_job = \"Decide\"\n"

@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -20,7 +19,6 @@ type Labels struct {
 	Spike      []string `toml:"spike"`
 	Epic       []string `toml:"epic"`
 	Bug        []string `toml:"bug"`
-	Priorities []string `toml:"priorities"`
 	AreaPrefix string   `toml:"area_prefix"`
 	Exclude    []string `toml:"exclude"`
 }
@@ -29,7 +27,6 @@ type Labels struct {
 type LabelFacts struct {
 	Kind     string
 	Defect   bool
-	Priority int // Zero means no explicit priority. Higher values are more urgent.
 	Areas    []string
 	Excluded bool
 }
@@ -52,27 +49,12 @@ func (l Labels) Read(labels []string, issueType string) LabelFacts {
 	default:
 		facts.Kind = kindTask
 	}
-	for i, priority := range l.Priorities {
-		if labelIndex(labels, priority) >= 0 {
-			facts.Priority = l.TopPriority() - i
-			break
-		}
-	}
 	for _, label := range labels {
 		if HasLabelPrefix(label, l.AreaPrefix) {
 			facts.Areas = append(facts.Areas, label)
 		}
 	}
 	return facts
-}
-
-// TopPriority returns the Priority value of the first configured priority.
-//
-// Deliberate duplication: washupProblems in roles/validate.go also treats the
-// first configured priority as the highest. Share the lookup when Washup and
-// issue filing use the same priority representation.
-func (l Labels) TopPriority() int {
-	return len(l.Priorities)
 }
 
 // KindLabels returns the kind label to add when filing a draft.
@@ -95,23 +77,6 @@ func (l Labels) KindLabels(kind string, defect bool, current []string) (add, rem
 		return []string{labels[0]}, nil
 	}
 	return nil, nil
-}
-
-// SetPriority leaves exactly the priority at position, counting from 1 at the top.
-func (l Labels) SetPriority(position int, current []string) (add, remove []string, err error) {
-	if position < 1 || position > l.TopPriority() {
-		return nil, nil, fmt.Errorf("priority position %d outside configured range 1 to %d", position, l.TopPriority())
-	}
-	wanted := l.Priorities[position-1]
-	if labelIndex(current, wanted) < 0 {
-		add = []string{wanted}
-	}
-	for _, label := range current {
-		if !strings.EqualFold(label, wanted) && labelIndex(l.Priorities, label) >= 0 {
-			remove = append(remove, label)
-		}
-	}
-	return add, remove, nil
 }
 
 // Areas resolves draft area names to existing target labels and reports unknown names.

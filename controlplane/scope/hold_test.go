@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 type openSnapshot struct {
@@ -32,6 +33,10 @@ type openSnapshot struct {
 }
 
 func (s *openSnapshot) OpenIssues() []github.Issue { return s.open }
+
+func (s *openSnapshot) IssueFields() ([]issues.SingleSelectField, bool) {
+	return completeFields(), true
+}
 
 // Reject gating the planner's lease on a hold that only pauses admission.
 func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {

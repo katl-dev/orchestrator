@@ -306,11 +306,13 @@ func setupWithAgents(t *testing.T, agents *agent.Config, extra ...string) *fixtu
 [commands]
 check = ["test"]
 timeout = "1m"
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 `
 	store := fixtureStore(t)

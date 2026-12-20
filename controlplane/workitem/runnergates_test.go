@@ -20,11 +20,13 @@ const runnerGateTarget = `
 [commands]
 check = ["test"]
 timeout = "1m"
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 [gates.vm]
 command = ["vm"]

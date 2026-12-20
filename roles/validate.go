@@ -577,7 +577,7 @@ func washupProblems(doc document, c Context) []Problem {
 	if c.DraftCap > 0 && len(drafts) > c.DraftCap {
 		problems = append(problems, Problem{"drafts", fmt.Sprintf("expected at most %d drafts, got %d", c.DraftCap, len(drafts))})
 	}
-	// Deliberate duplication: TopPriority in issues/labels.go also treats the
+	// Deliberate duplication: TopRank in issues/priority.go also treats the
 	// first configured priority as the highest. Share the lookup when Washup and
 	// issue filing use the same priority representation.
 	allowed := c.Priorities

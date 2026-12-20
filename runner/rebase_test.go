@@ -55,11 +55,13 @@ timeout = "10s"
 [environment]
 shell = "default"
 systems = ["x86_64-linux"]
+[priority]
+field = "Priority"
+options = ["p0"]
 [labels]
 design = ["design"]
 spike = ["spike"]
 bug = ["bug"]
-priorities = ["p0"]
 area_prefix = "area/"
 [gates.example]
 command = ["unused-gate"]

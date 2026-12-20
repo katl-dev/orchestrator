@@ -110,6 +110,7 @@ func scopeRecord(t *testing.T, store *controlplane.Store) controlRecord {
 func freshScope(t *testing.T, now *time.Time) (reconciler, *fakeControlGitHub) {
 	t.Helper()
 	source := &fakeSource{byNumber: make(map[int]github.Issue), open: []github.Issue{{Number: 1}}}
+	source.fields, source.fieldsRead = completeFields(), true
 	api := &fakeControlGitHub{source: source}
 	return reconciler{
 		store: configuredStore(t, ""), github: api, source: source, admitter: &fakeAdmitter{},
