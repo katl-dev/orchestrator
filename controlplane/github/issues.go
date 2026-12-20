@@ -12,16 +12,36 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+// IssueFieldValue identifies a field by its numeric ID and single-select option.
+type IssueFieldValue struct {
+	FieldID int64  `json:"field_id"`
+	Value   string `json:"value"`
+}
+
 // CreateIssue opens an issue and returns its repository issue number.
-func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string) (int64, error) {
+// The caller uses the keyed issue lookup to detect a repeat and verifies any
+// supplied field values with a live read after creation.
+func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string, fields []IssueFieldValue) (int64, error) {
 	var result struct{ Number int64 }
 	request := struct {
-		Title  string   `json:"title"`
-		Body   string   `json:"body"`
-		Labels []string `json:"labels,omitempty"`
-	}{Title: title, Body: body, Labels: labels}
+		Title  string            `json:"title"`
+		Body   string            `json:"body"`
+		Labels []string          `json:"labels,omitempty"`
+		Fields []IssueFieldValue `json:"issue_field_values,omitempty"`
+	}{Title: title, Body: body, Labels: labels, Fields: fields}
 	_, err := c.restJSON(ctx, http.MethodPost, c.issuesURL(), request, &result)
 	return result.Number, err
+}
+
+// SetIssueField sets one single-select field, preserving all other fields.
+// The caller reads the field before writing and on retry after a lost response.
+func (c *Client) SetIssueField(ctx context.Context, n int, value IssueFieldValue) error {
+	if value.FieldID <= 0 || value.Value == "" {
+		return fmt.Errorf("invalid issue field value: %+v", value)
+	}
+	_, err := c.restJSON(ctx, http.MethodPost, c.issueURL(n)+"/issue-field-values",
+		map[string][]IssueFieldValue{"issue_field_values": {value}}, nil)
+	return err
 }
 
 // IssuesForIntake reads open issues and issues closed since the cutoff. A

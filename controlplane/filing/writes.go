@@ -41,7 +41,11 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 		Create: func(ctx context.Context) (int64, error) {
 			// The App-only marker lookup finds a successful POST on retry.
 			body := p.issueBody(draft, rec) + "\n\n" + issues.Marker(issues.ToolPrefix, originKind, key)
-			return p.filer.gh.CreateIssue(ctx, draft.Title.Markdown(), body, rec.Labels)
+			var fields []github.IssueFieldValue
+			if rec.Priority != "" {
+				fields = append(fields, rec.priorityValue())
+			}
+			return p.filer.gh.CreateIssue(ctx, draft.Title.Markdown(), body, rec.Labels, fields)
 		},
 		Save: func(ctx context.Context) error {
 			if rec.Create.ObjectID != 0 {

@@ -66,6 +66,9 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 	// rule, including the target's configured section name.
 	validation := issues.NewIntake(cfg.Intake, nil)
 	for _, draft := range pending {
+		if draft.Priority != "" && cfg.Priority.Rank(draft.Priority) == 0 {
+			return fmt.Sprintf("Draft %s has unlisted priority %s.", field.CodeSpan(draft.Key), field.CodeSpan(draft.Priority)), nil
+		}
 		outcome, err := validation.Decide(draft.intakeDraft(), nil)
 		if err != nil {
 			return "", err
@@ -102,6 +105,11 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 		}
 		rec := &draftRecord{Match: outcome.Use, Resembles: outcome.Resembles, Reasons: outcome.Reasons}
 		if outcome.File {
+			if draft.Priority != "" {
+				if err := p.planPriority(rec, cfg.Priority, draft.Priority); err != nil {
+					return "", err
+				}
+			}
 			rec.Labels, _ = cfg.Labels.KindLabels(draft.Kind, draft.Defect, nil)
 			if len(draft.Areas) != 0 {
 				if !readLabels {
