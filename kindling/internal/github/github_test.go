@@ -82,6 +82,31 @@ func TestRecentClosedPRsReadsOnePage(t *testing.T) {
 	}
 }
 
+// Reject returning only the first page of label history, which could hide a
+// later add by another actor.
+func TestIssueEvents(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /repos/o/r/issues/70/events?per_page=100":
+			header := http.Header{"Link": {`<https://api.github.com/repos/o/r/issues/70/events?per_page=100&page=2>; rel="next"`}}
+			return jsonResponse(http.StatusOK, `[{"event":"labeled","actor":{"login":"kindling"},"label":{"name":"area/x"},"created_at":"2026-12-01T00:00:00Z"}]`, header)
+		case "GET /repos/o/r/issues/70/events?per_page=100&page=2":
+			return jsonResponse(http.StatusOK, `[{"event":"labeled","actor":{"login":"maintainer"},"label":{"name":"area/x"},"created_at":"2026-12-02T00:00:00Z"}]`, nil)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+			return jsonResponse(http.StatusNotFound, `{}`, nil)
+		}
+	})
+	want := []IssueEvent{
+		{Event: "labeled", Actor: User{Login: "kindling"}, Label: Label{Name: "area/x"}, CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{Event: "labeled", Actor: User{Login: "maintainer"}, Label: Label{Name: "area/x"}, CreatedAt: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)},
+	}
+	got, err := c.IssueEvents(context.Background(), 70)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("IssueEvents = %+v, %v, want %+v", got, err, want)
+	}
+}
+
 // FileAt must preserve path separators, escape each component and decode
 // GitHub's wrapped base64.
 func TestFileAtReadsEscapedPathAtRef(t *testing.T) {

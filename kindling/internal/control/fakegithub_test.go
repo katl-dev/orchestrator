@@ -31,6 +31,7 @@ type ghState struct {
 	OtherPRs         []github.PR
 	// PRReviews are the GitHub reviews of the pull request.
 	PRReviews []github.Review
+	PREvents  map[int][]github.IssueEvent
 	// MergedSHA is the head guard of the last merge request.
 	MergedSHA       string
 	NextComment     int
@@ -220,6 +221,21 @@ func (st *ghState) comment(n int, author, body string) github.Comment {
 	}
 	st.Comments[n] = append(st.Comments[n], c)
 	return c
+}
+
+func (st *ghState) addPRLabel(name, login string) {
+	if st.PR.HasLabel(name) {
+		return
+	}
+	label := github.Label{Name: name}
+	st.PR.Labels = append(st.PR.Labels, label)
+	if st.PREvents == nil {
+		st.PREvents = map[int][]github.IssueEvent{}
+	}
+	n := st.PR.Number
+	st.PREvents[n] = append(st.PREvents[n], github.IssueEvent{
+		Event: "labeled", Actor: github.User{Login: login}, Label: label, CreatedAt: time.Now().UTC(),
+	})
 }
 
 // fakeGitHub answers kindling's GitHub requests from a state file, so
@@ -530,9 +546,9 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				st.RepositoryLabels = map[string]string{}
 			}
 			st.RepositoryLabels[body["name"].(string)] = body["color"].(string)
-		case parts[len(parts)-1] == "labels" && parts[1] == "70":
-			st.PR.Labels = append(st.PR.Labels, github.Label{Name: body["labels"].([]any)[0].(string)})
-		case r.Method == "DELETE" && parts[1] == "70":
+		case r.Method == "POST" && len(parts) == 3 && parts[0] == "issues" && parts[2] == "labels" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
+			st.addPRLabel(body["labels"].([]any)[0].(string), "me")
+		case r.Method == "DELETE" && len(parts) == 4 && parts[0] == "issues" && parts[2] == "labels" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
 			name, _ := url.PathUnescape(parts[3])
 			st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool { return l.Name == name })
 		case r.Method == "POST" && parts[len(parts)-1] == "comments":
@@ -608,6 +624,9 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 3 && parts[2] == "comments":
 		n, _ := strconv.Atoi(parts[1])
 		out(append([]github.Comment{}, st.Comments[n]...))
+	case len(parts) == 3 && parts[0] == "issues" && parts[2] == "events":
+		n, _ := strconv.Atoi(parts[1])
+		out(append([]github.IssueEvent{}, st.PREvents[n]...))
 	case len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues":
 		// Another repository's issue, served from the foreign blockers.
 		for _, bs := range st.ForeignBlockers {

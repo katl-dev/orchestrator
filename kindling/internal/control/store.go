@@ -79,7 +79,7 @@ type pushReview struct {
 }
 
 type pullRequestRecords struct {
-	Labels                []string                     `json:"labels,omitempty"` // copies added by kindling
+	Labels                []string                     `json:"labels,omitempty"` // copy intents, recorded before adding
 	LegacyClosingRecorded bool                         `json:"legacy_closing_recorded,omitempty"`
 	Scouts                []displayRecord[scoutReport] `json:"scouts,omitempty"`
 	Architectures         []displayRecord[time.Time]   `json:"architectures,omitempty"`

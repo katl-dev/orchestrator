@@ -483,9 +483,10 @@ func (o observed) canShowPRLabels() bool {
 }
 
 // mirrorLabels projects the issue's descriptive labels onto its PR. Each
-// repeat reads the PR membership and the store. Record a copy before adding
-// it so a lost response can be recovered; drop the record after removal (or
-// after observing absence) so an interrupted removal can be finished.
+// repeat reads the PR membership and the store. Record the intent before
+// adding a copy so a lost response can be recovered. Before removing a label,
+// confirm from its latest labeled event that kindling added it. Drop the
+// record after removal, observed absence or history without such confirmation.
 func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	if o.issue.State != "open" || o.held() || o.pr == nil || o.pr.State != "open" {
 		return nil
@@ -512,13 +513,30 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 			return err
 		}
 	}
+	var latestLabelActors map[string]string
 	for _, label := range o.labelCopies {
 		if slices.Contains(desired, label) {
 			continue
 		}
 		if o.pr.HasLabel(label) {
-			if err := s.gh.RemoveLabel(ctx, o.pr.Number, label); err != nil {
-				return err
+			if latestLabelActors == nil {
+				events, err := s.gh.IssueEvents(ctx, o.pr.Number)
+				if err != nil {
+					return err
+				}
+				latestLabelActors = make(map[string]string)
+				// Events arrive oldest first. The last add identifies the
+				// actor responsible for the current membership.
+				for _, event := range events {
+					if event.Event == "labeled" {
+						latestLabelActors[event.Label.Name] = event.Actor.Login
+					}
+				}
+			}
+			if s.self != "" && latestLabelActors[label] == s.self {
+				if err := s.gh.RemoveLabel(ctx, o.pr.Number, label); err != nil {
+					return err
+				}
 			}
 		}
 		if err := s.store.edit(o.issue.Number, func(d *issueDocument) {
