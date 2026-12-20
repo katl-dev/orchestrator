@@ -3,6 +3,7 @@ package controlplane
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/measures"
@@ -18,6 +19,30 @@ timeout = "5m"
 checks = [{base = "*", name = "CI"}]
 timeout = "10m"
 `
+
+// Reject treating a gate name as a SQL pattern, returning the shared
+// checkpoint as evidence, or omitting items whose writes have settled.
+func TestGateChecksOn(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	for _, row := range []struct{ id, phase string }{
+		{"2/head/vm_test", "pending"},
+		{"1/head/vm_test", ""},
+		{"check/head/vm_test", ""},
+		{"3/other-head/vm_test", ""},
+		{"4/head/vmXtest", ""},
+	} {
+		if _, err := store.Write(t.Context(), Key{Kind: GateCheck, ID: row.id}, Change{
+			Phase: row.phase, Data: []byte(`{}`), Cause: "track gate check publication",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, err := store.GateChecksOn(t.Context(), "head", "vm_test")
+	want := []Key{{Kind: GateCheck, ID: "1/head/vm_test"}, {Kind: GateCheck, ID: "2/head/vm_test"}}
+	if err != nil || !slices.Equal(keys, want) {
+		t.Fatalf("gate checks = %v (%v), want %v", keys, err, want)
+	}
+}
 
 func TestGateDemandResolvesAgainstCurrentConfiguration(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
