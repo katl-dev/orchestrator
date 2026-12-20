@@ -143,7 +143,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			if len(problems) > 0 {
 				return problems, nil
 			}
-			review = judgeReview(result, checks, o.review != nil, added, !o.spike(), o.headFollowUps)
+			review = judgeReview(result, checks, o.review, added, !o.spike(), o.headFollowUps)
 			for _, d := range followUpDrafts(review.Findings) {
 				if len(d.Body) > maxDraftBody {
 					problems = append(problems, fmt.Sprintf("%s: use separate group keys or null so the sites and Done-when fit in each draft", d.Key))
@@ -163,7 +163,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			return errors.Join(err, s.appendAttempt(ctx, n, rec), s.appendAttempt(ctx, n, checker))
 		}
 	} else {
-		review = judgeReview(result, nil, o.review != nil, added, !o.spike(), o.headFollowUps)
+		review = judgeReview(result, nil, o.review, added, !o.spike(), o.headFollowUps)
 	}
 
 	if review.Verdict == outcomeApprove && slices.ContainsFunc(review.Findings, func(f Finding) bool { return f.Disposition == reviewpolicy.Nit }) {

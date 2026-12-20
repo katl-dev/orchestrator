@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 var testLimits = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3}
@@ -805,6 +807,207 @@ func TestDeriveRecheck(t *testing.T) {
 				t.Errorf("derive = %v (%s), want %v", got.kind, got.reason, tt.want)
 			}
 		})
+	}
+}
+
+// Reject resuming the stale rejection after a diagnosed fix lands, relaxing
+// the head's CI gate, spending the recovery on an attempt without a verdict,
+// or granting another recovery review after a reviewer has returned a verdict.
+func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
+	invalid := strings.Replace(raw, `"trigger":"ordinary"`, `"trigger":null`, 1)
+	h := &scriptedReviewer{results: []string{invalid, invalid, raw, confirmReview(raw)}}
+	f, head := reviewFixture(t, h, false, "")
+	prior := followUpAt("a.go", 9, tableDraft())
+	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
+	approval := Review{
+		Head: head, Verdict: outcomeApprove, Profile: "two/c/low",
+		Summary: "Carried approval with a capped follow-up.", Findings: []Finding{prior},
+		Carried: &carriedReview{From: "earlier", Origin: "earlier"},
+	}
+	block := blockingAt("a.go", 9, groundRule, 1)
+	block.Disposition = reviewpolicy.Block
+	rejection := Review{
+		Head: head, Verdict: outcomeChanges, Profile: "two/c/low",
+		Summary: "Erroneous promotion.", Findings: []Finding{block},
+	}
+	f.seedReview(approval)
+	f.seedReview(rejection)
+	history := f.postedReviews()
+
+	rejected := Attempt{Role: config.RoleReviewer, Head: head, Outcome: outcomeChanges}
+	var exhausted []Attempt
+	for range testLimits.ReviewRounds {
+		exhausted = append(exhausted, impl(outcomeDone, head, 1), rejected)
+	}
+	if count, _ := (Ledger{Attempts: exhausted}).rejections(time.Time{}, config.RoleImplementer); count != testLimits.ReviewRounds {
+		t.Fatalf("fixture has %d rejections, want exhausted review rounds", count)
+	}
+	diagnosis := Attempt{
+		Role: config.RoleDiagnoser, Outcome: outcomeDone,
+		Triage: &Triage{Action: triageExisting, Reason: "The cap rule promotes a follow-up.", BlockedBy: []int{41}},
+	}
+	grant := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{41}}
+	deferred := append(slices.Clone(exhausted), diagnosis, grant)
+	f.record(deferred...)
+
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
+	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
+	f.edit(func(st *ghState) {
+		fix := openPR(merged, false)
+		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Merged, fix.MergeCommitSHA = true, merged
+		st.OtherPRs = []github.PR{*fix}
+	})
+	if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+		t.Fatalf("before rebuild = %s (%s), want to wait for the corrected build", next.kind, next.reason)
+	}
+	f.s.setBuildCommit(merged)
+
+	f.record(append(slices.Clone(exhausted), grant)...)
+	if next := f.next(); next.kind != actImplement {
+		t.Errorf("ordinary deferral = %s (%s), want to fix the rejection", next.kind, next.reason)
+	}
+	f.record(append(slices.Clone(deferred), rejected)...)
+	if next := f.next(); next.kind != actImplement {
+		t.Errorf("after spending a fresh review = %s (%s), want to fix the rejection", next.kind, next.reason)
+	}
+	failed := Attempt{Role: config.RoleReviewer, Head: head, Outcome: outcomeFailed}
+	for _, tc := range []struct {
+		name     string
+		attempts []Attempt
+	}{
+		{"timeout", []Attempt{{Role: config.RoleReviewer, Head: head, Outcome: outcomeTimeout}}},
+		{"abandoned", []Attempt{{Role: config.RoleReviewer, Head: head, Outcome: outcomeAbandoned}}},
+		{"low-risk handoff", []Attempt{{Role: config.RoleRiskyReviewer, Head: head, Outcome: outcomeLowRisk}}},
+		{"checker failure", []Attempt{
+			{Role: config.RoleReviewer, Head: head, Outcome: outcomeFailed, Detail: checkerFailedDetail},
+			{Role: config.RoleChecker, Head: head, Outcome: outcomeFailed},
+		}},
+	} {
+		f.record(append(slices.Clone(deferred), tc.attempts...)...)
+		if next := f.next(); next.kind != actReview {
+			t.Errorf("after %s = %s (%s), want to retry the recovery review", tc.name, next.kind, next.reason)
+		}
+	}
+	f.record(append(slices.Clone(deferred), failed, failed)...)
+	if next := f.next(); next.kind != actEscalate || next.statement.Cause != causeHarness {
+		t.Errorf("after repeated harness failures = %s (%s), want the harness failure limit", next.kind, next.reason)
+	}
+	f.record(deferred...)
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := derive(o, testLimits); next.kind != actReview {
+		t.Fatalf("after rebuild = %s (%s), want a recovery review", next.kind, next.reason)
+	}
+	if o.review == nil || o.review.Summary != approval.Summary || !reflect.DeepEqual(o.reviews, history) {
+		t.Fatalf("review = %+v, history = %+v, want the approval in force with history intact", o.review, o.reviews)
+	}
+	o.ci = ciPending
+	if next := derive(o, testLimits); next.kind != actWait {
+		t.Errorf("with CI pending = %s (%s), want to wait", next.kind, next.reason)
+	}
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.document().Ledger.last(); last == nil || last.Outcome != outcomeFailed {
+		t.Fatalf("first recovery attempt = %+v, want a failed reviewer without a verdict", last)
+	}
+	if reviews := f.postedReviews(); !reflect.DeepEqual(reviews, history) {
+		t.Fatalf("failed recovery changed review history: %+v", reviews)
+	}
+	if next := f.next(); next.kind != actReview {
+		t.Fatalf("after a failed recovery attempt = %s (%s), want to retry the recovery review", next.kind, next.reason)
+	}
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 4 {
+		t.Fatalf("got %d launches, want failed review and repair, then review and checker", len(h.specs))
+	}
+	for _, i := range []int{0, 2} {
+		briefHas(t, h.specs[i].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head ||
+		reviews[2].Verdict != outcomeApprove || len(reviews[2].Findings) != 1 ||
+		!reviews[2].Findings[0].Capped || reviews[2].Findings[0].Draft == nil {
+		t.Fatalf("after recovery = %+v, want the history and corrected approval", reviews)
+	}
+	if f.state().Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
+		t.Error("recovery required a maintainer release")
+	}
+}
+
+// Reject restoring the erroneous rejection when a recovery recheck cannot
+// carry the earlier approval. The full review still needs the capped finding.
+func TestDiagnosedReviewRecoveryAfterUnsuccessfulRecheck(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
+	stale := mustJSON(recheckerResult{Verdict: outcomeStale, Summary: "The change moved."})
+	h := &scriptedReviewer{results: []string{stale, raw, confirmReview(raw)}}
+	f, earlier := reviewFixture(t, h, false, "")
+	lines := f.repo.run(f.repo.origin, "show", earlier+":a.go") + "\n"
+	head := f.repo.commit(branchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
+	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	prior := followUpAt("a.go", 9, tableDraft())
+	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
+	approval := Review{
+		Head: earlier, Verdict: outcomeApprove, Profile: "two/c/low",
+		Summary: "Earlier capped follow-up.", Findings: []Finding{prior},
+	}
+	block := blockingAt("a.go", 9, groundRule, 1)
+	block.Disposition = reviewpolicy.Block
+	f.seedReview(approval)
+	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "two/c/low", Findings: []Finding{block}})
+	history := f.postedReviews()
+
+	deferred := []Attempt{
+		impl(outcomeDone, earlier, 1),
+		{Role: config.RoleResolver, Outcome: outcomeDone, From: earlier, Head: head},
+		{Role: config.RoleRechecker, Outcome: outcomeStale, Head: head},
+		{Role: config.RoleReviewer, Outcome: outcomeChanges, Head: head},
+		{Role: config.RoleDiagnoser, Outcome: outcomeDone, Triage: &Triage{Action: triageExisting, BlockedBy: []int{41}}},
+		{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{41}},
+	}
+	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
+	for _, outcome := range []string{outcomeFailed, outcomeTimeout, outcomeAbandoned} {
+		f.record(append(slices.Clone(deferred), Attempt{Role: config.RoleRechecker, Head: head, Outcome: outcome})...)
+		if next := f.next(); next.kind != actReview {
+			t.Errorf("after recheck %s = %s (%s), want a full recovery review", outcome, next.kind, next.reason)
+		}
+	}
+	f.record(deferred...)
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := derive(o, testLimits); next.kind != actRecheck {
+		t.Fatalf("after deferral = %s (%s), want a recovery recheck", next.kind, next.reason)
+	}
+	if err := f.s.recheckJob(ctx, o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.lastAttempt(config.RoleRechecker); last.Outcome != outcomeStale {
+		t.Fatalf("recheck = %+v, want stale", last)
+	}
+	if next := f.next(); next.kind != actReview {
+		t.Fatalf("after stale recheck = %s (%s), want a full recovery review", next.kind, next.reason)
+	}
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, h.specs[1].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
+	reviews := f.postedReviews()
+	if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head ||
+		reviews[2].Verdict != outcomeApprove || len(reviews[2].Findings) != 1 ||
+		!reviews[2].Findings[0].Capped || reviews[2].Findings[0].Draft == nil {
+		t.Fatalf("after recovery = %+v, want the history and corrected approval", reviews)
 	}
 }
 

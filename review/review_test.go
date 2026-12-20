@@ -151,21 +151,22 @@ func TestLaterRound(t *testing.T) {
 	block := Decision{Disposition: Block, Rule: 7}
 	followUp := Decision{Disposition: FollowUp, Rule: 3}
 	tests := []struct {
-		name    string
-		initial Decision
-		carries bool
-		added   Added
-		want    Decision
+		name         string
+		initial      Decision
+		carriesBlock bool
+		added        Added
+		want         Decision
 	}{
 		{"new block off added lines", block, false, OffAddedLines, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
 		{"unreadable diff", block, false, DiffUnreadable, block},
-		{"carries an earlier finding", block, true, OffAddedLines, block},
+		{"carries an earlier block", block, true, OffAddedLines, block},
+		{"carries an earlier follow-up", block, false, OffAddedLines, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
 		{"on an added line", block, false, OnAddedLine, block},
 		{"already a follow-up", followUp, false, OffAddedLines, followUp},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := LaterRound(tt.initial, tt.carries, tt.added); got != tt.want {
+			if got := LaterRound(tt.initial, tt.carriesBlock, tt.added); got != tt.want {
 				t.Errorf("LaterRound() = %+v, want %+v", got, tt.want)
 			}
 		})

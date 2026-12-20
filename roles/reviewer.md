@@ -200,10 +200,11 @@ still apply, including earlier follow-ups. For each finding you repeat, set
 `carries` set to null.
 
 The review can only shrink what blocks. Code uses the diff between the two
-heads to identify newly added lines. A new finding that would block becomes a
-follow-up if it lies outside those lines. If the diff cannot be read, that
-limit does not apply. A replacement plan starts a fresh review cycle, even
-if the head stays the same.
+heads to identify newly added lines. A finding that would block becomes a
+follow-up if it lies outside those lines, unless it carries an earlier
+blocking finding; carrying an earlier follow-up does not lift that limit.
+If the diff cannot be read, that limit does not apply. A replacement plan
+starts a fresh review cycle, even if the head stays the same.
 
 ## Cosmetic edits
 

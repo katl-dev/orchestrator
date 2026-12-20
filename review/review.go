@@ -140,9 +140,9 @@ const (
 	DiffUnreadable
 )
 
-// LaterRound caps a new block on an existing line at follow-up.
-func LaterRound(d Decision, carries bool, added Added) Decision {
-	if d.Disposition == Block && !carries && added == OffAddedLines {
+// LaterRound caps a block on an unchanged line at follow-up unless it carries an earlier block.
+func LaterRound(d Decision, carriesBlock bool, added Added) Decision {
+	if d.Disposition == Block && !carriesBlock && added == OffAddedLines {
 		d.Disposition = FollowUp
 		d.Capped = true
 	}

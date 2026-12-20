@@ -248,14 +248,22 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.risk.risky() && !o.spike() {
 				o.risk.judged, o.risk.unjudged = o.ledger.judgedRisk(pr.Head.SHA, o.planScope())
 			}
-			if o.risk.risky() {
-				o.review = nil
-				for i := len(o.reviews) - 1; i >= 0; i-- {
-					if o.reviews[i].Risky {
-						o.review = &o.reviews[i]
-						break
-					}
+			// A diagnosis-backed deferral grants one review of a rejected head
+			// from the review before the rejection, so erroneous dispositions
+			// in that rejection do not carry into the recovery.
+			o.review = nil
+			for i := len(o.reviews) - 1; i >= 0; i-- {
+				r := &o.reviews[i]
+				if o.risk.risky() && !r.Risky {
+					continue
 				}
+				if !o.rereview && r.Head == pr.Head.SHA && r.Verdict != outcomeApprove &&
+					o.ledger.awaitsDiagnosedReview(pr.Head.SHA, o.planScope()) {
+					o.rereview = true
+					continue
+				}
+				o.review = r
+				break
 			}
 		}
 	}

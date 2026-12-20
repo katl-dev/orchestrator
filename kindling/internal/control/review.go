@@ -24,7 +24,7 @@ const (
 
 // judgeReview decides the verdict and drafts from the checker's verified facts.
 // The caller sets Head and Profile.
-func judgeReview(result reviewerResult, checks []findingCheck, laterRound bool, added map[string]map[int]bool, fileFollowUps bool, authorDrafts []draft) Review {
+func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, added map[string]map[int]bool, fileFollowUps bool, authorDrafts []draft) Review {
 	review := Review{Summary: result.Summary}
 	var dispositions []reviewpolicy.Disposition
 	type group struct {
@@ -43,7 +43,7 @@ func judgeReview(result reviewerResult, checks []findingCheck, laterRound bool, 
 		}
 		carries, _ := strconv.Atoi(deref(f.Carries)) // validated as null or an earlier finding number
 		where := reviewpolicy.OnAddedLine
-		if laterRound {
+		if earlier != nil {
 			switch {
 			case added == nil:
 				where = reviewpolicy.DiffUnreadable
@@ -52,7 +52,13 @@ func judgeReview(result reviewerResult, checks []findingCheck, laterRound bool, 
 			}
 		}
 		j := reviewpolicy.Judge(f.Facts, check.Check)
-		d := reviewpolicy.LaterRound(j.Decided, carries > 0, where)
+		carriesBlock := false
+		if carries > 0 {
+			prior := earlier.Findings[carries-1]
+			carriesBlock = prior.Disposition == reviewpolicy.Block ||
+				prior.Disposition == "" && prior.Severity == severityBlocking
+		}
+		d := reviewpolicy.LaterRound(j.Decided, carriesBlock, where)
 		dispositions = append(dispositions, d.Disposition)
 		finding := Finding{
 			Location: f.At, Body: body, Carries: carries, Capped: d.Capped, Disposition: d.Disposition,
