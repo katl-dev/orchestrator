@@ -281,3 +281,21 @@ func (c *Client) issuesURL() string {
 func (c *Client) issueURL(n int) string {
 	return fmt.Sprintf("%s/%d", c.issuesURL(), n)
 }
+
+// SetIssueBody replaces the body. A live read by the caller confirms the edit
+// and detects a repeat after a lost response.
+func (c *Client) SetIssueBody(ctx context.Context, n int, body string) error {
+	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), map[string]string{"body": body}, nil)
+	return err
+}
+
+// RemoveBlockedBy removes a dependency. The caller checks membership before
+// the write and observes absence before proceeding.
+func (c *Client) RemoveBlockedBy(ctx context.Context, issue, blocker int) error {
+	id, err := c.issueDatabaseID(ctx, blocker)
+	if err != nil {
+		return err
+	}
+	_, err = c.restJSON(ctx, http.MethodDelete, c.repoURL(fmt.Sprintf("/issues/%d/dependencies/blocked_by/%d", issue, id)), nil, nil)
+	return err
+}

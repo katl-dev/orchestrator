@@ -65,6 +65,10 @@ func (r reconciler) stepRemovalCause(ctx context.Context, key controlplane.Key, 
 var errExternalCauseBlocker = errors.New("dependency outside the target repository")
 
 func (r reconciler) linkRemovalCause(ctx context.Context, issue, cause int) (string, error) {
+	return r.linkBlocker(ctx, issue, cause, "queue failure cause")
+}
+
+func (r reconciler) linkBlocker(ctx context.Context, issue, cause int, description string) (string, error) {
 	repository := r.store.Identity().Repository
 	readLink := func() (bool, error) {
 		item, err := r.issues.RefreshIssue(ctx, issue)
@@ -95,9 +99,9 @@ func (r reconciler) linkRemovalCause(ctx context.Context, issue, cause int) (str
 	})
 	switch {
 	case cycle:
-		return fmt.Sprintf("Linking queue failure cause #%d would create a dependency cycle.", cause), nil
+		return fmt.Sprintf("Linking %s #%d would create a dependency cycle.", description, cause), nil
 	case errors.Is(err, errExternalCauseBlocker):
-		return fmt.Sprintf("Cannot check the dependency of queue failure cause #%d outside this repository.", cause), nil
+		return fmt.Sprintf("Cannot check the dependency of %s #%d outside this repository.", description, cause), nil
 	case err != nil:
 		return "", err
 	}
@@ -116,7 +120,7 @@ func (r reconciler) linkRemovalCause(ctx context.Context, issue, cause int) (str
 		return "", nil
 	}
 	if refused {
-		return fmt.Sprintf("GitHub refused the dependency on queue failure cause #%d.", cause), nil
+		return fmt.Sprintf("GitHub refused the dependency on %s #%d.", description, cause), nil
 	}
 	return "", fmt.Errorf("GitHub has not confirmed that #%d blocks #%d", cause, issue)
 }

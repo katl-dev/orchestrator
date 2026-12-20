@@ -86,3 +86,10 @@ func (c *Client) repositoryID(ctx context.Context) (string, error) {
 	c.nodeID = repository.ID
 	return c.nodeID, nil
 }
+
+// DeleteBranch requests a leased deletion. An absent ref confirms success on
+// replay, and a replacement head fails the beforeOid condition. GitHub uses
+// an all-zero afterOid to delete a ref.
+func (c *Client) DeleteBranch(ctx context.Context, branch, head string) error {
+	return c.UpdateBranch(ctx, branch, head, "0000000000000000000000000000000000000000")
+}

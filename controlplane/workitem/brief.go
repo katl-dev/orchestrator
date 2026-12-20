@@ -45,6 +45,15 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 			brief.WriteString("\nThis change has no recorded user-facing mark. No journey is required.\n")
 		}
 	}
+	if role == planner && f.Replan.Active && !f.Replan.PlanRecorded {
+		if d := item.latestSplit(); d != nil && d.Split.Completed {
+			var choice splitChoice
+			if err := json.Unmarshal(d.Result, &choice); err != nil {
+				return "", false, err
+			}
+			fmt.Fprintf(&brief, "\n## Split completed\n\nPart #%d. %s\n\n%s\n", d.Split.Part, field.Neutralise(choice.Reason), field.Neutralise(choice.Guidance))
+		}
+	}
 	if role == planner && f.activeStop().phase == ToPlan {
 		appendHandovers(&brief, f)
 		appendLatestReview(&brief, f)

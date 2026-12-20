@@ -85,9 +85,12 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 			return "", fmt.Errorf("read default parent of #%d: %w", p.batch.Home, err)
 		}
 	}
-	corpus, err := p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent)
-	if err != nil {
-		return "", err
+	var corpus []issues.Issue
+	if !p.batch.Distinct {
+		corpus, err = p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	intake := issues.NewIntake(cfg.Intake, corpus)

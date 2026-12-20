@@ -227,10 +227,16 @@ func (g *fakeRepository) CompareCommits(context.Context, string, string) ([]gith
 	return []github.ComparedCommit{{SHA: "ahead", Title: "Queued change"}}, nil
 }
 
-func (g *fakeRepository) AddBlockedBy(_ context.Context, _, blocker int) error {
+func (g *fakeRepository) AddBlockedBy(_ context.Context, waiting, blocker int) error {
 	g.blockWrites++
 	if !g.skipBlockWrite {
-		g.blockedBy = append(g.blockedBy, github.IssueRef{Number: blocker, Repository: "o/r"})
+		ref := github.IssueRef{Number: blocker, Repository: "o/r"}
+		if issue, ok := g.blockerIssues[waiting]; ok {
+			issue.BlockedBy = append(issue.BlockedBy, ref)
+			g.blockerIssues[waiting] = issue
+		} else {
+			g.blockedBy = append(g.blockedBy, ref)
+		}
 	}
 	return g.blockError
 }
@@ -1354,4 +1360,49 @@ func TestNextRoleIgnoresRebases(t *testing.T) {
 	if got := nextRole(ToImplement, Facts{Attempts: []controlplane.AttemptRecord{failed, rebase, failed}}); got != debugger {
 		t.Fatalf("a rebase between model failures selected %q, want debugger", got)
 	}
+}
+
+func (g *fakeRepository) SetIssueBody(_ context.Context, n int, body string) error {
+	if g.blockerIssues == nil {
+		g.blockerIssues = make(map[int]github.Issue)
+	}
+	i, ok := g.blockerIssues[n]
+	if !ok {
+		i = github.Issue{Number: n, State: g.state, BlockedBy: g.blockedBy}
+	}
+	i.Body = body
+	g.blockerIssues[n] = i
+	return nil
+}
+
+func (g *fakeRepository) RemoveBlockedBy(_ context.Context, n, blocker int) error {
+	i := g.blockerIssues[n]
+	i.BlockedBy = slices.DeleteFunc(i.BlockedBy, func(ref github.IssueRef) bool { return ref.Number == blocker })
+	g.blockerIssues[n] = i
+	return nil
+}
+
+func (g *fakeRepository) IssueParent(context.Context, int) (github.IssueRef, error) {
+	return github.IssueRef{Number: 20, Repository: "o/r"}, nil
+}
+
+func (g *fakeRepository) ClosePullRequest(_ context.Context, n int) error {
+	for i := range g.prs {
+		if g.prs[i].Number == n {
+			g.prs[i].State = "CLOSED"
+		}
+	}
+	return nil
+}
+
+func (g *fakeRepository) DeleteBranch(_ context.Context, _, head string) error {
+	if g.branch != head {
+		return errors.New("changed branch")
+	}
+	g.branch = ""
+	return nil
+}
+
+func (*fakeRepository) OpenPullRequestsBasedOn(context.Context, string) ([]int, error) {
+	return nil, nil
 }
