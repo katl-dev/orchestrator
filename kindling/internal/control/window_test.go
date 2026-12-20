@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -189,6 +191,74 @@ func TestWindowStartedRecovery(t *testing.T) {
 				t.Fatal("immediate re-review")
 			}
 		})
+	}
+}
+
+// Reject raw failure details in a disposition or brief, byte-based truncation,
+// and reasons that retain newlines or bare mentions.
+func TestWindowFailureReasonBounded(t *testing.T) {
+	f := windowFixture(t, &scriptedReviewer{})
+	for i := range 4 {
+		f.windowStep("a.go", i)
+	}
+	f.reserveSpread()
+	ctx := context.Background()
+	_, ev, err := f.s.windowBrief(ctx, f.windowDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := windowAnswer(hotKey("a.go"), "leave")
+	candidate := "@someone\n" + strings.Repeat("界", 500)
+	a.Candidates[0].Candidate = candidate
+	if err := f.s.store.editSpread(func(d *spreadDocument) {
+		d.Pending.Evidence = ev
+		d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture, Head: d.Cursor}
+		d.Pending.Raw = json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{a}}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.windowPass()
+	doc := f.windowDoc()
+	key := windowKey(hotKey("a.go"))
+	reason := doc.Dispositions[key].Reason
+	if utf8.RuneCountInString(reason) != field.LineCap || !utf8.ValidString(reason) ||
+		strings.ContainsAny(reason, "\r\n") || strings.Contains(reason, "@someone") ||
+		!strings.Contains(reason, "@\u200bsomeone 界") || !strings.HasSuffix(reason, "…") {
+		t.Fatalf("failure reason is not a bounded, neutralised line: %q", reason)
+	}
+	if windowReason(reason) != reason {
+		t.Fatalf("stored reason changes when rendered again: %q", reason)
+	}
+	if rec := doc.Summaries[doc.Cursor].Attempt; rec == nil || !rec.Refused || !strings.Contains(rec.Detail, candidate) {
+		t.Fatalf("missing original refusal detail: %+v", rec)
+	}
+
+	// After a full window of fresh changes, the next brief can read a reason
+	// persisted by an older version of Kindling.
+	for i := range 4 {
+		f.windowStep("a.go", i+4)
+		if i < 3 {
+			f.windowPass()
+		}
+	}
+	f.reserveSpread()
+	raw := "old @someone\n" + strings.Repeat("界", 500)
+	if err := f.s.store.editSpread(func(d *spreadDocument) {
+		k := d.Dispositions[key]
+		k.Reason = raw
+		d.Dispositions[key] = k
+	}); err != nil {
+		t.Fatal(err)
+	}
+	brief, _, err := f.s.windowBrief(ctx, f.windowDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(brief, "Previous: ")
+	previous, next, _ := strings.Cut(rest, "\n")
+	if !found || !strings.HasSuffix(previous, "Reason:"+windowReason(raw)+"}") || !strings.HasPrefix(next, "Evidence 1:") ||
+		strings.Contains(brief, raw) || strings.Contains(previous, "@someone") {
+		t.Fatalf("brief did not show a single bounded previous reason: %q", previous)
 	}
 }
 
