@@ -254,6 +254,7 @@ func TestParseRefuses(t *testing.T) {
 		{"group cycle", header + "[[group.first]]\nname = \"next\"\ngroup = \"second\"\n" +
 			"[[group.second]]\nname = \"next\"\ngroup = \"first\"\n", common, "group cycle"},
 		{"values on Line", header + line + "values = []\n", common, "only Choice accepts values"},
+		{"head on Line", header + line + "head = true\n", common, "only Location accepts head"},
 		{"Choice without values", header + strings.Split(choice, "values")[0], common, "values are required for Choice"},
 		{"file on Line", header + line + "file = \"\"\n", common, "only File accepts file"},
 		{"File without file", header + strings.Split(file, "file =")[0], common, "a name in the output folder is required for File"},

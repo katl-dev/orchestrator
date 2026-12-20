@@ -308,11 +308,15 @@ func (t *Template) validateValue(e Entry, value any, path string, c Context, inv
 			before := len(invalid.Problems)
 			t.validateObject(t.fields(e), doc, path, c, invalid)
 			if len(invalid.Problems) == before {
-				switch {
-				case e.Type == commitType:
+				switch e.Type {
+				case commitType:
 					_, fieldErr = field.NewCommitMessage(doc["subject"].(string), doc["body"].(string))
-				case e.Type == locationType && c.HeadLine != nil:
-					message = locationProblem(doc["path"].(string), doc["line"].(json.Number), c.HeadLine)
+				case locationType:
+					var location field.Location
+					location, fieldErr = resultLocation(doc["path"].(string), doc["line"].(json.Number))
+					if fieldErr == nil && e.Head && c.HeadLine != nil {
+						message = locationProblem(location, c.HeadLine)
+					}
 				}
 			}
 		} else {
@@ -327,7 +331,7 @@ func (t *Template) validateValue(e Entry, value any, path string, c Context, inv
 	}
 }
 
-// resultLocation checks the number and path before using them to read the head.
+// resultLocation checks the number and path independently of the tree they cite.
 func resultLocation(path string, number json.Number) (field.Location, error) {
 	n, err := strconv.Atoi(string(number))
 	if err != nil {
@@ -336,11 +340,7 @@ func resultLocation(path string, number json.Number) (field.Location, error) {
 	return field.NewLocation(path, n, func(string) (int, bool) { return math.MaxInt, true })
 }
 
-func locationProblem(path string, number json.Number, headLine func(string, int) (string, bool)) string {
-	location, err := resultLocation(path, number)
-	if err != nil {
-		return err.Error()
-	}
+func locationProblem(location field.Location, headLine func(string, int) (string, bool)) string {
 	if _, found := headLine(location.Path(), 1); !found {
 		return "file is missing from the head or is empty"
 	}
@@ -520,11 +520,16 @@ func checkerProblems(doc document, c Context) []Problem {
 			if !ok {
 				continue
 			}
-			listed := slices.ContainsFunc(c.Elsewhere[number-1], func(candidate field.Location) bool {
-				return site["path"] == candidate.Path() &&
-					site["line"] == json.Number(strconv.Itoa(candidate.Line()))
-			})
-			if !listed {
+			sitePath, pathOK := site["path"].(string)
+			line, lineOK := site["line"].(json.Number)
+			if !pathOK || !lineOK {
+				continue // The shape check reports malformed locations.
+			}
+			location, err := resultLocation(sitePath, line)
+			if err != nil {
+				continue // The location check reports invalid paths and numbers.
+			}
+			if !slices.Contains(c.Elsewhere[number-1], location) {
 				problems = append(problems, Problem{fmt.Sprintf("%s.confirmed[%d]", path, j), "must match a path and line listed for this finding"})
 			}
 		}

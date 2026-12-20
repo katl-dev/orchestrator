@@ -38,6 +38,7 @@ doc = "The review question this answers. Use structure for a duplication the arc
 [[group.finding]]
 name = "at"
 type = "Location"
+head = true
 doc = "The file, relative to the repository root, and the line in the head's version of it."
 
 [[group.finding]]
@@ -107,6 +108,7 @@ doc = "In a later round, the brief's decimal number for the earlier finding this
 [[group.line_edit]]
 name = "at"
 type = "Location"
+head = true
 doc = "The file and line on the reviewed head."
 
 [[group.line_edit]]

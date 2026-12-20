@@ -371,7 +371,7 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "missing finding file", result: strings.Replace(result, "main.go", "missing.go", 1), ctx: withHead, paths: []string{"findings[0].at"}},
 		{name: "line past end", result: strings.Replace(result, `"line":2`, `"line":3`, 1), ctx: withHead, paths: []string{"findings[0].at"}},
 		{name: "location overflow", result: strings.Replace(result, `"line":2`, `"line":99999999999999999999`, 1), ctx: withHead, paths: []string{"findings[0].at"}},
-		{name: "bad elsewhere site", result: strings.Replace(result, `"elsewhere":[]`, `"elsewhere":[{"path":"main.go","line":1},{"path":"main.go","line":3}]`, 1), ctx: withHead, paths: []string{"findings[0].elsewhere[1]"}},
+		{name: "elsewhere absent from head", result: strings.Replace(result, `"elsewhere":[]`, `"elsewhere":[{"path":"gone.go","line":5}]`, 1), ctx: withHead},
 		{name: "no head data", result: strings.Replace(result, "main.go", "missing.go", 1)},
 		{name: "blank title", result: strings.Replace(result, "Handle empty input", " ", 1), paths: []string{"findings[0].title"}},
 		{name: "blank Done when", result: strings.Replace(result, "Empty input succeeds.", "", 1), paths: []string{"findings[0].done_when"}},
@@ -430,6 +430,32 @@ func TestValidateReviewerLocationPaths(t *testing.T) {
 	}
 }
 
+// Sites on main must pass Location syntax and range checks without consulting
+// the head, even when a head reader is available for the finding's at field.
+func TestValidateReviewerElsewhereSyntax(t *testing.T) {
+	role := loadRole(t, "reviewer")
+	for _, site := range []string{
+		`{"path":"../x","line":1}`,
+		`{"path":"gone.go","line":99999999999999999999}`,
+	} {
+		t.Run(site, func(t *testing.T) {
+			result := reviewResult(strings.Replace(defectFinding, `"elsewhere":[]`, `"elsewhere":[`+site+`]`, 1))
+			var calls []string
+			ctx := Context{HeadLine: func(path string, _ int) (string, bool) {
+				calls = append(calls, path)
+				return "return n", path == "main.go"
+			}}
+			assertProblems(t, role.Validate([]byte(result), ctx), "findings[0].elsewhere[0]")
+			for _, path := range calls {
+				if path != "main.go" {
+					t.Errorf("HeadLine called for elsewhere site %q", path)
+				}
+			}
+			assertProblems(t, role.Validate([]byte(result), Context{}), "findings[0].elsewhere[0]")
+		})
+	}
+}
+
 func TestValidateChecker(t *testing.T) {
 	role := loadRole(t, "checker")
 	site, err := field.NewLocation("main.go", 2, func(string) (int, bool) { return 10, true })
@@ -468,11 +494,15 @@ func TestValidateChecker(t *testing.T) {
 			assertProblems(t, role.Validate(tc.result, ctx), tc.paths...)
 		})
 	}
-	// A site may match the listed location while falling outside the checkout.
-	ctx.HeadLine = func(path string, line int) (string, bool) {
-		return "package main", path == "main.go" && line == 1
+	// Confirmed sites cite main, and must keep their syntax checks without
+	// looking them up in the head.
+	ctx.HeadLine = func(path string, _ int) (string, bool) {
+		t.Errorf("HeadLine called for confirmed site %q", path)
+		return "", false
 	}
-	assertProblems(t, role.Validate(result(first, second, third), ctx), "checks[0].confirmed[0]")
+	assertProblems(t, role.Validate(result(first, second, third), ctx))
+	badPath := check("1", `[{"path":"/etc/passwd","line":2}]`, "null")
+	assertProblems(t, role.Validate(result(badPath, second, third), ctx), "checks[0].confirmed[0]")
 }
 
 func TestValidateImplementer(t *testing.T) {

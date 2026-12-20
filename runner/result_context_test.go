@@ -67,14 +67,14 @@ func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	staleSite := &controlplane.ResultContext{Elsewhere: [][]field.Location{{pastEnd}, nil, nil}, FollowUpKeys: []string{"fix-parser"}}
+	mainSite := &controlplane.ResultContext{Elsewhere: [][]field.Location{{pastEnd}, nil, nil}, FollowUpKeys: []string{"fix-parser"}}
 	for _, tc := range []struct {
 		name, role, body string
 		resultContext    *controlplane.ResultContext
 		outcome          measures.Outcome
 	}{
 		{"three findings and a known key", "checker", validChecks, checker, measures.OutcomeDone},
-		{"listed site outside the checkout", "checker", strings.Replace(validChecks, `"line":1`, `"line":2`, 1), staleSite, measures.OutcomeFailed},
+		{"listed main site outside the checkout", "checker", strings.Replace(validChecks, `"line":1`, `"line":2`, 1), mainSite, measures.OutcomeDone},
 		{"missing finding", "checker", checkerBody(first, second), checker, measures.OutcomeFailed},
 		{"out-of-range finding", "checker", checkerBody(first, second, third, checkedFinding("4", "[]", "null")), checker, measures.OutcomeFailed},
 		{"site belongs to another finding", "checker", checkerBody(first, checkedFinding("2", checkedSite, "null"), third), checker, measures.OutcomeFailed},
