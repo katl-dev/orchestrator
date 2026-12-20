@@ -328,7 +328,7 @@ func TestFollowUpSchema(t *testing.T) {
 	_, root := orderedProperties(t, readSchema(t, loadRole(t, "implementer").Schema()).Properties)
 	items := readSchema(t, readSchema(t, root["follow_ups"]).Items)
 	keys, properties := orderedProperties(t, items.Properties)
-	want := []string{"key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks"}
+	want := []string{"key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks", "workflow"}
 	if !slices.Equal(keys, want) {
 		t.Fatalf("follow-up properties = %v, want %v", keys, want)
 	}

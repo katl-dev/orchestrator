@@ -176,6 +176,13 @@ what you tried, the state of the worktree, and what you concluded.
 
 Needing a module or reading a page is never a reason to stop.
 
+## Follow-ups
+
+A follow-up task that changes an operator workflow carries a workflow,
+including a defect task, a split's first part and a direct task. Every other
+task carries null, as does every design, spike or epic. Judge each follow-up on
+its own without inheriting the classification of the issue being worked.
+
 ## Rounds after the first
 
 When you are resumed with a failing report, fix the cause. Do not weaken or

@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // origin marks an issue kindling filed, and identifies the draft it was filed
@@ -89,6 +90,9 @@ type draft struct {
 	BlockedBy      []int    `json:"blocked_by"`             // prerequisites, open or closed as completed
 	Blocks         []int    `json:"blocks"`                 // open issues that wait on it
 	KindlingChange bool     `json:"kindling_change"`        // the draft describes a change that touches kindling/
+	// Workflow is a task's intended operator workflow, rendered into the filed
+	// body. omitempty keeps it out of drafts that cannot carry one.
+	Workflow *roles.OperatorWorkflow `json:"workflow,omitempty"`
 	// Defect is one of the defect constants, set only by triage. The json:"-"
 	// tag keeps it out of a designer's result and out of the stored
 	// draft, so a designer's draft can never carry it.
@@ -556,6 +560,9 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	slices.Sort(labels)
 	labels = slices.Compact(labels)
 	text := neutralise(d.Body) + "\n\n"
+	if d.Workflow != nil {
+		text += d.Workflow.Markdown()
+	}
 	if d.Accepts {
 		// The designer cannot know the number of an epic drafted in the same
 		// batch, so kindling writes the line that acceptsRE reads.

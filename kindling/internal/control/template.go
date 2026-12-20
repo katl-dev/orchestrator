@@ -63,17 +63,18 @@ type templateNeed struct {
 // followUp mirrors the template's follow_up group, which names other follow-ups
 // by key where a draft names them by position.
 type followUp struct {
-	Key         string   `json:"key"`
-	Title       string   `json:"title"`
-	Body        string   `json:"body"`
-	Kind        string   `json:"kind"`
-	Areas       []string `json:"areas"`
-	Parent      *int     `json:"parent"`
-	ParentDraft *string  `json:"parent_draft"`
-	Accepts     *string  `json:"accepts"`
-	After       []string `json:"after"`
-	BlockedBy   []int    `json:"blocked_by"`
-	Blocks      []int    `json:"blocks"`
+	Key         string                  `json:"key"`
+	Title       string                  `json:"title"`
+	Body        string                  `json:"body"`
+	Kind        string                  `json:"kind"`
+	Areas       []string                `json:"areas"`
+	Parent      *int                    `json:"parent"`
+	ParentDraft *string                 `json:"parent_draft"`
+	Accepts     *string                 `json:"accepts"`
+	After       []string                `json:"after"`
+	BlockedBy   []int                   `json:"blocked_by"`
+	Blocks      []int                   `json:"blocks"`
+	Workflow    *roles.OperatorWorkflow `json:"workflow"`
 }
 
 func deref[T any](p *T) (v T) {
@@ -305,6 +306,7 @@ func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft,
 			Areas: nonNil(f.Areas), Parent: deref(f.Parent), Accepts: deref(f.Accepts) == "yes",
 			After: []int{}, BlockedBy: nonNil(f.BlockedBy), Blocks: nonNil(f.Blocks),
 			KindlingChange: mentionsKindling(f.Title, f.Body),
+			Workflow:       f.Workflow,
 		}
 		// The template has no field for the classification. A follow-up returned
 		// unchanged keeps what was recorded for its key, true or false, because a
@@ -356,6 +358,7 @@ func renderFollowUps(drafts []draft) []map[string]any {
 			"key": d.Key, "title": d.Title, "body": d.Body, "kind": d.Kind,
 			"areas": nonNil(d.Areas), "parent": nil, "parent_draft": nil, "accepts": nil,
 			"after": keys(d.After), "blocked_by": nonNil(d.BlockedBy), "blocks": nonNil(d.Blocks),
+			"workflow": d.Workflow,
 		}
 		if d.Parent != 0 {
 			f["parent"] = d.Parent

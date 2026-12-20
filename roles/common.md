@@ -149,6 +149,12 @@ type = "Issue reference"
 list = 5
 doc = "Open issues that cannot start until this one closes; empty when none."
 
+[[group.follow_up]]
+name = "workflow"
+group = "workflow"
+optional = true
+doc = "Required for a task that changes an operator workflow, including a defect task, a split's first part or a direct task. Null for every other task and every design, spike or epic. Classify each draft on its own, independently of the source issue. The rendered workflow must fit within 16,384 UTF-8 bytes."
+
 # Intended operator behaviour: docs/design/roles.md#the-operator-workflow.
 [[group.workflow]]
 name = "start"
