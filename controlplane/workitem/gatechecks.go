@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -134,11 +136,17 @@ func (r reconciler) publishGateCheck(ctx context.Context, check gateCheck, head,
 	if check.phase == gateCheckWatching && now.Before(publication.Intent.NextAt) {
 		return github.Progress{Done: true, After: publication.Intent.NextAt.Sub(now)}, nil
 	}
-	attempt, err := r.gateCheckAttempt(ctx, check, publication, name, offerEvidence)
+	cfg, _, _ := r.store.Target()
+	gate := cfg.Gates[name]
+	attempt, err := r.gateCheckAttempt(ctx, check, publication, head, gate, offerEvidence)
 	if err != nil {
 		return github.Progress{}, err
 	}
-	state, err := gateCheckState(head, attempt)
+	carried, err := r.carriedGateHeads(ctx, head, name, gate, attempt.ID)
+	if err != nil {
+		return github.Progress{}, err
+	}
+	state, err := gateCheckState(head, attempt, carried)
 	if err != nil {
 		return github.Progress{}, err
 	}
@@ -169,7 +177,7 @@ func (r reconciler) publishGateCheck(ctx context.Context, check gateCheck, head,
 	return progress, nil
 }
 
-func (r reconciler) gateCheckAttempt(ctx context.Context, check gateCheck, publication gatePublication, name string, offerEvidence bool) (controlplane.AttemptRecord, error) {
+func (r reconciler) gateCheckAttempt(ctx context.Context, check gateCheck, publication gatePublication, head string, gate target.Gate, offerEvidence bool) (controlplane.AttemptRecord, error) {
 	if publication.AttemptID == "" {
 		return r.store.Attempt(ctx, check.AttemptID)
 	}
@@ -182,10 +190,8 @@ func (r reconciler) gateCheckAttempt(ctx context.Context, check gateCheck, publi
 		return controlplane.AttemptRecord{}, err
 	}
 	// Prefer evidence for the definition in force. When distinct items
-	// disagree under that definition, a failure wins over a success, and
-	// equivalent conclusions keep their existing publisher.
-	cfg, _, _ := r.store.Target()
-	gate := cfg.Gates[name]
+	// disagree under that definition, a failure wins over a success.
+	// A direct pass takes precedence over a carried pass so its report is shown.
 	candidateCurrent := sameGate(candidate.GateRun.Definition, gate)
 	publishedCurrent := sameGate(published.GateRun.Definition, gate)
 	if candidateCurrent != publishedCurrent {
@@ -197,10 +203,43 @@ func (r reconciler) gateCheckAttempt(ctx context.Context, check gateCheck, publi
 	if candidate.WorkItem == published.WorkItem || candidate.GateResult.Status != "pass" && published.GateResult.Status == "pass" {
 		return candidate, nil
 	}
+	if candidateCurrent && candidate.GateResult.Status == "pass" && published.GateResult.Status == "pass" &&
+		candidate.StartHead == head && published.StartHead != head {
+		return candidate, nil
+	}
 	return published, nil
 }
 
-func gateCheckState(head string, attempt controlplane.AttemptRecord) (github.CheckState, error) {
+// Each item owns its evidence. Collect it afresh, so any item publishing the
+// shared check names all the current carried passes in a stable order.
+func (r reconciler) carriedGateHeads(ctx context.Context, head, name string, gate target.Gate, publisherID string) ([]string, error) {
+	keys, err := r.store.GateChecksOn(ctx, head, name)
+	if err != nil {
+		return nil, err
+	}
+	heads := make(map[string]struct{})
+	for _, key := range keys {
+		itemID, _, _ := strings.Cut(key.ID, "/")
+		check, err := r.loadGateCheck(ctx, controlplane.Key{Kind: controlplane.WorkItem, ID: itemID}, head, name)
+		if err != nil {
+			return nil, err
+		}
+		if check.AttemptID == "" || check.AttemptID == publisherID {
+			continue
+		}
+		attempt, err := r.store.Attempt(ctx, check.AttemptID)
+		if err != nil {
+			return nil, err
+		}
+		if attempt.GateResult != nil && attempt.GateRun != nil && attempt.GateResult.Status == "pass" &&
+			attempt.StartHead != head && sameGate(attempt.GateRun.Definition, gate) {
+			heads[attempt.StartHead] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(heads)), nil
+}
+
+func gateCheckState(head string, attempt controlplane.AttemptRecord, carried []string) (github.CheckState, error) {
 	result := attempt.GateResult
 	name := attempt.GateRun.Name
 	state := github.CheckState{Status: "completed", Conclusion: "failure", Title: name + " " + result.Status}
@@ -223,6 +262,13 @@ func gateCheckState(head string, attempt controlplane.AttemptRecord) (github.Che
 	if head != attempt.StartHead {
 		state.Title = "Pass carried from " + attempt.StartHead[:min(len(attempt.StartHead), 7)]
 		state.Summary = fmt.Sprintf("Pass carried from %s.\n\n%s", attempt.StartHead, state.Summary)
+	}
+	if result.Status == "pass" {
+		for _, runHead := range carried {
+			if runHead != attempt.StartHead {
+				state.Summary = strings.TrimSuffix(state.Summary, "\n") + "\n\nAlso carried from " + runHead + "."
+			}
+		}
 	}
 	return state, nil
 }

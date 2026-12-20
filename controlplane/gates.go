@@ -70,3 +70,25 @@ func (s *Store) ActiveGateChecks(ctx context.Context, item Key) ([]Key, error) {
 	}
 	return keys, rows.Err()
 }
+
+// GateChecksOn returns the per-item evidence rows for a head and gate,
+// including completed publications.
+func (s *Store) GateChecksOn(ctx context.Context, head, name string) ([]Key, error) {
+	suffix := "/" + head + "/" + name
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM gate_checks WHERE substr(id, -length(?)) = ? AND id != ? ORDER BY id
+	`, suffix, suffix, "check"+suffix)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []Key
+	for rows.Next() {
+		key := Key{Kind: GateCheck}
+		if err := rows.Scan(&key.ID); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}

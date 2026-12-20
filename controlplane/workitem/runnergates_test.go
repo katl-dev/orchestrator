@@ -793,6 +793,99 @@ func TestRunnerGateSharesPublicationAcrossItems(t *testing.T) {
 	})
 }
 
+// Reject losing either the direct report or the carried run head depending on
+// publication order, creating duplicate checks, or rewriting settled evidence.
+func TestRunnerGateSharedPassKeepsDirectAndCarriedEvidence(t *testing.T) {
+	for _, order := range []string{"direct first", "carry first"} {
+		t.Run(order, func(t *testing.T) {
+			f := setupRunnerGate(t, runnerGatePaths, "shell", "shell")
+			other := controlplane.IssueKey(issueNumber + 1)
+			if _, err := f.store.Write(t.Context(), other, controlplane.Change{
+				Phase: "admitted", Data: json.RawMessage(`{"issue":8}`), Cause: "admitted",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			selectItem := func(issue, pr int, head string) {
+				f.key = controlplane.IssueKey(issue)
+				f.changeAPI(func(api *runnerGateAPI) { api.issue, api.pr, api.head = issue, pr, head })
+			}
+			selectItem(issueNumber+1, 42, initialGateHead)
+			f.run(initialGateHead, "vm", "pass")
+			var creates, updates int
+			f.changeAPI(func(api *runnerGateAPI) { creates, updates = api.creates, api.updates })
+			direct := func() {
+				selectItem(issueNumber, 41, firstGateHead)
+				f.pass()
+				lease := f.grant(firstGateHead, "vm")
+				result := &controlplane.AttemptResult{
+					Outcome: measures.OutcomeDone,
+					Gate: &controlplane.GateResult{
+						Status: "pass", Environment: "gate-shell-on-a-different-system",
+						Report: json.RawMessage(`{"status":"pass","summary":"direct report","failures":[]}`),
+					},
+				}
+				if leases := f.sync(controlplane.AttemptReport{ID: lease.ID, Generation: lease.Generation, Result: result}); len(leases) != 0 {
+					t.Fatalf("leased a second run before settlement: %+v", leases)
+				}
+				f.pass()
+				f.state(lease, measures.StateSettled)
+			}
+			carry := func() {
+				selectItem(issueNumber+1, 42, firstGateHead)
+				f.pass()
+				f.grant("", "")
+			}
+			if order == "direct first" {
+				direct()
+				carry()
+			} else {
+				carry()
+				f.check(firstGateHead, "vm", "success", "gate report", initialGateHead)
+				direct()
+			}
+			f.check(firstGateHead, "vm", "success", "direct report", "")
+			f.changeAPI(func(api *runnerGateAPI) {
+				for _, check := range api.checks {
+					if check.Head == firstGateHead && check.Name == "vm" &&
+						(check.Output.Title != "vm pass" || !strings.Contains(check.Output.Summary, "Also carried from "+initialGateHead+".")) {
+						t.Fatalf("shared check lost direct or carried evidence: %+v", check)
+					}
+				}
+				if api.creates != creates+1 || api.updates != updates+1 {
+					t.Fatalf("shared head made %d creates and %d updates", api.creates-creates, api.updates-updates)
+				}
+				updates = api.updates
+			})
+			selectItem(issueNumber, 41, firstGateHead)
+			f.pass()
+			carry()
+			f.changeAPI(func(api *runnerGateAPI) {
+				if api.creates != creates+1 || api.updates != updates {
+					t.Fatalf("settled evidence made %d more creates and %d more updates", api.creates-creates-1, api.updates-updates)
+				}
+			})
+		})
+	}
+}
+
+func TestRunnerGateCheckSummarySeparatesCarriedHeads(t *testing.T) {
+	attempt := controlplane.AttemptRecord{
+		Grant: controlplane.Grant{StartHead: thirdGateHead, GateRun: &controlplane.GateRun{Name: "vm"}},
+		GateResult: &controlplane.GateResult{
+			Status: "pass",
+			Report: json.RawMessage(`{"status":"pass","summary":"gate report","failures":[]}`),
+		},
+	}
+	state, err := gateCheckState(thirdGateHead, attempt, []string{initialGateHead, firstGateHead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gate report\n\nAlso carried from " + initialGateHead + ".\n\nAlso carried from " + firstGateHead + "."
+	if state.Summary != want {
+		t.Fatalf("summary = %q, want %q", state.Summary, want)
+	}
+}
+
 // Reject posting when the head cannot run gates, even though every gate
 // would otherwise require a lease.
 func TestRunnerGateNeedsAdmittedOpenHead(t *testing.T) {
