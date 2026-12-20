@@ -241,8 +241,11 @@ var (
 func closingCondition(body, repository string) (bool, []issueLink) {
 	var hasLine bool
 	var links []issueLink
-	for line := range unfencedLines(body) {
-		condition := closesWhenLine.FindStringSubmatch(line)
+	for line := range issueLines(body) {
+		if line.fenced {
+			continue
+		}
+		condition := closesWhenLine.FindStringSubmatch(line.trimmed)
 		if condition == nil {
 			continue
 		}

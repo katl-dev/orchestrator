@@ -117,7 +117,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *ingestion, corpus map[int]github.Issue, parent int) error {
 	n := i.Number
 	if state.Matched == -1 {
-		if !issues.HasSection(stripMarkers(i.Body), "Done when") {
+		if !issues.HasSection(stripMarkers(i.Body), doneWhenName) {
 			if state.Asked != nil {
 				return s.publishPending(ctx, n)
 			}

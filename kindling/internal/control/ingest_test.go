@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,12 +68,15 @@ func TestIngestDuplicate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newIngestion(t)
 			first := handIssue(20)
+			first.Body = "Intro\n\n## Done when\n\n- x"
 			first.UpdatedAt = time.Now().Add(-60 * 24 * time.Hour)
 			if prelabelled {
 				first.Labels = []github.Label{{Name: labelTask}, {Name: "kindling"}}
 			}
 			f.add(first)
-			f.add(handIssue(21))
+			second := handIssue(21)
+			second.Body = first.Body
+			f.add(second)
 			f.ingest()
 			got := f.state().view(21)
 			if got.State != "closed" || !got.HasLabel(labelDuplicate) || got.HasLabel(labelTask) ||
@@ -81,6 +85,11 @@ func TestIngestDuplicate(t *testing.T) {
 			}
 			if len(f.commentsOn(20, "#21 repeats this issue")) != 1 || len(f.commentsOn(21, "#20")) != 1 {
 				t.Fatalf("missing duplicate accounts: %+v", f.state().Comments)
+			}
+			// The heading-form criteria, not the whole issue, belong in the account.
+			comment := f.commentsOn(20, "#21 repeats this issue")[0]
+			if !strings.Contains(comment, "- x") || strings.Contains(comment, "Intro") {
+				t.Fatalf("duplicate account quotes the wrong section: %q", comment)
 			}
 			before := len(f.state().Writes)
 			f.ingest()

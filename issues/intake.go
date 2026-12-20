@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type Choice string
@@ -288,45 +289,83 @@ func (in *Intake) findAudit(earlier []int) (int, error) {
 	}
 }
 
-var issueHeading = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
+var (
+	issueHeading   = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
+	issueBoldLabel = regexp.MustCompile(`^\*\*[^*]+:\*\*`)
+)
 
 // HasSection reports whether the named section has content outside fenced code.
 // Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
 func HasSection(body, name string) bool {
-	marker := "**" + name + ":**"
-	inSection := false
-	for line := range unfencedLines(body) {
-		if heading := issueHeading.FindStringSubmatch(line); heading != nil {
-			inSection = strings.EqualFold(strings.Trim(heading[1], " #"), name)
-			continue
-		}
-		if rest, ok := strings.CutPrefix(line, marker); ok {
-			inSection = true
-			line = rest
-		}
-		if inSection && len(strings.Trim(line, "-*+0123456789.) ")) > 0 {
-			return true
-		}
-	}
-	return false
+	_, ok := Section(body, name)
+	return ok
 }
 
-func unfencedLines(body string) iter.Seq[string] {
-	return func(yield func(string) bool) {
+// Section reads the named section up to the next heading or different bold
+// label. It preserves the text following the marker, including line breaks and
+// fenced code, but only unfenced content satisfies the section requirement.
+func Section(body, name string) (text string, ok bool) {
+	marker := "**" + name + ":**"
+	var section strings.Builder
+	inSection := false
+	for line := range issueLines(body) {
+		if line.fenced {
+			if inSection {
+				section.WriteString(line.raw)
+			}
+			continue
+		}
+		if heading := issueHeading.FindStringSubmatch(line.trimmed); heading != nil {
+			if inSection {
+				break
+			}
+			if strings.EqualFold(strings.Trim(heading[1], " #"), name) {
+				inSection = true
+				// Retain the heading's line break so the section can follow a bold marker.
+				section.WriteString(line.raw[len(strings.TrimRight(line.raw, "\r\n")):])
+			}
+			continue
+		}
+		if rest, found := strings.CutPrefix(line.trimmed, marker); found {
+			if !inSection {
+				inSection = true
+				line.raw = line.raw[strings.Index(line.raw, marker)+len(marker):]
+			}
+			line.trimmed = rest
+		} else if inSection && issueBoldLabel.MatchString(line.trimmed) {
+			break
+		}
+		if inSection {
+			section.WriteString(line.raw)
+			if len(strings.Trim(line.trimmed, "-*+0123456789.) ")) > 0 {
+				ok = true
+			}
+		}
+	}
+	return strings.TrimRightFunc(section.String(), unicode.IsSpace), ok
+}
+
+type issueLine struct {
+	raw     string
+	trimmed string
+	fenced  bool
+}
+
+func issueLines(body string) iter.Seq[issueLine] {
+	return func(yield func(issueLine) bool) {
 		var fence string
-		for line := range strings.Lines(body) {
-			line = strings.TrimSpace(line)
-			if fence != "" {
+		for raw := range strings.Lines(body) {
+			line := strings.TrimSpace(raw)
+			fenced := fence != ""
+			if fenced {
 				if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
 					fence = ""
 				}
-				continue
-			}
-			if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			} else if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
 				fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
-				continue
+				fenced = true
 			}
-			if !yield(line) {
+			if !yield(issueLine{raw, line, fenced}) {
 				return
 			}
 		}

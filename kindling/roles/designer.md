@@ -98,11 +98,10 @@ requirement costs and what relaxing it would allow.
   observe, on a line of its own that begins exactly `**Done when:**`, bold and
   with the colon. The criteria follow it, and the Done-when is the last part of
   the body: after it comes nothing but, optionally, one final line that begins
-  `**Design:**`. Kindling finds the Done-when only by that line and reads
-  everything after it, up to a `**Design:**` line, as the criteria. A heading
-  such as `## Done when` is not recognised, and a second Done-when becomes part
-  of the first. A task's body says what to build
-  and what is out of scope.
+  `**Design:**`. Kindling finds the Done-when by that line and reads
+  everything after it, up to a `**Design:**` line, as the criteria. A second
+  Done-when becomes part of the first. A task's body says what to build and
+  what is out of scope.
 - A `task` goes to its implementer without a separate plan, so its body decides
   what a plan would. Read the code it touches, then name the files or packages
   that change and the approach, the existing code to call or extend, and the

@@ -245,6 +245,37 @@ func TestIssueIntakeInputs(t *testing.T) {
 	}
 }
 
+// Reject a reader that ignores headings, reads past a section boundary, or
+// counts fenced examples as acceptance criteria.
+func TestSection(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, text string
+		ok               bool
+	}{
+		{"heading", "Intro\n\n## Done when\n\n- a\n\n## Notes\nb", "\n\n- a", true},
+		{"heading case and hashes", "### done WHEN ###\n- a", "\n- a", true},
+		{"bold design boundary", "**Done when:** a\n**Design:** d", " a", true},
+		{"other label boundary", "  **Done when:**  a  \n  **Notes:** b", "  a", true},
+		{"empty before design", "**Done when:**\n**Design:** d", "", false},
+		{"repeat marker", "**Done when:**\n**Done when:** a\n**Design:** d", "\n**Done when:** a", true},
+		{"empty repeat marker", "**Done when:**\n**Done when:**", "\n**Done when:**", false},
+		{"fenced only", "**Done when:**\n```\n## Notes\n- a\n```", "\n```\n## Notes\n- a\n```", false},
+		{"fenced boundaries", "## Done when\n~~~\n**Design:** d\n## Notes\n~~~\n  - a\n**Other:** b", "\n~~~\n**Design:** d\n## Notes\n~~~\n  - a", true},
+		{"fenced marker", "```\n**Done when:** a\n```", "", false},
+		{"list markers only", "**Done when:**\n-\n1.\n+", "\n-\n1.\n+", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, ok := Section(tc.body, "Done when")
+			if text != tc.text || ok != tc.ok {
+				t.Errorf("Section = (%q, %t), want (%q, %t)", text, ok, tc.text, tc.ok)
+			}
+			if got := HasSection(tc.body, "Done when"); got != tc.ok {
+				t.Errorf("HasSection = %t, want %t", got, tc.ok)
+			}
+		})
+	}
+}
+
 func recurrenceDraft() Draft {
 	return Draft{
 		Text: Text{

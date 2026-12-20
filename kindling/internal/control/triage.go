@@ -467,7 +467,7 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt
 		!slices.Contains([]string{defectNone, defectMerged, defectFailsCheck}, t.Defect)) {
 		return refusal("A split requires a first part with a title, body and defect classification.")
 	}
-	if t.Action == triageSplit && (!hasDoneWhen(t.Body) || doneWhen(t.Body) == doneWhenHeading) {
+	if t.Action == triageSplit && !hasDoneWhen(t.Body) {
 		return refusal("The first part of a split must state a Done when on a line that begins `" + doneWhenHeading + "`.")
 	}
 
