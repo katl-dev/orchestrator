@@ -94,6 +94,22 @@ func (d *diskLayout) trashRoots() [3]string {
 	return [3]string{filepath.Join(d.root, "trash"), cacheTrash, runtimeTrash}
 }
 
+// resolvedTrashRoots defines which trash directories count in disk metrics.
+// Trash accounting adds their bytes and live-owner measurement excludes them.
+func (d *diskLayout) resolvedTrashRoots() []string {
+	var roots []string
+	for _, trash := range d.trashRoots() {
+		if trash == "" {
+			continue
+		}
+		root, err := removalPath(filepath.Dir(trash), filepath.Base(trash))
+		if err == nil {
+			roots = append(roots, root)
+		}
+	}
+	return roots
+}
+
 func validateRemovalPath(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return fmt.Errorf("refusing to remove %q: not a clean absolute path", path)
@@ -449,13 +465,8 @@ func (d *diskLayout) measureTrash(ctx context.Context) {
 		return
 	}
 	var bytes int64
-	for _, trash := range d.trashRoots() {
-		if trash != "" {
-			root, err := removalPath(filepath.Dir(trash), filepath.Base(trash))
-			if err == nil {
-				bytes += allocatedBytes(ctx, root, mountsUnder(table, root), nil, false)
-			}
-		}
+	for _, root := range d.resolvedTrashRoots() {
+		bytes += allocatedBytes(ctx, root, mountsUnder(table, root), nil, false)
 	}
 	pending := d.inPlaceTrash()
 	for path := range pending {
@@ -481,14 +492,8 @@ func (d *diskLayout) measureOwnedDisk(ctx context.Context) (map[string]int64, er
 	}
 	pending := d.inPlaceTrash()
 	excluded := maps.Clone(pending)
-	for _, trash := range d.trashRoots() {
-		if trash == "" {
-			continue
-		}
-		actual, err := removalPath(filepath.Dir(trash), filepath.Base(trash))
-		if err == nil {
-			excluded[actual] = true
-		}
+	for _, root := range d.resolvedTrashRoots() {
+		excluded[root] = true
 	}
 	roots := map[string]string{
 		workItemOwner: filepath.Join(root, filepath.Base(d.workRoot())),
