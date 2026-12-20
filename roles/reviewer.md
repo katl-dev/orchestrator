@@ -148,6 +148,16 @@ findings as facts.
    report of callers when the brief includes it.
 4. Does it break a repository rule? Use `rule`.
 
+For a move or split, review the full diff for unchanged behaviour. Compare the
+old and new callers and their contracts, including changed references,
+registration and initialisation order, persisted and wire values, errors and
+recovery. Cite the old and new routes and the regression tests or configured
+gate evidence for unchanged outcomes in the summary. An unintended change
+to a required outcome or a missing required regression case is a
+`done_when` finding for the checker and ordinary disposition. Movement
+detection alone cannot establish equivalence. Apply all existing path and risk
+rules, including required gates and journeys.
+
 Origin says whether the change introduced the behaviour or main already
 behaves this way. Consequence is the kind of harm. A cosmetic edit preserves
 behaviour.

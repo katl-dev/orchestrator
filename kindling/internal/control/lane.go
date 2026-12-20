@@ -1,9 +1,11 @@
 package control
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // laneEntry is what the merge order needs to know of one open pull request,
@@ -13,9 +15,10 @@ type laneEntry struct {
 	// owned means kindling would merge it itself. A pull request waiting on its
 	// issue's open blockers neither counts nor enters the lane because it cannot
 	// merge until they close.
-	owned  bool
-	inLane bool // eligible for merge ordering, excluding PRs waiting on their issue's open prerequisites
-	behind bool
+	owned   bool
+	inLane  bool // eligible for merge ordering, excluding PRs waiting on their issue's open prerequisites
+	behind  bool
+	overlap spread.OverlapHead
 }
 
 // owned reports whether kindling would merge the open pull request itself:
@@ -62,10 +65,11 @@ func (o observed) laneEntry() (laneEntry, bool) {
 	}
 	owned := o.owned() && !o.waitsOnBlockers()
 	return laneEntry{
-		pr:     o.pr.Number,
-		owned:  owned,
-		inLane: owned && !o.conflict && o.ci != ciFailure && o.approved() && !o.waitsOnBlockers(),
-		behind: o.behind,
+		pr:      o.pr.Number,
+		owned:   owned,
+		inLane:  owned && !o.conflict && o.ci != ciFailure && o.approved() && !o.waitsOnBlockers(),
+		behind:  o.behind,
+		overlap: o.overlap,
 	}, true
 }
 
@@ -165,4 +169,52 @@ func (s *Kindling) requeueCappedLocked() {
 			s.queue.add(n)
 		}
 	}
+}
+
+// preferReadyOverlap derives ordinary readiness and checks previously observed
+// overlaps again before yielding. A stale or failed peer observation cannot
+// defer a write. Resync revisits waiting PRs, and direct merges requeue them.
+func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act action) action {
+	if !mergeReady(act) {
+		return act
+	}
+	subject := o.overlap
+	subject.Ready = subject.Head == o.branchHead
+	// Kindling has no release controller, so only effective p0 applies here.
+	subject.Top = o.p0
+	s.mu.Lock()
+	candidates := map[int]spread.OverlapHead{}
+	for n, entry := range s.lane {
+		if (s.selected == nil || s.selected[n]) && s.running[n] == nil &&
+			subject.OverlapsOlder(entry.overlap) {
+			candidates[n] = entry.overlap
+		}
+	}
+	s.mu.Unlock()
+
+	var peers []spread.OverlapHead
+	for n, old := range candidates {
+		peer, err := s.observe(ctx, n)
+		if err != nil {
+			s.log.Warn("observe ready overlap", "issue", n, "err", err)
+			continue
+		}
+		fresh := peer.overlap
+		if fresh.PR != old.PR || fresh.Head != old.Head || fresh.Base != old.Base ||
+			peer.branchHead != fresh.Head || !s.selects(peer.issue) || !peer.owned() || peer.ledger.raised() {
+			continue
+		}
+		fresh.Ready = mergeReady(derive(peer, s.config().Limits))
+		peers = append(peers, fresh)
+	}
+	if ahead := spread.OlderReadyOverlap(subject, peers, !o.queueConfigured); ahead != 0 {
+		for n, peer := range candidates {
+			if peer.PR == ahead {
+				s.queue.add(n)
+				break
+			}
+		}
+		return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d moves or splits code; waiting for older ready overlapping PR #%d", subject.PR, ahead)}
+	}
+	return act
 }

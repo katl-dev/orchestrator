@@ -586,6 +586,19 @@ After a merge every other pull request is behind the default branch, and each re
 
 `limits.open_prs` caps the open pull requests that kindling would merge itself: at the cap, kindling starts no first implementation for an issue without a pull request, and the issue waits with a reason stating the cap and the count. Planning, triage, work on an issue that has a pull request and a p0 issue are not held. Pull requests waiting on the maintainer or on a linked prerequisite are outside the cap and the merge lane. Zero, the default, is no cap.
 
+### Moves give way to older overlapping pull requests
+
+On both merge paths, before enqueue or direct squash, a ready move, split or
+possible extraction gives way to an older managed ready pull request on the
+same base that changes a file in a source or destination directory, including
+tests. Kindling compares complete changed paths and current heads, and
+rechecks ordinary readiness before waiting. A held, conflicting, unapproved,
+queued, unavailable or stale peer does not hold the move. Direct squash also
+requires the peer to be up to date. Effective p0 work bypasses the preference.
+Kindling has no release path. The shared preference also exempts release-path work.
+Waiting pull requests name the older pull request and are reconsidered on
+resync or after a direct merge. The rebase lane and approval rules still apply.
+
 ### Merging through GitHub's merge queue
 
 Set `merge.queue = true` to send approved or design pull requests with green

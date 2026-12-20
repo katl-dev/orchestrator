@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // observe reads everything derive needs from GitHub and one local issue snapshot.
@@ -314,6 +315,25 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			return o, err
 		}
 	}
+	if pr.State == "open" {
+		facts := o.spreadHead
+		if o.design() || o.spike() {
+			facts, err = s.measureSpread(ctx, o, nil)
+			if err != nil {
+				// These roles do not owe a spread review. Missing
+				// movement facts grant no ordering preference.
+				s.log.Warn("observe movement", "pr", pr.Number, "err", err)
+			}
+		}
+		o.overlap = spread.OverlapHead{
+			PR:       pr.Number,
+			Head:     pr.Head.SHA,
+			Base:     pr.Base.Ref,
+			Changed:  spread.ChangedDirectories(facts.Paths),
+			Movement: facts.Structure.MovementDirectories(),
+			Behind:   o.behind,
+		}
+	}
 	s.observeReady(&o, records.MergeRequests, v.PRComments)
 	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
 	if err != nil {
@@ -326,6 +346,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			return o, err
 		}
 		o.mergeQueue = mq
+		o.overlap.Queued = mq.Queued
 		if o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
 			jobs, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr.Number, mq.Added)
 			if err != nil {
