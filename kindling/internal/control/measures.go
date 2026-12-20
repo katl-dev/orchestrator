@@ -16,7 +16,7 @@ func measure(ledgers map[int]Ledger) Measures {
 	for _, l := range ledgers {
 		m.Cost += l.totalSpend()
 		for _, a := range l.Attempts {
-			if a.Nit || a.Role != config.RoleImplementer {
+			if !a.class().is(kindAuthor) || a.Role != config.RoleImplementer {
 				continue
 			}
 			switch a.Outcome {

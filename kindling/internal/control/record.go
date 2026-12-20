@@ -310,6 +310,55 @@ func (a Attempt) operatorStopped() bool {
 	return a.Outcome == outcomeStopped && a.Need == nil
 }
 
+type attemptKind int
+
+const (
+	kindAuthor attemptKind = iota
+	kindReviewAttempt
+	kindJudge
+	kindMechanical
+	kindNit
+	kindClosureAttempt
+	kindKindling
+	numAttemptKinds
+)
+
+type attemptClass struct {
+	kind            attemptKind
+	operatorStopped bool
+}
+
+// class derives the kind from the ledger's existing fields. Job marks take
+// precedence over the role because they can reuse roles that do other work.
+func (a Attempt) class() attemptClass {
+	c := attemptClass{operatorStopped: a.operatorStopped()}
+	switch {
+	case a.Nit:
+		c.kind = kindNit
+	case !a.ClosureFor.IsZero():
+		c.kind = kindClosureAttempt
+	case a.Role == roleKindling:
+		c.kind = kindKindling
+	case mechanicalRole(a.Role):
+		c.kind = kindMechanical
+	case reviews(a.Role):
+		c.kind = kindReviewAttempt
+	case config.Declared(a.Role).Judges:
+		c.kind = kindJudge
+	default:
+		c.kind = kindAuthor
+	}
+	return c
+}
+
+func (c attemptClass) is(kinds ...attemptKind) bool {
+	return slices.Contains(kinds, c.kind)
+}
+
+func (c attemptClass) active(kinds ...attemptKind) bool {
+	return !c.operatorStopped && c.is(kinds...)
+}
+
 // MetEvidence is the default-branch evidence reported by the attempt.
 type MetEvidence struct {
 	Account   string   `json:"account"`
@@ -514,7 +563,7 @@ func (l Ledger) planApplication(started time.Time) *Attempt {
 	}
 	for i := range l.Attempts {
 		a := &l.Attempts[i]
-		if !a.Nit && a.Role == config.RoleImplementer && a.Outcome == outcomeDone && a.Head != "" && a.PlanStarted.Equal(started) {
+		if a.class().is(kindAuthor) && a.Role == config.RoleImplementer && a.Outcome == outcomeDone && a.Head != "" && a.PlanStarted.Equal(started) {
 			return a
 		}
 	}
@@ -557,7 +606,7 @@ func (l Ledger) triages() int { return l.runsSinceRelease(config.RoleTriager) }
 func (l Ledger) finalLinks() int {
 	n := 0
 	for _, a := range l.triageWindow() {
-		if a.Role == config.RoleTriager && a.Final && a.Outcome == outcomeDone && !a.operatorStopped() &&
+		if a.Role == config.RoleTriager && a.Final && a.Outcome == outcomeDone && a.class().active(kindJudge) &&
 			a.Triage != nil && a.Triage.Action == triageExisting {
 			n++
 		}
@@ -598,7 +647,7 @@ func (l Ledger) splitParts() []int {
 func (l Ledger) runsSinceRelease(role string) int {
 	n := 0
 	for _, a := range l.triageWindow() {
-		if a.Role == role && !a.operatorStopped() {
+		if a.Role == role && a.class().active(kindJudge) {
 			n++
 		}
 	}
@@ -678,7 +727,7 @@ func (l Ledger) sinceRelease() []Attempt {
 func (l Ledger) lastGrant() *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
-		if a.operatorStopped() {
+		if a.class().operatorStopped {
 			continue
 		}
 		switch a.Outcome {
@@ -708,7 +757,7 @@ func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
 		a := &attempts[i]
-		if a.operatorStopped() {
+		if a.class().operatorStopped {
 			continue
 		}
 		if authored(*a, role) || role == config.RolePlanner && (a.Outcome == outcomeReplanned || a.closedMet()) {
@@ -727,7 +776,7 @@ func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 
 func (l Ledger) lastIndex() int {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if !l.Attempts[i].operatorStopped() {
+		if !l.Attempts[i].class().operatorStopped {
 			return i
 		}
 	}
@@ -765,7 +814,7 @@ func (l Ledger) releasedPrerequisite() *Attempt {
 	for i--; i >= 0; i-- {
 		a := &l.Attempts[i]
 		switch {
-		case a.operatorStopped():
+		case a.class().operatorStopped:
 		case a.Outcome == outcomeStopped || a.Outcome == outcomeNotMechanical:
 			if a.prerequisiteStop() {
 				return a
@@ -782,7 +831,8 @@ func (l Ledger) releasedPrerequisite() *Attempt {
 
 func (a *Attempt) prerequisiteStop() bool {
 	return a != nil && (a.Outcome == outcomeStopped || a.Outcome == outcomeNotMechanical) &&
-		!a.Nit && a.ClosureFor.IsZero() && a.Need != nil && a.Need.Kind == needPrerequisite
+		a.class().is(kindAuthor, kindReviewAttempt, kindJudge, kindMechanical, kindKindling) &&
+		a.Need != nil && a.Need.Kind == needPrerequisite
 }
 
 func mechanicalRole(role string) bool {
@@ -797,7 +847,7 @@ func (l Ledger) linkedStops(role string) int {
 	attempts := l.sinceRelease()
 	for i := range attempts {
 		a := &attempts[i]
-		if a.operatorStopped() {
+		if a.class().operatorStopped {
 			continue
 		}
 		if a.Outcome == outcomeLinked && previous.prerequisiteStop() && previous.Role == role {
@@ -838,13 +888,14 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 	cur := l.current()
 	onlyArchRefusals = true
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Nit || cur[i].operatorStopped() || config.Declared(cur[i].Role).FailuresExempt {
+		if !cur[i].class().active(kindAuthor, kindReviewAttempt, kindJudge, kindMechanical, kindClosureAttempt, kindKindling) ||
+			config.Declared(cur[i].Role).FailuresExempt {
 			continue
 		}
 		// The finder completed its turn. The checker directly after it
 		// accounts for the failed review, including when startup abandons
 		// both checkpoints from one verification.
-		if a := cur[i]; reviews(a.Role) && i+1 < len(cur) {
+		if a := cur[i]; a.class().is(kindReviewAttempt) && i+1 < len(cur) {
 			checker := cur[i+1]
 			if checker.Role == config.RoleChecker && checker.Head == a.Head && checker.PlanStarted.Equal(a.PlanStarted) &&
 				(a.Outcome == outcomeFailed && a.Detail == checkerFailedDetail ||
@@ -903,7 +954,7 @@ func (l Ledger) trailingPushFailures() int {
 	n := 0
 	for i := len(cur) - 1; i >= 0; i-- {
 		a := cur[i]
-		if a.Nit {
+		if !a.class().is(kindAuthor, kindReviewAttempt, kindJudge, kindMechanical, kindClosureAttempt, kindKindling) {
 			continue
 		}
 		switch a.Outcome {
@@ -928,7 +979,7 @@ const roleArchitect = "architect"
 // were once recorded as the implementer's, and the planner's as the architect's,
 // so those entries still count.
 func authored(a Attempt, role string) bool {
-	if a.Nit || !a.ClosureFor.IsZero() {
+	if !a.class().is(kindAuthor, kindMechanical) {
 		return false
 	}
 	return a.Role == role ||
@@ -948,7 +999,7 @@ func (l Ledger) spentAttempts(role string) int {
 func countAttempts(attempts []Attempt, role string) int {
 	n := 0
 	for _, a := range attempts {
-		if authored(a, role) && !a.operatorStopped() {
+		if authored(a, role) && !a.class().operatorStopped {
 			n++
 		}
 	}
@@ -961,7 +1012,7 @@ func (l Ledger) sincePlan(planStarted time.Time, match func(Attempt) bool) int {
 	current := l.current()
 	if planStarted.IsZero() {
 		for i := len(current) - 1; i >= 0; i-- {
-			if authored(current[i], config.RolePlanner) && !current[i].operatorStopped() {
+			if authored(current[i], config.RolePlanner) && !current[i].class().operatorStopped {
 				current = current[i+1:]
 				break
 			}
@@ -982,7 +1033,7 @@ func (l Ledger) rejections(planStarted time.Time, author string) (count int, lat
 		if authored(a, author) && a.Outcome == outcomeDone && a.Head != "" {
 			answered = true
 		}
-		if !reviews(a.Role) || a.Plan || (a.Outcome != outcomeChanges && a.Outcome != outcomeDesign) {
+		if !a.class().active(kindReviewAttempt) || a.Plan || (a.Outcome != outcomeChanges && a.Outcome != outcomeDesign) {
 			return false
 		}
 		counted := answered
@@ -1001,7 +1052,7 @@ func reviews(role string) bool {
 // stuck and did not produce a head that passed the checks.
 func (l Ledger) fixerFailed(head string) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleFixer && a.From == head && a.Outcome != outcomeDone && !a.operatorStopped() {
+		if a.Role == config.RoleFixer && a.From == head && a.Outcome != outcomeDone && a.class().active(kindMechanical) {
 			return true
 		}
 	}
@@ -1012,7 +1063,7 @@ func (l Ledger) fixerFailed(head string) bool {
 // produce a head that passed the checks.
 func (l Ledger) resolverGaveUp(head string) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleResolver && a.From == head && a.Outcome != outcomeDone && !a.operatorStopped() {
+		if a.Role == config.RoleResolver && a.From == head && a.Outcome != outcomeDone && a.class().active(kindMechanical) {
 			return true
 		}
 	}
@@ -1048,7 +1099,7 @@ func (l Ledger) lastDesigned() *Attempt {
 // it.
 func (l Ledger) followUpAttempts() []Attempt {
 	pushed := func(a Attempt, role string) bool {
-		return !a.Nit && a.Role == role && a.Outcome == outcomeDone && a.Head != ""
+		return a.class().is(kindAuthor, kindMechanical) && a.Role == role && a.Outcome == outcomeDone && a.Head != ""
 	}
 	start := -1
 	for i := len(l.Attempts) - 1; i >= 0 && start < 0; i-- {
@@ -1076,7 +1127,7 @@ func (l Ledger) lastAuthor(role string) *Attempt {
 
 func lastAuthorIn(attempts []Attempt, role string) *Attempt {
 	for i := len(attempts) - 1; i >= 0; i-- {
-		if authored(attempts[i], role) && !attempts[i].operatorStopped() {
+		if authored(attempts[i], role) && !attempts[i].class().operatorStopped {
 			return &attempts[i]
 		}
 	}
@@ -1093,7 +1144,7 @@ func (a Attempt) rewrote() bool {
 // nitDelivery returns the nit delivery whose approved start head can be restored.
 func (l Ledger) nitDelivery(head string) *Attempt {
 	for _, a := range slices.Backward(l.Attempts) {
-		if a.Nit && a.Outcome == outcomeDone && a.Head == head && a.From != "" {
+		if a.class().is(kindNit) && a.Outcome == outcomeDone && a.Head == head && a.From != "" {
 			return &a
 		}
 	}
@@ -1136,7 +1187,7 @@ func (l Ledger) keptChange(head, scouted string) bool {
 			holds = true
 		}
 		if a.rewrote() && a.From != head {
-			if a.Outcome != outcomeRebased && !a.Nit && !holds {
+			if a.Outcome != outcomeRebased && !a.class().is(kindNit) && !holds {
 				return false
 			}
 			head, holds = a.From, false
@@ -1160,7 +1211,7 @@ func (l Ledger) recheckRefused(head string, planStarted time.Time) bool {
 }
 
 func (a Attempt) refusedRecheck() bool {
-	return a.Role == config.RoleRechecker && a.Outcome != outcomeHolds && !a.operatorStopped()
+	return a.Role == config.RoleRechecker && a.Outcome != outcomeHolds && a.class().active(kindJudge)
 }
 
 // author returns the authoring attempt for open-PR plan and review logic.
@@ -1223,7 +1274,7 @@ func (l Ledger) writer(head string) *string {
 // lastProfile returns the profile of the role's latest attempt, or empty.
 func (l Ledger) lastProfile(role string) string {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if l.Attempts[i].Role == role && !l.Attempts[i].operatorStopped() {
+		if l.Attempts[i].Role == role && !l.Attempts[i].class().operatorStopped {
 			return l.Attempts[i].Profile
 		}
 	}
@@ -1263,7 +1314,7 @@ func renderLedger(l Ledger) string {
 		if a.Plan {
 			role += " (plan)"
 		}
-		if a.Nit {
+		if a.class().is(kindNit) {
 			role += " (nits)"
 		}
 		need := ""
