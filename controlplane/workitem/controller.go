@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -33,6 +32,15 @@ type issueSource interface {
 	KnownIssue(context.Context, int) (github.Issue, error)
 	RefreshIssue(context.Context, int) (github.Issue, error)
 	InvalidateIssue(int)
+}
+
+// cachedIssue avoids fetching historical closed issues individually. Once
+// closure has been observed, resync and webhooks surface any reopen.
+func (item itemRecord) cachedIssue(ctx context.Context, source issueSource) (github.Issue, error) {
+	if item.ClosedObserved {
+		return source.KnownIssue(ctx, item.Issue)
+	}
+	return source.Issue(ctx, item.Issue)
 }
 
 type repository interface {
@@ -225,7 +233,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		// After confirming closure, rely on the repository resync or an issue
 		// webhook to surface a reopen. A cold cache or an evicted closed issue
 		// needs no individual lookup. Attempts still need settlement.
-		issue, err := r.issues.KnownIssue(ctx, item.Issue)
+		issue, err := item.cachedIssue(ctx, r.issues)
 		if errors.Is(err, github.ErrNotFound) || err == nil && issue.State == "CLOSED" {
 			f.IssueClosed = true
 			return f, nil
@@ -292,8 +300,8 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	for label := range snapshot.Labels {
 		f.Hold = f.Hold || isActionNeeded(label)
-		f.Risky = f.Risky || riskLabel != "" && strings.EqualFold(riskLabel, label)
 	}
+	f.Risky = hasRiskLabel(snapshot, riskLabel)
 	if f.IssueClosed {
 		return f, nil
 	}
