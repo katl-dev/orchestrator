@@ -390,7 +390,7 @@ func renderScoutReport(report scoutReport) string {
 func renderArchitecture(a Attempt) string {
 	if a.archRefused() || len(a.SpreadCandidates) > 0 && !a.archJudgment() && a.Outcome != outcomeMore {
 		next := "The head goes to the correctness review without it."
-		if len(a.SpreadCandidates) > 0 && a.Candidates > 0 {
+		if a.mixedArchReview() {
 			next = "The repeated edits remain unjudged. The scout's duplicate candidates retain their normal review policy."
 		}
 		return neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. %s\n", shortSHA(a.Head), a.Role, a.Detail, next))

@@ -256,6 +256,40 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 	}
 }
 
+// Reject a failed review comment and refusal streak that disagree about mixed
+// attempts, or a duplicate-only failure counted as a spread-only refusal.
+func TestMixedArchReviewAgreement(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		spreadCandidates []spread.Candidate
+		candidates       int
+		onlyArchRefusals bool
+	}{
+		{"spread-only", []spread.Candidate{{ID: "repeated"}}, 0, true},
+		{"mixed", []spread.Candidate{{ID: "repeated"}}, 1, false},
+		{"duplicate-only", nil, 1, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := Attempt{
+				Role: config.RoleArchitecture, Outcome: outcomeTimeout,
+				Candidates: tt.candidates, SpreadCandidates: tt.spreadCandidates,
+			}
+			l := Ledger{Attempts: []Attempt{a}}
+			n, onlyArchRefusals := l.trailingHarnessFailures()
+			if n != 1 || onlyArchRefusals != tt.onlyArchRefusals {
+				t.Errorf("trailingHarnessFailures() = (%d, %t), want (1, %t)", n, onlyArchRefusals, tt.onlyArchRefusals)
+			}
+			if len(a.SpreadCandidates) > 0 {
+				comment := renderArchitecture(a)
+				retainsPolicy := strings.Contains(comment, "retain their normal review policy")
+				if retainsPolicy != !tt.onlyArchRefusals || retainsPolicy == onlyArchRefusals {
+					t.Errorf("comment %q disagrees with expected refusal streak %t or actual streak %t", comment, tt.onlyArchRefusals, onlyArchRefusals)
+				}
+			}
+		})
+	}
+}
+
 // Reject filing judgments eagerly, filing a removed edit, losing the standing
 // issue on an intake match, or filing a second issue after a repeated merge.
 func TestSpreadFilesAtMerge(t *testing.T) {

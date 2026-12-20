@@ -924,13 +924,20 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 		}
 		n++
 		// A mixed review still uses the duplicate review's harness-failure policy.
-		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0 && cur[i].Candidates == 0)
+		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0 && !cur[i].mixedArchReview())
 	}
 	return n, n > 0 && onlyArchRefusals
 }
 
 func (a Attempt) archRefused() bool {
 	return a.Refused && (a.Role == config.RoleScout || a.Role == config.RoleArchitecture)
+}
+
+// mixedArchReview reports whether the attempt carries both repeated edits and
+// scout duplicate candidates. Unlike a spread-only failure, a mixed failure
+// leaves the duplicate candidates under their normal review and harness-failure policy.
+func (a Attempt) mixedArchReview() bool {
+	return len(a.SpreadCandidates) > 0 && a.Candidates > 0
 }
 
 // archRefusals counts refused architectural judge attempts for the kept change
