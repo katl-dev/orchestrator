@@ -74,7 +74,7 @@ type fakeRepository struct {
 	prCreates, prEdits              int
 	hideBranchPRs                   bool
 	hideBranchPRNumber              int
-	skipPullRequestEdit             bool
+	normalizePullRequestTitle       bool
 	createPullRequestErr            error
 	editPullRequestErr              error
 	afterCreatePullRequest          func()
@@ -147,6 +147,9 @@ func (g *fakeRepository) CreatePullRequest(_ context.Context, base, head, title,
 		}
 	}
 	number := 100 + g.prCreates
+	if g.normalizePullRequestTitle {
+		title = strings.ToUpper(title)
+	}
 	g.prs = append(g.prs, github.PR{
 		Number: number, State: "OPEN", BaseRef: base, HeadRef: head, HeadOID: g.branch,
 		Title: title, Body: body, Author: github.Actor{ID: botAccount},
@@ -164,9 +167,10 @@ func (g *fakeRepository) EditPullRequest(_ context.Context, number int, title, b
 	g.prEdits++
 	for i := range g.prs {
 		if g.prs[i].Number == number {
-			if !g.skipPullRequestEdit {
-				g.prs[i].Title, g.prs[i].Body = title, body
+			if g.normalizePullRequestTitle {
+				title = strings.ToUpper(title)
 			}
+			g.prs[i].Title, g.prs[i].Body = title, body
 			return g.editPullRequestErr
 		}
 	}

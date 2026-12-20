@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -16,34 +17,34 @@ import (
 
 const pullRequestKind = "pull-request"
 
-// publishDelivery reports whether the attempt can settle.
-func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, issue int, attempt controlplane.AttemptRecord) (bool, error) {
+// publishDelivery reports whether the attempt can settle and when to retry if pending.
+func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, issue int, attempt controlplane.AttemptRecord) (bool, time.Duration, error) {
 	pushes, err := r.store.Pushes(ctx, attempt.ID)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	moved := false
 	for _, push := range pushes {
 		if push.Kind == controlplane.PushPassing && push.Outcome == controlplane.PushPending {
-			return false, nil
+			return false, 0, nil
 		}
 		moved = moved || push.Outcome == controlplane.PushMoved
 	}
 	if !moved {
-		return true, nil
+		return true, 0, nil
 	}
 
 	message, err := deliveryMessage(attempt)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	row, err := r.store.Get(ctx, key)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	var item itemRecord
 	if err := json.Unmarshal(row.Data, &item); err != nil {
-		return false, fmt.Errorf("read WorkItem %s for pull request publication: %w", key.ID, err)
+		return false, 0, fmt.Errorf("read WorkItem %s for pull request publication: %w", key.ID, err)
 	}
 	markerKey := attemptKey(issue, attempt.ID)
 	open := item.Opens[attempt.ID]
@@ -58,7 +59,7 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		}
 		pr, err = r.openAppPullRequest(ctx, item, pendingKey)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
 		if pr.Number != 0 {
 			markerKey = existingPullRequestKey(item, pr, markerKey)
@@ -70,35 +71,33 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		issues.Marker(issues.ToolPrefix, pullRequestKind, markerKey))
 	number := pr.Number
 	if number == 0 {
-		number, err = r.createPullRequest(ctx, key, row, item, attempt.ID, markerKey, title, body)
+		var after time.Duration
+		number, after, err = r.createPullRequest(ctx, key, row, item, attempt.ID, markerKey, title, body)
 		if err != nil || number == 0 {
-			return false, err
+			return false, after, err
 		}
 		// The checkpoint identifies the object, but says nothing about its
 		// current title or body. Confirm them even after a recovered create.
 		pr, err = r.issues.RefreshPR(ctx, number)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
-	}
-	if pr.Title != title || pr.Body != body {
+	} else if pr.Title != title || pr.Body != body {
 		// A fresh branch read detects an edit whose response was lost.
 		if err := r.repo.EditPullRequest(ctx, number, title, body); err != nil {
-			return false, fmt.Errorf("edit pull request #%d: %w", number, err)
+			return false, 0, fmt.Errorf("edit pull request #%d: %w", number, err)
 		}
 		// A successful PATCH alone is insufficient evidence of the text.
 		// Read the same PR live before acknowledging the delivery.
-		updated, err := r.issues.RefreshPR(ctx, number)
+		pr, err = r.issues.RefreshPR(ctx, number)
 		if err != nil {
-			return false, err
-		}
-		if updated.Title != title || updated.Body != body {
-			return false, nil
+			return false, 0, err
 		}
 	}
 	// Creation has its own durable checkpoint before recording text or settling.
-	err = RecordPullRequestText(ctx, r.store, issue, number, title, body)
-	return err == nil, err
+	// Record the stored text and settle even if GitHub normalized the write.
+	err = RecordPullRequestText(ctx, r.store, issue, number, pr.Title, pr.Body)
+	return err == nil, 0, err
 }
 
 func deliveryMessage(attempt controlplane.AttemptRecord) (field.CommitMessage, error) {
@@ -188,7 +187,7 @@ func existingPullRequestKey(item itemRecord, pr github.PR, fallback string) stri
 	return fallback
 }
 
-func (r reconciler) createPullRequest(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, attempt, markerKey, title, body string) (int, error) {
+func (r reconciler) createPullRequest(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, attempt, markerKey, title, body string) (int, time.Duration, error) {
 	if item.Opens == nil {
 		item.Opens = make(map[string]github.KeyedCreate)
 	}
@@ -220,7 +219,7 @@ func (r reconciler) createPullRequest(ctx context.Context, key controlplane.Key,
 		},
 	})
 	if err != nil || !progress.Done {
-		return 0, err
+		return 0, progress.After, err
 	}
-	return int(open.ObjectID), nil
+	return int(open.ObjectID), 0, nil
 }

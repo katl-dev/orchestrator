@@ -365,6 +365,10 @@ func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
 			if err != nil || message.Subject() != "Fix the input" || message.Body() != tc.body {
 				t.Fatalf("publication message = %q / %q, error %v", message.Subject(), message.Body(), err)
 			}
+			for _, title := range []string{" Fix the input", "Fix the input ", "Fix the input\u00a0"} {
+				result := strings.Replace(tc.result, "Fix the input", title, 1)
+				assertProblems(t, role.Validate([]byte(result), Context{}), "commit.subject")
+			}
 		})
 	}
 }

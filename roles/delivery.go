@@ -19,8 +19,12 @@ func (t *Template) PullRequestMessage(result []byte) (field.CommitMessage, error
 func pullRequestMessage(role string, doc document) (field.CommitMessage, error) {
 	commit, _ := doc["commit"].(document)
 	subject, _ := commit["subject"].(string)
-	if strings.TrimSpace(subject) == "" {
+	trimmed := strings.TrimSpace(subject)
+	if trimmed == "" {
 		return field.CommitMessage{}, &Invalid{Problems: []Problem{{Path: "commit.subject", Message: "pull request title must not be blank"}}}
+	}
+	if trimmed != subject {
+		return field.CommitMessage{}, &Invalid{Problems: []Problem{{Path: "commit.subject", Message: "pull request title must not have leading or trailing whitespace"}}}
 	}
 	body, _ := commit["body"].(string)
 	path := "commit"

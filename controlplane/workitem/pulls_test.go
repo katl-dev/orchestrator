@@ -226,7 +226,7 @@ func TestWorkItemPublishesToKnownPullRequestWhileListingLags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, err := f.publishDelivery(t.Context(), f.key, issueNumber, attempt); err != nil || !ready {
+	if ready, _, err := f.publishDelivery(t.Context(), f.key, issueNumber, attempt); err != nil || !ready {
 		t.Fatalf("publish = %t, %v", ready, err)
 	}
 	f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
@@ -277,9 +277,9 @@ func TestWorkItemEditsDeliveryInPlace(t *testing.T) {
 	}
 }
 
-// An acknowledged PATCH whose read-back differs must leave the delivery
-// pending and retain the earlier recorded text.
-func TestWorkItemConfirmsPullRequestEditBeforeSettlement(t *testing.T) {
+// Comparing the read-back to the desired text on every pass would keep
+// editing a normalized title and never settle the delivery.
+func TestWorkItemSettlesNormalizedPullRequestEdit(t *testing.T) {
 	f := setup(t)
 	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
 	f.pass()
@@ -287,29 +287,22 @@ func TestWorkItemConfirmsPullRequestEditBeforeSettlement(t *testing.T) {
 	const summary = "Handle the empty input too."
 	result := implementerResult(summary, deliveryRisk)
 	id := f.endDelivery(implementer, result, controlplane.PushMoved)
-	f.repo.skipPullRequestEdit = true
-	f.pass()
-	f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
-	if f.repo.prEdits != 1 || f.publishedPR() != original {
-		t.Fatalf("unconfirmed edit recorded text: %+v", f.publishedPR())
-	}
-
-	restartController(f)
-	f.repo.skipPullRequestEdit = false
+	f.repo.normalizePullRequestTitle = true
 	f.pass()
 	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
-	want := queue.Text{PR: original.PR, Title: original.Title, Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
-	if f.publishedPR() != want || f.repo.prs[0].Body != want.Body || f.repo.prEdits != 2 {
-		t.Fatalf("published = %+v, want %+v after two edit calls (got %d)", f.publishedPR(), want, f.repo.prEdits)
+	want := queue.Text{PR: original.PR, Title: strings.ToUpper(original.Title), Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
+	if f.publishedPR() != want || f.repo.prs[0].Body != want.Body || f.repo.prEdits != 1 {
+		t.Fatalf("published = %+v, want %+v after one edit call (got %d)", f.publishedPR(), want, f.repo.prEdits)
 	}
+	restartController(f)
 	f.pass()
-	if f.repo.prCreates != 1 || f.repo.prEdits != 2 {
-		t.Fatal("replayed confirmed edit")
+	if f.repo.prCreates != 1 || f.repo.prEdits != 1 {
+		t.Fatal("replayed normalized edit")
 	}
 }
 
-func TestWorkItemRejectsBlankPullRequestTitle(t *testing.T) {
-	for _, title := range []string{"", "   "} {
+func TestWorkItemRejectsInvalidPullRequestTitle(t *testing.T) {
+	for _, title := range []string{"", "   ", " " + deliveryTitle, deliveryTitle + " "} {
 		t.Run(fmt.Sprintf("%q", title), func(t *testing.T) {
 			f := setup(t)
 			if title != "" {
@@ -320,7 +313,7 @@ func TestWorkItemRejectsBlankPullRequestTitle(t *testing.T) {
 			f.pass()
 			f.deliveryState(id, measures.StateSettled, measures.OutcomeFailed)
 			if f.repo.prCreates != 0 || f.repo.prEdits != 0 || f.publishedPR() != (queue.Text{}) {
-				t.Fatal("published a blank title")
+				t.Fatal("published an invalid title")
 			}
 		})
 	}
@@ -375,7 +368,10 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 			} else {
 				f.repo.createPullRequestErr = context.DeadlineExceeded
 			}
-			f.pass()
+			delay, err := f.reconcile(t.Context(), f.key)
+			if err != nil {
+				t.Fatal(err)
+			}
 			_, item := f.phase(AtWork)
 			open := item.Opens[id]
 			if open.IntentAt.IsZero() || open.ObjectID != 0 || open.Unknown == tc.loseCheckpoint || f.publishedPR() != (queue.Text{}) {
@@ -384,9 +380,25 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
 			if tc.loseCheckpoint {
 				restartController(f)
-				f.pass()
+				delay, err = f.reconcile(t.Context(), f.key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, item = f.phase(AtWork)
+				open = item.Opens[id]
 			}
-			f.now = f.now.Add(time.Minute)
+			if delay != open.NextAt.Sub(f.now) || delay < 8*time.Second || delay > 10*time.Second {
+				t.Fatalf("recovery delay = %v, next lookup at %v (now %v)", delay, open.NextAt, f.now)
+			}
+			// A wakeup before the lookup is due must retain the scheduled time.
+			f.now = f.now.Add(delay / 2)
+			restartController(f)
+			remaining, err := f.reconcile(t.Context(), f.key)
+			if err != nil || remaining != open.NextAt.Sub(f.now) {
+				t.Fatalf("early wakeup delay = %v, want %v (error %v)", remaining, open.NextAt.Sub(f.now), err)
+			}
+			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+			f.now = f.now.Add(remaining)
 			f.pass()
 			_, item = f.phase(AtWork)
 			if f.repo.prCreates != 1 || f.repo.prEdits != 0 ||
@@ -400,16 +412,14 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 }
 
 // Neither a POST response nor a lookup by marker proves the title and body.
+// A normalized create must record the live text without another write.
 func TestWorkItemConfirmsCreatedPullRequestText(t *testing.T) {
 	for _, lostResponse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("lost response %t", lostResponse), func(t *testing.T) {
 			f := setup(t)
 			restartController(f)
 			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
-			f.repo.afterCreatePullRequest = func() {
-				f.repo.prs[0].Title = "Changed title"
-			}
-			f.repo.skipPullRequestEdit = true
+			f.repo.normalizePullRequestTitle = true
 			if lostResponse {
 				f.repo.createPullRequestErr = context.DeadlineExceeded
 			}
@@ -420,20 +430,16 @@ func TestWorkItemConfirmsCreatedPullRequestText(t *testing.T) {
 				f.pass()
 			}
 			_, item := f.phase(AtWork)
-			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
-			if item.Opens[id].ObjectID != int64(f.repo.prs[0].Number) || f.publishedPR() != (queue.Text{}) ||
-				f.repo.prCreates != 1 || f.repo.prEdits != 1 {
-				t.Fatalf("unconfirmed create: checkpoint %+v, published %+v, %d creates, %d edits",
-					item.Opens[id], f.publishedPR(), f.repo.prCreates, f.repo.prEdits)
-			}
-			f.repo.skipPullRequestEdit = false
-			restartController(f)
-			f.pass()
 			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
 			pr := f.repo.prs[0]
-			if f.publishedPR() != (queue.Text{PR: pr.Number, Title: pr.Title, Body: pr.Body}) || pr.Title != deliveryTitle ||
-				f.repo.prCreates != 1 || f.repo.prEdits != 2 {
+			if item.Opens[id].ObjectID != int64(pr.Number) || f.publishedPR() != (queue.Text{PR: pr.Number, Title: pr.Title, Body: pr.Body}) || pr.Title != strings.ToUpper(deliveryTitle) ||
+				f.repo.prCreates != 1 || f.repo.prEdits != 0 {
 				t.Fatalf("confirmed create: published %+v, PR %+v, %d creates, %d edits", f.publishedPR(), pr, f.repo.prCreates, f.repo.prEdits)
+			}
+			restartController(f)
+			f.pass()
+			if f.repo.prCreates != 1 || f.repo.prEdits != 0 {
+				t.Fatal("replayed normalized create")
 			}
 		})
 	}

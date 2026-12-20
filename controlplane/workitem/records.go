@@ -84,7 +84,7 @@ func BranchIssue(branch string) (int, bool) {
 	return n, err == nil && n > 0 && Branch(n) == branch
 }
 
-// RecordPullRequestText records the validated text published on a WorkItem's PR.
+// RecordPullRequestText records the observed text published on a WorkItem's PR.
 func RecordPullRequestText(ctx context.Context, store *controlplane.Store, issue, pr int, title, body string) error {
 	if issue <= 0 || pr <= 0 {
 		return fmt.Errorf("invalid issue or pull request number")
@@ -114,7 +114,7 @@ func RecordPullRequestText(ctx context.Context, store *controlplane.Store, issue
 	return err
 }
 
-// PullRequestText reads the validated text from a WorkItem snapshot.
+// PullRequestText reads the published text from a WorkItem snapshot.
 func PullRequestText(row controlplane.Resource) (queue.Text, error) {
 	var item itemRecord
 	if err := json.Unmarshal(row.Data, &item); err != nil {

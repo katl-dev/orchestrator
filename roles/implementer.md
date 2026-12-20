@@ -37,7 +37,7 @@ name = "commit"
 type = "Commit message"
 when = { status = ["done"] }
 doc = '''
-The message for the checked commit. The subject is also the pull request title. It must contain non-whitespace text, be imperative, and have no issue number or prefix. The body is prose paragraphs explaining why, without hard line breaks; the runner wraps it and adds its trailers.
+The message for the checked commit. The subject is also the pull request title. It must contain non-whitespace text, have no leading or trailing whitespace, be imperative, and have no issue number or prefix. The body is prose paragraphs explaining why, without hard line breaks; the runner wraps it and adds its trailers.
 In both fields omit mentions, cross-repository shorthand such as `owner/repo#12`, HTML comment openers (`<!--`), and closing keywords followed by references, including `Fixes #12`, `Resolves GH-12`, and `Closes` followed by a GitHub issue or pull request URL.
 Omit `Co-authored-by`, `skip-checks`, `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, and `[actions skip]` anywhere in either field, regardless of case.
 In the body's last paragraph omit any line matching `^[A-Za-z0-9-]+[ \t]*:`.

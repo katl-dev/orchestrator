@@ -455,7 +455,7 @@ func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, iss
 				err = RecordPlan(ctx, r.store, issue, plan)
 			}
 		case implementer, debugger:
-			ready, err = r.publishDelivery(ctx, key, issue, attempt)
+			ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
 		}
 		var invalid *roles.Invalid
 		switch {
@@ -471,7 +471,7 @@ func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, iss
 		case err != nil:
 			return 0, err
 		case !ready:
-			return 0, nil
+			return after, nil
 		}
 	}
 	_, err := r.store.SettleApplied(ctx, attempt.ID)
