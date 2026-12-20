@@ -6,29 +6,15 @@ import (
 	"context"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
-	"github.com/katl-dev/orchestrator/internal/runnerclient"
 	"github.com/katl-dev/orchestrator/internal/runnercmd"
-	"github.com/katl-dev/orchestrator/runner"
-	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 func main() {
 	args := os.Args[1:]
-	if filepath.Base(os.Args[0]) == sandboxlayout.WorldCommand {
-		os.Exit(runnerclient.World(args, os.Stdin, os.Stdout, os.Stderr))
-	}
-	// The sandbox's request client runs under its own name or as the request subcommand.
-	if filepath.Base(os.Args[0]) == "request" {
-		os.Exit(runner.Request(context.Background(), args, os.Getenv, os.Stdout))
-	}
-	if len(args) != 0 && args[0] == sandboxlayout.WorldCommand {
-		os.Exit(runnerclient.World(args[1:], os.Stdin, os.Stdout, os.Stderr))
-	}
-	if len(args) > 0 && args[0] == "request" {
-		os.Exit(runner.Request(context.Background(), args[1:], os.Getenv, os.Stdout))
+	if code, handled := runnercmd.Helper(os.Args[0], args, os.Stdin, os.Stdout, os.Stderr); handled {
+		os.Exit(code)
 	}
 	ctx := context.Background()
 	stop := func() {}
