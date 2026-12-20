@@ -622,8 +622,8 @@ func TestWorkItemMaintainerStop(t *testing.T) {
 	}
 }
 
-// A retry handover still grants an author, and the review phase by itself
-// does not dispatch the stopped-attempt triager.
+// A retry handover still grants an author, and an unplanned review stop
+// grants a planner.
 func TestWorkItemTriageScope(t *testing.T) {
 	t.Run("retry", func(t *testing.T) {
 		f := setup(t)
@@ -636,14 +636,226 @@ func TestWorkItemTriageScope(t *testing.T) {
 	})
 	t.Run("review verdict", func(t *testing.T) {
 		f := setup(t)
-		f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head"}}
-		if err := RecordReview(t.Context(), f.store, issueNumber, 1, "head", review.Design); err != nil {
-			t.Fatal(err)
-		}
+		generation := f.reviewStopFixture(false, review.Design)
 		f.pass()
-		f.phase(ToTriage)
-		f.noGrant()
+		f.phase(ToPlan)
+		f.grant(planner, generation+1)
 	})
+}
+
+// Record a settled reviewer in the store, as the review controller would.
+func (f *fixture) recordReviewVerdict(verdict review.Verdict) int64 {
+	f.t.Helper()
+	ctx := f.t.Context()
+	a, err := f.store.GrantAttempt(ctx, controlplane.Grant{WorkItem: f.key.ID, Role: "reviewer"})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	result := harnessResult(f.t, `{"findings":["Recorded review evidence"]}`)
+	if _, ok, err := f.store.EndAttempt(ctx, a.ID, *result); err != nil || !ok {
+		f.t.Fatalf("review result accepted = %v, error = %v", ok, err)
+	}
+	if ok, err := f.store.SettleApplied(ctx, a.ID); err != nil || !ok {
+		f.t.Fatalf("review settled = %v, error = %v", ok, err)
+	}
+	if err := RecordReview(ctx, f.store, issueNumber, a.Generation, "head", verdict); err != nil {
+		f.t.Fatal(err)
+	}
+	return a.Generation
+}
+
+// A rejection after an author answers on the unchanged head still counts.
+func (f *fixture) reviewStopFixture(planned bool, verdict review.Verdict) int64 {
+	f.t.Helper()
+	if planned {
+		f.planFirst()
+		a := f.grant(implementer, 2)
+		f.sync(reportStop(f.t, a, "handover", "retry"))
+		f.pass()
+	} else {
+		f.settleHistoricalStop(implementer, "handover", "retry", nil)
+	}
+	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
+	generation := f.recordReviewVerdict(verdict)
+	if verdict == review.Changes {
+		for range 2 {
+			f.pass()
+			f.phase(ToFix)
+			a := f.grant(implementer, generation+1)
+			f.sync(reportStop(f.t, a, "handover", "retry"))
+			f.pass()
+			generation = f.recordReviewVerdict(verdict)
+		}
+	}
+	return generation
+}
+
+// A planned issue must grant exactly one triager for rule 14, including
+// across restarts and after the decision is durable.
+func TestWorkItemReviewStopTriagesOnce(t *testing.T) {
+	for _, verdict := range []review.Verdict{review.Changes, review.Design} {
+		t.Run(string(verdict), func(t *testing.T) {
+			f := setup(t, "[work]\nreview_rounds = 3\n")
+			generation := f.reviewStopFixture(true, verdict)
+			f.pass()
+			f.phase(ToTriage)
+			g := f.grant(triager, generation+1)
+			a, err := f.store.Attempt(t.Context(), g.ID)
+			if err != nil || a.BriefPR != 42 || a.BriefPRHead != "head" || g.StartHead != defaultHead {
+				t.Fatalf("triage grant = %+v, attempt = %+v, error = %v", g, a, err)
+			}
+			why := "returned `design`"
+			if verdict == review.Changes {
+				why = "reached 3 rejecting reviews"
+			}
+			for _, want := range []string{"## Review stop", why, "Open pull request #42", "Head `head`", "Recorded review evidence"} {
+				if !strings.Contains(g.Brief, want) {
+					t.Errorf("triage brief missing %q: %s", want, g.Brief)
+				}
+			}
+			if strings.Contains(g.Brief, "## Typed need") {
+				t.Fatalf("review stop has a typed need: %s", g.Brief)
+			}
+			f.restart()
+			f.pass()
+			f.phase(AtWork)
+			f.noGrant()
+			if _, err := f.leases.RecordRoundFiles(t.Context(), "worker", g.ID, g.Generation, 1,
+				map[string][]byte{"replacement.md": []byte(replacementText)}); err != nil {
+				t.Fatal(err)
+			}
+			result := harnessResult(t, strings.Replace(redoDecision, `"pr_disposition":null`, `"pr_disposition":"keep"`, 1))
+			f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: result})
+			f.pass()
+			f.noGrant()
+			f.pass()
+			f.restart()
+			for range 3 {
+				f.pass()
+				f.noGrant()
+				_, item := f.phase(ToTriage)
+				if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != g.Generation {
+					t.Fatalf("review stop decision = %+v", item.TriageDecisions)
+				}
+			}
+			f.requireAttempts(int(g.Generation))
+		})
+	}
+}
+
+// Reject replanning twice and skipping the first author on the kept PR,
+// including when the design verdict remains on the unchanged head.
+func TestWorkItemUnplannedReviewStopPlansFirst(t *testing.T) {
+	for _, verdict := range []review.Verdict{review.Changes, review.Design} {
+		t.Run(string(verdict), func(t *testing.T) {
+			f := setup(t, "[work]\nreview_rounds = 3\n")
+			generation := f.reviewStopFixture(false, verdict)
+			f.pass()
+			f.phase(ToPlan)
+			p := f.grant(planner, generation+1)
+			if p.StartHead != defaultHead || !strings.Contains(p.Brief, "Pull request #42") ||
+				!strings.Contains(p.Brief, "Recorded review evidence") {
+				t.Fatalf("planner grant = %+v", p)
+			}
+			f.uploadPlan(p, planText)
+			f.sync(controlplane.AttemptReport{ID: p.ID, Generation: p.Generation, Result: harnessResult(t, planResult)})
+			f.pass()
+			f.restart()
+			f.pass()
+			f.phase(ToImplement)
+			a := f.grant(implementer, p.Generation+1)
+			if a.StartHead != "head" || !strings.Contains(a.Brief, planText) {
+				t.Fatalf("first author grant = %+v", a)
+			}
+			f.pass()
+			f.noGrant()
+			f.sync(reportStop(t, a, "handover", "retry"))
+			f.pass()
+			generation = f.recordReviewVerdict(review.Design)
+			f.pass()
+			f.phase(ToTriage)
+			f.grant(triager, generation+1)
+		})
+	}
+}
+
+// A plan from before the last release does not count for planner-first.
+func TestWorkItemReviewStopPlansAfterRelease(t *testing.T) {
+	f := setup(t)
+	f.planFirst()
+	f.releaseHold(decisions.HoldSpend)
+	f.pass()
+	a := f.grant(implementer, 2)
+	f.sync(reportStop(t, a, "handover", "retry"))
+	f.pass()
+	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
+	generation := f.recordReviewVerdict(review.Design)
+	f.pass()
+	f.phase(ToPlan)
+	f.grant(planner, generation+1)
+}
+
+// The review stop retains its own evidence when its planner fails twice,
+// its triager returns no decision, or its brief cannot fit in a lease.
+func TestWorkItemReviewStopRequiresAction(t *testing.T) {
+	for _, name := range []string{"planner failures", "triager failure", "oversized brief"} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			gh := f.setupStopHolds()
+			if name == "oversized brief" {
+				// Record the plan first so that history goes to the triager.
+				f.planFirst()
+				a := f.grant(implementer, 2)
+				f.sync(reportStop(t, a, "handover", "retry"))
+				f.pass()
+				f.oversizedHandovers()
+				f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
+			}
+			var generation int64
+			if name == "oversized brief" {
+				generation = f.recordReviewVerdict(review.Design)
+			} else {
+				generation = f.reviewStopFixture(name == "triager failure", review.Design)
+			}
+			want := oversizedTriageReason
+			if name != "oversized brief" {
+				role, count := triager, 1
+				want = "triage attempt ended without a usable decision"
+				if name == "planner failures" {
+					role, count = planner, 2
+					want = "The planner attempts ended without a plan."
+				}
+				for range count {
+					f.pass()
+					g := f.grant(role, generation+1)
+					f.sync(controlplane.AttemptReport{
+						ID: g.ID, Generation: g.Generation,
+						Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+					})
+					f.pass()
+					generation = g.Generation
+				}
+			}
+			f.restart()
+			for range 7 {
+				f.pass()
+				f.noGrant()
+			}
+			f.phase(WaitMaintainer)
+			f.requireAttempts(int(generation))
+			f.requireStopHold(gh, "## Action needed: A review stopped the work", "returned `design`", want)
+			gh.labels = nil
+			f.restart()
+			for range 3 {
+				f.pass()
+				f.noGrant()
+			}
+			f.phase(WaitChecks)
+			if len(gh.comments) != 1 || len(gh.labels) != 0 {
+				t.Fatalf("review hold re-raised: %v, %v", gh.comments, gh.labels)
+			}
+		})
+	}
 }
 
 // The triager sees review evidence and the open PR's identity with the
@@ -651,27 +863,12 @@ func TestWorkItemTriageScope(t *testing.T) {
 // the next author or carrying out the decision itself.
 func TestWorkItemTriageEvidenceAndDecision(t *testing.T) {
 	f := setup(t)
-	ctx := t.Context()
 	f.planFirst()
 	author := f.grant(implementer, 2)
 	f.sync(reportStop(t, author, "handover", "retry"))
 	f.pass()
 
-	reviewer, err := f.store.GrantAttempt(ctx, controlplane.Grant{WorkItem: f.key.ID, Role: "reviewer"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, applied, err := f.store.EndAttempt(ctx, reviewer.ID, controlplane.AttemptResult{
-		Outcome: measures.OutcomeDone, Body: json.RawMessage(`{"findings":["Recorded review evidence"]}`),
-	}); err != nil || !applied {
-		t.Fatalf("review result accepted = %v, error = %v", applied, err)
-	}
-	if _, err := f.store.SettleApplied(ctx, reviewer.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := RecordReview(ctx, f.store, issueNumber, reviewer.Generation, "head", review.Changes); err != nil {
-		t.Fatal(err)
-	}
+	f.recordReviewVerdict(review.Changes)
 	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
 	f.pass()
 	g := f.grant(implementer, 4)
@@ -990,9 +1187,8 @@ func TestWorkItemHoldsBlankStoredNeedEvidence(t *testing.T) {
 
 // Individually valid handovers can exceed the transport's aggregate limit.
 // A repeatedly unsendable lease would leave the WorkItem stalled in triage.
-func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
-	f := setup(t)
-	gh := f.setupStopHolds()
+func (f *fixture) oversizedHandovers() int {
+	f.t.Helper()
 	const fieldBytes = 4000 * len("🧪")
 	const handovers = apitransport.MaxMessageSize/(3*fieldBytes) + 1
 	rewrite := strings.NewReplacer(
@@ -1003,6 +1199,13 @@ func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
 	for range handovers {
 		f.settleHistoricalStop(implementer, "handover", "retry", rewrite.Replace)
 	}
+	return handovers
+}
+
+func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
+	f := setup(t)
+	gh := f.setupStopHolds()
+	handovers := f.oversizedHandovers()
 	f.settleHistoricalStop(implementer, "prerequisite", "", nil)
 	for range 3 {
 		f.pass()

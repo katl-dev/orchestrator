@@ -126,20 +126,14 @@ func Compute(f Facts) (Phase, int) {
 		return SettleRemoval, 12
 	}
 
-	plan := latestPlan(f.Plans)
-	currentPlan := plan.Generation != 0 &&
-		(f.PR == nil && plan.Head == "" || f.PR != nil && plan.Head == f.PR.Head)
-	planCycle := plan.Generation
-	if f.Replan.Active && f.Replan.PlanGeneration != 0 {
-		currentPlan = true
-		planCycle = f.Replan.PlanGeneration
-	}
+	currentPlan, _ := f.planCycle()
+	rs := f.reviewStop()
 	verdict := f.verdict()
 	switch {
 	case f.PR == nil && !currentPlan && !f.DesignerDrafted:
 		return ToPlan, 13
-	case verdict == review.Design || f.reviewLimitReached(planCycle):
-		return ToTriage, 14
+	case rs.phase != "":
+		return rs.phase, 14
 	case !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake):
 		return ToFix, fixRule
 	case verdict == review.Approve && f.ChecksPassed && (!f.OwnPaths || f.MaintainerApproved):
@@ -156,6 +150,18 @@ func Compute(f Facts) (Phase, int) {
 	default:
 		return Ready, 18
 	}
+}
+
+func (f Facts) planCycle() (current bool, cycle int64) {
+	plan := latestPlan(f.Plans)
+	current = plan.Generation != 0 &&
+		(f.PR == nil && plan.Head == "" || f.PR != nil && plan.Head == f.PR.Head)
+	cycle = plan.Generation
+	if f.Replan.Active && f.Replan.PlanGeneration != 0 {
+		current = true
+		cycle = f.Replan.PlanGeneration
+	}
+	return current, cycle
 }
 
 func latestPlan(plans []Plan) Plan {

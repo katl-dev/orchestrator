@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -111,10 +112,19 @@ const (
 
 type workStop struct {
 	attempt      controlplane.AttemptRecord
+	review       Review
+	reviewWhat   string
 	need         typedNeed
 	phase        Phase
 	grantTriager bool
 	holdReason   string
+}
+
+func (s workStop) cause() string {
+	if s.review.Generation != 0 {
+		return fmt.Sprintf("review-%d", s.review.Generation)
+	}
+	return s.attempt.ID
 }
 
 func canChangePlan(plan Plan) bool {
@@ -216,9 +226,18 @@ func (f Facts) stoppedWork(latest controlplane.AttemptRecord) workStop {
 		!slices.Contains(f.releasedStops, latest.ID) {
 		stop = f.plannerFirstStop(latest.Generation)
 	}
+	return f.resolveStop(stop, latest.Generation)
+}
+
+// resolveStop associates a stop with its subsequent triager or planner retries.
+func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
+	generation := stop.attempt.Generation
+	if stop.review.Generation != 0 {
+		generation = stop.review.Generation
+	}
 	if stop.phase == ToTriage || stop.phase == ToPlan {
 		for _, a := range f.Attempts {
-			if a.Role != triager || a.Generation <= stop.attempt.Generation || a.EnvironmentError != "" {
+			if a.Role != triager || a.Generation <= generation || a.EnvironmentError != "" {
 				continue
 			}
 			stop.phase = ToTriage
@@ -235,7 +254,7 @@ func (f Facts) stoppedWork(latest controlplane.AttemptRecord) workStop {
 		count := 0
 		for i := len(f.Attempts) - 1; i >= 0; i-- {
 			a := f.Attempts[i]
-			if a.Generation <= latest.Generation {
+			if a.Generation <= plannerAfter {
 				break
 			}
 			if a.Role != planner || a.EnvironmentError != "" {
@@ -252,7 +271,7 @@ func (f Facts) stoppedWork(latest controlplane.AttemptRecord) workStop {
 			}
 		}
 	case ToTriage:
-		if slices.Contains(f.activeStopHolds, latest.ID) {
+		if slices.Contains(f.activeStopHolds, stop.cause()) {
 			stop.phase = WaitMaintainer
 			stop.holdReason = oversizedTriageReason
 		} else {
@@ -262,8 +281,72 @@ func (f Facts) stoppedWork(latest controlplane.AttemptRecord) workStop {
 	return stop
 }
 
+// latestReview supplies the review evidence for a stop and its brief.
+func (f Facts) latestReview() (latest Review) {
+	for _, r := range f.Reviews {
+		if r.Generation > latest.Generation {
+			latest = r
+		}
+	}
+	if latest.Generation == 0 && f.CarriedReview != nil {
+		latest = *f.CarriedReview
+	}
+	return latest
+}
+
+// reviewStop resolves rule 14 separately so that replan and queue rules
+// retain their precedence over review stops.
+func (f Facts) reviewStop() workStop {
+	_, cycle := f.planCycle()
+	design := f.verdict() == review.Design
+	if !design && !f.reviewLimitReached(cycle) {
+		return workStop{}
+	}
+	stop := workStop{review: f.latestReview(), phase: ToTriage}
+	if slices.Contains(f.releasedStops, stop.cause()) {
+		return workStop{}
+	}
+	if design {
+		stop.reviewWhat = fmt.Sprintf("Review generation %d on head %s returned `design`.", stop.review.Generation, stop.review.Head)
+	} else {
+		stop.reviewWhat = fmt.Sprintf("The plan cycle reached %d rejecting reviews (`work.review_rounds`).", f.ReviewRounds)
+	}
+	releasedThrough := f.releasedThrough()
+	if !slices.ContainsFunc(f.Plans, func(plan Plan) bool {
+		return plan.Generation > releasedThrough
+	}) {
+		stop.phase = ToPlan
+	}
+	return f.resolveStop(stop, stop.review.Generation)
+}
+
 func (f Facts) currentStop() workStop {
 	return f.stoppedWork(f.latestAuthor())
+}
+
+func (f Facts) activeStop() workStop {
+	if stop := f.currentStop(); stop.phase != "" {
+		return stop
+	}
+	return f.reviewStop()
+}
+
+// before reconstructs the records that preceded a generation without
+// modifying the slices in the current snapshot.
+func (f Facts) before(generation int64) Facts {
+	f.Attempts = slices.DeleteFunc(slices.Clone(f.Attempts), func(a controlplane.AttemptRecord) bool {
+		return a.Generation >= generation
+	})
+	f.Plans = slices.DeleteFunc(slices.Clone(f.Plans), func(p Plan) bool {
+		return p.Generation >= generation
+	})
+	f.Reviews = slices.DeleteFunc(slices.Clone(f.Reviews), func(r Review) bool {
+		return r.Generation >= generation
+	})
+	if f.CarriedReview != nil && f.CarriedReview.Generation >= generation {
+		f.CarriedReview = nil
+	}
+	return f
 }
 
 // The fallback plan resolves its stop and grants a first author even when
@@ -271,7 +354,8 @@ func (f Facts) currentStop() workStop {
 func (f Facts) needsFirstAuthor(latest controlplane.AttemptRecord) bool {
 	plan := latestPlan(f.Plans)
 	return latest.Role == planner && latest.Outcome == measures.OutcomeDone &&
-		plan.Generation == latest.Generation && f.plannerFirstStop(latest.Generation).phase == ToPlan &&
+		plan.Generation == latest.Generation &&
+		(f.plannerFirstStop(latest.Generation).phase == ToPlan || f.before(plan.Generation).reviewStop().phase == ToPlan) &&
 		!slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
 			return a.Generation > plan.Generation && (a.Role == implementer || a.Role == debugger) && a.EnvironmentError == ""
 		})
@@ -287,7 +371,7 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 		watchErr = errors.Join(watchErr, err)
 	}
 	phase, _ := Compute(f)
-	stop := f.currentStop()
+	stop := f.activeStop()
 	if oversized {
 		stop.holdReason = oversizedTriageReason
 	} else if phase != WaitMaintainer || stop.phase != WaitMaintainer {
@@ -314,9 +398,17 @@ var maintainerReasons = map[string]string{
 
 func (s workStop) holdRequest(issue int) decisions.HoldRequest {
 	req := decisions.HoldRequest{
-		Number: issue, Category: decisions.HoldStop, Cause: s.attempt.ID,
+		Number: issue, Category: decisions.HoldStop, Cause: s.cause(),
 		Why:   "The triage attempt ended without a usable decision.",
 		Steps: "Resolve the obstacle or leave guidance on the issue for the next attempt.",
+	}
+	if s.holdReason != "" {
+		req.Why = s.holdReason
+	}
+	if s.review.Generation != 0 {
+		req.Heading = "A review stopped the work"
+		req.What = s.reviewWhat
+		return req
 	}
 	n := s.need
 	if n.Kind == "" {
@@ -330,9 +422,6 @@ func (s workStop) holdRequest(issue int) decisions.HoldRequest {
 	// The route only retains fields that passed the role template's validation.
 	req.Heading = field.Neutralise(n.Missing)
 	blocks, why := field.Neutralise(n.Blocks), field.Neutralise(n.Why)
-	if s.holdReason != "" {
-		req.Why = s.holdReason
-	}
 	switch n.Kind {
 	case "maintainer":
 		req.What = blocks
