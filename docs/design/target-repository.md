@@ -111,6 +111,8 @@ tests = ["**/*_test.go", "internal/vmtest/**"]
 # Change spread (delivery.md). The numbers are starting values.
 [spread]
 repeat_files = 4
+decision_files = 3
+gain_count = 2
 window = 300
 stride = 50
 total_p90 = 21
@@ -122,6 +124,10 @@ together_percent = 75
 together_count = 8
 pair_files = 50
 test_count = 8
+unit_percent = 25
+unit_growth = 8
+group_count = 2
+group_overlap_percent = 10
 revisit_percent = 150
 
 # What the target's labels mean (issues.md, Labels). This example shows this
