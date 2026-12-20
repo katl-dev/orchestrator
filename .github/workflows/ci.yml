@@ -146,9 +146,22 @@ jobs:
             helm registry login ghcr.io --registry-config "$credentials/config.json" --username "$GITHUB_ACTOR" --password-stdin
           unset GITHUB_TOKEN
 
-          # Reruns push the same version tag; overwriting it with the chart of the same commit is harmless.
-          helm push "$RUNNER_TEMP/chart/seter-control-plane-0.0.0-${GITHUB_SHA}.tgz" \
-            oci://ghcr.io/katl-dev/charts --registry-config "$credentials/config.json"
+          # GHCR can return 404 when reading back a manifest it just accepted.
+          # Retrying the same commit's chart only overwrites the same version tag.
+          for ((attempt = 1; attempt <= 5; attempt++)); do
+            if timeout 120 helm push "$RUNNER_TEMP/chart/seter-control-plane-0.0.0-${GITHUB_SHA}.tgz" \
+              oci://ghcr.io/katl-dev/charts --registry-config "$credentials/config.json"; then
+              break
+            fi
+            if ((attempt == 5)); then
+              echo "attempt $attempt failed; giving up"
+              exit 1
+            fi
+            backoff=$((1 << attempt))
+            delay=$((backoff + RANDOM % (backoff + 1)))
+            echo "attempt $attempt failed; retrying in $delay s"
+            sleep "$delay"
+          done
 
   # The one check a ruleset requires, so adding a job never means editing it.
   result:
