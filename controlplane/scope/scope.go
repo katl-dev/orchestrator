@@ -126,25 +126,15 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		if err != nil {
 			return err
 		}
-		labels := slices.Collect(maps.Keys(issue.Labels))
-		facts := cfg.Labels.Read(labels, issue.Type)
-		priority := cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field])
-		selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && priority > 0))
-		skipped := slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, skipLabel) })
-		var blockers []int
-		for _, ref := range issue.BlockedBy {
-			if strings.EqualFold(ref.Repository, repository) {
-				blockers = append(blockers, ref.Number)
-			} else {
-				foreignBlockers[issue.Number] = true
-			}
-		}
+		entry, blockers, foreign := OrderEntry(cfg, repository, issue)
+		foreignBlockers[issue.Number] = foreign
+		skipped := slices.ContainsFunc(slices.Collect(maps.Keys(issue.Labels)), func(label string) bool { return strings.EqualFold(label, skipLabel) })
 		scopeIssues = append(scopeIssues, issues.ScopeIssue{
-			Number: issue.Number, Milestone: issue.Milestone.Number, Selected: selected,
+			Number: issue.Number, Milestone: issue.Milestone.Number, Selected: entry.Selected,
 			Admitted: admitted, Skipped: skipped, InFlight: item.Revision != 0,
-			TopPriority: priority > 0 && priority == order.TopPriority, Blockers: blockers,
+			TopPriority: entry.Priority > 0 && entry.Priority == order.TopPriority, Blockers: blockers,
 		})
-		order.Open = append(order.Open, controlplane.OrderIssue{Number: issue.Number, Priority: priority, Selected: selected})
+		order.Open = append(order.Open, entry)
 		if len(blockers) != 0 {
 			order.BlockedBy[issue.Number] = blockers
 		}
@@ -188,6 +178,23 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		}
 	}
 	return nil
+}
+
+// OrderEntry derives the work order's issue facts and local dependency edges.
+// Foreign blockers prevent admission but cannot raise a local issue's rank.
+func OrderEntry(cfg target.Config, repository string, issue github.Issue) (entry controlplane.OrderIssue, blockers []int, foreign bool) {
+	labels := slices.Collect(maps.Keys(issue.Labels))
+	facts := cfg.Labels.Read(labels, issue.Type)
+	priority := cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field])
+	selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && priority > 0))
+	for _, ref := range issue.BlockedBy {
+		if strings.EqualFold(ref.Repository, repository) {
+			blockers = append(blockers, ref.Number)
+		} else {
+			foreign = true
+		}
+	}
+	return controlplane.OrderIssue{Number: issue.Number, Priority: priority, Selected: selected}, blockers, foreign
 }
 
 func (r reconciler) blockersMerged(ctx context.Context, numbers []int, record controlRecord) (bool, error) {

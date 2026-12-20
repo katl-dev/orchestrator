@@ -40,6 +40,7 @@ type fakeRepository struct {
 	state, cachedState              string
 	liveLabels                      map[string]github.Attribution
 	fieldValues                     map[string]string
+	openIssues                      []github.Issue
 	milestone                       github.Milestone
 	cacheMissing                    bool
 	prs                             []github.PR
@@ -88,6 +89,14 @@ type fakeRepository struct {
 	editPullRequestErr              error
 	afterCreatePullRequest          func()
 	afterEditPullRequest            func()
+}
+
+func (g *fakeRepository) OpenIssues() []github.Issue {
+	open := slices.Clone(g.openIssues)
+	if g.state == "OPEN" && !g.cacheMissing {
+		open = append(open, github.Issue{Number: issueNumber, State: g.state, FieldValues: g.fieldValues, BlockedBy: g.blockedBy})
+	}
+	return open
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {

@@ -1,4 +1,4 @@
-package scope
+package scope_test
 
 import (
 	"context"
@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/scope"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -35,30 +36,30 @@ type openSnapshot struct {
 func (s *openSnapshot) OpenIssues() []github.Issue { return s.open }
 
 func (s *openSnapshot) IssueFields() ([]issues.SingleSelectField, bool) {
-	return completeFields(), true
+	return scope.CompleteFields(), true
 }
 
 // Reject gating the planner's lease on a hold that only pauses admission.
 func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
-	store := recordedStore(t, "")
+	store := scope.RecordedStore(t, "")
 	var actor atomic.Int64
 	client := holdClient(t, &actor)
 	cache := github.NewCache(client, nil, nil)
-	admitter := admission.New(cache, client, heads.New(store, client), []int64{maintainerID})
+	admitter := admission.New(cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
 	source := &openSnapshot{Cache: cache, open: []github.Issue{{Number: 1}}}
-	r := reconciler{store: store, source: source, admitter: admitter, github: client, now: func() time.Time { return testNow }}
+	pass := scope.NewTestPass(t, store, source, admitter, client)
 
 	actor.Store(12)
-	pass(t, r)
-	if workItem(t, store, 1).Phase != "admitted" {
+	pass()
+	if scope.WorkItem(t, store, 1).Phase != "admitted" {
 		t.Fatal("the outsider's label prevented initial admission")
 	}
 
-	actor.Store(maintainerID)
-	cache.InvalidateIssue(controlNumber)
+	actor.Store(scope.TestMaintainerID)
+	cache.InvalidateIssue(scope.TestControlNumber)
 	source.open = append(source.open, github.Issue{Number: 2})
-	pass(t, r)
-	if workItem(t, store, 2).Revision != 0 {
+	pass()
+	if scope.WorkItem(t, store, 2).Revision != 0 {
 		t.Fatal("admitted new work during the maintainer's hold")
 	}
 
@@ -114,9 +115,9 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	}
 
 	actor.Store(0)
-	cache.InvalidateIssue(controlNumber)
-	pass(t, r)
-	if workItem(t, store, 2).Revision == 0 {
+	cache.InvalidateIssue(scope.TestControlNumber)
+	pass()
+	if scope.WorkItem(t, store, 2).Revision == 0 {
 		t.Fatal("removing the hold did not resume admission")
 	}
 }
@@ -133,7 +134,7 @@ func holdClient(t *testing.T, actor *atomic.Int64) *github.Client {
 		case "/app":
 			body = `{"id":42,"slug":"seter"}`
 		case "/users/seter[bot]":
-			body = fmt.Sprintf(`{"id":%d}`, appID)
+			body = fmt.Sprintf(`{"id":%d}`, scope.TestAppID)
 		case "/graphql":
 			var req struct {
 				Query     string
@@ -148,8 +149,8 @@ func holdClient(t *testing.T, actor *atomic.Int64) *github.Client {
 			switch {
 			case strings.HasPrefix(req.Query, "query Issue("):
 				n := req.Variables.Number
-				data = fmt.Sprintf(`"issue":{"number":%d,"state":"OPEN","title":"Work","body":"Work description","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":%d}`, n, maintainerID)
-				if id := actor.Load(); n == controlNumber && id != 0 {
+				data = fmt.Sprintf(`"issue":{"number":%d,"state":"OPEN","title":"Work","body":"Work description","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":%d}`, n, scope.TestMaintainerID)
+				if id := actor.Load(); n == scope.TestControlNumber && id != 0 {
 					data += fmt.Sprintf(`,"labels":{"nodes":[{"name":"KINDLING/Action-Needed"}]},
 						"timelineItems":{"nodes":[{"label":{"name":"KINDLING/Action-Needed"},
 						"actor":{"__typename":"User","databaseId":%d},"createdAt":"2026-12-01T01:00:00Z"}]}`, id)
@@ -179,7 +180,7 @@ func holdClient(t *testing.T, actor *atomic.Int64) *github.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := github.NewClient(server.URL, repository, "42",
+	client, err := github.NewClient(server.URL, scope.TestRepository, "42",
 		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	if err != nil {
 		t.Fatal(err)

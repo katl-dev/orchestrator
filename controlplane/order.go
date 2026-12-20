@@ -56,6 +56,7 @@ type Ranked struct {
 
 type orderKey struct {
 	number   int
+	ready    bool
 	path     bool
 	top      bool
 	started  bool
@@ -66,21 +67,64 @@ type orderKey struct {
 
 // WorkOrder ranks ready work by the keys of docs/design/control-plane.md#the-work-order
 // and returns it best first. It is the one owner of that order: the Scope
-// controller's admission and the Order and P0 fields of a lease's Job take
-// their values from it.
+// controller's admission and the Order field of a lease's Job take their
+// values from it. The Job's P0 takes the same Top decision through EffectiveTop.
 //
 // Deliberate duplication: kindling/internal/control/schedule.go (rankKey,
 // dependants) ranks the same way without the release keys. Joining them is
 // worth it once kindling ranks through this function or the Scope controller
 // replaces kindling's scheduler.
 func WorkOrder(in OrderInput) []Ranked {
+	keys := effectiveKeys(in)
+	planned := make(map[int]int, len(in.Plan))
+	for idx, n := range in.Plan {
+		if _, dup := planned[n]; !dup {
+			planned[n] = idx
+		}
+	}
+	var ready []*orderKey
+	for n, k := range keys {
+		if !k.ready {
+			continue
+		}
+		switch idx, inPlan := planned[n]; {
+		case in.Milestone[n] && inPlan:
+			k.release = idx
+		case in.Milestone[n]:
+			k.release = len(in.Plan)
+		default:
+			k.release = len(in.Plan) + 1
+		}
+		ready = append(ready, k)
+	}
+	slices.SortFunc(ready, compareOrder)
+
+	out := make([]Ranked, len(ready))
+	for i, k := range ready {
+		out[i] = Ranked{Number: k.number, Place: int64(i + 1), Top: isTop(k)}
+	}
+	return out
+}
+
+// EffectiveTop reports whether an open issue is on the release path or at
+// the effective top priority, regardless of whether it is ready to rank.
+func EffectiveTop(in OrderInput, number int) bool {
+	k := effectiveKeys(in)[number]
+	return k != nil && isTop(k)
+}
+
+func isTop(k *orderKey) bool {
+	return k.path || k.top
+}
+
+func effectiveKeys(in OrderInput) map[int]*orderKey {
 	open := make(map[int]OrderIssue, len(in.Open))
 	for _, i := range in.Open {
 		open[i.Number] = i
 	}
 	keys := make(map[int]*orderKey, len(open))
 	for n, i := range open {
-		keys[n] = &orderKey{number: n, path: i.ReleasePath, started: i.Started, priority: i.Priority}
+		keys[n] = &orderKey{number: n, ready: i.Ready, path: i.ReleasePath, started: i.Started, priority: i.Priority}
 	}
 
 	// Each open issue carries its priority, its release-path mark and, when
@@ -108,35 +152,10 @@ func WorkOrder(in OrderInput) []Ranked {
 		}
 	}
 
-	planned := make(map[int]int, len(in.Plan))
-	for idx, n := range in.Plan {
-		if _, dup := planned[n]; !dup {
-			planned[n] = idx
-		}
-	}
-	var ready []*orderKey
-	for n, k := range keys {
-		if !open[n].Ready {
-			continue
-		}
+	for _, k := range keys {
 		k.top = in.TopPriority > 0 && k.priority >= in.TopPriority
-		switch idx, inPlan := planned[n]; {
-		case in.Milestone[n] && inPlan:
-			k.release = idx
-		case in.Milestone[n]:
-			k.release = len(in.Plan)
-		default:
-			k.release = len(in.Plan) + 1
-		}
-		ready = append(ready, k)
 	}
-	slices.SortFunc(ready, compareOrder)
-
-	out := make([]Ranked, len(ready))
-	for i, k := range ready {
-		out[i] = Ranked{Number: k.number, Place: int64(i + 1), Top: k.path || k.top}
-	}
-	return out
+	return keys
 }
 
 func compareOrder(a, b *orderKey) int {

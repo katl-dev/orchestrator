@@ -211,3 +211,67 @@ func TestCIGateUrgentFixAndMissingSession(t *testing.T) {
 		t.Fatalf("old session resurrected: %+v", next)
 	}
 }
+
+// Reject using the item's own priority alone or following a dependency to a
+// different repository's issue with the same number.
+func TestCIGateFixInheritsWaiterPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		blockerRepo string
+		missingItem bool
+		urgent      bool
+	}{
+		{name: "local waiter", blockerRepo: "O/R", urgent: true},
+		{name: "item missing from open list", blockerRepo: "o/r", missingItem: true, urgent: true},
+		{name: "foreign blocker", blockerRepo: "other/r"},
+		{name: "no open waiter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, ciConfig)
+			f.openCIHead()
+			f.repo.cacheMissing = tc.missingItem
+			if tc.blockerRepo != "" {
+				f.repo.openIssues = []github.Issue{{
+					Number: issueNumber + 1, State: "OPEN", FieldValues: map[string]string{"Priority": "p0"},
+					BlockedBy: []github.IssueRef{{Number: issueNumber, Repository: tc.blockerRepo}},
+				}}
+			}
+			ctx := t.Context()
+			author, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+				WorkItem: f.key.ID, Role: implementer, Profile: "fixture/write/medium", Runner: "worker",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, applied, err := f.store.EndAttempt(ctx, author.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Session: "old-session"}); err != nil || !applied {
+				t.Fatalf("end author: %t, %v", applied, err)
+			}
+			if _, err := f.store.SettleApplied(ctx, author.ID); err != nil {
+				t.Fatal(err)
+			}
+			f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "failure"}}
+			f.pass()
+			if answer := f.syncReport(controlplane.SyncReport{}); len(answer.Granted) != 0 {
+				t.Fatalf("busy holder granted %+v", answer.Granted)
+			}
+			answer, err := f.leases.Sync(ctx, "other", controlplane.SyncReport{
+				Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.urgent {
+				if len(answer.Granted) != 1 || answer.Granted[0].Resume != "" || answer.Granted[0].Role != implementer {
+					t.Fatalf("urgent fresh grant = %+v", answer.Granted)
+				}
+			} else {
+				if len(answer.Granted) != 0 {
+					t.Fatalf("other runner granted during session wait: %+v", answer.Granted)
+				}
+				if fix := f.grant(implementer, 2); fix.Resume != "old-session" {
+					t.Fatalf("holder grant = %+v, want old session", fix)
+				}
+			}
+		})
+	}
+}

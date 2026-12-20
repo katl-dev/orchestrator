@@ -168,3 +168,32 @@ func TestWorkOrder(t *testing.T) {
 		})
 	}
 }
+
+// Reject using only an issue's own priority, stopping at direct blockers,
+// requiring readiness, or spreading the priority of a closed issue.
+func TestEffectiveTop(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		waiters []OrderIssue
+		want    bool
+	}{
+		{name: "transitive top", waiters: []OrderIssue{oi(3, p0, notReady)}, want: true},
+		{name: "transitive lower", waiters: []OrderIssue{oi(3, p1, notReady)}},
+		{name: "closed waiter"},
+		{name: "release path", waiters: []OrderIssue{oi(3, none, onPath, notReady)}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := OrderInput{
+				Open:        append([]OrderIssue{oi(1, none, notReady), oi(2, none, notReady)}, tc.waiters...),
+				BlockedBy:   map[int][]int{2: {1}, 3: {2}},
+				TopPriority: p0,
+			}
+			if got := EffectiveTop(in, 1); got != tc.want {
+				t.Errorf("EffectiveTop for blocker = %t, want %t", got, tc.want)
+			}
+			if EffectiveTop(in, 4) {
+				t.Error("absent issue was top")
+			}
+		})
+	}
+}
