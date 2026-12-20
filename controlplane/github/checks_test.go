@@ -22,6 +22,29 @@ const (
 	reviewURL  = "https://github.example/o/r/pull/7#pullrequestreview-91"
 )
 
+// Escaping slashes or hashing the key would prevent recovery from matching
+// existing check runs.
+func TestNewCheck(t *testing.T) {
+	for _, tc := range []struct {
+		head, name, key string
+		state           CheckState
+	}{
+		{"abc123", "build", "abc123/build", CheckState{
+			Status: "queued", Title: "Build queued", Summary: "Waiting for a runner.",
+		}},
+		{"def456", "seter/build", "def456/seter/build", CheckState{
+			Status: "completed", Conclusion: "success", Title: "Build passed", Summary: "All checks passed.",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := Check{Head: tc.head, Name: tc.name, Key: tc.key, CheckState: tc.state}
+			if got := NewCheck(tc.head, tc.name, tc.state); got != want {
+				t.Fatalf("check = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 type fakeCheckRun struct {
 	Check
 	appID  int

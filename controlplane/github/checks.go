@@ -27,6 +27,12 @@ type Check struct {
 	CheckState
 }
 
+// NewCheck owns the external_id format that KeepCheck uses to find a run after
+// a lost create response. Changing the format orphans runs with the old key.
+func NewCheck(head, name string, state CheckState) Check {
+	return Check{Head: head, Name: name, Key: head + "/" + name, CheckState: state}
+}
+
 type checkOutput struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`

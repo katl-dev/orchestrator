@@ -54,8 +54,7 @@ func NoReviewNeededCheck(prefix, head string, risky bool) Check {
 
 func reviewCheck(prefix, head string, risky bool, state CheckState) Check {
 	state.Title += " (" + reviewRiskClass(risky) + ")"
-	name := issues.ReviewCheckName(prefix)
-	return Check{Head: head, Name: name, Key: head + "/" + name, CheckState: state}
+	return NewCheck(head, issues.ReviewCheckName(prefix), state)
 }
 
 func reviewRiskClass(risky bool) string {
