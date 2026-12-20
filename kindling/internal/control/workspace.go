@@ -742,7 +742,11 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests, c
 	if len(code) == 0 {
 		return 0, nil
 	}
-	paths, err := w.branchChanges(ctx, base, head, nil)
+	common, err := w.git(ctx, w.mirror(), nil, "merge-base", base, head)
+	if err != nil {
+		return 0, err
+	}
+	paths, err := w.changes(ctx, common, head, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -752,14 +756,12 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests, c
 	if len(paths) == 0 {
 		return 0, nil
 	}
-	args := []string{"--literal-pathspecs", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base + "..." + head, "--"}
-	args = append(args, paths...)
-	out, err := w.gitRaw(ctx, w.mirror(), nil, args...)
+	diff, err := gitdiff.Patch(w.literalMirrorGit(ctx), common, head, paths...)
 	if err != nil {
 		return 0, err
 	}
 
-	return countAdded(out, paths, comments), nil
+	return countAdded(diff, paths, comments), nil
 }
 
 func (w *workspace) changeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error) {
@@ -799,9 +801,13 @@ func (w *workspace) lineChanges(ctx context.Context, from, head string, paths []
 
 // lineDiff uses fixed flags so line validation sees the actual commit changes.
 func (w *workspace) lineDiff(ctx context.Context, from, head string, paths []string) (string, error) {
-	return gitdiff.TextPatch(func(args ...string) ([]byte, error) {
+	return gitdiff.TextPatch(w.literalMirrorGit(ctx), from, head, paths...)
+}
+
+func (w *workspace) literalMirrorGit(ctx context.Context) func(...string) ([]byte, error) {
+	return func(args ...string) ([]byte, error) {
 		return w.gitOutput(ctx, w.mirror(), "", nil, append([]string{"--literal-pathspecs"}, args...)...)
-	}, from, head, paths...)
+	}
 }
 
 func (shifts lineChanges) currentRange(r Range) (Range, bool) {
