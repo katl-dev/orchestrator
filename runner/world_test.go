@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -429,6 +430,32 @@ if [[ ! -f "$2" ]]; then exit 1; fi
 	if after := u.startOrder(); !slices.Equal(before, after) {
 		t.Fatalf("repeated reconcile started units: before %v, after %v", before, after)
 	}
+}
+
+func TestWorldReconcileLeavesPendingOrphanToDrain(t *testing.T) {
+	r, _ := worldFixture(t, newProcessUnits(t))
+	ctx := t.Context()
+	world := r.layout.worldDir("orphan")
+	writeTestFile(t, filepath.Join(world, "leaf"), "orphan")
+	table := fmt.Sprintf("1 0 0:1 / %s rw\n", world)
+	r.layout.mountinfo = func() (string, error) { return table, nil }
+	r.reconcileDisk(ctx)
+	if !r.layout.removalPending(world) {
+		t.Fatal("mounted orphan left no retry")
+	}
+	if got := r.diskOrphans[worldOwner]; got != 1 {
+		t.Fatalf("orphan world directories = %d, want 1", got)
+	}
+	for range 2 {
+		r.reconcileDisk(ctx)
+	}
+	if got := r.diskOrphans[worldOwner]; got != 1 {
+		t.Fatalf("orphan world directories after repeated reconcile = %d, want 1", got)
+	}
+	table = ""
+	makeRemovalDue(&r.layout, world)
+	r.layout.drain(ctx)
+	assertRemovalAbsent(t, world)
 }
 
 func TestKeptWorldSurvivesAcknowledgementAndRestart(t *testing.T) {
