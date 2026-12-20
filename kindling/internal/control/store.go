@@ -293,7 +293,7 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 		// The document schema needs no rewrite. A repeat sees the current
 		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {

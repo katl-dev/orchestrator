@@ -311,8 +311,9 @@ func derive(o observed, limits config.Limits) action {
 	act := deriveNext(o, limits)
 	if o.spend.outcome == issues.AtCap {
 		switch act.kind {
-		case actNone, actRecordHold, actRelease, actOpenPR:
-			// Respect existing holds and publish a delivery already pushed.
+		case actNone, actRecordHold, actRelease, actOpenPR, actUnblock:
+			// Respect existing holds and finish delivery and recorded unblock
+			// decisions before raising a spend hold.
 		default:
 			return o.spend.hold()
 		}

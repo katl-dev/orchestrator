@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,6 +147,164 @@ func TestIssueSpendHeadRiskMark(t *testing.T) {
 	if err != nil || !o.risk.risky() || o.spend.outcome != issues.AtCeiling || o.spend.ceiling != 5 || o.spend.cap != 40 {
 		t.Fatalf("risky head spend = %+v, risk %+v, %v", o.spend, o.risk, err)
 	}
+}
+
+// A merge removes the open-head diff from observation, but must not lower
+// the cap and strand the merged change's filing.
+func TestIssueSpendMergedRisk(t *testing.T) {
+	for _, mark := range []string{"paths", "judge", "review"} {
+		t.Run(mark, func(t *testing.T) {
+			f, head := reviewFixture(t, &scriptedReviewer{}, false, "")
+			f.s.config().Limits = spendLimits()
+			f.record(doneRow(config.RoleImplementer, withHead(head), withCost(21)))
+			switch mark {
+			case "paths":
+				f.s.config().Risk.Paths = []string{"a.go"}
+			case "judge":
+				f.s.config().Roles = map[string]config.RoleSpec{config.RoleRiskJudge: {Profiles: []string{"two/c/low"}}}
+				f.seed(func(d *issueDocument) {
+					d.Ledger.Attempts = append(d.Ledger.Attempts, verdict(outcomeRisky, head))
+				})
+			case "review":
+				f.s.config().Risk.Paths = []string{"a.go"}
+				f.seedReview(Review{Head: head, Verdict: outcomeApprove, Risky: true})
+			}
+			o, err := f.s.observe(t.Context(), 7)
+			if err != nil || o.spend.cap != 40 {
+				t.Fatalf("open head spend = %+v, %v", o.spend, err)
+			}
+			f.repo.run(f.repo.origin, "merge", "--squash", branchName(7))
+			f.repo.run(f.repo.origin, "commit", "-m", "squash")
+			merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			f.edit(func(st *ghState) {
+				st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
+			})
+			f.reopenStore()
+			o, err = f.s.observe(t.Context(), 7)
+			if err != nil || !o.spend.risky || o.spend.cap != 40 || o.spend.total != 21 {
+				t.Fatalf("merged head spend = %+v, %v", o.spend, err)
+			}
+			if act := derive(o, f.s.config().Limits); act.kind != actFileDrafts {
+				t.Fatalf("merged head action = %+v, want filing", act)
+			}
+		})
+	}
+}
+
+// A prepare failure has a ledger row but grants no model attempt. The next
+// successful grant must bind the then-current risk class and ceiling.
+func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
+	f, h := replanFixture(t, []string{planResult(t)})
+	f.s.config().Risk.Label = "risk"
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.s.config().Commands.Prepare = []string{"bash", "-ec", "exit 1"}
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelNoPlan})
+	})
+	f.replanStep(actImplement)
+	d := f.document()
+	if len(h.specs) != 0 || len(d.Ledger.Attempts) != 1 || !d.Ledger.Attempts[0].failedPreparation() {
+		t.Fatalf("expected pre-launch failure, ledger = %+v", d.Ledger)
+	}
+	if _, err := f.s.observe(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if ceiling := f.document().Ledger.Ceiling; ceiling != nil {
+		t.Fatalf("preparation bound a ceiling: %+v", ceiling)
+	}
+	f.s.config().Limits.RescopeAt.Risky = 12
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"})
+	})
+	f.s.config().Commands.Prepare = nil
+	f.replanStep(actPlan)
+	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 12 {
+		t.Fatalf("first grant ceiling = %+v", ceiling)
+	}
+}
+
+// A cap reached while applying a split must leave the original decision in
+// force until its issue rewrite and PR disposition have both settled.
+func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
+	f, h := replanFixture(t, []string{triageResult(t, triageSplit, prClose)})
+	f.seedReplan(outcomeDesign, attemptRow(""))
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 21 })
+	f.replanStep(actTriage)
+	f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
+	if err := f.reconcile(); err == nil || len(f.created()) != 1 ||
+		!strings.Contains(f.state().Issue.Body, "queue expires leases") || !branchPushed(f) {
+		t.Fatalf("expected interruption during PR disposition: %v", err)
+	}
+	part := f.created()[0].Number
+	f.s.config().Limits.SpendCap.Ordinary = 20
+	f.restartReplan()
+	f.replanStep(actUnblock)
+	d := f.document()
+	decision, _ := d.Ledger.replan()
+	if decision == nil || d.Ledger.last().Replan == nil || d.Ledger.last().Replan.SplitPart != part ||
+		len(f.created()) != 1 || branchPushed(f) || f.writes("PATCH pulls/70") != 1 ||
+		strings.Contains(f.state().Issue.Body, markerPrefix(kindSplit)) {
+		t.Fatalf("split did not settle exactly once: %+v", d.Ledger)
+	}
+	f.replanStep(actEscalate)
+	assertHeld(t, f)
+	f.removeLabel(labelActionNeeded)
+	f.replanStep(actRelease)
+	closeSplitPart(f, part, "completed")
+	requireNext(t, f, actPlan)
+	if len(h.specs) != 1 {
+		t.Fatalf("model launches = %d, want only the original triage", len(h.specs))
+	}
+}
+
+// Reject settling the author's running checkpoint with just the last
+// handover launch, losing the interrupted launch's reported usage.
+func TestIssueSpendInterruptedHandover(t *testing.T) {
+	stopped := mustTemplated(implementerResult{Status: outcomeStopped, Need: Need{
+		Kind: needHandover, Summary: "The check keeps failing", What: "Tried the repair",
+		Why: "The failure persists", State: "The check reports the same problem", Suggest: "retry",
+	}})
+	f, h := switchAuthorFixture(t, []string{replanDelivery, "", stopped}, "", holdChild)
+	h.unfinished = []int{1}
+	s := f.s
+	s.config().Limits.Rounds = 1
+	s.config().Limits.HandoverTimeout.Duration = time.Minute
+	s.config().Limits.SpendCap.Ordinary = 10
+	s.config().Commands.Check = []string{"bash", "-ec", "exit 1"}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, s.ws.issueWorktree(7), "ready")
+	s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
+	held, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	startSlotless(t, ctx, s, 8, func(ctx context.Context) error {
+		return s.withSlot(ctx, 8, func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	})
+	select {
+	case <-held:
+	case <-ctx.Done():
+		t.Fatal("p0 did not acquire the interrupted handover's slot")
+	}
+	eventually(t, "handover checkpoint", func() bool { return f.document().recordedSpend() == 5 })
+	finish()
+	s.jobs.Wait()
+	d := f.document()
+	got := d.Ledger.last()
+	if len(h.specs) != 3 || got == nil || got.Outcome != outcomeChecksFailed ||
+		len(got.Turns) != 3 || got.Cost != 12 || d.recordedSpend() != 12 || len(d.Running) != 0 {
+		t.Fatalf("handover lost spend: %+v, launches %d", d, len(h.specs))
+	}
+	f.replanStep(actEscalate)
+	assertHeld(t, f)
 }
 
 // Reject using the spend label to choose a design's reviewer, and using the

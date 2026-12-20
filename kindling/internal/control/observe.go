@@ -41,8 +41,40 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	// The spend class includes label marks even for designs and before a head exists.
 	risk := s.config().Risk.Label
 	risky := o.risk.risky() || risk != "" && (o.issue.HasLabel(risk) || o.pr != nil && o.pr.HasLabel(risk))
+	if !risky && o.pr != nil && o.pr.Merged && !o.design() {
+		risky, err = s.mergedSpendRisk(ctx, o)
+		if err != nil {
+			return o, err
+		}
+	}
 	o.spend, err = s.store.observeSpend(o.issue.Number, doc, s.config().Limits, risky)
 	return o, err
+}
+
+// A merged head no longer goes through reviewer selection. Its recorded
+// review and judge verdict still describe its risk, and its squash commit
+// retains the changed paths even after the branch has been deleted.
+func (s *Kindling) mergedSpendRisk(ctx context.Context, o observed) (bool, error) {
+	head := o.pr.Head.SHA
+	if o.review != nil && o.review.Risky && o.ledger.keptChange(head, o.review.Head) {
+		return true, nil
+	}
+	if _, enabled := s.config().Roles[config.RoleRiskJudge]; enabled && !o.spike() {
+		if mark, _ := o.ledger.judgedRisk(head, o.planScope()); mark != nil {
+			return true, nil
+		}
+	}
+	paths, merged := s.config().Risk.Paths, o.pr.MergeCommitSHA
+	if len(paths) == 0 || merged == "" {
+		return false, nil
+	}
+	if !s.ws.hasCommit(ctx, merged) {
+		if err := s.ws.sync(ctx); err != nil {
+			return false, err
+		}
+	}
+	changed, err := s.ws.branchChanges(ctx, merged+"^", merged, paths)
+	return len(changed) > 0, err
 }
 
 func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {

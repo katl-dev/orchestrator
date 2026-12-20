@@ -254,7 +254,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 
 // Rejects a format bump that strands older stores or rewrites their documents.
 func TestStoreUpgradesOlderFormats(t *testing.T) {
-	for _, old := range []int{1, 2, 3} {
+	for _, old := range []int{1, 2, 3, 4} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			testStoreUpgrade(t, old)
 		})
@@ -306,7 +306,7 @@ func testStoreUpgrade(t *testing.T, old int) {
 
 // Checking ownership only after committing the upgrade strands the old store.
 func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
-	for _, old := range []int{1, 2, 3} {
+	for _, old := range []int{1, 2, 3, 4} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			s, document := olderTestStore(t, old)
 			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)

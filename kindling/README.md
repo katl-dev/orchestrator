@@ -775,7 +775,8 @@ other condition makes the update due, kindling defers the switch.
    their attempt was already interrupted by an earlier switch. Read-only
    children, checks and GitHub writes finish and their results are recorded.
    A job that reaches another turn or check suspends there, keeping the
-   attempt's reported spend and consuming no allowance. The next process
+   attempt's reported spend against the spend cap without consuming an
+   additional attempt. The next process
    resumes in the retained worktree. An interrupted round continues in a
    fresh session, while a completed turn continues with its pending check or
    finished result. If the worktree or branch head no longer matches, it

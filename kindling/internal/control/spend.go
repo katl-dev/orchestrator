@@ -66,7 +66,9 @@ func (d *issueDocument) bindCeiling(limits config.Limits, risky bool) bool {
 // empty allowance is bound only when the first grant is checkpointed.
 func (s *issueStore) observeSpend(n int, doc issueDocument, limits config.Limits, risky bool) (issueSpend, error) {
 	if doc.Ledger.Ceiling == nil && (len(doc.Running) > 0 || doc.Suspended != nil ||
-		slices.ContainsFunc(doc.Ledger.sinceRelease(), func(a Attempt) bool { return a.Role != roleKindling })) {
+		slices.ContainsFunc(doc.Ledger.sinceRelease(), func(a Attempt) bool {
+			return a.Role != roleKindling && !a.failedPreparation()
+		})) {
 		_, err := s.update(n, func(d *issueDocument) bool {
 			changed := d.bindCeiling(limits, risky)
 			doc = *d
