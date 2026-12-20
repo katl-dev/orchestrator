@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -496,5 +497,93 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	}
 	if !slices.Contains(swept, 7) || !slices.Contains(swept, 11) {
 		t.Errorf("the sweep reconciled %v, want every ready issue", swept)
+	}
+}
+
+// drain empties the queue and records each issue as reconciled with nothing
+// changed, as a successful pass does.
+func (f *fixture) drain() {
+	for f.s.queue.len() > 0 {
+		n, _ := f.s.queue.get(context.Background())
+		f.s.queue.done(n)
+		f.s.seen[n] = f.s.listed[n]
+	}
+}
+
+// A merge someone else made, such as the merge queue's, changes nothing a
+// resync reads of the issue. Reject queueing by fingerprint alone, which
+// leaves the issue open until the sweep.
+func TestResyncQueuesAnOpenIssueWhosePullRequestMerged(t *testing.T) {
+	queued := func(f *fixture) bool {
+		f.s.resync(context.Background())
+		f.drain()
+		f.s.resync(context.Background())
+		return f.s.queue.any(func(n int) bool { return n == 7 }, false)
+	}
+	// TrackPR keeps the merged pull request out of the open list.
+	listed := func(st *ghState) { st.Issue.User.Login, st.ListGraph, st.TrackPR = "me", true, true }
+
+	f := newFiling(t, "kindling")
+	mergedDesign(f)
+	f.edit(listed)
+	if !queued(f) {
+		t.Error("an open issue with a merged pull request was not queued")
+	}
+
+	f = newFiling(t, "kindling")
+	f.edit(listed)
+	f.s.resync(context.Background())
+	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("the issue is not selected, so the fixture shows nothing")
+	}
+	if queued(f) {
+		t.Error("an unchanged issue with no pull request was queued")
+	}
+}
+
+// Reject treating the first read as a move, which would resync twice at
+// start, and comparing with a head other than the last one read.
+func TestDefaultBranchMovedComparesWithTheLastRead(t *testing.T) {
+	f := newFiling(t)
+	ctx := context.Background()
+	f.head(redHead)
+	first := f.s.defaultBranchMoved(ctx)
+	if again := f.s.defaultBranchMoved(ctx); first || again {
+		t.Error("an unchanged head was reported as moved")
+	}
+	f.head(newerHead)
+	if !f.s.defaultBranchMoved(ctx) {
+		t.Error("a new head was not reported as moved")
+	}
+	if f.s.defaultBranchMoved(ctx) {
+		t.Error("the new head was reported as moved twice")
+	}
+}
+
+// Reject retrying without end, which hammers GitHub on a permanent failure,
+// and retrying into a spent rate limit.
+func TestFailedReconcileIsRetriedSoonAFewTimes(t *testing.T) {
+	old := retryDelays
+	retryDelays = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
+	t.Cleanup(func() { retryDelays = old })
+	f := newFiling(t)
+	retried := func(n int, err error) bool {
+		f.s.retrySoon(n, err)
+		time.Sleep(50 * time.Millisecond)
+		queued := f.s.queue.any(func(q int) bool { return q == n }, false)
+		f.drain()
+		return queued
+	}
+	failure := errors.New("not yet recorded")
+
+	first := retried(7, failure)
+	if second := retried(7, failure); !first || !second {
+		t.Error("a failed reconcile was not queued again")
+	}
+	if retried(7, failure) {
+		t.Error("a third failure was retried before the resync")
+	}
+	if retried(8, &github.ErrRateLimited{}) {
+		t.Error("a spent rate limit was retried")
 	}
 }

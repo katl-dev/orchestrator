@@ -14,6 +14,8 @@ import (
 func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
 	t := time.NewTicker(s.config().PollInterval.Duration)
 	defer t.Stop()
+	head := time.NewTicker(headInterval)
+	defer head.Stop()
 	for {
 		// Before the resync, so that the issue it files is queued by it.
 		if err := s.watchDefaultBranch(ctx); err != nil && ctx.Err() == nil {
@@ -23,13 +25,39 @@ func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
 		if ctx.Err() == nil {
 			s.startSpreadWindow(jobs)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				break wait
+			case <-head.C:
+				if s.defaultBranchMoved(ctx) {
+					break wait
+				}
+			}
 		}
 		t.Reset(s.config().PollInterval.Duration)
 	}
+}
+
+// headInterval is how often the default branch's head is read between
+// resyncs. The read is conditional, so an unchanged head costs no rate limit.
+const headInterval = 15 * time.Second
+
+// defaultBranchMoved reports whether the default branch's head differs from
+// the one the last pass read: a pull request has landed, whoever merged it, so
+// the resync that queues its issue need not wait for the poll. A failed read
+// reports no move, and the poll still comes.
+func (s *Kindling) defaultBranchMoved(ctx context.Context) bool {
+	sha, err := s.gh.Head(ctx, s.defaultBranch)
+	if err != nil {
+		return false
+	}
+	moved := s.mainSeen != "" && sha != s.mainSeen
+	s.mainSeen = sha
+	return moved
 }
 
 // resync queues every selected issue. The queue deduplicates, so a resync
@@ -158,12 +186,16 @@ func (s *Kindling) resync(ctx context.Context) {
 	// early. The store detects completion from a published closing account
 	// or a legacy account already verified for the PR.
 	var recovery []int
+	// landed holds the open issues whose pull request has merged. Their drafts
+	// and closing are due, and the merge does not move the issue's fingerprint.
+	landed := map[int]bool{}
 	for _, pr := range closedPRs {
 		n, ok := branchIssue(pr.Head.Ref)
 		if !pr.Merged || !ok {
 			continue
 		}
 		if _, open := localByNumber[n]; open {
+			landed[n] = true
 			continue
 		}
 		doc, err := s.store.load(n)
@@ -282,7 +314,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	for n := range ready {
 		i := lineages[n].issue
 		s.listed[n] = fingerprint(i, blockersOf[n])
-		if sweep || withPR[n] || (s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
+		if sweep || withPR[n] || landed[n] || (s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -414,8 +415,9 @@ func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 
 // Reject leaving the other pull requests to the next resync after a merge: each
 // waits poll_interval to rebase onto the new default branch, and an issue held
-// by the cap waits to start.
-func TestAMergeRequeuesTheOtherPullRequests(t *testing.T) {
+// by the cap waits to start. Reject leaving the merged issue out too: nothing
+// about it changes that a resync reads, so its closing waits for the sweep.
+func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Self = config.Self{}
 	f.approvedPR(write(t, "docs/a.md"))
@@ -433,8 +435,9 @@ func TestAMergeRequeuesTheOtherPullRequests(t *testing.T) {
 		f.s.queue.done(n)
 		queued = append(queued, n)
 	}
-	if fmt.Sprint(queued) != "[8 9 10]" {
-		t.Errorf("queued %v after the merge, want [8 9 10]", queued)
+	slices.Sort(queued)
+	if fmt.Sprint(queued) != "[7 8 9 10]" {
+		t.Errorf("queued %v after the merge, want [7 8 9 10]", queued)
 	}
 	if _, ok := f.s.lane[7]; ok {
 		t.Error("the merged pull request is still in the lane")

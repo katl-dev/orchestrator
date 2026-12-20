@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,8 +48,14 @@ type Kindling struct {
 	// mainHandled is the default-branch head whose failure has an issue. Only
 	// the resync loop reads or writes it.
 	mainHandled string
-	windowBusy  bool // repository review job in flight, guarded by mu
-	tracker     *tracker.Server
+	// mainSeen is the default-branch head the resync loop last read. Only that
+	// loop reads or writes it.
+	mainSeen string
+	// failures counts each issue's consecutive failed reconciles. Only the
+	// main loop reads or writes it.
+	failures   map[int]int
+	windowBusy bool // repository review job in flight, guarded by mu
+	tracker    *tracker.Server
 
 	queue *queue
 
@@ -463,12 +470,36 @@ func (s *Kindling) Run(ctx context.Context) error {
 		}
 		if err := s.reconcileListed(ctx, n); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile", "issue", n, "err", err)
+			s.retrySoon(n, err)
+		} else {
+			delete(s.failures, n)
 		}
 		s.reconciled(n)
 		if s.queue.len() == 0 {
 			s.logIfIdle()
 		}
 	}
+}
+
+// retryDelays are the waits before a failed reconcile is queued again, for a
+// failure that passes quickly, such as a read that does not yet show a write.
+// After them the resync retries the issue at each poll.
+var retryDelays = []time.Duration{5 * time.Second, 15 * time.Second}
+
+// retrySoon queues issue n again after the next delay, with jitter. A spent
+// rate limit is left to the resync, since an early retry would only spend more.
+func (s *Kindling) retrySoon(n int, err error) {
+	var limited *github.ErrRateLimited
+	failed := s.failures[n]
+	if errors.As(err, &limited) || failed >= len(retryDelays) {
+		return
+	}
+	if s.failures == nil {
+		s.failures = map[int]int{}
+	}
+	s.failures[n]++
+	d := retryDelays[failed]
+	time.AfterFunc(d+rand.N(d/2), func() { s.queue.add(n) })
 }
 
 // finish waits for the jobs in flight. After a drain they complete. After the

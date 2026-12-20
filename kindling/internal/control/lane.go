@@ -141,12 +141,15 @@ func (s *Kindling) laneBefore(a int, ea laneEntry, b int, eb laneEntry) bool {
 
 // requeueAfterMerge reconsiders, as a resync does, every other issue with an
 // open pull request and every issue the cap holds back, since the merge moved
-// the default branch and freed a place under the cap. A repeat only queues the
-// issues again, which the queue deduplicates.
+// the default branch and freed a place under the cap. It queues the merged
+// issue too, whose drafts and closing are due now that its change is on the
+// default branch. A repeat only queues the issues again, which the queue
+// deduplicates.
 func (s *Kindling) requeueAfterMerge(merged int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.lane, merged)
+	s.queue.add(merged)
 	for n := range s.lane {
 		s.queue.add(n)
 	}
