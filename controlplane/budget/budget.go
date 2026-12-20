@@ -86,7 +86,7 @@ func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, b
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	profiles := b.agents.Roles[role]
+	profiles := b.agents.ProfilesForRole(role)
 	if from < 0 || from >= len(profiles) {
 		return agent.Profile{}, false
 	}

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 // Context supplies facts needed to check a role's result.
@@ -36,7 +37,7 @@ type Context struct {
 	Record []int
 	// Priorities lists the target's configured priorities, highest first.
 	Priorities []string
-	// DraftCap can lower the washup's draft limit. Zero uses the template limit.
+	// DraftCap can lower the washup or Designer split draft limit. Zero uses the template limit.
 	DraftCap int
 }
 
@@ -94,6 +95,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"journey-runner": journeyRunnerProblems,
 	"triager":        triagerProblems,
 	"washup":         washupProblems,
+	"designer-split": designerSplitProblems,
 }
 
 // Validate checks the document's shape, conditional fields, and role rules.
@@ -848,4 +850,21 @@ func washupProblems(doc document, c Context) []Problem {
 		}
 	}
 	return problems
+}
+
+// designerSplitProblems checks the grouping without tracker facts. The
+// filing controller validates against its current snapshot before any write.
+func designerSplitProblems(doc document, c Context) []Problem {
+	if doc["status"] != "done" {
+		return nil
+	}
+	raw, _ := json.Marshal(doc["groups"])
+	var groups []issues.SplitGroup
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		return []Problem{{"groups", "invalid group or member number"}}
+	}
+	if err := issues.ValidateSplitGroups(groups, c.DraftCap); err != nil {
+		return []Problem{{"groups", err.Error()}}
+	}
+	return nil
 }

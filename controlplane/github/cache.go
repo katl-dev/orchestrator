@@ -42,10 +42,7 @@ type Milestone struct {
 	Title  string
 }
 
-type IssueRef struct {
-	Number     int
-	Repository string
-}
+type IssueRef = issues.IssueRef
 
 type Issue struct {
 	Number                                int

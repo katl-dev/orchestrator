@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -18,8 +17,6 @@ import (
 )
 
 const recentWindow = 30 * 24 * time.Hour
-
-var draftKeyPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 func (p *pass) validate() string {
 	if len(p.batch.Drafts) > p.filer.cfg.MaxBatch {
@@ -33,7 +30,7 @@ func (p *pass) validate() string {
 	seen := make(map[string]bool, len(p.batch.Drafts))
 	for i, draft := range p.batch.Drafts {
 		switch {
-		case len(draft.Key) > 64 || !draftKeyPattern.MatchString(draft.Key):
+		case !issues.ValidDraftKey(draft.Key):
 			return fmt.Sprintf("Draft %d needs a key of lower-case words joined by hyphens, at most 64 characters.", i+1)
 		case seen[draft.Key]:
 			return fmt.Sprintf("Draft key %s occurs more than once.", field.CodeSpan(draft.Key))
@@ -270,7 +267,7 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 // including any maintainer edits to it.
 func (f *Filer) withoutFiledWorkflow(ctx context.Context, origin, body string) (string, error) {
 	source, key, ok := strings.Cut(origin, "/")
-	if !ok || source == "" || !draftKeyPattern.MatchString(key) {
+	if !ok || source == "" || !issues.ValidDraftKey(key) {
 		return body, nil
 	}
 	row, err := f.store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: source})

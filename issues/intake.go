@@ -289,6 +289,13 @@ func (in *Intake) findAudit(earlier []int) (int, error) {
 	}
 }
 
+var draftKeyPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ValidDraftKey checks the stable key used to identify a draft on replay.
+func ValidDraftKey(key string) bool {
+	return len(key) <= 64 && draftKeyPattern.MatchString(key)
+}
+
 var (
 	issueHeading   = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
 	issueBoldLabel = regexp.MustCompile(`^\*\*[^*]+:\*\*`)
