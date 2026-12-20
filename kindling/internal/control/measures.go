@@ -114,7 +114,8 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch string, s
 		}
 		var previous time.Time
 		for _, prior := range byIssue[m.issue] {
-			if prior.at.Before(m.at) && prior.at.After(previous) {
+			// At equal merge times, the lowest PR number claims the interval.
+			if (prior.at.Before(m.at) || (prior.at.Equal(m.at) && prior.pr.Number < m.pr.Number)) && prior.at.After(previous) {
 				previous = prior.at
 			}
 		}
