@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -11,6 +12,31 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// Reject direct equality checks that miss wrapped causes and classifications
+// that omit either resumable interruption cause.
+func TestInterruptedCause(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"slot", errSlotInterrupted, true},
+		{"switch", errSwitchInterrupted, true},
+		{"wrapped slot", fmt.Errorf("launch: %w", errSlotInterrupted), true},
+		{"wrapped switch", fmt.Errorf("launch: %w", errSwitchInterrupted), true},
+		{"nil", nil, false},
+		{"canceled", context.Canceled, false},
+		{"deadline", context.DeadlineExceeded, false},
+		{"unrelated", errors.New("launch failed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := interruptedCause(tc.err); got != tc.want {
+				t.Errorf("interruptedCause(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+		})
+	}
+}
 
 func slotFixture(slots int) *Kindling {
 	return New(&config.Config{Slots: slots}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
