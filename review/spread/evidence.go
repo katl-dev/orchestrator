@@ -1,7 +1,6 @@
 package spread
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -76,14 +75,11 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 			})
 			e.OmittedChanges--
 		}
-		// Share the JSON budget including delimiters. Charge each additional
-		// field against it, so even escaping control characters cannot overflow.
-		allowance := (evidenceBytes-1)/len(selected) - 1
-		encoded, _ := json.Marshal(e)
-		if len(encoded) > allowance {
+		allowance := evidenceAllowance(len(selected))
+		budget := newElementBudget(allowance, e)
+		if budget.overdrawn() {
 			return nil, fmt.Errorf("window evidence identifiers exceed budget")
 		}
-		remaining := allowance - len(encoded)
 		for i, index := range indices {
 			change := w.Changes[index]
 			paths := evidencePaths(signal.Key, change)
@@ -108,17 +104,13 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 				h, ok := hunks[path]
 				lines, total := excerpt(h)
 				p := PathEvidence{Path: path, OldLine: h.Old.Line, NewLine: h.New.Line, Unavailable: !ok, OmittedLines: total}
-				encoded, _ := json.Marshal(p)
-				if len(encoded)+1 > remaining {
+				if !budget.admit(p) {
 					break
 				}
-				remaining -= len(encoded) + 1
 				for _, line := range lines {
-					encoded, _ := json.Marshal(line)
-					if len(encoded)+1 > remaining {
+					if !budget.admit(line) {
 						break
 					}
-					remaining -= len(encoded) + 1
 					p.Lines = append(p.Lines, line)
 					p.OmittedLines--
 				}
