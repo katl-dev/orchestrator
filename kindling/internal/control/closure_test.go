@@ -229,6 +229,34 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 	}
 }
 
+// Reject validation that mistakes a heading-form Done-when for the draft's
+// scope, or refuses a heading-form body even when it has a separate scope.
+func TestClosureDraftNeedsScopeAndDoneWhen(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		refused    bool
+	}{
+		{"heading without scope", "## Done when\n\n- Reports retries.", true},
+		{"heading with scope", "Add a retry count.\n\n## Done when\n\n- Reports retries.", false},
+		{"indented heading without scope", "\n  ### done WHEN ###\n- Reports retries.", true},
+		{"bold without scope", "**Done when:** Reports retries.", true},
+		{"bold with scope", formBody("Add a retry count.", "Reports retries."), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := moveQueueRequirements()
+			r.Drafts[0].Body = tc.body
+			err := r.validate(github.Issue{Number: 7, Body: closureSource})
+			if tc.refused {
+				if !isRefusal(err) || !strings.Contains(err.Error(), "needs its own scope") {
+					t.Fatalf("got %v, want a scope refusal", err)
+				}
+			} else if err != nil {
+				t.Fatalf("valid draft refused: %v", err)
+			}
+		})
+	}
+}
+
 // A destination may already wait on the source. That endpoint needs no
 // self-edge, but a genuine cycle and an unseen link must keep the source open.
 func TestClosureVerifiesDependencyTransfer(t *testing.T) {

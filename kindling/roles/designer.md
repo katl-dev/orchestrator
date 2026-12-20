@@ -99,7 +99,8 @@ requirement costs and what relaxing it would allow.
   with the colon. The criteria follow it, and the Done-when is the last part of
   the body: after it comes nothing but, optionally, one final line that begins
   `**Design:**`. Kindling finds the Done-when by that line and reads
-  everything after it, up to a `**Design:**` line, as the criteria. A second
+  everything after it, up to a heading or a line that begins with another bold
+  label such as `**Design:**`, as the criteria. A second
   Done-when becomes part of the first. A task's body says what to build and
   what is out of scope.
 - A `task` goes to its implementer without a separate plan, so its body decides

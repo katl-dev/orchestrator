@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
@@ -239,8 +240,8 @@ func (r closureResult) validate(source github.Issue) error {
 		delete(coveredIssues, move.Issue)
 	}
 	for _, d := range r.Drafts {
-		what, _, _ := strings.Cut(d.Body, doneWhenHeading)
-		if !coveredDrafts[d.Key] || strings.TrimSpace(what) == "" || !hasDoneWhen(d.Body) {
+		what, _, ok := issues.SectionWithPrefix(d.Body, doneWhenName)
+		if !coveredDrafts[d.Key] || strings.TrimSpace(what) == "" || !ok {
 			return refusal(fmt.Sprintf("Draft %q needs its own scope and Done when and must carry an accounted requirement.", d.Key))
 		}
 		delete(coveredDrafts, d.Key)

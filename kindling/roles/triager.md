@@ -85,7 +85,8 @@ optionally, one final line that begins `**Design:**` and names the designs.
 ```
 
 Kindling finds the Done when by that line and reads everything after it,
-up to a `**Design:**` line, as the criteria. A second Done when becomes part of
+up to a heading or a line that begins with another bold label such as
+`**Design:**`, as the criteria. A second Done when becomes part of
 the first, and a split whose `body` lacks criteria is refused.
 
 When the issue you file fixes a defect in code that is already merged, its body

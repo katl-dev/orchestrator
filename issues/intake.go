@@ -305,10 +305,20 @@ func HasSection(body, name string) bool {
 // label. It preserves the text following the marker, including line breaks and
 // fenced code, but only unfenced content satisfies the section requirement.
 func Section(body, name string) (text string, ok bool) {
+	_, text, ok = SectionWithPrefix(body, name)
+	return text, ok
+}
+
+// SectionWithPrefix returns the text preceding the section's marker line as
+// well as its content and validity, using the same rules as Section.
+func SectionWithPrefix(body, name string) (prefix, text string, ok bool) {
 	marker := "**" + name + ":**"
 	var section strings.Builder
 	inSection := false
+	offset := 0
 	for line := range issueLines(body) {
+		lineStart := offset
+		offset += len(line.raw)
 		if line.fenced {
 			if inSection {
 				section.WriteString(line.raw)
@@ -321,6 +331,7 @@ func Section(body, name string) (text string, ok bool) {
 			}
 			if strings.EqualFold(strings.Trim(heading[1], " #"), name) {
 				inSection = true
+				prefix = body[:lineStart]
 				// Retain the heading's line break so the section can follow a bold marker.
 				section.WriteString(line.raw[len(strings.TrimRight(line.raw, "\r\n")):])
 			}
@@ -329,6 +340,7 @@ func Section(body, name string) (text string, ok bool) {
 		if rest, found := strings.CutPrefix(line.trimmed, marker); found {
 			if !inSection {
 				inSection = true
+				prefix = body[:lineStart]
 				line.raw = line.raw[strings.Index(line.raw, marker)+len(marker):]
 			}
 			line.trimmed = rest
@@ -342,7 +354,7 @@ func Section(body, name string) (text string, ok bool) {
 			}
 		}
 	}
-	return strings.TrimRightFunc(section.String(), unicode.IsSpace), ok
+	return prefix, strings.TrimRightFunc(section.String(), unicode.IsSpace), ok
 }
 
 type issueLine struct {
