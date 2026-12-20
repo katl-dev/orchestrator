@@ -165,11 +165,14 @@ func TestWindowNamesAcrossMoves(t *testing.T) {
 	}
 }
 
-// Reject following a directory simply because its only former file moved
-// into an existing directory, and carrying an old unit across path reuse.
+// Reject following a unit simply because its last code file moved into an
+// existing directory, or keeping the old unit alive through non-code files.
 func TestUnitNameEndsWhenEmptied(t *testing.T) {
 	write, remove, commit, git := movementRepo(t)
 	write("old/a.go", "a unique file\n")
+	write("old/README.md", "unit documentation\n")
+	write("old/fixture_test.go", "test fixture\n")
+	write("old/nested/code.go", "nested unit\n")
 	write("occupied/b.go", "other unique file\n")
 	base := commit()
 	remove("old/a.go")
