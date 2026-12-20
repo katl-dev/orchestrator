@@ -160,10 +160,42 @@ const (
 	actDiagnose  // find the cause of a stop before it becomes action needed
 	actPlanStop  // an unplanned issue did not converge: record its one plan before triage
 	actJudgeRisk // decide which reviewer the PR head needs
+	actCount
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "nits", "restore-nits", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose", "plan-stop", "judge-risk"}[k]
+	return [actCount]string{
+		actNone:          "none",
+		actWait:          "wait",
+		actAskMerge:      "ask-merge",
+		actRecordHold:    "record-hold",
+		actEscalate:      "escalate",
+		actRelease:       "release",
+		actImplement:     "implement",
+		actOpenPR:        "open-pr",
+		actReview:        "review",
+		actRebase:        "rebase",
+		actMerge:         "merge",
+		actQueue:         "queue",
+		actPlan:          "plan",
+		actNits:          "nits",
+		actRestoreNits:   "restore-nits",
+		actRecheck:       "recheck",
+		actTriage:        "triage",
+		actUnblock:       "unblock",
+		actFix:           "fix",
+		actCloseParent:   "close-parent",
+		actAssessClosure: "assess-closure",
+		actApplyClosure:  "apply-closure",
+		actFileDrafts:    "file-drafts",
+		actCloseMet:      "close-met",
+		actGroom:         "groom",
+		actScout:         "scout",
+		actArchReview:    "arch-review",
+		actDiagnose:      "diagnose",
+		actPlanStop:      "plan-stop",
+		actJudgeRisk:     "judge-risk",
+	}[k]
 }
 
 type action struct {

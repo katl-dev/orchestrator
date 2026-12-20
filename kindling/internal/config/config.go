@@ -122,14 +122,6 @@ type Self struct {
 // kindling itself, and the templates whose text and result schema it runs.
 var selfPaths = []string{"kindling/", "roles/"}
 
-// templateOf names the template each templated role runs on.
-var templateOf = map[string]string{
-	RoleImplementer:   "implementer",
-	RoleReviewer:      "reviewer",
-	RoleRiskyReviewer: "reviewer",
-	RoleChecker:       "checker",
-}
-
 type Merge struct {
 	// Queue is switched together with the merge-queue rule on the default branch.
 	Queue bool `toml:"queue"`
@@ -215,35 +207,6 @@ type RoleSpec struct {
 	// empty means any.
 	Paths []string `toml:"paths"`
 }
-
-// The roles kindling runs. Reviewers, the checker and the rechecker prefer
-// a model family other than that of whoever wrote the head.
-const (
-	RoleScout         = "scout"
-	RoleArchitecture  = "architecture"
-	RoleImplementer   = "implementer"
-	RoleReviewer      = "reviewer"
-	RoleRiskyReviewer = "risky-change-reviewer"
-	RoleChecker       = "checker"
-	RolePlanner       = "planner"      // plans an issue before its first implementer attempt
-	RoleResolver      = "resolver"     // resolves rebase conflicts mechanically
-	RoleFixer         = "fixer"        // fixes a rebase or design change that fails checks
-	RoleRiskJudge     = "risk-judge"   // decides whether a head needs the risky-change reviewer
-	RoleRechecker     = "rechecker"    // judges whether a review still holds after a mechanical rebase
-	RoleDesigner      = "designer"     // writes a design issue's change in place of the implementer
-	RoleInvestigator  = "investigator" // writes a spike's report and its follow-ups
-	RoleTriager       = "triager"      // decides what unblocks an issue that cannot proceed
-	RoleDiagnoser     = "diagnoser"    // finds why an issue is about to become Action needed
-)
-
-// optionalRoles may be left out. Without the diagnoser an issue becomes Action
-// needed undiagnosed, and without the risk judge only risk.paths and risk.label
-// mark a head risky.
-var optionalRoles = []string{RoleDiagnoser, RoleRiskJudge}
-
-// roles lists every role. One that the file leaves out runs as the example
-// configures it, unless it is optional.
-var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RoleChecker, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture, RoleDiagnoser, RoleRiskJudge}
 
 type Duration struct{ time.Duration }
 
@@ -409,8 +372,8 @@ func (c *Config) checkUpdate() error {
 // instructions when it names none.
 func readInstructions(configPath, role, p string) ([]byte, error) {
 	if p == "" {
-		if role == RoleRiskyReviewer {
-			role = RoleReviewer
+		if instructions := Declared(role).Instructions; instructions != "" {
+			role = instructions
 		}
 		return rolefiles.Files.ReadFile(role + ".md")
 	}
@@ -571,14 +534,11 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
 		r := c.Roles[name]
-		// Deliberate duplication: roles/format.go checks the template's web and
-		// differ_from_author flags. This check guards Kindling's runtime settings.
-		// Revisit deriving this list from template metadata if it misses another
-		// judging role.
-		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleChecker || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture || name == RoleDiagnoser || name == RoleRiskJudge) {
+		decl := Declared(name)
+		if r.Web && decl.Judges {
 			return fmt.Errorf("roles.%s.web: a role that judges a change has no web tools", name)
 		}
-		if (name == RoleArchitecture || name == RoleDiagnoser) && !spansFamilies(r.Profiles, c.Models) {
+		if decl.SpansFamilies && !spansFamilies(r.Profiles, c.Models) {
 			return fmt.Errorf("role %q: profiles must span two model families", name)
 		}
 		for _, s := range r.Profiles {

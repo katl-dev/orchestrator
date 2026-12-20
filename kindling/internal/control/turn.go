@@ -167,6 +167,20 @@ func (s *Kindling) investigatorAccess(primary string) (investigatorAccess, error
 	return access, nil
 }
 
+// resultSchemas holds the schemas for roles that do not run on a template.
+var resultSchemas = map[string]json.RawMessage{
+	"scout":        scoutSchema,
+	"architecture": architectureSchema,
+	"planner":      plannerSchema,
+	"resolver":     resolverSchema,
+	"drafting":     draftingSchema,
+	"rechecker":    recheckerSchema,
+	"risk-judge":   riskJudgeSchema,
+	"investigator": investigatorSchema,
+	"triager":      triagerSchema,
+	"diagnoser":    diagnoserSchema,
+}
+
 // runAgentTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
 func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
@@ -197,19 +211,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		}
 	}
 
-	schema := map[string]json.RawMessage{
-		config.RoleScout:        scoutSchema,
-		config.RoleArchitecture: architectureSchema,
-		config.RolePlanner:      plannerSchema,
-		config.RoleResolver:     resolverSchema,
-		config.RoleFixer:        draftingSchema,
-		config.RoleRechecker:    recheckerSchema,
-		config.RoleRiskJudge:    riskJudgeSchema,
-		config.RoleDesigner:     draftingSchema,
-		config.RoleInvestigator: investigatorSchema,
-		config.RoleTriager:      triagerSchema,
-		config.RoleDiagnoser:    diagnoserSchema,
-	}[role]
+	schema := resultSchemas[config.Declared(role).Schema]
 	if template := cfg.Templates[role]; template != nil {
 		schema = template.Schema()
 	}
