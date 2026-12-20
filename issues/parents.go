@@ -222,7 +222,7 @@ func (r *GraphReport) addFindings(issue GraphIssue, parent bool, requiredSection
 	if len(links) > 0 && !slices.ContainsFunc(links, func(link issueLink) bool { return !resolved[link] }) {
 		r.ConditionsMet = append(r.ConditionsMet, finding)
 	}
-	if !hasLine && (requiredSection == "" || !hasSection(issue.Body, requiredSection)) {
+	if !hasLine && (requiredSection == "" || !HasSection(issue.Body, requiredSection)) {
 		r.MissingCondition = append(r.MissingCondition, finding)
 	}
 }

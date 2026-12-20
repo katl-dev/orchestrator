@@ -637,6 +637,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	carried.Nits.Status = nitMade
 	docs := []issueDocument{
 		{
+			Ingest: &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
 			Push: &pendingPush{
 				Start: 1, End: 2, Attempt: 1, Outcome: outcomeDone, Expected: "old", Error: "remote rejected",
 				Carry: &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."},
@@ -686,6 +687,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		},
 	}
 	requirePopulatedFields(t, docs...)
+	requirePopulatedFields(t, *docs[0].Ingest)
 	requirePopulatedFields(t, docs[0].PullRequests[70])
 	requirePopulatedFields(t, *docs[0].LedgerDisplay, *docs[1].LedgerDisplay)
 	requirePopulatedFields(t, *docs[0].Push)
@@ -728,7 +730,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	if _, err := s.open("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	for id := int64(101); id <= 114; id++ {
+	for id := int64(101); id <= 115; id++ {
 		if _, found := s.published.Load(id); !found {
 			t.Errorf("published index is missing comment %d", id)
 		}

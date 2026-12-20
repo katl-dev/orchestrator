@@ -136,7 +136,7 @@ func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error) {
 	if !slices.Contains(draftKinds, d.Kind) {
 		return Outcome{Refused: fmt.Sprintf("unknown issue kind %q", d.Kind)}, nil
 	}
-	if !hasSection(d.Body, in.cfg.RequiredSection) {
+	if !HasSection(d.Body, in.cfg.RequiredSection) {
 		return Outcome{Refused: fmt.Sprintf("draft needs a nonempty %q section", in.cfg.RequiredSection)}, nil
 	}
 
@@ -290,8 +290,9 @@ func (in *Intake) findAudit(earlier []int) (int, error) {
 
 var issueHeading = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
 
+// HasSection reports whether the named section has content outside fenced code.
 // Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
-func hasSection(body, name string) bool {
+func HasSection(body, name string) bool {
 	marker := "**" + name + ":**"
 	inSection := false
 	for line := range unfencedLines(body) {

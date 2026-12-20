@@ -242,38 +242,25 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 		draftNote := note
 		if !d.Distinct {
-			corpus := map[int]issues.Text{}
+			corpus := map[int]github.Issue{}
 			for _, i := range all {
 				if s.comparableTo(i, d, source, home, parent, now) && !s.ownedByBatch(i, source, batch) {
-					corpus[i.Number] = issueText(i)
+					corpus[i.Number] = i
 				}
 			}
 			near := func(n int) bool { return parent != 0 && parents[n] == parent }
 			// A repeat within the batch is caught by the draft's key, and the
 			// drafts of a batch are distinct work, so none is compared with another.
-			// Only an open issue stands for a draft, so any open strong match wins
-			// over a closed one. A closed issue cannot stand for the draft, since
-			// nothing would schedule the work: the draft is filed and names the
-			// closest closed match.
-			text := issues.Text{Title: d.Title, Body: d.Body}
-			open, recent := map[int]issues.Text{}, map[int]issues.Text{}
-			for n, t := range corpus {
-				if known[n].State == "open" {
-					open[n] = t
-				} else {
-					recent[n] = t
-				}
-			}
-			if m, ok := issues.Duplicate(text, open, near); ok {
-				matched := known[m.Number]
+			matched, ok := duplicateIssue(issues.Text{Title: d.Title, Body: d.Body}, corpus, near)
+			if ok && matched.State == "open" {
 				if err := s.commentDraft(ctx, home, source, d, matched); err != nil {
 					return nil, err
 				}
 				stood[k] = standing{Issue: matched, Matched: true}
 				continue
 			}
-			if m, ok := issues.Duplicate(text, recent, near); ok {
-				draftNote = fmt.Sprintf("%s\n\nThis resembles #%d, closed within the last 30 days, which no longer stands for it.", note, m.Number)
+			if ok {
+				draftNote = fmt.Sprintf("%s\n\nThis resembles #%d, closed within the last 30 days, which no longer stands for it.", note, matched.Number)
 			}
 		}
 
@@ -447,6 +434,26 @@ func (s *Kindling) filedFor(source int, known map[int]github.Issue) map[string]g
 	return found
 }
 
+// duplicateIssue prefers an open strong match. A closed issue cannot stand
+// for new work, but its resemblance can be reported when no open issue matches.
+func duplicateIssue(text issues.Text, corpus map[int]github.Issue, near func(int) bool) (github.Issue, bool) {
+	open, recent := map[int]issues.Text{}, map[int]issues.Text{}
+	for n, i := range corpus {
+		if i.State == "open" {
+			open[n] = issueText(i)
+		} else {
+			recent[n] = issueText(i)
+		}
+	}
+	if m, ok := issues.Duplicate(text, open, near); ok {
+		return corpus[m.Number], true
+	}
+	if m, ok := issues.Duplicate(text, recent, near); ok {
+		return corpus[m.Number], true
+	}
+	return github.Issue{}, false
+}
+
 // comparableTo reports whether issue i may be compared with draft d: an admitted
 // author's, open or recently closed, of the same epic-ness, and none of the
 // source, home and the draft's parent.
@@ -483,17 +490,21 @@ func (s *Kindling) commentDraft(ctx context.Context, home, source int, d draft, 
 	}
 	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n%s", source, neutralise(oneLine(d.Title, 200)), neutralise(doneWhen(d.Body)))
 	return s.recordDisplay(ctx, home, func(doc *issueDocument) {
-		for i := range doc.Duplicates {
-			display := &doc.Duplicates[i]
-			if display.Destination == on.Number && display.Marker == marker {
-				if display.Body != body {
-					display.Body, display.Pending = body, true
-				}
-				return
-			}
-		}
-		doc.Duplicates = append(doc.Duplicates, display{Destination: on.Number, Marker: marker, Body: body, Pending: true})
+		doc.setDuplicateDisplay(on.Number, marker, body)
 	})
+}
+
+func (doc *issueDocument) setDuplicateDisplay(destination int, marker, body string) {
+	for i := range doc.Duplicates {
+		d := &doc.Duplicates[i]
+		if d.Destination == destination && d.Marker == marker {
+			if d.Body != body {
+				d.Body, d.Pending = body, true
+			}
+			return
+		}
+	}
+	doc.Duplicates = append(doc.Duplicates, display{Destination: destination, Marker: marker, Body: body, Pending: true})
 }
 
 // doneWhen returns the text of a body from its Done-when heading up to the

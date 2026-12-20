@@ -594,6 +594,9 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("state") == "open" {
 			all = slices.DeleteFunc(all, func(i github.Issue) bool { return i.State != "open" })
 		}
+		if since, err := time.Parse(time.RFC3339, r.URL.Query().Get("since")); err == nil {
+			all = slices.DeleteFunc(all, func(i github.Issue) bool { return i.UpdatedAt.Before(since) })
+		}
 		out(all)
 	case len(parts) == 2 && parts[0] == "issues":
 		n, _ := strconv.Atoi(parts[1])
