@@ -19,7 +19,8 @@ import (
 
 func TestJourneyAttempt(t *testing.T) {
 	// Reject lazy world creation, accepting non-user or absent citations,
-	// and disposing of a failed world before the judge can inspect it.
+	// rejecting valid results because of an empty call reservation, and
+	// disposing of a failed world before the judge can inspect it.
 	binary := buildHarnessExecutable(t)
 	pass := func(call string) string {
 		return fmt.Sprintf(`{"outcomes":[{"expected":"Ready","status":"pass","calls":[%q],"observed":"Ready."}],"surprises":[],"failed_state":null}`, call)
@@ -27,8 +28,8 @@ func TestJourneyAttempt(t *testing.T) {
 	const unreached = `{"outcomes":[{"expected":"Ready","status":"unreached","calls":["1"],"observed":"No user command."}],"surprises":[{"call":null,"expected":"Ready","observed":"No user command.","severity":"blocking","explains":["1"],"repeated":"no","reproduced":null}],"failed_state":"Read call 1."}`
 	const surprise = `{"outcomes":[{"expected":"Ready","status":"pass","calls":["3"],"observed":"Ready."}],"surprises":[{"call":"3","expected":"Ready","observed":"A warning.","severity":"nonblocking","explains":[],"repeated":"no","reproduced":null}],"failed_state":"Read call 1."}`
 	for _, tc := range []struct {
-		name, body, outcome     string
-		keep, buildFail, upFail bool
+		name, body, outcome            string
+		keep, buildFail, upFail, empty bool
 	}{
 		{name: "pass", body: pass("3"), outcome: "done"},
 		{name: "setup citation", body: pass("1"), outcome: "failed"},
@@ -36,6 +37,8 @@ func TestJourneyAttempt(t *testing.T) {
 		{name: "absent citation", body: pass("9"), outcome: "failed"},
 		{name: "unreached", body: unreached, outcome: "done", keep: true},
 		{name: "surprise", body: surprise, outcome: "done", keep: true},
+		{name: "empty record with surprise", body: surprise, outcome: "done", keep: true, empty: true},
+		{name: "empty record with pass", body: pass("3"), outcome: "done", empty: true},
 		{name: "build failure", body: pass("3"), outcome: "failed", buildFail: true},
 		{name: "up failure", body: pass("3"), outcome: "failed", upFail: true},
 	} {
@@ -122,6 +125,9 @@ printf '{"artifacts":["tool"]}'
 						t.Fatal(err)
 					}
 					writeTestFile(t, filepath.Join(r.layout.worldReportsDir(lease.WorkItem, id), fmt.Sprintf("%d.json", i+1)), string(data))
+				}
+				if tc.empty {
+					writeTestFile(t, filepath.Join(r.layout.worldReportsDir(lease.WorkItem, id), "4.json"), "")
 				}
 			}
 			release()

@@ -273,6 +273,8 @@ func claimWorldCall(dir string, call *worldCall) (string, error) {
 
 // worldCallKinds supplies the result validator with the recorded position
 // kinds, independent of anything the agent claims in its result.
+// An empty record may be left by a crash after claimWorldCall reserves its
+// number. It has no kind to cite, so leave the reservation in place and skip it.
 func worldCallKinds(dir string) (map[int]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -291,6 +293,9 @@ func worldCallKinds(dir string) (map[int]string, error) {
 		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			return nil, err
+		}
+		if len(data) == 0 {
+			continue
 		}
 		var call worldCall
 		if err := json.Unmarshal(data, &call); err != nil {

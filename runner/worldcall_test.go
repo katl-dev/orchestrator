@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http/httputil"
 	"os"
@@ -25,6 +26,30 @@ import (
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
+
+func TestWorldCallKinds(t *testing.T) {
+	// Reject treating an empty reservation as a call or as corruption,
+	// removing or rewriting that reservation, and ignoring malformed records.
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "1.json"), `{"number":1,"kind":"user"}`)
+	empty := filepath.Join(dir, "2.json")
+	writeTestFile(t, empty, "")
+	malformed := filepath.Join(dir, "3.json")
+	writeTestFile(t, malformed, "{")
+	if _, err := worldCallKinds(dir); err == nil {
+		t.Fatal("accepted a malformed world call record")
+	}
+	if err := os.Remove(malformed); err != nil {
+		t.Fatal(err)
+	}
+	kinds, err := worldCallKinds(dir)
+	if err != nil || !maps.Equal(kinds, map[int]string{1: "user"}) {
+		t.Fatalf("world call kinds = %v, %v, want map[1:user]", kinds, err)
+	}
+	if data := readTestFile(t, empty); data != "" {
+		t.Fatalf("empty reservation changed to %q", data)
+	}
+}
 
 func worldOutput(t *testing.T, docs []string, positions ...target.Position) string {
 	t.Helper()
