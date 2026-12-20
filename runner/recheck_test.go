@@ -129,8 +129,8 @@ func TestRecheckerLease(t *testing.T) {
 			if starts != tc.starts {
 				t.Fatalf("attempt starts = %d, want %d", starts, tc.starts)
 			}
-			if starts != 0 && (harness.spec.Access != agent.ReadOnly || harness.spec.Web) {
-				t.Errorf("rechecker launch access = %s, web = %t", harness.spec.Access, harness.spec.Web)
+			if starts != 0 && len(harness.specs) > 0 && (harness.specs[0].Access != agent.ReadOnly || harness.specs[0].Web) {
+				t.Errorf("rechecker launch access = %s, web = %t", harness.specs[0].Access, harness.specs[0].Web)
 			}
 			id := onlyReport(t, r).GetAttemptId()
 			uploadOnce(t, r)

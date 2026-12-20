@@ -140,7 +140,11 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 	}
 	var files map[string][]byte
 	if len(template.Files()) != 0 {
-		result, files = r.screenResultFiles(a, template, result)
+		var invalid *roles.Invalid
+		result, files, invalid = r.screenResultFiles(a, template, result)
+		if invalid != nil {
+			return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+		}
 		if result.GetOutcome() != string(measures.OutcomeDone) {
 			return r.saveEndedAttempt(a, result)
 		}
