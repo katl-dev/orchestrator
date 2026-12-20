@@ -24,23 +24,82 @@ timeout = "10m"
 // checkpoint as evidence, or omitting items whose writes have settled.
 func TestGateChecksOn(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
-	for _, row := range []struct{ id, phase string }{
-		{"2/head/vm_test", "pending"},
-		{"1/head/vm_test", ""},
-		{"check/head/vm_test", ""},
-		{"3/other-head/vm_test", ""},
-		{"4/head/vmXtest", ""},
+	for _, row := range []struct {
+		key   Key
+		phase string
+	}{
+		{GateCheckKey(IssueKey(2), "head", "vm_test"), "pending"},
+		{GateCheckKey(IssueKey(1), "head", "vm_test"), ""},
+		{GatePublicationKey("head", "vm_test"), ""},
+		{GateCheckKey(IssueKey(3), "other-head", "vm_test"), ""},
+		{GateCheckKey(IssueKey(4), "head", "vmXtest"), ""},
 	} {
-		if _, err := store.Write(t.Context(), Key{Kind: GateCheck, ID: row.id}, Change{
+		if _, err := store.Write(t.Context(), row.key, Change{
 			Phase: row.phase, Data: []byte(`{}`), Cause: "track gate check publication",
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	keys, err := store.GateChecksOn(t.Context(), "head", "vm_test")
-	want := []Key{{Kind: GateCheck, ID: "1/head/vm_test"}, {Kind: GateCheck, ID: "2/head/vm_test"}}
+	want := []Key{GateCheckKey(IssueKey(1), "head", "vm_test"), GateCheckKey(IssueKey(2), "head", "vm_test")}
 	if err != nil || !slices.Equal(keys, want) {
 		t.Fatalf("gate checks = %v (%v), want %v", keys, err, want)
+	}
+}
+
+// Reject changes to persisted IDs, splitting on the last slash, and treating
+// publication, malformed, or other resource keys as per-item gate checks.
+func TestGateCheckKeyRoundTrip(t *testing.T) {
+	item := IssueKey(1)
+	key := GateCheckKey(item, "h", "a/b")
+	if want := (Key{Kind: GateCheck, ID: "1/h/a/b"}); key != want {
+		t.Fatalf("gate check key = %v, want %v", key, want)
+	}
+	if got, head, name, ok := SplitGateCheckKey(key); !ok || got != item || head != "h" || name != "a/b" {
+		t.Fatalf("split %v = %v, %q, %q, %t", key, got, head, name, ok)
+	}
+	publication := GatePublicationKey("h", "n")
+	if want := (Key{Kind: GateCheck, ID: "check/h/n"}); publication != want {
+		t.Fatalf("publication key = %v, want %v", publication, want)
+	}
+	for _, invalid := range []Key{
+		publication,
+		{Kind: WorkItem, ID: key.ID},
+		{Kind: GateCheck, ID: "1/h"},
+		{Kind: GateCheck, ID: "1"},
+	} {
+		if _, _, _, ok := SplitGateCheckKey(invalid); ok {
+			t.Errorf("parsed invalid per-item key %v", invalid)
+		}
+	}
+}
+
+// Reject prefixes that miss the constructed key or include another item's
+// keys, and queries that include settled checks.
+func TestActiveGateChecks(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	item := IssueKey(1)
+	active := GateCheckKey(item, "head", "vm")
+	for _, row := range []struct {
+		key   Key
+		phase string
+	}{
+		{active, "pending"},
+		{GateCheckKey(IssueKey(10), "head", "vm"), "pending"},
+		{GateCheckKey(item, "other-head", "vm"), ""},
+	} {
+		if _, err := store.Write(t.Context(), row.key, Change{
+			Phase: row.phase, Data: []byte(`{}`), Cause: "track gate check publication",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, err := store.ActiveGateChecks(t.Context(), item)
+	if err != nil || !slices.Equal(keys, []Key{active}) {
+		t.Fatalf("active gate checks = %v (%v), want %v", keys, err, active)
+	}
+	if got, head, name, ok := SplitGateCheckKey(keys[0]); !ok || got != item || head != "head" || name != "vm" {
+		t.Fatalf("split %v = %v, %q, %q, %t", keys[0], got, head, name, ok)
 	}
 }
 
