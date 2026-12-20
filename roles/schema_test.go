@@ -3,6 +3,7 @@ package roles
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -338,6 +339,89 @@ func TestFollowUpSchema(t *testing.T) {
 	} {
 		if description := readSchema(t, properties[name]).Description; !strings.Contains(description, fragment) {
 			t.Errorf("%s description %q omits %q", name, description, fragment)
+		}
+	}
+}
+
+// Independently declared journey objects could drift by role, and the Go
+// representation must retain every property of the shared declaration.
+func TestJourneySchema(t *testing.T) {
+	var shared json.RawMessage
+	for _, name := range []string{"planner", "implementer"} {
+		role := loadRole(t, name)
+		_, root := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+		journey := readSchema(t, root["journey"])
+		if len(journey.AnyOf) != 2 {
+			t.Fatalf("%s journey must be nullable: %s", name, root["journey"])
+		}
+		requireSchemaType(t, readSchema(t, journey.AnyOf[1]), "null", false)
+		if name == "planner" {
+			if !slices.Equal(readSchema(t, root["status"]).Enum, []any{"plan", "journey", "stopped"}) ||
+				!strings.Contains(journey.Description, "Required and non-null for status journey.") ||
+				!strings.Contains(journey.Description, "Null unless status is plan or journey.") {
+				t.Errorf("planner status or journey condition is missing: %s", root["journey"])
+			}
+			shared = journey.AnyOf[0]
+		} else {
+			if !bytes.Equal(shared, journey.AnyOf[0]) {
+				t.Error("planner and implementer journey objects differ")
+			}
+			if !strings.Contains(journey.Description, "Null unless status is done.") {
+				t.Errorf("implementer journey condition is missing: %s", root["journey"])
+			}
+		}
+	}
+	keys, properties := orderedProperties(t, readSchema(t, shared).Properties)
+	want := []string{"goal", "nodes", "config", "before", "steps", "expect", "try", "mode"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("journey properties = %v, want %v", keys, want)
+	}
+	for _, name := range []string{"goal", "config", "before", "steps", "expect", "try"} {
+		if description := readSchema(t, properties[name]).Description; !strings.Contains(description, "non-whitespace text") {
+			t.Errorf("%s description omits nonblank rule: %q", name, description)
+		}
+	}
+	for name, fragments := range map[string][]string{
+		"nodes": {"ASCII decimal digits", "1 through 2147483647"},
+		"steps": {"At least one for full mode", "may be empty for exploratory mode"},
+		"mode":  {"full:", "exploratory:"},
+	} {
+		for _, fragment := range fragments {
+			if !strings.Contains(readSchema(t, properties[name]).Description, fragment) {
+				t.Errorf("%s description omits %q", name, fragment)
+			}
+		}
+	}
+	for name, bounds := range map[string][2]int{"steps": {0, 30}, "expect": {1, 30}, "try": {2, 3}} {
+		node := readSchema(t, properties[name])
+		if node.MinItems == nil || node.MaxItems == nil || *node.MinItems != bounds[0] || *node.MaxItems != bounds[1] {
+			t.Errorf("%s has wrong bounds: %s", name, properties[name])
+		}
+	}
+	if got := readSchema(t, properties["mode"]).Enum; !slices.Equal(got, []any{"full", "exploratory"}) {
+		t.Errorf("mode enum = %v", got)
+	}
+
+	typed := reflect.TypeFor[JourneySpec]()
+	if typed.NumField() != len(keys) {
+		t.Fatalf("JourneySpec has %d fields, want %d", typed.NumField(), len(keys))
+	}
+	for _, entry := range loadRole(t, "planner").groups["journey"] {
+		var fieldType reflect.Type
+		for f := range typed.Fields() {
+			if f.Tag.Get("json") == entry.Name {
+				fieldType = f.Type
+				break
+			}
+		}
+		wantType := reflect.TypeFor[string]()
+		if entry.List > 0 {
+			wantType = reflect.TypeFor[[]string]()
+		} else if entry.Optional {
+			wantType = reflect.TypeFor[*string]()
+		}
+		if fieldType != wantType {
+			t.Errorf("JourneySpec.%s type = %v, want %v", entry.Name, fieldType, wantType)
 		}
 	}
 }

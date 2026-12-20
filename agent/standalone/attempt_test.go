@@ -51,6 +51,7 @@ func TestRunFake(t *testing.T) {
 	bin := buildFakeHarness(t)
 	for _, tc := range []struct {
 		name    string
+		role    string
 		result  string
 		pause   int
 		spend   float64
@@ -58,6 +59,8 @@ func TestRunFake(t *testing.T) {
 		end     agent.EndReason
 	}{
 		{name: "valid", result: validReview, end: agent.EndDone},
+		{name: "planner journey only", role: "planner", result: `{"status":"journey","steps":null,"risk":null,"need":null,"journey":{"goal":"Install a node","nodes":"1","config":"One installer","before":null,"steps":[],"expect":["The node is ready"],"try":["Check again","Reboot"],"mode":"exploratory"}}`, end: agent.EndDone},
+		{name: "implementer with no journey", role: "implementer", result: `{"status":"done","summary":"Update the parser.","commit":{"subject":"Update the parser","body":"Handle an empty input."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":null}`, end: agent.EndDone},
 		{name: "invalid without resume", result: `{}`, end: agent.EndFailed},
 		{name: "spend during stream", result: validReview, pause: 1, spend: 1, end: agent.EndLimit},
 		{name: "runtime with blocked stream", result: validReview, pause: 1, runtime: 250 * time.Millisecond, end: agent.EndTimeout},
@@ -70,7 +73,14 @@ func TestRunFake(t *testing.T) {
 				h = h.WithPause(tc.pause, filepath.Join(dir, "unreleased"))
 			}
 
-			tmpl := reviewer(t)
+			role := tc.role
+			if role == "" {
+				role = "reviewer"
+			}
+			tmpl, err := roles.Load(role)
+			if err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			report, err := standalone.Run(ctx, standalone.Attempt{

@@ -26,7 +26,7 @@ func reviewResult(findings ...string) string {
 // The Line constructor accepts an empty string. A risk must explain its mark.
 func TestValidatePlannerRisk(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[%s],"need":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[%s],"need":null,"journey":null}`
 	for _, tc := range []struct{ name, mark, problem string }{
 		{"unmarked", "", ""},
 		{"valid mark", `{"category":"security","reason":"Parses registry input"}`, ""},
@@ -45,6 +45,117 @@ func TestValidatePlannerRisk(t *testing.T) {
 			}
 			assertProblems(t, err, tc.problem)
 		})
+	}
+}
+
+const fullJourney = `{"goal":"Recover a worker","nodes":"2","config":"A running cluster","before":"A worker is ready","steps":["Power off a worker","Start it again"],"expect":["The worker returns to Ready"],"try":["Repeat the status check","Reboot the worker"],"mode":"full"}`
+
+// Shape checks alone accept decimal Lines outside the lease's range, blank
+// text and a full spec with no actions. Both roles must reject those results.
+func TestValidateSharedJourney(t *testing.T) {
+	for _, role := range []struct{ name, result string }{
+		{"planner", `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"risk":[],"need":null,"journey":%s}`},
+		{"implementer", `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":%s}`},
+	} {
+		t.Run(role.name, func(t *testing.T) {
+			template := loadRole(t, role.name)
+			result := func(journey string) []byte {
+				return fmt.Appendf(nil, role.result, journey)
+			}
+			assertProblems(t, template.Validate(result(fullJourney), Context{}))
+			assertProblems(t, template.Validate(result("null"), Context{}))
+			assertProblems(t, template.Validate([]byte(strings.Replace(string(result("null")), `,"journey":null`, "", 1)), Context{}), "journey")
+
+			assertProblems(t, template.Validate(result(strings.NewReplacer(
+				`"full"`, `"exploratory"`, `["Power off a worker","Start it again"]`, "[]",
+				`"A worker is ready"`, "null",
+			).Replace(fullJourney)), Context{}))
+
+			for _, tc := range []struct {
+				name, field string
+				value       any
+				paths       []string
+			}{
+				{name: "zero", field: "nodes", value: "0", paths: []string{"journey.nodes"}},
+				{name: "plus sign", field: "nodes", value: "+2", paths: []string{"journey.nodes"}},
+				{name: "minus sign", field: "nodes", value: "-2", paths: []string{"journey.nodes"}},
+				{name: "fraction", field: "nodes", value: "2.0", paths: []string{"journey.nodes"}},
+				{name: "overflow", field: "nodes", value: "2147483648", paths: []string{"journey.nodes"}},
+				{name: "huge integer", field: "nodes", value: "999999999999999999999999", paths: []string{"journey.nodes"}},
+				{name: "non-ASCII digits", field: "nodes", value: "٢", paths: []string{"journey.nodes"}},
+				{name: "number rather than line", field: "nodes", value: 2, paths: []string{"journey.nodes"}},
+				{name: "maximum", field: "nodes", value: "2147483647"},
+				{name: "leading zero", field: "nodes", value: "01"},
+				{name: "blank nodes", field: "nodes", value: " ", paths: []string{"journey.nodes"}},
+				{name: "blank goal", field: "goal", value: " \n", paths: []string{"journey.goal"}},
+				{name: "blank config", field: "config", value: "", paths: []string{"journey.config"}},
+				{name: "blank before", field: "before", value: " ", paths: []string{"journey.before"}},
+				{name: "null before", field: "before", value: nil},
+				{name: "blank step", field: "steps", value: []string{" "}, paths: []string{"journey.steps[0]"}},
+				{name: "blank expectation", field: "expect", value: []string{""}, paths: []string{"journey.expect[0]"}},
+				{name: "blank try", field: "try", value: []string{"Reboot", " "}, paths: []string{"journey.try[1]"}},
+				{name: "unknown mode", field: "mode", value: "other", paths: []string{"journey.mode"}},
+				{name: "full without steps", field: "steps", value: []string{}, paths: []string{"journey.steps"}},
+				{name: "no expectations", field: "expect", value: []string{}, paths: []string{"journey.expect"}},
+				{name: "too many expectations", field: "expect", value: slices.Repeat([]string{"Ready"}, 31), paths: []string{"journey.expect"}},
+				{name: "too many steps", field: "steps", value: slices.Repeat([]string{"Reboot"}, 31), paths: []string{"journey.steps"}},
+				{name: "one try", field: "try", value: []string{"Reboot"}, paths: []string{"journey.try"}},
+				{name: "four tries", field: "try", value: slices.Repeat([]string{"Reboot"}, 4), paths: []string{"journey.try"}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					spec, err := decodeDocument([]byte(fullJourney))
+					if err != nil {
+						t.Fatal(err)
+					}
+					spec[tc.field] = tc.value
+					assertProblems(t, template.Validate(result(string(schemaJSON(spec))), Context{}), tc.paths...)
+				})
+			}
+			spec, err := decodeDocument([]byte(fullJourney))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name := range spec {
+				incomplete := maps.Clone(spec)
+				delete(incomplete, name)
+				assertProblems(t, template.Validate(result(string(schemaJSON(incomplete))), Context{}), "journey."+name)
+			}
+		})
+	}
+}
+
+func TestPlannerJourneyOnly(t *testing.T) {
+	template := loadRole(t, "planner")
+	const result = `{"status":"journey","steps":null,"risk":null,"need":null,"journey":` + fullJourney + `}`
+	assertProblems(t, template.Validate([]byte(result), Context{}))
+	assertProblems(t, template.ValidateFiles([]byte(result), nil))
+	assertProblems(t, template.ValidateFiles([]byte(result), map[string][]byte{"plan.md": []byte("A plan.")}), "plan.md")
+	assertProblems(t, template.Validate([]byte(strings.Replace(result, fullJourney, "null", 1)), Context{}), "journey")
+	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"risk":null`, `"risk":[]`, 1)), Context{}), "risk")
+	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"steps":null`, `"steps":[{"title":"Fix","kind":"planned"}]`, 1)), Context{}), "steps")
+	const stopped = `{"status":"stopped","steps":null,"risk":null,"need":{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null},"journey":null}`
+	assertProblems(t, template.Validate([]byte(stopped), Context{}))
+	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"journey":null`, `"journey":`+fullJourney, 1)), Context{}), "journey")
+}
+
+func TestJourneySpecNodeCount(t *testing.T) {
+	var spec JourneySpec
+	if err := json.Unmarshal([]byte(fullJourney), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if count, ok := spec.NodeCount(); count != 2 || !ok {
+		t.Fatalf("NodeCount = %d, %t", count, ok)
+	}
+	if got := string(schemaJSON(spec)); got != fullJourney {
+		t.Errorf("typed spec changed the result: %s", got)
+	}
+	spec.Nodes = "2147483647"
+	if count, ok := spec.NodeCount(); count != 2147483647 || !ok {
+		t.Errorf("maximum NodeCount = %d, %t", count, ok)
+	}
+	spec.Nodes = "2147483648"
+	if _, ok := spec.NodeCount(); ok {
+		t.Error("NodeCount accepted overflow")
 	}
 }
 
@@ -76,7 +187,7 @@ func TestValidateRechecker(t *testing.T) {
 // A map decode alone accepts repeated properties and retains the last value.
 func TestValidatePlannerResultDuplicateProperties(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],%s,"need":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],%s,"need":null,"journey":null}`
 	cases := []struct {
 		name       string
 		properties string
@@ -119,7 +230,7 @@ func TestPlannerAndDebuggerTemplateAccess(t *testing.T) {
 // validation error for repair and omit it from the logged path.
 func TestUnknownResultNamesStayOutOfLogPaths(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"journey":null}`
 	for _, err := range []error{
 		template.Validate([]byte(strings.TrimSuffix(result, "}")+`,"unknown":1}`), Context{}),
 		template.ValidateFiles([]byte(result), map[string][]byte{"plan.md": []byte("Fix"), "unknown": nil}),
@@ -325,9 +436,9 @@ func TestValidateChecker(t *testing.T) {
 
 func TestValidateImplementer(t *testing.T) {
 	role := loadRole(t, "implementer")
-	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"follow_ups":[],"need":null,"met":null}`
-	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":null}`
-	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]}}`
+	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
+	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":null,"journey":null}`
+	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]},"journey":null}`
 	const epic = `{"key":"input-epic","title":"Epic","body":"The work.","kind":"epic","areas":["area/roles"],"parent":12,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[3],"blocks":[4]}`
 	const acceptance = `{"key":"input-acceptance","title":"Accept","body":"The work.","kind":"task","areas":[],"parent":null,"parent_draft":"input-epic","accepts":"yes","after":["input-epic"],"blocked_by":[],"blocks":[]}`
 	withFollowUps := func(followUps ...string) string {
@@ -357,12 +468,14 @@ func TestValidateImplementer(t *testing.T) {
 		{name: "done with need", result: withNeed(done, environment), paths: []string{"need"}},
 		{name: "stopped without need", result: stopped, paths: []string{"need"}},
 		{name: "environment with commands", result: withNeed(stopped, environment)},
+		{name: "stopped with journey", result: strings.Replace(withNeed(stopped, environment), `"journey":null`, `"journey":`+fullJourney, 1), paths: []string{"journey"}},
 		{name: "environment with empty commands", result: withNeed(stopped, strings.Replace(environment, `["tool"]`, "[]", 1)), paths: []string{"need.commands"}},
 		{name: "environment with null commands", result: withNeed(stopped, strings.Replace(environment, `["tool"]`, "null", 1)), paths: []string{"need.commands"}},
 		{name: "done with every follow-up field", result: withFollowUps(epic, acceptance)},
 		{name: "accepts on a non-task", result: withFollowUps(strings.Replace(followUp, `"accepts":null`, `"accepts":"no"`, 1)), paths: []string{"follow_ups[0].accepts"}},
 		{name: "task without accepts", result: withFollowUps(strings.Replace(followUp, `"kind":"design"`, `"kind":"task"`, 1)), paths: []string{"follow_ups[0].accepts"}},
 		{name: "met with references", result: metResult},
+		{name: "met with journey", result: strings.Replace(metResult, `"journey":null`, `"journey":`+fullJourney, 1), paths: []string{"journey"}},
 		{name: "met without a reference", result: strings.Replace(metResult, `["roles/common.md"]`, `[]`, 1), paths: []string{"met.references"}},
 		{name: "met without met", result: strings.Replace(metResult, `"met":{"account":"Already done.","references":["roles/common.md"]}`, `"met":null`, 1), paths: []string{"met"}},
 		{name: "done with met", result: strings.Replace(done, `"met":null`, `"met":{"account":"Already done.","references":["roles/common.md"]}`, 1), paths: []string{"met"}},
@@ -376,7 +489,7 @@ func TestValidateImplementer(t *testing.T) {
 }
 
 func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
-	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"follow_ups":[],"need":null,"met":null}`
+	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"follow_ups":[],"need":null,"met":null,"journey":null}`
 	const debugger = `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","ruled_out":"The input was readable","need":null}`
 	for _, tc := range []struct {
 		role, result, body string
@@ -403,7 +516,7 @@ func TestValidateCommitReportsConstructorRefusal(t *testing.T) {
 	result := document{
 		"status": "done", "summary": "The change.",
 		"commit": document{"subject": "Fix the input", "body": "Some prose.\nCo-authored-by: Name <n@example.com>"},
-		"risks":  []any{}, "follow_ups": []any{}, "need": nil, "met": nil,
+		"risks":  []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "journey": nil,
 	}
 	data, err := json.Marshal(result)
 	if err != nil {

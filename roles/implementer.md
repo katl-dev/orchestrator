@@ -70,6 +70,13 @@ group = "met"
 when = { status = ["met"] }
 doc = "Where the default branch already meets the Done-when."
 
+[[result]]
+name = "journey"
+group = "journey"
+optional = true
+when = { status = ["done"] }
+doc = "For user-facing work supply a spec if none is in force, or replace the entire spec if the workflow changed. Otherwise return null."
+
 # Mirrors the met outcome of docs/design/issues.md#why-an-attempt-stops.
 [[group.met]]
 name = "account"
@@ -108,6 +115,19 @@ it, runs every check, and opens or updates the pull request from your result.
    `environment` need that names the commands it provides; the shell is
    reloaded and you are resumed. For an experiment you will not commit, run
    what you need from the scratch folder.
+
+## Journey spec
+
+The brief tells you whether the work is user-facing and gives you any journey
+spec in force. On done, supply the shared journey object if user-facing work
+has no spec, including when it skips planning. If the workflow changed,
+replace the entire spec, including its setup and outcomes. Return null if
+there is no user-facing work or the spec in force still applies.
+
+Describe what the user does and sees, using the result schema's journey fields.
+A full spec gives the route in user actions. An exploratory spec leaves the
+route to the journey runner, which finds commands in public documentation and
+help. Give a starting point and observable outcomes in both modes.
 
 ## When the Done-when is already met
 

@@ -165,7 +165,7 @@ answer=$(world setup step </dev/null)
 printf '%s\n' "$answer" >&2
 case "$answer" in *$'\n1\nstatus 0, record /world/2.json'*) ;; *) exit 4 ;; esac
 printf '%s\n' 'DEVELOPMENT VM REACHED' >&2
-printf '%s\n' '{"Kind":"result","Result":{"status":"done","summary":"Explore a development world.","commit":{"subject":"Explore development world","body":"Test the setup position."},"risks":[],"follow_ups":[],"need":null,"met":null}}' '{"Kind":"end","End":"done"}'
+printf '%s\n' '{"Kind":"result","Result":{"status":"done","summary":"Explore a development world.","commit":{"subject":"Explore development world","body":"Test the setup position."},"risks":[],"follow_ups":[],"need":null,"met":null,"journey":null}}' '{"Kind":"end","End":"done"}'
 `}}, nil
 }
 

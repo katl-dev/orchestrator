@@ -86,6 +86,7 @@ type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
 	"planner":        plannerProblems,
+	"implementer":    journeyProblems,
 	"reviewer":       reviewerProblems,
 	"checker":        checkerProblems,
 	"rechecker":      recheckerProblems,
@@ -320,13 +321,53 @@ func (t *Template) validateValue(e Entry, value any, path string, invalid *Inval
 	}
 }
 
-func plannerProblems(doc document, _ Context) []Problem {
-	var problems []Problem
+func plannerProblems(doc document, c Context) []Problem {
+	problems := journeyProblems(doc, c)
 	risks, _ := doc["risk"].([]any)
 	for i, item := range risks {
 		risk, _ := item.(document)
 		if reason, ok := risk["reason"].(string); ok && strings.TrimSpace(reason) == "" {
 			problems = append(problems, Problem{fmt.Sprintf("risk[%d].reason", i), "must give a reason"})
+		}
+	}
+	return problems
+}
+
+// journeyProblems checks the shared journey's rules beyond its declaration.
+func journeyProblems(doc document, _ Context) []Problem {
+	value, present := doc["journey"]
+	if present && value == nil && doc["status"] == "journey" {
+		return []Problem{{"journey", "must be non-null for status journey"}}
+	}
+	journey, ok := value.(document)
+	if !ok {
+		return nil
+	}
+
+	var problems []Problem
+	if text, ok := journey["nodes"].(string); ok {
+		if _, valid := (JourneySpec{Nodes: text}).NodeCount(); !valid {
+			problems = append(problems, Problem{"journey.nodes", "must be ASCII decimal digits with value 1 through 2147483647"})
+		}
+	}
+	for _, name := range []string{"goal", "config", "before"} {
+		if text, ok := journey[name].(string); ok && strings.TrimSpace(text) == "" {
+			problems = append(problems, Problem{"journey." + name, "must not be blank"})
+		}
+	}
+	for _, name := range []string{"steps", "expect", "try"} {
+		items, ok := journey[name].([]any)
+		if !ok {
+			continue
+		}
+		path := "journey." + name
+		if name == "steps" && journey["mode"] == "full" && len(items) == 0 {
+			problems = append(problems, Problem{path, "full mode requires at least one step"})
+		}
+		for i, item := range items {
+			if text, ok := item.(string); ok && strings.TrimSpace(text) == "" {
+				problems = append(problems, Problem{fmt.Sprintf("%s[%d]", path, i), "must not be blank"})
+			}
 		}
 	}
 	return problems
