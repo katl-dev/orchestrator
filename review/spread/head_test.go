@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func testClass(path string) Class {
@@ -189,8 +190,8 @@ func TestSelectionIdentityAndEvidence(t *testing.T) {
 		if c.Edit.Before != wantBefore || c.Number != i+1 || c.ID != moved.Candidates[i].ID {
 			t.Fatalf("candidate %d = %+v, moved ID %s", i, c, moved.Candidates[i].ID)
 		}
-		encoded, err := json.Marshal(c.Sites)
-		if err != nil || len(encoded) > evidenceBytes/5 || c.OmittedSites != c.FileCount-len(c.Sites) || len(c.Sites) > 5 {
+		encoded, err := json.Marshal(c)
+		if err != nil || len(encoded) > (evidenceBytes-1)/5-1 || c.OmittedSites != c.FileCount-len(c.Sites) || len(c.Sites) > 5 {
 			t.Fatalf("evidence length %d, sites %d, omitted %d, error %v", len(encoded), len(c.Sites), c.OmittedSites, err)
 		}
 		if len(c.Sites) == 0 || c.Sites[0].Path != "a.go" {
@@ -199,6 +200,111 @@ func TestSelectionIdentityAndEvidence(t *testing.T) {
 	}
 	if got.Candidates[0].ID == build(paths[:len(paths)-1], 1).Candidates[0].ID {
 		t.Fatal("different path set kept identity")
+	}
+}
+
+// Reject raw-byte cuts, missing omission markers, identities based on truncated
+// edits, and budgets that exclude candidate fields or array delimiters.
+func TestLongEditEvidence(t *testing.T) {
+	paths := []string{"a.go", "b.go", "c.go", "d.go"}
+	var edits []Edit
+	for i := range 5 {
+		before, after := strings.Repeat("<", 100*1024), strings.Repeat(">", 100*1024)
+		if i == 4 {
+			before, after = strings.Repeat("界", 100*1024/3), strings.Repeat("語", 100*1024/3)
+		}
+		edits = append(edits, Edit{fmt.Sprintf("%s%d-old", before, i), fmt.Sprintf("%s%d-new", after, i)})
+	}
+	var patch strings.Builder
+	for _, path := range paths {
+		var hunks strings.Builder
+		for i, edit := range edits {
+			fmt.Fprintf(&hunks, "@@ -%d +%d @@\n-%s\n+%s\n", i+1, i+1, edit.Before, edit.After)
+		}
+		patch.WriteString(filePatch(path, hunks.String()))
+	}
+	got := measure(t, paths, patch.String())
+	encoded, err := json.Marshal(got.Candidates)
+	if err != nil || len(encoded) > evidenceBytes || len(got.Candidates) != len(edits) {
+		t.Fatalf("evidence length %d, candidates %d, error %v", len(encoded), len(got.Candidates), err)
+	}
+	limit := ((evidenceBytes-1)/len(edits) - 1) / 4
+	ids := map[string]bool{}
+	for i, c := range got.Candidates {
+		for _, side := range []struct {
+			full, kept string
+			omitted    int
+		}{
+			{edits[i].Before, c.Edit.Before, c.OmittedBeforeBytes},
+			{edits[i].After, c.Edit.After, c.OmittedAfterBytes},
+		} {
+			if side.omitted <= 0 || side.omitted != len(side.full)-len(side.kept) || !strings.HasPrefix(side.full, side.kept) || !utf8.ValidString(side.kept) {
+				t.Fatalf("candidate %d: invalid edit prefix or omission count %d", i, side.omitted)
+			}
+			kept, _ := json.Marshal(side.kept)
+			_, width := utf8.DecodeRuneInString(side.full[len(side.kept):])
+			longer, _ := json.Marshal(side.full[:len(side.kept)+width])
+			if len(kept) > limit || len(longer) <= limit {
+				t.Fatalf("candidate %d: prefix size %d, extended size %d, limit %d", i, len(kept), len(longer), limit)
+			}
+		}
+		if c.FileCount != len(paths) || len(c.Sites) != 0 || c.OmittedSites != c.FileCount-len(c.Sites) {
+			t.Fatalf("candidate %d: file count %d, sites %d, omitted sites %d", i, c.FileCount, len(c.Sites), c.OmittedSites)
+		}
+		if ids[c.ID] {
+			t.Fatalf("candidate %d has a duplicate identity", i)
+		}
+		ids[c.ID] = true
+	}
+	if got.Candidates[0].Edit != got.Candidates[1].Edit {
+		t.Fatal("expected identical displayed edits to exercise identity beyond the cut")
+	}
+}
+
+// Reject bounding sites alone or dropping higher-priority sites to retain
+// a large path list. The paths that fit must be a lexical prefix.
+func TestWideEditEvidence(t *testing.T) {
+	const files = 10000
+	for _, count := range []int{1, 5} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			var paths []string
+			var hunks strings.Builder
+			for i := range count {
+				fmt.Fprintf(&hunks, "@@ -%d +%d @@\n-old%d-x\n+new%d-y\n", i+1, i+1, i, i)
+			}
+			var patch strings.Builder
+			for i := files - 1; i >= 0; i-- {
+				path := fmt.Sprintf("src/file%05d.go", i)
+				paths = append(paths, path)
+				patch.WriteString(filePatch(path, hunks.String()))
+			}
+			got := measure(t, paths, patch.String())
+			encoded, err := json.Marshal(got.Candidates)
+			if err != nil || len(encoded) > evidenceBytes || len(got.Candidates) != count {
+				t.Fatalf("evidence length %d, candidates %d, error %v", len(encoded), len(got.Candidates), err)
+			}
+			slices.Sort(paths)
+			for _, c := range got.Candidates {
+				encoded, err := json.Marshal(c)
+				if err != nil || len(encoded) > (evidenceBytes-1)/count-1 {
+					t.Fatalf("candidate evidence length %d, error %v", len(encoded), err)
+				}
+				if c.FileCount != files || c.OmittedPaths <= 0 || len(c.Paths)+c.OmittedPaths != files {
+					t.Fatalf("file count %d, paths %d, omitted %d", c.FileCount, len(c.Paths), c.OmittedPaths)
+				}
+				if len(c.Paths) < maxSites || !slices.Equal(c.Paths, paths[:len(c.Paths)]) {
+					t.Fatal("retained paths are not a lexical prefix containing the sites")
+				}
+				if len(c.Sites) != maxSites || c.OmittedSites != files-len(c.Sites) {
+					t.Fatalf("sites %d, omitted %d", len(c.Sites), c.OmittedSites)
+				}
+				for i, site := range c.Sites {
+					if site.Path != c.Paths[i] {
+						t.Fatalf("site %d = %s, want %s", i, site.Path, c.Paths[i])
+					}
+				}
+			}
+		})
 	}
 }
 
