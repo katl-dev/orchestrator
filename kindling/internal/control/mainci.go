@@ -32,8 +32,12 @@ const (
 // this one.
 func (s *Kindling) watchDefaultBranch(ctx context.Context) error {
 	sha, err := s.gh.Head(ctx, s.defaultBranch)
-	if err != nil || sha == s.mainHandled {
+	if err != nil {
 		return err
+	}
+	s.mainSeen = sha
+	if sha == s.mainHandled {
+		return nil
 	}
 	runs, err := s.gh.Jobs(ctx, sha)
 	if err != nil {
