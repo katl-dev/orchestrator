@@ -128,7 +128,7 @@ func (l Ledger) awaitsDiagnosedFix() bool {
 func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 	current := l.current()
 	for _, a := range current {
-		if a.operatorStopped() {
+		if a.class().operatorStopped {
 			continue
 		}
 		if a.Head != head || !a.PlanStarted.Equal(planStarted) {

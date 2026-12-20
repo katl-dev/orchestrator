@@ -134,3 +134,44 @@ func TestNitFixerAttemptClass(t *testing.T) {
 		t.Errorf("nit fixer spent %d fixer attempts", got)
 	}
 }
+
+// Both refusal queries must reject rechecker rows belonging to another class.
+// An operator stop leaves the diagnosed recovery pending without a refusal.
+func TestRecheckRefusalClass(t *testing.T) {
+	failed := failedRow(config.RoleRechecker, "", withHead("h1"))
+	failed.PlanStarted = planStarted
+	nit := failed
+	nit.Nit = true
+	closure := failed
+	closure.ClosureFor = planStarted
+	stopped := failed
+	stopped.Outcome = outcomeStopped
+	holds := failed
+	holds.Outcome = outcomeHolds
+	for _, tc := range []struct {
+		name    string
+		attempt Attempt
+		refused bool
+		pending bool
+	}{
+		{"failed judge", failed, true, true},
+		{"nit", nit, false, false},
+		{"closure", closure, false, false},
+		{"operator stop", stopped, false, true},
+		{"holds", holds, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Ledger{Attempts: []Attempt{
+				doneRow(config.RoleDiagnoser),
+				kindlingRow(outcomeDeferred),
+				tc.attempt,
+			}}
+			if got := l.recheckRefused("h1", planStarted); got != tc.refused {
+				t.Errorf("recheckRefused = %t, want %t", got, tc.refused)
+			}
+			if got := l.awaitsDiagnosedReview("h1", planStarted); got != tc.pending {
+				t.Errorf("awaitsDiagnosedReview = %t, want %t", got, tc.pending)
+			}
+		})
+	}
+}
