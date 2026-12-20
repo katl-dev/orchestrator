@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 var testLimits = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3}
@@ -816,6 +818,100 @@ func TestDeriveRecheck(t *testing.T) {
 				t.Errorf("derive = %v (%s), want %v", got.kind, got.reason, tt.want)
 			}
 		})
+	}
+}
+
+// Reject resuming the stale rejection after a diagnosed fix lands, relaxing
+// the head's CI gate, or granting another recovery review after a reviewer has
+// already spent the deferral's fresh round.
+func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	f, head := reviewFixture(t, h, false, "")
+	prior := followUpAt("a.go", 9, tableDraft())
+	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
+	approval := Review{
+		Head: head, Verdict: outcomeApprove, Profile: "two/c/low",
+		Summary: "Carried approval with a capped follow-up.", Findings: []Finding{prior},
+		Carried: &carriedReview{From: "earlier", Origin: "earlier"},
+	}
+	block := blockingAt("a.go", 9, groundRule, 1)
+	block.Disposition = reviewpolicy.Block
+	rejection := Review{
+		Head: head, Verdict: outcomeChanges, Profile: "two/c/low",
+		Summary: "Erroneous promotion.", Findings: []Finding{block},
+	}
+	f.seedReview(approval)
+	f.seedReview(rejection)
+	history := f.postedReviews()
+
+	rejected := Attempt{Role: config.RoleReviewer, Head: head, Outcome: outcomeChanges}
+	var exhausted []Attempt
+	for range testLimits.ReviewRounds {
+		exhausted = append(exhausted, impl(outcomeDone, head, 1), rejected)
+	}
+	if count, _ := (Ledger{Attempts: exhausted}).rejections(time.Time{}, config.RoleImplementer); count != testLimits.ReviewRounds {
+		t.Fatalf("fixture has %d rejections, want exhausted review rounds", count)
+	}
+	diagnosis := Attempt{
+		Role: config.RoleDiagnoser, Outcome: outcomeDone,
+		Triage: &Triage{Action: triageExisting, Reason: "The cap rule promotes a follow-up.", BlockedBy: []int{41}},
+	}
+	grant := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{41}}
+	deferred := append(slices.Clone(exhausted), diagnosis, grant)
+	f.record(deferred...)
+
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
+	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
+	f.edit(func(st *ghState) {
+		fix := openPR(merged, false)
+		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Merged, fix.MergeCommitSHA = true, merged
+		st.OtherPRs = []github.PR{*fix}
+	})
+	if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+		t.Fatalf("before rebuild = %s (%s), want to wait for the corrected build", next.kind, next.reason)
+	}
+	f.s.setBuildCommit(merged)
+
+	f.record(append(slices.Clone(exhausted), grant)...)
+	if next := f.next(); next.kind != actImplement {
+		t.Errorf("ordinary deferral = %s (%s), want to fix the rejection", next.kind, next.reason)
+	}
+	f.record(append(slices.Clone(deferred), rejected)...)
+	if next := f.next(); next.kind != actImplement {
+		t.Errorf("after spending a fresh review = %s (%s), want to fix the rejection", next.kind, next.reason)
+	}
+	f.record(deferred...)
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := derive(o, testLimits); next.kind != actReview {
+		t.Fatalf("after rebuild = %s (%s), want a recovery review", next.kind, next.reason)
+	}
+	if o.review == nil || o.review.Summary != approval.Summary || !reflect.DeepEqual(o.reviews, history) {
+		t.Fatalf("review = %+v, history = %+v, want the approval in force with history intact", o.review, o.reviews)
+	}
+	o.ci = ciPending
+	if next := derive(o, testLimits); next.kind != actWait {
+		t.Errorf("with CI pending = %s (%s), want to wait", next.kind, next.reason)
+	}
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, h.specs[0].Brief, []string{approval.Summary, "[1] follow-up"}, []string{"[1] block"})
+	reviews := f.postedReviews()
+	if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head ||
+		reviews[2].Verdict != outcomeApprove || len(reviews[2].Findings) != 1 ||
+		!reviews[2].Findings[0].Capped || reviews[2].Findings[0].Draft == nil {
+		t.Fatalf("after recovery = %+v, want the history and corrected approval", reviews)
+	}
+	if f.state().Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
+		t.Error("recovery required a maintainer release")
 	}
 }
 

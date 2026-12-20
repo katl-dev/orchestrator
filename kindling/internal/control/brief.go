@@ -354,7 +354,7 @@ func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
 
 // reviewBrief briefs a review of the PR head. A later round carries the
 // earlier review. When haveChanges is true, /launch/changes.patch holds the
-// zero-context diff Kindling uses to check new blocking findings.
+// zero-context diff Kindling uses to cap findings on unchanged lines.
 func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
@@ -387,11 +387,11 @@ the default branch is in /launch/diff.patch.
 		b.WriteString("\nThis is a full review. Report every finding and leave carries null.\n")
 		return b.String(), nil
 	}
-	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s asked for the changes below. This is a later round.\n", shortSHA(o.review.Head))
+	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s recorded the findings below. This is a later round.\n", shortSHA(o.review.Head))
 	if haveChanges {
-		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
+		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each finding that would block against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
-	b.WriteString("\nFor an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a new finding that would block on a line outside the available diff as a follow-up. Return each earlier follow-up that still applies as a finding that carries it.\n")
+	b.WriteString("\nFor an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a finding that would block on a line outside the available diff as a follow-up unless it carries an earlier blocking finding. Return each earlier follow-up that still applies as a finding that carries it.\n")
 	writeReview(&b, o.review)
 	rounds := o.reviews
 	if o.risk.risky() {

@@ -474,7 +474,7 @@ func TestFirstRoundBlockingFindingIsNotCapped(t *testing.T) {
 }
 
 // In a later round a blocking finding stands only if it carries an earlier
-// finding or lies on a line the head added. The earlier review is of
+// block or lies on a line the head added. The earlier review is of
 // the commit before the head, which changes only a.go line 5. It rejects
 // capping by file, counting a context or deleted line as changed, approving
 // while a blocking finding remains, and any dependence on the profile.
@@ -487,7 +487,7 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 	}{
 		{"unchanged line without an earlier finding", []Finding{blockingAt("a.go", 9, groundRule, 0)}, outcomeApprove, []bool{true}},
 		{"changed line", []Finding{blockingAt("a.go", 5, groundRule, 0)}, outcomeChanges, []bool{false}},
-		{"unchanged line carrying an earlier finding", []Finding{blockingAt("a.go", 9, groundRule, 2)}, outcomeChanges, []bool{false}},
+		{"unchanged line carrying an earlier block", []Finding{blockingAt("a.go", 9, groundRule, 2)}, outcomeChanges, []bool{false}},
 		{"one capped, one kept", []Finding{blockingAt("a.go", 9, groundRule, 0), blockingAt("a.go", 5, groundRule, 0)}, outcomeChanges, []bool{true, false}},
 		{"line next to the change", []Finding{blockingAt("a.go", 4, groundRule, 0)}, outcomeApprove, []bool{true}},
 	} {
@@ -527,6 +527,76 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Reject promoting a capped follow-up when it is reported again after its
+// approval has been carried over a rebase.
+func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
+	first := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 0))
+	repeated := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
+	h := &scriptedReviewer{results: []string{first, confirmReview(first), repeated, confirmReview(repeated)}}
+	f, head := reviewFixture(t, h, true, "two/c/low")
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	reviews := f.postedReviews()
+	approval := reviews[len(reviews)-1]
+	if approval.Head != head || approval.Verdict != outcomeApprove || len(approval.Findings) != 1 ||
+		approval.Findings[0].Disposition != reviewpolicy.FollowUp || !approval.Findings[0].Capped || approval.Findings[0].Draft == nil {
+		t.Fatalf("first later review = %+v, want a capped follow-up with a draft", approval)
+	}
+
+	f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+		t.Fatal(err)
+	}
+	branch := branchName(7)
+	rebased := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branch)
+	reviews = f.postedReviews()
+	carried := reviews[len(reviews)-1]
+	if rebased == head || carried.Head != rebased || carried.Carried == nil ||
+		carried.Verdict != outcomeApprove || !carried.Findings[0].Capped {
+		t.Fatalf("rebased review = %+v, want the carried approval on a new head", carried)
+	}
+	lines := f.repo.run(f.repo.origin, "show", rebased+":a.go") + "\n"
+	head = f.repo.commit(branch, map[string]string{"a.go": strings.Replace(lines, "\nline five\n", "\nline FIVE\n", 1)}, "another change")
+	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	reviews = f.postedReviews()
+	got := reviews[len(reviews)-1]
+	if got.Head != head || got.Verdict != outcomeApprove || len(got.Findings) != 1 {
+		t.Fatalf("last review = %+v, want approval with the carried finding", got)
+	}
+	finding := got.Findings[0]
+	if finding.Carries != 1 || finding.Disposition != reviewpolicy.FollowUp || !finding.Capped || finding.Draft == nil ||
+		finding.Draft.Key != approval.Findings[0].Draft.Key {
+		t.Errorf("last finding = %+v, want the capped follow-up and its draft", finding)
+	}
+}
+
+// Reject capping an unchanged finding carrying a recorded block.
+func TestLaterRoundCarriesRecordedBlock(t *testing.T) {
+	prior := blockingAt("a.go", 9, groundRule, 0)
+	prior.Disposition = reviewpolicy.Block
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	f, head := reviewFixture(t, h, true, "two/c/low", prior)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	reviews := f.postedReviews()
+	got := reviews[len(reviews)-1]
+	if got.Head != head || got.Verdict != outcomeChanges || len(got.Findings) != 1 ||
+		got.Findings[0].Disposition != reviewpolicy.Block || got.Findings[0].Capped {
+		t.Fatalf("last review = %+v, want an uncapped block", got)
 	}
 }
 
@@ -671,7 +741,7 @@ func TestLaterRoundWithoutADiffCapsNothing(t *testing.T) {
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
-	got := judgeReview(result, checks, true, nil, true, nil)
+	got := judgeReview(result, checks, earlier, nil, true, nil)
 	if got.Verdict != outcomeChanges || got.Findings[0].Capped {
 		t.Errorf("judged %+v, want the block kept", got)
 	}

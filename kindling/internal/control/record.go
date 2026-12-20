@@ -999,6 +999,13 @@ func (l Ledger) rejections(planStarted time.Time, author string) (count int, lat
 	return count, latest
 }
 
+// reviewedSinceDeferral reports whether the current cycle has spent a review on head.
+func (l Ledger) reviewedSinceDeferral(head string, planStarted time.Time) bool {
+	return l.sincePlan(planStarted, func(a Attempt) bool {
+		return reviews(a.Role) && a.Head == head && !a.operatorStopped()
+	}) > 0
+}
+
 func reviews(role string) bool {
 	return role == config.RoleReviewer || role == config.RoleRiskyReviewer
 }
@@ -1405,7 +1412,7 @@ type Finding struct {
 	Body        string                   `json:"body"`
 	Ground      string                   `json:"ground,omitempty"`  // why a blocking finding blocks
 	Carries     int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
-	Capped      bool                     `json:"capped,omitempty"`  // a later round recorded a new block as a follow-up
+	Capped      bool                     `json:"capped,omitempty"`  // the later-round rule capped a block to a follow-up
 	Verified    *verifiedFinding         `json:"verified,omitempty"`
 	Draft       *draft                   `json:"draft,omitempty"` // the issue this finding starts at merge
 	Edits       []templateLineEdit       `json:"edit,omitempty"`
@@ -1562,7 +1569,7 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
 		}
 		if f.Capped {
-			b.WriteString(" (capped because it carries no earlier finding and lies on an unchanged line)")
+			b.WriteString(" (capped because it carries no earlier block and lies on an unchanged line)")
 		}
 		fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
 		if f.Severity == severityFollowUp && f.Draft != nil {

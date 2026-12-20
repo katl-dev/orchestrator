@@ -58,6 +58,7 @@ type observed struct {
 	ledger          Ledger
 	reviews         []Review // every review of the PR, oldest first
 	review          *Review  // the latest applicable review, of whichever head
+	rereview        bool     // a diagnosed rejection needs a fresh review
 	plan            *Plan    // the plan in force, if its comment exists
 	replan          *Attempt // the latest accepted triage decision
 	latestReview    *Review  // prior review for triage and profile selection, regardless of plan
@@ -624,7 +625,7 @@ func step(o observed, limits config.Limits) action {
 	}
 
 	head := o.pr.Head.SHA
-	reviewed := o.review != nil && o.review.Head == head
+	reviewed := o.review != nil && o.review.Head == head && !o.rereview
 	rejected := !o.design() && reviewed && o.review.Verdict != outcomeApprove
 	switch {
 	case o.ci == ciFailure && o.ledger.nitDelivery(head) != nil:
