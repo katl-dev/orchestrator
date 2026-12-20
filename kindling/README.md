@@ -1019,6 +1019,7 @@ that repeats an admitted open issue is not filed: that issue stands for it, gets
 links the draft needed, and gets one comment giving the draft's Done-when. A draft
 is never compared with another draft of its batch, and one that matches an issue
 closed within the last 30 days is filed as new, its body naming the closed issue.
+A draft is never compared with an issue it names as blocking it or blocked by it.
 Kindling takes every strong match as a duplicate and asks no model, so a wrong
 match shows as that comment on an issue the source now waits for. Issues under
 the draft's parent are compared first, and an epic is compared only with epics.

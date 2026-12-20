@@ -461,10 +461,12 @@ func duplicateIssue(text issues.Text, corpus map[int]github.Issue, near func(int
 
 // comparableTo reports whether issue i may be compared with draft d: an admitted
 // author's, open or recently closed, of the same epic-ness, and none of the
-// source, home and the draft's parent.
+// source, home, the draft's parent and the issues it names in blocked_by or blocks.
 func (s *Kindling) comparableTo(i github.Issue, d draft, source, home, parent int, now time.Time) bool {
 	switch {
 	case i.PullRequest != nil, i.Number == source, i.Number == home, i.Number == parent:
+		return false
+	case slices.Contains(d.BlockedBy, i.Number), slices.Contains(d.Blocks, i.Number):
 		return false
 	case !s.trusts(i.User.Login):
 		return false

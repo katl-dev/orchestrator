@@ -455,6 +455,73 @@ func TestDuplicateIsNotFiled(t *testing.T) {
 	})
 }
 
+// Matching a named prerequisite or dependant would lose the distinct work and
+// could make the existing issue wait on its own dependant. Reject a filter
+// that excludes only one link direction or discards a match after scoring,
+// overlooking another strong match in the remaining corpus.
+func TestDraftIsNotMatchedToItsLinkedIssue(t *testing.T) {
+	a, b := leaseDraft(), tableDraft()
+	a.BlockedBy = []int{50, 51}
+	b.Blocks = []int{60}
+	t.Run("new issues", func(t *testing.T) {
+		f := newFiling(t)
+		f.add(github.Issue{Number: 50, Title: a.Title, Body: a.Body})
+		f.add(github.Issue{Number: 51, Title: "Verify signatures", Body: "Check cryptographic signatures"})
+		f.add(github.Issue{Number: 60, Title: b.Title, Body: b.Body})
+		f.edit(func(st *ghState) { st.Edges = map[int][]int{51: {50}} })
+
+		got := f.mustFile(a, b)
+
+		st := f.state()
+		if got[0].Matched || got[1].Matched || f.writes("POST issues") != 2 {
+			t.Fatalf("standing %+v, writes %q", got, st.Writes)
+		}
+		if blockers := slices.Sorted(slices.Values(st.Edges[got[0].Issue.Number])); !slices.Equal(blockers, []int{50, 51}) {
+			t.Errorf("#%d blocked by %v", got[0].Issue.Number, blockers)
+		}
+		if !slices.Contains(st.Edges[60], got[1].Issue.Number) {
+			t.Errorf("#60 blocked by %v, want #%d", st.Edges[60], got[1].Issue.Number)
+		}
+		for _, n := range []int{50, 60} {
+			if comments := f.commentsOn(n, markerPrefix(kindDraft)); len(comments) != 0 {
+				t.Errorf("#%d draft comments %q", n, comments)
+			}
+		}
+	})
+	t.Run("another strong match", func(t *testing.T) {
+		f := newFiling(t)
+		f.add(github.Issue{Number: 50, Title: a.Title, Body: a.Body})
+		f.add(github.Issue{Number: 51, Title: "Verify signatures", Body: "Check cryptographic signatures"})
+		f.add(github.Issue{Number: 52, Title: "Handle " + a.Title, Body: a.Body})
+		f.edit(func(st *ghState) { st.Edges = map[int][]int{51: {50}} })
+
+		got := f.mustFile(a)
+
+		if !got[0].Matched || got[0].Issue.Number != 52 || f.writes("POST issues") != 0 {
+			t.Fatalf("standing %+v, writes %q", got[0], f.state().Writes)
+		}
+		if blockers := slices.Sorted(slices.Values(f.state().Edges[52])); !slices.Equal(blockers, []int{50, 51}) {
+			t.Errorf("#52 blocked by %v", blockers)
+		}
+	})
+	t.Run("completed prerequisite", func(t *testing.T) {
+		f := newFiling(t)
+		d := leaseDraft()
+		d.BlockedBy = []int{50}
+		closed := time.Now().Add(-24 * time.Hour)
+		f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, State: "closed", StateReason: "completed", ClosedAt: &closed})
+
+		got := f.mustFile(d)
+
+		if got[0].Matched || f.writes("POST issues") != 1 {
+			t.Fatalf("standing %+v, writes %q", got[0], f.state().Writes)
+		}
+		if body := f.issue(got[0].Issue.Number).Body; strings.Contains(body, "This resembles #50") {
+			t.Errorf("body reports resemblance to its prerequisite: %q", body)
+		}
+	})
+}
+
 // Reject filing that drops the workflow on a match, adds it to the acceptance
 // section of a new issue, or places it inside an unclosed fence in the draft.
 func TestDraftWorkflowIsPublished(t *testing.T) {
