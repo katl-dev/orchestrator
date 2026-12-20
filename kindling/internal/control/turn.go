@@ -21,17 +21,18 @@ import (
 
 // agentRun is one harness process, already classified.
 type agentRun struct {
-	outcome      string // "" when it ended with a valid result, else failed or timeout
-	detail       string
-	session      string // reported by the harness
-	resume       string // session requested for this run, if any
-	result       json.RawMessage
-	sessionUsage []agent.Usage  // cumulative for the session
-	usage        []modelUsage   // priced deltas for this run
-	cost         float64        // of this run alone
-	other        []string       // models used besides the profile's
-	progress     *roundProgress // restored when resuming a suspended round
-	turns        []executionEvidence
+	outcome        string // "" when it ended with a valid result, else failed or timeout
+	detail         string
+	session        string // reported by the harness
+	resume         string // session requested for this run, if any
+	result         json.RawMessage
+	sessionUsage   []agent.Usage  // cumulative for the session
+	usage          []modelUsage   // priced deltas for this run
+	cost           float64        // of this run alone
+	costIncomplete bool           // no complete usage observation for this launch
+	other          []string       // models used besides the profile's
+	progress       *roundProgress // restored when resuming a suspended round
+	turns          []executionEvidence
 }
 
 // addRun accumulates the runs billed to one ledger line. Its baseline follows
@@ -43,6 +44,7 @@ func (a *Attempt) addRun(run agentRun) {
 		a.Session = run.resume
 	}
 	a.Cost += run.cost
+	a.CostIncomplete = a.CostIncomplete || run.costIncomplete || len(run.usage) == 0
 	for _, model := range run.other {
 		if !slices.Contains(a.OtherModels, model) {
 			a.OtherModels = append(a.OtherModels, model)
@@ -312,6 +314,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	// Keep the pending launch's evidence on disk across a crash. The next
 	// checkpoint replaces it with the evidence and usage from observed runs.
 	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
+	checkpoint.CostIncomplete = true
 	if err := s.store.saveRunning(n, checkpoint); err != nil {
 		s.endTurn(n)
 		s.noteAttempt(n, nil)
@@ -359,6 +362,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		}
 	}
 	run.usage, run.cost, run.other = s.price(reported, cumulative, model.ID)
+	run.costIncomplete = !ended || decodeErr != nil
 	// A resumed report can omit models last seen in an earlier turn.
 	maps.Copy(cumulative, reported)
 	for _, model := range slices.Sorted(maps.Keys(cumulative)) {

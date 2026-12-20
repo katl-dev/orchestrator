@@ -443,3 +443,25 @@ func TestSetIssueTypePatchesTheTypeAndReturnsTheAnswer(t *testing.T) {
 		t.Errorf("dropped type: %+v, %v", i.Type, err)
 	}
 }
+
+// An old merge can have a newer updated time, so the first page alone cannot
+// establish the previous merge boundary of a reopened issue.
+func TestMergedPRsPages(t *testing.T) {
+	calls := 0
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		calls++
+		if calls == 1 {
+			return jsonResponse(http.StatusOK, `[{"number":90,"head":{"ref":"kindling/issue-7"},"base":{"ref":"main"},"merge_commit_sha":"second","merged_at":"2026-12-02T00:00:00Z"},{"number":80,"merged_at":null}]`, http.Header{"Link": {`<https://api.github.com/repos/o/r/pulls?page=2>; rel="next"`}})
+		}
+		if calls == 2 && r.URL.Query().Get("page") == "2" {
+			return jsonResponse(http.StatusOK, `[{"number":70,"head":{"ref":"kindling/issue-7"},"base":{"ref":"main"},"merge_commit_sha":"first","merged_at":"2026-11-15T00:00:00Z"}]`, nil)
+		}
+		t.Errorf("unexpected request %s", r.URL)
+		return jsonResponse(http.StatusNotFound, `{}`, nil)
+	})
+	prs, err := c.MergedPRs(context.Background())
+	if err != nil || calls != 2 || len(prs) != 2 || prs[1].Number != 70 || prs[1].MergeCommitSHA != "first" ||
+		prs[1].Head.Ref != "kindling/issue-7" || prs[1].MergedAt == nil || !prs[1].Merged {
+		t.Fatalf("MergedPRs = %+v, %v after %d pages", prs, err, calls)
+	}
+}

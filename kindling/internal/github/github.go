@@ -525,6 +525,17 @@ func (c *Client) RecentClosedPRs(ctx context.Context) ([]PR, error) {
 	return prs, nil
 }
 
+// MergedPRs reads the full closed history. Updated order cannot bound merge
+// time: an old pull request can be edited after a recent one merged.
+func (c *Client) MergedPRs(ctx context.Context) ([]PR, error) {
+	prs, err := list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=closed&per_page=100", c.Repo))
+	if err != nil {
+		return nil, err
+	}
+	markMergedPRs(prs)
+	return slices.DeleteFunc(prs, func(p PR) bool { return !p.Merged }), nil
+}
+
 // The list endpoint indicates a merge through merged_at.
 func markMergedPRs(prs []PR) {
 	for i := range prs {

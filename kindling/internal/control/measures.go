@@ -1,6 +1,14 @@
 package control
 
-import "github.com/katl-dev/orchestrator/kindling/internal/config"
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
+)
 
 // Measures describes the work on issues seen to merge during this process.
 type Measures struct {
@@ -33,4 +41,136 @@ func measure(ledgers map[int]Ledger) Measures {
 		}
 	}
 	return m
+}
+
+// measureHistory reads a pinned window from the existing workspace mirror.
+// The caller owns scheduling and retries. No process-lifetime totals are used.
+func (s *Kindling) measureHistory(ctx context.Context, end string) (spread.Window, error) {
+	cfg := s.config()
+	git := func(args ...string) ([]byte, error) {
+		command, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return s.ws.gitOutput(command, s.ws.mirror(), "", nil, args...)
+	}
+	changes, err := spread.ReadWindow(git, end, cfg.Spread.Window, cfg.Architecture.Classify)
+	if err != nil {
+		return spread.Window{}, err
+	}
+	// Read all pages, including PRs older than the window that claimed an
+	// earlier portion of a reopened issue's ledger.
+	prs, err := s.gh.MergedPRs(ctx)
+	if err != nil {
+		return spread.Window{}, err
+	}
+	if err := attributeHistory(changes, prs, s.defaultBranch, s.store); err != nil {
+		return spread.Window{}, err
+	}
+	return spread.MeasureWindow(changes, cfg.Spread)
+}
+
+type mergeBoundary struct {
+	pr    github.PR
+	at    time.Time
+	issue int
+}
+
+func attributeHistory(changes []spread.Change, prs []github.PR, branch string, store *issueStore) error {
+	byCommit := map[string]mergeBoundary{}
+	byIssue := map[int][]mergeBoundary{}
+	for _, pr := range prs {
+		if pr.MergedAt == nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, *pr.MergedAt)
+		if err != nil {
+			return fmt.Errorf("PR %d merge time: %w", pr.Number, err)
+		}
+		issue, _ := branchIssue(pr.Head.Ref)
+		m := mergeBoundary{pr: pr, at: at, issue: issue}
+		if pr.Base.Ref == branch && pr.MergeCommitSHA != "" {
+			byCommit[pr.MergeCommitSHA] = m
+		}
+		if issue > 0 {
+			byIssue[issue] = append(byIssue[issue], m)
+		}
+	}
+	ledgers := map[int]Ledger{}
+	for i := range changes {
+		change := &changes[i]
+		m, ok := byCommit[change.Commit]
+		if !ok {
+			continue
+		}
+		change.PR = m.pr.Number
+		if m.issue == 0 {
+			continue
+		}
+		var previous time.Time
+		for _, prior := range byIssue[m.issue] {
+			if prior.at.Before(m.at) && prior.at.After(previous) {
+				previous = prior.at
+			}
+		}
+		ledger, ok := ledgers[m.issue]
+		if !ok {
+			doc, err := store.load(m.issue)
+			if err != nil {
+				return err
+			}
+			ledger = doc.Ledger
+			ledgers[m.issue] = ledger
+		}
+		change.Cost = mergeCost(ledger, previous, m.at)
+	}
+	return nil
+}
+
+func mergeCost(ledger Ledger, previous, merged time.Time) spread.Cost {
+	var result spread.Cost
+	attempts, fixes := 0, 0
+	costKnown, fixesKnown := true, true
+	seen := map[time.Time]bool{}
+	for _, a := range ledger.Attempts {
+		class := a.class()
+		if a.Started.IsZero() || a.Started.Before(previous) || !a.Started.Before(merged) ||
+			class.is(kindKindling) {
+			continue
+		}
+		if seen[a.Started.UTC()] {
+			continue
+		}
+		seen[a.Started.UTC()] = true
+		attempts++
+		result.RecordedDollars += a.Cost
+		unknown := a.Outcome == outcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
+		inexact := unknown
+		for _, usage := range a.Usage {
+			inexact = inexact || usage.FallbackModel != ""
+		}
+		if inexact {
+			result.InexactAttempts++
+		}
+		costKnown = costKnown && !unknown
+		// Only delivery attempts use the check loop. Closure assessments use
+		// the designer role but are read-only judgments.
+		if !class.is(kindClosureAttempt) && writes(a.Role) {
+			if a.FixRounds != nil {
+				fixes += *a.FixRounds
+			} else if a.Rounds != 1 {
+				fixesKnown = false
+			}
+		}
+	}
+	// A branch name without a ledger observation provides no attribution.
+	if attempts == 0 {
+		return result
+	}
+	result.Attempts = new(attempts)
+	if costKnown {
+		result.Dollars = new(result.RecordedDollars)
+	}
+	if fixesKnown {
+		result.FixRounds = new(fixes)
+	}
+	return result
 }

@@ -96,6 +96,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 	turn := agentTurn{text: brief, resume: resume}
 	if res.record.Rounds == 0 {
 		res.record.Rounds = 1
+		res.record.FixRounds = new(0)
 	}
 	for {
 		checkpoint := new(progress)
@@ -255,6 +256,9 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		turn = nextTurn(fix, "Previous round")
 
 		res.record.Rounds++
+		if !refused && res.record.FixRounds != nil {
+			res.record.FixRounds = new(*res.record.FixRounds + 1)
+		}
 	}
 }
 

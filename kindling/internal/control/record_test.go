@@ -406,6 +406,9 @@ func TestRounds(t *testing.T) {
 		if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 3 || res.record.Cost != 6 {
 			t.Fatalf("res = %+v, err = %v", res, err)
 		}
+		if res.record.FixRounds == nil || *res.record.FixRounds != 2 {
+			t.Fatalf("fix rounds = %v, want two", res.record.FixRounds)
+		}
 		if !slices.Equal(res.record.Usage, []modelUsage{{Tokens: agent.Usage{Model: "m", Input: 6}, Price: agent.Price{Input: 1e6}}}) ||
 			!slices.Equal(res.record.SessionUsage, []agent.Usage{{Model: "m", Input: 16}}) {
 			t.Errorf("resumed rounds ledger row = %+v", res.record)
