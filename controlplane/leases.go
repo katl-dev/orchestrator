@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -538,6 +539,13 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	})
 
 	for _, job := range jobs {
+		// Scope can publish a blocker after the WorkItem advertised this
+		// demand, before the WorkItem worker has withdrawn it.
+		if number, err := strconv.Atoi(job.WorkItem); err == nil &&
+			(l.store.DependencyGraphPending() || l.store.Dependencies(number).Waiting) {
+			delete(l.demand, job.WorkItem)
+			continue
+		}
 		def := leaseKinds[job.Kind()]
 		boundCommit := boundConfigCommit(job)
 		skip, drop := def.resolve(l, &job, cfg, commit, report)

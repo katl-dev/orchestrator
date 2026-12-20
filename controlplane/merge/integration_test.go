@@ -100,6 +100,8 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.reply(w, map[string]string{"slug": "seter"})
 	case "/users/seter[bot]":
 		g.reply(w, map[string]int{"id": 42})
+	case "/repos/o/r/activity":
+		g.reply(w, []any{})
 	case "/graphql":
 		g.graph(w, raw)
 	case "/repos/o/r/issues":
@@ -652,7 +654,7 @@ func (f *removalFixture) newDecisions(api decisions.GitHub) *decisions.Decisions
 
 func (f *removalFixture) startItems(holds *decisions.Decisions) func() {
 	f.t.Helper()
-	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), nil, f.client, f.cache, nil, holds, nil)
+	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), nil, f.client, f.cache, admission.New(f.cache, f.client, heads.New(f.store, f.client), nil), holds, nil)
 	if err != nil {
 		f.t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
@@ -24,6 +25,7 @@ const (
 
 type issueSource interface {
 	OpenIssues() []github.Issue
+	HasResynced() bool
 	IssueFields() ([]issues.SingleSelectField, bool)
 	Issue(context.Context, int) (github.Issue, error)
 	RefreshIssue(context.Context, int) (github.Issue, error)
@@ -46,7 +48,12 @@ type reconciler struct {
 
 // NewController creates the repository-wide WorkItem admission controller.
 func NewController(store *controlplane.Store, cache *github.Cache, admitter *admission.Admitter, client *github.Client) (*controlplane.Controller, error) {
-	return newController(store, cache, admitter, client, time.Now)
+	controller, err := newController(store, cache, admitter, client, time.Now)
+	if err == nil {
+		store.AwaitDependencyGraph()
+		cache.OnResync(func() { store.Requeue(controlplane.ScopeKey) })
+	}
+	return controller, err
 }
 
 func newController(store *controlplane.Store, source issueSource, admitter issueAdmitter, client controlGitHub, now func() time.Time) (*controlplane.Controller, error) {
@@ -70,26 +77,57 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 		after = min(after, progress.After)
 	}
 	_, priorityErr := cfg.Priority.CheckFields(r.source.IssueFields())
-	if record.Issue.ObjectID == 0 {
-		return after, errors.Join(watchErr, priorityErr)
-	}
-
+	synced := r.source.HasResynced()
 	open := r.source.OpenIssues()
 	app, strayErr := r.github.AppAccountID(ctx)
-	if strayErr == nil {
+	if strayErr == nil && record.Issue.ObjectID != 0 {
 		var strayAfter time.Duration
 		strayAfter, strayErr = r.retireStrays(ctx, &record, now, seen, open, app)
 		after = min(after, strayAfter)
 	}
 	cleanupErr := errors.Join(watchErr, strayErr, priorityErr)
-	allowed, err := controlAllowsWork(ctx, r.store, r.source, r.github.ReopenIssue, r.admitter.TrustedAccount)
-	if err != nil || !allowed || priorityErr != nil {
+	holds, err := decisions.ListHolds(ctx, r.store)
+	if err != nil {
 		return after, errors.Join(cleanupErr, err)
 	}
-	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, open, record, app))
+	// Recover issue-level write checkpoints even when collection or priority
+	// validation is temporarily unavailable.
+	for _, hold := range holds {
+		if hold.Category == decisions.HoldDependencyCycle {
+			r.store.Requeue(controlplane.IssueKey(hold.Number))
+		}
+	}
+	if !synced {
+		return after, cleanupErr
+	}
+	view, err := r.collect(ctx, cfg, open, record, app)
+	if err != nil {
+		return after, errors.Join(cleanupErr, err)
+	}
+	if priorityErr != nil {
+		// Membership does not depend on rank, but selection cannot rely on
+		// priorities until the configured field has been read in full.
+		view.selected = nil
+	}
+	r.publishDependencies(view, holds)
+	if record.Issue.ObjectID == 0 || priorityErr != nil {
+		return after, cleanupErr
+	}
+	allowed, err := controlAllowsWork(ctx, r.store, r.source, r.github.ReopenIssue, r.admitter.TrustedAccount)
+	if err != nil || !allowed {
+		return after, errors.Join(cleanupErr, err)
+	}
+	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, view, record, holds))
 }
 
-func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.Issue, record controlRecord, app int64) error {
+type scopeView struct {
+	issues   []issues.ScopeIssue
+	order    controlplane.OrderInput
+	foreign  map[int]bool
+	selected []int
+}
+
+func (r reconciler) collect(ctx context.Context, cfg target.Config, open []github.Issue, record controlRecord, app int64) (scopeView, error) {
 	repository := r.store.Identity().Repository
 	scopeIssues := make([]issues.ScopeIssue, 0, len(open))
 	order := controlplane.OrderInput{
@@ -98,40 +136,41 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		TopPriority: cfg.Priority.TopRank(),
 	}
 	foreignBlockers := make(map[int]bool)
+	dependencySelected := make(map[int]bool)
 	var milestone int
 	for _, snapshot := range open {
-		if record.skipsIssue(snapshot, app) {
-			continue
-		}
 		// The list can still include a snapshot that a webhook invalidated.
-		// The keyed read refreshes it before its labels and links affect admission.
+		// Refresh every vertex before its labels and links affect the graph.
 		issue, err := r.source.Issue(ctx, snapshot.Number)
 		if errors.Is(err, github.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("read open issue #%d: %w", snapshot.Number, err)
+			return scopeView{}, fmt.Errorf("read open issue #%d: %w", snapshot.Number, err)
 		}
-		if issue.State != "OPEN" || record.skipsIssue(issue, app) {
+		if issue.State != "OPEN" {
 			continue
 		}
 		if cfg.Scope.Milestone != "" && issue.Milestone.Title == cfg.Scope.Milestone {
 			milestone = issue.Milestone.Number
 		}
-		admitted, err := r.admitter.IssueAdmitted(ctx, issue, cfg.Work.ReadyLabel)
-		if err != nil {
-			return fmt.Errorf("check cached admission of issue #%d: %w", issue.Number, err)
-		}
-		item, err := r.store.Get(ctx, controlplane.IssueKey(issue.Number))
-		if err != nil {
-			return err
-		}
-		entry, blockers, foreign := OrderEntry(cfg, repository, issue)
+		labels := slices.Collect(maps.Keys(issue.Labels))
+		facts := cfg.Labels.Read(labels, issue.Type)
+		entry, blockers, foreign := orderEntry(cfg, repository, issue, facts)
 		foreignBlockers[issue.Number] = foreign
-		skipped := slices.ContainsFunc(slices.Collect(maps.Keys(issue.Labels)), func(label string) bool { return strings.EqualFold(label, skipLabel) })
+		skipped := record.skipsIssue(issue, app) || facts.Excluded || slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, skipLabel) })
+		admitted := false
+		if !skipped {
+			admitted, err = r.admitter.IssueAdmitted(ctx, issue, cfg.Work.ReadyLabel)
+			if err != nil {
+				return scopeView{}, fmt.Errorf("check cached admission of issue #%d: %w", issue.Number, err)
+			}
+		}
+		entry.Selected = entry.Selected && admitted && !skipped
+		dependencySelected[issue.Number] = admitted && !skipped && (facts.Kind == "design" || facts.Kind == "spike")
 		scopeIssues = append(scopeIssues, issues.ScopeIssue{
 			Number: issue.Number, Milestone: issue.Milestone.Number, Selected: entry.Selected,
-			Admitted: admitted, Skipped: skipped, InFlight: item.Revision != 0,
+			Admitted: admitted, Skipped: skipped,
 			TopPriority: entry.Priority > 0 && entry.Priority == order.TopPriority, Blockers: blockers,
 		})
 		order.Open = append(order.Open, entry)
@@ -140,12 +179,53 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		}
 	}
 
+	// A selected issue selects the admitted design issues and spikes it needs,
+	// recursively. Skipped or refused work does not propagate selection.
+	var walk []int
+	selected := make(map[int]bool)
+	for _, issue := range scopeIssues {
+		if issue.Selected {
+			selected[issue.Number] = true
+			walk = append(walk, issue.Number)
+		}
+	}
+	for len(walk) > 0 {
+		n := walk[len(walk)-1]
+		walk = walk[:len(walk)-1]
+		for _, b := range order.BlockedBy[n] {
+			if dependencySelected[b] && !selected[b] {
+				selected[b] = true
+				walk = append(walk, b)
+			}
+		}
+	}
+	for i := range scopeIssues {
+		scopeIssues[i].Selected = selected[scopeIssues[i].Number]
+		order.Open[i].Selected = scopeIssues[i].Selected
+	}
 	scoped := issues.Scope(scopeIssues, cfg.Scope.Milestone != "", milestone)
-	for i, issue := range scopeIssues {
-		_, inScope := slices.BinarySearch(scoped.Admissible, issue.Number)
+	return scopeView{issues: scopeIssues, order: order, foreign: foreignBlockers, selected: scoped.Admissible}, nil
+}
+
+func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView, record controlRecord, holds []decisions.HoldView) error {
+	order := view.order
+	for i, issue := range view.issues {
+		_, inScope := slices.BinarySearch(view.selected, issue.Number)
 		// Apply the supported issue selection to milestone blockers too. Any
 		// blocker outside this repository leaves the issue waiting.
-		if !inScope || !issue.Selected || issue.InFlight || foreignBlockers[issue.Number] {
+		if !inScope || !issue.Selected || view.foreign[issue.Number] || r.store.Dependencies(issue.Number).Waiting {
+			continue
+		}
+		if slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
+			return hold.Number == issue.Number && hold.Category == decisions.HoldDependencyCycle && hold.Active()
+		}) {
+			continue
+		}
+		item, err := r.store.Get(ctx, controlplane.IssueKey(issue.Number))
+		if err != nil {
+			return err
+		}
+		if item.Revision != 0 {
 			continue
 		}
 		ready, err := r.blockersMerged(ctx, issue.Blockers, record)
@@ -184,7 +264,10 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 // Foreign blockers prevent admission but cannot raise a local issue's rank.
 func OrderEntry(cfg target.Config, repository string, issue github.Issue) (entry controlplane.OrderIssue, blockers []int, foreign bool) {
 	labels := slices.Collect(maps.Keys(issue.Labels))
-	facts := cfg.Labels.Read(labels, issue.Type)
+	return orderEntry(cfg, repository, issue, cfg.Labels.Read(labels, issue.Type))
+}
+
+func orderEntry(cfg target.Config, repository string, issue github.Issue, facts issues.LabelFacts) (entry controlplane.OrderIssue, blockers []int, foreign bool) {
 	priority := cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field])
 	selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && priority > 0))
 	for _, ref := range issue.BlockedBy {

@@ -117,16 +117,17 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if filingAfter > 0 && (holdAfter == 0 || filingAfter < holdAfter) {
 		holdAfter = filingAfter
 	}
+	cycleAfter, cycleErr := r.stepCycleHolds(ctx, key)
 	after, err := r.step(ctx, key)
 	// Posting is independent of dispatch and uses any plan just recorded by step.
 	postAfter, postErr := r.postPlans(ctx, key)
 	evidenceAfter, evidenceErr := r.publishEvidence(ctx, key)
-	for _, next := range []time.Duration{holdAfter, postAfter, evidenceAfter} {
+	for _, next := range []time.Duration{holdAfter, cycleAfter, postAfter, evidenceAfter} {
 		if next > 0 && (after == 0 || next < after) {
 			after = next
 		}
 	}
-	return after, errors.Join(holdErr, filingErr, err, postErr, evidenceErr)
+	return after, errors.Join(holdErr, filingErr, cycleErr, err, postErr, evidenceErr)
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
@@ -235,7 +236,10 @@ func readyHead(f Facts) (int, string) {
 }
 
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
-	f := Facts{Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds}
+	f := Facts{
+		Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds,
+		DependencyWaiting: r.store.DependencyGraphPending() || r.store.Dependencies(item.Issue).Waiting,
+	}
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err

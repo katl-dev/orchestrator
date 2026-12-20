@@ -126,6 +126,11 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 	case HoldStop:
 		heading, reason, steps = r.Heading, r.Why, r.Steps
 		release = "to resume work after addressing the stop"
+	case HoldDependencyCycle:
+		heading = "open dependency cycle"
+		reason = "Every issue in this cycle waits for another member to close. The dependency links record requirements that only the maintainer can change."
+		steps = "Remove or correct the blocked-by links above, or close an issue whose requirement is complete, so that the cycle is broken."
+		release = "to check the dependency graph again"
 	case HoldQueueRemoval:
 		heading = "pull request was removed from the merge queue"
 		reason = "The removal gives no cause the orchestrator can act on."

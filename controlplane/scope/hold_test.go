@@ -34,6 +34,7 @@ type openSnapshot struct {
 }
 
 func (s *openSnapshot) OpenIssues() []github.Issue { return s.open }
+func (s *openSnapshot) HasResynced() bool          { return true }
 
 func (s *openSnapshot) IssueFields() ([]issues.SingleSelectField, bool) {
 	return scope.CompleteFields(), true
@@ -43,7 +44,7 @@ func (s *openSnapshot) IssueFields() ([]issues.SingleSelectField, bool) {
 func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	store := scope.RecordedStore(t, "")
 	var actor atomic.Int64
-	client := holdClient(t, &actor)
+	client := holdClient(t, &actor, nil)
 	cache := github.NewCache(client, nil, nil)
 	admitter := admission.New(cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
 	source := &openSnapshot{Cache: cache, open: []github.Issue{{Number: 1}}}
@@ -122,7 +123,7 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	}
 }
 
-func holdClient(t *testing.T, actor *atomic.Int64) *github.Client {
+func holdClient(t *testing.T, actor *atomic.Int64, repositoryQuery func(string) (string, bool)) *github.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body string
@@ -146,6 +147,14 @@ func holdClient(t *testing.T, actor *atomic.Int64) *github.Client {
 				return
 			}
 			var data string
+			if repositoryQuery != nil {
+				if result, ok := repositoryQuery(req.Query); ok {
+					if _, err := io.WriteString(w, `{"data":{"repository":{`+result+`}}}`); err != nil {
+						t.Errorf("write fake GitHub response: %v", err)
+					}
+					return
+				}
+			}
 			switch {
 			case strings.HasPrefix(req.Query, "query Issue("):
 				n := req.Variables.Number

@@ -81,6 +81,7 @@ type cached[T any] struct {
 type Cache struct {
 	client       *Client
 	requeue      func(int)
+	resynced     func()
 	recordTarget func(data []byte, commit string) error
 
 	mu                  sync.RWMutex
@@ -89,6 +90,7 @@ type Cache struct {
 	prs                 map[int]cached[PR]
 	issueWater, prWater time.Time
 	issueFields         []issues.SingleSelectField
+	resyncedOnce        bool
 
 	resyncMu sync.Mutex
 }
@@ -101,6 +103,13 @@ func NewCache(client *Client, requeue func(int), recordTarget func(data []byte, 
 		client: client, requeue: requeue, recordTarget: recordTarget,
 		issues: make(map[int]cached[Issue]), prs: make(map[int]cached[PR]),
 	}
+}
+
+// OnResync registers the repository-wide notification for successful resyncs.
+func (c *Cache) OnResync(notify func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.resynced = notify
 }
 
 func (c *Cache) invalidateIssues(numbers []int) {
@@ -223,6 +232,13 @@ func (c *Cache) OpenIssues() []Issue {
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
 	return result
+}
+
+// HasResynced reports whether a complete repository scan has been published.
+func (c *Cache) HasResynced() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.resyncedOnce
 }
 
 // IssueFields returns the last complete list of single-select fields and
@@ -396,9 +412,14 @@ func (c *Cache) resync(ctx context.Context, full bool) error {
 	changed := merge(c.issues, issues, full, version, c.version)
 	merge(c.prs, prs, full, version, c.version)
 	c.issueWater, c.prWater = issueHigh, prHigh
+	c.resyncedOnce = true
+	notify := c.resynced
 	c.mu.Unlock()
 	for _, n := range changed {
 		c.requeue(n)
+	}
+	if notify != nil {
+		notify()
 	}
 	return nil
 }

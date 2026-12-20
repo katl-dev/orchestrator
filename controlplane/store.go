@@ -128,6 +128,8 @@ type Store struct {
 	target               target.Config
 	targetCommit         string
 	rejectedConfigCommit string
+	dependencies         map[int]DependencyFact
+	dependencyPending    bool
 }
 
 type subscriber struct {
