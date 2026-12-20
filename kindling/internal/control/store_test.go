@@ -252,8 +252,17 @@ func TestRunCreatesMissingStore(t *testing.T) {
 	}
 }
 
-// Rejects a format bump that strands version-1 stores or rewrites their documents.
-func TestStoreUpgradesVersionOne(t *testing.T) {
+// Rejects a format bump that strands older stores or rewrites their documents.
+func TestStoreUpgradesOlderFormats(t *testing.T) {
+	for _, old := range []int{1, 2} {
+		t.Run(fmt.Sprint(old), func(t *testing.T) {
+			testStoreUpgrade(t, old)
+		})
+	}
+}
+
+func testStoreUpgrade(t *testing.T, old int) {
+	t.Helper()
 	s := newIssueStore(t.TempDir())
 	t.Cleanup(func() { _ = s.close() })
 	if _, _, err := s.create("o/r"); err != nil {
@@ -263,7 +272,7 @@ func TestStoreUpgradesVersionOne(t *testing.T) {
 	if _, err := s.db.Exec("INSERT INTO issues (number, document) VALUES (7, ?)", document); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("PRAGMA user_version = 1"); err != nil {
+	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.close(); err != nil {
@@ -277,7 +286,7 @@ func TestStoreUpgradesVersionOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
 		t.Fatalf("format after upgrade = %d, error = %v", version, err)
 	}
 	var got string
@@ -315,8 +324,8 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 	}
 	var version int
 	// Pre-suspension binaries accept only version 1.
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
-		t.Fatalf("suspended store format = %d, want 2 (refused by version-1 binaries), error = %v", version, err)
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+		t.Fatalf("suspended store format = %d, want 3 (refused by version-1 binaries), error = %v", version, err)
 	}
 }
 
@@ -327,7 +336,7 @@ func TestStoreRefusesNewerFormat(t *testing.T) {
 	if _, _, err := s.create("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("PRAGMA user_version = 3"); err != nil {
+	if _, err := s.db.Exec("PRAGMA user_version = 4"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.close(); err != nil {
@@ -336,11 +345,11 @@ func TestStoreRefusesNewerFormat(t *testing.T) {
 	if created, imported, err := s.create("o/r"); err != nil || created || imported != 0 {
 		t.Fatalf("create newer store = %t, %d documents, %v", created, imported, err)
 	}
-	if _, err := s.open("o/r"); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), "format 3") {
-		t.Fatalf("open newer store = %v, want error naming path and format 3", err)
+	if _, err := s.open("o/r"); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), "format 4") {
+		t.Fatalf("open newer store = %v, want error naming path and format 4", err)
 	}
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
 		t.Fatalf("format after refusal = %d, error = %v", version, err)
 	}
 }
@@ -602,6 +611,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	nitLine := Location{Path: "kindling/main.go", Line: 6}
 	quote := "\t// Check it."
 	pr := pullRequestRecords{
+		Labels:                []string{"kind/task", "area/control-plane"},
 		LegacyClosingRecorded: true,
 		Scouts: []displayRecord[scoutReport]{{
 			Value: scoutReport{

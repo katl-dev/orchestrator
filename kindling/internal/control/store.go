@@ -20,8 +20,8 @@ import (
 
 const (
 	// Bump the format whenever an older binary would drop a field on write.
-	// Version 2 protects suspended rounds (the suspended document field).
-	storeVersion          = 2
+	// Version 3 protects mirrored label ownership as well as suspended rounds.
+	storeVersion          = 3
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -79,6 +79,7 @@ type pushReview struct {
 }
 
 type pullRequestRecords struct {
+	Labels                []string                     `json:"labels,omitempty"` // copies added by kindling
 	LegacyClosingRecorded bool                         `json:"legacy_closing_recorded,omitempty"`
 	Scouts                []displayRecord[scoutReport] `json:"scouts,omitempty"`
 	Architectures         []displayRecord[time.Time]   `json:"architectures,omitempty"`
@@ -287,11 +288,11 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
-	case 1:
-		// The document schema needs no rewrite. A repeat sees version 2 and
-		// skips the upgrade.
+	case 1, 2:
+		// The document schema needs no rewrite. A repeat sees the current
+		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
-			_, err := tx.Exec("PRAGMA user_version = 2")
+			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", storeVersion))
 			return err
 		}); err != nil {
 			return false, 0, err

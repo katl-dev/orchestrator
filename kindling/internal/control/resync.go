@@ -274,6 +274,13 @@ func (s *Kindling) resync(ctx context.Context) {
 			s.queue.add(n)
 		}
 	}
+	// An admitted issue's open PR still mirrors its labels after selection
+	// changes. Queue a label-only pass without granting it delivery work.
+	for n, pr := range openPR {
+		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) && !held(i, pr) {
+			s.queue.add(n)
+		}
+	}
 	for _, n := range recovery {
 		selected[n] = true
 		s.queue.add(n)

@@ -38,11 +38,12 @@ type observed struct {
 	// pr is the branch's open pull request, else its merged one, else nil. A
 	// pull request closed without merging is ignored, so the next attempt
 	// opens a new one.
-	pr         *github.PR
-	branchHead string // kindling branch's commit, or empty when it does not exist
-	blockedBy  []int  // open issues GitHub records as blocking this one; read until the PR merges
-	conflict   bool   // the open PR conflicts with its base
-	behind     bool   // the open PR's head lacks commits the default branch has
+	pr          *github.PR
+	branchHead  string   // kindling branch's commit, or empty when it does not exist
+	blockedBy   []int    // open issues GitHub records as blocking this one; read until the PR merges
+	conflict    bool     // the open PR conflicts with its base
+	behind      bool     // the open PR's head lacks commits the default branch has
+	labelCopies []string // labels kindling recorded as its copies on pr
 	// laneAhead is the pull request this one waits behind to be rebased, or
 	// zero: it is in the merge lane and another lane member goes first.
 	laneAhead int
