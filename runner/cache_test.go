@@ -194,7 +194,7 @@ func TestPrepareAttemptSeedsTheCacheOfTheRealisedIdentity(t *testing.T) {
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
-	if !slices.Contains(out.prepared.harnessClosure, harnessRoot) {
+	if !slices.Contains(out.step.(*prepared).harnessClosure, harnessRoot) {
 		t.Fatal("the harness closure was not looked up")
 	}
 	cache := r.layout.cacheDir("1")

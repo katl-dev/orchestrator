@@ -131,6 +131,8 @@ message AttemptResult {
   RebaseResult rebase = 10;
   // Opaque session reference from the last delivery turn.
   string session = 11;
+  // role, gate or rebase. Any other value, including empty, names no kind.
+  string kind = 12;
 }
 
 message GateResult {
@@ -259,6 +261,8 @@ message Lease {
   string resume_session = 36;
   // Present only on a delivery lease continuing the holder's session.
   string resume_brief = 37;
+  // role, gate or rebase. Any other value, including empty, names no kind.
+  string kind = 38;
 }
 
 message JourneySetup {

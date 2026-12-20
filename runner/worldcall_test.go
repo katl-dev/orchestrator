@@ -500,9 +500,9 @@ func testJourneyWorldMounts(t *testing.T, role string, withWorld, expires bool) 
 			t.Fatal("starting attempt retained command access after handoff")
 		}
 	}
-	prepared := r.prepareAttempt(t.Context(), lease, "")
-	if prepared.err != nil {
-		t.Fatal(prepared.err)
+	outcome := r.prepareAttempt(t.Context(), lease, "")
+	if outcome.err != nil {
+		t.Fatal(outcome.err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(func() {
@@ -512,7 +512,7 @@ func testJourneyWorldMounts(t *testing.T, role string, withWorld, expires bool) 
 	})
 	r.mu.Lock()
 	a := r.attempts[lease.AttemptId]
-	a.prepared = prepared.prepared
+	a.prepared = outcome.step.(*prepared)
 	err = r.startAttempt(ctx, a)
 	r.mu.Unlock()
 	if err != nil {

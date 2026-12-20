@@ -22,6 +22,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/protobuf/proto"
@@ -674,7 +675,7 @@ func TestReadCheckReportClassifiesAbnormalExit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &Runner{}
-			_, err := r.readCheckReport(t.Context(), &apiv1.Lease{}, tc.state, "", "", 0)
+			_, err := r.readCheckReport(t.Context(), &apiv1.Lease{Kind: apitransport.KindRole}, tc.state, "", "", 0)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("readCheckReport error = %v, want %q", err, tc.want)
 			}
@@ -871,7 +872,7 @@ func TestDeliveryReseedsCacheAfterReload(t *testing.T) {
 		t.Fatal("fixture requires two environment store paths")
 	}
 	r.nix = next.run
-	for path, data := range map[string]string{stale: "old artifact", filepath.Join(p.prepared.worktree, "shell-input"): "changed"} {
+	for path, data := range map[string]string{stale: "old artifact", filepath.Join(p.step.(*prepared).worktree, "shell-input"): "changed"} {
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -883,7 +884,7 @@ func TestDeliveryReseedsCacheAfterReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outcome := r.checkRound(t.Context(), &attempt{lease: lease, prepared: p.prepared}, 1, message)
+	outcome := r.checkRound(t.Context(), &attempt{lease: lease, prepared: p.step.(*prepared)}, 1, message)
 	if outcome.failed || outcome.commit == "" || outcome.env.ID != next.id {
 		t.Fatalf("check with reloaded cache = %+v", outcome)
 	}

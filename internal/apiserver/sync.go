@@ -183,52 +183,59 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	for name, count := range lease.Slots {
 		slots[name] = int32(count)
 	}
-	fix := make([]*apiv1.Command, 0, len(lease.Fix))
-	for _, args := range lease.Fix {
-		fix = append(fix, encodeCommand(args, false))
-	}
-	gates := make([]*apiv1.Gate, 0, len(lease.Gates))
-	for _, gate := range lease.Gates {
-		gates = append(gates, encodeGate(gate))
-	}
-	var runGate *apiv1.Gate
-	if lease.RunGate != nil {
-		runGate = encodeGate(*lease.RunGate)
-	}
-	journeys := lease.Journeys
-	var journeySetup *apiv1.JourneySetup
-	if setup := lease.JourneySetup; setup != nil {
-		journeySetup = &apiv1.JourneySetup{Nodes: int32(setup.Nodes), Config: setup.Config}
-	}
 	// This is the one place that decides where an operation runs
 	// (target-repository.md#how-a-command-runs). A gate and journeys.build run
 	// as host units only when the configuration marks them; journeys.up and
 	// journeys.clean always do; no other operation runs as a host unit, and no
 	// configuration makes one. Host selects host execution only: the sandbox
 	// profile of any other operation belongs to that operation.
-	return &apiv1.Lease{
+	wire := &apiv1.Lease{
 		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
-		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
-		ResumeSession: lease.Resume, ResumeBrief: lease.ResumeBrief,
-		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead, ReviewedHead: lease.ReviewedHead, RebaseOnto: lease.Onto,
-		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false), Fix: fix,
-		Context: encodeCommand(lease.Context, false), Focused: encodeCommand(lease.Focused, false), Check: encodeCommand(lease.Check, false),
-		CommandTimeoutMillis: lease.Timeout.Milliseconds(), Flakes: lease.Flakes,
-		Environment:  encodeEnvironment(lease.Environment),
-		ConfigCommit: lease.ConfigCommit, RoundLimit: int32(lease.Rounds),
-		Gates:                gates,
-		RunGate:              runGate,
-		GateBase:             lease.GateBase,
-		JourneyBuild:         encodeCommand(journeys.Build, journeys.BuildHost),
-		JourneySetup:         journeySetup,
-		JourneyUp:            encodeCommand(journeys.Up, true),
-		JourneyClean:         encodeCommand(journeys.Clean, true),
-		JourneyTimeoutMillis: journeys.Timeout.Milliseconds(),
-		WorldHoldMillis:      lease.WorldHold.Milliseconds(),
-		Files:                lease.Files,
-		ResultContext:        encodeResultContext(lease.ResultContext),
-		JourneyRequires:      journeys.Requires,
+		Slots: slots, TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
+		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false),
+		CommandTimeoutMillis: lease.Timeout.Milliseconds(),
+		Environment:          encodeEnvironment(lease.Environment), ConfigCommit: lease.ConfigCommit,
 	}
+	if lease.RunGate != nil {
+		wire.Kind = apitransport.KindGate
+		wire.RunGate = encodeGate(*lease.RunGate)
+		wire.GateBase = lease.GateBase
+		return wire
+	}
+	wire.Role = lease.Role
+	wire.Check = encodeCommand(lease.Check, false)
+	wire.Flakes = lease.Flakes
+	if lease.Onto != "" {
+		wire.Kind = apitransport.KindRebase
+		wire.RebaseOnto = lease.Onto
+		return wire
+	}
+	wire.Kind = apitransport.KindRole
+	wire.Profile, wire.Brief = lease.Profile, lease.Brief
+	wire.ResumeSession, wire.ResumeBrief = lease.Resume, lease.ResumeBrief
+	wire.ReviewedHead = lease.ReviewedHead
+	for _, args := range lease.Fix {
+		wire.Fix = append(wire.Fix, encodeCommand(args, false))
+	}
+	wire.Context = encodeCommand(lease.Context, false)
+	wire.Focused = encodeCommand(lease.Focused, false)
+	wire.RoundLimit = int32(lease.Rounds)
+	for _, gate := range lease.Gates {
+		wire.Gates = append(wire.Gates, encodeGate(gate))
+	}
+	journeys := lease.Journeys
+	wire.JourneyBuild = encodeCommand(journeys.Build, journeys.BuildHost)
+	wire.JourneyUp = encodeCommand(journeys.Up, true)
+	wire.JourneyClean = encodeCommand(journeys.Clean, true)
+	wire.JourneyTimeoutMillis = journeys.Timeout.Milliseconds()
+	wire.JourneyRequires = journeys.Requires
+	if setup := lease.JourneySetup; setup != nil {
+		wire.JourneySetup = &apiv1.JourneySetup{Nodes: int32(setup.Nodes), Config: setup.Config}
+	}
+	wire.WorldHoldMillis = lease.WorldHold.Milliseconds()
+	wire.Files = lease.Files
+	wire.ResultContext = encodeResultContext(lease.ResultContext)
+	return wire
 }
 
 func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.ResultContext {
@@ -296,16 +303,31 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 		return nil
 	}
 	var gate *controlplane.GateResult
-	if raw := result.GetGate(); raw != nil {
-		gate = decodeGateResult(raw)
-		if gate == nil || outcome != measures.OutcomeDone || result.GetEnvironmentError() != "" {
+	var rebase *controlplane.RebaseResult
+	switch result.GetKind() {
+	case apitransport.KindGate:
+		if result.GetRebase() != nil {
 			return nil
 		}
-	}
-	var rebase *controlplane.RebaseResult
-	if raw := result.GetRebase(); raw != nil {
-		rebase = decodeRebaseResult(raw)
-		if rebase == nil || gate != nil || outcome != measures.OutcomeDone || result.GetEnvironmentError() != "" {
+		if raw := result.GetGate(); raw != nil {
+			gate = decodeGateResult(raw)
+			if gate == nil || outcome != measures.OutcomeDone || result.GetEnvironmentError() != "" {
+				return nil
+			}
+		}
+	case apitransport.KindRebase:
+		if result.GetGate() != nil {
+			return nil
+		}
+		if raw := result.GetRebase(); raw != nil {
+			rebase = decodeRebaseResult(raw)
+			if rebase == nil || outcome != measures.OutcomeDone || result.GetEnvironmentError() != "" {
+				return nil
+			}
+		}
+	default:
+		// Role results and failures to prepare an unknown kind have no sub-result.
+		if result.GetGate() != nil || result.GetRebase() != nil {
 			return nil
 		}
 	}

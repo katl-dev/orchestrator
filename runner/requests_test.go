@@ -247,6 +247,7 @@ printf '%%s\n' '{"status":"pass","summary":"gate passed","failures":[]}'
 	queued := testLease("queued-gate", f.lease.GetStartHead())
 	queued.WorkItem = "2"
 	queued.Slots = map[string]int32{"build": 1}
+	queued.Kind = apitransport.KindGate
 	queued.RunGate = requestGate("queued", fmt.Sprintf(waitScript, queuedRelease))
 	receiveOnce(t, f.r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{queued}})
 	writeTestFile(t, requestRelease, "")

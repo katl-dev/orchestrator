@@ -54,7 +54,7 @@ func newPushRepo(t *testing.T, configure func(*Config)) *pushRepo {
 	if p.worktree, err = p.r.layout.ensureWorktree(t.Context(), "1", "refs/heads/main"); err != nil {
 		t.Fatal(err)
 	}
-	p.lease = &apiv1.Lease{AttemptId: pushTestAttempt, Generation: 4, WorkItem: "1", StartHead: p.start}
+	p.lease = &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: pushTestAttempt, Generation: 4, WorkItem: "1", StartHead: p.start}
 	return p
 }
 
@@ -226,7 +226,7 @@ func TestPushWaitsWhenTheRefHoldsSomethingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Another attempt on the same runner has its own ref and its own push.
-	other := &apiv1.Lease{AttemptId: "0fffffffffffffffffffffffffffffff", Generation: 1, WorkItem: "2", StartHead: p.start}
+	other := &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "0fffffffffffffffffffffffffffffff", Generation: 1, WorkItem: "2", StartHead: p.start}
 	if err := p.r.push(other, one, pushPassing); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestRefusedPushWaitsForSyncWhileAnotherAttemptPushes(t *testing.T) {
 		t.Fatal("a refused push did not request a fresh token")
 	}
 
-	other := &apiv1.Lease{AttemptId: "ffffffffffffffffffffffffffffffff", Generation: 1, WorkItem: "2", StartHead: p.start}
+	other := &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "ffffffffffffffffffffffffffffffff", Generation: 1, WorkItem: "2", StartHead: p.start}
 	if err := p.r.push(other, one, pushPassing); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestPushNumbersAndReplacedHeads(t *testing.T) {
 		t.Fatalf("reports after the last acknowledgement = %v, want none", reports)
 	}
 
-	if err := p.r.push(&apiv1.Lease{AttemptId: "../x", WorkItem: "1"}, c1, pushPassing); err == nil {
+	if err := p.r.push(&apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "../x", WorkItem: "1"}, c1, pushPassing); err == nil {
 		t.Fatal("recorded a push for an attempt ID that is not a path component")
 	}
 	if err := p.r.push(p.lease, c1, "force"); err == nil {
@@ -455,8 +455,8 @@ func TestRequestKeepsPushReportsWithinTheTransportLimit(t *testing.T) {
 	p.pushPending(t)
 
 	// An ended attempt whose result alone nearly fills a request.
-	lease := &apiv1.Lease{AttemptId: "ffffffffffffffffffffffffffffffff", Generation: 1, WorkItem: "9"}
-	result := &apiv1.AttemptResult{Outcome: "done"}
+	lease := &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "ffffffffffffffffffffffffffffffff", Generation: 1, WorkItem: "9"}
+	result := &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "done"}
 	p.r.attempts[lease.GetAttemptId()] = &attempt{lease: lease, phase: ended, result: result}
 	withPush := requestOnce(t, p.r)
 	pushBytes := proto.Size(&apiv1.SyncRequest{Pushes: withPush.GetPushes()})

@@ -14,11 +14,18 @@ import (
 	"unicode/utf8"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/protobuf/proto"
 )
 
 const rebaseConflictBytes = 256 << 10
+
+type rebaseStep struct {
+	tip    string
+	result *apiv1.RebaseResult
+	env    sandbox.Env
+}
 
 func (r *Runner) prepareRebase(ctx context.Context, lease *apiv1.Lease, rebased string) prepareOutcome {
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
@@ -41,7 +48,7 @@ func (r *Runner) prepareRebase(ctx context.Context, lease *apiv1.Lease, rebased 
 		return prepareOutcome{err: err}
 	}
 	tip, result, err := r.replayRebase(replay, head, onto)
-	return prepareOutcome{rebased: tip, rebase: result, err: err}
+	return prepareOutcome{step: rebaseStep{tip: tip, result: result}, err: err}
 }
 
 func (r *Runner) replayRebase(ctx context.Context, head, onto string) (string, *apiv1.RebaseResult, error) {
@@ -271,12 +278,12 @@ func (r *Runner) checkRebase(ctx context.Context, lease *apiv1.Lease, commit str
 		if errors.As(err, &dependencies) {
 			return rebaseEnvironmentError(detail)
 		}
-		return prepareOutcome{rebase: &apiv1.RebaseResult{Status: "checks", Report: target.RenderError(operation, detail)}}
+		return prepareOutcome{step: rebaseStep{result: &apiv1.RebaseResult{Status: "checks", Report: target.RenderError(operation, detail)}}}
 	}
 	if !report.Passed {
-		return prepareOutcome{rebase: &apiv1.RebaseResult{Status: "checks", Report: report.Render("")}}
+		return prepareOutcome{step: rebaseStep{result: &apiv1.RebaseResult{Status: "checks", Report: report.Render("")}}}
 	}
-	return prepareOutcome{rebase: &apiv1.RebaseResult{Status: "pushed", Commit: commit}, env: env}
+	return prepareOutcome{step: rebaseStep{result: &apiv1.RebaseResult{Status: "pushed", Commit: commit}, env: env}}
 }
 
 func rebaseEnvironmentError(log string) prepareOutcome {
@@ -293,5 +300,5 @@ func rebaseEnvironmentError(log string) prepareOutcome {
 	if log == "" {
 		log = "the rebased tree's environment did not prepare"
 	}
-	return prepareOutcome{rebase: &apiv1.RebaseResult{Status: "environment", Log: log}}
+	return prepareOutcome{step: rebaseStep{result: &apiv1.RebaseResult{Status: "environment", Log: log}}}
 }

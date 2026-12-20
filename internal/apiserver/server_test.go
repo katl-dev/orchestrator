@@ -278,6 +278,7 @@ area_prefix = "area/"
 		t.Fatalf("granted %d leases, want 1", len(got))
 	}
 	want := &apiv1.Lease{
+		Kind:      apitransport.KindRole,
 		AttemptId: got[0].GetAttemptId(), Generation: 1, WorkItem: "1", Role: "author",
 		TimeLeftMillis: (45 * time.Minute).Milliseconds(), StartHead: "work-head",
 		Prepare:              &apiv1.Command{Args: []string{"prepare", "argument with spaces"}},
@@ -538,7 +539,7 @@ func TestSyncDefersLeaseFilesThatFitAlone(t *testing.T) {
 	const name = "build.log"
 	const brief = "Read the build log and fix the failure."
 	files := map[string][]byte{name: bytes.Repeat([]byte("log\n"), apitransport.MaxLeaseFilesSize/5)}
-	size := proto.Size(&apiv1.Lease{Brief: brief, Files: files})
+	size := proto.Size(&apiv1.Lease{Kind: apitransport.KindRole, Brief: brief, Files: files})
 	if apitransport.LeaseFilesSize(files) > apitransport.MaxLeaseFilesSize ||
 		2*size >= apitransport.MaxMessageSize || 3*size <= apitransport.MaxMessageSize {
 		t.Fatal("fixture must fit the file limit and leave room for two of three leases")
@@ -585,7 +586,7 @@ func TestSyncTrimsLeaseFilesToFitAlone(t *testing.T) {
 	}
 	brief := strings.Repeat("x", apitransport.MaxMessageSize*3/4)
 	if apitransport.LeaseFilesSize(files) > apitransport.MaxLeaseFilesSize ||
-		proto.Size(&apiv1.Lease{Brief: brief, Files: files}) <= apitransport.MaxMessageSize {
+		proto.Size(&apiv1.Lease{Kind: apitransport.KindRole, Brief: brief, Files: files}) <= apitransport.MaxMessageSize {
 		t.Fatal("fixture must fit the file limit but exceed the reply limit")
 	}
 	queue := func(item, brief string, files map[string][]byte) {
@@ -671,7 +672,7 @@ func TestWantCountsLeaseFileFraming(t *testing.T) {
 		files[name] = nil
 		rawSize += len(name)
 	}
-	encodedSize := proto.Size(&apiv1.Lease{Files: files})
+	encodedSize := proto.Size(&apiv1.Lease{Kind: apitransport.KindRole, Files: files})
 	if rawSize >= apitransport.MaxLeaseFilesSize || encodedSize <= apitransport.MaxLeaseFilesSize {
 		t.Fatalf("file fixture has %d raw bytes and %d encoded, want to straddle the cap", rawSize, encodedSize)
 	}
@@ -700,8 +701,8 @@ func TestSyncIgnoresInvalidResultsAndRenewsOtherLeases(t *testing.T) {
 	}
 	request := &apiv1.SyncRequest{}
 	for i, result := range []*apiv1.AttemptResult{
-		{Outcome: "invented", Body: []byte(`{}`)},
-		{Outcome: "done", Body: []byte(`{`)},
+		{Kind: apitransport.KindRole, Outcome: "invented", Body: []byte(`{}`)},
+		{Kind: apitransport.KindRole, Outcome: "done", Body: []byte(`{`)},
 		nil,
 	} {
 		request.Attempts = append(request.Attempts, &apiv1.AttemptReport{
@@ -720,7 +721,7 @@ func TestSyncIgnoresInvalidResultsAndRenewsOtherLeases(t *testing.T) {
 		}
 	}
 
-	request.Attempts[0].Result = &apiv1.AttemptResult{Outcome: "done", Body: []byte(`{}`), UsageFinal: true, UsageSequence: 1}
+	request.Attempts[0].Result = &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "done", Body: []byte(`{}`), UsageFinal: true, UsageSequence: 1}
 	sync(request)
 	record, err := store.Attempt(t.Context(), granted[0].GetAttemptId())
 	if err != nil || record.State != measures.StateEnded || !record.UsageFinal {
@@ -811,10 +812,10 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 		{"missing machine digest", "a-token", 0, commandResultBody("prepare", "passed", ""), codes.InvalidArgument},
 		{"invalid command outcome", "a-token", 0, commandResultBody("prepare", "bogus", "digest"), codes.InvalidArgument},
 		{"other runner command result", "b-token", 0, commandResultBody("prepare", "passed", "digest"), codes.PermissionDenied},
-		{"invalid outcome", "a-token", 0, resultBody(&apiv1.AttemptResult{Outcome: "bogus"}), codes.InvalidArgument},
-		{"invalid body", "a-token", 0, resultBody(&apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Body: []byte("{")}), codes.InvalidArgument},
+		{"invalid outcome", "a-token", 0, resultBody(&apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "bogus"}), codes.InvalidArgument},
+		{"invalid body", "a-token", 0, resultBody(&apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: string(measures.OutcomeDone), Body: []byte("{")}), codes.InvalidArgument},
 		{"missing result", "a-token", 0, &apiv1.UploadRequest{Body: &apiv1.UploadRequest_Result{}}, codes.InvalidArgument},
-		{"stale result", "a-token", 1, resultBody(&apiv1.AttemptResult{Outcome: string(measures.OutcomeDone)}), codes.PermissionDenied},
+		{"stale result", "a-token", 1, resultBody(&apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: string(measures.OutcomeDone)}), codes.PermissionDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.body.AttemptId, tc.body.Generation = lease.GetAttemptId(), lease.GetGeneration()+tc.gen
@@ -838,7 +839,7 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 	if res, err := client.Upload(auth("a-token"), valid); err != nil || res.GetRoundFilesEnd() != 1 {
 		t.Fatalf("round files upload = %v (error %v), want end 1", res, err)
 	}
-	done := resultBody(&apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Body: []byte(`{"status":"done"}`)})
+	done := resultBody(&apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: string(measures.OutcomeDone), Body: []byte(`{"status":"done"}`)})
 	done.AttemptId, done.Generation = lease.GetAttemptId(), lease.GetGeneration()
 	if _, err := client.Upload(auth("a-token"), done); err != nil {
 		t.Fatalf("result upload: %v", err)
@@ -852,6 +853,43 @@ func commandResultBody(name, outcome, digest string) *apiv1.UploadRequest {
 	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_CommandResult{CommandResult: &apiv1.CommandResult{
 		Number: 1, Name: name, Outcome: outcome, MachineDigest: digest,
 	}}}
+}
+
+func TestUploadRecordsUnknownKindFailure(t *testing.T) {
+	for _, kind := range []string{"", "journey"} {
+		t.Run(kind, func(t *testing.T) {
+			store := testSyncStore(t)
+			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+			if err := leases.Want(controlplane.Job{
+				Grant: controlplane.Grant{WorkItem: "1", Role: "author"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token"},
+				func() (*controlplane.Store, error) { return store, nil }, func() *controlplane.Leases { return leases })
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := testClient(t, server)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer a-token")
+			answer, err := client.Sync(auth, &apiv1.SyncRequest{})
+			if err != nil || len(answer.GetGranted()) != 1 {
+				t.Fatalf("grant = %v (error %v)", answer, err)
+			}
+			lease := answer.GetGranted()[0]
+			request := resultBody(&apiv1.AttemptResult{Kind: kind, Outcome: "failed", UsageSequence: 1})
+			request.AttemptId, request.Generation = lease.GetAttemptId(), lease.GetGeneration()
+			if _, err := client.Upload(auth, request); err != nil {
+				t.Fatal(err)
+			}
+			record, err := store.Attempt(ctx, lease.GetAttemptId())
+			if err != nil || record.State != measures.StateEnded || record.Outcome != measures.OutcomeFailed {
+				t.Fatalf("uploaded unknown kind failure left attempt %+v (error %v)", record, err)
+			}
+		})
+	}
 }
 
 func roundFiles(files map[string][]byte) *apiv1.UploadRequest {
@@ -1016,7 +1054,7 @@ func TestSyncCarriesEnvironmentErrorToRunnerAndAttempt(t *testing.T) {
 	}
 	sync(&apiv1.SyncRequest{Labels: labels, EnvironmentError: "shell broken", Attempts: []*apiv1.AttemptReport{{
 		AttemptId: granted[0].GetAttemptId(), Generation: granted[0].GetGeneration(),
-		Result: &apiv1.AttemptResult{Outcome: "stopped", UsageSequence: 1, EnvironmentError: "shell broken"},
+		Result: &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "stopped", UsageSequence: 1, EnvironmentError: "shell broken"},
 	}}})
 	record, err := store.Attempt(t.Context(), granted[0].GetAttemptId())
 	if err != nil || record.State != measures.StateEnded || record.EnvironmentError != "shell broken" {
@@ -1133,15 +1171,15 @@ func TestSyncRenewsRebaseWithInvalidResult(t *testing.T) {
 	lease := grants[0]
 	pushed := &apiv1.RebaseResult{Status: "pushed", Commit: "commit"}
 	for _, result := range []*apiv1.AttemptResult{
-		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "unknown"}},
-		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "pushed", Commit: "commit", Report: "failed"}},
-		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "conflict", Commit: "commit"}},
-		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "conflict", Commit: "commit", Omitted: -1}},
-		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "environment", Log: "failed", Commit: "commit"}},
-		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "checks", Report: "failed", Log: "log"}},
-		{Outcome: "done", Rebase: pushed, Gate: &apiv1.GateResult{Status: "error", Error: "gate error"}},
-		{Outcome: "done", Rebase: pushed, EnvironmentError: "default shell failed"},
-		{Outcome: "failed", Rebase: pushed},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "unknown"}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "pushed", Commit: "commit", Report: "failed"}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "conflict", Commit: "commit"}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "conflict", Commit: "commit", Omitted: -1}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "environment", Log: "failed", Commit: "commit"}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "checks", Report: "failed", Log: "log"}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: pushed, Gate: &apiv1.GateResult{Status: "error", Error: "gate error"}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: pushed, EnvironmentError: "default shell failed"},
+		{Kind: apitransport.KindRebase, Outcome: "failed", Rebase: pushed},
 	} {
 		answer := sync(&apiv1.SyncRequest{Attempts: []*apiv1.AttemptReport{{
 			AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Result: result,

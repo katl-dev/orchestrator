@@ -18,6 +18,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"golang.org/x/sys/unix"
@@ -42,7 +43,7 @@ func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &Runner{layout: diskLayout{root: t.TempDir()}}
-	a := &attempt{lease: &apiv1.Lease{AttemptId: "a", WorkItem: "1"}}
+	a := &attempt{lease: &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "a", WorkItem: "1"}}
 	out := r.layout.outDir(a.lease.GetWorkItem(), a.lease.GetAttemptId())
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)

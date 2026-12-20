@@ -16,6 +16,7 @@ import (
 	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
@@ -103,7 +104,7 @@ func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
 		_ = r.db.Close()
 	})
 	role := &roles.Template{Role: "checker"}
-	dir, err := r.startServices(ctx, &apiv1.Lease{AttemptId: "first"}, role)
+	dir, err := r.startServices(ctx, &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "first"}, role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
 	heartbeat := make(chan struct{})
 	r.running.Go(func() {
 		r.mu.Lock()
-		dir, err := r.startServices(ctx, &apiv1.Lease{AttemptId: "second"}, role)
+		dir, err := r.startServices(ctx, &apiv1.Lease{Kind: apitransport.KindRole, AttemptId: "second"}, role)
 		r.mu.Unlock()
 		if want := r.layout.servicesDir("second"); err == nil && dir != want {
 			err = fmt.Errorf("second service directory = %q, want %q", dir, want)
