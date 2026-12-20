@@ -179,7 +179,7 @@ func setupRunnerGate(t *testing.T, cfg string, environments ...string) *runnerGa
 			t.Fatal(err)
 		}
 	}
-	if _, apply, err := f.store.EndAttempt(ctx, f.attempt, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !apply {
+	if _, apply, err := f.store.EndAttempt(ctx, f.attempt, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Session: "holder-session"}); err != nil || !apply {
 		t.Fatalf("end author attempt = (%t, %v)", apply, err)
 	}
 	if _, err := f.store.SettleApplied(ctx, f.attempt); err != nil {
@@ -295,8 +295,8 @@ func (f *runnerGateFixture) check(head, name, conclusion, summary, carry string)
 	})
 }
 
-// A runner pass satisfies the gate alongside CI, while failures and errors
-// continue to wait for the runner gate without starting a fix round.
+// A runner pass satisfies the gate alongside CI, a failure starts one fix
+// with the holder's session and report, and errors keep waiting.
 func TestRunnerGateContributesToPhase(t *testing.T) {
 	for _, status := range []string{"pass", "fail", "error"} {
 		t.Run(status, func(t *testing.T) {
@@ -325,7 +325,30 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 			f.pass()
 			f.pass()
 			f.grant("", "")
-			if status != "pass" {
+			if status == "fail" {
+				phase(ToFix)
+				answer, err := f.leases.Sync(t.Context(), "worker", controlplane.SyncReport{
+					Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+				})
+				if err != nil || len(answer.Granted) != 1 {
+					t.Fatalf("fix grants = %+v, error %v", answer.Granted, err)
+				}
+				fix := answer.Granted[0]
+				if fix.Role != implementer || fix.Resume != "holder-session" || !strings.Contains(fix.ResumeBrief, "gate report") ||
+					!strings.Contains(fix.Brief, "gate report") {
+					t.Fatalf("fix grant = %+v", fix)
+				}
+				f.pass()
+				f.pass()
+				answer, err = f.leases.Sync(t.Context(), "worker", controlplane.SyncReport{
+					Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+				})
+				if err != nil || len(answer.Granted) != 0 {
+					t.Fatalf("duplicate fix = %+v, error %v", answer.Granted, err)
+				}
+				return
+			}
+			if status == "error" {
 				phase(WaitChecks)
 				return
 			}
@@ -349,7 +372,7 @@ func TestRunnerGateResultSurvivesBaseMove(t *testing.T) {
 		phase                    Phase
 	}{
 		{name: "direct pass", status: "pass", conclusion: "success", phase: MakeNits},
-		{name: "direct failure", status: "fail", conclusion: "failure", phase: WaitChecks},
+		{name: "direct failure", status: "fail", conclusion: "failure", phase: ToFix},
 		{name: "carried pass with retarget", status: "pass", conclusion: "success", carry: true, retarget: true, phase: MakeNits},
 	} {
 		t.Run(test.name, func(t *testing.T) {

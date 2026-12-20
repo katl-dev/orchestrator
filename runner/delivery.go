@@ -113,6 +113,12 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 		result.Outcome, result.UsageFinal = string(measures.OutcomeStopped), false
 		return r.endAttempt(a, result)
 	}
+	job.session = session
+	// Capture the continuation on the turn result itself. The checked push
+	// persists that result atomically with its push intent.
+	if session != nil && a.prepared.harness.Capabilities().Resume {
+		result.Session = string(*session)
+	}
 	job.usageFinal = job.usageFinal && result.UsageFinal
 	result.UsageFinal = job.usageFinal
 	if result.Outcome != string(measures.OutcomeDone) {
@@ -170,7 +176,7 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 	if err != nil {
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
-	job.result, job.session, job.commit = result, session, message
+	job.result, job.commit = result, message
 	job.step = nextCheck
 	a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
 	if err := r.saveAttempt(a); err != nil {

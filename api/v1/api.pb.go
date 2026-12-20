@@ -695,8 +695,10 @@ type AttemptResult struct {
 	EnvironmentError string        `protobuf:"bytes,8,opt,name=environment_error,json=environmentError,proto3" json:"environment_error,omitempty"`
 	Gate             *GateResult   `protobuf:"bytes,9,opt,name=gate,proto3" json:"gate,omitempty"`
 	Rebase           *RebaseResult `protobuf:"bytes,10,opt,name=rebase,proto3" json:"rebase,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Opaque session reference from the last delivery turn.
+	Session       string `protobuf:"bytes,11,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AttemptResult) Reset() {
@@ -797,6 +799,13 @@ func (x *AttemptResult) GetRebase() *RebaseResult {
 		return x.Rebase
 	}
 	return nil
+}
+
+func (x *AttemptResult) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
 }
 
 type GateResult struct {
@@ -1411,7 +1420,11 @@ type Lease struct {
 	// When absent, the runner checks the result with no context.
 	ResultContext *ResultContext `protobuf:"bytes,30,opt,name=result_context,json=resultContext,proto3" json:"result_context,omitempty"`
 	// Present for a mechanical rebase of start_head.
-	RebaseOnto    string `protobuf:"bytes,31,opt,name=rebase_onto,json=rebaseOnto,proto3" json:"rebase_onto,omitempty"`
+	RebaseOnto string `protobuf:"bytes,31,opt,name=rebase_onto,json=rebaseOnto,proto3" json:"rebase_onto,omitempty"`
+	// Present only on a delivery lease continuing the holder's session.
+	ResumeSession string `protobuf:"bytes,36,opt,name=resume_session,json=resumeSession,proto3" json:"resume_session,omitempty"`
+	// Present only on a delivery lease continuing the holder's session.
+	ResumeBrief   string `protobuf:"bytes,37,opt,name=resume_brief,json=resumeBrief,proto3" json:"resume_brief,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1687,6 +1700,20 @@ func (x *Lease) GetResultContext() *ResultContext {
 func (x *Lease) GetRebaseOnto() string {
 	if x != nil {
 		return x.RebaseOnto
+	}
+	return ""
+}
+
+func (x *Lease) GetResumeSession() string {
+	if x != nil {
+		return x.ResumeSession
+	}
+	return ""
+}
+
+func (x *Lease) GetResumeBrief() string {
+	if x != nil {
+		return x.ResumeBrief
 	}
 	return ""
 }
@@ -4098,7 +4125,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x03R\n" +
 	"generation\x126\n" +
-	"\x06result\x18\x03 \x01(\v2\x1e.orchestrator.v1.AttemptResultR\x06result\"\xdc\x03\n" +
+	"\x06result\x18\x03 \x01(\v2\x1e.orchestrator.v1.AttemptResultR\x06result\"\xf6\x03\n" +
 	"\rAttemptResult\x12\x18\n" +
 	"\aoutcome\x18\x01 \x01(\tR\aoutcome\x12\x12\n" +
 	"\x04need\x18\x02 \x01(\tR\x04need\x12\x18\n" +
@@ -4111,7 +4138,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x11environment_error\x18\b \x01(\tR\x10environmentError\x12/\n" +
 	"\x04gate\x18\t \x01(\v2\x1b.orchestrator.v1.GateResultR\x04gate\x125\n" +
 	"\x06rebase\x18\n" +
-	" \x01(\v2\x1d.orchestrator.v1.RebaseResultR\x06rebase\x1aQ\n" +
+	" \x01(\v2\x1d.orchestrator.v1.RebaseResultR\x06rebase\x12\x18\n" +
+	"\asession\x18\v \x01(\tR\asession\x1aQ\n" +
 	"\n" +
 	"UsageEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
@@ -4167,7 +4195,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05moved\x18\x03 \x01(\bR\x05moved\"K\n" +
 	"\tPushToken\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\x86\r\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xd0\r\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -4212,7 +4240,9 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\tgate_base\x18! \x01(\tR\bgateBase\x12E\n" +
 	"\x0eresult_context\x18\x1e \x01(\v2\x1e.orchestrator.v1.ResultContextR\rresultContext\x12\x1f\n" +
 	"\vrebase_onto\x18\x1f \x01(\tR\n" +
-	"rebaseOnto\x1a8\n" +
+	"rebaseOnto\x12%\n" +
+	"\x0eresume_session\x18$ \x01(\tR\rresumeSession\x12!\n" +
+	"\fresume_brief\x18% \x01(\tR\vresumeBrief\x1a8\n" +
 	"\n" +
 	"SlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +

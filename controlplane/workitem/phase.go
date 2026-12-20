@@ -56,6 +56,7 @@ type Removal struct {
 // Facts is one WorkItem's snapshot. Head-specific facts apply to PR.Head.
 type Facts struct {
 	IssueClosed, ReopenedAfterMerge bool
+	P0                              bool
 	PR                              *PRFact
 	Hold, Unanswered                bool
 	Attempts                        []controlplane.AttemptRecord

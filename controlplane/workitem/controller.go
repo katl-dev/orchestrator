@@ -305,6 +305,9 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		f.Hold = f.Hold || isActionNeeded(label)
 	}
 	f.Risky = hasRiskLabel(snapshot, riskLabel)
+	cfg, _, _ := r.store.Target()
+	priority := cfg.Priority.Rank(snapshot.FieldValues[cfg.Priority.Field])
+	f.P0 = priority > 0 && priority == cfg.Priority.TopRank()
 	if f.IssueClosed {
 		return f, nil
 	}
@@ -595,7 +598,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	}
 	job := controlplane.Job{
 		Grant: grant, Slots: map[string]int{"agent": 1},
-		Brief: brief, Generation: generation,
+		Brief: brief, Generation: generation, P0: f.P0,
 	}
 	if rule == 11 {
 		merge, _, err := LoadMerge(ctx, r.store, key)
@@ -620,6 +623,18 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		job.Brief += "\n## Failed checks\n\n" + report.text
 		job.Files = report.files
 		job.TrimFileTails = true
+		if role == implementer {
+			for _, attempt := range slices.Backward(f.Attempts) {
+				if attempt.Role != implementer {
+					continue
+				}
+				if attempt.Session != "" && attempt.Profile == job.Profile {
+					job.Resume, job.Holder = attempt.Session, attempt.Runner
+					job.ResumeBrief = "## Failed checks\n\n" + report.text
+				}
+				break
+			}
+		}
 	}
 	// Want replaces demand by WorkItem. Sync consumes it once and checks that
 	// the grant still has the generation this brief was made for.

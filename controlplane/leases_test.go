@@ -392,6 +392,65 @@ func TestPriorityGrace(t *testing.T) {
 	checkAttempt(t, leases, plan.ID, measures.StateExpired)
 }
 
+// Reject resetting readiness on reconcile, leaking a session to another
+// runner, or making urgent work wait for a busy holder.
+func TestSessionAffinity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		p0     bool
+		holder bool
+		expire bool
+	}{
+		{name: "holder", holder: true},
+		{name: "fallback", expire: true},
+		{name: "expired holder", holder: true, expire: true},
+		{name: "urgent fallback", p0: true},
+		{name: "urgent holder", p0: true, holder: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leases, offset := testLeases(t)
+			if err := leases.store.RecordTarget([]byte(leaseTestTarget+"[work]\nsession_wait = { top = \"0s\", other = \"7m\" }\n"), "work"); err != nil {
+				t.Fatal(err)
+			}
+			job := Job{
+				Grant:  Grant{WorkItem: "1", Role: "author", WritesBranch: true, Branch: "wi-1"},
+				Resume: "opaque", Holder: "a", ResumeBrief: "check report", Brief: "full context",
+				Slots: map[string]int{"agent": 1}, P0: tc.p0,
+			}
+			wantJob(t, leases, job)
+			free := SyncReport{FreeSlots: map[string]int{"agent": 1}}
+			if !tc.p0 {
+				*offset = 6 * time.Minute
+				wantJob(t, leases, job)
+				if got := syncRunner(t, leases, "b", free).Granted; len(got) != 0 {
+					t.Fatalf("non-holder leased during wait: %+v", got)
+				}
+				if tc.expire {
+					*offset = 7 * time.Minute
+				}
+			}
+			runner := "a"
+			if !tc.holder {
+				if got := syncRunner(t, leases, "a", SyncReport{}).Granted; len(got) != 0 {
+					t.Fatalf("busy holder leased: %+v", got)
+				}
+				runner = "b"
+			}
+			grant := oneGrant(t, syncRunner(t, leases, runner, free))
+			if grant.Brief != job.Brief {
+				t.Fatalf("fresh brief = %q", grant.Brief)
+			}
+			if tc.holder && !tc.expire {
+				if grant.Resume != job.Resume || grant.ResumeBrief != job.ResumeBrief {
+					t.Fatalf("holder grant = %+v", grant)
+				}
+			} else if grant.Resume != "" || grant.ResumeBrief != "" {
+				t.Fatalf("fresh grant includes a resume: %+v", grant)
+			}
+		})
+	}
+}
+
 func TestInvalidWorkTableKeepsLastGrace(t *testing.T) {
 	leases, _ := testLeases(t)
 	if err := leases.store.RecordTarget([]byte(leaseTestTarget+"[work]\ngrace = { top = \"2m\", other = \"7m\" }\n"), "valid"); err != nil {
