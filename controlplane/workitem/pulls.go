@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -23,12 +24,17 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 	if err != nil {
 		return false, 0, err
 	}
-	moved := false
+	var moved bool
+	var commit string
+	// Pushes are ordered by number, so the last moved push is the published head.
 	for _, push := range pushes {
 		if push.Kind == controlplane.PushPassing && push.Outcome == controlplane.PushPending {
 			return false, 0, nil
 		}
-		moved = moved || push.Outcome == controlplane.PushMoved
+		if push.Outcome == controlplane.PushMoved {
+			moved = true
+			commit = push.Commit
+		}
 	}
 	if !moved {
 		return true, 0, nil
@@ -82,6 +88,9 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		if err != nil {
 			return false, 0, err
 		}
+		if err := r.labelOpenedPullRequest(ctx, key, attempt.ID, pr, commit); err != nil {
+			return false, 0, err
+		}
 	}
 	if pr.Title != title || pr.Body != body {
 		// Comparing live text with the rendering detects a repeated edit,
@@ -102,6 +111,34 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 	}
 	err = RecordPullRequestText(ctx, r.store, issue, number, title, body)
 	return err == nil, 0, err
+}
+
+func (r reconciler) labelOpenedPullRequest(ctx context.Context, key controlplane.Key, attempt string, pr github.PR, commit string) error {
+	// The create checkpoint may have advanced the revision.
+	row, err := r.store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	var item itemRecord
+	if err := json.Unmarshal(row.Data, &item); err != nil {
+		return fmt.Errorf("read WorkItem %s for pull request labels: %w", key.ID, err)
+	}
+	// Once this step finishes, respect label removals until the next head.
+	if item.OpenLabelled[attempt] {
+		return nil
+	}
+	cfg, _, configured := r.store.Target()
+	if !configured {
+		return errors.New("target configuration has not loaded")
+	}
+	if err := r.ensureGateLabels(ctx, cfg, pr, commit); err != nil {
+		return err
+	}
+	if item.OpenLabelled == nil {
+		item.OpenLabelled = make(map[string]bool)
+	}
+	item.OpenLabelled[attempt] = true
+	return r.saveItemProgress(ctx, key, &row, item)
 }
 
 func deliveryMessage(attempt controlplane.AttemptRecord) (field.CommitMessage, error) {

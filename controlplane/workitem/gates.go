@@ -51,24 +51,32 @@ func (r reconciler) labelBeforeMove(ctx context.Context, branch, commit string) 
 		return errors.New("target configuration has not loaded")
 	}
 	for _, pr := range prs {
-		hasGate := false
-		for _, gate := range cfg.Gates {
-			if labelledGateApplies(gate, pr.BaseRef) {
-				hasGate = true
-				break
-			}
+		if err := r.ensureGateLabels(ctx, cfg, pr, commit); err != nil {
+			return err
 		}
-		if !hasGate {
-			continue
+	}
+	return nil
+}
+
+func (r reconciler) ensureGateLabels(ctx context.Context, cfg target.Config, pr github.PR, commit string) error {
+	hasGate := false
+	for _, gate := range cfg.Gates {
+		if labelledGateApplies(gate, pr.BaseRef) {
+			hasGate = true
+			break
 		}
-		changed, err := r.repo.ChangedPaths(ctx, pr.BaseRef, commit)
-		if err != nil {
-			return fmt.Errorf("read changed paths for pull request #%d: %w", pr.Number, err)
-		}
-		for _, label := range gateLabels(cfg, pr.BaseRef, changed) {
-			if err := r.repo.EnsureLabel(ctx, pr.Number, label); err != nil {
-				return fmt.Errorf("ensure label %q on pull request #%d: %w", label, pr.Number, err)
-			}
+	}
+	if !hasGate {
+		return nil
+	}
+	changed, err := r.repo.ChangedPaths(ctx, pr.BaseRef, commit)
+	if err != nil {
+		return fmt.Errorf("read changed paths for pull request #%d: %w", pr.Number, err)
+	}
+	for _, label := range gateLabels(cfg, pr.BaseRef, changed) {
+		// EnsureLabel reads live labels to detect a write that already landed.
+		if err := r.repo.EnsureLabel(ctx, pr.Number, label); err != nil {
+			return fmt.Errorf("ensure label %q on pull request #%d: %w", label, pr.Number, err)
 		}
 	}
 	return nil
