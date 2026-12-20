@@ -44,7 +44,14 @@ type itemRecord struct {
 	Checks         *headChecks                   `json:"checks,omitempty"`
 	Opens          map[string]github.KeyedCreate `json:"opens,omitempty"`
 	// PreviousEvidence holds publication state by PR/head key, excluding Checks' current key.
-	PreviousEvidence map[string]evidencePublication `json:"previous_evidence,omitempty"`
+	// Entries keep the rendered body while publication or stray retirement is outstanding.
+	PreviousEvidence map[string]previousEvidence `json:"previous_evidence,omitempty"`
+}
+
+type previousEvidence struct {
+	evidencePublication
+	PR   int    `json:"pr,omitempty"`
+	Body string `json:"body,omitempty"`
 }
 
 func attemptKey(issue int, attempt string) string {
