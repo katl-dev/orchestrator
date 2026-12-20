@@ -94,7 +94,7 @@ func TestFailedTurnDiscardsEarlierMessage(t *testing.T) {
 
 func TestPrepare(t *testing.T) {
 	// A resumed launch must apply its own schema and sandbox, even when the
-	// earlier run had wider access. Read-only directories never get --add-dir.
+	// earlier run had wider access. It can write results but not the worktree.
 	harness := codex.New("/tools/codex", "/state/codex")
 	spec := agent.Spec{
 		Profile:      agent.Profile{Harness: "codex", Model: "alias", Effort: "high"},
@@ -117,11 +117,14 @@ func TestPrepare(t *testing.T) {
 	session := runResume
 	spec.Resume = &session
 	spec.Access = agent.ReadOnly
+	spec.Dirs = []agent.Dir{{Path: "/work", Access: agent.ReadOnly}, {Path: "/out", Access: agent.Write}}
 	resumed, err := harness.Prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(resumed.Argv, "--add-dir") || string(resumed.Stdin) != spec.Brief {
+	addDir := slices.Index(resumed.Argv, "--add-dir")
+	if addDir < 0 || addDir+1 >= len(resumed.Argv) || resumed.Argv[addDir+1] != "/out" ||
+		slices.Contains(resumed.Argv, "/work") || string(resumed.Stdin) != spec.Brief {
 		t.Errorf("resumed launch argv = %q, stdin = %q", resumed.Argv, resumed.Stdin)
 	}
 	if tail := []string{"resume", "--", recordedThread, "-"}; len(resumed.Argv) < len(tail) || !slices.Equal(resumed.Argv[len(resumed.Argv)-len(tail):], tail) {
@@ -129,20 +132,21 @@ func TestPrepare(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		launch agent.Launch
-		mode   string
+		launch          agent.Launch
+		mode            string
+		networkExpected bool
 	}{
-		{fresh, "workspace-write"},
-		{resumed, "read-only"},
+		{fresh, "workspace-write", true},
+		{resumed, "workspace-write", false},
 	} {
 		argv := test.launch.Argv
-		for _, arg := range []string{"--model=resolved-model", "model_reasoning_effort=high", "approval_policy=never", test.mode} {
+		for _, arg := range []string{"--model=resolved-model", "model_reasoning_effort=high", "approval_policy=never", test.mode, "sandbox_workspace_write.writable_roots=[]"} {
 			if !slices.Contains(argv, arg) {
 				t.Errorf("argv = %q, missing %q", argv, arg)
 			}
 		}
-		if got := slices.Contains(argv, "sandbox_workspace_write.network_access=true"); got != (test.mode == "workspace-write") {
-			t.Errorf("%s network access override = %v", test.mode, got)
+		if got := slices.Contains(argv, "sandbox_workspace_write.network_access=true"); got != test.networkExpected {
+			t.Errorf("network access override = %v, want %v", got, test.networkExpected)
 		}
 		schemaArg := slices.Index(argv, "--output-schema")
 		if schemaArg < 0 || schemaArg+1 >= len(argv) || argv[schemaArg+1] != filepath.Join(spec.LaunchDir, "result-schema.json") {
@@ -254,6 +258,29 @@ func TestPrepareReadOnlyRunnerCommands(t *testing.T) {
 		if slices.Contains(args, network) != withCommands || slices.Contains(args, "workspace-write") != withCommands ||
 			slices.Contains(args, "sandbox_workspace_write.writable_roots=[]") != withCommands ||
 			slices.Contains(args, "read-only") == withCommands || slices.Contains(args, "--add-dir") {
+			t.Errorf("runner commands = %v: argv = %q", withCommands, args)
+		}
+	}
+}
+
+func TestPrepareReadOnlyWritableDirs(t *testing.T) {
+	h := codex.New("/tools/codex", "/state/codex")
+	spec := agent.Spec{
+		ModelID: "model", Profile: agent.Profile{Effort: "low"},
+		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: json.RawMessage(`{}`),
+		Dirs: []agent.Dir{{Path: "/work", Access: agent.ReadOnly}, {Path: "/out", Access: agent.Write}},
+	}
+	for _, withCommands := range []bool{false, true} {
+		spec.RunnerCommands = withCommands
+		launch, err := h.Prepare(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := launch.Argv
+		addDir := slices.Index(args, "--add-dir")
+		if addDir < 0 || addDir+1 >= len(args) || args[addDir+1] != "/out" || slices.Contains(args, "/work") ||
+			!slices.Contains(args, "workspace-write") || !slices.Contains(args, "sandbox_workspace_write.writable_roots=[]") ||
+			slices.Contains(args, "read-only") || slices.Contains(args, "sandbox_workspace_write.network_access=true") != withCommands {
 			t.Errorf("runner commands = %v: argv = %q", withCommands, args)
 		}
 	}

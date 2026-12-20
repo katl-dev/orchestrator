@@ -102,23 +102,28 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	)
 	switch spec.Access {
 	case agent.ReadOnly:
-		if spec.RunnerCommands {
-			// Runner mounts enforce read-only access while local commands reach the socket.
-			argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]",
-				"-c", "sandbox_workspace_write.network_access=true")
+		// The runner mounts the worktree and launch directory read-only.
+		// Workspace-write lets commands reach the runner socket and declared writable directories.
+		if spec.RunnerCommands || slices.ContainsFunc(spec.Dirs, func(dir agent.Dir) bool {
+			return dir.Access == agent.Write
+		}) {
+			argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]")
 		} else {
 			argv = append(argv, "--sandbox", "read-only")
+		}
+		if spec.RunnerCommands {
+			argv = append(argv, "-c", "sandbox_workspace_write.network_access=true")
 		}
 	case agent.Write:
 		argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]",
 			"-c", "sandbox_workspace_write.network_access=true")
-		for _, dir := range spec.Dirs {
-			if dir.Access == agent.Write {
-				argv = append(argv, "--add-dir", dir.Path)
-			}
-		}
 	default:
 		return agent.Launch{}, fmt.Errorf("unsupported Codex access %q", spec.Access)
+	}
+	for _, dir := range spec.Dirs {
+		if dir.Access == agent.Write {
+			argv = append(argv, "--add-dir", dir.Path)
+		}
 	}
 
 	prompt := spec.Instructions + "\n\n" + spec.Brief
