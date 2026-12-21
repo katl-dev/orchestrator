@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -120,7 +121,7 @@ printf '{"artifacts":["tool"]}'
 				}
 				assertWorldText(t, artifact, "tools")
 				for i, kind := range []string{"setup", "world", "user"} {
-					data, err := json.Marshal(worldCall{Number: uint64(i + 1), Kind: kind})
+					data, err := json.Marshal(apitransport.WorldCall{Number: uint64(i + 1), Kind: kind})
 					if err != nil {
 						t.Fatal(err)
 					}

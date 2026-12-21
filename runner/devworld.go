@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -103,15 +104,15 @@ func (r *Runner) reserveDevelopmentWorld(ctx context.Context, attemptID string, 
 	return a, w, hold, job, nil
 }
 
-func (r *Runner) openDevelopmentWorld(ctx context.Context, call *worldCall) string {
+func (r *Runner) openDevelopmentWorld(ctx context.Context, call *apitransport.WorldCall) string {
 	setup, err := parseWorldSetup(call.Arguments)
 	if err != nil {
-		call.refuse(err.Error())
+		refuseWorldCall(call, err.Error())
 		return ""
 	}
 	a, w, hold, job, err := r.reserveDevelopmentWorld(ctx, call.Attempt, setup)
 	if err != nil {
-		call.refuse(err.Error())
+		refuseWorldCall(call, err.Error())
 		return ""
 	}
 	id := developmentID(call.Attempt)
@@ -233,7 +234,7 @@ func (r *Runner) closeDevelopmentWorld(ctx context.Context, attempt string) erro
 	return nil
 }
 
-func (r *Runner) developmentCall(ctx context.Context, call *worldCall, spec unitSpec) {
+func (r *Runner) developmentCall(ctx context.Context, call *apitransport.WorldCall, spec unitSpec) {
 	switch call.Tool {
 	case "open":
 		if output := r.openDevelopmentWorld(ctx, call); output != "" {
@@ -243,13 +244,13 @@ func (r *Runner) developmentCall(ctx context.Context, call *worldCall, spec unit
 		}
 	case "close":
 		if len(call.Arguments) != 0 {
-			call.refuse("usage: world close")
+			refuseWorldCall(call, "usage: world close")
 			return
 		}
 		call.World = developmentID(call.Attempt)
 		err := r.closeDevelopmentWorld(ctx, call.Attempt)
 		if errors.Is(err, errNoDevelopmentWorld) {
-			call.refuse(err.Error())
+			refuseWorldCall(call, err.Error())
 		} else if err != nil {
 			call.Error = err.Error()
 		} else {

@@ -55,6 +55,13 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			return nil, status.Error(codes.InvalidArgument, "log requires a nonnegative offset")
 		}
 		response.LogEnd, err = leases.RecordLog(ctx, caller.RunnerName, id, generation, body.Log.GetOffset(), body.Log.GetData())
+	case *apiv1.UploadRequest_WorldCall:
+		chunk := body.WorldCall
+		if chunk.GetNumber() < 1 || chunk.GetSize() < 1 || chunk.GetOffset() < 0 {
+			return nil, status.Error(codes.InvalidArgument, "world call requires a positive number and size and a nonnegative offset")
+		}
+		response.WorldCallEnd, err = leases.RecordWorldCall(ctx, caller.RunnerName, id, generation,
+			chunk.GetNumber(), chunk.GetSize(), chunk.GetOffset(), chunk.GetData())
 	case *apiv1.UploadRequest_Usage:
 		snapshot, valid := decodeUsage(body.Usage)
 		if !valid {

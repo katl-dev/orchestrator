@@ -21,6 +21,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/runnerclient"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
@@ -31,6 +32,9 @@ func TestWorldCallKinds(t *testing.T) {
 	// Reject treating an empty reservation as a call or as corruption,
 	// removing or rewriting that reservation, and ignoring malformed records.
 	dir := t.TempDir()
+	if calls, err := readWorldCalls(filepath.Join(dir, "missing")); err != nil || len(calls) != 0 {
+		t.Fatalf("missing world calls = %v (error %v)", calls, err)
+	}
 	writeTestFile(t, filepath.Join(dir, "1.json"), `{"number":1,"kind":"user"}`)
 	empty := filepath.Join(dir, "2.json")
 	writeTestFile(t, empty, "")
@@ -150,13 +154,13 @@ func callWorld(t *testing.T, path, input string, args ...string) (string, runner
 	return number, reply
 }
 
-func readWorldCall(t *testing.T, dir, number string) worldCall {
+func readWorldCall(t *testing.T, dir, number string) apitransport.WorldCall {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, number+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var call worldCall
+	var call apitransport.WorldCall
 	if err := json.Unmarshal(data, &call); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +265,7 @@ func TestWorldCommandInputLimits(t *testing.T) {
 		{"stdin", "standard input exceeds", valid + fmt.Sprintf("%x\r\n%s\r\n0\r\n", runnerclient.WorldInputLimit+1, strings.Repeat("x", runnerclient.WorldInputLimit+1)), runnerclient.WorldInputLimit, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var call worldCall
+			var call apitransport.WorldCall
 			input := readWorldRequest(strings.NewReader(test.packet), &call)
 			if !strings.Contains(call.Refusal, test.message) || len(input) != test.inputSize || len(call.RawRequest) != test.rawSize {
 				t.Errorf("refusal %q, recorded %d stdin bytes and %d argument bytes", call.Refusal, len(input), len(call.RawRequest))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -30,6 +31,7 @@ import (
 	"github.com/katl-dev/orchestrator/machine"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1138,6 +1140,138 @@ func TestResultWaitsForRoundFilesAcrossASyncBeforeTheUpload(t *testing.T) {
 	sys.check(t, id, measures.StateEnded)
 	if files, err := sys.store.AttemptRoundFiles(t.Context(), id); err != nil || len(files[1]) != 1 {
 		t.Fatalf("round files = %v (error %v), want round 1 held", files, err)
+	}
+}
+
+type worldCallUploads struct {
+	apiv1.APIClient
+	chunks       []*apiv1.WorldCallChunk
+	dropResponse bool
+	beforeResult func()
+}
+
+func (c *worldCallUploads) Upload(ctx context.Context, req *apiv1.UploadRequest, opts ...grpc.CallOption) (*apiv1.UploadResponse, error) {
+	if req.GetResult() != nil && c.beforeResult != nil {
+		c.beforeResult()
+	}
+	response, err := c.APIClient.Upload(ctx, req, opts...)
+	if chunk := req.GetWorldCall(); chunk != nil {
+		c.chunks = append(c.chunks, proto.CloneOf(chunk))
+		if err == nil && c.dropResponse {
+			c.dropResponse = false
+			return nil, status.Error(codes.Unavailable, "lost world call response")
+		}
+	}
+	return response, err
+}
+
+func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
+	// Reject uploading development, reserved or other roles' records, sending
+	// the result before the record is acknowledged, and replaying stored bytes
+	// as duplicate calls after a lost response.
+	for _, role := range []string{"journey-runner", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			client := &worldCallUploads{APIClient: sys.client, dropResponse: true}
+			r := testRunner(t, runnerConfig(t, client, "a-token", buildHarness(t)))
+			sys.wantRole(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}, role)
+			ctx, cancel := r.apiContext(t.Context())
+			defer cancel()
+			granted, err := client.Sync(ctx, &apiv1.SyncRequest{
+				Labels: r.cfg.Labels, FreeSlots: map[string]int32{"agent": 1},
+			})
+			if err != nil || len(granted.GetGranted()) != 1 {
+				t.Fatalf("grant = %v (error %v)", granted, err)
+			}
+			lease := granted.GetGranted()[0]
+			id := lease.GetAttemptId()
+			a := &attempt{lease: lease, phase: started}
+			if err := r.saveAttempt(a); err != nil {
+				t.Fatal(err)
+			}
+			r.attempts[id] = a
+			dir := r.layout.worldReportsDir(lease.GetWorkItem(), id)
+			calls := []apitransport.WorldCall{
+				{Number: 1, Purpose: target.PurposeJourney, Kind: "user", Arguments: []string{"status"}},
+				{Number: 2, Purpose: target.PurposeDevelop, Kind: "setup"},
+				{Number: 3, Purpose: target.PurposeJourney, Refusal: "unknown position"},
+				{Number: 10, Purpose: target.PurposeJourney, RawRequest: bytes.Repeat([]byte("x"), apitransport.MaxMessageSize)},
+			}
+			raw := make(map[int64][]byte)
+			for _, call := range calls {
+				data, err := json.Marshal(call)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Whitespace is part of the file being uploaded.
+				data = append(data, '\n')
+				raw[int64(call.Number)] = data
+				writeTestFile(t, filepath.Join(dir, fmt.Sprintf("%d.json", call.Number)), string(data))
+			}
+			writeTestFile(t, filepath.Join(dir, "4.json"), "")
+
+			uploadOnce(t, r)
+			if len(client.chunks) != 0 || a.worldCallsHeld {
+				t.Fatal("uploaded a world call record while the attempt was running")
+			}
+			// Exercise the upload of an ended attempt from its durable reports.
+			a.phase, a.result = ended, &apiv1.AttemptResult{
+				Kind: apitransport.KindRole, Outcome: "done", Body: []byte("{}"),
+			}
+			if err := r.saveAttempt(a); err != nil {
+				t.Fatal(err)
+			}
+			if role == "journey-runner" {
+				assertCalls := func() {
+					t.Helper()
+					if got, err := sys.store.AttemptWorldCalls(t.Context(), id); err != nil || !reflect.DeepEqual(got, []apitransport.WorldCall{calls[0], calls[2], calls[3]}) {
+						t.Fatalf("stored %d calls, want 1, 3 and 10 whole (error %v)", len(got), err)
+					}
+				}
+				client.beforeResult = assertCalls
+				if onlyReport(t, r).GetResult() != nil {
+					t.Fatal("result ready before world calls were uploaded")
+				}
+				a.resultDeferred = true
+				if err := r.uploadAttempt(t.Context(), id); status.Code(err) != codes.Unavailable {
+					t.Fatalf("upload returned %v, want lost response", err)
+				}
+				sys.check(t, id, measures.StateOpen)
+				if onlyReport(t, r).GetResult() != nil {
+					t.Fatal("result ready after an unacknowledged upload")
+				}
+				// Exercise the deferred result path as well as sync eligibility.
+				uploadOnce(t, r)
+				sys.check(t, id, measures.StateEnded)
+				assertCalls()
+				uploadOnce(t, r)
+				var numbers []int64
+				for _, chunk := range client.chunks {
+					if chunk.GetOffset() == 0 {
+						numbers = append(numbers, chunk.GetNumber())
+					}
+					data := raw[chunk.GetNumber()]
+					offset := chunk.GetOffset()
+					if chunk.GetSize() != int64(len(data)) || !bytes.Equal(chunk.GetData(), data[offset:offset+int64(len(chunk.GetData()))]) {
+						t.Fatalf("chunk for call %d at %d differs from its file", chunk.GetNumber(), offset)
+					}
+				}
+				if !slices.Equal(numbers, []int64{1, 1, 3, 10}) {
+					t.Fatalf("uploaded calls = %v, want 1 repeated, then 3 and 10", numbers)
+				}
+			} else {
+				if onlyReport(t, r).GetResult() == nil {
+					t.Fatal("reviewer result waits for world calls")
+				}
+				uploadOnce(t, r)
+				if len(client.chunks) != 0 || a.worldCallsHeld {
+					t.Fatal("reviewer uploaded a world call record")
+				}
+				if got, err := sys.store.AttemptWorldCalls(t.Context(), id); err != nil || len(got) != 0 {
+					t.Fatalf("reviewer stored %d world calls (error %v)", len(got), err)
+				}
+			}
+		})
 	}
 }
 

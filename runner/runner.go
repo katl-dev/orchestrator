@@ -152,6 +152,9 @@ type attempt struct {
 	// upload pass sends it. resultUploaded stops later passes resending it.
 	// Neither is persisted: a restart repeats the upload once, which is a no-op.
 	resultDeferred, resultUploaded bool
+	// A restart resends world calls. The control plane acknowledges the held
+	// bytes of each call without storing them twice.
+	worldCallsHeld bool
 
 	// arrival orders waiting attempts that share a place in the work order. It
 	// is kept in memory: after a restart the attempts queue in id order.
@@ -471,10 +474,14 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 }
 
 // resultReady runs with mu held. Settlement can delete unsent reports and
-// fence branch moves, so the events, log, round files, command results and
-// passing pushes must be acknowledged before the result leaves the runner.
+// fence branch moves, so events, log, round files, command results, the
+// journey's world call record and passing pushes must be acknowledged before
+// the result leaves the runner.
 func (r *Runner) resultReady(a *attempt) bool {
 	if a.phase != ended || a.result == nil || a.eventsAcked != a.eventsTotal || a.logAcked != a.logTotal {
+		return false
+	}
+	if a.lease.GetRole() == "journey-runner" && !a.worldCallsHeld {
 		return false
 	}
 	id := a.lease.GetAttemptId()

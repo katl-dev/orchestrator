@@ -3,9 +3,12 @@ package controlplane
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -87,6 +90,10 @@ func (l *Leases) RecordEvents(ctx context.Context, runner, id string, generation
 }
 
 // RecordLog appends bytes past the end already held for the attempt.
+//
+// Deliberate duplication: RecordWorldCall uses the same byte-overlap replay
+// rule with a separate size and end per call. Share the append logic when
+// another byte stream needs that rule.
 func (l *Leases) RecordLog(ctx context.Context, runner, id string, generation, offset int64, data []byte) (int64, error) {
 	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, _ AttemptRecord) (int64, error) {
 		var end int64
@@ -101,6 +108,35 @@ func (l *Leases) RecordLog(ctx context.Context, runner, id string, generation, o
 		if skip := end - offset; skip < int64(len(data)) {
 			unseen := data[skip:]
 			if _, err := tx.ExecContext(ctx, "INSERT INTO attempt_logs VALUES (?, ?, ?)", id, end, unseen); err != nil {
+				return 0, err
+			}
+			end += int64(len(unseen))
+		}
+		return end, nil
+	})
+}
+
+// RecordWorldCall appends the unseen suffix of one call's JSON file.
+//
+// Deliberate duplication: RecordLog uses the same byte-overlap replay rule
+// for an open-ended attempt log. Share the append logic when another byte
+// stream needs that rule.
+func (l *Leases) RecordWorldCall(ctx context.Context, runner, id string, generation, number, size, offset int64, data []byte) (int64, error) {
+	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, _ AttemptRecord) (int64, error) {
+		var end, heldSize int64
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(offset + length(data)), 0), COALESCE(MAX(size), 0)
+			FROM attempt_world_calls WHERE attempt_id = ? AND number = ?`, id, number).Scan(&end, &heldSize)
+		if err != nil {
+			return 0, err
+		}
+		if number < 1 || size < 1 || offset < 0 || offset > end ||
+			offset > size || int64(len(data)) > size-offset || (heldSize != 0 && size != heldSize) {
+			return 0, ErrUploadGap
+		}
+		// The stored end per call detects repeats, including chunks that overlap it.
+		if skip := end - offset; skip < int64(len(data)) {
+			unseen := data[skip:]
+			if _, err := tx.ExecContext(ctx, "INSERT INTO attempt_world_calls VALUES (?, ?, ?, ?, ?)", id, number, end, size, unseen); err != nil {
 				return 0, err
 			}
 			end += int64(len(unseen))
@@ -166,6 +202,39 @@ func (s *Store) AttemptLog(ctx context.Context, id string) ([]byte, error) {
 		log = append(log, chunk...)
 	}
 	return log, rows.Err()
+}
+
+// AttemptWorldCalls reads complete world calls in number order.
+func (s *Store) AttemptWorldCalls(ctx context.Context, id string) ([]apitransport.WorldCall, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT number, size, data FROM attempt_world_calls
+		WHERE attempt_id = ? ORDER BY number, offset`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var calls []apitransport.WorldCall
+	var current int64
+	var data []byte
+	for rows.Next() {
+		var number, size int64
+		var chunk []byte
+		if err := rows.Scan(&number, &size, &chunk); err != nil {
+			return nil, err
+		}
+		if current != number {
+			current = number
+			data = nil
+		}
+		data = append(data, chunk...)
+		if int64(len(data)) == size {
+			var call apitransport.WorldCall
+			if err := json.Unmarshal(data, &call); err != nil {
+				return nil, fmt.Errorf("parse world call %d: %w", number, err)
+			}
+			calls = append(calls, call)
+		}
+	}
+	return calls, rows.Err()
 }
 
 // RecordRoundFiles stores one round's files. Rounds are contiguous from 1 and a
