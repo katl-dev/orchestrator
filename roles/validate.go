@@ -42,6 +42,12 @@ type Context struct {
 	Priorities []string
 	// DraftCap can lower the washup or Designer split draft limit. Zero uses the template limit.
 	DraftCap int
+	// SpikeDependants lists the spike's open dependants shown at grant.
+	SpikeDependants []int
+	// SpikeFiledByLoop reports whether the control loop filed the spike.
+	SpikeFiledByLoop bool
+	// RequiredSection names the target's configured intake acceptance section.
+	RequiredSection string
 }
 
 // Problem reports an invalid value at its path in the result.
@@ -99,6 +105,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"triager":        triagerProblems,
 	"washup":         washupProblems,
 	"designer-split": designerSplitProblems,
+	"investigator":   investigatorProblems,
 }
 
 // Validate checks the document's shape, conditional fields, and role rules.
@@ -873,4 +880,55 @@ func designerSplitProblems(doc document, c Context) []Problem {
 		return []Problem{{"groups", err.Error()}}
 	}
 	return nil
+}
+
+func investigatorProblems(doc document, c Context) []Problem {
+	var problems []Problem
+	followups, _ := doc["followups"].([]any)
+	keys := make(map[string]bool, len(followups))
+	for i, item := range followups {
+		followup, ok := item.(document)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("followups[%d]", i)
+		if key, ok := followup["key"].(string); ok {
+			switch {
+			case strings.TrimSpace(key) == "":
+				problems = append(problems, Problem{path + ".key", "must not be blank"})
+			case keys[key]:
+				problems = append(problems, Problem{path + ".key", "must use a unique key"})
+			}
+			keys[key] = true
+		}
+		after, _ := followup["after"].([]any)
+		for j, value := range after {
+			text, ok := value.(string)
+			if !ok {
+				continue
+			}
+			position, valid := citedNumber(text)
+			if !valid || position > i {
+				problems = append(problems, Problem{fmt.Sprintf("%s.after[%d]", path, j), "must name the one-based position of an earlier follow-up"})
+			}
+		}
+		blocks, _ := followup["blocks"].([]any)
+		for j, value := range blocks {
+			number, ok := value.(json.Number)
+			if !ok {
+				continue
+			}
+			id, valid := citedNumber(string(number))
+			if !valid || !slices.Contains(c.SpikeDependants, id) {
+				problems = append(problems, Problem{fmt.Sprintf("%s.blocks[%d]", path, j), "must name an open dependant shown in the brief"})
+			}
+		}
+		if followup["kind"] == "spike" && c.SpikeFiledByLoop {
+			problems = append(problems, Problem{path + ".kind", "a spike filed by the control loop may not raise another spike"})
+		}
+		if body, ok := followup["body"].(string); ok && c.RequiredSection != "" && !issues.HasSection(body, c.RequiredSection) {
+			problems = append(problems, Problem{path + ".body", fmt.Sprintf("must contain the required %q section", c.RequiredSection)})
+		}
+	}
+	return problems
 }

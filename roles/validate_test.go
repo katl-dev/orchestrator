@@ -18,6 +18,66 @@ const defectFinding = `{"question":"defect","at":{"path":"main.go","line":2},"or
 // followUp is a complete, valid follow-up that is not a task.
 const followUp = `{"key":"parse-empty-input","title":"Follow up","body":"The work.","kind":"design","areas":[],"parent":null,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[],"blocks":[],"workflow":null}`
 
+// Shape checks alone would allow a follow-up to depend on itself, release
+// work outside the grant snapshot, or raise an unbounded chain of spikes.
+func TestValidateInvestigator(t *testing.T) {
+	template := loadRole(t, "investigator")
+	const result = `{"status":"done","answer":%q,"report":"docs/spikes/23-parser.md","summary":"The report.","commit":{"subject":"Report parser capability","body":"Record the evidence."},"followups":[%s],"need":null}`
+	const first = `{"key":"update-parser","kind":"task","title":"Update parser","body":"**Done when:** Empty input parses.","blocks":[12],"after":[]}`
+	const second = `{"key":"choose-policy","kind":"design","title":"Choose policy","body":"**Done when:** The policy is decided.","blocks":[14],"after":[]}`
+	const third = `{"key":"document-policy","kind":"task","title":"Document policy","body":"**Done when:** The policy is documented.","blocks":[12],"after":["1","2"]}`
+	context := Context{SpikeDependants: []int{12, 14}, RequiredSection: "Done when"}
+	spike := strings.Replace(second, `"design"`, `"spike"`, 1)
+	answer := strings.Join([]string{first, second, third}, ",")
+	for _, tc := range []struct {
+		name, answer, followups, problem string
+		filedByLoop                      bool
+	}{
+		{name: "answered", answer: "answered", followups: answer},
+		{name: "inconclusive", answer: "inconclusive", followups: second},
+		{name: "no followups", answer: "answered"},
+		{name: "six followups", followups: strings.Join([]string{
+			first, second, third,
+			strings.Replace(first, "update-parser", "fourth", 1),
+			strings.Replace(first, "update-parser", "fifth", 1),
+			strings.Replace(first, "update-parser", "sixth", 1),
+		}, ","), problem: "followups"},
+		{name: "blank key", followups: strings.Replace(first, "update-parser", "  ", 1), problem: "followups[0].key"},
+		{name: "duplicate key", followups: first + "," + strings.Replace(second, "choose-policy", "update-parser", 1), problem: "followups[1].key"},
+		{name: "own position", followups: strings.Replace(first, `"after":[]`, `"after":["1"]`, 1), problem: "followups[0].after[0]"},
+		{name: "later position", followups: first + "," + strings.Replace(second, `"after":[]`, `"after":["3"]`, 1) + "," + third, problem: "followups[1].after[0]"},
+		{name: "zero position", followups: first + "," + strings.Replace(second, `"after":[]`, `"after":["0"]`, 1), problem: "followups[1].after[0]"},
+		{name: "non-digit position", followups: first + "," + strings.Replace(second, `"after":[]`, `"after":["x"]`, 1), problem: "followups[1].after[0]"},
+		{name: "open issue outside snapshot", followups: strings.Replace(first, `[12]`, `[13]`, 1), problem: "followups[0].blocks[0]"},
+		{name: "spike filed by maintainer", followups: spike},
+		{name: "spike filed by loop", followups: spike, filedByLoop: true, problem: "followups[0].kind"},
+		{name: "missing section", followups: strings.Replace(first, "**Done when:** ", "", 1), problem: "followups[0].body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := context
+			c.SpikeFiledByLoop = tc.filedByLoop
+			answer := tc.answer
+			if answer == "" {
+				answer = "answered"
+			}
+			err := template.Validate(fmt.Appendf(nil, result, answer, tc.followups), c)
+			if tc.problem == "" {
+				assertProblems(t, err)
+			} else {
+				assertProblems(t, err, tc.problem)
+			}
+		})
+	}
+
+	t.Run("configured section", func(t *testing.T) {
+		c := context
+		c.RequiredSection = "Acceptance"
+		assertProblems(t, template.Validate(fmt.Appendf(nil, result, "answered", first), c), "followups[0].body")
+		followup := strings.Replace(first, "**Done when:**", "**Acceptance:**", 1)
+		assertProblems(t, template.Validate(fmt.Appendf(nil, result, "answered", followup), c))
+	})
+}
+
 func reviewResult(findings ...string) string {
 	return `{"summary":"The review.","findings":[` + strings.Join(findings, ",") +
 		`],"open_decision":null}`
