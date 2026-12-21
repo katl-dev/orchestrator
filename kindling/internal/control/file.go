@@ -180,6 +180,20 @@ type filingHooks struct {
 // effect first, and the corpus each draft is compared with does not depend on
 // what an earlier pass filed.
 func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft, hooks ...filingHooks) (_ []standing, resultErr error) {
+	keys := make([]string, len(drafts))
+	for k, d := range drafts {
+		keys[k] = d.originKey()
+	}
+	slices.Sort(keys)
+	registration := filingBatch{source: source, home: home, key: strings.Join(keys, ",")}
+	defer func() {
+		var rejected refusal
+		if errors.As(resultErr, &rejected) {
+			if err := s.store.refuseFiling(registration); err != nil {
+				resultErr = err
+			}
+		}
+	}()
 	if len(drafts) == 0 && len(hooks) == 0 {
 		return nil, nil
 	}
@@ -202,12 +216,6 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 	}
 	filedFor := s.filedFor(source, known)
-	keys := make([]string, len(drafts))
-	for k, d := range drafts {
-		keys[k] = d.originKey()
-	}
-	slices.Sort(keys)
-	registration := filingBatch{source: source, home: home, key: strings.Join(keys, ",")}
 	bindings, err := s.store.filingBindings(registration)
 	if err != nil {
 		return nil, err
@@ -343,22 +351,9 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		endpoints = append(endpoints, filingEndpoint{key: d.originKey(), epic: d.Kind == draftEpic})
 	}
 
-	fresh, err := s.store.registerFiling(registration, endpoints)
-	if err != nil {
+	if err := s.store.registerFiling(registration, endpoints); err != nil {
 		return nil, err
 	}
-	// A final refusal may release the endpoints once no partial placement
-	// remains. An interrupted placement or a source-specific transfer whose
-	// verification has not succeeded keeps its registration.
-	writing, placed := false, false
-	defer func() {
-		var rejected refusal
-		if errors.As(resultErr, &rejected) && (placed && hook.verify == nil || fresh && !writing) {
-			if err := s.store.refuseFiling(registration, placed); err != nil {
-				resultErr = err
-			}
-		}
-	}()
 
 	// A close could have won between the initial read and registration.
 	// A claimed close excludes us, and a confirmed close is visible here.
@@ -375,9 +370,6 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			return nil, refusal(problem)
 		}
 	}
-	// The preparation hook may make more than one write. A refusal after
-	// one of them must retain the registration until the transfer settles.
-	writing = true
 	if hook.before != nil {
 		if err := hook.before(); err != nil {
 			return nil, err
@@ -414,7 +406,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.store.registerFiling(registration, []filingEndpoint{{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic}}); err != nil {
+		if err := s.store.registerFiling(registration, []filingEndpoint{{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic}}); err != nil {
 			return nil, err
 		}
 		stood[k] = standing{Issue: i}
@@ -447,7 +439,6 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	if err := s.putUnderParents(ctx, stood, resolved, known); err != nil {
 		return nil, err
 	}
-	placed = true
 	if err := s.linkDrafts(ctx, drafts, stood, resolved, external); err != nil {
 		return nil, err
 	}

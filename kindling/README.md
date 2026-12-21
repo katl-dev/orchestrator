@@ -496,7 +496,8 @@ Requirements moved outside an epic add no wait to it. Filing registers the
 home issue and affected epics in the store before writing, including draft
 keys for epics whose numbers are not yet known. The registration survives
 interrupted filing and read-back. New issues stay out of scheduling until their
-placements and links are verified. Kindling claims the epic before refreshing
+placements and links are verified, subject to the refusal rule in [Filing](#filing).
+Kindling claims the epic before refreshing
 membership and publishing its closing account. The claim excludes new filing
 until released. A confirmed close requeues the parent, so nested epics close
 from the bottom up. A parent held by `kindling/skip` or `kindling/action-needed`
@@ -1075,7 +1076,13 @@ task or has no epic as parent, are refused with the other malformed drafts.
 Kindling refuses a batch over `limits.filed_drafts` (20), a malformed draft,
 or a parent or link that is not an open issue of the right kind before filing
 anything. A refusal goes back to triage for a triage draft. The other filing
-paths raise Action needed with the reason. A closed issue that stands for an
+paths raise Action needed with the reason. A refusal releases the home and
+existing epic reservations. Drafts the refused batch created stay out of
+scheduling while the hold on the home stands. On resync, if the home is no
+longer held or the refusal raised no hold, those drafts are eligible for ordinary
+scheduling without the refused links, which the maintainer completes by hand.
+A resync between hold release and the retry may schedule a draft just before
+its links are retried. A closed issue that stands for an
 ordinary triage task or design also sends the source back to triage.
 An explicit split skips similarity matching. Its
 origin key recovers the first part even after it closes, and the closed

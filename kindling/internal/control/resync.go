@@ -150,6 +150,16 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 
+	heldHomes := map[int]bool{}
+	for _, i := range issues {
+		if i.HasLabel(labelActionNeeded) {
+			heldHomes[i.Number] = true
+		}
+	}
+	if err := s.store.retireRefusedFilings(heldHomes); err != nil {
+		s.log.Error("retire refused filings", "err", err)
+		return
+	}
 	membership, err := s.store.membership()
 	if err != nil {
 		s.log.Error("read membership state", "err", err)

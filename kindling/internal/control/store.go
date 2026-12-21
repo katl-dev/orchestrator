@@ -798,12 +798,8 @@ type filingEndpoint struct {
 // registerFiling extends a batch atomically, or leaves it untouched if a
 // closing issue owns any endpoint. Repeated registration preserves prior
 // bindings, including those discovered before an interruption.
-func (s *issueStore) registerFiling(batch filingBatch, endpoints []filingEndpoint) (bool, error) {
-	var existing bool
-	err := s.transact(func(tx *sql.Tx) error {
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM filings WHERE source = ? AND home = ? AND batch = ?)", batch.source, batch.home, batch.key).Scan(&existing); err != nil {
-			return err
-		}
+func (s *issueStore) registerFiling(batch filingBatch, endpoints []filingEndpoint) error {
+	return s.transact(func(tx *sql.Tx) error {
 		if batch.home > 0 {
 			endpoints = append(endpoints, filingEndpoint{number: batch.home})
 		}
@@ -822,7 +818,6 @@ func (s *issueStore) registerFiling(batch filingBatch, endpoints []filingEndpoin
 		_, err := tx.Exec("UPDATE filings SET refused = 0 WHERE source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
 		return err
 	})
-	return !existing && err == nil, err
 }
 
 // filingBindings recovers numbers recorded before an interrupted batch.
@@ -847,17 +842,51 @@ func (s *issueStore) filingBindings(batch filingBatch) (map[string]int, error) {
 	return bindings, err
 }
 
-// refuseFiling releases a final refusal once placement is settled. Drafts
-// whose links were not verified still cannot be scheduled, but their home
-// is no longer recovering the refused operation. A refusal before the first
-// write has no new work to keep.
-func (s *issueStore) refuseFiling(batch filingBatch, keepDrafts bool) error {
+// refuseFiling releases the home and affected epic reservations. The draft
+// identities stay excluded from scheduling while the refusal's hold stands.
+// Repeating a refusal is safe. A retry registers the batch with refused = 0.
+func (s *issueStore) refuseFiling(batch filingBatch) error {
 	return s.transact(func(tx *sql.Tx) error {
-		if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND (key = '' OR NOT ?)", batch.source, batch.home, batch.key, keepDrafts); err != nil {
+		if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND key = ''", batch.source, batch.home, batch.key); err != nil {
 			return err
 		}
 		_, err := tx.Exec("UPDATE filings SET refused = 1 WHERE source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
 		return err
+	})
+}
+
+// retireRefusedFilings makes drafts from final refusals eligible for ordinary
+// scheduling. A repeat finds no retired rows, and active filings are untouched.
+// If resync observes a released hold before its batch retries, a draft may be
+// scheduled just before filing retries its links.
+func (s *issueStore) retireRefusedFilings(held map[int]bool) error {
+	return s.transact(func(tx *sql.Tx) error {
+		rows, err := tx.Query("SELECT DISTINCT home FROM filings WHERE refused")
+		if err != nil {
+			return err
+		}
+		var retired []int
+		for rows.Next() {
+			var home int
+			if err := rows.Scan(&home); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if !held[home] {
+				retired = append(retired, home)
+			}
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, home := range retired {
+			if _, err := tx.Exec("DELETE FROM filings WHERE refused AND home = ?", home); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
