@@ -53,6 +53,7 @@ type Problem struct {
 const (
 	unknownProperty = "unknown property"
 	undeclaredFile  = "undeclared file"
+	needGroup       = "need"
 )
 
 // LogPath reports the location without including a name supplied by the model.
@@ -314,8 +315,12 @@ func (t *Template) validateValue(e Entry, value any, path string, c Context, inv
 	case jsonObject:
 		if doc, ok := value.(document); ok {
 			before := len(invalid.Problems)
-			t.validateObject(t.fields(e), doc, path, c, invalid)
+			entries := t.fields(e)
+			t.validateObject(entries, doc, path, c, invalid)
 			if len(invalid.Problems) == before {
+				if e.Group == needGroup {
+					invalid.Problems = append(invalid.Problems, needProblems(entries, doc, path)...)
+				}
 				switch e.Type {
 				case commitType:
 					_, fieldErr = field.NewCommitMessage(doc["subject"].(string), doc["body"].(string))
@@ -337,6 +342,20 @@ func (t *Template) validateValue(e Entry, value any, path string, c Context, inv
 	if message != "" {
 		invalid.Problems = append(invalid.Problems, Problem{path, message})
 	}
+}
+
+// Required need text must supply usable evidence as well as valid characters.
+func needProblems(entries []Entry, doc document, path string) []Problem {
+	var problems []Problem
+	for _, entry := range entries {
+		if !entry.active(doc) || entry.Optional || entry.List != 0 || (entry.Type != lineType && entry.Type != proseType) {
+			continue
+		}
+		if value, ok := doc[entry.Name].(string); ok && strings.TrimSpace(value) == "" {
+			problems = append(problems, Problem{propertyPath(path, entry.Name), "must not be blank"})
+		}
+	}
+	return problems
 }
 
 // resultLocation checks the number and path independently of the tree they cite.

@@ -168,6 +168,43 @@ func TestValidateMissingInactive(t *testing.T) {
 	}
 }
 
+// A fixed list of need fields would miss newly declared required text, and
+// requiring all text to be nonblank would reject optional text.
+func TestValidateNeedDeclaration(t *testing.T) {
+	common, err := templates.ReadFile("common.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := templates.ReadFile("planner.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const extraFields = `
+[[group.need]]
+name = "evidence"
+type = "Prose"
+when = { kind = ["handover"] }
+
+[[group.need]]
+name = "detail"
+type = "Prose"
+optional = true
+`
+	common = []byte(strings.Replace(string(common), "\n+++\n", extraFields+"\n+++\n", 1))
+	template, err := Parse("planner", common, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const handover = `{"status":"stopped","steps":null,"risk":null,"journey":null,"need":{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null,"evidence":"The input is empty.","detail":" \n\t"}}`
+	assertProblems(t, template.Validate([]byte(handover), Context{}))
+	blank := strings.Replace(handover, `"evidence":"The input is empty."`, `"evidence":" \n\t"`, 1)
+	err = template.Validate([]byte(blank), Context{})
+	assertProblems(t, err, "need.evidence")
+	if err == nil || err.Error() != "need.evidence: must not be blank" {
+		t.Errorf("unexpected blank evidence error: %v", err)
+	}
+}
+
 func TestJourneySpecNodeCount(t *testing.T) {
 	var spec JourneySpec
 	if err := json.Unmarshal([]byte(fullJourney), &spec); err != nil {
@@ -550,6 +587,7 @@ func TestValidateImplementer(t *testing.T) {
 	designWithWorkflow := strings.Replace(followUp, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
 	const environment = `{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}`
 	const handover = `{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null}`
+	const prerequisite = `{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":null,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}`
 	const decision = `{"decision":"Accept empty input","sites":[{"path":"parse.go","line":2},{"path":"validate.go","line":5},{"path":"parse_test.go","line":12}]}`
 	withDecisions := func(groups ...string) string {
 		return strings.Replace(done, `"decisions":[]`, `"decisions":[`+strings.Join(groups, ",")+`]`, 1)
@@ -599,6 +637,10 @@ func TestValidateImplementer(t *testing.T) {
 		{name: "done with need", result: withNeed(done, environment), paths: []string{"need"}},
 		{name: "stopped without need", result: stopped, paths: []string{"need"}},
 		{name: "environment with commands", result: withNeed(stopped, environment)},
+		{name: "environment with blank missing", result: withNeed(stopped, strings.Replace(environment, "A tool", " ", 1)), paths: []string{"need.missing"}},
+		{name: "handover with evidence", result: withNeed(stopped, handover)},
+		{name: "handover with blank tried", result: withNeed(stopped, strings.Replace(handover, "Tried the focused check.", ` \n\t`, 1)), paths: []string{"need.tried"}},
+		{name: "prerequisite without issue", result: withNeed(stopped, prerequisite)},
 		{name: "stopped with journey", result: strings.Replace(withNeed(stopped, environment), `"journey":null`, `"journey":`+fullJourney, 1), paths: []string{"journey"}},
 		{name: "environment with empty commands", result: withNeed(stopped, strings.Replace(environment, `["tool"]`, "[]", 1)), paths: []string{"need.commands"}},
 		{name: "environment with null commands", result: withNeed(stopped, strings.Replace(environment, `["tool"]`, "null", 1)), paths: []string{"need.commands"}},
