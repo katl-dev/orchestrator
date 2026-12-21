@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +98,91 @@ func TestLeaseRequiresValidTarget(t *testing.T) {
 		len(grant.Fix) != 1 || !slices.Equal(grant.Fix[0], []string{"fix-a"}) ||
 		grant.Timeout != time.Minute || grant.Rounds != 5 {
 		t.Fatalf("grant = %+v, want operations from c1 with a round limit of 5", grant)
+	}
+}
+
+func TestAssembleWithoutTarget(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	leases := NewLeases(store, LeaseConfig{})
+	job := Job{Grant: Grant{WorkItem: "1", Role: "author"}, Brief: "brief"}
+	want := LeaseGrant{WorkItem: "1", Role: "author", Brief: "brief", Rounds: 3, WorldHold: 2 * time.Hour, Inputs: RoleInputs{}}
+	if got := leases.Assemble(job); !reflect.DeepEqual(got, want) {
+		t.Fatalf("assembled lease without target = %+v, want %+v", got, want)
+	}
+}
+
+// A preflight builder that omits any of a role lease's dispatch data can
+// approve a lease that will never fit through sync admission.
+func TestAssembleMatchesGrantedLease(t *testing.T) {
+	const commands = `check = ["test"]
+prepare = ["prepare"]
+refresh = ["refresh"]
+fix = [["fix", "arg"]]
+context = ["context"]
+focused = ["focused"]`
+	config := strings.Replace(leaseTestTarget, `check = ["test"]`, commands, 1) + `
+[environment]
+shell = "fixture"
+systems = ["x86_64-linux"]
+cache_variable = "BUILD_CACHE"
+paths = ["/dev/kvm"]
+[check]
+flakes = "flakes.txt"
+[gates.vm]
+command = ["vm"]
+host = true
+requires = ["kvm"]
+timeout = "1h"
+request = { select = "^TestVM", max = 5 }
+[journeys]
+build = ["build"]
+up = ["up"]
+clean = ["clean"]
+requires = ["images"]
+timeout = "1h"
+`
+	for _, tc := range []struct {
+		name   string
+		p0     bool
+		rounds int
+	}{
+		{name: "ordinary", rounds: 4},
+		{name: "top", p0: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leases, _ := testLeases(t)
+			if err := leases.store.RecordTarget([]byte(config), "configured-head"); err != nil {
+				t.Fatal(err)
+			}
+			job := Job{
+				Grant: Grant{
+					WorkItem: "7", Role: "author", Profile: "fixture/write/medium", StartHead: "start-head",
+					ReviewedHead: "reviewed-head", WritesBranch: true, Branch: "work/7",
+				},
+				Brief: "full brief", Resume: "session", Holder: "worker", ResumeBrief: "resume brief",
+				Slots: map[string]int{"agent": 1}, P0: tc.p0, Rounds: tc.rounds,
+				Files: map[string][]byte{"build.log": []byte("diagnostics")}, TrimFileTails: true,
+				ResultContext: &ResultContext{LaterRound: true, EarlierFindings: 1, FollowUpKeys: []string{"next"}},
+			}
+			assembled := leases.Assemble(job)
+			wantJob(t, leases, job)
+			var captured LeaseGrant
+			granted := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{
+				Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+				AdmitGrant: func(_ SyncAnswer, candidate *LeaseGrant) bool {
+					captured = *candidate
+					return true
+				},
+			}))
+			if !reflect.DeepEqual(captured, granted) || captured.ID == "" || captured.Generation == 0 || captured.Resume != job.Resume {
+				t.Fatalf("admission candidate = %+v, granted = %+v", captured, granted)
+			}
+			captured.ID, captured.Generation = "", 0
+			captured.Resume, captured.ResumeBrief = "", ""
+			if !reflect.DeepEqual(assembled, captured) {
+				t.Errorf("assembled lease = %+v, want %+v", assembled, captured)
+			}
+		})
 	}
 }
 

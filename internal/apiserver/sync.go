@@ -178,8 +178,9 @@ func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	return response
 }
 
-// LeaseFits reports whether one lease fits in a sync response with room for
-// the push token, the rest of the answer and fields added from the target.
+// LeaseFits reports whether an assembled lease, including its target fields,
+// fits in a sync response with room for the push token and the rest of the
+// answer, including sync environment settings, timeout and config commits.
 func LeaseFits(lease controlplane.LeaseGrant) bool {
 	reply := &apiv1.SyncResponse{Granted: []*apiv1.Lease{encodeLease(lease)}}
 	return proto.Size(reply) <= apitransport.MaxMessageSize-pushTokenReserve-syncAnswerReserve
@@ -444,7 +445,8 @@ const (
 	// pushTokenReserve is room in the reply for a token, which is added after
 	// the grants are sized.
 	pushTokenReserve = 4 << 10
-	// syncAnswerReserve covers the rest of the answer and target-supplied lease fields.
+	// syncAnswerReserve covers the rest of the answer, including the sync
+	// environment, timeout and config commits. The lease holds its target fields.
 	syncAnswerReserve = 64 << 10
 )
 
