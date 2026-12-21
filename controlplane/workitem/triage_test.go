@@ -399,7 +399,7 @@ func TestWorkItemTriageDecisionSurvivesHoldRelease(t *testing.T) {
 // replacement text all hold the original stop. Releasing it resumes the ordinary author
 // role and never raises the same hold again.
 func TestWorkItemUnusableTriageRequiresAction(t *testing.T) {
-	for _, tc := range []string{"failed", "stopped", "expired", "missing replacement", "blank replacement", "change without plan"} {
+	for _, tc := range []string{"failed", "stopped", "expired", "missing replacement", "blank replacement", "replacement without section", "fenced section", "change without plan"} {
 		t.Run(tc, func(t *testing.T) {
 			f := setup(t)
 			gh := f.setupStopHolds()
@@ -414,10 +414,15 @@ func TestWorkItemUnusableTriageRequiresAction(t *testing.T) {
 			case "expired":
 				f.now = f.now.Add(g.TimeLeft + time.Second)
 				f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation})
-			case "blank replacement", "missing replacement", "change without plan":
+			case "blank replacement", "missing replacement", "replacement without section", "fenced section", "change without plan":
 				if tc != "missing replacement" {
 					text := " \n\t"
-					if tc == "change without plan" {
+					switch tc {
+					case "replacement without section":
+						text = "Replace the implementation.\n"
+					case "fenced section":
+						text = "```markdown\n" + replacementText + "```\n"
+					case "change without plan":
 						text = replacementText
 					}
 					files := map[string][]byte{"replacement.md": []byte(text)}
@@ -444,7 +449,8 @@ func TestWorkItemUnusableTriageRequiresAction(t *testing.T) {
 				!strings.Contains(gh.comments[0].Body, "triage attempt ended without a usable decision") {
 				t.Fatalf("hold = %v, comments = %v, decisions = %v", gh.labels, gh.comments, item.TriageDecisions)
 			}
-			if tc == "blank replacement" || tc == "change without plan" {
+			switch tc {
+			case "blank replacement", "replacement without section", "fenced section", "change without plan":
 				a := f.requireAttempts(2)[1]
 				if a.State != measures.StateSettled || a.Outcome != measures.OutcomeFailed {
 					t.Fatalf("%s settled as %s, %s", tc, a.State, a.Outcome)

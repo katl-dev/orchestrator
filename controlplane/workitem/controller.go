@@ -624,6 +624,11 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 			return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "pr_disposition", Message: "required exactly when the brief shows an open pull request"}}}
 		}
 	}
+	cfg, _, _ := r.store.Target()
+	name := cfg.Intake.RequiredSection
+	if replacement, ok := files["replacement.md"]; ok && name != "" && !issues.HasSection(string(replacement), name) {
+		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "replacement.md", Message: fmt.Sprintf("replacement needs a nonempty %q section", name)}}}
+	}
 	return triageDecision{Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"])}, nil
 }
 
