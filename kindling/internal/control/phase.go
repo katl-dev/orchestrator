@@ -450,12 +450,12 @@ func parent(o observed) action {
 		return action{kind: actWait, reason: "parent: incomplete sub-issue list"}
 	}
 	closed := 0
-	seen := map[int]bool{}
+	seen := map[int64]bool{}
 	for _, sub := range o.subIssues {
-		if sub.Number == 0 || seen[sub.Number] {
+		if sub.Number == 0 || sub.ID == 0 || seen[sub.ID] {
 			return action{kind: actWait, reason: "parent: incomplete sub-issue list"}
 		}
-		seen[sub.Number] = true
+		seen[sub.ID] = true
 		if sub.State == "closed" {
 			closed++
 		}

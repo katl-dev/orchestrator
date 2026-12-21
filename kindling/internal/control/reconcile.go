@@ -530,7 +530,11 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 	var b strings.Builder
 	b.WriteString("Every direct sub-issue is closed, so kindling closes this issue:\n\n")
 	for _, sub := range o.subIssues {
-		fmt.Fprintf(&b, "- #%d %s\n", sub.Number, neutralise(oneLine(sub.Title, 200)))
+		repo := s.gh.RepositoryOf(sub)
+		if strings.EqualFold(repo, s.gh.Repo) {
+			repo = ""
+		}
+		fmt.Fprintf(&b, "- %s#%d %s\n", repo, sub.Number, neutralise(oneLine(sub.Title, 200)))
 	}
 	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
 		return err

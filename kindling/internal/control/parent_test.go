@@ -169,6 +169,24 @@ func TestParentRequiresCompleteNonemptyMembership(t *testing.T) {
 	}
 }
 
+// Issue numbers are scoped to their repositories. Two distinct closed
+// children with the same number still constitute a complete membership.
+func TestParentClosesWithCrossRepositoryChildren(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	local := subIssue(8, "closed", "completed")
+	external := subIssue(8, "closed", "not_planned")
+	external.ID = 8000
+	external.RepositoryURL = "https://api.github.com/repos/other/repo"
+	f.subIssues(local, external)
+	f.must()
+	if f.state().Issue.State != "closed" {
+		t.Fatal("distinct children with the same issue number prevented closure")
+	}
+	if comments := f.closings(); len(comments) != 1 || !strings.Contains(comments[0], "other/repo#8") {
+		t.Fatalf("closing account did not identify the external child: %v", comments)
+	}
+}
+
 // Blockers of an epic govern its work, while a hold or loss of admission
 // still prevents closure even when every child has closed.
 func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
@@ -184,8 +202,10 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
 			f.subIssues(subIssue(8, "closed", "not_planned"))
+			f.other(subIssue(9, "open", ""), 0)
 			f.s.config().Issues.Exclude = []string{"kindling/skip"}
 			f.edit(func(st *ghState) {
+				st.ListGraph = true
 				st.Blockers = []github.Issue{subIssue(9, "open", "")}
 				st.Issue.User.Login = tc.author
 				if tc.label != "" {
@@ -196,6 +216,10 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 				t.Fatalf("initial claim = %t, %v", claimed, err)
 			}
 			f.reopenStore()
+			f.s.resync(context.Background())
+			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+				t.Fatal("resync lost the open epic's close claim")
+			}
 			f.must()
 			if closed := f.state().Issue.State == "closed"; closed != tc.closes {
 				t.Fatalf("closed = %t, want %t", closed, tc.closes)

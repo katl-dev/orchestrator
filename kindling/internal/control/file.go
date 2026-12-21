@@ -250,13 +250,27 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		parents[n] = s.gh.ParentOf(i)
 	}
 	homeParent := parents[home]
+	var defaultParent *github.Issue
+	if homeParent != 0 && slices.ContainsFunc(drafts, func(d draft) bool { return d.Parent == 0 && d.ParentDraft == 0 }) {
+		p, ok := known[homeParent]
+		if !ok || isEpic(p) {
+			// A previous close can already be visible on the issue while
+			// the corpus still lists it as open.
+			if p, _, err = s.openIssueByNumber(ctx, homeParent); err != nil {
+				return nil, err
+			}
+		}
+		if p.Number != 0 && (!isEpic(p) || p.State == "open") {
+			defaultParent = &p
+		}
+	}
 
 	stood := make([]standing, len(drafts))
 	resolved := make([]*github.Issue, len(drafts))
 	now := time.Now()
 	notes := make([]string, len(drafts))
 	var endpoints []filingEndpoint
-	destinations := map[int]bool{}
+	destinations := map[int]bool{} // true for required destinations, false for a default parent
 	for _, i := range hook.destinations {
 		if isEpic(i) {
 			destinations[i.Number] = true
@@ -273,14 +287,8 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		case d.ParentDraft != 0:
 			p := stood[d.ParentDraft-1].Issue
 			resolved[k] = &p
-		case homeParent != 0:
-			p, ok := known[homeParent]
-			if !ok {
-				if p, _, err = s.openIssueByNumber(ctx, homeParent); err != nil {
-					return nil, err
-				}
-			}
-			resolved[k] = &p
+		default:
+			resolved[k] = defaultParent
 		}
 		parent := 0
 		if resolved[k] != nil {
@@ -289,7 +297,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 		if parent > 0 {
 			if isEpic(*resolved[k]) {
-				destinations[parent] = true
+				destinations[parent] = destinations[parent] || d.Parent != 0 || d.ParentDraft != 0
 				endpoints = append(endpoints, filingEndpoint{number: parent, epic: true})
 			}
 		}
@@ -354,11 +362,16 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 	// A close could have won between the initial read and registration.
 	// A claimed close excludes us, and a confirmed close is visible here.
-	for n := range destinations {
+	for n, required := range destinations {
 		if _, problem, err := s.openIssueByNumber(ctx, n); err != nil {
 			return nil, err
 		} else if problem != "" {
 			// No writes from this pass have taken place.
+			if !required {
+				// A default parent may have closed before registration. Resolve
+				// placement again against the current parent on the next pass.
+				return nil, fmt.Errorf("default parent changed: %s", problem)
+			}
 			return nil, refusal(problem)
 		}
 	}
@@ -443,7 +456,11 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			return nil, err
 		}
 	}
-	epics, err := s.store.finishFiling(registration)
+	verified := make([]int, len(stood))
+	for k, st := range stood {
+		verified[k] = st.Issue.Number
+	}
+	epics, err := s.store.finishFiling(registration, verified...)
 	if err != nil {
 		return nil, err
 	}

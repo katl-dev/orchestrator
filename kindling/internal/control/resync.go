@@ -165,7 +165,9 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	for _, i := range issues {
 		_, joined := membership.joined[i.Number]
-		if s.selectsIndependently(i) || joined && isEpic(i) {
+		// An unfinished filing can have installed a blocker on its own
+		// home. Resume that operation even if ordinary work would wait.
+		if s.selectsIndependently(i) || joined && isEpic(i) || membership.homes[i.Number] {
 			pick(i)
 		}
 	}
@@ -269,7 +271,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		if doc.Suspended != nil {
 			started[n] = true
 		}
-		if err == nil && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
+		if err == nil && !membership.homes[n] && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
 			doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
@@ -339,7 +341,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	for n := range ready {
 		i := lineages[n].issue
 		s.listed[n] = fingerprint(i, blockersOf[n])
-		if sweep || withPR[n] || landed[n] || (s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
+		if sweep || withPR[n] || landed[n] || membership.homes[n] || (s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
 	}
@@ -353,6 +355,13 @@ func (s *Kindling) resync(ctx context.Context) {
 	for _, n := range recovery {
 		selected[n] = true
 		s.queue.add(n)
+	}
+	// An open epic can lose admission while a close claim is outstanding.
+	// Reconcile the claim even if selection now excludes it.
+	for n, claimed := range membership.joined {
+		if claimed {
+			s.queue.add(n)
+		}
 	}
 	s.grantLocked()
 	s.mu.Unlock()

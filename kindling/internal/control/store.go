@@ -297,7 +297,7 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
-	case 1, 2, 3, 4:
+	case 1, 2, 3, 4, 5:
 		// The document schema needs no rewrite. A repeat sees the current
 		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
@@ -774,7 +774,7 @@ func lockState(stateDir string) (*os.File, error) {
 const membershipSchema = `
 	CREATE TABLE IF NOT EXISTS filings (
 		source INTEGER NOT NULL, home INTEGER NOT NULL, batch TEXT NOT NULL, key TEXT NOT NULL,
-		number INTEGER NOT NULL, epic INTEGER NOT NULL,
+		number INTEGER NOT NULL, epic INTEGER NOT NULL, refused INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY(source, home, batch, key, number)
 	);
 	CREATE TABLE IF NOT EXISTS joined_epics (
@@ -815,11 +815,12 @@ func (s *issueStore) registerFiling(batch filingBatch, endpoints []filingEndpoin
 			if claimed {
 				return fmt.Errorf("issue #%d is claimed for closure", e.number)
 			}
-			if _, err := tx.Exec("INSERT OR IGNORE INTO filings VALUES (?, ?, ?, ?, ?, ?)", batch.source, batch.home, batch.key, e.key, e.number, e.epic); err != nil {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO filings(source, home, batch, key, number, epic) VALUES (?, ?, ?, ?, ?, ?)", batch.source, batch.home, batch.key, e.key, e.number, e.epic); err != nil {
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Exec("UPDATE filings SET refused = 0 WHERE source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
+		return err
 	})
 	return !existing && err == nil, err
 }
@@ -847,18 +848,22 @@ func (s *issueStore) filingBindings(batch filingBatch) (map[string]int, error) {
 }
 
 // refuseFiling releases a final refusal once placement is settled. Drafts
-// whose links were not verified still cannot be scheduled. A refusal before
-// the first write has no new work to keep.
+// whose links were not verified still cannot be scheduled, but their home
+// is no longer recovering the refused operation. A refusal before the first
+// write has no new work to keep.
 func (s *issueStore) refuseFiling(batch filingBatch, keepDrafts bool) error {
 	return s.transact(func(tx *sql.Tx) error {
-		_, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND (key = '' OR NOT ?)", batch.source, batch.home, batch.key, keepDrafts)
+		if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND (key = '' OR NOT ?)", batch.source, batch.home, batch.key, keepDrafts); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE filings SET refused = 1 WHERE source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
 		return err
 	})
 }
 
 // finishFiling publishes the verified membership and releases its registration
 // in the same transaction. Repeating it after success has no effect.
-func (s *issueStore) finishFiling(batch filingBatch) ([]int, error) {
+func (s *issueStore) finishFiling(batch filingBatch, verified ...int) ([]int, error) {
 	var epics []int
 	err := s.transact(func(tx *sql.Tx) error {
 		rows, err := tx.Query("SELECT DISTINCT number FROM filings WHERE source = ? AND home = ? AND batch = ? AND epic AND number > 0", batch.source, batch.home, batch.key)
@@ -881,6 +886,18 @@ func (s *issueStore) finishFiling(batch filingBatch) ([]int, error) {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO joined_epics(number)
 			SELECT DISTINCT number FROM filings WHERE source = ? AND home = ? AND batch = ? AND epic AND number > 0 AND key <> ''`, batch.source, batch.home, batch.key); err != nil {
 			return err
+		}
+		// A later successful filing can adopt a draft left unscheduled by a
+		// refused batch. Clear its identity (including the unbound create
+		// row), without releasing any other draft or active registration.
+		for _, n := range verified {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO joined_epics(number) SELECT number FROM filings WHERE refused AND epic AND number = ?", n); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM filings WHERE refused AND (source, home, batch, key) IN
+				(SELECT source, home, batch, key FROM filings WHERE refused AND number = ?)`, n); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
 		return err
@@ -964,10 +981,11 @@ type membershipState struct {
 	joined  map[int]bool            // value is the close claim
 	pending map[int]bool            // bound draft numbers
 	origins map[int]map[string]bool // source and draft key, including unbound creates
+	homes   map[int]bool            // home issues with unfinished filings
 }
 
 func (s *issueStore) membership() (membershipState, error) {
-	m := membershipState{map[int]bool{}, map[int]bool{}, map[int]map[string]bool{}}
+	m := membershipState{map[int]bool{}, map[int]bool{}, map[int]map[string]bool{}, map[int]bool{}}
 	err := s.transact(func(tx *sql.Tx) error {
 		rows, err := tx.Query("SELECT number, claimed FROM joined_epics")
 		if err != nil {
@@ -981,6 +999,23 @@ func (s *issueStore) membership() (membershipState, error) {
 				return err
 			}
 			m.joined[n] = claim
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return err
+		}
+		rows, err = tx.Query("SELECT DISTINCT home FROM filings WHERE home > 0 AND NOT refused")
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var home int
+			if err := rows.Scan(&home); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			m.homes[home] = true
 		}
 		err = rows.Err()
 		_ = rows.Close()

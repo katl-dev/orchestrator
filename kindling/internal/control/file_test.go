@@ -880,6 +880,112 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	}
 }
 
+// A lost dependency-write response leaves the newly filed blocker excluded
+// from selection. Its home must remain runnable to finish the filing.
+func TestTriageFilingResumesThroughResync(t *testing.T) {
+	f := newFiling(t, "kindling")
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.Parent = 30
+		st.FailOn, st.Lost = postPrerequisite, true
+		st.ListGraph = true
+	})
+	d := leaseDraft()
+	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	if err := f.reconcile(); err == nil || !slices.Equal(f.state().Edges[7], []int{100}) {
+		t.Fatalf("expected a lost dependency write: %v, edges %v", err, f.state().Edges)
+	}
+	f.reopenStore()
+	f.s.queue = newQueue(f.s.before)
+	ctx := context.Background()
+	f.s.resync(ctx)
+	if f.s.selected[100] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("unverified blocker selected or home idle: %v", f.s.selected)
+	}
+	f.must()
+	f.s.resync(ctx)
+	if !f.s.selected[100] || len(f.created()) != 1 {
+		t.Fatalf("replay did not schedule the verified blocker: %v", f.s.selected)
+	}
+	if pending, err := f.s.store.pendingFiling(30); err != nil || pending {
+		t.Fatalf("destination reservation after replay = %t, %v", pending, err)
+	}
+}
+
+// A refusal after creating a task keeps it out of selection. A later
+// decision that successfully verifies the same issue as a match adopts it.
+func TestTriageFilingAdoptsRefusedDraft(t *testing.T) {
+	f := newFiling(t, "kindling")
+	f.add(github.Issue{Number: 40, Title: "Prerequisite"})
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.Edges = map[int][]int{40: {7}}
+		st.ListGraph = true
+	})
+	d := leaseDraft()
+	first := f.triaged(triageStart, triageTask, d.Title, d.Body)
+	first.Triage.BlockedBy = []int{40}
+	f.record(first)
+	f.must()
+	if f.document().Ledger.last().Outcome != outcomeRefused || len(f.created()) != 1 {
+		t.Fatalf("expected refusal after creating a draft: %s, %v", f.outcomes(), f.state().Writes)
+	}
+	f.reopenStore()
+	ctx := context.Background()
+	f.s.resync(ctx)
+	if f.s.selected[100] {
+		t.Fatal("refused draft was scheduled")
+	}
+	f.edit(func(st *ghState) { delete(st.Edges, 40) })
+	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), triageTask, d.Title, d.Body))...)
+	f.must()
+	f.s.resync(ctx)
+	if !f.s.selected[100] || len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{100}) {
+		t.Fatalf("verified match remained unscheduled: %v, edges %v", f.s.selected, f.state().Edges)
+	}
+}
+
+func TestFilingStandsAloneUnderClosedDefaultEpic(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Parent = 30
+		st.update(30, func(i *github.Issue) { i.State = "closed" })
+	})
+	d := leaseDraft()
+	f.mustFile(d)
+	if f.parentOf(100) != 0 || f.writes("POST issues/30/sub_issues") != 0 {
+		t.Fatal("draft was attached to a closed default epic")
+	}
+}
+
+// A split whose marker cannot fit is refused before any filing effects.
+// The abandoned triage must not leave a reservation on the parent epic.
+func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Parent = 30
+		st.Issue.Body = strings.Repeat("x", maxCommentBody)
+	})
+	f.record(triageRow(replanDecision(triageSplit, ""), func(a *Attempt) {
+		a.TriageTarget = &triageTarget{}
+	}))
+	f.must()
+	last := f.document().Ledger.last()
+	if last.Outcome != outcomeRefused || !strings.Contains(last.Detail, "no room to record the pending split") {
+		t.Fatalf("expected marker size refusal, got %+v", last)
+	}
+	f.reopenStore()
+	if claimed, err := f.s.store.claimEpic(30, nil); err != nil || !claimed {
+		t.Fatalf("refused split still reserves the parent: %t, %v", claimed, err)
+	}
+	if f.writes("POST issues") != 0 || f.writes("PATCH issues/7") != 0 {
+		t.Fatalf("refused split made filing writes: %v", f.state().Writes)
+	}
+}
+
 // triagedDefect is a triage entry for the action that says what kind of defect
 // the issue it files fixes.
 func (f *fixture) triagedDefect(action, defect string) Attempt {

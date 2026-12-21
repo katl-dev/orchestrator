@@ -254,7 +254,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 
 // Rejects a format bump that strands older stores or rewrites their documents.
 func TestStoreUpgradesOlderFormats(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4} {
+	for _, old := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			testStoreUpgrade(t, old)
 		})
@@ -309,7 +309,7 @@ func testStoreUpgrade(t *testing.T, old int) {
 
 // Checking ownership only after committing the upgrade strands the old store.
 func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4} {
+	for _, old := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			s, document := olderTestStore(t, old)
 			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)
@@ -928,5 +928,41 @@ func TestStoreOrdersFilingAndEpicClaims(t *testing.T) {
 	m, err := s.membership()
 	if _, joined := m.joined[100]; err != nil || !joined {
 		t.Fatalf("verified created epic not joined: %v, %v", m.joined, err)
+	}
+}
+
+// Adopting a refused draft releases only its old draft identity. Other
+// refused drafts and another filing's active reservations remain pending.
+func TestStoreAdoptsOnlyVerifiedRefusedDrafts(t *testing.T) {
+	f := newFixture(t)
+	s := f.s.store
+	refused := filingBatch{source: 7, home: 7, key: "first"}
+	active := filingBatch{source: 8, home: 8, key: "active"}
+	adopting := filingBatch{source: 9, home: 9, key: "adopting"}
+	if _, err := s.registerFiling(refused, []filingEndpoint{
+		{key: "one"},
+		{key: "one", number: 100},
+		{key: "two"},
+		{key: "two", number: 101},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refuseFiling(refused, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.registerFiling(active, []filingEndpoint{{key: "other", number: 100}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.registerFiling(adopting, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.reopenStore()
+	s = f.s.store
+	if _, err := s.finishFiling(adopting, 100); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.membership()
+	if err != nil || m.origins[7]["one"] || !m.origins[7]["two"] || !m.pending[100] || !m.pending[101] || m.homes[7] || !m.homes[8] || m.homes[9] {
+		t.Fatalf("adoption did not preserve unrelated reservations: %+v, %v", m, err)
 	}
 }
