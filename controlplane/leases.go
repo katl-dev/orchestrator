@@ -229,7 +229,6 @@ func (l *Leases) Want(job Job) error {
 	if err != nil || !posted {
 		return err
 	}
-	job.Rounds = cmp.Or(job.Rounds, 3)
 	if job.Rounds < 0 || job.Rounds > math.MaxInt32 {
 		return fmt.Errorf("invalid round limit %d", job.Rounds)
 	}
@@ -512,6 +511,33 @@ func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result At
 	return ended, nil
 }
 
+// Assemble returns the lease a grant of a role job would carry, without the
+// attempt ID, generation or resume fields, for size preflights. Without a
+// configured target it carries no target fields.
+func (l *Leases) Assemble(job Job) LeaseGrant {
+	cfg, commit, _ := l.store.Target()
+	job.Grace = job.leaseGrace(cfg)
+	return l.assembleLease(job, cfg, commit, false)
+}
+
+func (job Job) leaseGrace(cfg target.Config) time.Duration {
+	if job.P0 {
+		return cfg.Work.Grace.Top.Duration
+	}
+	return cfg.Work.Grace.Other.Duration
+}
+
+func (l *Leases) assembleLease(job Job, cfg target.Config, commit string, resume bool) LeaseGrant {
+	job.Rounds = cmp.Or(job.Rounds, 3)
+	lease := LeaseGrant{
+		WorkItem: job.WorkItem, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace, StartHead: job.StartHead,
+		Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Timeout: cfg.Commands.Timeout.Duration,
+		Environment: cfg.Environment, ConfigCommit: commit,
+	}
+	leaseKinds[job.Kind()].lease(l, &lease, job, cfg, resume)
+	return lease
+}
+
 func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {
 	cfg, commit, configured := l.store.Target()
 	if !configured {
@@ -569,19 +595,11 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 
 		job.Runner = runner
-		job.Grace = cfg.Work.Grace.Other.Duration
-		if job.P0 {
-			job.Grace = cfg.Work.Grace.Top.Duration
-		}
+		job.Grace = job.leaseGrace(cfg)
 		if l.cfg.Admit != nil && !l.cfg.Admit(job.Grant) {
 			continue
 		}
-		lease := LeaseGrant{
-			WorkItem: job.WorkItem, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace, StartHead: job.StartHead,
-			Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Timeout: cfg.Commands.Timeout.Duration,
-			Environment: cfg.Environment, ConfigCommit: commit,
-		}
-		def.lease(l, &lease, job, cfg, runner == job.Holder && (waiting || wait == 0))
+		lease := l.assembleLease(job, cfg, commit, runner == job.Holder && (waiting || wait == 0))
 		var stale bool
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			stale = job.Generation != 0 && job.Generation != candidate.Generation

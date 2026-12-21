@@ -866,9 +866,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			}
 		}
 	}
-	if role == triager && !apiserver.LeaseFits(controlplane.LeaseGrant{
-		Role: grant.Role, Profile: grant.Profile, Brief: job.Brief, Slots: job.Slots, StartHead: grant.StartHead,
-	}) {
+	if role == triager && !apiserver.LeaseFits(r.leases.Assemble(job)) {
 		r.leases.Withdraw(key.ID)
 		return true, nil
 	}

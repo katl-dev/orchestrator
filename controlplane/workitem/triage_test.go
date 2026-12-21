@@ -9,14 +9,18 @@ import (
 	"testing"
 	"time"
 
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
+	"google.golang.org/grpc/metadata"
 )
 
 const (
@@ -1211,12 +1215,10 @@ func TestWorkItemHoldsBlankStoredNeedEvidence(t *testing.T) {
 	}
 }
 
-// Individually valid handovers can exceed the transport's aggregate limit.
-// A repeatedly unsendable lease would leave the WorkItem stalled in triage.
-func (f *fixture) oversizedHandovers(suggest string) int {
+const largeHandoverBytes = 3 * 4000 * len("🧪")
+
+func (f *fixture) largeHandovers(handovers int, suggest string) {
 	f.t.Helper()
-	const fieldBytes = 4000 * len("🧪")
-	const handovers = apitransport.MaxMessageSize/(3*fieldBytes) + 1
 	rewrite := strings.NewReplacer(
 		"Tried both paths.", strings.Repeat("🧪", 4000),
 		"The fixture fails.", strings.Repeat("🧪", 4000),
@@ -1225,6 +1227,14 @@ func (f *fixture) oversizedHandovers(suggest string) int {
 	for range handovers {
 		f.settleHistoricalStop(implementer, "handover", suggest, rewrite.Replace)
 	}
+}
+
+// Individually valid handovers can exceed the transport's aggregate limit.
+// A repeatedly unsendable lease would leave the WorkItem stalled in triage.
+func (f *fixture) oversizedHandovers(suggest string) int {
+	f.t.Helper()
+	const handovers = apitransport.MaxMessageSize/largeHandoverBytes + 1
+	f.largeHandovers(handovers, suggest)
 	return handovers
 }
 
@@ -1245,6 +1255,57 @@ func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
 	f.phase(WaitMaintainer)
 	f.requireAttempts(handovers + 1)
 	f.requireStopHold(gh, "## Action needed: "+stopMissing, "The fixture cannot run.", oversizedTriageReason)
+}
+
+// Reject a preflight that counts the brief but misses the configured commands
+// carried by the lease, leaving API admission to defer it on every sync.
+func TestWorkItemHoldsTriageLeaseOversizedByTarget(t *testing.T) {
+	const configBytes = apitransport.MaxMessageSize * 3 / 4
+	const syncAnswerReserve = 64 << 10
+	// Leave ample space for headings, attempt history and the reserve in the
+	// brief-only check, while exceeding the transport limit with the config.
+	const handovers = (apitransport.MaxMessageSize - syncAnswerReserve - configBytes/2) / largeHandoverBytes
+	f := setup(t, `[gates.large]
+command = ["check"`+strings.Repeat(`, "`+strings.Repeat("x", 4096)+`"`, configBytes/4096)+`]
+timeout = "1m"
+`)
+	gh := f.setupStopHolds()
+	f.largeHandovers(handovers, "retry")
+	f.settleHistoricalStop(implementer, "prerequisite", "", nil)
+
+	// Keep this a configuration-size regression even if the reply reserve
+	// changes. The brief without the target fields must still fit.
+	grant := controlplane.Grant{WorkItem: f.key.ID, Role: triager, Profile: "fixture/plan/high", StartHead: defaultHead}
+	facts := Facts{Attempts: f.requireAttempts(handovers + 1)}
+	brief, admitted, err := f.brief(t.Context(), itemRecord{Issue: issueNumber}, facts, grant, int64(handovers+2), "ready")
+	if err != nil || !admitted {
+		t.Fatalf("brief admitted = %v, error = %v", admitted, err)
+	}
+	if !apiserver.LeaseFits(controlplane.LeaseGrant{
+		Role: grant.Role, Profile: grant.Profile, Brief: brief, Slots: map[string]int{"agent": 1}, StartHead: grant.StartHead,
+	}) || len(brief)+configBytes <= apitransport.MaxMessageSize {
+		t.Fatalf("brief of %d bytes must fit alone and exceed the API limit with %d configuration bytes", len(brief), configBytes)
+	}
+
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{"worker": "runner-token"},
+		func() (*controlplane.Store, error) { return f.store, nil }, func() *controlplane.Leases { return f.leases })
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := apiv1.NewAPIClient(apitest.Connect(t, server))
+	ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer runner-token")
+	for range 6 {
+		f.pass()
+		reply, err := api.Sync(ctx, &apiv1.SyncRequest{
+			Labels: []string{"fixture"}, FreeSlots: map[string]int32{"agent": 1},
+		})
+		if err != nil || len(reply.GetGranted()) != 0 {
+			t.Fatalf("sync granted %d leases, error = %v", len(reply.GetGranted()), err)
+		}
+	}
+	f.phase(WaitMaintainer)
+	f.requireAttempts(handovers + 1)
+	f.requireStopHold(gh, "## Action needed: "+stopMissing, oversizedTriageReason)
 }
 
 // Reject polling only the current stop when a spend release changes its
