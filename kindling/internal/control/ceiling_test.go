@@ -56,7 +56,7 @@ func TestCeilingDiagnosisResults(t *testing.T) {
 // Reject granting a review on the old build, rescoping the PR, losing the
 // earlier capped finding, or buying another recovery with the same deferral.
 func TestCeilingDiagnosedReview(t *testing.T) {
-	for _, mode := range []string{"legacy", "new", "unrelated", "unverified", "failed recovery"} {
+	for _, mode := range []string{"legacy", "new", "handmade", "unlinked", "unrelated", "unverified", "failed recovery"} {
 		t.Run(mode, func(t *testing.T) {
 			testCeilingDiagnosedReview(t, mode)
 		})
@@ -102,7 +102,15 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	calls := 2
 	if mode == "new" {
 		f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
-		h.results = append([]string{fmt.Sprintf(`{"action":"existing","reason":"The cap promotes follow-ups","blocked_by":[41],"affected_attempts":[%q]}`, attempts[len(attempts)-1].Started.Format(time.RFC3339Nano))}, h.results...)
+		// All rejections may be affected by the defect, but citing all of
+		// them must not replenish the whole review cycle.
+		var affected []time.Time
+		for _, a := range attempts {
+			if reviews(a.Role) {
+				affected = append(affected, a.Started)
+			}
+		}
+		h.results = append([]string{fmt.Sprintf(`{"action":"existing","reason":"The cap promotes follow-ups","blocked_by":[41],"affected_attempts":%s}`, marshal(t, affected))}, h.results...)
 		f.record(attempts...)
 		f.replanStep(actDiagnose)
 		f.restartReplan()
@@ -136,8 +144,28 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		fix := openPR(merged, false)
 		fix.Head.Ref, fix.State = branchName(41), "closed"
 		fix.Merged, fix.MergeCommitSHA = true, merged
+		if mode == "handmade" || mode == "unlinked" {
+			fix.Number, fix.Head.Ref = 71, "maintainer-fix"
+			ref := map[string]any{"number": 71, "repository": map[string]string{"nameWithOwner": "o/r"}}
+			st.RenderedWork = map[string]any{
+				"timelineItems": map[string]any{"nodes": []any{map[string]any{"source": ref}}},
+			}
+			if mode == "handmade" {
+				st.RenderedWork["closedByPullRequestsReferences"] = map[string]any{"nodes": []any{ref}}
+			}
+		}
 		st.OtherPRs = []github.PR{*fix}
 	})
+	if mode == "unlinked" {
+		// A mere cross-reference to a merged PR is insufficient evidence.
+		f.s.setBuildCommit(merged)
+		f.replanStep(actEscalate)
+		assertHeld(t, f)
+		if len(h.specs) != 0 || f.document().recordedSpend() != before {
+			t.Fatal("unlinked merge granted work or changed spend")
+		}
+		return
+	}
 	if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
 		t.Fatalf("next = %+v", next)
 	}
@@ -174,6 +202,9 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	}
 	if len(h.specs) != calls || d.recordedSpend() <= before || d.Ledger.attemptAllowance(config.RoleImplementer, 3, nil) != 3 {
 		t.Fatalf("calls %d, spend %f, ledger %+v", len(h.specs), d.recordedSpend(), d.Ledger)
+	}
+	if rounds, _ := d.Ledger.rejections(time.Time{}, config.RoleImplementer); rounds != f.s.config().Limits.ReviewRounds-1 {
+		t.Fatalf("review recovery returned more than one round: %d rejections", rounds)
 	}
 	briefHas(t, h.specs[calls-2].Brief, []string{"Earlier approval"}, []string{"False rejection"})
 	if got := f.postedReviews(); len(got) != 3 || got[2].Verdict != outcomeApprove {

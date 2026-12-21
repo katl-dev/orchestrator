@@ -24,7 +24,7 @@ type WorkLinks struct {
 	PullRequests []WorkRef
 }
 
-const workLinksQuery = `query($owner: String!, $name: String!, $n: Int!, $comments: Boolean!, $timeline: Boolean!, $prs: Boolean!, $commentAfter: String, $timelineAfter: String, $prAfter: String) {
+const workLinksQuery = `query($owner: String!, $name: String!, $n: Int!, $comments: Boolean!, $timeline: Boolean!, $prs: Boolean!, $userLinkedOnly: Boolean!, $commentAfter: String, $timelineAfter: String, $prAfter: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $n) {
       author { __typename login }
@@ -42,7 +42,7 @@ const workLinksQuery = `query($owner: String!, $name: String!, $n: Int!, $commen
           }
         } }
       }
-      closedByPullRequestsReferences(first: 100, after: $prAfter, includeClosedPrs: true, userLinkedOnly: true) @include(if: $prs) {
+      closedByPullRequestsReferences(first: 100, after: $prAfter, includeClosedPrs: true, userLinkedOnly: $userLinkedOnly) @include(if: $prs) {
         pageInfo { hasNextPage endCursor }
         nodes { number repository { nameWithOwner } }
       }
@@ -65,8 +65,19 @@ type workPage[T any] struct {
 }
 
 func (c *Client) LinkedWork(ctx context.Context, n int, admittedBody func(string) bool, admittedComment func(Comment) bool) (WorkLinks, error) {
+	return c.linkedWork(ctx, n, admittedBody, admittedComment, true, true)
+}
+
+// ClosingPullRequests reads GitHub's closing references, including those
+// established by closing keywords. A plain backlink is not a closing reference.
+func (c *Client) ClosingPullRequests(ctx context.Context, n int) ([]WorkRef, error) {
+	links, err := c.linkedWork(ctx, n, nil, nil, false, false)
+	return links.PullRequests, err
+}
+
+func (c *Client) linkedWork(ctx context.Context, n int, admittedBody func(string) bool, admittedComment func(Comment) bool, timeline, userLinkedOnly bool) (WorkLinks, error) {
 	var links WorkLinks
-	vars := map[string]any{"n": n, "comments": true, "timeline": true, "prs": true}
+	vars := map[string]any{"n": n, "comments": admittedComment != nil, "timeline": timeline, "prs": true, "userLinkedOnly": userLinkedOnly}
 	for first := true; vars["comments"] == true || vars["timeline"] == true || vars["prs"] == true; first = false {
 		var resp struct {
 			Repository struct {
@@ -87,11 +98,11 @@ func (c *Client) LinkedWork(ctx context.Context, n int, admittedBody func(string
 			return links, err
 		}
 		i := resp.Repository.Issue
-		if first && admittedBody(i.Author.user().Login) {
+		if first && admittedBody != nil && admittedBody(i.Author.user().Login) {
 			links.Outgoing = append(links.Outgoing, renderedWorkRefs(i.BodyHTML)...)
 		}
 		for _, cm := range i.Comments.Nodes {
-			if admittedComment(Comment{User: cm.Author.user(), Body: cm.Body}) {
+			if admittedComment != nil && admittedComment(Comment{User: cm.Author.user(), Body: cm.Body}) {
 				links.Outgoing = append(links.Outgoing, renderedWorkRefs(cm.BodyHTML)...)
 			}
 		}

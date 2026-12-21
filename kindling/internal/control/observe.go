@@ -424,35 +424,77 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 		if err != nil {
 			return nil, err
 		}
-		if v.Issue.State != "closed" || v.PR == nil || !v.PR.Merged || v.PR.MergeCommitSHA == "" || strict && v.Issue.StateReason != "completed" {
+		if v.Issue.State != "closed" || strict && v.Issue.StateReason != "completed" {
 			if strict {
 				return nil, fmt.Errorf("%w: no completed merge for #%d", errUnverifiedFix, blocker)
 			}
 			continue
 		}
-		merged := v.PR.MergeCommitSHA
-		touches, err := s.ws.touches(ctx, merged, self.Sources)
-		if err != nil {
-			return nil, err
-		}
-		if !touches {
-			if strict {
-				return nil, fmt.Errorf("%w: #%d did not change Kindling sources", errUnverifiedFix, blocker)
+		var merges []string
+		if v.PR != nil && v.PR.Merged && v.PR.MergeCommitSHA != "" {
+			merges = []string{v.PR.MergeCommitSHA}
+		} else if strict {
+			// A diagnosed fix can land in a maintainer's pull request.
+			// Observe only finds Kindling's branch, so use GitHub's closing
+			// references for the completed issue when that branch has no merge.
+			merges, err = s.closingFixMerges(ctx, blocker)
+			if err != nil {
+				return nil, err
 			}
-			continue
 		}
-		contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
-		if err != nil {
-			return nil, err
+		if strict && len(merges) == 0 {
+			return nil, fmt.Errorf("%w: no completed merge for #%d", errUnverifiedFix, blocker)
 		}
-		if !contains {
-			if strict && len(self.Rebuild) == 0 {
-				return nil, errRecoveryInstallation
+		changed := false
+		for _, merged := range merges {
+			touches, err := s.ws.touches(ctx, merged, self.Sources)
+			if err != nil {
+				return nil, err
 			}
-			return &rebuildNeed{blocker: blocker, merged: merged, built: built}, nil
+			if !touches {
+				continue
+			}
+			changed = true
+			contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
+			if err != nil {
+				return nil, err
+			}
+			if !contains {
+				if strict && len(self.Rebuild) == 0 {
+					return nil, errRecoveryInstallation
+				}
+				return &rebuildNeed{blocker: blocker, merged: merged, built: built}, nil
+			}
+		}
+		if strict && !changed {
+			return nil, fmt.Errorf("%w: #%d did not change Kindling sources", errUnverifiedFix, blocker)
 		}
 	}
 	return nil, nil
+}
+
+func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string, error) {
+	refs, err := s.gh.ClosingPullRequests(ctx, blocker)
+	if err != nil {
+		return nil, err
+	}
+	var merges []string
+	for _, ref := range refs {
+		if !strings.EqualFold(ref.Repo, s.gh.Repo) || ref.Number <= 0 {
+			continue
+		}
+		pr, err := s.gh.PR(ctx, ref.Number)
+		if github.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if pr.Merged && pr.MergeCommitSHA != "" {
+			merges = append(merges, pr.MergeCommitSHA)
+		}
+	}
+	return merges, nil
 }
 
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {

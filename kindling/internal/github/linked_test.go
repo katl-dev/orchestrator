@@ -10,6 +10,9 @@ import (
 // all three, or stopping when any connection ends, drops direct evidence.
 func TestLinkedWorkReadsEachConnectionToTheEnd(t *testing.T) {
 	c, _ := graphQLServer(t, func(vars map[string]any) string {
+		if vars["userLinkedOnly"] != true {
+			t.Fatalf("linked-work filter = %v", vars["userLinkedOnly"])
+		}
 		switch vars["commentAfter"] {
 		case nil:
 			return `{"repository":{"issue":{
@@ -50,5 +53,26 @@ func TestLinkedWorkReadsEachConnectionToTheEnd(t *testing.T) {
 		!slices.Equal(got.Backlinks, []WorkRef{{"o/r", 3}}) ||
 		!slices.Equal(got.PullRequests, []WorkRef{{"o/r", 4}}) {
 		t.Fatalf("direct references = %+v", got)
+	}
+}
+
+// A maintainer's PR can close an issue through a closing keyword. Reject
+// filtering out those references or dropping a later page of them.
+func TestClosingPullRequests(t *testing.T) {
+	c, _ := graphQLServer(t, func(vars map[string]any) string {
+		if vars["userLinkedOnly"] != false || vars["comments"] != false || vars["timeline"] != false || vars["prs"] != true {
+			t.Fatalf("closing-reference query = %v", vars)
+		}
+		if vars["prAfter"] == nil {
+			return `{"repository":{"issue":{"closedByPullRequestsReferences":{"pageInfo":{"hasNextPage":true,"endCursor":"pr1"},"nodes":[{"number":1,"repository":{"nameWithOwner":"o/r"}}]}}}}`
+		}
+		if vars["prAfter"] != "pr1" {
+			t.Fatalf("closing-reference cursor = %v", vars["prAfter"])
+		}
+		return `{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[{"number":2,"repository":{"nameWithOwner":"o/r"}}]}}}}`
+	}, nil)
+	got, err := c.ClosingPullRequests(context.Background(), 7)
+	if err != nil || !slices.Equal(got, []WorkRef{{"o/r", 1}, {"o/r", 2}}) {
+		t.Fatalf("ClosingPullRequests = %+v, %v", got, err)
 	}
 }

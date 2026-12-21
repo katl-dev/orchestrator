@@ -1091,12 +1091,33 @@ func (l Ledger) sincePlan(planStarted time.Time, match func(Attempt) bool) int {
 
 func (l Ledger) rejections(planStarted time.Time, author string) (count int, latest string) {
 	answered := true // The first rejection uses a round of its own.
-	if fault, _ := l.ceilingFault(); fault != nil {
+	if fault, grants := l.ceilingFault(); fault != nil {
 		// A ceiling fault consumes no new review cycle. Keep the earlier
-		// rounds, excluding the rejected verdict that the diagnosis replaces.
+		// rounds, excluding at most the one rejected verdict being replaced.
+		// The other affected attempts explain the spend, not the allowance.
+		var replaced *Attempt
+		if d := fault.CeilingDiagnosis; d.Role == config.RoleReviewer {
+			history := l.sinceRelease()
+			before := history[:len(history)-len(grants)-1]
+			for _, a := range slices.Backward(before) {
+				if !reviews(a.Role) || a.Plan || a.class().operatorStopped || a.Head != d.Head || !a.PlanStarted.Equal(d.Plan) {
+					continue
+				}
+				switch a.Outcome {
+				case outcomeChanges, outcomeDesign:
+					if slices.ContainsFunc(d.Affected, a.Started.Equal) {
+						replaced = &a
+					}
+				case outcomeApprove:
+				default:
+					continue
+				}
+				break
+			}
+		}
 		l.Attempts = slices.DeleteFunc(slices.Clone(l.Attempts), func(a Attempt) bool {
 			return a.Started.Equal(fault.Started) ||
-				reviews(a.Role) && slices.ContainsFunc(fault.CeilingDiagnosis.Affected, a.Started.Equal)
+				replaced != nil && a.Started.Equal(replaced.Started)
 		})
 	}
 	count = l.sincePlan(planStarted, func(a Attempt) bool {
