@@ -94,6 +94,9 @@ requirement costs and what relaxing it would allow.
   leaves undecided, draft a `design` issue for a choice or a `spike` for a fact
   whose answer changes a decision seter owns. Name that decision. A task that cannot start until such a point is settled lists
   that draft in `after`, by its one-based position in your list.
+- For a move or split, draft separate behaviour-preserving implementation
+  tasks before any feature change. Name the affected callers, the externally
+  observable contracts and the regression cases that must keep their outcomes.
 - Each body states its Done-when once, as behaviour a test or a reader can
   observe, on a line of its own that begins exactly `**Done when:**`, bold and
   with the colon. The criteria follow it, and the Done-when is the last part of

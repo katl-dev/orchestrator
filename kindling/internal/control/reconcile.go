@@ -129,6 +129,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
 	}
+	act = s.preferReadyOverlap(ctx, o, act)
 	if o.suspended != nil {
 		switch act.kind {
 		case actEscalate:

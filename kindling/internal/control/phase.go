@@ -49,6 +49,8 @@ type observed struct {
 	// laneAhead is the pull request this one waits behind to be rebased, or
 	// zero: it is in the merge lane and another lane member goes first.
 	laneAhead int
+	// overlap holds current movement and complete changed-directory facts.
+	overlap spread.OverlapHead
 	// laneUnsettled says kindling has not yet seen every issue once since it
 	// started, so the merge order is still incomplete.
 	laneUnsettled bool
@@ -304,6 +306,12 @@ func (o observed) waitsOnBlockers() bool {
 	return grant != nil && (grant.Outcome == outcomeDeferred || grant.Outcome == outcomeLinked) && len(o.blockedBy) > 0
 }
 
+// mergeReady is deliberately independent of the movement preference. In
+// particular the rebase lane's broader eligibility does not imply readiness.
+func mergeReady(act action) bool {
+	return act.kind == actMerge || act.kind == actQueue
+}
+
 // derive decides the next step for an issue from the observation. It is the
 // only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
@@ -397,7 +405,7 @@ func deriveNext(o observed, limits config.Limits) action {
 		return awaitBuild(*o.needsBuild)
 	}
 	act := step(o, limits)
-	merging := act.kind == actMerge || act.kind == actQueue
+	merging := mergeReady(act)
 	switch {
 	// A broken harness would stop the triager too, and triage cannot change
 	// how kindling validates a result or GitHub's push refusal. A maintainer

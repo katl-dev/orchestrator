@@ -38,10 +38,12 @@ type ghState struct {
 	RenderedWork    map[string]any
 	Comments        map[int][]github.Comment
 	Behind          int
+	BehindHeads     map[string]int // overrides Behind for individual heads
 	CIStatus        string
 	CIConclusion    string
 	MergeQueueOn    bool
 	Queued          bool
+	OtherQueued     map[int]bool // queue membership of other pull requests
 	Enqueued        int
 	QueueAdded      time.Time
 	HeadDate        time.Time
@@ -375,6 +377,14 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": value}}})
 		case vars["branch"] != nil:
 			pr := g.pull(st)
+			queued := st.Queued
+			for _, other := range st.OtherPRs {
+				if vars["pr"] == float64(other.Number) {
+					pr = &other
+					queued = st.OtherQueued[other.Number]
+					break
+				}
+			}
 			if pr == nil || vars["pr"] != float64(pr.Number) {
 				http.Error(w, "no such pull request", http.StatusNotFound)
 				return
@@ -389,7 +399,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			commit := map[string]any{"oid": pr.Head.SHA, "committedDate": st.HeadDate}
 			pull := map[string]any{
-				"isInMergeQueue": st.Queued,
+				"isInMergeQueue": queued,
 				"commits":        map[string]any{"nodes": []any{map[string]any{"commit": commit}}},
 				"timelineItems":  map[string]any{"nodes": events},
 			}
@@ -748,8 +758,30 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(g.pull(st))
 	case route == "pulls/70/reviews":
 		out(append([]github.Review{}, st.PRReviews...))
+	case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "reviews":
+		for _, pr := range st.OtherPRs {
+			if parts[1] == strconv.Itoa(pr.Number) {
+				out([]github.Review{})
+				return
+			}
+		}
+		http.Error(w, "no such pull request", http.StatusNotFound)
+	case len(parts) == 2 && parts[0] == "pulls":
+		for _, pr := range st.OtherPRs {
+			if parts[1] == strconv.Itoa(pr.Number) {
+				out(pr)
+				return
+			}
+		}
+		http.Error(w, "no such pull request", http.StatusNotFound)
 	case parts[0] == "compare":
-		out(map[string]int{"behind_by": st.Behind})
+		behind := st.Behind
+		if _, head, ok := strings.Cut(parts[1], "..."); ok {
+			if value, exists := st.BehindHeads[head]; exists {
+				behind = value
+			}
+		}
+		out(map[string]int{"behind_by": behind})
 	case route == "actions/runs" && r.URL.Query().Get("event") == "merge_group":
 		st.MergeGroupReads++
 		st.save(g.file)

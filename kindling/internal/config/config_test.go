@@ -748,3 +748,23 @@ func TestHostPaths(t *testing.T) {
 		t.Errorf("read = %q, want %q", read, want)
 	}
 }
+
+// Reject preservation instructions present only in a source file or only in
+// the ordinary reviewer's resolved instructions.
+func TestMovePreservationInstructions(t *testing.T) {
+	c, err := Load("kindling.example.toml", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, phrases := range map[string][]string{
+		RoleDesigner:      {"separate behaviour-preserving implementation", "affected callers", "observable contracts", "regression cases"},
+		RoleReviewer:      {"old and new callers", "regression tests", "gate evidence", "done_when"},
+		RoleRiskyReviewer: {"old and new callers", "regression tests", "gate evidence", "done_when"},
+	} {
+		for _, phrase := range phrases {
+			if !strings.Contains(c.Instructions[role], phrase) {
+				t.Errorf("%s misses %q", role, phrase)
+			}
+		}
+	}
+}
