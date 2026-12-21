@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math/big"
 	"slices"
+	"strconv"
 )
 
 // Level is a count, or an exact share when Denominator is positive. A
@@ -120,5 +121,7 @@ func multiple(s Signal) *big.Rat {
 }
 
 func compareKeys(a, b Key) int {
-	return cmp.Or(cmp.Compare(a.Measure, b.Measure), cmp.Compare(a.Class, b.Class), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Companion, b.Companion))
+	return cmp.Or(cmp.Compare(a.Measure, b.Measure), cmp.Compare(a.Class, b.Class), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Companion, b.Companion),
+		cmp.Compare(a.PathHistory, b.PathHistory), cmp.Compare(a.CompanionHistory, b.CompanionHistory),
+		cmp.Compare(a.Members, b.Members), cmp.Compare(strconv.FormatBool(a.Unit), strconv.FormatBool(b.Unit)))
 }

@@ -179,12 +179,15 @@ func TestSelectionIdentityAndEvidence(t *testing.T) {
 		return measure(t, paths, patch.String())
 	}
 	got := build(paths, 1)
-	if len(got.Candidates) != 5 || got.OmittedCandidates != 2 {
+	if len(got.Candidates) != 5 || got.OmittedCandidates != 2 || len(got.Identities) != 7 {
 		t.Fatalf("candidate count = %d, omitted %d", len(got.Candidates), got.OmittedCandidates)
 	}
 	reversed := slices.Clone(paths)
 	slices.Reverse(reversed)
 	moved := build(reversed, 99)
+	if matches := MatchHead(got, moved, NewTranslation(moved.Revision, nil)); len(matches) != len(got.Identities) {
+		t.Fatalf("omitted identities disappeared from matching: %v", matches)
+	}
 	for i, c := range got.Candidates {
 		// All edits have the same width except edit 6, which includes z.go.
 		wantBefore := fmt.Sprintf("a%d-x", i-1)
@@ -284,8 +287,13 @@ func TestWideEditEvidence(t *testing.T) {
 			}
 			got := measure(t, paths, patch.String())
 			encoded, err := json.Marshal(got.Candidates)
-			if err != nil || len(encoded) > evidenceBytes || len(got.Candidates) != count {
+			if err != nil || len(encoded) > evidenceBytes || len(got.Candidates) != count || len(got.Identities) != count {
 				t.Fatalf("evidence length %d, candidates %d, error %v", len(encoded), len(got.Candidates), err)
+			}
+			for _, item := range got.Identities {
+				if members := item.Key.Names(got.Revision); len(members) != files {
+					t.Fatalf("complete membership has %d of %d files", len(members), files)
+				}
 			}
 			slices.Sort(paths)
 			for _, c := range got.Candidates {
