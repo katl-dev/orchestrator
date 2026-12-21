@@ -91,6 +91,14 @@ func TestTriagerTemplate(t *testing.T) {
 	}
 }
 
+func TestInvestigatorTemplate(t *testing.T) {
+	role := loadRole(t, "investigator")
+	if role.Access != agent.Write || !role.Web || role.DifferFromAuthor ||
+		!slices.Equal(role.Paths, []string{"documentation"}) || role.Credentials != nil {
+		t.Fatalf("unexpected investigator role settings: %+v", role)
+	}
+}
+
 func checkStrictSchema(t *testing.T, data json.RawMessage) {
 	t.Helper()
 	node := readSchema(t, data)
