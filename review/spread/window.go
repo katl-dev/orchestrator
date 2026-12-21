@@ -3,9 +3,10 @@ package spread
 import (
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strings"
+
+	"github.com/katl-dev/orchestrator/gitdiff"
 )
 
 // Cost records coverage independently for each measure. RecordedDollars can
@@ -27,7 +28,10 @@ type Change struct {
 	RemainingPaths []ChangedPath
 	Structure      Structure
 	TestEdits      []string
-	Cost           Cost
+	Gains          []string
+	// Endpoint inventories are populated on the first and last steps.
+	CodeBefore, CodeAfter map[string][]string
+	Cost                  Cost
 }
 
 // A Change assembled without a tree read has only ordinary changed paths.
@@ -63,13 +67,69 @@ func ReadWindow(git func(...string) ([]byte, error), end string, size int, class
 		}
 		change.Paths, change.RemainingPaths, change.Structure = facts.paths, facts.remaining, facts.structure
 		change.TestEdits = testEdits(facts.hunks, classify)
+		change.Gains = gainingFiles(facts.hunks, classify)
 		changes = append(changes, change)
 	}
 	if len(changes) != size {
 		return nil, fmt.Errorf("incomplete first-parent window at %s: %d of %d steps", end, len(changes), size)
 	}
 	slices.Reverse(changes)
+	changes[0].CodeBefore, err = codeInventory(git, changes[0].Parent, classify)
+	if err != nil {
+		return nil, err
+	}
+	changes[len(changes)-1].CodeAfter, err = codeInventory(git, end, classify)
+	if err != nil {
+		return nil, err
+	}
 	return changes, nil
+}
+
+func codeInventory(git func(...string) ([]byte, error), tree string, classify func(string) Class) (map[string][]string, error) {
+	dirs, err := gitdiff.Inventory(git, tree)
+	if err != nil {
+		return nil, err
+	}
+	for dir, files := range dirs {
+		files = slices.DeleteFunc(files, func(p string) bool { return classify(p) != Code })
+		if len(files) == 0 {
+			delete(dirs, dir)
+		} else {
+			slices.Sort(files)
+			dirs[dir] = files
+		}
+	}
+	return dirs, nil
+}
+
+func nonblankEdits(h *residualHunk) (added, deleted int) {
+	for _, line := range h.lines {
+		if line.removed || strings.TrimSpace(line.text) == "" {
+			continue
+		}
+		switch line.side {
+		case '+':
+			added++
+		case '-':
+			deleted++
+		}
+	}
+	return
+}
+
+func gainingFiles(hunks []*residualHunk, classify func(string) Class) []string {
+	gains := map[string]bool{}
+	for _, h := range hunks {
+		class := classify(h.New.Path)
+		if h.New.Path == "" || class != Code && class != Tests {
+			continue
+		}
+		added, deleted := nonblankEdits(h)
+		if added > deleted {
+			gains[h.New.Path] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(gains))
 }
 
 // testEdits is a maintenance proxy only. It cannot count test declarations.
@@ -83,18 +143,7 @@ func testEdits(hunks []*residualHunk, classify func(string) Class) []string {
 		if h.Old.Path == "" || h.New.Path == "" || classify(h.New.Path) != Tests {
 			continue
 		}
-		added, deleted := 0, 0
-		for _, line := range h.lines {
-			if line.removed || strings.TrimSpace(line.text) == "" {
-				continue
-			}
-			switch line.side {
-			case '+':
-				added++
-			case '-':
-				deleted++
-			}
-		}
+		added, deleted := nonblankEdits(h)
 		c := edits[h.New.Path]
 		c.deleted += deleted
 		c.grows = c.grows || added > deleted
@@ -134,9 +183,14 @@ const (
 	Hot             Measure = "hot"
 	Together        Measure = "together"
 	TestMaintenance Measure = "test_maintenance"
+	UnitShare       Measure = "unit_share"
+	UnitGrowth      Measure = "unit_growth"
+	SeparateGroups  Measure = "separate_groups"
+	CoupledUnits    Measure = "coupled_units"
+	GainSet         Measure = "gain_set"
 )
 
-// Key distinguishes the directional pair Path -> Companion from its reverse.
+// Key distinguishes directional file pairs and canonical unordered unit pairs.
 type Key struct {
 	Measure         Measure
 	Class           Class
@@ -153,6 +207,11 @@ type Signal struct {
 	Count, Denominator        int
 	Threshold, CountThreshold int
 	Support                   []int // indices in chronological Changes
+	OtherDenominator          int   // reciprocal unit coupling
+	Groups                    *GroupPair
+	OverlapThreshold          int
+	MemberGains               []int // aligned with the key's sorted members
+	Infrequent, MinMembers    int
 }
 
 type Window struct {
@@ -167,6 +226,7 @@ type Window struct {
 	pairBase     map[Key]int
 	observations []map[string]fileObservation
 	translation  Translation
+	scope        scopeMeasurements
 }
 
 type fileObservation struct {
@@ -243,6 +303,7 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 	for class, values := range counts {
 		w.Files[class] = distribution(values)
 	}
+	w.measureScope()
 	for _, class := range []Class{Total, Code, Tests, Docs} {
 		if s := w.Observation(Key{Measure: Wide, Class: class}); s.Qualifies() {
 			w.Signals = append(w.Signals, s)
@@ -269,6 +330,7 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 // its floor or after retirement. A quiet path has zero support, and a
 // directional pair can have a nonzero denominator without any joint changes.
 func (w Window) Observation(key Key) Signal {
+	key = key.canonicalUnitPair()
 	s := Signal{Key: key, Support: w.support[key]}
 	s.Count = len(s.Support)
 	switch key.Measure {
@@ -291,6 +353,21 @@ func (w Window) Observation(key Key) Signal {
 		s.Denominator = w.pairBase[Key{Measure: Hot, Path: key.Path, PathHistory: key.PathHistory}]
 	case TestMaintenance:
 		s.Threshold = w.settings.TestCount
+	case UnitShare:
+		s.Threshold, s.Denominator = w.settings.UnitPercent, len(w.Changes)
+	case UnitGrowth:
+		s.Threshold, s.Count = w.settings.UnitGrowth, w.scope.growth[key]
+	case CoupledUnits:
+		s.Threshold, s.CountThreshold = w.settings.TogetherPercent, w.settings.TogetherCount
+		names := key.Names(w.End)
+		if len(names) == 2 {
+			s.Denominator = len(w.scope.eligibleUnits[names[0]])
+			s.OtherDenominator = len(w.scope.eligibleUnits[names[1]])
+		}
+	case SeparateGroups:
+		return w.groupObservation(key)
+	case GainSet:
+		return w.gainObservation(key)
 	}
 	return s
 }
@@ -300,8 +377,17 @@ func (s Signal) Qualifies() bool {
 		return false
 	}
 	switch s.Key.Measure {
-	case Hot, Together:
+	case Hot, Together, UnitShare:
 		return s.Count >= s.CountThreshold && qualifies(s.Count, s.Denominator, s.Threshold)
+	case CoupledUnits:
+		return s.Count >= s.CountThreshold && qualifies(s.Count, s.Denominator, s.Threshold) &&
+			qualifies(s.Count, s.OtherDenominator, s.Threshold)
+	case SeparateGroups:
+		return s.Groups != nil && len(s.Groups.First.Members) >= 2 && len(s.Groups.Second.Members) >= 2 &&
+			s.Count >= s.Threshold &&
+			int64(len(s.Groups.Overlap))*100 <= int64(s.Count)*int64(s.OverlapThreshold)
+	case GainSet:
+		return len(s.MemberGains) >= s.MinMembers && s.Infrequent >= 2 && s.Count >= s.Threshold
 	default:
 		return s.Count >= s.Threshold
 	}
@@ -398,7 +484,7 @@ func (w Window) evidencePaths(key Key, index int) []string {
 		} else if key.Unit && p.Class == Code {
 			// Earlier unit activity stays at the directory of the edit,
 			// except when the whole directory moved.
-			unit := w.translation.Follow(Name{Path: path.Dir(p.Path), Revision: revision, Unit: true}).Name
+			unit := w.unitName(p.Path, revision)
 			if slices.Contains(names, unit) {
 				paths[p.Path] = true
 			}

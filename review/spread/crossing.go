@@ -16,7 +16,7 @@ type Level struct {
 }
 
 func (s Signal) Level() Level {
-	if s.Key.Measure == Hot {
+	if s.Key.Measure == Hot || s.Key.Measure == UnitShare {
 		return Level{Count: s.Count, Denominator: s.Denominator}
 	}
 	return Level{Count: s.Count}
@@ -110,11 +110,11 @@ func SelectCrossings(signals []Signal, dispositions map[Key]Disposition, open fu
 }
 
 func multiple(s Signal) *big.Rat {
-	if s.Key.Measure == Hot {
+	if s.Key.Measure == Hot || s.Key.Measure == UnitShare {
 		return big.NewRat(int64(s.Count)*100, int64(s.Denominator)*int64(s.Threshold))
 	}
 	floor := s.Threshold
-	if s.Key.Measure == Together {
+	if s.Key.Measure == Together || s.Key.Measure == CoupledUnits {
 		floor = s.CountThreshold
 	}
 	return big.NewRat(int64(s.Count), int64(floor))
