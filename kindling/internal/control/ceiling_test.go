@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -215,24 +216,7 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	f.replanStep(actWait)
 	f.restartReplan()
 	f.s.setBuildCommit(old)
-	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
-	f.edit(func(st *ghState) {
-		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
-		fix := openPR(merged, false)
-		fix.Head.Ref, fix.State = branchName(41), "closed"
-		fix.Merged, fix.MergeCommitSHA = true, merged
-		if mode == "handmade" || mode == "unlinked" {
-			fix.Number, fix.Head.Ref = 71, "maintainer-fix"
-			ref := map[string]any{"number": 71, "repository": map[string]string{"nameWithOwner": "o/r"}}
-			st.RenderedWork = map[string]any{
-				"timelineItems": map[string]any{"nodes": []any{map[string]any{"source": ref}}},
-			}
-			if mode == "handmade" {
-				st.RenderedWork["closedByPullRequestsReferences"] = map[string]any{"nodes": []any{ref}}
-			}
-		}
-		st.OtherPRs = []github.PR{*fix}
-	})
+	merged := mergeCeilingFix(f, mode)
 	if mode == "unlinked" {
 		// A mere cross-reference to a merged PR is insufficient evidence.
 		f.s.setBuildCommit(merged)
@@ -301,6 +285,138 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	if next := f.next(); next.kind == actDiagnose || next.kind == actTriage || next.kind == actReview || strings.Contains(next.reason, "scope") {
 		t.Fatalf("repeated recovery %+v", next)
 	}
+}
+
+// Reject repeated replacement grants, counting a replacement against the
+// ordinary allowance, or losing a successful planner's grant on restart.
+func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
+	// An invalid author result earns a schema repair within the same
+	// attempt. Use a valid handover to end the replacement in one turn.
+	handover := templated(t, implementerResult{Status: outcomeStopped, Need: Need{
+		Kind: needHandover, Summary: "The attempt failed", What: "Tried to implement the plan",
+		Why: "The work still fails", State: "The change is incomplete", Suggest: "retry",
+	}})
+	for _, tc := range []struct {
+		name, role, result string
+		grant, after       actionKind
+	}{
+		{"planner failed", config.RolePlanner, "{}", actPlan, actEscalate},
+		{"planner done", config.RolePlanner, planResult(t), actPlan, actImplement},
+		{"author failed", config.RoleImplementer, handover, actImplement, actEscalate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := diagnosisFixture(t, tc.result)
+			f.s.config().Limits = spendLimits()
+			f.s.config().Limits.FiledDrafts = 20
+			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+			f.s.config().Self.Sources = []string{"kindling/"}
+			f.s.config().Self.Rebuild = []string{"rebuild"}
+			limit := f.s.config().Limits.Attempts
+			at := time.Now().Add(-time.Hour)
+			var attempts []Attempt
+			if tc.role == config.RoleImplementer {
+				attempts = append(attempts, doneRow(config.RolePlanner, withStarted(at)))
+				value := Plan{Started: at, Text: priorPlanText}
+				f.seed(func(d *issueDocument) {
+					addRecord(&d.Plans, value, 7, keyMarker(kindPlan, timeKey(at)), renderPlan(value))
+				})
+				at = at.Add(time.Second)
+			}
+			for range limit {
+				attempts = append(attempts, failedRow(tc.role, "Orchestrator fault", withStarted(at), withCost(2)))
+				at = at.Add(time.Second)
+			}
+			attempts = append(attempts,
+				Attempt{
+					Role: config.RoleDiagnoser, Outcome: outcomeDone, Started: at,
+					Statement: &Statement{Cause: causeBudget, Blocks: "Attempts did not converge"},
+					Triage:    &Triage{Action: triageExisting, Reason: "Correct the orchestrator fault", BlockedBy: []int{41}},
+				},
+				Attempt{Role: roleKindling, Outcome: outcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}},
+			)
+			f.record(attempts...)
+			f.add(github.Issue{Number: 41, Title: "Correct orchestrator fault", Labels: []github.Label{{Name: "bug"}}})
+			old := f.repo.run(f.repo.origin, "rev-parse", "main")
+			f.s.setBuildCommit(old)
+
+			f.replanStep(actWait)
+			f.restartReplan()
+			f.s.setBuildCommit(old)
+			if next := f.next(); next.kind != actWait || !strings.Contains(next.reason, "#41") {
+				t.Fatalf("waiting on fix: %+v", next)
+			}
+			merged := mergeCeilingFix(f, "legacy")
+			if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+				t.Fatalf("next = %+v", next)
+			}
+			f.restartReplan()
+			f.s.setBuildCommit(merged)
+			f.replanStep(tc.grant)
+			f.restartReplan()
+			f.s.setBuildCommit(merged)
+
+			if next := f.next(); next.kind != tc.after {
+				t.Fatalf("after replacement next = %s (%s), want %s", next.kind, next.reason, tc.after)
+			}
+			if tc.after == actEscalate {
+				f.replanStep(actEscalate)
+				assertHeld(t, f)
+				heldLedger, heldStatements := f.ledger(), f.statements()
+				f.restartReplan()
+				f.s.setBuildCommit(merged)
+				f.must()
+				f.s.jobs.Wait()
+				assertHeld(t, f)
+				if !reflect.DeepEqual(f.ledger(), heldLedger) || !reflect.DeepEqual(f.statements(), heldStatements) {
+					t.Fatal("restart changed the held issue's ledger or statements")
+				}
+			} else {
+				assertNotHeld(t, f)
+			}
+
+			d := f.document()
+			replacements := 0
+			for _, a := range d.Ledger.Attempts {
+				if a.Role == tc.role && a.Purpose == purposeCeilingRecovery {
+					replacements++
+				}
+			}
+			if len(h.specs) != 1 || replacements != 1 {
+				t.Fatalf("calls %d, replacements %d, ledger %+v", len(h.specs), replacements, d.Ledger)
+			}
+			if spent := d.Ledger.spentAttempts(tc.role); spent != limit {
+				t.Fatalf("spent attempts = %d, want %d", spent, limit)
+			}
+			if allowance := d.Ledger.attemptAllowance(tc.role, limit, nil); allowance != limit {
+				t.Fatalf("allowance = %d, want %d", allowance, limit)
+			}
+			if d.Ledger.replacesRole(tc.role) {
+				t.Fatal("replacement bypass is still available")
+			}
+		})
+	}
+}
+
+func mergeCeilingFix(f *fixture, mode string) string {
+	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	f.edit(func(st *ghState) {
+		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+		fix := openPR(merged, false)
+		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Merged, fix.MergeCommitSHA = true, merged
+		if mode == "handmade" || mode == "unlinked" {
+			fix.Number, fix.Head.Ref = 71, "maintainer-fix"
+			ref := map[string]any{"number": 71, "repository": map[string]string{"nameWithOwner": "o/r"}}
+			st.RenderedWork = map[string]any{
+				"timelineItems": map[string]any{"nodes": []any{map[string]any{"source": ref}}},
+			}
+			if mode == "handmade" {
+				st.RenderedWork["closedByPullRequestsReferences"] = map[string]any{"nodes": []any{ref}}
+			}
+		}
+		st.OtherPRs = []github.PR{*fix}
+	})
+	return merged
 }
 
 // A normal planner grant below the lower limit does not pay for diagnosis.
