@@ -86,7 +86,7 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 	if err != nil {
 		return IssueWorkflows{}, err
 	}
-	marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, originKind)
+	marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, OriginKind)
 	intent, found := pending[marker]
 	if !ok || !found {
 		return result, nil

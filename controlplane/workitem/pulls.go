@@ -32,7 +32,7 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		return true, 0, nil
 	}
 
-	message, err := deliveryMessage(attempt)
+	message, err := r.deliveryMessage(attempt)
 	if err != nil {
 		return false, 0, err
 	}
@@ -185,12 +185,26 @@ func (r reconciler) labelOpenedPullRequest(ctx context.Context, key controlplane
 	return r.saveItemProgress(ctx, key, &row, item)
 }
 
-func deliveryMessage(attempt controlplane.AttemptRecord) (field.CommitMessage, error) {
+func (r reconciler) deliveryMessage(attempt controlplane.AttemptRecord) (field.CommitMessage, error) {
 	template, err := roles.Load(attempt.Role)
 	if err != nil {
 		return field.CommitMessage{}, err
 	}
-	return template.PullRequestMessage(attempt.Result)
+	cfg, _, _ := r.store.Target()
+	return template.PullRequestMessage(attempt.Result, resultContext(attempt.Grant, cfg.Intake.RequiredSection))
+}
+
+// resultContext holds the facts the attempt's grant fixed for validating its
+// result. The runner and settlement both check the result under it.
+func resultContext(grant controlplane.Grant, requiredSection string) roles.Context {
+	if grant.Role != investigator {
+		return roles.Context{}
+	}
+	c := roles.Context{SpikeFiledByLoop: grant.SpikeFiledByLoop, RequiredSection: requiredSection}
+	for _, dependant := range grant.SpikeDependants {
+		c.SpikeDependants = append(c.SpikeDependants, dependant.Number)
+	}
+	return c
 }
 
 // branchPullRequests supplies the same live native facts for phase selection

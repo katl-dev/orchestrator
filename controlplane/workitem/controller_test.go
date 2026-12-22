@@ -92,6 +92,8 @@ type fakeRepository struct {
 	editPullRequestErr              error
 	afterCreatePullRequest          func()
 	afterEditPullRequest            func()
+	issueAuthor                     github.Actor
+	issueBody                       string
 }
 
 func (g *fakeRepository) OpenIssues() []github.Issue {
@@ -125,7 +127,7 @@ func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, e
 	if issue, ok := g.blockerIssues[n]; ok {
 		return issue, nil
 	}
-	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
+	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy, FieldValues: g.fieldValues, Milestone: g.milestone, Author: g.issueAuthor, Body: g.issueBody}, nil
 }
 
 func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
@@ -459,10 +461,7 @@ func fixtureStore(t *testing.T) *controlplane.Store {
 	return store
 }
 
-func setupWithAgents(t *testing.T, agents *agent.Config, extra ...string) *fixture {
-	t.Helper()
-	ctx := t.Context()
-	const target = `
+const fixtureTarget = `
 [commands]
 check = ["test"]
 timeout = "1m"
@@ -477,8 +476,12 @@ spike = ["spike"]
 bug = ["bug"]
 area_prefix = "area/"
 `
+
+func setupWithAgents(t *testing.T, agents *agent.Config, extra ...string) *fixture {
+	t.Helper()
+	ctx := t.Context()
 	store := fixtureStore(t)
-	if err := store.RecordTarget([]byte(target+strings.Join(extra, "\n")), defaultHead); err != nil {
+	if err := store.RecordTarget([]byte(fixtureTarget+strings.Join(extra, "\n")), defaultHead); err != nil {
 		t.Fatal(err)
 	}
 	key := controlplane.IssueKey(issueNumber)

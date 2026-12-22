@@ -256,10 +256,16 @@ func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.Resul
 		return nil
 	}
 	encoded := &apiv1.ResultContext{
-		LaterRound:      resultContext.LaterRound,
-		EarlierFindings: int64(resultContext.EarlierFindings),
-		Elsewhere:       make([]*apiv1.ResultContext_Finding, len(resultContext.Elsewhere)),
-		FollowUpKeys:    resultContext.FollowUpKeys,
+		LaterRound:       resultContext.LaterRound,
+		EarlierFindings:  int64(resultContext.EarlierFindings),
+		Elsewhere:        make([]*apiv1.ResultContext_Finding, len(resultContext.Elsewhere)),
+		FollowUpKeys:     resultContext.FollowUpKeys,
+		SpikeDependants:  make([]int64, len(resultContext.SpikeDependants)),
+		SpikeFiledByLoop: resultContext.SpikeFiledByLoop,
+		RequiredSection:  resultContext.RequiredSection,
+	}
+	for i, number := range resultContext.SpikeDependants {
+		encoded.SpikeDependants[i] = int64(number)
 	}
 	for i, sites := range resultContext.Elsewhere {
 		finding := &apiv1.ResultContext_Finding{Sites: make([]*apiv1.ResultContext_Finding_Site, 0, len(sites))}

@@ -125,7 +125,12 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 		return r.endAttempt(a, result)
 	}
 	template := a.prepared.role
-	if err := template.Validate(result.Body, roles.Context{}); err != nil {
+	resultContext, err := r.attemptResultContext(a)
+	if err != nil {
+		slog.Warn("invalid lease result context", "attempt", a.lease.GetAttemptId(), "error", err)
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	if err := template.Validate(result.Body, resultContext); err != nil {
 		var invalid *roles.Invalid
 		if errors.As(err, &invalid) && !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
 			// Repair the result before any mechanical check or passing push.
@@ -371,6 +376,9 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	if err != nil {
 		return couldNotRun("snapshot", "capture candidate tree", err.Error())
 	}
+	if err := r.checkDeliveryPaths(ctx, lease, p.role, tree); err != nil {
+		return couldNotRun("role paths", "candidate outside allowed paths or policy unavailable", err.Error())
+	}
 	// A fix can change the shell too. Realise and seed from the tree the
 	// authoritative check will see.
 	env, err = r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
@@ -423,6 +431,50 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 		outcome.commit = candidate
 	}
 	return outcome
+}
+
+// checkDeliveryPaths compares the tree that would be committed (including
+// mechanical fixes) to the lease's starting head. Only the configuration
+// commit named by the lease may define the role's path classes.
+func (r *Runner) checkDeliveryPaths(ctx context.Context, lease *apiv1.Lease, role *roles.Template, tree string) error {
+	if role.Paths == nil {
+		return nil
+	}
+	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	commit := lease.GetConfigCommit()
+	if !commitPattern.MatchString(commit) {
+		return fmt.Errorf("invalid configuration commit %q", commit)
+	}
+	git := []string{"--git-dir", r.layout.mirror()}
+	data, err := runGitRawInput(call, nil, nil, append(slices.Clone(git), "show", commit+":"+target.ConfigPath)...)
+	if err != nil {
+		return fmt.Errorf("read role path configuration: %w", err)
+	}
+	cfg, err := target.Parse(data)
+	if err != nil {
+		return fmt.Errorf("parse role path configuration: %w", err)
+	}
+	var allowed []string
+	for _, class := range role.Paths {
+		globs, ok := cfg.Paths[class]
+		if !ok {
+			return fmt.Errorf("role %s requires undefined path class %q", role.Role, class)
+		}
+		allowed = append(allowed, globs...)
+	}
+	changes, err := gitdiff.Changes(func(args ...string) ([]byte, error) {
+		return runGitRawInput(call, nil, nil, append(slices.Clone(git), args...)...)
+	}, lease.GetStartHead(), tree)
+	if err != nil {
+		return fmt.Errorf("read candidate paths: %w", err)
+	}
+	for _, change := range changes {
+		if !target.MatchPath(allowed, change.Path) {
+			return fmt.Errorf("role %s may not change %q", role.Role, change.Path)
+		}
+	}
+	return nil
 }
 
 // checkCandidate runs the authoritative check and a targeted rerun for known flakes.

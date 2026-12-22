@@ -37,6 +37,8 @@ const (
 	implementer = "implementer"
 	debugger    = "debugger"
 	triager     = "triager"
+	// investigator authors a spike's report in place of the planner and implementer.
+	investigator = "investigator"
 )
 
 const (
@@ -66,16 +68,18 @@ type Facts struct {
 	IssueClosed, ReopenedAfterMerge bool
 	P0                              bool
 	IssueUserFacing                 bool
-	PR                              *PRFact
-	Hold, Unanswered                bool
-	Attempts                        []controlplane.AttemptRecord
-	Plans                           []Plan
-	Reviews                         []Review
-	triageDecisions                 []triageDecision
-	releasedStops                   []string
-	activeStopHolds                 []string
-	lastRelease                     time.Time
-	journeyRequestGeneration        int64
+	// Spike reports that the issue's configured kind labels make it a spike.
+	Spike                    bool
+	PR                       *PRFact
+	Hold, Unanswered         bool
+	Attempts                 []controlplane.AttemptRecord
+	Plans                    []Plan
+	Reviews                  []Review
+	triageDecisions          []triageDecision
+	releasedStops            []string
+	activeStopHolds          []string
+	lastRelease              time.Time
+	journeyRequestGeneration int64
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	Replan                                     Replan
@@ -216,7 +220,7 @@ func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, pla
 		}
 		if count == 0 || slices.ContainsFunc(attempts, func(a controlplane.AttemptRecord) bool {
 			return a.Generation > previous && a.Generation < r.Generation &&
-				(a.Role == implementer || a.Role == debugger)
+				(a.Role == implementer || a.Role == debugger || a.Role == investigator)
 		}) {
 			count++
 			previous = r.Generation

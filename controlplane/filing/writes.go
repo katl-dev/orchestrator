@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	originKind = "origin"
+	// OriginKind names the marker on an issue body that the control loop filed.
+	OriginKind = "origin"
 	draftKind  = "draft"
 )
 
@@ -32,7 +33,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 		}
 	}
 	key := p.markerKey(draft.Key)
-	kind := originKind
+	kind := OriginKind
 	scope := github.Scope{
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			return p.filer.originIssues(ctx, key, rec)
@@ -87,8 +88,8 @@ func (f *Filer) originIssues(ctx context.Context, key string, rec *draftRecord) 
 	slices.SortFunc(found, func(a, b github.Issue) int { return cmp.Compare(a.Number, b.Number) })
 	var objects []github.Keyed
 	for _, issue := range found {
-		if marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, originKind); ok && marker == key {
-			objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: originKind, Key: key})
+		if marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, OriginKind); ok && marker == key {
+			objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: OriginKind, Key: key})
 		}
 	}
 	return objects, nil
@@ -102,7 +103,7 @@ func (p *pass) planWrite(draft Draft, rec *draftRecord) error {
 	}
 	key := p.markerKey(draft.Key)
 	if rec.Match == 0 {
-		body = p.issueBody(body, rec) + "\n\n" + issues.Marker(issues.ToolPrefix, originKind, key)
+		body = p.issueBody(body, rec) + "\n\n" + issues.Marker(issues.ToolPrefix, OriginKind, key)
 	} else {
 		body = fmt.Sprintf("Draft from #%d\n\n**%s**\n\n%s\n\n%s",
 			p.batch.Source, title, body, issues.Marker(issues.ToolPrefix, draftKind, key))

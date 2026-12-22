@@ -333,7 +333,9 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	for label := range snapshot.Labels {
 		f.Hold = f.Hold || isActionNeeded(label)
 	}
-	f.IssueUserFacing = cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type).UserFacing
+	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
+	f.IssueUserFacing = labelFacts.UserFacing
+	f.Spike = labelFacts.Kind == "spike"
 	f.Risky = hasRiskLabel(snapshot, cfg.Risk.Label)
 	if f.IssueClosed {
 		if f.PR != nil && f.PR.Merged {
@@ -402,7 +404,7 @@ func (r reconciler) reconcileJourneyMark(ctx context.Context, key controlplane.K
 	// Finish delivery (including its initial CI labels) before copying the
 	// mark, even if a previous create or gate-label response was lost.
 	if slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
-		return a.State == measures.StateEnded && (a.Role == implementer || a.Role == debugger)
+		return a.State == measures.StateEnded && (a.Role == implementer || a.Role == debugger || a.Role == investigator)
 	}) {
 		return nil
 	}
@@ -529,7 +531,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
-	if merged && !f.IssueClosed {
+	// A spike's merged report leaves the spike open, with its dependants
+	// still blocked, for grooming (docs/design/issues.md#grooming).
+	if merged && !f.IssueClosed && !f.Spike {
 		return 0, r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}
 	if phase == SettleRemoval {
@@ -645,6 +649,18 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 			}
 		case implementer, debugger:
 			ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
+		case investigator:
+			// Grooming reads the kept result, so validate it under the
+			// grant's snapshot even when no push published a report.
+			var template *roles.Template
+			template, err = roles.Load(investigator)
+			if err == nil {
+				cfg, _, _ := r.store.Target()
+				err = template.Validate(attempt.Result, resultContext(attempt.Grant, cfg.Intake.RequiredSection))
+			}
+			if err == nil {
+				ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
+			}
 		case triager:
 			if attempt.JourneyRequestGeneration != 0 {
 				err = r.checkJourneyRequest(ctx, key, f.PR, attempt)
@@ -762,7 +778,7 @@ func nextRole(phase Phase, f Facts) string {
 	var role string
 	switch phase {
 	case ToPlan:
-		if f.activeStop().phase == ToPlan {
+		if f.activeStop().phase == ToPlan && !f.Spike {
 			return planner
 		}
 		role = planner
@@ -775,6 +791,13 @@ func nextRole(phase Phase, f Facts) string {
 		return ""
 	default:
 		return ""
+	}
+	if f.Spike {
+		// A spike skips the debugger fallback. Grooming reads the
+		// Investigator result of the attempt that wrote the merged head, and a
+		// debugger's result has no follow-ups and its paths are not limited to
+		// documentation. The issue's attempt allowance bounds repeated failures.
+		return investigator
 	}
 	// The store orders attempts by generation. The state of a single record
 	// can change from expired to fenced without becoming a second failure.
@@ -791,6 +814,8 @@ func nextRole(phase Phase, f Facts) string {
 		if failures == failuresBeforeDebugger {
 			return debugger
 		}
+		// Failed investigations count after a kind change, but only the
+		// task's authoring roles can be retried.
 		switch a.Role {
 		case planner, implementer, debugger:
 			role = a.Role
@@ -805,7 +830,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		r.leases.Withdraw(key.ID)
 		return false, nil
 	}
-	_, defaultHead, _ := r.store.Target()
+	cfg, defaultHead, _ := r.store.Target()
 	grant := controlplane.Grant{
 		WorkItem: key.ID, Role: role, Charged: []int{item.Issue}, StartHead: defaultHead,
 		Profile: profile.String(), Rates: r.budget.Rates(profile),
@@ -824,7 +849,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			grant.BriefPR, grant.BriefPRHead, grant.StartHead = request.PR, request.Head, request.Head
 		}
 	}
-	if role == implementer || role == debugger {
+	if role == implementer || role == debugger || role == investigator {
 		grant.WritesBranch, grant.Branch = true, Branch(item.Issue)
 		if f.PR != nil && !f.PR.Closed && !f.PR.Merged {
 			// Every PR on the branch contributes native facts. A delivery on
@@ -848,7 +873,12 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			grant.InitialBranchHead = &head
 		}
 	}
-	brief, admitted, err := r.brief(ctx, item, f, grant, generation, readyLabel)
+	if role == investigator {
+		if err := r.spikeSnapshot(ctx, item.Issue, readyLabel, &grant); err != nil {
+			return false, err
+		}
+	}
+	brief, admitted, err := r.brief(ctx, item, f, grant, generation, readyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		r.leases.Withdraw(key.ID)
 		return false, err
@@ -856,6 +886,12 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	job := controlplane.Job{
 		Grant: grant, Slots: map[string]int{"agent": 1},
 		Brief: brief, Generation: generation, P0: f.P0,
+	}
+	if role == investigator {
+		c := resultContext(grant, cfg.Intake.RequiredSection)
+		job.ResultContext = &controlplane.ResultContext{
+			SpikeDependants: c.SpikeDependants, SpikeFiledByLoop: c.SpikeFiledByLoop, RequiredSection: c.RequiredSection,
+		}
 	}
 	if rule == removalFixRule {
 		merge, _, err := LoadMerge(ctx, r.store, key)
@@ -880,7 +916,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		r.leases.Withdraw(key.ID)
 		return true, nil
 	}
-	if rule == fixRule && (role == implementer || role == debugger) && f.ChecksFailed {
+	if rule == fixRule && (role == implementer || role == debugger || role == investigator) && f.ChecksFailed {
 		report, err := r.failedChecks(ctx, key.ID, item.Checks, runs)
 		if err != nil {
 			return false, err
@@ -926,4 +962,47 @@ func (r reconciler) closeAfterMerge(ctx context.Context, key controlplane.Key, i
 func (r reconciler) recordIssueClosed(ctx context.Context, key controlplane.Key, pr int) error {
 	_, err := r.store.RecordEventOnce(ctx, key, closeStep(pr), fmt.Sprintf("issue closed after merge of #%d", pr))
 	return err
+}
+
+// spikeSnapshot fixes on the grant the spike's open dependants that its brief
+// lists and whether the control loop filed the spike. The dependants come from
+// the open issue cache, so a resync behind GitHub can omit a recent edge; the
+// Investigator result is validated against what the brief showed.
+func (r reconciler) spikeSnapshot(ctx context.Context, spike int, readyLabel string, grant *controlplane.Grant) error {
+	repository := r.store.Identity().Repository
+	var numbers []int
+	for _, issue := range r.issues.OpenIssues() {
+		if issue.Number != spike && slices.ContainsFunc(issue.BlockedBy, func(ref github.IssueRef) bool {
+			return ref.Number == spike && strings.EqualFold(ref.Repository, repository)
+		}) {
+			numbers = append(numbers, issue.Number)
+		}
+	}
+	slices.Sort(numbers)
+	grant.SpikeDependants = nil
+	for _, n := range slices.Compact(numbers) {
+		// The live read applies the admission rule: a withheld title
+		// keeps its number but never reaches the brief.
+		material, err := r.material.IssueMaterial(ctx, n, readyLabel)
+		if err != nil {
+			return err
+		}
+		dependant := controlplane.SpikeDependant{Number: n}
+		if material.Admitted {
+			dependant.Title = material.Title.String()
+		}
+		grant.SpikeDependants = append(grant.SpikeDependants, dependant)
+	}
+	snapshot, err := r.issues.RefreshIssue(ctx, spike)
+	if err != nil {
+		return err
+	}
+	app, err := r.repo.AppAccountID(ctx)
+	if err != nil {
+		return err
+	}
+	// Only an App-authored body's footer marker is authoritative.
+	_, marked := issues.MarkerKey(snapshot.Body, issues.ToolPrefix, filing.OriginKind)
+	grant.SpikeFiledByLoop = snapshot.Author.ID == app && marked
+	return nil
 }

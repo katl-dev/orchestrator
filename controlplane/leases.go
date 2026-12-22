@@ -72,6 +72,11 @@ type ResultContext struct {
 	// Each finding has an entry, even when it has no sites.
 	Elsewhere    [][]field.Location
 	FollowUpKeys []string
+	// SpikeDependants, SpikeFiledByLoop and RequiredSection check an
+	// Investigator result against what its grant showed.
+	SpikeDependants  []int
+	SpikeFiledByLoop bool
+	RequiredSection  string
 }
 
 // SyncReport holds the runner's available capacity and outstanding attempts.
@@ -257,6 +262,7 @@ func (l *Leases) Want(job Job) error {
 			resultContext.Elsewhere[i] = slices.Clone(sites)
 		}
 		resultContext.FollowUpKeys = slices.Clone(resultContext.FollowUpKeys)
+		resultContext.SpikeDependants = slices.Clone(resultContext.SpikeDependants)
 		job.ResultContext = &resultContext
 	}
 

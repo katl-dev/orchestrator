@@ -730,24 +730,31 @@ func TestValidateImplementer(t *testing.T) {
 func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
 	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
 	const debugger = `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","ruled_out":"The input was readable","need":null}`
+	const investigator = `{"status":"done","answer":"answered","report":"docs/spikes/7-input.md","summary":"Report the input question.","commit":{"subject":"Fix the input","body":"The question needs an answer."},"followups":[{"key":"fix-input","kind":"task","title":"Fix input","body":"Fix it.\n\n**Done when:** it works.","blocks":[12],"after":[]}],"need":null}`
 	for _, tc := range []struct {
 		role, result, body string
 	}{
 		{"implementer", implementer, "Summary: reuse the parser.\n\nRisks:\n\n- First risk.\n- Second risk."},
 		{"debugger", debugger, "The old input fails."},
+		{"investigator", investigator, "Report the input question."},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
 			role := loadRole(t, tc.role)
-			message, err := role.PullRequestMessage([]byte(tc.result))
+			c := Context{SpikeDependants: []int{12}, RequiredSection: "Done when"}
+			message, err := role.PullRequestMessage([]byte(tc.result), c)
 			if err != nil || message.Subject() != "Fix the input" || message.Body() != tc.body {
 				t.Fatalf("publication message = %q / %q, error %v", message.Subject(), message.Body(), err)
 			}
-			for _, title := range []string{" Fix the input", "Fix the input ", "Fix the input\u00a0"} {
+			for _, title := range []string{" Fix the input", "Fix the input ", "Fix the input "} {
 				result := strings.Replace(tc.result, "Fix the input", title, 1)
-				assertProblems(t, role.Validate([]byte(result), Context{}), "commit.subject")
+				assertProblems(t, role.Validate([]byte(result), c), "commit.subject")
 			}
 		})
 	}
+	// The rendering applies the caller's context, so a dependant outside it
+	// is refused rather than published.
+	_, err := loadRole(t, "investigator").PullRequestMessage([]byte(investigator), Context{SpikeDependants: []int{13}})
+	assertProblems(t, err, "followups[0].blocks[0]")
 }
 
 func TestValidateCommitReportsConstructorRefusal(t *testing.T) {

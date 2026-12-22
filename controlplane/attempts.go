@@ -40,6 +40,18 @@ type Grant struct {
 	ReviewedHead string                 `json:"reviewed_head,omitempty"`
 	Rates        map[string]agent.Price `json:"rates"`
 	Inputs       LeaseInputs            `json:"inputs,omitempty"`
+	// SpikeDependants are the spike's open dependants that an Investigator's
+	// brief listed, and SpikeFiledByLoop whether the control loop filed the
+	// spike. They are fixed with the grant, which settlement validates against.
+	SpikeDependants  []SpikeDependant `json:"spike_dependants,omitempty"`
+	SpikeFiledByLoop bool             `json:"spike_filed_by_loop,omitempty"`
+}
+
+// SpikeDependant is an open issue blocked by a spike. Title is empty when
+// admission withheld it from the brief.
+type SpikeDependant struct {
+	Number int    `json:"number"`
+	Title  string `json:"title,omitempty"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.

@@ -284,6 +284,12 @@ message ResultContext {
   // Each entry counts as a finding, even if it has no sites.
   repeated Finding elsewhere = 3;
   repeated string follow_up_keys = 4;
+  // The spike's open dependants that the Investigator's brief listed.
+  repeated int64 spike_dependants = 5;
+  // Whether the control loop filed the spike.
+  bool spike_filed_by_loop = 6;
+  // The target's configured intake acceptance section.
+  string required_section = 7;
 }
 
 message Command {

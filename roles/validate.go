@@ -130,7 +130,7 @@ func (t *Template) validate(result []byte, c Context) (field.CommitMessage, erro
 	}
 	// Author results also have to be publishable as squash commit text.
 	// Validate the rendering only after the component fields pass their types.
-	if doc["status"] == "done" && (t.Role == "implementer" || t.Role == "debugger") {
+	if doc["status"] == "done" && (t.Role == "implementer" || t.Role == "debugger" || t.Role == "investigator") {
 		return pullRequestMessage(t.Role, doc)
 	}
 	return field.CommitMessage{}, nil
