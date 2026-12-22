@@ -6,11 +6,11 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 )
 
-// PullRequestMessage validates a completed author result under c and returns
+// PullRequestMessage validates a stored, completed author result under c and returns
 // the model-owned PR title and body. The caller adds its own reference and
 // marker.
 func (t *Template) PullRequestMessage(result []byte, c Context) (field.CommitMessage, error) {
-	message, err := t.validate(result, c)
+	message, err := t.validateStored(result, c)
 	if err == nil && message.Subject() == "" {
 		err = &Invalid{Problems: []Problem{{Path: "status", Message: "expected a completed author result"}}}
 	}

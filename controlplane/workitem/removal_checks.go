@@ -231,7 +231,7 @@ func (removal *MergeRemoval) applyJudgement(attempt controlplane.AttemptRecord) 
 		return
 	}
 	template, err := roles.Load(journeyJudge)
-	if err != nil || template.Validate(attempt.Result, roles.Context{}) != nil {
+	if err != nil || template.ValidateStored(attempt.Result) != nil {
 		return
 	}
 	var result struct {

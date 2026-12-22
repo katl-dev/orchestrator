@@ -80,7 +80,7 @@ func Cut(attempt controlplane.AttemptRecord, log []byte) Excerpt {
 
 func selection(result []byte, log []byte) ([]string, bool) {
 	template, err := roles.Load(Role)
-	if err != nil || template.Validate(result, roles.Context{}) != nil {
+	if err != nil || template.ValidateStored(result) != nil {
 		return nil, false
 	}
 	var answer struct{ Lines []string }

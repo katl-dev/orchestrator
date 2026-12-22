@@ -203,19 +203,18 @@ func TestPlannerJourneyOnly(t *testing.T) {
 func TestValidateMissingInactive(t *testing.T) {
 	template := loadRole(t, "planner")
 	const stopped = `{"status":"stopped","steps":null,"risk":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
-	stored := Context{AllowMissingInactive: true}
+	assertProblems(t, template.Validate([]byte(stopped), Context{}), "journey")
 	for _, tc := range []struct {
 		name, body string
-		context    Context
 		problem    string
 	}{
-		{"fresh stop", stopped, Context{}, "journey"},
-		{"historical stop", stopped, stored, ""},
-		{"missing need", `{"status":"stopped","steps":null,"risk":null,"journey":null}`, stored, "need"},
-		{"missing steps", `{"status":"plan","risk":[],"need":null,"journey":null}`, stored, "steps"},
+		{"historical stop", stopped, ""},
+		{"missing need", `{"status":"stopped","steps":null,"risk":null,"journey":null}`, "need"},
+		{"missing steps", `{"status":"plan","risk":[],"need":null,"journey":null}`, "steps"},
+		{"missing journey", `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null}`, "journey"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := template.Validate([]byte(tc.body), tc.context)
+			err := template.ValidateStored([]byte(tc.body))
 			if tc.problem == "" {
 				assertProblems(t, err)
 				return
