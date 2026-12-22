@@ -36,19 +36,20 @@ const (
 	nextTurn deliveryStep = iota
 	runningTurn
 	nextCheck
+	salvaging
 )
 
 type deliveryJob struct {
-	round       int64
-	step        deliveryStep
-	lastFailure roundFailure
-	reports     []string
-	session     *agent.Session
-	result      *apiv1.AttemptResult
-	commit      field.CommitMessage
-	usageFinal  bool
-	repaired    bool
-	cancelCheck context.CancelFunc
+	round         int64
+	step          deliveryStep
+	lastFailure   roundFailure
+	reports       []string
+	session       *agent.Session
+	result        *apiv1.AttemptResult
+	commit        field.CommitMessage
+	usageFinal    bool
+	repaired      bool
+	cancelCommand context.CancelFunc
 }
 
 type deliveryTurn struct {
@@ -104,7 +105,7 @@ func deliveryResult(previous *apiv1.AttemptResult, outcome measures.Outcome, nee
 // deliveryTurnEnded runs with mu held. Only the process that prepared the
 // attempt can schedule more work. Adoption accounts for the last turn and
 // stops, leaving the worktree for the next attempt.
-func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport) error {
+func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport) error {
 	job := a.delivery
 	if job == nil {
 		if a.turn.usageBase == nil && len(usage.Tokens) == 0 && a.usageLatest != nil {
@@ -132,19 +133,12 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 	}
 	if err := template.Validate(result.Body, resultContext); err != nil {
 		var invalid *roles.Invalid
-		if errors.As(err, &invalid) && !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
-			// Repair the result before any mechanical check or passing push.
-			// The repair is another turn of the same delivery round.
-			if err := r.prepareLaunch(a.prepared, invalid.RepairBrief(), session); err == nil {
-				job.repaired = true
-				job.step = nextTurn
-				a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
-				if err := r.saveAttempt(a); err != nil {
-					return err
-				}
-				r.enqueue(a)
-				return nil
+		if errors.As(err, &invalid) {
+			result, valid := r.screenResult(a, result)
+			if !valid {
+				return r.saveEndedAttempt(a, result)
 			}
+			return r.repairOrFailDelivery(a, result, session, usage, invalid)
 		}
 		slog.Warn("invalid delivery result", "attempt", a.lease.GetAttemptId())
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
@@ -154,7 +148,7 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 		var invalid *roles.Invalid
 		result, files, invalid = r.screenResultFiles(a, template, result)
 		if invalid != nil {
-			return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+			return r.repairOrFailDelivery(a, result, session, usage, invalid)
 		}
 		if result.GetOutcome() != string(measures.OutcomeDone) {
 			return r.saveEndedAttempt(a, result)
@@ -169,6 +163,8 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
 	switch worker.Status {
+	case "workflow":
+		return r.finishWorkflow(ctx, a, result)
 	case "stopped":
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind))
 	case "met":
@@ -195,6 +191,24 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 	return nil
 }
 
+func (r *Runner) repairOrFailDelivery(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
+	job := a.delivery
+	if !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
+		// The repair is another turn of the same delivery round.
+		if err := r.prepareLaunch(a.prepared, invalid.RepairBrief(), session); err == nil {
+			job.repaired = true
+			job.step = nextTurn
+			a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
+			if err := r.saveAttempt(a); err != nil {
+				return err
+			}
+			r.enqueue(a)
+			return nil
+		}
+	}
+	return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+}
+
 type roundFailure struct {
 	failing    target.FailingSet
 	operation  string
@@ -216,7 +230,7 @@ type checkOutcome struct {
 func (r *Runner) startCheck(ctx context.Context, a *attempt) {
 	check, cancel := context.WithCancel(ctx)
 	job := a.delivery
-	job.cancelCheck = cancel
+	job.cancelCommand = cancel
 	r.held["build"]++
 	r.running.Go(func() {
 		defer cancel()
@@ -230,7 +244,7 @@ func (r *Runner) startCheck(ctx context.Context, a *attempt) {
 		defer r.mu.Unlock()
 		if outcome.unitErr == nil {
 			r.held["build"]--
-			job.cancelCheck = nil
+			job.cancelCommand = nil
 		}
 		if ctx.Err() != nil {
 			return

@@ -364,7 +364,7 @@ func TestJourneySchema(t *testing.T) {
 		}
 		requireSchemaType(t, readSchema(t, journey.AnyOf[1]), "null", false)
 		if name == "planner" {
-			if !slices.Equal(readSchema(t, root["status"]).Enum, []any{"plan", "journey", "stopped"}) ||
+			if !slices.Equal(readSchema(t, root["status"]).Enum, []any{"plan", "journey", "workflow", "stopped"}) ||
 				!strings.Contains(journey.Description, "Required and non-null for status journey.") ||
 				!strings.Contains(journey.Description, "Null unless status is plan or journey.") {
 				t.Errorf("planner status or journey condition is missing: %s", root["journey"])
@@ -513,7 +513,7 @@ func TestImplementerMetSchema(t *testing.T) {
 	_, root := orderedProperties(t, readSchema(t, loadRole(t, "implementer").Schema()).Properties)
 
 	enum := readSchema(t, root["status"]).Enum
-	if !slices.Equal(enum, []any{"done", "stopped", "met"}) {
+	if !slices.Equal(enum, []any{"done", "workflow", "stopped", "met"}) {
 		t.Errorf("status enum = %v", enum)
 	}
 

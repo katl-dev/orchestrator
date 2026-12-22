@@ -328,8 +328,19 @@ func (r *Runner) scanCandidate(ctx context.Context, a *attempt, candidate string
 	r.mu.Lock()
 	patterns, err := a.signIn.patterns()
 	r.mu.Unlock()
-	if err != nil || len(patterns) == 0 {
+	if err != nil {
 		return "", err
+	}
+	return r.scanCandidateObjects(ctx, a, candidate, patterns, func(path string, matches []match) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.recordSignInMatches(a, credentialPush, path, matches)
+	})
+}
+
+func (r *Runner) scanCandidateObjects(ctx context.Context, a *attempt, candidate string, patterns []signInPattern, recordMatches func(string, []match)) (string, error) {
+	if len(patterns) == 0 {
+		return "", nil
 	}
 
 	git := []string{"--git-dir", r.layout.mirror()}
@@ -366,9 +377,7 @@ func (r *Runner) scanCandidate(ctx context.Context, a *attempt, candidate string
 
 	var listing strings.Builder
 	record := func(path string, matches []match) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.recordSignInMatches(a, credentialPush, path, matches)
+		recordMatches(path, matches)
 		appendSignInMatches(&listing, path, matches)
 	}
 	for _, object := range objects {

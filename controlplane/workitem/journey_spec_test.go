@@ -135,7 +135,7 @@ func (f *fixture) markedHead(merged bool) {
 func reportJourney(f *fixture, grant controlplane.LeaseGrant) {
 	f.sync(controlplane.AttemptReport{
 		ID: grant.ID, Generation: grant.Generation,
-		Result: harnessResult(f.t, `{"status":"journey","steps":null,"risk":null,"need":null,"journey":`+deliveredJourney+`}`),
+		Result: harnessResult(f.t, `{"status":"journey","steps":null,"risk":null,"need":null,"workflow":null,"journey":`+deliveredJourney+`}`),
 	})
 }
 
@@ -177,7 +177,7 @@ func TestJourneySpecRecoversAcceptedPlan(t *testing.T) {
 // from a superseded plan cycle.
 func TestJourneySpecRecoversAcceptedDeliveries(t *testing.T) {
 	// Accepted before decisions became a required implementer result field.
-	const result = `{"status":"done","commit":{"subject":"Fix the parser","body":"Explain the parser fix."},"summary":"Reuse the registry parser.","risks":["Registry inputs may differ."],"follow_ups":[],"need":null,"met":null,"journey":null}`
+	const result = `{"status":"done","commit":{"subject":"Fix the parser","body":"Explain the parser fix."},"summary":"Reuse the registry parser.","risks":["Registry inputs may differ."],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}`
 	for _, replan := range []bool{false, true} {
 		name := "current-cycle"
 		if replan {

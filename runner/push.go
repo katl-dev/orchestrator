@@ -12,8 +12,10 @@ import (
 	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
+	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -129,12 +131,77 @@ func (r *Runner) finishPassingPush(a *attempt, commit, environment string, resul
 	if !valid {
 		return r.saveEndedAttempt(a, result)
 	}
+	return r.finishPush(a, commit, pushPassing, environment, result)
+}
+
+// finishWorkflow preserves the unchecked tree for continuation. The caller
+// holds mu. Mark the command active while releasing mu for Git and credential
+// scanning, so sync can renew or stop the lease without releasing the worktree.
+func (r *Runner) finishWorkflow(ctx context.Context, a *attempt, result *apiv1.AttemptResult) error {
+	result, valid := r.screenResult(a, result)
+	if !valid {
+		return r.saveEndedAttempt(a, result)
+	}
+	call, cancel := context.WithTimeout(ctx, time.Duration(a.lease.GetCommandTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	job := a.delivery
+	job.step, job.cancelCommand = salvaging, cancel
+	r.mu.Unlock()
+	commit, err := r.workflowSalvage(call, a)
+	r.mu.Lock()
+	job.cancelCommand = nil
+	if ctx.Err() != nil {
+		return nil
+	}
+	if a.stopRequested {
+		return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeStopped, ""))
+	}
+	if err != nil {
+		slog.Warn("could not salvage workflow discovery", "attempt", a.lease.GetAttemptId())
+		return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	if commit == "" {
+		return r.saveEndedAttempt(a, result)
+	}
+	return r.finishPush(a, commit, pushSalvage, "", result)
+}
+
+func (r *Runner) workflowSalvage(ctx context.Context, a *attempt) (string, error) {
+	tree, err := r.worktreeTree(ctx, a.prepared.worktreeGit)
+	if err != nil {
+		return "", err
+	}
+	base, err := r.commitTree(ctx, a.lease.GetStartHead())
+	if err != nil || tree == base {
+		return "", err
+	}
+	message, err := field.NewCommitMessage("Preserve partial workflow discovery", "Continue this unchecked change after recording the operator workflow.")
+	if err != nil {
+		return "", err
+	}
+	commit, err := r.commitDelivery(ctx, a.lease, tree, message)
+	if err != nil {
+		return "", err
+	}
+	listing, err := r.scanCandidate(ctx, a, commit)
+	if err != nil {
+		return "", err
+	}
+	if listing != "" {
+		return "", errors.New("model sign-in in salvage")
+	}
+	return commit, nil
+}
+
+// finishPush records the push intent and ended result together. A repeat of
+// the same commit and kind is detected by writePush.
+func (r *Runner) finishPush(a *attempt, commit, kind, environment string, result *apiv1.AttemptResult) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := writePush(tx, a.lease, commit, pushPassing, environment); err != nil {
+	if err := writePush(tx, a.lease, commit, kind, environment); err != nil {
 		return err
 	}
 	updated := *a

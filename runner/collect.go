@@ -184,6 +184,10 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 		return roles.Context{}, errors.New("earlier_findings must be zero in the first round")
 	}
 	resultContext := roles.Context{
+		RequestKind:      message.GetRequestKind(),
+		MarkConfigured:   message.GetMarkConfigured(),
+		Marked:           message.GetMarked(),
+		HasWorkflow:      message.GetHasWorkflow(),
 		LaterRound:       message.GetLaterRound(),
 		EarlierFindings:  int(earlier),
 		Elsewhere:        make([][]field.Location, len(message.GetElsewhere())),

@@ -256,6 +256,10 @@ func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.Resul
 		return nil
 	}
 	encoded := &apiv1.ResultContext{
+		RequestKind:      resultContext.RequestKind,
+		MarkConfigured:   resultContext.MarkConfigured,
+		Marked:           resultContext.Marked,
+		HasWorkflow:      resultContext.HasWorkflow,
 		LaterRound:       resultContext.LaterRound,
 		EarlierFindings:  int64(resultContext.EarlierFindings),
 		Elsewhere:        make([]*apiv1.ResultContext_Finding, len(resultContext.Elsewhere)),

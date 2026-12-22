@@ -18,8 +18,8 @@ rounds = 3
 [[result]]
 name = "status"
 type = "Choice"
-values = ["done", "stopped", "met"]
-doc = "done: the change is written and you have seen it work. stopped: you cannot finish it in this attempt, and need says why. met: the Done-when is already met on the default branch, so you changed nothing, and met shows where."
+values = ["done", "workflow", "stopped", "met"]
+doc = "done: the change is written and you have seen it work. workflow: you discovered or must correct the operator route before continuing, when workflow-only results are supported. stopped: you cannot finish it in this attempt, and need says why. met: the Done-when is already met on the default branch, so you changed nothing, and met shows where."
 
 [[result]]
 name = "summary"
@@ -84,6 +84,12 @@ optional = true
 when = { status = ["done"] }
 doc = "For user-facing work supply a spec if none is in force, or replace the entire spec if the workflow changed. Otherwise return null."
 
+[[result]]
+name = "workflow"
+group = "workflow"
+when = { status = ["workflow"] }
+doc = "The complete newly discovered or corrected operator workflow. Every other result property except status must be null and no result files may accompany it."
+
 [[group.decision]]
 name = "decision"
 type = "Line"
@@ -134,6 +140,18 @@ it, runs every check, and opens or updates the pull request from your result.
    `environment` need that names the commands it provides; the shell is
    reloaded and you are resumed. For an experiment you will not commit, run
    what you need from the scratch folder.
+
+Before editing, check the entire intended operator route against the issue,
+public documentation and code, even for direct or mechanical work. Changes to
+what an operator sees, including progress, errors and recovery, count even
+when command spelling stays the same. Unless your launch instructions explicitly
+say workflow-only results are unsupported, if the work is marked and no
+workflow is in force, or you discover or must correct a workflow, return status
+workflow with the complete route, all other properties except status null,
+and no result files. Do this before implementing the affected behaviour,
+including when discovered mid-job. Leave the step unfinished and any partial
+edits in the worktree for continuation. Stop with a design need if you cannot
+settle the public contract within scope.
 
 ## Journey spec
 

@@ -1801,6 +1801,10 @@ type ResultContext struct {
 	SpikeFiledByLoop bool `protobuf:"varint,6,opt,name=spike_filed_by_loop,json=spikeFiledByLoop,proto3" json:"spike_filed_by_loop,omitempty"`
 	// The target's configured intake acceptance section.
 	RequiredSection string `protobuf:"bytes,7,opt,name=required_section,json=requiredSection,proto3" json:"required_section,omitempty"`
+	RequestKind     string `protobuf:"bytes,8,opt,name=request_kind,json=requestKind,proto3" json:"request_kind,omitempty"`
+	MarkConfigured  bool   `protobuf:"varint,9,opt,name=mark_configured,json=markConfigured,proto3" json:"mark_configured,omitempty"`
+	Marked          bool   `protobuf:"varint,10,opt,name=marked,proto3" json:"marked,omitempty"`
+	HasWorkflow     bool   `protobuf:"varint,11,opt,name=has_workflow,json=hasWorkflow,proto3" json:"has_workflow,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1882,6 +1886,34 @@ func (x *ResultContext) GetRequiredSection() string {
 		return x.RequiredSection
 	}
 	return ""
+}
+
+func (x *ResultContext) GetRequestKind() string {
+	if x != nil {
+		return x.RequestKind
+	}
+	return ""
+}
+
+func (x *ResultContext) GetMarkConfigured() bool {
+	if x != nil {
+		return x.MarkConfigured
+	}
+	return false
+}
+
+func (x *ResultContext) GetMarked() bool {
+	if x != nil {
+		return x.Marked
+	}
+	return false
+}
+
+func (x *ResultContext) GetHasWorkflow() bool {
+	if x != nil {
+		return x.HasWorkflow
+	}
+	return false
 }
 
 type Command struct {
@@ -4394,7 +4426,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"<\n" +
 	"\fJourneySetup\x12\x14\n" +
 	"\x05nodes\x18\x01 \x01(\x05R\x05nodes\x12\x16\n" +
-	"\x06config\x18\x02 \x01(\tR\x06config\"\xca\x03\n" +
+	"\x06config\x18\x02 \x01(\tR\x06config\"\xd1\x04\n" +
 	"\rResultContext\x12\x1f\n" +
 	"\vlater_round\x18\x01 \x01(\bR\n" +
 	"laterRound\x12)\n" +
@@ -4403,7 +4435,12 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x0efollow_up_keys\x18\x04 \x03(\tR\ffollowUpKeys\x12)\n" +
 	"\x10spike_dependants\x18\x05 \x03(\x03R\x0fspikeDependants\x12-\n" +
 	"\x13spike_filed_by_loop\x18\x06 \x01(\bR\x10spikeFiledByLoop\x12)\n" +
-	"\x10required_section\x18\a \x01(\tR\x0frequiredSection\x1a|\n" +
+	"\x10required_section\x18\a \x01(\tR\x0frequiredSection\x12!\n" +
+	"\frequest_kind\x18\b \x01(\tR\vrequestKind\x12'\n" +
+	"\x0fmark_configured\x18\t \x01(\bR\x0emarkConfigured\x12\x16\n" +
+	"\x06marked\x18\n" +
+	" \x01(\bR\x06marked\x12!\n" +
+	"\fhas_workflow\x18\v \x01(\bR\vhasWorkflow\x1a|\n" +
 	"\aFinding\x12A\n" +
 	"\x05sites\x18\x01 \x03(\v2+.orchestrator.v1.ResultContext.Finding.SiteR\x05sites\x1a.\n" +
 	"\x04Site\x12\x12\n" +

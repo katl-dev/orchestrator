@@ -33,7 +33,7 @@ const (
 	defaultHead = "1111111111111111111111111111111111111111"
 	botAccount  = 99
 	planText    = "## Fix the parser\n\nReuse the existing registry parser.\n"
-	planResult  = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"journey":null}`
+	planResult  = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`
 )
 
 type fakeRepository struct {

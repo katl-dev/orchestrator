@@ -65,8 +65,13 @@ type Job struct {
 	ResultContext *ResultContext
 }
 
-// ResultContext supplies the review facts the runner needs to validate a result.
+// ResultContext supplies the facts the runner needs to validate a result.
 type ResultContext struct {
+	// RequestKind is plan, workflow or journey for a Planner request.
+	RequestKind     string
+	MarkConfigured  bool
+	Marked          bool
+	HasWorkflow     bool
 	LaterRound      bool
 	EarlierFindings int
 	// Each finding has an entry, even when it has no sites.

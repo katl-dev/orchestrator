@@ -326,6 +326,18 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 	// changing the files in queued demand.
 	lease.Files = maps.Clone(job.Files)
 	lease.ResultContext = job.ResultContext
+	if job.Role == "planner" && (lease.ResultContext == nil || lease.ResultContext.RequestKind == "") {
+		facts := ResultContext{}
+		if lease.ResultContext != nil {
+			facts = *lease.ResultContext
+		}
+		facts.RequestKind = "plan"
+		if job.JourneyRequestGeneration != 0 {
+			facts.RequestKind = "journey"
+		}
+		facts.MarkConfigured = len(cfg.Labels.UserFacing) != 0
+		lease.ResultContext = &facts
+	}
 	lease.TrimFileTails = job.TrimFileTails
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 		gate := cfg.Gates[name]

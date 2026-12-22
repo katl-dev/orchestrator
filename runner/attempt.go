@@ -609,7 +609,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		} else if role.Access == agent.ReadOnly {
 			err = r.readTurnEnded(a, result, session, total)
 		} else {
-			err = r.deliveryTurnEnded(a, result, session, total)
+			err = r.deliveryTurnEnded(ctx, a, result, session, total)
 		}
 		if err != nil {
 			return err

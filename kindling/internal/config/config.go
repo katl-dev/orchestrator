@@ -333,6 +333,16 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		}
 		c.Templates[name] = t
 		c.Instructions[name] = t.CommonBody + "\n\n" + t.Body + "\n\n" + c.Instructions[name]
+		if name == RoleImplementer {
+			// Kindling has ordinary delivery and result repair, but no separate
+			// workflow discovery turn. This applies to custom supplements too.
+			c.Instructions[name] += "\n\n" +
+				"In Kindling, workflow-only results are unsupported. Complete delivery within the turn. " +
+				"Check the public operator route before editing, and if you discover or correct a route, " +
+				"use it to finish the work and explain the resulting route in the delivery summary. " +
+				"Always return null for the top-level workflow property and never return status workflow. " +
+				"Follow-up workflows still have their usual contract. If you cannot settle the public contract, stop with a typed need."
+		}
 	}
 	return c, nil
 }

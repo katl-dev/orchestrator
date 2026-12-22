@@ -290,6 +290,10 @@ message ResultContext {
   bool spike_filed_by_loop = 6;
   // The target's configured intake acceptance section.
   string required_section = 7;
+  string request_kind = 8;
+  bool mark_configured = 9;
+  bool marked = 10;
+  bool has_workflow = 11;
 }
 
 message Command {

@@ -47,7 +47,7 @@ func mustTemplated(r implementerResult) string {
 func renderTemplated(r implementerResult) (string, error) {
 	out := map[string]any{
 		"status": r.Status, "summary": nil, "commit": nil, "risks": nil,
-		"decisions": nil, "follow_ups": nil, "need": nil, "met": nil, "journey": nil,
+		"decisions": nil, "follow_ups": nil, "need": nil, "met": nil, "journey": nil, "workflow": nil,
 	}
 	switch r.Status {
 	case outcomeDone:
@@ -109,7 +109,7 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	    {"key": "second", "title": "Second part", "body": "Second.", "kind": "task", "areas": [],
 	     "parent": null, "parent_draft": "group", "after": ["first"], "blocked_by": [], "blocks": [4], "workflow": null}
 	  ],
-	  "need": null, "met": null, "journey": null}`
+	  "need": null, "met": null, "journey": null, "workflow": null}`
 	got, problems := decodeImplementer(tmpl, json.RawMessage(raw), nil)
 	if len(problems) != 0 {
 		t.Fatalf("problems %q", problems)
@@ -274,7 +274,7 @@ func doneJSON(t *testing.T, followUps ...map[string]any) string {
 	followUps = append([]map[string]any{}, followUps...)
 	return marshal(t, map[string]any{
 		"status": "done", "summary": "Did it.", "commit": map[string]any{"subject": "Change the scheduler", "body": ""},
-		"risks": []string{}, "decisions": []roles.DecisionGroup{}, "follow_ups": followUps, "need": nil, "met": nil, "journey": nil,
+		"risks": []string{}, "decisions": []roles.DecisionGroup{}, "follow_ups": followUps, "need": nil, "met": nil, "journey": nil, "workflow": nil,
 	})
 }
 
@@ -435,6 +435,36 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 	}
 	if !strings.Contains(asked[1], "summary: required property is missing") || strings.Contains(asked[1], "The checks failed") {
 		t.Errorf("the second turn asked %q", asked[1])
+	}
+}
+
+// A shared-template workflow-only answer must get a continuation with its
+// route intact, even if the original session is unavailable. It cannot end
+// the attempt or trigger checks on the unfinished work.
+func TestKindlingContinuesWorkflowDiscovery(t *testing.T) {
+	const discovery = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry the connection","end":"Status is visible"}}`
+	r, turns := refusingRounds(t, discovery, doneJSON(t))
+	r.canResume = func(string) bool { return false }
+	attempt := r.attempt
+	r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+		if *turns == 1 {
+			for _, expected := range []string{"complete delivery", "tool status", "Retry the connection", "Status is visible", "null for the top-level workflow"} {
+				if !strings.Contains(turn.text, expected) {
+					t.Errorf("continuation brief missing %q: %s", expected, turn.text)
+				}
+			}
+		}
+		return attempt(rec, turn)
+	}
+	r.check = func() (bool, string, error) {
+		if *turns != 2 {
+			t.Error("checked the unfinished workflow discovery")
+		}
+		return true, "", nil
+	}
+	res, err := r.run(attemptRow(""), "brief", "")
+	if err != nil || res.record.Outcome != outcomeDone || *turns != 2 || res.record.FixRounds == nil || *res.record.FixRounds != 0 {
+		t.Fatalf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 	}
 }
 
