@@ -202,6 +202,19 @@ requires a decision about that contract, use `open_decision`. In either case,
 name the contract and where it is stated, the requirement it serves, what
 meeting it costs this change, and a weaker contract that meets the requirement.
 
+## Titles and criteria
+
+Write each of `title` and `done_when` on one line of at most 120 characters,
+with no control characters. Use a concise title and one observable acceptance
+criterion, aiming for about 80 characters. Put paths, line numbers, citations,
+quoted code and reasoning in `evidence` and `effect`. For example, title
+`Retry keeps the old backoff after success` and Done-when
+`A successful retry resets the backoff to its initial value.`
+
+If `findings[N].title` or `findings[N].done_when` is refused for length,
+rewrite that field well under the limit, keep the finding's meaning, and leave
+every other field as it was.
+
 ## Later rounds
 
 In the first round every `carries` is null. In a later round the brief gives
