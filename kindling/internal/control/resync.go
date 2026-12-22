@@ -90,7 +90,6 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	openPR := map[int]*github.PR{}
 	closedPRs, err := s.gh.RecentClosedPRs(ctx)
-	recoveryComplete := err == nil
 	if err != nil {
 		s.log.Error("list recent closed pull requests", "err", err)
 	}
@@ -231,7 +230,6 @@ func (s *Kindling) resync(ctx context.Context) {
 		doc, err := s.store.load(n)
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
-			recoveryComplete = false
 			continue
 		}
 		if doc.Closing != nil {
@@ -243,9 +241,14 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		recovery = append(recovery, n)
 	}
+	live := make(map[int]bool, len(localByNumber))
+	for n := range localByNumber {
+		live[n] = true
+	}
 	// Read joined epics that disappeared from the open graph to confirm
 	// closure, whether it was manual or its response was lost.
 	for n := range membership.joined {
+		live[n] = true
 		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
 			recovery = append(recovery, n)
 		}
@@ -254,27 +257,42 @@ func (s *Kindling) resync(ctx context.Context) {
 	// The open graph excludes issues closed while Kindling was switching,
 	// including those that never had a pull request.
 	suspended, err := s.store.suspendedIssues(ctx)
+	releaseComplete := err == nil
 	if err != nil {
 		s.log.Error("list suspended issues", "err", err)
-		recoveryComplete = false
 	}
 	for _, n := range suspended {
+		live[n] = true
 		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
 			recovery = append(recovery, n)
 		}
 	}
 
-	// Absence from both the open graph and the recovery set means the
-	// home has no remaining filing work. Only release from a complete
-	// observation. The next resync retires the refused draft identities.
-	if recoveryComplete {
-		live := make(map[int]bool, len(localByNumber)+len(recovery))
-		for n := range localByNumber {
-			live[n] = true
+	// A closed home outside the sets above stays live while its own
+	// observation shows unfinished filing, even off the recent PR page.
+	for n := range membership.homes {
+		if live[n] {
+			continue
 		}
-		for _, n := range recovery {
-			live[n] = true
+		o, err := s.observe(ctx, n)
+		if github.IsNotFound(err) {
+			continue
 		}
+		if err != nil {
+			s.log.Error("observe filing home", "issue", n, "err", err)
+			releaseComplete = false
+			continue
+		}
+		if o.unfinishedFiling() {
+			live[n] = true
+			if !slices.Contains(recovery, n) {
+				recovery = append(recovery, n)
+			}
+		}
+	}
+	// Only release from a complete observation of filing homes. The next
+	// resync retires the refused draft identities.
+	if releaseComplete {
 		if err := s.store.releaseFilings(live); err != nil {
 			s.log.Error("release abandoned filings", "err", err)
 		}

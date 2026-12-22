@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -938,7 +940,18 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	}
 	f.edit(func(st *ghState) { st.Issue.State = "closed" })
 	f.reopenStore()
+	// Reject releasing an abandoned home before its state has been read.
+	f.edit(func(st *ghState) { st.FailOn = "GET issues/7" })
 	f.s.resync(ctx)
+	if pending, err := f.s.store.pendingFiling(30); err != nil || !pending || f.state().FailOn != "" {
+		t.Fatalf("reservation after failed home read = %t, %v, failure remaining %q", pending, err, f.state().FailOn)
+	}
+	// A failed recent PR page read must not prevent release of this home.
+	f.edit(func(st *ghState) { st.FailOn = "GET pulls?state=closed&sort=updated&direction=desc&per_page=100" })
+	f.s.resync(ctx)
+	if pending, err := f.s.store.pendingFiling(30); err != nil || pending || f.state().FailOn != "" {
+		t.Fatalf("reservation after failed closed PR read = %t, %v, failure remaining %q", pending, err, f.state().FailOn)
+	}
 	f.s.resync(ctx)
 	o, err = f.s.observe(ctx, 30)
 	if err != nil || parent(o).reason == "parent: waiting for filing to finish" || !f.s.selected[100] {
@@ -959,6 +972,34 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 // Reject releasing every registration with a closed home. A merged pull
 // request with unfinished filing must retain it until recovery verifies it.
 func TestResyncPreservesClosedHomeFilingRecovery(t *testing.T) {
+	t.Run("recent page", func(t *testing.T) { testResyncPreservesClosedHomeFilingRecovery(t, false) })
+	t.Run("off page", func(t *testing.T) { testResyncPreservesClosedHomeFilingRecovery(t, true) })
+}
+
+// offPageGitHub hides the home's PR from the recent closed page while
+// leaving it visible to branch-specific and full-history reads.
+type offPageGitHub struct{ fakeGitHub }
+
+func (g offPageGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == "GET" && r.URL.Path == "/repos/o/r/pulls" && r.URL.Query().Get("state") == "closed" && r.URL.Query().Get("sort") == "updated" {
+		// The page is filled by unrelated closed PRs.
+		prs := make([]github.PR, 100)
+		for i := range prs {
+			prs[i].Number, prs[i].State = 200+i, "closed"
+		}
+		rec := httptest.NewRecorder()
+		if err := json.NewEncoder(rec).Encode(prs); err != nil {
+			return nil, err
+		}
+		resp := rec.Result()
+		resp.Request = r
+		return resp, nil
+	}
+	return g.fakeGitHub.RoundTrip(r)
+}
+
+func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
+	t.Helper()
 	f := newFiling(t, "kind/design")
 	a := designDone("h1")
 	a.Started = time.Now()
@@ -974,19 +1015,25 @@ func TestResyncPreservesClosedHomeFilingRecovery(t *testing.T) {
 	}
 	f.reopenStore()
 	ctx := context.Background()
-	// An incomplete recovery observation must not release the registration.
-	f.edit(func(st *ghState) { st.FailOn = "GET pulls?state=closed&sort=updated&direction=desc&per_page=100" })
-	f.s.resync(ctx)
-	if pending, err := f.s.store.pendingFiling(40); err != nil || !pending || f.state().FailOn != "" {
-		t.Fatalf("reservation after failed closed PR read = %t, %v, failure remaining %q", pending, err, f.state().FailOn)
+	if offPage {
+		gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.origin}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.s.gh = gh
+	} else {
+		// The home's own observation keeps the reservation during a failed page read.
+		f.edit(func(st *ghState) { st.FailOn = "GET pulls?state=closed&sort=updated&direction=desc&per_page=100" })
 	}
-	f.s.resync(ctx)
-	f.s.resync(ctx)
-	if pending, err := f.s.store.pendingFiling(40); err != nil || !pending || f.s.selected[100] {
-		t.Fatalf("recovery reservation = %t, %v, selection %v", pending, err, f.s.selected)
-	}
-	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
-		t.Fatal("resync did not queue the closed home")
+	for range 3 {
+		f.s.queue = newQueue(f.s.before)
+		f.s.resync(ctx)
+		if pending, err := f.s.store.pendingFiling(40); err != nil || !pending || f.s.selected[100] || f.state().FailOn != "" {
+			t.Fatalf("recovery reservation = %t, %v, selection %v, failure remaining %q", pending, err, f.s.selected, f.state().FailOn)
+		}
+		if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+			t.Fatal("resync did not queue the closed home")
+		}
 	}
 	f.must()
 	f.s.resync(ctx)
@@ -995,6 +1042,46 @@ func TestResyncPreservesClosedHomeFilingRecovery(t *testing.T) {
 	}
 	if len(f.created()) != 1 || len(f.closings()) != 1 || !slices.Equal(f.state().Edges[100], []int{8}) {
 		t.Fatalf("recovery did not finish filing: %v", f.state().Writes)
+	}
+}
+
+// Reject retaining a closed spike's grooming reservation just because its
+// merged PR has no closing account and appears on the recent closed page.
+func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
+	f := newFiling(t, "kind/spike")
+	f.addEpic(30)
+	f.add(github.Issue{Number: 10, Title: "Waiting issue"})
+	pr := openPR("report-head", true)
+	pr.Merged, pr.State, pr.Head.Ref = true, "closed", branchName(7)
+	f.edit(func(st *ghState) {
+		st.PR, st.Parent = pr, 30
+		st.Edges = map[int][]int{10: {7}}
+		st.FailOn = "POST issues/10/dependencies/blocked_by"
+		st.ListGraph = true
+	})
+	a := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
+	a.Answer, a.Report = "answered", "docs/spikes/7-registry.md"
+	a.Followups, a.Dependants = spikeFollowups()[:1], []int{10}
+	f.record(a)
+	if err := f.reconcile(); err == nil || isRefusal(err) || len(f.created()) != 1 || f.parentOf(100) != 30 {
+		t.Fatalf("expected interrupted grooming: %v, writes %v", err, f.state().Writes)
+	}
+	f.edit(func(st *ghState) { st.Issue.State = "closed" })
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 30)
+	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || f.document().Closing != nil {
+		t.Fatalf("expected unfinished grooming reservation: %v, %v", parent(o), err)
+	}
+	f.s.resync(ctx)
+	if membership, err := f.s.store.membership(); err != nil || membership.homes[7] {
+		t.Fatalf("closed spike filing still active: %v, %v", membership.homes, err)
+	}
+	if pending, err := f.s.store.pendingFiling(30); err != nil || pending {
+		t.Fatalf("closed spike reservation = %t, %v", pending, err)
+	}
+	o, err = f.s.observe(ctx, 30)
+	if err != nil || parent(o).reason == "parent: waiting for filing to finish" {
+		t.Fatalf("closed spike still holds epic: %v, %v", parent(o), err)
 	}
 }
 
