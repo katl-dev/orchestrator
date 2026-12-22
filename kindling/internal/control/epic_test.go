@@ -142,8 +142,7 @@ func TestEpicTypeNotSetIsAnError(t *testing.T) {
 }
 
 // Every reported case appears and nothing is repaired. An implementation that
-// misses a case, reports the healthy epic, counts an Accepts line for another
-// epic, or closes, unlinks, retypes or labels a reported issue fails here.
+// misses a case, reports a healthy epic with children, or closes, unlinks, retypes or labels a reported issue fails here.
 func TestEpicReportsChangeNothing(t *testing.T) {
 	f := newFixture(t)
 	epic := func(n int, body string, subs ...github.Issue) {
@@ -155,19 +154,19 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 			st.SubIssues[n] = subs
 		})
 	}
-	accepts := func(n, epic int) github.Issue {
-		return github.Issue{Number: n, State: "open", Body: fmt.Sprintf("Do it.\n\n**Accepts:** #%d\n", epic)}
+	child := func(n int) github.Issue {
+		return github.Issue{Number: n, State: "open", Body: "Do it."}
 	}
 
-	epic(30, withDoneWhen)                  // an open pull request
-	epic(34, "Group of work.")              // no Done-when
-	epic(35, withDoneWhen, accepts(36, 37)) // an Accepts line for another epic
-	epic(37, withDoneWhen, accepts(38, 37)) // healthy
+	epic(30, withDoneWhen)            // an open pull request
+	epic(34, "Group of work.")        // no Done-when
+	epic(35, withDoneWhen, child(36)) // healthy with an ordinary child
+	epic(37, withDoneWhen, child(38)) // healthy
 	f.add(github.Issue{Number: 31, Title: "closed", Body: withDoneWhen, State: "closed", Type: typed(typeEpic)})
 	f.other(github.Issue{Number: 32, State: "open", User: github.User{Login: "me"}}, 31)
 	f.add(github.Issue{Number: 33, Type: typed("Task"), SubIssues: github.SubIssuesSummary{Total: 1}}) // not an epic: no report
-	f.add(accepts(36, 37))
-	f.add(accepts(38, 37))
+	f.add(child(36))
+	f.add(child(38))
 
 	f.keepEpics(map[int]bool{30: true})
 
@@ -175,7 +174,6 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 		{30, problemEpicPR},
 		{31, problemClosedEpic},
 		{34, problemNoDoneWhen},
-		{35, problemNoAcceptance},
 	}
 	if got := f.s.snapshot().Reports; !slices.Equal(got, want) {
 		t.Errorf("reports = %v, want %v", got, want)

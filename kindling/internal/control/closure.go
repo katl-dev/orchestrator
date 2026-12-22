@@ -56,7 +56,7 @@ type closureResult struct {
 	Reason       string                   `json:"reason"`
 	Account      []requirementDisposition `json:"account"`
 	Replacements []closureReplacement     `json:"replacements"`
-	Drafts       []draft                  `json:"drafts"`
+	Drafts       draftSet                 `json:"drafts"`
 }
 
 type requirementDisposition struct {
@@ -71,6 +71,10 @@ type closureReplacement struct {
 	Issue    int    `json:"issue"`
 	Revision string `json:"revision"`
 	Body     string `json:"body"`
+}
+
+func closureDraftKey(started time.Time, key string) string {
+	return (origin{Started: started}).key() + "-closure-" + key
 }
 
 func closureScope(i github.Issue) string {
@@ -234,7 +238,7 @@ func (r closureResult) validate(source github.Issue) error {
 	}
 	for _, move := range r.Replacements {
 		if !coveredIssues[move.Issue] || strings.TrimSpace(move.Revision) == "" ||
-			replacementScope(0, move.Body) == "" || !hasDoneWhen(move.Body) {
+			replacementScope(move.Body) == "" || !hasDoneWhen(move.Body) {
 			return refusal(fmt.Sprintf("Destination #%d needs one integrated body with a Done when and a body revision.", move.Issue))
 		}
 		delete(coveredIssues, move.Issue)
@@ -325,7 +329,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 	for k := range drafts {
 		drafts[k].Distinct = true
 		drafts[k].Generation = o.generation + 1
-		drafts[k].OriginKey = (origin{Started: decision.Started}).key() + "-closure-" + drafts[k].Key
+		drafts[k].OriginKey = closureDraftKey(decision.Started, drafts[k].Key)
 	}
 	var verified []github.Issue
 	verify := func(filed []standing) error {

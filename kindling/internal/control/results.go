@@ -18,7 +18,7 @@ import (
 const draftItemSchema = `{
           "type": "object",
           "additionalProperties": false,
-          "required": ["key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks", "kindling_change"],
+          "required": ["key", "title", "body", "kind", "areas", "parent", "parent_draft", "after", "blocked_by", "blocks", "kindling_change"],
           "properties": {
             "key": {"type": "string"},
             "title": {"type": "string"},
@@ -27,7 +27,6 @@ const draftItemSchema = `{
             "areas": {"type": "array", "items": {"type": "string"}},
             "parent": {"type": "integer"},
             "parent_draft": {"type": "integer"},
-            "accepts": {"type": "boolean"},
             "after": {"type": "array", "items": {"type": "integer"}},
             "blocked_by": {"type": "array", "items": {"type": "integer"}},
             "blocks": {"type": "array", "items": {"type": "integer"}},
@@ -289,7 +288,7 @@ type implementerResult struct {
 	Need          Need   `json:"need"`
 	// Drafts is what the drafting schema adds: the designer's issues, or the
 	// follow-ups of an implementer or a fixer.
-	Drafts    []draft               `json:"drafts,omitempty"`
+	Drafts    draftSet              `json:"drafts,omitempty"`
 	Met       metClaim              `json:"met,omitzero"`
 	Decisions []roles.DecisionGroup `json:"decisions,omitzero"`
 }

@@ -86,7 +86,7 @@ func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, fai
 		Body:   body,
 		Kind:   draftTask,
 		Defect: defectFailsCheck,
-	}, 0, nil)
+	})
 	return err
 }
 

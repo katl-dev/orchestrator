@@ -116,20 +116,13 @@ doc = "Each an `area/*` label of the repository that the work touches; empty whe
 name = "parent"
 type = "Issue reference"
 optional = true
-doc = "An open epic this issue goes under. Null puts it under the default parent the orchestrator chooses, or under `parent_draft`."
+doc = "An open epic this issue goes under. Null puts it under the default parent the orchestrator chooses, or under `parent_draft`. Count open and closed direct children toward the limit of 100. Group larger deliverables into child epics while there is room."
 
 [[group.follow_up]]
 name = "parent_draft"
 type = "Line"
 optional = true
 doc = "The key of an earlier follow-up in this list, of kind epic, that this one goes under. Never set together with `parent`; null when `parent` is set or the parent is not a follow-up."
-
-[[group.follow_up]]
-name = "accepts"
-type = "Choice"
-values = ["yes", "no"]
-when = { kind = ["task"] }
-doc = "yes: this task is its parent epic's acceptance task, the one whose change shows the epic's Done-when, and it waits on the epic's other issues. Each epic among the follow-ups has exactly one. no: any other task."
 
 [[group.follow_up]]
 name = "after"

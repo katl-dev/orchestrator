@@ -336,15 +336,14 @@ func TestFollowUpSchema(t *testing.T) {
 	_, root := orderedProperties(t, readSchema(t, loadRole(t, "implementer").Schema()).Properties)
 	items := readSchema(t, readSchema(t, root["follow_ups"]).Items)
 	keys, properties := orderedProperties(t, items.Properties)
-	want := []string{"key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks", "workflow"}
+	want := []string{"key", "title", "body", "kind", "areas", "parent", "parent_draft", "after", "blocked_by", "blocks", "workflow"}
 	if !slices.Equal(keys, want) {
 		t.Fatalf("follow-up properties = %v, want %v", keys, want)
 	}
 	for name, fragment := range map[string]string{
-		"accepts": "Null unless kind is task.",
-		"parent":  "It may be null.",
-		"blocks":  "Never null: an empty list when there is none.",
-		"key":     "64",
+		"parent": "It may be null.",
+		"blocks": "Never null: an empty list when there is none.",
+		"key":    "64",
 	} {
 		if description := readSchema(t, properties[name]).Description; !strings.Contains(description, fragment) {
 			t.Errorf("%s description %q omits %q", name, description, fragment)

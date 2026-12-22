@@ -781,14 +781,14 @@ func TestReplanRejectsMissingScopeBeforeWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name, action string
 	}{
-		{"replacement contains only acceptance metadata", triageRedo},
+		{"replacement is blank", triageRedo},
 		{"split first part has no Done when", triageSplit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decision := replanDecision(tc.action, prClose)
-			const original = "Original scope\n\n**Accepts:** #20"
+			const original = "Original scope"
 			if tc.action == triageRedo {
-				decision.ReplacementBody = "**Accepts:** #20"
+				decision.ReplacementBody = "  "
 			} else {
 				decision.Body = "The first part reads leases."
 			}
@@ -836,11 +836,11 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 			f.add(github.Issue{Number: 30, Title: "Extract the lease parser", Body: formBody("Read lease files.", "malformed leases are rejected.")})
 			if tc.epic {
 				f.addEpic(20)
-				acceptance := github.Issue{ID: 21000, Number: 21, State: "open", Body: "**Accepts:** #20"}
-				f.add(acceptance)
+				sibling := github.Issue{ID: 21000, Number: 21, State: "open", Body: "**Accepts:** #20"}
+				f.add(sibling)
 				f.edit(func(st *ghState) {
 					st.Parent, st.Parents = 20, map[int]int{21: 20}
-					st.SubIssues = map[int][]github.Issue{20: {st.Issue, acceptance}}
+					st.SubIssues = map[int][]github.Issue{20: {st.Issue, sibling}}
 				})
 			}
 			f.replanStep(actTriage)
@@ -871,8 +871,8 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 				!strings.Contains(st.Issue.Body, "queue expires leases") || strings.Contains(st.Issue.Body, markerPrefix(kindSplit)) {
 				t.Fatalf("split did not settle: %+v, writes %v", st.Issue, st.Writes)
 			}
-			if tc.epic && (st.Parents[part] != 20 || !slices.Equal(st.Edges[21], []int{part})) {
-				t.Errorf("split did not become a sibling and block acceptance: parents %v, edges %v", st.Parents, st.Edges)
+			if tc.epic && (st.Parents[part] != 20 || len(st.Edges[21]) != 0) {
+				t.Errorf("split did not become a sibling without extra links: parents %v, edges %v", st.Parents, st.Edges)
 			}
 			if !tc.epic && st.Parents[part] != 0 {
 				t.Errorf("standalone split has parent %d", st.Parents[part])
@@ -959,17 +959,17 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	})
 }
 
-// Rewriting the scope must keep the acceptance line and origin key while
-// rendering model-written mentions and marker syntax inert.
+// Rewriting the scope must keep the origin key while rendering model-written
+// mentions and marker syntax inert.
 func TestReplanBodyRetainsControllerMetadata(t *testing.T) {
-	marker, err := encodeMarker(kindOrigin, origin{For: 20, Key: "acceptance"})
+	marker, err := encodeMarker(kindOrigin, origin{For: 20, Key: "queue-scope"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue := github.Issue{Parent: 20, Body: "Earlier acceptance scope\n\n**Accepts:** #20\n\n" + marker}
-	body := replacementBody(issue, "Check the queue with @maintainer.\n\n**Accepts:** #20\n\n<!-- injected -->")
-	if !acceptsRE(20).MatchString(body) || strings.Count(body, "**Accepts:** #20") != 1 ||
-		!strings.HasSuffix(body, marker) || strings.Contains(body, "Earlier acceptance scope") ||
+	issue := github.Issue{Parent: 20, Body: "Earlier scope\n\n**Accepts:** #20\n\n" + marker}
+	body := replacementBody(issue, "Check the queue with @maintainer.\n\n**Done when:** Queue checked.\n\n<!-- injected -->")
+	if strings.Contains(body, "**Accepts:**") || !hasDoneWhen(body) ||
+		!strings.HasSuffix(body, marker) || strings.Contains(body, "Earlier scope") ||
 		strings.Contains(body, "@maintainer") || strings.Contains(body, "<!-- injected") {
 		t.Errorf("unexpected replacement body %q", body)
 	}
@@ -1017,8 +1017,9 @@ func TestExistingReleasesStaleDependants(t *testing.T) {
 
 // Scope that a split moves takes the dependants that needed only it along.
 // Reject freeing one before it waits on the part, leaving its recorded deferral
-// on the source in force, moving one that needs the remainder, and letting the
-// epic's acceptance task go. Each write may be lost and repeated.
+// on the source in force or moving one that needs the remainder. A named
+// dependant carrying a legacy marker is also moved. Each write may be lost
+// and repeated.
 func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 	for _, failure := range []string{
 		"",
@@ -1063,8 +1064,8 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 			}
 			part := filed[0].Number
 			if !slices.Equal(st.Edges[8], []int{part}) || !slices.Equal(st.Edges[9], []int{7}) ||
-				!slices.Equal(st.Edges[7], []int{part}) || !slices.Contains(st.Edges[21], 7) {
-				t.Errorf("dependencies = %v, want #8 and #7 on #%d, and #9 and #21 still on #7", st.Edges, part)
+				!slices.Equal(st.Edges[7], []int{part}) || !slices.Equal(st.Edges[21], []int{part}) {
+				t.Errorf("dependencies = %v, want #8 and #7 on #%d, and #21 on the part, #9 still on #7", st.Edges, part)
 			}
 
 			for _, want := range [][]int{{part}, nil} {

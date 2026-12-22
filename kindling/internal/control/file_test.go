@@ -146,7 +146,7 @@ func TestFiledUnderNamedParent(t *testing.T) {
 	f.edit(func(st *ghState) { st.Parent = 30 })
 	epic := draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
 	second, third := leaseDraft(), tableDraft()
-	second.ParentDraft, second.Accepts, third.Parent = 1, true, 20
+	second.ParentDraft, third.Parent = 1, 20
 
 	got := f.mustFile(epic, second, third)
 
@@ -949,7 +949,7 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 	}
 }
 
-// A refusal after placing a new epic and its acceptance task keeps both
+// A refusal after placing a new epic and its child task keeps both
 // excluded while the source's filing hold stands. Reject either immediate
 // retirement or permanent exclusion after a maintainer releases the hold.
 func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
@@ -959,7 +959,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	mergedDesign(f, a)
 	f.addEpic(20)
 	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
-	d := accepting(leaseDraft())
+	d := underEpic(leaseDraft())
 	d.BlockedBy, d.Blocks = []int{8}, []int{8}
 	f.postDrafts(a.Started, schedulerEpic(), d)
 	f.edit(func(st *ghState) {
@@ -1138,36 +1138,25 @@ func schedulerEpic() draft {
 	return draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: 20, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
 }
 
-// accepting makes d the acceptance task of the first draft, an epic.
-func accepting(d draft) draft {
-	d.ParentDraft, d.Accepts = 1, true
+// underEpic places d under the first draft, an epic.
+func underEpic(d draft) draft {
+	d.ParentDraft = 1
 	return d
 }
 
-// An epic filed without a Done-when or an acceptance task would be reported as
-// broken by the epic pass the moment it was filed, and an accepts flag with no
-// epic to accept has no line to write. Each is refused with no write.
-func TestEpicDraftNeedsDoneWhenAndAcceptance(t *testing.T) {
+// An epic without an observable outcome must be refused before any write.
+func TestEpicDraftNeedsDoneWhen(t *testing.T) {
 	noDoneWhen := schedulerEpic()
 	noDoneWhen.Body = "Rewrite the scheduler so every slot is accounted for."
 	emptyDoneWhen := schedulerEpic()
 	emptyDoneWhen.Body = "**Done when:**\n**Design:** docs/design/issues.md"
-	onDesign := accepting(tableDraft())
-	onDesign.Kind = draftDesign
-	noParent := leaseDraft()
-	noParent.Accepts = true
-	second := accepting(budgetDraft())
 
 	for name, tt := range map[string]struct {
 		drafts []draft
 		want   string
 	}{
-		"no done when":           {[]draft{noDoneWhen, accepting(leaseDraft())}, "Done when"},
-		"empty done when":        {[]draft{emptyDoneWhen, accepting(leaseDraft())}, "Done when"},
-		"no acceptance task":     {[]draft{schedulerEpic(), leaseDraft()}, "acceptance task"},
-		"two acceptance tasks":   {[]draft{schedulerEpic(), accepting(leaseDraft()), second}, "already has an acceptance task"},
-		"accepts on a design":    {[]draft{schedulerEpic(), onDesign}, "only a task"},
-		"accepts without parent": {[]draft{noParent}, "needs a parent"},
+		"no done when":    {[]draft{noDoneWhen}, "Done when"},
+		"empty done when": {[]draft{emptyDoneWhen}, "Done when"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
@@ -1191,7 +1180,7 @@ func TestEpicDraftHeadingDoneWhen(t *testing.T) {
 	f.addEpic(20)
 	epic := schedulerEpic()
 	epic.Body = "Rewrite the scheduler.\n\n## Done when\n\n- Every slot is accounted for."
-	f.mustFile(epic, accepting(leaseDraft()))
+	f.mustFile(epic)
 }
 
 func TestDoneWhenRendering(t *testing.T) {
@@ -1200,76 +1189,37 @@ func TestDoneWhenRendering(t *testing.T) {
 	}
 }
 
-// The designer cannot know the number of an epic filed in the same batch, so
-// the line carries the number the epic was filed under: an implementation that
-// writes the draft's position or the outer epic's number fails here.
-func TestAcceptanceLineNamesTheFiledEpic(t *testing.T) {
-	f := newFiling(t)
-	f.addEpic(41)
-	epic := schedulerEpic()
-	epic.Parent = 41
-
-	got := f.mustFile(epic, accepting(leaseDraft()))
-
-	e, a := got[0].Issue.Number, got[1].Issue.Number
-	body := f.state().view(a).Body
-	if !acceptsRE(e).MatchString(body) {
-		t.Errorf("acceptance task body does not accept #%d:\n%s", e, body)
-	}
-	if acceptsRE(41).MatchString(body) || acceptsRE(1).MatchString(body) {
-		t.Errorf("acceptance task body accepts another epic:\n%s", body)
-	}
-	if line, note := strings.Index(body, "**Accepts:**"), strings.Index(body, note); line > note {
-		t.Errorf("the Accepts line follows the note:\n%s", body)
-	}
-	if o, err := f.s.originOf(f.state().view(a)); err != nil || o == nil || o.Key != "lease-parser" {
-		t.Errorf("origin %+v, %v; want the marker kept", o, err)
-	}
-}
-
-// Every draft filed under an epic blocks that epic's acceptance task, found by
-// its Accepts line. Wrong implementations: linking by sibling rather than by
-// the line, taking the task that accepts another epic, and linking only the
-// drafts of the batch that filed the epic. A repeated pass adds nothing.
-func TestDraftsUnderAnEpicBlockItsAcceptanceTask(t *testing.T) {
+// Membership alone must create no dependency, including in an epic whose
+// former acceptance task has not been retired by the operator yet.
+func TestLaterFilingLinksOnlyExplicitDependencies(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(40)
-	f.addEpic(41)
-	accepts := func(n, epic int) github.Issue {
-		return github.Issue{ID: int64(n) * 1000, Number: n, State: "open", User: github.User{Login: "me"}, Body: fmt.Sprintf("Show it.\n\n**Accepts:** #%d\n", epic)}
-	}
-	own, other := accepts(45, 40), accepts(44, 41)
-	f.add(own)
-	f.add(other)
+	legacy := github.Issue{Number: 41, ID: 41000, State: "open", Body: "Show the result.\n\n**Accepts:** #40"}
+	f.add(legacy)
+	f.add(github.Issue{Number: 42, Title: "Needs the parser"})
 	f.edit(func(st *ghState) {
 		st.Parent = 40
-		st.SubIssues = map[int][]github.Issue{40: {other, own}}
+		st.Parents = map[int]int{41: 40}
+		st.SubIssues = map[int][]github.Issue{40: {legacy}}
 	})
-	elsewhere := budgetDraft()
-	elsewhere.Parent = 41
-
-	got := f.mustFile(leaseDraft(), tableDraft(), elsewhere)
-
-	tasks := []int{got[0].Issue.Number, got[1].Issue.Number}
-	check := func() {
-		t.Helper()
-		st := f.state()
-		if edges := slices.Sorted(slices.Values(st.Edges[45])); !slices.Equal(edges, tasks) {
-			t.Errorf("#45 blocked by %v, want %v", edges, tasks)
-		}
-		for waiting, blockers := range st.Edges {
-			if waiting != 45 {
-				t.Errorf("#%d blocked by %v, want no link but #45's", waiting, blockers)
-			}
-		}
+	d := leaseDraft()
+	d.Blocks = []int{42}
+	first := f.mustFile(d)[0].Issue.Number
+	writes := len(f.state().Writes)
+	f.mustFile(d)
+	st := f.state()
+	if f.parentOf(first) != 40 || len(st.Edges) != 1 || !slices.Equal(st.Edges[42], []int{first}) {
+		t.Errorf("unexpected placement or dependency links: parents %v, edges %v", st.Parents, st.Edges)
 	}
-	check()
-
-	f.mustFile(leaseDraft(), tableDraft(), elsewhere)
-
-	check()
-	if n := f.writes("POST issues/45/dependencies/blocked_by"); n != 2 {
-		t.Errorf("%d links written to #45 after a repeated pass, want 2", n)
+	body := st.view(first).Body
+	if strings.Contains(body, "**Accepts:**") || !hasDoneWhen(body) {
+		t.Errorf("unexpected filed body: %s", body)
+	}
+	if o, err := f.s.originOf(st.view(first)); err != nil || o == nil || o.Key != d.Key {
+		t.Errorf("origin %+v, %v; want the draft marker", o, err)
+	}
+	if len(st.Writes) != writes {
+		t.Errorf("repeated filing wrote %v", st.Writes[writes:])
 	}
 }
 
@@ -1397,19 +1347,19 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 			want:   []string{labelTask, "kindling"},
 		},
 		{
-			// Reject p0 from any nonempty blocks list or from ignoring REST parents.
-			name: "only an acceptance task", kindling: true, blocks: []int{acceptance},
-			option: "p1",
+			// Legacy markers must not exempt explicit dependants.
+			name: "legacy acceptance marker", kindling: true, blocks: []int{acceptance},
+			option: "p0",
 			want:   []string{labelTask, "kindling"},
 		},
 		{
-			// Reject an acceptance task cancelling p0 when another issue is blocked.
+			// Multiple explicit dependants also raise priority.
 			name: "acceptance task and ordinary issue", kindling: true, blocks: []int{acceptance, ordinary},
 			option: "p0",
 			want:   []string{labelTask, "kindling"},
 		},
 		{
-			// Reject treating any Accepts line as an acceptance task.
+			// A marker naming a different epic also leaves priority unchanged.
 			name: "Accepts names a different epic", kindling: true, blocks: []int{wrongEpic},
 			option: "p0",
 			want:   []string{labelTask, "kindling"},

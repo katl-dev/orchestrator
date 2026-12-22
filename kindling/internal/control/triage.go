@@ -419,9 +419,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 }
 
 // releasable returns the open dependants of source among the named issues. One
-// released by an earlier pass no longer waits on source and is left out. The
-// acceptance task of source's epic waits on every sub-issue, so it is never
-// released.
+// released by an earlier pass no longer waits on source and is left out.
 func (s *Kindling) releasable(ctx context.Context, source github.Issue, named []int) ([]github.Issue, error) {
 	if len(named) == 0 {
 		return nil, nil
@@ -430,9 +428,8 @@ func (s *Kindling) releasable(ctx context.Context, source github.Issue, named []
 	if err != nil {
 		return nil, err
 	}
-	accepts := acceptsRE(source.Parent)
 	return slices.DeleteFunc(dependants, func(d github.Issue) bool {
-		return !slices.Contains(named, d.Number) || accepts.MatchString(d.Body)
+		return !slices.Contains(named, d.Number)
 	}), nil
 }
 
@@ -473,7 +470,7 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt
 	if o.authorRole() != config.RoleImplementer || target == nil {
 		return refusal("Only an implementer issue can be replanned from recorded evidence.")
 	}
-	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || replacementScope(o.issue.Parent, t.ReplacementBody) == "" {
+	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || replacementScope(t.ReplacementBody) == "" {
 		return refusal("Replanning requires a reason, guidance and a complete replacement issue body.")
 	}
 	if t.Action == triageChange && (!o.readablePlan() || target.PlanStarted.IsZero() || !target.PlanStarted.Equal(o.plan.Started)) {
@@ -546,23 +543,12 @@ func (s *Kindling) checkStackBase(ctx context.Context, n, pr int) error {
 	return nil
 }
 
-func replacementScope(parent int, text string) string {
-	accepts := acceptsRE(parent)
-	var lines []string
-	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
-		// Acceptance is controller-owned, including when copied into the result.
-		if !accepts.MatchString(line) {
-			lines = append(lines, line)
-		}
-	}
-	return strings.TrimSpace(neutralise(strings.Join(lines, "\n")))
+func replacementScope(text string) string {
+	return strings.TrimSpace(neutralise(text))
 }
 
 func replacementBody(issue github.Issue, text string) string {
-	body := replacementScope(issue.Parent, text)
-	if line := acceptsRE(issue.Parent).FindString(issue.Body); line != "" {
-		body += "\n\n" + line
-	}
+	body := replacementScope(text)
 	for _, marker := range markerRE.FindAllStringSubmatch(issue.Body, -1) {
 		if marker[1] == kindOrigin || marker[1] == kindSplit || marker[1] == kindClosingPending {
 			body += "\n\n" + marker[0]

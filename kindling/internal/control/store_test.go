@@ -254,7 +254,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 
 // Rejects a format bump that strands older stores or rewrites their documents.
 func TestStoreUpgradesOlderFormats(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4, 5} {
+	for _, old := range []int{1, 2, 3, 4, 5, 6} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			testStoreUpgrade(t, old)
 		})
@@ -309,7 +309,7 @@ func testStoreUpgrade(t *testing.T, old int) {
 
 // Checking ownership only after committing the upgrade strands the old store.
 func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4, 5} {
+	for _, old := range []int{1, 2, 3, 4, 5, 6} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			s, document := olderTestStore(t, old)
 			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)
@@ -630,7 +630,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	}
 	followUp := draft{
 		Key: "verify-restart", Title: "Verify restart", Body: "Restart after import.", Kind: "task",
-		Areas: []string{"area/control-plane"}, Parent: 41, ParentDraft: 1, Accepts: true,
+		Areas: []string{"area/control-plane"}, Parent: 41, ParentDraft: 1,
 		After: []int{1}, BlockedBy: []int{45}, Blocks: []int{46}, KindlingChange: true,
 	}
 	tokens := agent.Usage{Model: "model", Input: 20, Output: 8, CacheRead: 6, CacheWrite: 4}
@@ -928,6 +928,74 @@ func TestStoreOrdersFilingAndEpicClaims(t *testing.T) {
 	m, err := s.membership()
 	if _, joined := m.joined[100]; err != nil || !joined {
 		t.Fatalf("verified created epic not joined: %v, %v", m.joined, err)
+	}
+}
+
+// Reject leaving reservations for a wholly retired filing, or keeping a
+// closure's parent reserved when its old account needs reassessment.
+func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
+	s := newIssueStore(t.TempDir())
+	t.Cleanup(func() { _ = s.close() })
+	if _, _, err := s.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	const retired = `{"key":"old-acceptance","kind":"task","parent":20,"accepts":true}`
+	const survivor = `{"key":"other-work","kind":"task","body":"Work.\n\n**Done when:** Done."}`
+	doc := map[string]any{
+		"ledger": Ledger{Attempts: []Attempt{{Started: started}}},
+		"drafts": []map[string]any{{"value": map[string]any{
+			"started": started, "drafts": json.RawMessage("[" + retired + "]"),
+		}}},
+		"closure_assessments": []map[string]any{{
+			"display": display{Marker: keyMarker(kindClosure, timeKey(started))},
+			"value": map[string]any{
+				"verdict": closureClose, "reason": "Transfer work",
+				"account": []requirementDisposition{
+					{Quote: "First requirement", Disposition: "draft", Draft: "old-acceptance"},
+					{Quote: "Second requirement", Disposition: "draft", Draft: "other-work"},
+				},
+				"drafts": json.RawMessage("[" + retired + "," + survivor + "]"),
+			},
+		}},
+	}
+	if _, err := s.db.Exec("INSERT INTO issues(number, document) VALUES(7, ?)", marshal(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	oldAuthor := filingBatch{source: 70, home: 7, key: "old-acceptance"}
+	oldKey, keptKey := closureDraftKey(started, "old-acceptance"), closureDraftKey(started, "other-work")
+	oldClosure := filingBatch{source: 7, home: 7, key: oldKey + "," + keptKey}
+	if err := s.registerFiling(oldAuthor, []filingEndpoint{{number: 20, epic: true}, {key: "old-acceptance"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.registerFiling(oldClosure, []filingEndpoint{{number: 21, epic: true}, {key: oldKey}, {key: keptKey, number: 100}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("PRAGMA user_version = 6"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.load(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := loaded.draftsFor(started); d == nil || len(d.Drafts) != 0 {
+		t.Fatalf("retired-only draft set = %+v", d)
+	}
+	assessment := loaded.ClosureAssessments[0].Value
+	if len(assessment.Drafts) != 1 || !isRefusal(assessment.validate(github.Issue{Body: "First requirement. Second requirement."})) {
+		t.Fatalf("obsolete closure account could still be applied: %+v", assessment)
+	}
+	for _, n := range []int{7, 20, 21} {
+		if pending, err := s.pendingFiling(n); err != nil || pending {
+			t.Errorf("#%d remains reserved: %t, %v", n, pending, err)
+		}
+	}
+	current := filingBatch{source: 7, home: 7, key: keptKey}
+	if bindings, err := s.filingBindings(current); err != nil || bindings[keptKey] != 100 {
+		t.Errorf("surviving closure binding = %v, %v", bindings, err)
 	}
 }
 

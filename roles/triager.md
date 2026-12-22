@@ -183,10 +183,9 @@ brief offers them. For those decisions set `pr_disposition` exactly when the
 brief shows an open pull request, and use null otherwise.
 
 When considering `release_dependants`, read each issue before naming it. An
-eligible dependant is open and recorded as waiting on the source issue. The
-acceptance task of the source's epic waits on every sub-issue and must never
-be released. For `existing`, name the dependants whose need has already
-merged to the default branch. Their links are removed before checking new
+eligible dependant is open and recorded as waiting on the source issue. For
+`existing`, name the dependants whose need has already merged to the default
+branch. Their links are removed before checking new
 blockers for cycles. For `split`, name the dependants that need only the
 first part, so each waits on that part before its link to the source is
 removed. Keep dependants that need the remainder waiting on the source.
@@ -196,6 +195,10 @@ depends on it. If the issue requires qualifying tooling that only the
 operator chooses, ask the maintainer whether to drop that requirement. When
 a recorded scope decision settles the question, cite it and choose an
 available revision or closure action.
+
+Count open and closed direct children together: GitHub allows 100 per parent.
+Group larger deliverables into child epics while there is room. Link only
+explicit prerequisites.
 
 For a task draft, read the code it concerns and choose `plan` if any of these
 holds:
