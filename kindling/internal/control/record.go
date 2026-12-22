@@ -799,6 +799,22 @@ func (l Ledger) heldBlockers() []int {
 	})
 }
 
+// recordedPrerequisites retains prerequisite evidence across later grants,
+// including a diagnosis retry with no blockers of its own.
+func (l Ledger) recordedPrerequisites() []int {
+	var prerequisites []int
+	for _, a := range l.sinceRelease() {
+		if a.Outcome != outcomeDeferred && a.Outcome != outcomeLinked {
+			continue
+		}
+		blockers := slices.DeleteFunc(a.recordedBlockers(), func(n int) bool {
+			return slices.Contains(a.ReleasedBlockers, n)
+		})
+		prerequisites = mergeBlockers(slices.Concat(prerequisites, blockers))
+	}
+	return prerequisites
+}
+
 // deferral returns the last deferral still waiting for an author and the
 // triager's or diagnoser's decision that led to it, when the ledger holds it.
 // A replan or a closure as met supersedes earlier guidance for the planner.

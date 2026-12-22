@@ -130,16 +130,22 @@ func (l Ledger) awaitsDiagnosedFix() bool {
 	return d != nil && d.Outcome == outcomeDone
 }
 
-// awaitsDiagnosedReview keeps the recovery review pending through attempts
-// on the same head and plan that produced no full review verdict. The harness
-// failure limit still bounds retries.
+// awaitsDiagnosedReview keeps the recovery review pending through mechanical
+// rebase attempts (even failed ones), risk judgments of rewritten heads, and
+// attempts on the same head or its rewrite in the same plan that produced no
+// full review verdict. The harness failure limit still bounds retries.
 func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 	current := l.current()
 	for _, a := range current {
 		if a.class().operatorStopped {
 			continue
 		}
-		if a.Head != head || !a.PlanStarted.Equal(planStarted) {
+		if a.Role == roleKindling && a.Outcome == outcomeRebased ||
+			a.Role == config.RoleResolver || a.Role == config.RoleFixer ||
+			a.Role == config.RoleRiskJudge && l.rebasedTo(a.Head) {
+			continue
+		}
+		if (a.Head != head && !l.rewriteOf(head, a.Head)) || !a.PlanStarted.Equal(planStarted) {
 			return false
 		}
 		// A recheck decides nothing about the rejection and never ends the

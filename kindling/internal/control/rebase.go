@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,6 +53,16 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			}
 			if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
 				return err
+			}
+			// The replay starts on the default branch, so the author's brief
+			// names prerequisites present in that checkout.
+			if phase.Escalated {
+				o.prerequisites = slices.Clone(o.prerequisites)
+				for i := range o.prerequisites {
+					if o.prerequisites[i].inHead, err = s.ws.contains(ctx, s.ws.mirror(), base, o.prerequisites[i].commit); err != nil {
+						return err
+					}
+				}
 			}
 			if brief, err = s.conflictBrief(ctx, o, conflicted, phase.Escalated); err != nil {
 				return err
@@ -232,7 +243,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	// Record the rebase before carrying the review. A stop between the two
 	// leaves the author known and the review can be redone.
 	s.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !clean, "checks_passed", passed)
-	if !clean || head != rebased || o.review == nil || o.review.Head != from {
+	if o.rereview || !clean || head != rebased || o.review == nil || o.review.Head != from {
 		return nil
 	}
 	return s.carryReview(ctx, n, o.pr.Number, *o.review, head, "kindling rebased it onto the base without conflicts.")

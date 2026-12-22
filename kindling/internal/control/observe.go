@@ -304,6 +304,32 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			return o, err
 		}
 		base := s.defaultRef()
+		if !o.spike() {
+			for _, n := range o.ledger.recordedPrerequisites() {
+				if slices.Contains(o.blockedBy, n) {
+					continue
+				}
+				commit, err := s.mergedBlockerCommit(ctx, n)
+				if err != nil {
+					return o, err
+				}
+				if commit == "" || !s.ws.hasCommit(ctx, commit) {
+					continue
+				}
+				onDefault, err := s.ws.contains(ctx, s.ws.mirror(), base, commit)
+				if err != nil {
+					return o, err
+				}
+				if !onDefault {
+					continue
+				}
+				inHead, err := s.ws.contains(ctx, s.ws.mirror(), pr.Head.SHA, commit)
+				if err != nil {
+					return o, err
+				}
+				o.prerequisites = append(o.prerequisites, mergedPrerequisite{issue: n, commit: commit, inHead: inHead})
+			}
+		}
 		// Without paths, git diff would list every changed file.
 		if len(s.config().Self.Paths) > 0 {
 			if o.own, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
@@ -334,7 +360,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				if o.risk.risky() && !r.Risky {
 					continue
 				}
-				if !o.rereview && r.Head == pr.Head.SHA && r.Verdict != outcomeApprove &&
+				if !o.rereview && (r.Head == pr.Head.SHA || o.ledger.rewriteOf(pr.Head.SHA, r.Head)) && r.Verdict != outcomeApprove &&
 					o.ledger.awaitsDiagnosedReview(pr.Head.SHA, o.planScope()) {
 					o.rereview = true
 					continue
@@ -515,6 +541,22 @@ func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string,
 		}
 	}
 	return merges, nil
+}
+
+// mergedBlockerCommit identifies a closed prerequisite's merge through its
+// kindling branch.
+func (s *Kindling) mergedBlockerCommit(ctx context.Context, n int) (string, error) {
+	v, err := s.gh.Observe(ctx, n, branchName(n))
+	if github.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if v.Issue.State != "closed" || v.PR == nil || !v.PR.Merged {
+		return "", nil
+	}
+	return v.PR.MergeCommitSHA, nil
 }
 
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {

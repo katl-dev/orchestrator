@@ -1,14 +1,331 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+const prerequisiteFinding = "The design decision is needed to settle this behaviour."
+
+// Recover the union of links and deferrals in the current release window,
+// including when a later diagnosis granted a retry without blockers.
+func TestRecordedPrerequisites(t *testing.T) {
+	l := Ledger{Attempts: []Attempt{
+		{Outcome: outcomeDeferred, Blocker: 30},
+		{Outcome: outcomeReleased},
+		{Outcome: outcomeLinked, Blockers: []int{31, 32}, ReleasedBlockers: []int{32}},
+		{Outcome: outcomeDeferred, Blocker: 31, Blockers: []int{33}},
+		{Outcome: outcomeReplanned, Blockers: []int{34}},
+		{Outcome: outcomeLinked, Blockers: []int{35}},
+		{Outcome: outcomeDeferred},
+	}}
+	if got := l.recordedPrerequisites(); !slices.Equal(got, []int{31, 33, 35}) {
+		t.Fatalf("recorded prerequisites = %v, want [31 33 35]", got)
+	}
+}
+
+func rejectedPrerequisite(t *testing.T, results []string, scripts ...string) (*fixture, *scriptedReviewer, string) {
+	t.Helper()
+	f, h := replanFixture(t, results, scripts...)
+	head := f.approvedPR(func(dir string) {
+		write(t, "old-pr.txt")(dir)
+		write(t, "a.txt")(dir)
+	})
+	f.clearReviews()
+	f.seedReview(Review{
+		Head: head, Verdict: outcomeChanges, Profile: "two/d/low",
+		Findings: []Finding{{Severity: severityBlocking, Body: prerequisiteFinding}},
+	})
+	f.record(doneRow(config.RoleImplementer, withHead(head), withProfile("two/c/low")),
+		reviewRow(config.RoleReviewer, outcomeChanges, head))
+	f.add(github.Issue{
+		Number: 41, Title: "Settle the design", Body: "Decide the behaviour.",
+		Labels: []github.Label{{Name: f.s.config().Issues.DesignLabel}},
+	})
+	return f, h, head
+}
+
+func deferOnDesign(t *testing.T, f *fixture, head string) {
+	t.Helper()
+	stop := stoppedRow(config.RoleImplementer, Need{Kind: needDesign, Summary: "The design needs a decision", What: prerequisiteFinding}, withHead(head))
+	f.record(append(f.ledger(), stop)...)
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actWait)
+}
+
+func mergePrerequisite(f *fixture, files map[string]string) string {
+	f.t.Helper()
+	head := f.repo.commit(branchName(41), files, "settle the design")
+	f.repo.run(f.repo.origin, "merge", "--squash", branchName(41))
+	f.repo.run(f.repo.origin, "commit", "-m", "merge design")
+	merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.edit(func(st *ghState) {
+		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+		pr := openPR(head, false)
+		pr.Number, pr.Head.Ref, pr.State = 81, branchName(41), "closed"
+		pr.Merged, pr.MergeCommitSHA = true, merged
+		st.OtherPRs = append(st.OtherPRs, *pr)
+	})
+	return merged
+}
+
+func designDeferralResult(t *testing.T) string {
+	return marshal(t, Triage{Action: triageExisting, Reason: "The design settles the finding.", BlockedBy: []int{41}})
+}
+
+// Reject sending the author back to the stale reviewed head or spending a
+// fresh review before the author can answer the outstanding findings.
+func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
+	f, h, head := rejectedPrerequisite(t, []string{designDeferralResult(t), replanDelivery},
+		"", "test -f old-pr.txt; test -f design.md; touch answer.txt")
+	deferOnDesign(t, f, head)
+	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
+	f.replanStep(actRebase)
+	f.replanStep(actImplement)
+	if len(h.specs) != 2 || f.document().Ledger.spentAttempts(config.RoleImplementer) != 3 {
+		t.Fatalf("unexpected attempts: %q, %d launches", f.outcomes(), len(h.specs))
+	}
+	briefHas(t, h.specs[1].Brief, []string{prerequisiteFinding, "#41 closed", merged, "## Review findings"}, nil)
+	final := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	f.repo.run(f.repo.origin, "merge-base", "--is-ancestor", merged, final)
+	f.repo.run(f.repo.origin, "show", final+":answer.txt")
+	assertNotHeld(t, f)
+	assertNoStatements(t, f)
+}
+
+// A retry granted by diagnosis must survive restart and the rebase, and get
+// a full review on the new head instead of carrying the erroneous rejection.
+func TestDiagnosedResumeWithMergedPrerequisite(t *testing.T) {
+	for _, variant := range []string{"clean", "failed fixer", "risk judge"} {
+		t.Run(variant, func(t *testing.T) {
+			testDiagnosedResumeWithMergedPrerequisite(t, variant)
+		})
+	}
+}
+
+func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
+	t.Helper()
+	raw := reviewResultJSON(outcomeApprove)
+	results := []string{designDeferralResult(t), marshal(t, Triage{
+		Action: triageRetry, Reason: "Read the now-merged decision.",
+	})}
+	scripts := []string{"", ""}
+	switch variant {
+	case "failed fixer":
+		results = append(results, marshal(t, implementerResult{Status: outcomeStopped, Need: Need{
+			Kind: needDesign, Summary: "Needs judgment", What: "The combined change fails checks.", Why: "The fixer cannot settle it.",
+		}}))
+		scripts = append(scripts, "")
+	case "risk judge":
+		results = append(results, ordinaryVerdict)
+		scripts = append(scripts, "test -f design.md")
+	}
+	results = append(results, raw, confirmReview(raw))
+	scripts = append(scripts, "test -f old-pr.txt; test -f design.md")
+	f, h, head := rejectedPrerequisite(t, results, scripts...)
+	rejection := f.postedReviews()[0]
+	f.clearReviews()
+	f.seedReview(Review{Head: head, Verdict: outcomeApprove, Profile: "two/d/low", Summary: "Earlier approval"})
+	f.seedReview(rejection)
+	deferOnDesign(t, f, head)
+	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
+	// The previous build sent the author to the stale head. Reproduce that
+	// stop and the completed triage that sends it to diagnosis.
+	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer,
+		Need{Kind: needDesign, Summary: "Still missing the decision", What: prerequisiteFinding}, withHead(head)),
+		triageRow(Triage{Action: triageMaintainer, Reason: "The author still cannot see the design."}))...)
+	f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.replanStep(actEscalate) // diagnosis precedes the hold
+	f.replanStep(actUnblock)
+	f.restartReplan()
+	switch variant {
+	case "failed fixer":
+		f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+		f.s.config().Commands.Check = []string{"false"}
+		f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+	case "risk judge":
+		f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	}
+	f.replanStep(actRebase)
+	f.restartReplan()
+	if reviews := f.postedReviews(); len(reviews) != 2 {
+		t.Fatalf("rebase carried a review during recovery: %+v", reviews)
+	}
+	if variant == "failed fixer" {
+		if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != outcomeNotMechanical {
+			t.Fatalf("fixer = %+v, want failed mechanical fix", fixer)
+		}
+	}
+	if variant == "risk judge" {
+		f.replanStep(actJudgeRisk)
+		f.restartReplan()
+	}
+	f.replanStep(actReview)
+	if len(h.specs) != len(results)-1 {
+		t.Fatalf("got %d launches, want %d including full reviewer; ledger %q", len(h.specs), len(results)-1, f.outcomes())
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 3 || reviews[2].Verdict != outcomeApprove || reviews[2].Head == head {
+		t.Fatalf("recovery reviews = %+v", reviews)
+	}
+	f.repo.run(f.repo.origin, "merge-base", "--is-ancestor", merged, reviews[2].Head)
+	assertNotHeld(t, f)
+	assertNoStatements(t, f)
+}
+
+// A resolver's rewrite requires rechecking the review. If CI fails first,
+// the author must still answer the outstanding rejection on the new head.
+func TestPrerequisiteRebaseCIFailureKeepsFindings(t *testing.T) {
+	f, h, head := rejectedPrerequisite(t, []string{
+		designDeferralResult(t),
+		marshal(t, implementerResult{Status: outcomeDone}),
+		replanDelivery,
+	}, "", "printf 'resolved\\n' > a.txt", "test -f design.md; test -f old-pr.txt; touch answer.txt")
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	deferOnDesign(t, f, head)
+	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n", "a.txt": "one\nTWO from design\nthree\n"})
+	f.replanStep(actRebase)
+	if len(f.postedReviews()) != 1 {
+		t.Fatal("resolver rewrite should not carry the review")
+	}
+	rebased := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	f.repo.run(f.repo.origin, "merge-base", "--is-ancestor", merged, rebased)
+	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+	f.replanStep(actImplement)
+	if len(h.specs) != 3 {
+		t.Fatalf("got %d launches, want triage, resolver and author", len(h.specs))
+	}
+	briefHas(t, h.specs[2].Brief, []string{"## CI failures", "## Review findings", prerequisiteFinding, "#41 closed", merged}, nil)
+	assertNotHeld(t, f)
+}
+
+// A reported merge is not a completed prerequisite unless it is reachable
+// from the default branch. Unavailable merge objects must also be ignored.
+func TestRejectedPRPrerequisiteOutsideDefaultBranch(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		t.Run(fmt.Sprintf("available=%v", available), func(t *testing.T) {
+			f, h, head := rejectedPrerequisite(t, []string{replanDelivery}, "test ! -e design.md; touch answer.txt")
+			f.record(append(f.ledger(), kindlingRow(outcomeDeferred, func(a *Attempt) { a.Blockers = []int{41} }))...)
+			base := f.repo.run(f.repo.origin, "rev-parse", "main")
+			merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
+			f.repo.run(f.repo.origin, "branch", "other", merged)
+			f.repo.run(f.repo.origin, "reset", "--hard", base)
+			f.edit(func(st *ghState) { st.OtherPRs[0].Base.Ref = "other" })
+			if !available {
+				merged = strings.Repeat("a", len(merged))
+				f.edit(func(st *ghState) { st.OtherPRs[0].MergeCommitSHA = merged })
+			}
+			o, err := f.s.observe(context.Background(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(o.prerequisites) != 0 || f.s.ws.hasCommit(context.Background(), merged) != available {
+				t.Fatalf("observed prerequisites = %+v, want none (merge available: %t)", o.prerequisites, available)
+			}
+			if next := derive(o, f.s.config().Limits); next.kind != actImplement || next.fix == nil || next.fix.head != head {
+				t.Fatalf("next = %+v, want implementation on %s", next, head)
+			}
+			f.replanStep(actImplement)
+			if len(h.specs) != 1 || f.lastAttempt(config.RoleImplementer).Outcome != outcomeDone {
+				t.Fatalf("got %d launches, ledger %q, want only author delivery", len(h.specs), f.outcomes())
+			}
+			briefHas(t, h.specs[0].Brief, []string{prerequisiteFinding}, []string{"#41 closed"})
+		})
+	}
+}
+
+// Rejected spikes retain the reviewed checkout, even after a recorded
+// prerequisite merges into the default branch.
+func TestRejectedSpikeWithMergedPrerequisite(t *testing.T) {
+	f, h, head := rejectedPrerequisite(t, []string{spikeResult(nil)},
+		"test ! -e design.md; mkdir -p docs/spikes; printf 'Evidence\\n' > docs/spikes/7-prerequisite.md")
+	f.s.config().Roles[config.RoleInvestigator] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}}
+	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.SpikeLabel})
+	})
+	f.record(doneRow(config.RoleInvestigator, withHead(head), withProfile("two/c/low")),
+		reviewRow(config.RoleReviewer, outcomeChanges, head),
+		kindlingRow(outcomeDeferred, func(a *Attempt) { a.Blockers = []int{41} }))
+	mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.spike() || len(o.prerequisites) != 0 {
+		t.Fatalf("spike = %t, prerequisites = %+v", o.spike(), o.prerequisites)
+	}
+	if next := derive(o, f.s.config().Limits); next.kind != actImplement || next.fix == nil || next.fix.head != head {
+		t.Fatalf("next = %+v, want investigation on %s", next, head)
+	}
+	f.replanStep(actImplement)
+	if len(h.specs) != 1 || f.lastAttempt(config.RoleInvestigator).Outcome != outcomeDone {
+		t.Fatalf("got %d launches, ledger %q, want only investigator delivery", len(h.specs), f.outcomes())
+	}
+	briefHas(t, h.specs[0].Brief, []string{prerequisiteFinding}, []string{"#41 closed"})
+}
+
+// Only a missing recorded merge warrants rebasing a rejected head first.
+func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
+	for _, recorded := range []bool{false, true} {
+		t.Run(fmt.Sprint(recorded), func(t *testing.T) {
+			f, _, head := rejectedPrerequisite(t, nil)
+			merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
+			if recorded {
+				// Move the branch onto the design merge and review that head.
+				f.repo.run(f.repo.origin, "checkout", branchName(7))
+				f.repo.run(f.repo.origin, "rebase", "main")
+				head = f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+				f.repo.run(f.repo.origin, "checkout", "main")
+				f.clearReviews()
+				f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "two/d/low"})
+				f.record(append(f.ledger(), kindlingRow(outcomeDeferred, func(a *Attempt) { a.Blockers = []int{41} }),
+					reviewRow(config.RoleReviewer, outcomeChanges, head))...)
+			}
+			f.repo.commit("main", map[string]string{"unrelated.txt": "later\n"}, "unrelated merge")
+			next := f.next()
+			if next.kind != actImplement || next.fix == nil || next.fix.head != head {
+				t.Fatalf("after %s, next = %+v, want implementation on %s", merged, next, head)
+			}
+		})
+	}
+}
+
+// A conflict the resolver cannot settle goes to the author with the review,
+// and the completed prerequisite is in the replayed checkout.
+func TestPrerequisiteRebaseConflictKeepsFindings(t *testing.T) {
+	f, h, head := rejectedPrerequisite(t, []string{
+		designDeferralResult(t),
+		marshal(t, implementerResult{Status: outcomeStopped, Need: Need{
+			Kind: needDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+		}}),
+		replanDelivery,
+	}, "", "", "test -f design.md; test -f old-pr.txt; printf 'resolved\\n' > a.txt")
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	deferOnDesign(t, f, head)
+	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n", "a.txt": "one\nTWO from design\nthree\n"})
+	f.replanStep(actRebase)
+	if next := f.next(); next.kind != actRebase || !next.escalated {
+		t.Fatalf("next = %+v, want escalated rebase; ledger %q, %d launches", next, f.outcomes(), len(h.specs))
+	}
+	f.replanStep(actRebase)
+	if len(h.specs) != 3 {
+		t.Fatalf("got %d launches, want triage, resolver and author; ledger %q", len(h.specs), f.outcomes())
+	}
+	briefHas(t, h.specs[2].Brief, []string{prerequisiteFinding, "#41 closed", merged, "## Review findings"}, nil)
+	if strings.Contains(h.specs[1].Brief, prerequisiteFinding) {
+		t.Error("resolver received the review findings")
+	}
+	assertNotHeld(t, f)
+}
 
 const postPrerequisite = "POST issues/7/dependencies/blocked_by"
 

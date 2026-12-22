@@ -78,6 +78,7 @@ type observed struct {
 	landedSplits    int          // applied splits whose parts are closed as completed
 	needsBuild      *rebuildNeed
 	recoveryProblem error
+	prerequisites   []mergedPrerequisite
 
 	scout                 *Attempt
 	scoutReport           *scoutReport // pending reports with locations in the current head
@@ -560,6 +561,33 @@ func stopReason(o observed, limits config.Limits) string {
 	return step(o, limits).reason
 }
 
+type mergedPrerequisite struct {
+	issue  int
+	commit string
+	inHead bool
+}
+
+// ceilingRecoveryPending reports an applied ceiling diagnosis whose
+// replacement step has not finished; it runs on the interrupted head, so the
+// prerequisite is incorporated after it.
+func (o observed) ceilingRecoveryPending() bool {
+	fault, grants := o.ledger.ceilingFault()
+	if fault == nil {
+		return false
+	}
+	_, finished, _ := recoveryResult(grants)
+	return !finished
+}
+
+func (o observed) missingPrerequisite() *mergedPrerequisite {
+	for i := range o.prerequisites {
+		if !o.prerequisites[i].inHead {
+			return &o.prerequisites[i]
+		}
+	}
+	return nil
+}
+
 // step is derive before triage: what the issue's own history calls for.
 func step(o observed, limits config.Limits) action {
 	if last := o.ledger.last(); last != nil {
@@ -677,9 +705,12 @@ func step(o observed, limits config.Limits) action {
 	head := o.pr.Head.SHA
 	reviewed := o.review != nil && o.review.Head == head && !o.rereview
 	rejected := !o.design() && reviewed && o.review.Verdict != outcomeApprove
+	missing := o.missingPrerequisite()
 	switch {
 	case o.ci == ciFailure && o.ledger.nitDelivery(head) != nil:
 		return action{kind: actRestoreNits, reason: "CI failed on nit head " + shortSHA(head)}
+	case (rejected || o.rereview) && !o.spike() && missing != nil && !o.ceilingRecoveryPending():
+		return rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before the author answers the review", missing.issue, missing.commit))
 	case o.conflict && !rejected && !o.rereview:
 		// A pending recovery review or the author's answer to a rejection
 		// belongs on the reviewed head, before a resolver can rewrite it.
@@ -948,7 +979,8 @@ func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, gro
 		return fixChecks(o, limits, head, jobs, group, reason)
 	}
 	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked, requested: o.requested}
-	if o.review != nil && o.review.Head == head && o.review.Verdict != outcomeApprove {
+	if !o.rereview && o.review != nil && o.review.Verdict != outcomeApprove &&
+		(o.review.Head == head || o.ledger.rewriteOf(head, o.review.Head)) {
 		fix.review = o.review
 	}
 	return implement(o, limits, fix, reason)
