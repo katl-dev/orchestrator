@@ -502,8 +502,9 @@ Kindling does not judge the epic's outcome at closure.
 Requirements moved outside an epic add no wait to it. Filing registers the
 home issue and affected epics in the store before writing, including draft
 keys for epics whose numbers are not yet known. The registration survives
-interrupted filing and read-back. New issues stay out of scheduling until their
-placements and links are verified, subject to the refusal rule in [Filing](#filing).
+interrupted filing and read-back while the batch remains live. New issues stay
+out of scheduling until their placements and links are verified, subject to
+the refusal and release rules in [Filing](#filing).
 Kindling claims the epic before refreshing
 membership and publishing its closing account. The claim excludes new filing
 until released. A confirmed close requeues the parent, so nested epics close
@@ -1103,10 +1104,13 @@ Kindling refuses a batch over `limits.filed_drafts` (20), a malformed draft,
 or a parent or link that is not an open issue of the right kind before filing
 anything. A refusal goes back to triage for a triage draft. The other filing
 paths raise Action needed with the reason. A refusal releases the home and
-existing epic reservations. Drafts the refused batch created stay out of
-scheduling while the hold on the home stands. On resync, if the home is no
-longer held or the refusal raised no hold, those drafts are eligible for ordinary
-scheduling without the refused links, which the maintainer completes by hand.
+existing epic reservations. Kindling releases a registration as on refusal
+when its home closes with no remaining filing work, or when the same source
+registers a new batch for that home. Drafts the refused or released batch
+created stay out of scheduling while the hold on the home stands. On resync,
+if the home is no longer held or the refusal raised no hold, those drafts are
+eligible for ordinary scheduling without the refused links, which the
+maintainer completes by hand.
 A resync between hold release and the retry may schedule a draft just before
 its links are retried. A closed issue that stands for an
 ordinary triage task or design also sends the source back to triage.

@@ -90,6 +90,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	openPR := map[int]*github.PR{}
 	closedPRs, err := s.gh.RecentClosedPRs(ctx)
+	recoveryComplete := err == nil
 	if err != nil {
 		s.log.Error("list recent closed pull requests", "err", err)
 	}
@@ -230,6 +231,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		doc, err := s.store.load(n)
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
+			recoveryComplete = false
 			continue
 		}
 		if doc.Closing != nil {
@@ -254,10 +256,27 @@ func (s *Kindling) resync(ctx context.Context) {
 	suspended, err := s.store.suspendedIssues(ctx)
 	if err != nil {
 		s.log.Error("list suspended issues", "err", err)
+		recoveryComplete = false
 	}
 	for _, n := range suspended {
 		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
 			recovery = append(recovery, n)
+		}
+	}
+
+	// Absence from both the open graph and the recovery set means the
+	// home has no remaining filing work. Only release from a complete
+	// observation. The next resync retires the refused draft identities.
+	if recoveryComplete {
+		live := make(map[int]bool, len(localByNumber)+len(recovery))
+		for n := range localByNumber {
+			live[n] = true
+		}
+		for _, n := range recovery {
+			live[n] = true
+		}
+		if err := s.store.releaseFilings(live); err != nil {
+			s.log.Error("release abandoned filings", "err", err)
 		}
 	}
 

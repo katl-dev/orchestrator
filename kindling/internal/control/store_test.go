@@ -1093,3 +1093,64 @@ func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
 		t.Fatalf("claim after final refusal = %t, %v", claimed, err)
 	}
 }
+
+// Reject leaving superseded reservations active, superseding another source's
+// batch, or retiring draft identities before the refusal retirement pass.
+func TestStoreReleasesAbandonedFilings(t *testing.T) {
+	s := newFixture(t).s.store
+	a := filingBatch{source: 7, home: 7, key: "first"}
+	b := filingBatch{source: 7, home: 7, key: "next"}
+	other := filingBatch{source: 9, home: 7, key: "other"}
+	spread := filingBatch{key: "spread"}
+	endpoints := []filingEndpoint{{number: 100, epic: true}, {key: "first"}, {key: "first", number: 101}}
+	register := func(batch filingBatch, endpoints ...filingEndpoint) {
+		t.Helper()
+		if err := s.registerFiling(batch, endpoints); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending := func(n int, want bool) {
+		t.Helper()
+		if got, err := s.pendingFiling(n); err != nil || got != want {
+			t.Fatalf("pending #%d = %t, %v; want %t", n, got, err, want)
+		}
+	}
+	register(a, endpoints...)
+	register(other, filingEndpoint{number: 102, epic: true})
+	register(spread, filingEndpoint{number: 103, epic: true})
+	pending(100, true)
+	register(b)
+	if claimed, err := s.claimEpic(100, nil); err != nil || !claimed {
+		t.Fatalf("claim after supersession = %t, %v", claimed, err)
+	}
+	if err := s.releaseEpic(100, false); err != nil {
+		t.Fatal(err)
+	}
+	pending(101, true)
+	pending(102, true)
+	if err := s.retireRefusedFilings(nil); err != nil {
+		t.Fatal(err)
+	}
+	pending(101, false)
+	register(a, endpoints...)
+	pending(100, true)
+	if err := s.releaseFilings(map[int]bool{7: true}); err != nil {
+		t.Fatal(err)
+	}
+	pending(100, true)
+	for range 2 {
+		if err := s.releaseFilings(nil); err != nil {
+			t.Fatal(err)
+		}
+		pending(100, false)
+		pending(101, true)
+		pending(102, false)
+		pending(103, true)
+	}
+	register(a, endpoints...)
+	if err := s.retireRefusedFilings(nil); err != nil {
+		t.Fatal(err)
+	}
+	pending(100, true)
+	pending(101, true)
+}

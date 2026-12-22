@@ -67,7 +67,8 @@ type ghState struct {
 	// effect and only its response is lost.
 	FailAt int
 	Lost   bool
-	// FailOn fails the next request that is exactly it, such as "POST issues".
+	// FailOn fails the next matching request, such as "POST issues".
+	// GET requests can include the query string to distinguish list views.
 	FailOn string
 
 	// Edges maps an issue's number to the numbers of the issues blocking it.
@@ -336,7 +337,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Method == "GET" && st.FailOn == "GET "+route {
+	if r.Method == "GET" && (st.FailOn == "GET "+route || st.FailOn == "GET "+route+"?"+r.URL.RawQuery) {
 		st.FailOn = ""
 		st.save(g.file)
 		http.Error(w, "injected failure", http.StatusInternalServerError)
