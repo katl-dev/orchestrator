@@ -1157,14 +1157,20 @@ func (s *issueStore) joinEpics(numbers []int) error {
 }
 
 type membershipState struct {
-	joined  map[int]bool            // value is the close claim
-	pending map[int]bool            // bound draft numbers
-	origins map[int]map[string]bool // source and draft key, including unbound creates
-	homes   map[int]bool            // home issues with unfinished filings
+	joined       map[int]bool            // value is the close claim
+	pending      map[int]bool            // bound draft numbers
+	origins      map[int]map[string]bool // source and draft key, including unbound creates
+	homes        map[int]bool            // home issues with unfinished filings
+	refusedHomes map[int]bool            // homes with retained refused draft identities
 }
 
 func (s *issueStore) membership() (membershipState, error) {
-	m := membershipState{map[int]bool{}, map[int]bool{}, map[int]map[string]bool{}, map[int]bool{}}
+	m := membershipState{
+		joined:       map[int]bool{},
+		pending:      map[int]bool{},
+		origins:      map[int]map[string]bool{},
+		refusedHomes: map[int]bool{},
+	}
 	err := s.transact(func(tx *sql.Tx) error {
 		rows, err := tx.Query("SELECT number, claimed FROM joined_epics")
 		if err != nil {
@@ -1188,16 +1194,20 @@ func (s *issueStore) membership() (membershipState, error) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query("SELECT source, key, number FROM filings WHERE key <> ''")
+		rows, err = tx.Query("SELECT source, key, number, home, refused FROM filings WHERE key <> ''")
 		if err != nil {
 			return err
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			var source, n int
+			var source, n, home int
 			var key string
-			if err := rows.Scan(&source, &key, &n); err != nil {
+			var refused bool
+			if err := rows.Scan(&source, &key, &n, &home, &refused); err != nil {
 				return err
+			}
+			if refused && home > 0 {
+				m.refusedHomes[home] = true
 			}
 			if m.origins[source] == nil {
 				m.origins[source] = map[string]bool{}
