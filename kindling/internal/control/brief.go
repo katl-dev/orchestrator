@@ -106,6 +106,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			b.WriteString(" /work holds a clean checkout of the default branch.")
 		}
 		b.WriteString("\n")
+		writeCompletedPrerequisites(&b, o)
 		writeTriageGuidance(&b, o, o.authorRole())
 		writePlan(&b, o.plan)
 		writeHandovers(&b, o.ledger, o.authorRole())
@@ -115,6 +116,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		b.WriteString("\n# Task\n\nImplement this issue in /work, which is a clean checkout of the default branch.\n")
 	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
 		return "", err
+	}
+	if fix != nil {
+		writeCompletedPrerequisites(&b, o)
 	}
 	writeTriageGuidance(&b, o, o.authorRole())
 	if o.plan != nil {
@@ -126,6 +130,14 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
+}
+
+func writeCompletedPrerequisites(b *strings.Builder, o observed) {
+	for _, p := range o.prerequisites {
+		if p.inHead {
+			fmt.Fprintf(b, "\n#%d closed; its merged change (%s) is in /work. Read it before answering.\n", p.issue, p.commit)
+		}
+	}
 }
 
 func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed, fix *fixInput) error {
@@ -315,6 +327,11 @@ func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []s
 	// Only the author's result carries the drafts; the resolver's has no field
 	// for them.
 	if author {
+		writeCompletedPrerequisites(&b, o)
+		if o.review != nil && o.review.Head == o.pr.Head.SHA && o.review.Verdict != outcomeApprove {
+			b.WriteString("\n## Review findings\n")
+			writeReview(&b, o.review)
+		}
 		writeAuthorDrafts(&b, o, o.replaceNote())
 		writeTriageGuidance(&b, o, o.authorRole())
 	}

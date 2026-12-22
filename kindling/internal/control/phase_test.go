@@ -831,7 +831,24 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
 	invalid := strings.Replace(raw, `"trigger":"ordinary"`, `"trigger":null`, 1)
 	h := &scriptedReviewer{results: []string{invalid, invalid, raw, confirmReview(raw)}}
-	f, head := reviewFixture(t, h, false, "")
+	f, _ := reviewFixture(t, h, false, "")
+	// The PR already includes the prerequisite. The running build still
+	// lacks it, so recovery must wait for that build as before.
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
+	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	f.repo.run(f.repo.origin, "checkout", branchName(7))
+	f.repo.run(f.repo.origin, "rebase", "main")
+	head := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.run(f.repo.origin, "checkout", "main")
+	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
+	f.edit(func(st *ghState) {
+		st.PR.Head.SHA = head
+		fix := openPR(merged, false)
+		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Merged, fix.MergeCommitSHA = true, merged
+		st.OtherPRs = []github.PR{*fix}
+	})
 	prior := followUpAt("a.go", 9, tableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	approval := Review{
@@ -865,16 +882,6 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	deferred := append(slices.Clone(exhausted), diagnosis, grant)
 	f.record(deferred...)
 
-	f.s.config().Self.Sources = []string{"kindling/"}
-	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
-	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
-	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
-	f.edit(func(st *ghState) {
-		fix := openPR(merged, false)
-		fix.Head.Ref, fix.State = branchName(41), "closed"
-		fix.Merged, fix.MergeCommitSHA = true, merged
-		st.OtherPRs = []github.PR{*fix}
-	})
 	if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
 		t.Fatalf("before rebuild = %s (%s), want to wait for the corrected build", next.kind, next.reason)
 	}
@@ -1033,8 +1040,12 @@ func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 			t.Errorf("after recheck %s: review = %+v, rereview = %t, want recovery with the earlier approval", outcome, o.review, o.rereview)
 		}
 	}
+	f.record(append(slices.Clone(deferred), Attempt{Role: config.RoleRechecker, Head: earlier, Outcome: outcomeHolds})...)
+	if next := f.next(); next.kind != actReview {
+		t.Fatalf("after recheck on the ancestor head = %s (%s), want a full recovery review", next.kind, next.reason)
+	}
 	for _, attempt := range []Attempt{
-		{Role: config.RoleRechecker, Head: earlier, Outcome: outcomeHolds},
+		{Role: config.RoleRechecker, Head: "unrelated", Outcome: outcomeHolds},
 		{Role: config.RoleRechecker, Head: head, PlanStarted: time.Unix(1, 0), Outcome: outcomeHolds},
 	} {
 		f.record(append(slices.Clone(deferred), attempt)...)
