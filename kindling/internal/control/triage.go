@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -27,19 +28,38 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return err
 	}
-	brief, err := s.triageBrief(ctx, o, act.reason, !act.followClosure, act.final)
+	brief, err := s.triageBrief(ctx, o, act)
 	if err != nil {
 		return err
 	}
 	rec := Attempt{Role: config.RoleTriager, Profile: profile, EnvID: env.ID, Started: started, Final: act.final}
+	if act.restricted {
+		rec.Purpose = purposeCeilingTriage
+		rec.TriageTarget = &triageTarget{SourceScope: closureScope(o.issue), Stop: act.reason, AllowFiling: act.allowFiling}
+		if o.pr != nil && o.pr.State == "open" {
+			rec.TriageTarget.PR, rec.TriageTarget.Head = o.pr.Number, o.pr.Head.SHA
+		}
+		if o.readablePlan() {
+			rec.TriageTarget.PlanStarted = o.plan.Started
+		}
+	}
 	if act.final {
 		// Keep the reason the triager saw, including any refusal or closure
 		// assessment, so a failed final triage can report it after restart.
 		rec.TriageTarget = &triageTarget{Stop: act.reason}
 	}
-	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
+	var schema []json.RawMessage
+	if act.restricted {
+		actions := `"close_issue", "maintainer"`
+		if act.allowFiling && o.authorRole() == config.RoleImplementer {
+			actions += `, "split"`
+		}
+		schema = append(schema, json.RawMessage(strings.Replace(string(triagerSchema),
+			`"retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"`, actions, 1)))
+	}
+	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil, schema...)
 	if err != nil {
-		if !act.final || stopping(ctx, err) {
+		if !act.final && !act.restricted || stopping(ctx, err) {
 			return err
 		}
 		run.outcome, run.detail = outcomeFailed, err.Error()
@@ -53,6 +73,14 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 		} else {
 			rec.Outcome, rec.Detail, rec.Triage = outcomeDone, t.Action+": "+t.Reason, &t
 			switch {
+			case act.restricted:
+				if err := validateCeilingChoice(o, &rec); err != nil {
+					rec.Outcome, rec.Detail, rec.Triage = outcomeFailed, err.Error(), nil
+				} else if t.Action == triageSplit {
+					replacement := o.issue
+					replacement.Body = replacementBody(o.issue, t.ReplacementBody)
+					rec.TriageTarget.ReplacementScope = closureScope(replacement)
+				}
 			case !act.final && t.Action == triageClose && act.followClosure:
 				rec.Outcome, rec.Detail, rec.Triage = outcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
 			case !act.final && (t.replans() || t.Action == triageClose):
@@ -73,7 +101,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	return s.appendAttempt(ctx, n, rec)
 }
 
-func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, allowClosure, final bool) (string, error) {
+func (s *Kindling) triageBrief(ctx context.Context, o observed, act action) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -83,17 +111,55 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 	if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, reason)
+	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, act.reason)
 	s.writeStop(&b, o)
 	if o.pr != nil && o.pr.State == "open" {
-		if !final && o.authorRole() == config.RoleImplementer {
+		if act.restricted {
+			b.WriteString("A split must close the recorded PR.\n")
+		} else if !act.final && o.authorRole() == config.RoleImplementer {
 			b.WriteString("For a replan, choose keep or close.\n")
 		}
 	} else {
 		b.WriteString("Leave pr_disposition empty.\n")
 	}
 	b.WriteString("\n## Allowed actions\n\n")
-	if final {
+	if act.restricted {
+		fmt.Fprintf(&b, "One ceiling decision. Spend $%.2f, ceiling $%.2f, cap $%.2f, remaining $%.2f.\n", o.spend.total, o.spend.ceiling, o.spend.cap, o.spend.cap-o.spend.total)
+		b.WriteString("Choose close_issue or maintainer.")
+		if act.allowFiling && o.authorRole() == config.RoleImplementer {
+			b.WriteString(" You may also choose split, quoting moved_outcome verbatim from the original Done when. The remainder gets one fresh plan, two author grants and one normal review cycle.")
+		}
+		if !act.allowFiling {
+			b.WriteString(" Closure may file no new drafts.")
+		}
+		b.WriteString("\nEvery other action is unavailable.\n")
+		for _, a := range o.ledger.sinceRelease() {
+			fmt.Fprintf(&b, "- %s %s: $%.4f\n", a.Role, a.Started.Format(time.RFC3339Nano), a.Cost)
+		}
+		doc, err := s.store.load(o.issue.Number)
+		if err != nil {
+			return "", err
+		}
+		for _, p := range doc.Plans {
+			fmt.Fprintf(&b, "\nPrior plan (%s):\n%s\n", p.Value.Started.Format(time.RFC3339Nano), p.Value.Text)
+		}
+		for _, a := range o.ledger.sinceRelease() {
+			if a.Replan != nil && a.Replan.SplitPart != 0 {
+				part, err := s.recordedIssue(ctx, a.Replan.SplitPart)
+				if err != nil {
+					return "", err
+				}
+				state := part.State
+				if state == "" {
+					state = "missing"
+				}
+				if part.StateReason != "" {
+					state += " (" + part.StateReason + ")"
+				}
+				fmt.Fprintf(&b, "\nPrior split part #%d: %s.\n", a.Replan.SplitPart, state)
+			}
+		}
+	} else if act.final {
 		if o.generation >= maxTriageGeneration {
 			b.WriteString("This issue ends a chain of issues that triage filed, so it is ineligible for ordinary triage. ")
 		} else {
@@ -113,7 +179,7 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 			}
 			b.WriteString("\n")
 		}
-		if allowClosure {
+		if !act.followClosure {
 			b.WriteString("\nCheck whether the issue still holds against linked work, the tracker and the default branch before deciding what unblocks it. If it should close, choose close_issue with reason and evidence.\n")
 		} else {
 			b.WriteString("\nThe designer found that the issue still stands. close_issue is unavailable.\n")
@@ -191,6 +257,9 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	o.ledger = o.ledger.withoutSpentDiagnosis()
 	n, last := o.issue.Number, o.ledger.last()
 	stop := o.prerequisiteToLink(limits)
+	if pending := o.ledger.pendingCeilingSplit(); pending != nil {
+		last, stop = pending, nil
+	}
 	ceilingFault := last != nil && last.Role == config.RoleDiagnoser && last.Purpose == purposeCeilingDiagnosis && last.CeilingDiagnosis != nil
 	var t Triage
 	if stop != nil {
@@ -353,8 +422,10 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	}
 	if t.replans() {
 		body := replacementBody(o.issue, t.ReplacementBody)
-		if err := s.gh.SetIssueBody(ctx, n, body); err != nil {
-			return err
+		if body != o.issue.Body {
+			if err := s.gh.SetIssueBody(ctx, n, body); err != nil {
+				return err
+			}
 		}
 		o.issue.Body = body
 		if t.PRDisposition == prClose {
@@ -363,6 +434,13 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 				if errors.As(err, &rejected) {
 					return refuse(rejected.Error())
 				}
+				return err
+			}
+		}
+		if last.Purpose == purposeCeilingTriage {
+			// A repeated drop finds no kept work. The new scope must start
+			// from the default branch, including after an interrupted split.
+			if err := s.ws.drop(ctx, n); err != nil {
 				return err
 			}
 		}
@@ -403,6 +481,9 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	}
 	if t.replans() {
 		completed.Outcome = outcomeReplanned
+		if last.Purpose == purposeCeilingTriage {
+			completed.Purpose = purposeCeilingTriage
+		}
 		completed.Replan = &replanCompletion{TriageStarted: last.Started, Blockers: blockers, SplitPart: splitPart}
 	} else {
 		completed.Blockers = blockers
@@ -469,6 +550,15 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt
 	t, target := a.Triage, a.TriageTarget
 	if o.authorRole() != config.RoleImplementer || target == nil {
 		return refusal("Only an implementer issue can be replanned from recorded evidence.")
+	}
+	if a.Purpose == purposeCeilingTriage {
+		if closureScope(o.issue) == target.SourceScope {
+			if err := validateCeilingChoice(o, a); err != nil {
+				return err
+			}
+		} else if closureScope(o.issue) != target.ReplacementScope || replacementBody(o.issue, t.ReplacementBody) != o.issue.Body {
+			return refusal("The source scope changed after ceiling triage.")
+		}
 	}
 	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || replacementScope(t.ReplacementBody) == "" {
 		return refusal("Replanning requires a reason, guidance and a complete replacement issue body.")
@@ -653,4 +743,34 @@ func areaLabels(i github.Issue) []string {
 		}
 	}
 	return areas
+}
+
+func validateCeilingChoice(o observed, a *Attempt) error {
+	t, target := a.Triage, a.TriageTarget
+	if target == nil || closureScope(o.issue) != target.SourceScope {
+		return refusal("The source scope changed after ceiling triage.")
+	}
+	switch t.Action {
+	case triageMaintainer, triageClose:
+		if t.MovedOutcome != "" {
+			return refusal("Only a ceiling split may name a moved outcome.")
+		}
+		return nil
+	case triageSplit:
+		if !target.AllowFiling || o.authorRole() != config.RoleImplementer {
+			return refusal("A ceiling split has no filing allowance.")
+		}
+		if target.PR != 0 && t.PRDisposition != prClose || target.PR == 0 && t.PRDisposition != "" {
+			return refusal("A ceiling split must close its recorded PR, if any.")
+		}
+		source := replacementScope(stripMarkers(o.issue.Body))
+		part := replacementScope(stripMarkers(t.Body))
+		remainder := replacementScope(stripMarkers(t.ReplacementBody))
+		if err := issues.ValidateCeilingSplit(source, part, remainder, t.MovedOutcome, doneWhenName); err != nil {
+			return refusal(err.Error())
+		}
+		return nil
+	default:
+		return refusal("Unavailable ceiling decision: " + t.Action)
+	}
 }

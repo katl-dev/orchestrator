@@ -57,6 +57,9 @@ const (
 // issues filed to unblock one another is bounded as triage's is, so a wrong
 // diagnosis still reaches the maintainer.
 func (s *Kindling) diagnosable(o observed, cause string) bool {
+	if o.ledger.ceilingTriage() != nil || o.ledger.ceilingRemainder() != nil {
+		return false
+	}
 	if _, ok := s.config().Roles[config.RoleDiagnoser]; !ok {
 		return false
 	}

@@ -94,7 +94,7 @@ func (o observed) pendingClosure() (decision, assessment *Attempt) {
 		attempts = attempts[:end]
 	}
 	// An operator stop is not an assessment, so the closure is assessed again.
-	for len(attempts) > 0 && stoppedAssessment(attempts[len(attempts)-1]) {
+	for len(attempts) > 0 && stoppedAssessment(attempts[len(attempts)-1]) && attempts[len(attempts)-1].Purpose != purposeCeilingClosure {
 		attempts = attempts[:len(attempts)-1]
 	}
 	if len(attempts) == 0 {
@@ -122,6 +122,9 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 	n := o.issue.Number
 	decision, _ := o.pendingClosure()
 	refuse := func(problem string) error {
+		if decision.Purpose == purposeCeilingTriage || o.spend.outcome == issues.AtCeiling {
+			return s.handOver(ctx, o, *ceilingHold(o, problem).statement)
+		}
 		return s.handOver(ctx, o, fixedStatement(causeTriage, problem))
 	}
 	t, target := decision.Triage, decision.TriageTarget
@@ -159,6 +162,18 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 	attempt := Attempt{
 		Role: role, Profile: profile, Started: time.Now(), EnvID: env.ID, ClosureFor: decision.Started,
 	}
+	atCeiling := decision.Purpose == purposeCeilingTriage || o.spend.outcome == issues.AtCeiling
+	allowFiling := triageable(o, s.config().Limits)
+	if decision.Purpose == purposeCeilingTriage {
+		allowFiling = target.AllowFiling
+	}
+	if atCeiling {
+		attempt.Purpose = purposeCeilingClosure
+		attempt.TriageTarget = &triageTarget{AllowFiling: allowFiling}
+		if !allowFiling {
+			b.WriteString("\nThe filing allowance is exhausted. Return no new drafts.\n")
+		}
+	}
 	run, err := s.runAgent(ctx, n, &attempt, env, work, agentTurn{text: b.String()}, nil, nil, closureSchema)
 	if err != nil && stopping(ctx, err) {
 		return err
@@ -171,6 +186,8 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 	case run.outcome == "":
 		if err := json.Unmarshal(run.result, &result); err != nil {
 			attempt.Outcome, attempt.Detail = outcomeFailed, "The closure assessment could not be read."
+		} else if atCeiling && !allowFiling && len(result.Drafts) > 0 {
+			attempt.Outcome, attempt.Detail = outcomeFailed, "The ceiling closure cannot file drafts at the filing bound."
 		} else if err := result.validate(o.issue); err != nil {
 			attempt.Outcome, attempt.Detail = outcomeFailed, err.Error()
 		} else {
@@ -261,6 +278,9 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 	var rejected refusal
 	err := s.transferClosure(ctx, o, decision, assessment)
 	if errors.As(err, &rejected) {
+		if assessment.Purpose == purposeCeilingClosure || decision.Purpose == purposeCeilingTriage {
+			return s.handOver(ctx, o, *ceilingHold(o, rejected.Error()).statement)
+		}
 		return s.handOver(ctx, o, fixedStatement(causeTriage, rejected.Error()))
 	}
 	return err
@@ -286,6 +306,9 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		return refusal("The recorded closure account is missing or does not match the ledger.")
 	}
 	r := doc.ClosureAssessments[k].Value
+	if assessment.Purpose == purposeCeilingClosure && (assessment.TriageTarget == nil || !assessment.TriageTarget.AllowFiling) && len(r.Drafts) > 0 {
+		return refusal("The ceiling closure cannot file drafts at the filing bound.")
+	}
 	if err := r.validate(o.issue); err != nil {
 		return err
 	}

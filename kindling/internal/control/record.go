@@ -484,6 +484,7 @@ type Triage struct {
 	// nothing that stays on it. It applies to triageSplit and triageExisting.
 	ReleaseDependants []int  `json:"release_dependants,omitempty"`
 	Guidance          string `json:"guidance,omitempty"`
+	MovedOutcome      string `json:"moved_outcome,omitempty"`
 	ReplacementBody   string `json:"replacement_body,omitempty"`
 	PRDisposition     string `json:"pr_disposition,omitempty"`
 	KindlingChange    bool   `json:"kindling_change"`
@@ -557,11 +558,13 @@ func mergeBlockers(list []int, legacy ...int) []int {
 // triageTarget identifies the evidence shown to the triager. The controller
 // supplies it independently of the model's choice of disposition.
 type triageTarget struct {
-	SourceScope string    `json:"source_scope,omitempty"`
-	Stop        string    `json:"stop,omitempty"`
-	PlanStarted time.Time `json:"plan_started,omitzero"`
-	PR          int       `json:"pr,omitempty"`
-	Head        string    `json:"head,omitempty"`
+	AllowFiling      bool      `json:"allow_filing,omitempty"`
+	ReplacementScope string    `json:"replacement_scope,omitempty"`
+	SourceScope      string    `json:"source_scope,omitempty"`
+	Stop             string    `json:"stop,omitempty"`
+	PlanStarted      time.Time `json:"plan_started,omitzero"`
+	PR               int       `json:"pr,omitempty"`
+	Head             string    `json:"head,omitempty"`
 }
 
 type replanCompletion struct {
@@ -621,6 +624,12 @@ func (l Ledger) planApplication(started time.Time) *Attempt {
 }
 
 func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int {
+	if l.ceilingRemainder() != nil {
+		if role == config.RolePlanner {
+			return 1
+		}
+		return 2
+	}
 	credited := map[time.Time]bool{}
 	for _, a := range l.sinceRelease() {
 		if a.Outcome == outcomeDeferred && a.CeilingDiagnosis == nil && role != config.RolePlanner {
@@ -683,7 +692,7 @@ func (l Ledger) splitParts() []int {
 				partsByStart[key] = part
 			}
 		}
-		if a.Role == config.RoleTriager && a.Outcome == outcomeDone && a.Triage != nil && a.Triage.Action == triageSplit {
+		if a.Role == config.RoleTriager && a.Purpose != purposeCeilingTriage && a.Outcome == outcomeDone && a.Triage != nil && a.Triage.Action == triageSplit {
 			key := a.Started.UTC()
 			if part := partsByStart[key]; part > 0 {
 				parts = append(parts, part)
@@ -758,7 +767,7 @@ func readsReferences(role string) bool {
 func (l Ledger) current() []Attempt {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
-		if attempts[i].Outcome == outcomeDeferred || attempts[i].closedMet() {
+		if attempts[i].Outcome == outcomeDeferred || attempts[i].closedMet() || attempts[i].Replan != nil && attempts[i].Purpose == purposeCeilingTriage {
 			return attempts[i+1:]
 		}
 	}
@@ -1067,6 +1076,9 @@ func (l Ledger) currentAttempts(role string) int {
 }
 
 func (l Ledger) spentAttempts(role string) int {
+	if l.ceilingRemainder() != nil {
+		return l.remainderRuns(role)
+	}
 	return countAttempts(l.sinceRelease(), role)
 }
 
@@ -1745,13 +1757,66 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 // Plan is a plan for an issue. Started identifies the planner attempt that
 // wrote it, so the ledger can match that plan even after it is superseded.
 type Plan struct {
-	Started time.Time `json:"started"`
-	Profile string    `json:"profile"`
-	Text    string    `json:"text"`
+	ExcludedOutcome string    `json:"excluded_outcome,omitempty"`
+	Started         time.Time `json:"started"`
+	Profile         string    `json:"profile"`
+	Text            string    `json:"text"`
 }
 
 func renderPlan(p Plan) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Kindling plan** by `%s`\n\n%s", p.Profile, neutralise(p.Text))
 	return b.String()
+}
+
+func (l Ledger) ceilingTriage() *Attempt {
+	for _, a := range l.sinceRelease() {
+		if a.Role == config.RoleTriager && a.Purpose == purposeCeilingTriage {
+			return &a
+		}
+	}
+	return nil
+}
+
+func (l Ledger) ceilingRemainder() *Attempt {
+	for _, a := range slices.Backward(l.sinceRelease()) {
+		if a.Replan != nil && a.Purpose == purposeCeilingTriage {
+			return &a
+		}
+	}
+	return nil
+}
+
+// An external hold may interrupt applying a split. Its release cannot
+// abandon the already recorded decision or give its writes a new key.
+func (l Ledger) pendingCeilingSplit() *Attempt {
+	for _, a := range slices.Backward(l.Attempts) {
+		switch a.Outcome {
+		case outcomeReleased, outcomeRaised, outcomeEscalated:
+			continue
+		}
+		if a.Role == config.RoleTriager && a.Purpose == purposeCeilingTriage &&
+			a.Outcome == outcomeDone && a.Triage != nil && a.Triage.Action == triageSplit {
+			return &a
+		}
+		break
+	}
+	return nil
+}
+
+func (l Ledger) remainderRuns(role string) int {
+	completion := l.ceilingRemainder()
+	if completion == nil {
+		return 0
+	}
+	count := 0
+	for _, a := range slices.Backward(l.sinceRelease()) {
+		if a.Started.Equal(completion.Started) {
+			break
+		}
+		if authored(a, role) {
+			count++
+		}
+	}
+	return count
 }

@@ -14,6 +14,9 @@ import (
 
 const (
 	purposeCeilingDiagnosis = "ceiling-diagnosis"
+	purposeCeilingTriage    = "ceiling-triage"
+	purposeCeilingClosure   = "ceiling-closure"
+	purposeCeilingRemainder = "ceiling-remainder"
 	purposeCeilingRecovery  = "ceiling-recovery"
 	diagnosisScope          = "scope"
 )
@@ -44,6 +47,9 @@ func ceilingDiagnosisBrief(o observed, d ceilingDiagnosis) string {
 		fmt.Fprintf(&b, "The recorded charges first reached the ceiling at attempt %s.\n", d.Crossed.Format(time.RFC3339Nano))
 	}
 	b.WriteString("Use the ceiling-specific actions and affected_attempts field.\n\n## Recorded charges and attempt identities\n\n")
+	if o.generation >= maxTriageGeneration {
+		b.WriteString("The filing chain is exhausted. A diagnosis may not file a new fix.\n")
+	}
 	for _, a := range o.ledger.sinceRelease() {
 		fmt.Fprintf(&b, "- %s %s %s head %s cost $%.4f: %s\n", a.Started.Format(time.RFC3339Nano), a.Role, a.Outcome, a.Head, a.Cost, neutralise(a.Detail))
 	}
@@ -69,6 +75,9 @@ func (d *ceilingDiagnosis) readResult(o observed, t Triage, raw json.RawMessage)
 			return fmt.Errorf("only a fault diagnosis may cite affected attempts")
 		}
 	case triageExisting, triageTask, triageDesign:
+		if o.generation >= maxTriageGeneration && t.Action != triageExisting {
+			return fmt.Errorf("the diagnosis filing chain is exhausted")
+		}
 		if len(result.Affected) == 0 ||
 			(t.Action != triageExisting && (!t.KindlingChange || t.Defect == defectNone || t.Defect == "")) {
 			return fmt.Errorf("fault diagnosis lacks evidence of the stopping attempt or a Kindling fix")
@@ -129,6 +138,16 @@ func ceilingStop(o observed, act action) *ceilingDiagnosis {
 
 func ceilingHold(o observed, reason string) action {
 	reason = fmt.Sprintf("Issue ceiling $%.2f reached (recorded spend $%.2f, cap $%.2f). %s", o.spend.ceiling, o.spend.total, o.spend.cap, reason)
+	if a := o.ledger.ceilingTriage(); a != nil && a.Triage != nil {
+		reason += fmt.Sprintf("\n\nRestricted decision: %s.", a.Triage.Action)
+		if a.TriageTarget != nil && a.TriageTarget.PR != 0 {
+			reason += fmt.Sprintf(" PR #%d at %s, disposition %q.", a.TriageTarget.PR, a.TriageTarget.Head, a.Triage.PRDisposition)
+		}
+	}
+	if a := o.ledger.ceilingRemainder(); a != nil {
+		reason += fmt.Sprintf("\n\nPart #%d. Remainder grants used: %d of 1 planner, %d of 2 author. One normal review cycle.", a.Replan.SplitPart,
+			o.ledger.remainderRuns(config.RolePlanner), o.ledger.remainderRuns(config.RoleImplementer)+o.ledger.remainderRuns(config.RoleFixer))
+	}
 	return escalation(causeCeiling, reason, reason)
 }
 
@@ -150,29 +169,43 @@ func (l Ledger) scopeDiagnosis() *Attempt {
 	return nil
 }
 
-func ceilingAction(o observed, act action) action {
+func ceilingAction(o observed, act action, limits config.Limits) action {
 	d, refused := o.ledger.lastDiagnosis()
 	fault, grants := o.ledger.ceilingFault()
-	if o.spend.outcome != issues.AtCeiling && fault == nil && (d == nil || d.Purpose != purposeCeilingDiagnosis) {
+	closure, assessment := o.pendingClosure()
+	if o.spend.outcome != issues.AtCeiling && o.ledger.ceilingTriage() == nil && o.ledger.ceilingRemainder() == nil && (assessment == nil || assessment.Purpose != purposeCeilingClosure) && fault == nil && (d == nil || d.Purpose != purposeCeilingDiagnosis) {
 		return act
 	}
 	if o.issue.State != "open" || o.held() || o.pr != nil && o.pr.Merged {
 		return act
 	}
+	if o.pr != nil && o.mergeQueue.Queued && act.kind != actRelease && act.kind != actRecordHold && act.kind != actEscalate {
+		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
+	}
 	switch act.kind {
-	case actRelease, actRecordHold, actNone, actOpenPR, actUnblock:
+	case actRelease, actRecordHold, actNone, actOpenPR:
 		return act
+	case actUnblock:
+		if o.ledger.ceilingRemainder() == nil {
+			return act
+		}
 	}
 	// Existing closure decisions, explicit maintainer needs and a broken
 	// harness have their own paths.
 	if act.kind == actEscalate && (ownsPath(act.statement.Cause) || act.statement.Cause == causeHarness) {
 		return act
 	}
-	if closure, assessment := o.pendingClosure(); closure != nil {
+	if closure != nil {
 		if assessment != nil && assessment.Outcome == closureStands && act.kind == actTriage {
-			return ceilingHold(o, "The closure assessment found that the issue stands.")
+			return ceilingHold(o, "The closure assessment found that the issue stands. "+assessment.Detail)
 		}
 		return act
+	}
+	if remainder := o.ledger.ceilingRemainder(); remainder != nil {
+		return remainderAction(o, act, remainder)
+	}
+	if decision := o.ledger.ceilingTriage(); decision != nil {
+		return ceilingHold(o, "The restricted triage is spent. "+decision.Detail)
 	}
 	if fault != nil {
 		started, finished, failed := recoveryResult(grants)
@@ -223,13 +256,10 @@ func ceilingAction(o observed, act action) action {
 		return act
 	}
 	if scope := o.ledger.scopeDiagnosis(); scope != nil {
-		return ceilingHold(o, scope.Triage.Reason)
+		return action{kind: actTriage, restricted: true, allowFiling: triageable(o, limits), reason: scope.Triage.Reason}
 	}
 	if d != nil {
 		return ceilingHold(o, "The diagnosis allowance is spent. "+d.Detail+" "+refused)
-	}
-	if o.generation >= maxTriageGeneration {
-		return ceilingHold(o, "The diagnosis filing chain is exhausted.")
 	}
 	st := ceilingHold(o, "The next step would be "+act.reason)
 	return action{kind: actDiagnose, reason: st.reason, statement: st.statement, ceiling: ceilingStop(o, act)}
@@ -417,4 +447,44 @@ func (o observed) rejectedAttempts() []Attempt {
 		}
 	}
 	return attempts
+}
+
+// A completion and the current part state, independent of ordinary split
+// credits, admit delivery of the smaller scope.
+func remainderAction(o observed, act action, completion *Attempt) action {
+	part := o.remainderPart
+	if part.State == "open" {
+		return action{kind: actWait, reason: fmt.Sprintf("waiting for ceiling split part #%d", part.Number)}
+	}
+	if part.State != "closed" || part.StateReason != "completed" {
+		return ceilingHold(o, fmt.Sprintf("Ceiling split part #%d is missing or did not close completed.", completion.Replan.SplitPart))
+	}
+	if o.replan == nil || !o.replan.Started.Equal(completion.Replan.TriageStarted) ||
+		closureScope(o.issue) != o.replan.TriageTarget.ReplacementScope ||
+		replacementBody(o.issue, o.replan.Triage.ReplacementBody) != o.issue.Body {
+		return ceilingHold(o, "The recorded remainder scope changed.")
+	}
+	if len(o.blockedBy) > 0 {
+		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	}
+	if o.plan != nil && o.plan.ExcludedOutcome != o.replan.Triage.MovedOutcome {
+		return ceilingHold(o, "The replacement plan does not exclude the moved outcome.")
+	}
+	switch act.kind {
+	case actTriage, actPlanStop, actDiagnose, actEscalate, actUnblock:
+		return ceilingHold(o, "The bounded remainder delivery stopped: "+act.reason)
+	case actPlan:
+		if o.ledger.remainderRuns(config.RolePlanner) >= 1 {
+			return ceilingHold(o, "The remainder planner grant is spent.")
+		}
+	case actImplement, actFix:
+		if o.ledger.remainderRuns(config.RoleImplementer)+o.ledger.remainderRuns(config.RoleFixer) >= 2 {
+			return ceilingHold(o, "The two remainder author grants are spent.")
+		}
+	case actRebase:
+		if act.escalated && o.ledger.remainderRuns(config.RoleImplementer) >= 2 {
+			return ceilingHold(o, "The two remainder author grants are spent.")
+		}
+	}
+	return act
 }

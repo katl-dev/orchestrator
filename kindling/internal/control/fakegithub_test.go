@@ -504,7 +504,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				st.PR, answer = p, p
 			}
-		case r.Method == "PUT" && route == "pulls/70/merge":
+		case r.Method == "PUT" && st.PR != nil && route == "pulls/"+strconv.Itoa(st.PR.Number)+"/merge":
 			st.MergedSHA, _ = body["sha"].(string)
 		case r.Method == "PATCH" && parts[0] == "pulls":
 			if state, ok := body["state"].(string); ok {

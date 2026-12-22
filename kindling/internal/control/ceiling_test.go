@@ -100,7 +100,7 @@ func TestCeilingDiagnosisResults(t *testing.T) {
 		calls           int
 		scope           bool
 	}{
-		{"scope", `{"action":"scope","reason":"The work has two independent outcomes","affected_attempts":[]}`, false, false, 1, true},
+		{"scope", `{"action":"scope","reason":"The work has two independent outcomes","affected_attempts":[]}`, false, false, 2, true},
 		{"unrelated attempt", `{"action":"existing","reason":"Fix a bug","blocked_by":[41],"affected_attempts":["2000-01-01T00:00:00Z"]}`, false, false, 1, false},
 		{"disabled", "", true, false, 0, false},
 		{"already diagnosed", "", false, true, 0, false},
@@ -439,12 +439,403 @@ func TestCeilingActionOwnsPath(t *testing.T) {
 	o.spend.outcome = issues.AtCeiling
 	for _, cause := range []string{causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling, causeHarness} {
 		act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: cause}}
-		if got := ceilingAction(o, act); got != act {
+		if got := ceilingAction(o, act, spendLimits()); got != act {
 			t.Errorf("ceilingAction for %q = %+v, want unchanged escalation", cause, got)
 		}
 	}
 	act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: causeBudget}}
-	if got := ceilingAction(o, act); got.kind != actDiagnose {
+	if got := ceilingAction(o, act, spendLimits()); got.kind != actDiagnose {
 		t.Errorf("ceilingAction for %q = %+v, want diagnosis", causeBudget, got)
+	}
+}
+
+// Reject re-planning the original scope, giving the source a split credit,
+// or launching the new planner before a successfully completed part.
+func TestCeilingRemainder(t *testing.T) {
+	const moved = "malformed leases are rejected."
+	decision := replanDecision(triageSplit, "")
+	decision.MovedOutcome = moved
+	f, h := diagnosisFixture(t,
+		`{"action":"scope","reason":"Two independent outcomes","affected_attempts":[]}`,
+		marshal(t, decision),
+		marshal(t, plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: moved}),
+	)
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.edit(func(st *ghState) {
+		st.Issue.Body = formBody("Read leases and expire them.", moved+" the queue expires leases.")
+	})
+	f.record(doneRow(config.RolePlanner, withCost(6)))
+	f.replanStep(actDiagnose)
+	f.replanStep(actTriage)
+	briefHas(t, h.specs[1].Brief, []string{"One ceiling decision", "close_issue or maintainer", "moved_outcome"}, []string{"Choose from retry", "choose redo"})
+	f.restartReplan()
+	f.replanStep(actUnblock)
+	f.restartReplan()
+	f.replanStep(actWait)
+	filed := f.created()
+	if len(filed) != 1 || len(f.document().Ledger.splitParts()) != 0 {
+		t.Fatalf("filed %+v, credited parts %v", filed, f.document().Ledger.splitParts())
+	}
+	part := filed[0].Number
+	f.edit(func(st *ghState) {
+		st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+	})
+	f.replanStep(actPlan)
+	briefHas(t, h.specs[2].Brief, []string{"excluded_outcome", moved, "the queue expires leases."}, []string{priorPlanText})
+	if next := f.next(); next.kind != actImplement {
+		t.Fatalf("next = %+v, want implementation", next)
+	}
+	f.edit(func(st *ghState) { st.update(part, func(i *github.Issue) { i.State = "open" }) })
+	f.replanStep(actWait)
+	f.edit(func(st *ghState) {
+		st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "not_planned" })
+	})
+	f.replanStep(actEscalate)
+	assertHeld(t, f)
+	if len(h.specs) != 3 {
+		t.Fatalf("got %d model calls", len(h.specs))
+	}
+}
+
+// These decisions all let the source continue on its original scope or
+// abandon a PR without a validated scope transfer.
+func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
+	for _, name := range []string{triageRetry, triageChange, triageRedo, triageExisting, "keep", "unchanged", "no filing", "generation"} {
+		t.Run(name, func(t *testing.T) {
+			decision := replanDecision(triageSplit, prClose)
+			decision.MovedOutcome = "malformed leases are rejected."
+			source := formBody("Read leases and expire them.", decision.MovedOutcome+" the queue expires leases.")
+			switch name {
+			case "keep":
+				decision.PRDisposition = prKeep
+			case "unchanged":
+				decision.ReplacementBody = source
+			case "no filing", "generation":
+			default:
+				decision.Action = name
+			}
+			f, h := diagnosisFixture(t, `{"action":"scope","reason":"Two independent outcomes","affected_attempts":[]}`, marshal(t, decision))
+			f.s.config().Limits = spendLimits()
+			f.s.config().Limits.FiledDrafts = 20
+			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+			head := f.seedReplan(outcomeDesign, attemptRow(""))
+			f.edit(func(st *ghState) { st.Issue.Body = source })
+			f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+			if name == "no filing" {
+				f.s.config().Limits.Triages = 0
+			}
+			if name == "generation" {
+				f.markOrigin(origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+			}
+			f.replanStep(actDiagnose)
+			next := f.next()
+			if !next.restricted || next.allowFiling == (name == "no filing" || name == "generation") {
+				t.Fatalf("wrong choices: %+v", next)
+			}
+			f.replanStep(actTriage)
+			f.restartReplan()
+			f.replanStep(actEscalate)
+			assertHeld(t, f)
+			if len(h.specs) != 2 || len(f.created()) != 0 || f.state().PR.State != "open" || f.state().PR.Head.SHA != head || !branchPushed(f) {
+				t.Fatalf("invalid decision changed work: %v", f.state().Writes)
+			}
+		})
+	}
+}
+
+func ceilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, *scriptedReviewer) {
+	t.Helper()
+	disposition := ""
+	verdict := ""
+	if withPR {
+		disposition, verdict = prClose, outcomeDesign
+	}
+	decision := replanDecision(triageSplit, disposition)
+	decision.MovedOutcome = "malformed leases are rejected."
+	f, h := diagnosisFixture(t, append([]string{`{"action":"scope","reason":"Two independent outcomes","affected_attempts":[]}`, marshal(t, decision)}, plans...)...)
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.seedReplan(verdict, attemptRow(""))
+	f.edit(func(st *ghState) {
+		st.Issue.Body = formBody("Read leases and expire them.", decision.MovedOutcome+" the queue expires leases.")
+	})
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+	f.replanStep(actDiagnose)
+	f.replanStep(actTriage)
+	return f, h
+}
+
+// A response lost after a real write must replay with the same origin key,
+// including when the scope is already rewritten and the PR is already closed.
+func TestCeilingSplitLostWrites(t *testing.T) {
+	for _, failure := range []string{"PATCH issues/7", "POST issues", "POST issues/7/dependencies/blocked_by", "PATCH pulls/70"} {
+		t.Run(failure, func(t *testing.T) {
+			f, h := ceilingSplitFixture(t, true)
+			f.edit(func(st *ghState) { st.Lost, st.FailOn = true, failure })
+			if err := f.reconcile(); err == nil {
+				t.Fatal("expected a lost write response")
+			}
+			f.restartReplan()
+			f.replanStep(actUnblock)
+			d := f.document()
+			if len(f.created()) != 1 || f.writes("POST issues") != 1 || len(h.specs) != 2 ||
+				d.Ledger.ceilingRemainder() == nil || branchPushed(f) || f.state().PR.State != "closed" {
+				t.Fatalf("split did not settle: %v, ledger %s", f.state().Writes, f.outcomes())
+			}
+			completions := 0
+			for _, a := range d.Ledger.Attempts {
+				if a.Replan != nil {
+					completions++
+				}
+			}
+			if completions != 1 {
+				t.Fatalf("completions = %d", completions)
+			}
+			f.replanStep(actWait)
+		})
+	}
+}
+
+// The recorded target cannot be replaced by a new head or a third issue scope
+// even when the triager's original decision was valid.
+func TestCeilingSplitRefusesChangedTarget(t *testing.T) {
+	for _, change := range []string{"head", "scope"} {
+		t.Run(change, func(t *testing.T) {
+			f, _ := ceilingSplitFixture(t, true)
+			if change == "head" {
+				f.repo.commit(branchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
+				f.repo.run(f.repo.origin, "checkout", "-q", "main")
+			} else {
+				f.edit(func(st *ghState) {
+					st.Issue.Body = formBody("Third version.", "A different outcome.")
+				})
+			}
+			f.replanStep(actUnblock)
+			f.restartReplan()
+			f.replanStep(actEscalate)
+			assertHeld(t, f)
+			if len(f.created()) != 0 || f.state().PR.State != "open" || !branchPushed(f) {
+				t.Fatalf("changed target was disposed: %v", f.state().Writes)
+			}
+		})
+	}
+}
+
+func TestCeilingClosureStands(t *testing.T) {
+	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t),
+		marshal(t, closureResult{Verdict: closureStands, Reason: "The issue still needs work."}))
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.seedReplan(outcomeDesign, attemptRow(""))
+	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+	f.replanStep(actDiagnose)
+	f.replanStep(actTriage)
+	f.replanStep(actAssessClosure)
+	f.restartReplan()
+	f.replanStep(actEscalate)
+	assertHeld(t, f)
+	if len(h.specs) != 3 || f.state().PR.State != "open" || !branchPushed(f) {
+		t.Fatalf("closure disagreement changed work: %v", f.state().Writes)
+	}
+}
+
+func TestCeilingReadyPR(t *testing.T) {
+	f, h := diagnosisFixture(t)
+	f.s.config().Limits = spendLimits()
+	f.approvedPR(write(t, "ready.txt"))
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+	f.replanStep(actMerge)
+	if len(h.specs) != 0 || !merged(f.state()) {
+		t.Fatalf("ready PR did not merge mechanically: %v", f.state().Writes)
+	}
+}
+
+// A missing exclusion cannot purchase the old plan again. A completed part
+// buys precisely the remainder's two author grants even if prior attempts
+// used the normal allowance.
+func TestCeilingRemainderBounds(t *testing.T) {
+	for _, mode := range []string{"stale plan", "missing part", "two authors", "second split", "prerequisite"} {
+		t.Run(mode, func(t *testing.T) {
+			result := plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}
+			if mode == "stale plan" {
+				result.ExcludedOutcome = ""
+			}
+			stop := Need{Kind: needHandover, Summary: "Need another attempt", What: "Tried the queue.", Why: "One check still fails.", Suggest: "retry", State: "One check fails."}
+			// The normal author result validator needs a complete handover.
+			if mode == "second split" {
+				stop = Need{Kind: needDesign, Summary: "The scope needs another split", What: "Another part is independent.", Why: "The contract is unclear."}
+			}
+			if mode == "prerequisite" {
+				stop = Need{Kind: needPrerequisite, Summary: "Need another issue", What: "The queue needs a new interface.", Why: "The interface is absent.", Issue: 42}
+			}
+			f, h := ceilingSplitFixture(t, false, marshal(t, result), mustTemplated(implementerResult{Status: outcomeStopped, Need: stop}), mustTemplated(implementerResult{Status: outcomeStopped, Need: stop}))
+			f.add(github.Issue{Number: 42, Title: "Another interface"})
+			f.replanStep(actUnblock)
+			part := f.created()[0].Number
+			f.edit(func(st *ghState) {
+				if mode == "missing part" {
+					delete(st.Others, part)
+				} else {
+					st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+				}
+			})
+			if mode != "missing part" {
+				f.replanStep(actPlan)
+			}
+			calls := 3
+			switch mode {
+			case "missing part":
+				calls = 2
+			case "two authors":
+				f.replanStep(actImplement)
+				f.replanStep(actImplement)
+				calls = 5
+			case "second split", "prerequisite":
+				f.replanStep(actImplement)
+				calls = 4
+			}
+			f.restartReplan()
+			f.replanStep(actEscalate)
+			assertHeld(t, f)
+			f.restartReplan()
+			f.must()
+			if len(f.commentsOn(7, markerPrefix(kindStatement))) != 1 {
+				t.Fatal("the stopped remainder published more than one hold")
+			}
+			if mode == "prerequisite" && f.writes("POST issues/7/dependencies/blocked_by") != 1 {
+				t.Fatal("the remainder linked a further prerequisite")
+			}
+			if len(h.specs) != calls || len(f.created()) != 1 && mode != "missing part" {
+				t.Fatalf("calls %d, ledger %s", len(h.specs), f.outcomes())
+			}
+		})
+	}
+}
+
+// At the ordinary filing bound, a closure assessment may account for work
+// already delivered or transferred to existing issues but cannot file drafts.
+func TestCeilingClosureFilingBound(t *testing.T) {
+	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t), marshal(t, moveQueueRequirements()))
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.Triages = 0
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.seedReplan(outcomeDesign, attemptRow(""))
+	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
+	f.add(github.Issue{Number: 30, Body: closureDestination})
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+	f.replanStep(actDiagnose)
+	f.replanStep(actTriage)
+	f.replanStep(actAssessClosure)
+	briefHas(t, h.specs[2].Brief, []string{"Return no new drafts"}, nil)
+	f.replanStep(actApplyClosure)
+	assertHeld(t, f)
+	if len(h.specs) != 3 || len(f.created()) != 0 || f.state().PR.State != "open" || !branchPushed(f) {
+		t.Fatalf("bounded assessment wrote transfers: %v", f.state().Writes)
+	}
+}
+
+// An already due independent assessment may finish at the ceiling without
+// a diagnosis. The filing bound still allows transferring to existing work.
+func TestCeilingClosureAlreadyDue(t *testing.T) {
+	result := moveQueueRequirements()
+	result.Account[3] = requirementDisposition{Quote: "Reports retries.", Disposition: "met", Evidence: "The queue already reports retries."}
+	result.Drafts = nil
+	f, h := closureFixture(t, result, true)
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.Triages = 1
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.replanStep(actTriage)
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+	f.replanStep(actAssessClosure)
+	briefHas(t, h.specs[1].Brief, []string{"Return no new drafts"}, nil)
+	f.restartReplan()
+	f.replanStep(actApplyClosure)
+	st := f.state()
+	destination, _ := st.find(30)
+	if len(h.specs) != 2 || len(f.created()) != 0 || destination.Body != closureIntegrated ||
+		st.Issue.State != "closed" || st.PR.State != "closed" || branchPushed(f) {
+		t.Fatalf("closure did not complete the existing transfer: %v", st.Writes)
+	}
+}
+
+// The replacement must be authored from the default branch and independently
+// reviewed. The ordinary review cycle must allow the second author grant
+// to answer a rejection, but a second rejection must not buy a third grant.
+func TestCeilingRemainderReview(t *testing.T) {
+	for _, mode := range []string{"approve", "changes-approve", "changes-changes"} {
+		t.Run(mode, func(t *testing.T) {
+			approval := reviewResultJSON(outcomeApprove)
+			results := []string{
+				marshal(t, plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}),
+				replanDelivery,
+			}
+			if mode != "approve" {
+				raw := reviewResultJSON(outcomeChanges, blockingAt("replacement.txt", 1, groundDoneWhen, 0))
+				results = append(results, raw, confirmReview(raw), replanDelivery)
+				if mode == "changes-changes" {
+					results = append(results, raw, confirmReview(raw))
+				} else {
+					results = append(results, approval)
+				}
+			} else {
+				results = append(results, approval)
+			}
+			f, h := ceilingSplitFixture(t, true, results...)
+			h.scripts = []string{"", "", "", "test ! -e old-pr.txt\nprintf 'replacement\\n' > replacement.txt"}
+			if mode != "approve" {
+				h.scripts = append(h.scripts, "", "", "printf 'fixed\\n' > replacement.txt")
+			}
+			f.s.config().Limits.ReviewRounds = 3
+			f.replanStep(actUnblock)
+			part := f.created()[0].Number
+			f.edit(func(st *ghState) {
+				st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+			})
+			f.replanStep(actPlan)
+			f.replanStep(actImplement)
+			briefHas(t, h.specs[3].Brief, []string{newPlanText}, []string{priorPlanText, priorReviewText})
+			if h.specs[3].Resume != "" || f.state().PR.Number == 70 {
+				t.Fatal("remainder reused the original session or pull request")
+			}
+			f.replanStep(actReview)
+			f.restartReplan()
+			if mode != "approve" {
+				firstHead := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+				f.replanStep(actImplement)
+				briefHas(t, h.specs[6].Brief, []string{"Review findings", "defect at replacement.txt:1"}, []string{priorReviewText})
+				if f.repo.run(f.repo.origin, "rev-parse", branchName(7)) == firstHead {
+					t.Fatal("the second author grant did not deliver a new head")
+				}
+				f.replanStep(actReview)
+				f.restartReplan()
+			}
+			if mode != "changes-changes" {
+				f.edit(func(st *ghState) { st.update(part, func(i *github.Issue) { i.State = "open" }) })
+				f.replanStep(actWait)
+				if f.s.lane[7].inLane || f.s.lane[7].owned {
+					t.Fatal("the remainder's approved PR blocked other deliveries while its part was open")
+				}
+				f.edit(func(st *ghState) {
+					st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+				})
+				f.replanStep(actMerge)
+				head := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+				if st := f.state(); st.MergedSHA != head || len(h.specs) != len(results)+2 {
+					t.Fatal("approved remainder did not merge mechanically")
+				}
+			} else {
+				f.replanStep(actEscalate)
+				assertHeld(t, f)
+				if len(h.specs) != len(results)+2 {
+					t.Fatal("a rejected remainder gained another author grant")
+				}
+			}
+		})
 	}
 }

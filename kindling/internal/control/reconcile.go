@@ -127,7 +127,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	// A split marker only schedules a pass. The ledger decides whether
 	// to finish that split or merely retry cleanup after its terminal write.
-	if last := o.ledger.last(); o.issue.State == "open" && last != nil &&
+	if last := o.ledger.last(); o.issue.State == "open" && last != nil && o.ledger.pendingCeilingSplit() == nil &&
 		(last.Outcome == outcomeReplanned || last.Outcome == outcomeRefused || last.Outcome == outcomeEscalated || last.Outcome == outcomeReleased) &&
 		strings.Contains(o.issue.Body, markerPrefix(kindSplit)) {
 		if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
@@ -162,6 +162,16 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
 	if o.suspended != nil {
+		// Restricted triage cannot adopt an ordinary triager's saved run,
+		// even on the same head. Settle that identity before admission.
+		if act.restricted && len(o.suspended.Attempts) > 0 &&
+			o.suspended.Attempts[0].Attempt.Purpose != purposeCeilingTriage {
+			if _, err := s.store.takeSuspended(n, false); err != nil {
+				return err
+			}
+			s.queue.add(n)
+			return nil
+		}
 		switch act.kind {
 		case actEscalate:
 			if act.statement.Cause != causeSpend && act.statement.Cause != causeCeiling {
@@ -441,7 +451,8 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	if o.pr != nil {
 		head = o.pr.Head.SHA
 	}
-	j := &job{recovery: act.recovery, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
+	remainder := o.ledger.ceilingRemainder() != nil
+	j := &job{recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
