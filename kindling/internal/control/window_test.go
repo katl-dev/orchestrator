@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +75,83 @@ func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
 }
 
 func hotKey(path string) spread.Key { return spread.Key{Measure: spread.Hot, Path: path} }
+
+// Reject admitting any of the five unit and gain-set measures or dropping
+// or reordering any of the existing measures.
+func TestWindowSignals(t *testing.T) {
+	var signals, want []spread.Signal
+	for i, tc := range []struct {
+		measure spread.Measure
+		keep    bool
+	}{
+		{spread.UnitShare, false},
+		{spread.Wide, true},
+		{spread.UnitGrowth, false},
+		{spread.Hot, true},
+		{spread.SeparateGroups, false},
+		{spread.Together, true},
+		{spread.CoupledUnits, false},
+		{spread.TestMaintenance, true},
+		{spread.GainSet, false},
+	} {
+		signal := spread.Signal{Key: spread.Key{Measure: tc.measure}, Count: i + 1}
+		signals = append(signals, signal)
+		if tc.keep {
+			want = append(want, signal)
+		}
+	}
+	if got := windowSignals(signals); !reflect.DeepEqual(got, want) {
+		t.Fatalf("window signals = %+v, want %+v", got, want)
+	}
+}
+
+// Reject filtering after selection: a qualifying unit would consume one of
+// the five places needed by hot paths or inflate the deferred count.
+func TestWindowExcludesUnitCrossings(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.configure(func(c *config.Config) {
+		c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
+	})
+	f.windowStep("unit/other1.go", 1)
+	f.windowStep("unit/other2.go", 2)
+	paths := []string{"unit/a.go", "unit/b.go", "unit/c.go", "unit/d.go", "unit/e.go"}
+	for i := range 2 {
+		files := map[string]string{}
+		for _, path := range paths {
+			files[path] = fmt.Sprintf("var a = %d\n", i)
+		}
+		f.repo.commit("main", files, "hot crossings in one unit")
+	}
+	var answers []roles.SpreadAnswer
+	for _, path := range paths {
+		answers = append(answers, windowAnswer(hotKey(path), "leave"))
+	}
+	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: answers}))
+	f.windowPass()
+	doc := f.windowDoc()
+	w, err := f.s.measurePinnedHistory(context.Background(), doc.Cursor, doc.Settings, doc.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(w.Signals, func(s spread.Signal) bool {
+		return s.Key.Measure == spread.UnitShare && s.Key.Path == "unit" && s.Qualifies()
+	}) {
+		t.Fatalf("expected a qualifying unit share, got %+v", w.Signals)
+	}
+	summary := doc.Summaries[doc.Cursor]
+	if len(summary.Selected) != len(paths) || summary.Deferred != 0 {
+		t.Fatalf("selected %+v, deferred %d, want five hot paths and no overflow", summary.Selected, summary.Deferred)
+	}
+	for _, path := range paths {
+		if !slices.ContainsFunc(summary.Selected, func(s spread.Signal) bool { return s.Key == hotKey(path) }) {
+			t.Errorf("hot path %s missing from selection %+v", path, summary.Selected)
+		}
+	}
+	if doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
+		t.Fatalf("window judgment did not complete: %+v", doc)
+	}
+}
 
 // Reject a separate call per candidate, a call below the floor, forgetting
 // a judged level between windows, or ignoring open recorded coverage.
