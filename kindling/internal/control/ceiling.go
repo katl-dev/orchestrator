@@ -165,11 +165,8 @@ func ceilingAction(o observed, act action) action {
 	}
 	// Existing closure decisions, explicit maintainer needs and a broken
 	// harness have their own paths.
-	if act.kind == actEscalate {
-		switch act.statement.Cause {
-		case causeNeed, causeHarness, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling:
-			return act
-		}
+	if act.kind == actEscalate && (ownsPath(act.statement.Cause) || act.statement.Cause == causeHarness) {
+		return act
 	}
 	if closure, assessment := o.pendingClosure(); closure != nil {
 		if assessment != nil && assessment.Outcome == closureStands && act.kind == actTriage {
@@ -270,8 +267,7 @@ func (o observed) legacyCeilingFault() (*Attempt, *ceilingDiagnosis) {
 		d.Triage == nil || d.Statement == nil || strings.TrimSpace(d.Statement.Blocks) == "" || strings.TrimSpace(d.Triage.Reason) == "" {
 		return nil, nil
 	}
-	switch d.Statement.Cause {
-	case causeNeed, causeHarness, causeSpend, causeParent, causeUnassignedDrafts:
+	if c := d.Statement.Cause; ownsPath(c) || c == causeHarness {
 		return nil, nil
 	}
 	switch d.Triage.Action {

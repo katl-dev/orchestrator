@@ -448,6 +448,18 @@ const (
 	causeUnassignedDrafts = "unassigned-drafts"
 )
 
+// ownsPath reports causes that already name the step only the maintainer can
+// take. No diagnosis or ceiling recovery overrules them. Add new causes that
+// only the maintainer can act on here. Each caller handles harness failures itself.
+func ownsPath(cause string) bool {
+	switch cause {
+	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling:
+		return true
+	default:
+		return false
+	}
+}
+
 const categoryInstallation = "installation"
 
 var statementCategories = []string{"access", "spend", "requirement", "outside", categoryInstallation}

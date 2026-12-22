@@ -68,9 +68,10 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 		if o.spend.outcome == issues.AtCeiling {
 			return false
 		}
-	// No model overrules an attempt's maintainer need. The others already name
-	// their cause and the step only the maintainer can take.
-	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling:
+	}
+	// No model overrules an attempt's maintainer need or another cause that
+	// has its own path.
+	if ownsPath(cause) {
 		return false
 	}
 	// A deferral would abandon a closure that is part way through.

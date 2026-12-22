@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -164,6 +165,34 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 	}
 }
 
+// Reject omitting a maintainer-only cause or classifying a harness failure
+// as maintainer-only below the ceiling.
+func TestOwnsPath(t *testing.T) {
+	for _, tt := range []struct {
+		cause string
+		want  bool
+	}{
+		{causeNeed, true},
+		{causeStopped, false},
+		{causeTriage, false},
+		{causeHarness, false},
+		{causeRefused, false},
+		{causeDelivery, false},
+		{causeBudget, false},
+		{causeSpend, true},
+		{causeCeiling, true},
+		{causeManual, false},
+		{causeParent, true},
+		{causeDrafts, false},
+		{causeSpike, false},
+		{causeUnassignedDrafts, true},
+	} {
+		if got := ownsPath(tt.cause); got != tt.want {
+			t.Errorf("ownsPath(%q) = %v, want %v", tt.cause, got, tt.want)
+		}
+	}
+}
+
 func TestDiagnosable(t *testing.T) {
 	f, _ := diagnosisFixture(t)
 	diagnosis := doneRow(config.RoleDiagnoser)
@@ -177,10 +206,13 @@ func TestDiagnosable(t *testing.T) {
 		want  bool
 	}{
 		{"a broken harness", causeHarness, nil, true},
+		{"a broken harness at the ceiling", causeHarness, func(o *observed) { o.spend.outcome = issues.AtCeiling }, false},
 		{"a triager's question", causeTriage, nil, true},
 		{"an attempt's maintainer need", causeNeed, nil, false},
 		{"a sub-issue dropped", causeParent, nil, false},
 		{"drafts without an author", causeUnassignedDrafts, nil, false},
+		{"a spend cap", causeSpend, nil, false},
+		{"a ceiling hold", causeCeiling, nil, false},
 		{"a second stop", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, endedRow("", outcomeDeferred)} }, false},
 		{"a stop after a release", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, released} }, true},
 		{"a diagnosis the operator stopped", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{stopped} }, true},
