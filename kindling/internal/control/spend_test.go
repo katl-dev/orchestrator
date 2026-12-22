@@ -211,6 +211,9 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 	if len(h.specs) != 0 || len(d.Ledger.Attempts) != 1 || !d.Ledger.Attempts[0].failedPreparation() {
 		t.Fatalf("expected pre-launch failure, ledger = %+v", d.Ledger)
 	}
+	if got := d.Ledger.Attempts[0].Purpose; got != "ordinary" {
+		t.Fatalf("preparation failure purpose = %q, want ordinary", got)
+	}
 	if _, err := f.s.observe(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
