@@ -62,6 +62,7 @@ const blockersQuery = `query Blockers($owner: String!, $repo: String!, $number: 
 
 const prFields = `
 	number baseRefName baseRefOid headRefName headRefOid state merged mergedAt updatedAt title body
+	mergeCommit { oid } isCrossRepository
 	author ` + actorFields + `
 	labels(first: 100) { nodes { name } }
 `
@@ -84,11 +85,20 @@ const prsQuery = `query PRs($owner: String!, $repo: String!, $after: String, $st
 	}
 }`
 
+const mergedPRsQuery = `query MergedPRs($owner: String!, $repo: String!, $after: String) {
+	repository(owner: $owner, name: $repo) {
+		pullRequests(first: 50, after: $after, states: [MERGED], orderBy: {field: CREATED_AT, direction: ASC}) {
+			pageInfo { hasNextPage endCursor }
+			nodes { number baseRefName headRefName merged mergedAt mergeCommit { oid } isCrossRepository }
+		}
+	}
+}`
+
 const branchPRsQuery = `query BranchPRs($owner: String!, $repo: String!, $branch: String!, $after: String) {
 	repository(owner: $owner, name: $repo) {
 		pullRequests(first: 50, after: $after, headRefName: $branch, states: [OPEN, CLOSED, MERGED]) {
 			pageInfo { hasNextPage endCursor }
-			nodes { isCrossRepository ` + prFields + ` }
+			nodes { ` + prFields + ` }
 		}
 	}
 }`
@@ -275,6 +285,7 @@ type graphPR struct {
 	Author                         graphActor
 	Merged, IsCrossRepository      bool
 	MergedAt, UpdatedAt            time.Time
+	MergeCommit                    struct{ OID string }
 	Labels                         connection[graphLabel]
 }
 
@@ -282,6 +293,7 @@ func (p graphPR) snapshot() PR {
 	result := PR{
 		Number: p.Number, BaseRef: p.BaseRefName, BaseOID: p.BaseRefOID, HeadRef: p.HeadRefName, HeadOID: p.HeadRefOID,
 		State: p.State, Merged: p.Merged, MergedAt: p.MergedAt, UpdatedAt: p.UpdatedAt,
+		MergeOID: p.MergeCommit.OID, IsCrossRepository: p.IsCrossRepository,
 		Title: p.Title, Body: p.Body, Author: p.Author.actor(),
 	}
 	for _, label := range p.Labels.Nodes {

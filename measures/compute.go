@@ -192,9 +192,52 @@ func Compute(r Records, now time.Time) (Figures, error) {
 		Inexact:              map[InexactKey]int{},
 	}
 
-	merges := MergesByIssue(r.MergedPRs)
+	attributed := attributeShares(attempts, r, func(a *attempt, charge Charge, dollars float64) {
+		for _, w := range windows {
+			if within(a.Ended, now, w.length) {
+				f.ChargedDollars[WindowCharge{w.name, charge}] += dollars
+			}
+		}
+	})
 
-	attributed := map[int][]share{} // by PR number
+	prs := slices.SortedFunc(slices.Values(r.MergedPRs), func(a, b MergedPR) int { return cmp.Compare(a.Number, b.Number) })
+	for _, w := range windows {
+		f.addMergedPRs(w.name, w.length, prs, attributed, now)
+		f.addEnded(w.name, w.length, attempts, now)
+		f.addMergeHeads(w.name, w.length, r.MergeHeads, now)
+	}
+	return f, nil
+}
+
+// MergedShare is the recorded portion of one attempt charged to a PR.
+type MergedShare struct {
+	AttemptID string
+	Dollars   float64
+	Inexact   []Reason
+}
+
+// MergedShares exposes the dashboard's attribution without a time cutoff.
+// Supply the cohort's merges and each issue's preceding merge boundary (or
+// its full history). An absent entry means no attempt was attributed to the PR.
+func MergedShares(r Records) (map[int][]MergedShare, error) {
+	attempts, err := collectAttempts(r.Attempts)
+	if err != nil {
+		return nil, err
+	}
+	result := map[int][]MergedShare{}
+	for pr, shares := range attributeShares(attempts, r, nil) {
+		for _, s := range shares {
+			result[pr] = append(result[pr], MergedShare{
+				AttemptID: s.attempt.ID, Dollars: s.dollars, Inexact: s.attempt.inexact,
+			})
+		}
+	}
+	return result, nil
+}
+
+func attributeShares(attempts []*attempt, r Records, visit func(*attempt, Charge, float64)) map[int][]share {
+	merges := MergesByIssue(r.MergedPRs)
+	attributed := map[int][]share{}
 	for _, a := range attempts {
 		issues := a.Issues
 		if len(issues) == 0 {
@@ -206,21 +249,13 @@ func Compute(r Records, now time.Time) (Figures, error) {
 			if charge == ChargeMerged {
 				attributed[pr] = append(attributed[pr], share{a, dollars})
 			}
-			for _, w := range windows {
-				if within(a.Ended, now, w.length) {
-					f.ChargedDollars[WindowCharge{w.name, charge}] += dollars
-				}
+			if visit != nil {
+				visit(a, charge, dollars)
 			}
 		}
 	}
 
-	prs := slices.SortedFunc(slices.Values(r.MergedPRs), func(a, b MergedPR) int { return cmp.Compare(a.Number, b.Number) })
-	for _, w := range windows {
-		f.addMergedPRs(w.name, w.length, prs, attributed, now)
-		f.addEnded(w.name, w.length, attempts, now)
-		f.addMergeHeads(w.name, w.length, r.MergeHeads, now)
-	}
-	return f, nil
+	return attributed
 }
 
 func (f *Figures) addMergeHeads(window Window, length time.Duration, heads []MergeHead, now time.Time) {

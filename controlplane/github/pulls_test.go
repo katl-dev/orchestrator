@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +67,36 @@ func TestDefaultBranchReadsRepository(t *testing.T) {
 		if err != nil || branch != want {
 			t.Fatalf("DefaultBranch = %q, %v, want %q", branch, err, want)
 		}
+	}
+}
+
+// A merge outside the requested window and to another base still bounds
+// attribution. An unrelated or fork branch must not bound the work branch.
+func TestMergeHistoryIncludesPriorWorkBranchMerges(t *testing.T) {
+	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		if !strings.Contains(req.Query, "states: [MERGED]") || !strings.Contains(req.Query, "mergeCommit { oid }") {
+			t.Errorf("history query = %s", req.Query)
+		}
+		if req.Variables.After == nil {
+			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{
+				"nodes":[
+					{"number":10,"baseRefName":"release","headRefName":"seter/issue-7","merged":true,"mergedAt":"2025-01-01T00:00:00Z","mergeCommit":{"oid":"old"}},
+					{"number":11,"baseRefName":"main","headRefName":"unrelated","merged":true,"mergedAt":"2025-01-01T00:00:00Z","mergeCommit":{"oid":"unrelated"}},
+					{"number":12,"baseRefName":"main","headRefName":"seter/issue-7","merged":true,"mergedAt":"2025-01-01T00:00:00Z","isCrossRepository":true,"mergeCommit":{"oid":"fork"}}],
+				"pageInfo":{"hasNextPage":true,"endCursor":"next"}
+			}}}}`))
+			return
+		}
+		if *req.Variables.After != "next" {
+			t.Errorf("unexpected cursor %q", *req.Variables.After)
+		}
+		_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{
+			"nodes":[{"number":20,"baseRefName":"main","headRefName":"seter/issue-7","merged":true,"mergedAt":"2025-06-01T00:00:00Z","mergeCommit":{"oid":"requested"}}],
+			"pageInfo":{"hasNextPage":false}
+		}}}}`))
+	})
+	got, err := api.MergeHistory(t.Context(), "main", []string{"requested", "direct"})
+	if err != nil || len(got) != 2 || got[0].Number != 10 || got[0].MergeOID != "old" || got[1].Number != 20 || got[1].MergeOID != "requested" {
+		t.Fatalf("MergeHistory = %+v, %v", got, err)
 	}
 }
