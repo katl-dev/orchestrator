@@ -234,9 +234,11 @@ func TestWorkItemTriageSurvivesRestart(t *testing.T) {
 }
 
 type stopHoldGitHub struct {
-	comments []decisions.Comment
-	labels   []string
-	openErr  error
+	comments   []decisions.Comment
+	labels     []string
+	openErr    error
+	labelReads int
+	labelsErr  error
 }
 
 func (g *stopHoldGitHub) Comments(context.Context, int) ([]decisions.Comment, error) {
@@ -254,6 +256,10 @@ func (*stopHoldGitHub) DeleteComment(context.Context, int, int64) error {
 }
 
 func (g *stopHoldGitHub) Labels(context.Context, int) ([]string, error) {
+	g.labelReads++
+	if g.labelsErr != nil {
+		return nil, g.labelsErr
+	}
 	return slices.Clone(g.labels), nil
 }
 
@@ -906,6 +912,39 @@ func TestWorkItemReviewStopRequiresAction(t *testing.T) {
 	}
 }
 
+func TestWorkItemStepsReviewStopHoldOncePerPass(t *testing.T) {
+	f := setup(t)
+	gh := f.setupStopHolds()
+	generation := f.reviewStopFixture(true, review.Design)
+	f.pass()
+	g := f.grant(triager, generation+1)
+	f.sync(controlplane.AttemptReport{
+		ID: g.ID, Generation: g.Generation,
+		Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+	})
+	for range 7 {
+		f.pass()
+	}
+	f.phase(WaitMaintainer)
+	f.requireStopHold(gh, "## Action needed: A review stopped the work", "triage attempt ended without a usable decision")
+
+	gh.labelReads = 0
+	f.pass()
+	if gh.labelReads != 1 {
+		t.Errorf("label reads in one pass = %d, want 1", gh.labelReads)
+	}
+
+	gh.labelsErr = errors.New("cannot read hold labels")
+	gh.labelReads = 0
+	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, gh.labelsErr) {
+		t.Fatalf("hold poll error = %v, want %v", err, gh.labelsErr)
+	}
+	if gh.labelReads != 1 {
+		t.Errorf("label reads in one failing pass = %d, want 1", gh.labelReads)
+	}
+	f.phase(WaitMaintainer)
+}
+
 // The triager sees review evidence and the open PR's identity with the
 // admitted issue material. It records a valid decision without granting
 // the next author or carrying out the decision itself.
@@ -1299,6 +1338,11 @@ func TestWorkItemHoldsOversizedTriageBrief(t *testing.T) {
 	f.phase(WaitMaintainer)
 	f.requireAttempts(handovers + 1)
 	f.requireStopHold(gh, "## Action needed: "+stopMissing, "The fixture cannot run.", oversizedTriageReason)
+	gh.labelReads = 0
+	f.pass()
+	if gh.labelReads != 1 {
+		t.Fatalf("attempt-stop label reads in one pass = %d, want 1", gh.labelReads)
+	}
 }
 
 // Reject a preflight that counts the brief but misses the configured commands
