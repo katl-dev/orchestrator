@@ -213,7 +213,7 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 		state[k.Key] = d
 	}
 	sequence := doc.Sequence + steps
-	selected, deferred := spread.SelectCrossings(w.Signals, state, func(n int) bool { return open[n] }, sequence)
+	selected, deferred := spread.SelectCrossings(windowSignals(w.Signals), state, func(n int) bool { return open[n] }, sequence)
 	dispositions := map[string]windowDisposition{}
 	for k, d := range state {
 		dispositions[windowKey(k)] = windowDisposition{Key: k, Disposition: d}
@@ -238,6 +238,21 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 			d.Pending = &windowReview{End: end, Selected: selected}
 		}
 	})
+}
+
+// Keep unit and gain-set keys out of selection until the brief carries their
+// two-sided evidence and validation refuses one-sided unit issues (#1123).
+// Admitting these keys to selection belongs to #1124.
+func windowSignals(signals []spread.Signal) []spread.Signal {
+	var eligible []spread.Signal
+	for _, signal := range signals {
+		switch signal.Key.Measure {
+		case spread.UnitShare, spread.UnitGrowth, spread.SeparateGroups, spread.CoupledUnits, spread.GainSet:
+			continue
+		}
+		eligible = append(eligible, signal)
+	}
+	return eligible
 }
 
 func windowPaths(paths config.Architecture) config.Architecture {
