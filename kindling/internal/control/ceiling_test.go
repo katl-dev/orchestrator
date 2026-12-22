@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -428,5 +429,22 @@ func TestCeilingBelowLimit(t *testing.T) {
 	f.replanStep(actPlan)
 	if len(h.specs) != 1 || f.document().Ledger.last().Role != config.RolePlanner {
 		t.Fatalf("below the ceiling: %d calls, ledger %q", len(h.specs), f.outcomes())
+	}
+}
+
+// Reject overriding a direct hold with a ceiling diagnosis, or skipping the
+// diagnosis for a stop that has no path of its own.
+func TestCeilingActionOwnsPath(t *testing.T) {
+	o := observed{issue: openIssue()}
+	o.spend.outcome = issues.AtCeiling
+	for _, cause := range []string{causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling, causeHarness} {
+		act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: cause}}
+		if got := ceilingAction(o, act); got != act {
+			t.Errorf("ceilingAction for %q = %+v, want unchanged escalation", cause, got)
+		}
+	}
+	act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: causeBudget}}
+	if got := ceilingAction(o, act); got.kind != actDiagnose {
+		t.Errorf("ceilingAction for %q = %+v, want diagnosis", causeBudget, got)
 	}
 }
