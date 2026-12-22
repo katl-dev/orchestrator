@@ -166,3 +166,34 @@ func (l *Leases) environmentHeld(ctx context.Context, labels []string) (bool, er
 	}
 	return false, nil
 }
+
+// hasAlternativeRunner prefers a healthy runner with the required labels
+// over one whose environment already failed this job.
+func (l *Leases) hasAlternativeRunner(ctx context.Context, job Job) (bool, error) {
+	keys, err := l.store.List(ctx, Runner)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if slices.Contains(job.AvoidRunners, key.ID) {
+			continue
+		}
+		resource, err := l.store.Get(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if resource.Phase != runnerHealthy {
+			continue
+		}
+		var record runnerRecord
+		if err := json.Unmarshal(resource.Data, &record); err != nil {
+			return false, fmt.Errorf("decode runner %q: %w", key.ID, err)
+		}
+		if record.EnvironmentError == "" && !slices.ContainsFunc(job.Labels, func(label string) bool {
+			return !slices.Contains(record.Labels, label)
+		}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}

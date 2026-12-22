@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 type materialSource interface {
@@ -82,7 +83,11 @@ func appendJourneyContext(brief *strings.Builder, item itemRecord) error {
 		brief.WriteString("No journey spec is in force.\n")
 		return nil
 	}
-	spec, err := json.MarshalIndent(item.Journey.Spec, "", "  ")
+	return appendJourneySpec(brief, item.Journey.Spec)
+}
+
+func appendJourneySpec(brief *strings.Builder, journey roles.JourneySpec) error {
+	spec, err := json.MarshalIndent(journey, "", "  ")
 	if err != nil {
 		return err
 	}

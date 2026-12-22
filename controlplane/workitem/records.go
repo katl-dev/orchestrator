@@ -65,6 +65,7 @@ type itemRecord struct {
 	JourneyRequired bool              `json:"journey_required,omitempty"`
 	Journey         *journeySelection `json:"journey,omitempty"`
 	JourneyRequest  *journeyRequest   `json:"journey_request,omitempty"`
+	JourneyRuns     []journeyRun      `json:"journey_runs,omitempty"`
 }
 
 // journeySelection identifies the entire spec and the attempt that supplied it.
