@@ -913,6 +913,91 @@ func TestTriageFilingResumesThroughResync(t *testing.T) {
 	}
 }
 
+// Reject keeping an abandoned triage registration after its home closes.
+// The draft must become schedulable and the destination epic closable.
+func TestResyncReleasesClosedHomeFiling(t *testing.T) {
+	f := newFiling(t, "kindling")
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.Parent = 30
+		st.SubIssues = map[int][]github.Issue{30: {st.Issue}}
+		st.FailOn = postPrerequisite
+		st.ListGraph = true
+	})
+	d := leaseDraft()
+	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	if err := f.reconcile(); err == nil || isRefusal(err) || len(f.created()) != 1 || f.parentOf(100) != 30 {
+		t.Fatalf("expected interrupted filing after placement: %v, writes %v", err, f.state().Writes)
+	}
+	ctx := context.Background()
+	f.s.resync(ctx)
+	o, err := f.s.observe(ctx, 30)
+	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || f.s.selected[100] {
+		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", parent(o), err, f.s.selected)
+	}
+	f.edit(func(st *ghState) { st.Issue.State = "closed" })
+	f.reopenStore()
+	f.s.resync(ctx)
+	f.s.resync(ctx)
+	o, err = f.s.observe(ctx, 30)
+	if err != nil || parent(o).reason == "parent: waiting for filing to finish" || !f.s.selected[100] {
+		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", parent(o), err, f.s.selected)
+	}
+	f.edit(func(st *ghState) {
+		st.update(100, func(i *github.Issue) { i.State = "closed" })
+		st.SubIssues[30] = []github.Issue{st.Issue, st.view(100)}
+	})
+	if err := f.s.reconcile(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	if f.state().view(30).State != "closed" {
+		t.Fatal("epic did not close after all sub-issues closed")
+	}
+}
+
+// Reject releasing every registration with a closed home. A merged pull
+// request with unfinished filing must retain it until recovery verifies it.
+func TestResyncPreservesClosedHomeFilingRecovery(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	a := designDone("h1")
+	a.Started = time.Now()
+	mergedDesign(f, a)
+	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
+	d := leaseDraft()
+	d.BlockedBy = []int{8}
+	f.postDrafts(a.Started, d)
+	f.closeBeforeFiling()
+	f.edit(func(st *ghState) { st.FailOn = "POST issues/100/dependencies/blocked_by" })
+	if err := f.reconcile(); err == nil || isRefusal(err) || len(f.created()) != 1 || f.parentOf(100) != 40 {
+		t.Fatalf("expected interrupted merged filing: %v, writes %v", err, f.state().Writes)
+	}
+	f.reopenStore()
+	ctx := context.Background()
+	// An incomplete recovery observation must not release the registration.
+	f.edit(func(st *ghState) { st.FailOn = "GET pulls?state=closed&sort=updated&direction=desc&per_page=100" })
+	f.s.resync(ctx)
+	if pending, err := f.s.store.pendingFiling(40); err != nil || !pending || f.state().FailOn != "" {
+		t.Fatalf("reservation after failed closed PR read = %t, %v, failure remaining %q", pending, err, f.state().FailOn)
+	}
+	f.s.resync(ctx)
+	f.s.resync(ctx)
+	if pending, err := f.s.store.pendingFiling(40); err != nil || !pending || f.s.selected[100] {
+		t.Fatalf("recovery reservation = %t, %v, selection %v", pending, err, f.s.selected)
+	}
+	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("resync did not queue the closed home")
+	}
+	f.must()
+	f.s.resync(ctx)
+	if pending, err := f.s.store.pendingFiling(40); err != nil || pending || !f.s.selected[100] {
+		t.Fatalf("completed recovery reservation = %t, %v, selection %v", pending, err, f.s.selected)
+	}
+	if len(f.created()) != 1 || len(f.closings()) != 1 || !slices.Equal(f.state().Edges[100], []int{8}) {
+		t.Fatalf("recovery did not finish filing: %v", f.state().Writes)
+	}
+}
+
 // A triage refusal after creating and placing a task must not permanently
 // exclude it from selection. A later decision may still adopt it as a match.
 func TestTriageFilingReleasesRefusedDraft(t *testing.T) {

@@ -866,10 +866,7 @@ func retireAcceptanceFilings(tx *sql.Tx) error {
 			// The closure account must be reassessed if it assigned a
 			// requirement to a retired draft. Release its parent reservations
 			// as on any filing refusal.
-			if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND key = ''", b.source, b.home, b.key); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("UPDATE filings SET refused = 1 WHERE source = ? AND home = ? AND batch = ?", b.source, b.home, b.key); err != nil {
+			if err := refuseBatches(tx, "source = ? AND home = ? AND batch = ?", b.source, b.home, b.key); err != nil {
 				return err
 			}
 		}
@@ -889,7 +886,9 @@ func retireAcceptanceFilings(tx *sql.Tx) error {
 
 // registerFiling extends a batch atomically, or leaves it untouched if a
 // closing issue owns any endpoint. Repeated registration preserves prior
-// bindings, including those discovered before an interruption.
+// bindings, including those discovered before an interruption. A new batch
+// supersedes earlier batches of the same source and home. A repeat finds
+// those registrations already refused, and a retry can register them again.
 func (s *issueStore) registerFiling(batch filingBatch, endpoints []filingEndpoint) error {
 	return s.transact(func(tx *sql.Tx) error {
 		if batch.home > 0 {
@@ -906,6 +905,9 @@ func (s *issueStore) registerFiling(batch filingBatch, endpoints []filingEndpoin
 			if _, err := tx.Exec("INSERT OR IGNORE INTO filings(source, home, batch, key, number, epic) VALUES (?, ?, ?, ?, ?, ?)", batch.source, batch.home, batch.key, e.key, e.number, e.epic); err != nil {
 				return err
 			}
+		}
+		if err := refuseBatches(tx, "source = ? AND home = ? AND batch <> ?", batch.source, batch.home, batch.key); err != nil {
+			return err
 		}
 		_, err := tx.Exec("UPDATE filings SET refused = 0 WHERE source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
 		return err
@@ -939,12 +941,55 @@ func (s *issueStore) filingBindings(batch filingBatch) (map[string]int, error) {
 // Repeating a refusal is safe. A retry registers the batch with refused = 0.
 func (s *issueStore) refuseFiling(batch filingBatch) error {
 	return s.transact(func(tx *sql.Tx) error {
-		if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND key = ''", batch.source, batch.home, batch.key); err != nil {
+		return refuseBatches(tx, "source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
+	})
+}
+
+// refuseBatches applies the refusal rule to active registrations matching the
+// caller's SQL predicate, keeping draft identities until retirement.
+func refuseBatches(tx *sql.Tx, where string, args ...any) error {
+	if _, err := tx.Exec("DELETE FROM filings WHERE NOT refused AND key = '' AND ("+where+")", args...); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE filings SET refused = 1 WHERE NOT refused AND ("+where+")", args...)
+	return err
+}
+
+// releaseFilings refuses batches whose homes have closed without recovery
+// work. Repeating the release finds no active registrations for those homes.
+// A retry registers the batch again.
+func (s *issueStore) releaseFilings(live map[int]bool) error {
+	return s.transact(func(tx *sql.Tx) error {
+		homes, err := activeFilingHomes(tx)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec("UPDATE filings SET refused = 1 WHERE source = ? AND home = ? AND batch = ?", batch.source, batch.home, batch.key)
-		return err
+		for home := range homes {
+			if !live[home] {
+				if err := refuseBatches(tx, "home = ?", home); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
+}
+
+func activeFilingHomes(tx *sql.Tx) (map[int]bool, error) {
+	rows, err := tx.Query("SELECT DISTINCT home FROM filings WHERE home > 0 AND NOT refused")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	homes := map[int]bool{}
+	for rows.Next() {
+		var home int
+		if err := rows.Scan(&home); err != nil {
+			return nil, err
+		}
+		homes[home] = true
+	}
+	return homes, rows.Err()
 }
 
 // retireRefusedFilings makes drafts from final refusals eligible for ordinary
@@ -1126,20 +1171,7 @@ func (s *issueStore) membership() (membershipState, error) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query("SELECT DISTINCT home FROM filings WHERE home > 0 AND NOT refused")
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var home int
-			if err := rows.Scan(&home); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			m.homes[home] = true
-		}
-		err = rows.Err()
-		_ = rows.Close()
+		m.homes, err = activeFilingHomes(tx)
 		if err != nil {
 			return err
 		}
