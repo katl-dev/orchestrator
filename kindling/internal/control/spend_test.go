@@ -302,6 +302,10 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 		t.Fatal("p0 did not acquire the interrupted handover's slot")
 	}
 	eventually(t, "handover checkpoint", func() bool { return f.document().recordedSpend() == 5 })
+	// The checkpoint precedes the continuation's slot claim. Keep the p0
+	// running until that claim exists, since this fixture does not reconcile
+	// the queued p0 again after it finishes.
+	eventually(t, "handover waiting for slot", func() bool { return s.claimCount() == 1 })
 	finish()
 	s.jobs.Wait()
 	d := f.document()

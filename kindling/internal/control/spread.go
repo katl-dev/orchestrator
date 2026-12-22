@@ -19,26 +19,35 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[string]bool) (spread.Head, error) {
+func (s *Kindling) measureSpread(ctx context.Context, o *observed, selected map[string]bool) (spread.Head, error) {
 	cfg := s.config()
 	if len(cfg.Architecture.Code) == 0 && len(cfg.Architecture.Tests) == 0 {
 		return spread.Head{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if o.pr.Merged && o.pr.MergeCommitSHA == "" {
+		// The list can report merged_at before supplying the squash SHA.
+		// Recover it through the detail endpoint, and retry observation if
+		// it is still absent. Filing from the former PR head would skip
+		// the merge-time evidence check.
+		pr, err := s.gh.PR(ctx, o.pr.Number)
+		if err != nil {
+			return spread.Head{}, err
+		}
+		if !pr.Merged || pr.MergeCommitSHA == "" || pr.Head.SHA != o.pr.Head.SHA {
+			return spread.Head{}, fmt.Errorf("merged PR %d has no confirmed squash commit yet", o.pr.Number)
+		}
+		o.pr = pr
 	}
 	base, head := s.defaultRef(), o.pr.Head.SHA
 	if o.pr.Base.Ref != "" {
 		base = "origin/" + o.pr.Base.Ref
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
 	git := s.spreadGit(ctx)
 	synced := false
 	if o.pr.Merged && o.pr.MergeCommitSHA != "" && !s.ws.hasCommit(ctx, o.pr.MergeCommitSHA) {
 		if err := s.ws.sync(ctx); err != nil {
-			return spread.Head{}, err
-		}
-	}
-	if o.pr.Merged && o.pr.MergeCommitSHA == "" {
-		if _, err := s.architectureRevision(ctx, o, head, &synced); err != nil {
 			return spread.Head{}, err
 		}
 	}
@@ -63,7 +72,7 @@ func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[s
 			}
 			if o.pr.Merged || author.Head != head {
 				for _, revision := range revisions {
-					found, err := s.architectureRevision(ctx, o, revision, &synced)
+					found, err := s.architectureRevision(ctx, *o, revision, &synced)
 					if err != nil {
 						return spread.Head{}, err
 					}
@@ -87,7 +96,7 @@ func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[s
 			accounts = append(accounts, account)
 		}
 	}
-	if o.pr.Merged && o.pr.MergeCommitSHA != "" {
+	if o.pr.Merged {
 		// A squash's first parent excludes work already on the base.
 		head = o.pr.MergeCommitSHA
 		base = head + "^"
@@ -164,7 +173,7 @@ func (s *Kindling) matchSpread(ctx context.Context, o observed, head spread.Head
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	// Follow the recorded rewrites between the judgment and PR head, then
+	// Follow the recorded deliveries between the judgment and PR head, then
 	// compare the PR head to its squash. Comparing just the endpoints can
 	// lose an exact rename when a later rewrite edits its destination.
 	revisions := spreadRevisions(o.ledger.Attempts[attempt+1:], a.Head, o.pr.Head.SHA)
@@ -190,17 +199,34 @@ func (s *Kindling) matchSpread(ctx context.Context, o observed, head spread.Head
 	return match, nil
 }
 
-// spreadRevisions walks known rewrites back from the current PR head, with
-// a direct comparison across any part of the chain without a rewrite record.
+// spreadRevisions walks delivered heads back from the current PR head.
+// Mechanical rewrites identify their predecessor explicitly. An implementer
+// delivery can replace the head without recording From, so use the previous
+// checked delivery as its predecessor.
 func spreadRevisions(attempts []Attempt, from, to string) []string {
 	revisions := []string{to}
+	previousDelivery := false
 	for _, a := range slices.Backward(attempts) {
 		if to == from {
 			break
 		}
-		if a.Head == to && a.rewrote() && a.From != to {
+		delivered := a.Head != "" && !a.Unchanged &&
+			(a.Outcome == outcomeRebased || a.Outcome == outcomeRestored ||
+				a.Outcome == outcomeDone && writes(a.Role))
+		if previousDelivery && delivered && a.Head != to {
+			to = a.Head
+			revisions = append(revisions, to)
+			previousDelivery = false
+		}
+		if a.Head != to || to == from {
+			continue
+		}
+		if a.rewrote() && a.From != to {
 			to = a.From
 			revisions = append(revisions, to)
+			previousDelivery = false
+		} else if delivered {
+			previousDelivery = true
 		}
 	}
 	if to != from {
@@ -433,7 +459,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	}) {
 		return nil, nil
 	}
-	head, err := s.measureSpread(ctx, *o, nil)
+	head, err := s.measureSpread(ctx, o, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +499,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	if len(selected) == 0 {
 		return nil, nil
 	}
-	survivingHead, err := s.measureSpread(ctx, *o, selected)
+	survivingHead, err := s.measureSpread(ctx, o, selected)
 	if err != nil {
 		return nil, err
 	}

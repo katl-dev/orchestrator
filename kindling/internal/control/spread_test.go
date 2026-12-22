@@ -491,7 +491,27 @@ func TestAuthorDecisionJudgmentAndMerge(t *testing.T) {
 			}
 			shifted := "package fixture\n\n// New context\nvar other = resolveOld()\nvar roles = []string{\"newRole\"}\n"
 			edited := f.repo.commit("kindling/issue-7", map[string]string{"renamed.go": shifted}, "edit renamed file")
-			f.record(append(f.ledger(), rebasedRow(rebased, edited))...)
+			if remove {
+				f.record(append(f.ledger(), rebasedRow(rebased, edited))...)
+			} else {
+				// An ordinary implementer delivery has no From. Its fresh
+				// account must still match through the earlier exact rename.
+				fix := implemented(edited, 0)
+				fix.Decisions = []roles.DecisionGroup{{
+					Decision: author.Decisions[0].Decision,
+					Sites: []roles.DecisionSite{
+						{Path: "renamed.go", Line: 5}, {Path: "b.go", Line: 4}, {Path: "c.go", Line: 4},
+					},
+				}}
+				captured := spread.CaptureAuthorAccount(fix.Decisions, func(site roles.DecisionSite) string {
+					if site.Path == "renamed.go" {
+						return strings.Split(shifted, "\n")[site.Line-1]
+					}
+					return strings.Split(old[site.Path], "\n")[site.Line-1]
+				})
+				fix.DecisionAccount = &captured
+				f.record(append(f.ledger(), fix)...)
+			}
 			rebased = edited
 			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
 			if o = spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 {
@@ -510,6 +530,28 @@ func TestAuthorDecisionJudgmentAndMerge(t *testing.T) {
 				st.PR.Merged = true
 				st.PR.MergeCommitSHA = merged
 			})
+			if !remove {
+				// A merged list observation can omit the squash SHA. A
+				// judgment on the PR head is insufficient to file or close.
+				f.edit(func(st *ghState) { st.PR.MergeCommitSHA = "" })
+				if err := f.reconcile(); err == nil || !strings.Contains(err.Error(), "no confirmed squash commit") {
+					t.Fatalf("reconcile without squash SHA = %v", err)
+				}
+				if len(f.created()) != 0 || f.state().Issue.State != "open" || len(f.document().SpreadMerged) != 0 {
+					t.Fatal("filed or saved merge evidence without a squash SHA")
+				}
+				v, err := f.s.gh.Observe(ctx, 7, branchName(7))
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.edit(func(st *ghState) { st.PR.MergeCommitSHA = merged })
+				// The detail endpoint has caught up while the list snapshot
+				// still lacks the SHA. Reconciliation uses its pinned squash.
+				observed, err := f.s.observeIssue(ctx, v, f.document())
+				if err != nil || observed.spreadMerged == nil || observed.spreadMerged.Revision != merged || len(observed.archFollowUps) != 1 {
+					t.Fatalf("recovering merge SHA: %+v, %v", observed.spreadMerged, err)
+				}
+			}
 			f.must()
 			f.must()
 			want := 1

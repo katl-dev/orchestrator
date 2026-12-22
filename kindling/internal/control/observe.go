@@ -352,7 +352,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	if pr.State == "open" {
 		facts := o.spreadHead
 		if o.design() || o.spike() {
-			facts, err = s.measureSpread(ctx, o, nil)
+			facts, err = s.measureSpread(ctx, &o, nil)
 			if err != nil {
 				// These roles do not owe a spread review. Missing
 				// movement facts grant no ordering preference.
@@ -521,7 +521,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	head := o.pr.Head.SHA
 	cfg := s.config().Architecture
 	if !o.spike() {
-		measured, err := s.measureSpread(ctx, *o, nil)
+		measured, err := s.measureSpread(ctx, o, nil)
 		if err != nil {
 			return err
 		}
