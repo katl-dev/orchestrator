@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -140,6 +141,15 @@ func (f Facts) releasedThrough() int64 {
 	return generation
 }
 
+// plannedSinceRelease decides planner-first routing: a misclassified issue
+// gets one plan before triage. Callers set the exclusive upper bound.
+func (f Facts) plannedSinceRelease(before int64) bool {
+	releasedThrough := f.releasedThrough()
+	return slices.ContainsFunc(f.Plans, func(plan Plan) bool {
+		return releasedThrough < plan.Generation && plan.Generation < before
+	})
+}
+
 func (f Facts) stopRoute(a controlplane.AttemptRecord) workStop {
 	if !authorStop(a) || slices.Contains(f.releasedStops, a.ID) {
 		return workStop{}
@@ -158,10 +168,7 @@ func (f Facts) stopRoute(a controlplane.AttemptRecord) workStop {
 			return workStop{}
 		}
 		if a.Role == implementer {
-			releasedThrough := f.releasedThrough()
-			if !slices.ContainsFunc(f.Plans, func(plan Plan) bool {
-				return releasedThrough < plan.Generation && plan.Generation < a.Generation
-			}) {
+			if !f.plannedSinceRelease(a.Generation) {
 				stop.phase = ToPlan
 			}
 		}
@@ -294,10 +301,7 @@ func (f Facts) reviewStop() workStop {
 	} else {
 		stop.reviewWhat = fmt.Sprintf("The plan cycle reached %d rejecting reviews (`work.review_rounds`).", f.ReviewRounds)
 	}
-	releasedThrough := f.releasedThrough()
-	if !slices.ContainsFunc(f.Plans, func(plan Plan) bool {
-		return plan.Generation > releasedThrough
-	}) {
+	if !f.plannedSinceRelease(math.MaxInt64) {
 		stop.phase = ToPlan
 	}
 	return f.resolveStop(stop, stop.review.Generation)

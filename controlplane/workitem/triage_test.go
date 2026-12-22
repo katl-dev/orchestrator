@@ -330,6 +330,38 @@ func TestWorkItemBriefUsesLastHoldRelease(t *testing.T) {
 	}
 }
 
+// Reject inclusive bounds and ignoring the release when counting plans.
+func TestPlannedSinceReleaseBounds(t *testing.T) {
+	release := time.Unix(100, 0)
+	attempts := []controlplane.AttemptRecord{
+		{Generation: 1, Granted: release.Add(-time.Second)},
+		{Generation: 2, Granted: release},
+		{Generation: 3, Granted: release.Add(time.Second)},
+		{Generation: 4, Granted: release.Add(2 * time.Second)},
+	}
+	for _, tc := range []struct {
+		name        string
+		lastRelease time.Time
+		plans       []Plan
+		want        bool
+	}{
+		{name: "no plans", lastRelease: release},
+		{name: "before release", lastRelease: release, plans: []Plan{{Generation: 1}}},
+		{name: "at release", lastRelease: release, plans: []Plan{{Generation: 2}}},
+		{name: "between bounds", lastRelease: release, plans: []Plan{{Generation: 3}}, want: true},
+		{name: "at upper bound", lastRelease: release, plans: []Plan{{Generation: 4}}},
+		{name: "after upper bound", lastRelease: release, plans: []Plan{{Generation: 5}}},
+		{name: "no release", plans: []Plan{{Generation: 1}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := Facts{lastRelease: tc.lastRelease, Attempts: attempts, Plans: tc.plans}
+			if got := f.plannedSinceRelease(4); got != tc.want {
+				t.Errorf("plannedSinceRelease(4) = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Reject counting a plan recorded before the latest hold release, or
 // ignoring an earlier plan when the issue has never been released.
 func TestWorkItemPlannerFirstUsesLastHoldRelease(t *testing.T) {
@@ -803,6 +835,25 @@ func TestWorkItemReviewStopPlansAfterRelease(t *testing.T) {
 	f.pass()
 	f.phase(ToPlan)
 	f.grant(planner, generation+1)
+}
+
+// Reject limiting the qualifying plans to those preceding the review stop.
+func TestWorkItemReviewStopCountsLaterPlan(t *testing.T) {
+	release := time.Unix(100, 0)
+	f := Facts{
+		PR:          &PRFact{Head: "head"},
+		lastRelease: release,
+		Attempts: []controlplane.AttemptRecord{
+			{Generation: 1, Granted: release},
+			{Generation: 2, Granted: release.Add(time.Second)},
+			{Generation: 3, Granted: release.Add(2 * time.Second)},
+		},
+		Reviews: []Review{{Generation: 2, Head: "head", Verdict: review.Design}},
+		Plans:   []Plan{{Generation: 3}},
+	}
+	if stop := f.reviewStop(); stop.phase != ToTriage {
+		t.Errorf("review stop phase = %s, want %s", stop.phase, ToTriage)
+	}
 }
 
 // The review stop retains its own evidence when its planner fails twice,
