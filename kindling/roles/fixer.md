@@ -44,8 +44,9 @@ and `parent_draft` 0, which means the issue's parent. A follow-up is not for a r
 work is never written into a design or any other file.
 
 Count open and closed direct children together: GitHub allows 100 per parent.
-Group larger deliverables into child epics while there is room. Link only
-explicit prerequisites.
+Your follow-ups use places under the issue's parent (`parent` 0). Keep to the
+kinds permitted above even when the parent is full. Grouping children into
+child epics is the designer's job. Link only explicit prerequisites.
 
 An issue whose work builds on the change of another open issue that has not
 merged (its pull request is open, or it has none yet) names that issue in
