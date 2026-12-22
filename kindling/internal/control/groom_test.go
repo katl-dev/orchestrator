@@ -124,18 +124,18 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 }
 
 // A full dependant must keep waiting on the spike. Releasing its hold
-// revalidates once and a still-full relation stops the filing.
+// starts a new investigation even when the dependant has room again.
 func TestGroomDependencyCapacity(t *testing.T) {
-	for _, repaired := range []bool{false, true} {
+	for _, slotFreed := range []bool{false, true} {
 		name := "still full"
-		if repaired {
-			name = "repaired"
+		if slotFreed {
+			name = "slot freed"
 		}
-		t.Run(name, func(t *testing.T) { testGroomDependencyCapacity(t, repaired) })
+		t.Run(name, func(t *testing.T) { testGroomDependencyCapacity(t, slotFreed) })
 	}
 }
 
-func testGroomDependencyCapacity(t *testing.T, repaired bool) {
+func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	f := newFiling(t, "kind/spike")
 	f.add(github.Issue{Number: 10, Title: "Waiting issue"})
 	f.fillBlockers(10, 16)
@@ -151,26 +151,34 @@ func testGroomDependencyCapacity(t *testing.T, repaired bool) {
 	f.record(a)
 	f.must()
 	assertHeld(t, f)
-	if repaired {
+	held := f.document().Ledger.last()
+	if held.Outcome != outcomeEscalated || held.Statement == nil || held.Statement.Cause != causeSpike ||
+		len(f.statements()) != 1 || f.writes("POST issues/10/dependencies/blocked_by") != 0 {
+		t.Fatalf("expected a spike hold without writing the refused link: last = %+v, statements = %v, writes = %v", held, f.statements(), f.state().Writes)
+	}
+	attemptsBeforeRelease := len(f.ledger())
+	filedBeforeRelease := f.writes("POST issues")
+	wantBlockers := 100
+	if slotFreed {
 		f.edit(func(st *ghState) { st.Edges[10] = st.Edges[10][1:] })
+		wantBlockers--
 	}
 	f.removeLabel(labelActionNeeded)
 	f.must()
 	f.reopenStore()
 	f.must()
 	f.must()
-	st := f.state()
-	if repaired {
-		if st.Issue.State != "closed" || len(st.Edges[10]) != 100 || f.writes("POST issues/10/dependencies/blocked_by") != 1 ||
-			f.writes("POST issues") != 1 || f.document().Ledger.last().Outcome != outcomeGroomed {
-			t.Fatalf("repaired grooming did not settle the merged report: %v", st.Writes)
+	requireNext(t, f, actImplement)
+	for _, a := range f.ledger()[attemptsBeforeRelease:] {
+		if a.Outcome == outcomeFilingRefused || a.Outcome == outcomeGroomed {
+			t.Fatalf("grooming outcome after release: %+v", a)
 		}
-		return
 	}
-	if st.Issue.State != "open" || len(st.Edges[10]) != 100 || !slices.Contains(st.Edges[10], 7) ||
+	st := f.state()
+	if st.Issue.State != "open" || len(st.Edges[10]) != wantBlockers || !slices.Contains(st.Edges[10], 7) ||
 		f.writes("POST issues/10/dependencies/blocked_by") != 0 || len(f.statements()) != 1 ||
-		f.document().Ledger.last().Outcome != outcomeFilingRefused {
-		t.Fatalf("grooming lost the wait or repeated a refusal: last = %+v, next = %+v, blockers = %v, statements = %v, writes = %v", f.document().Ledger.last(), f.next(), st.Edges[10], f.statements(), st.Writes)
+		f.writes("POST issues") != filedBeforeRelease {
+		t.Fatalf("release lost the wait or repeated grooming: blockers = %v, statements = %v, writes = %v", st.Edges[10], f.statements(), st.Writes)
 	}
 	assertNotHeld(t, f)
 }
