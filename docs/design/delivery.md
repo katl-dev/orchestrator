@@ -71,7 +71,7 @@ An issue that meets none of them is small and decided, and goes to the implement
 
 **Who sets it.** Whoever scopes the issue sets it, by the criteria above.
 
-- *A role that drafts a task* says for each task draft whether it needs a plan, as a Choice of `plan` or `direct`, with a Line of reason for `direct`. The control loop applies the label when it files a `direct` draft ([issues.md](issues.md#filing-an-issue)). These drafts are the triager's `task` and `split` drafts, the follow-ups of the implementers, the fixer, the reviewers and the Investigator, and the Release planner's drafts. Each drafting role has read the code its draft concerns, which criteria 2 to 4 need.
+- *A role that drafts a task* says for each task draft whether it needs a plan, as a Choice of `plan` or `direct`, with a Line of reason for `direct`. The control loop applies the label when it files a `direct` draft ([issues.md](issues.md#filing-an-issue)). These drafts are the triager's `task` and `split` drafts, the Diagnoser's `task` draft, the follow-ups of the implementers, the fixer, the reviewers and the Investigator, and the Release planner's drafts. Each drafting role has read the code its draft concerns, which criteria 2 to 4 need.
 - *The Designer* drafts every task to the plan's standard ([issues.md](issues.md#design-issues)), so the control loop applies the label to each task draft of a design without asking. This keeps the rule that a task the Designer drafted skips the Planner, and makes it visible and reversible.
 - *The maintainer* adds or removes the label on any issue. That is how a hand-written issue skips the Planner, and how a drafted one is sent back to it.
 
@@ -116,7 +116,7 @@ The role scoping a task returns its own `workflow`. A complete workflow classifi
 
 | Source | Judgment |
 | --- | --- |
-| Designer (including new work in closure), triager's prerequisite or split, Investigator, Release planner and Washup | Classify each task independently. A split describes its first part here and the replacement plan covers the remainder. |
+| Designer (including new work in closure), triager's prerequisite or split, Diagnoser's prerequisite, Investigator, Release planner and Washup | Classify each task independently. A split describes its first part here and the replacement plan covers the remainder. |
 | Implementer or fixer | Classify each follow-up for what it will change, independently of the work being delivered. |
 | Ordinary or risky-change reviewer | Describe the potential task on each finding, including a wider failure. Only a verified finding that becomes a task goes through filing. The checker describes a group once for the whole fix. A suppressed duplicate creates no task and changes no existing one. |
 | Architecture reviewer | Classify an `issue` decision by the proposed consolidation's public effect. |
@@ -172,7 +172,7 @@ Everything between those two is open. The consequences follow.
 - *Web content can steer output.* A page, a package's documentation or a dependency's source can carry text written to steer the model that reads it. `katl-dev/katl` is public, so an agent can read its issues and comments anonymously, including text the admission rule withheld from its brief; the tracker tools ([Tracker context](#tracker-context)) withhold it as briefs do. What a steered agent can cause is what any agent can cause: a change and a typed result ([What a result may cause](#what-a-result-may-cause)), checked offline. A code change is also reviewed by roles that have no web tools. A design is not: its author checks its own work and it merges once its checks pass ([issues.md](issues.md#design-issues)), so a steered design merges unread and is found when later work stops on it.
 - *A fetched program runs.* It runs inside the sandbox, with the worktree and the attempt's caches writable and the sign-in readable, and with nothing else of the machine visible, the host's loopback and abstract sockets included ([runner.md](runner.md#where-the-network-comes-from)).
 
-**Roles that judge a code change get no web tools.** The reviewers, the scout and the architecture reviewer, the re-checker and the triager read the repository and their brief and nothing else, so that the check on a change that may have been steered has not read the same page. This is the reason that restriction stands, and its way through is that a judge which cannot decide says so in its result.
+**Roles that judge a code change get no web tools.** The reviewers, the scout and the architecture reviewer, the re-checker, the Triager and the Diagnoser use the repository, their brief and the admitted tracker, so that the check on a change that may have been steered has not read the same page. This is the reason that restriction stands, and its way through is that a judge which cannot decide says so in its result.
 
 **How the web tools are switched.** The agent layer keeps launching with the provider-side web tools off unless the role's template asks for them, and its conformance check asserts it. `Spec` gains one field that turns them on ([agent-layer.md](agent-layer.md#interface)), and a role template sets it. #73 therefore stays as the default and as the behaviour of every judging role.
 
@@ -933,7 +933,7 @@ These rules come from an experiment on [PR #546](https://github.com/katl-dev/orc
 
 ## Rebases
 
-**Proposed.** When the review in force asks for changes, the author answers the findings on the reviewed head. If a conflict or stale base requires a rebase, the runner waits for the author's push and rebases before the next review.
+**Proposed.** When the review in force asks for changes, the author answers the findings on the reviewed head. If a conflict or stale base requires a rebase, the runner waits for the author's push and rebases before the next review. If a recorded prerequisite merged while the issue [waited on a fix](issues.md#diagnosis), incorporate that change first. Carry or recheck the review and keep the diagnosis-granted step due on the rebased head.
 
 The runner rebases and runs the checks before pushing. A conflict goes to a resolver on a cheap profile that resolves the markers and nothing else; a resolved or clean rebase that fails the checks gets one attempt from a fixer on a cheaper profile than the implementer's ([roles.md](roles.md#the-fixers-profile)), folded into the PR's last commit. Either may answer that the work needs judgment, and the work then goes to the implementer; a fixer that fails leaves the rebase to be pushed as it is and fixed from CI. Neither counts against the implementer's attempts, and both keep the PR's commit message. When they rewrite an approved head, it goes to the Re-checker before any full review ([roles.md](roles.md#the-re-checkers-comparison)). A review's nits are made after the rebase is settled, by the step of [Nits](#nits), which never leads to a full review.
 

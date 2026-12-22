@@ -144,7 +144,7 @@ The templates show these fields and the following conditions. A nullable propert
 
 | Property | When it carries the group |
 | --- | --- |
-| `workflow` on a draft, including `follow_ups[]`, `drafts[]` and the triager's `draft` | For a task that changes an operator workflow, including a defect, a split's first part or a direct task. Null for other work, always null for a design, spike or epic |
+| `workflow` on a draft, including `follow_ups[]`, `drafts[]` and the Triager's and Diagnoser's `draft` | For a task that changes an operator workflow, including a defect, a split's first part or a direct task. Null for other work, always null for a design, spike or epic |
 | `findings[].workflow` | As for the task the finding would cause. The checker's `checks[].workflow` is null except on the lowest numbered member of a group, where it describes the group's single task under the same rule. Require a group workflow if any grouped task has one. |
 | `workflow` on an architecture decision | As for a task when the decision is `issue`, null otherwise |
 | Planner's `workflow` | On `plan`, a new or corrected workflow, required if marked and none was supplied in the brief. Null keeps the current workflow. On a request solely for a missing workflow, return `status = "workflow"` and the group, or stop with a need. |
@@ -254,6 +254,7 @@ A template change takes effect when an image of the control plane that holds it 
 | Investigator | `claude/opus/high`, `codex/sol/high` | — | — |
 | Spike reviewer | `claude/opus/medium`, `codex/astra/medium` | The Investigator | — |
 | Triager | `claude/opus/medium`, `codex/sol/medium` | — | Coordinator, `opus/medium` |
+| Diagnoser | `claude/opus/medium`, `codex/sol/medium` | — | — |
 | Decision | `claude/opus/medium`, `codex/sol/medium` | — | Coordinator, `opus/medium` |
 | Journey runner | `claude/haiku/low`, `codex/luna/low` | — | Journey, `sonnet/low` |
 | Journey runner, exploratory | `claude/sonnet/low`, `codex/sol/low` | — | Journey, `sonnet/low` |
@@ -336,7 +337,7 @@ The checker's profile is read the same way for escaped defects, counted against 
 | Checker | The author of the head | Its verification decides each finding's disposition, and so whether the change merges ([delivery.md](delivery.md#the-checker)) |
 | Re-checker | The resolver or fixer that wrote the head | `holds` lets the head merge on an earlier review. When the rebase kept the change, the interdiff is empty and any profile can see it. When the fixer changed code, the re-checker is the only model that judges that code |
 
-No other role is covered. The scout judges nothing. The triager and a Decision choose what happens next, and their errors lead to another attempt or to the maintainer, within the triage budget. The journey judge's `flake` or `environment` leads to a rerun and an issue, never to a merge. Nothing reviews a design or a plan, so there is no reviewer for the rule to cover. A model rates text it wrote above text of equal quality by another model, and the more it recognises its own text, the more it does so ([Panickssery et al., 2024](https://arxiv.org/abs/2404.13076)). A judge from another family is the cheapest counter to that, and it is spent where an approval is the last check.
+No other role is covered. The scout judges nothing. The Triager, Diagnoser and Decision roles choose what happens next within their own limits. None can approve a change. The journey judge's `flake` or `environment` leads to a rerun and an issue, never to a merge. Nothing reviews a design or a plan, so there is no reviewer for the rule to cover. A model rates text it wrote above text of equal quality by another model, and the more it recognises its own text, the more it does so ([Panickssery et al., 2024](https://arxiv.org/abs/2404.13076)). A judge from another family is the cheapest counter to that, and it is spent where an approval is the last check.
 
 **Family.** Each model in the configuration declares its family ([agent-layer.md](agent-layer.md#configuration)). The family is not derived from the harness, because one harness can drive models of several families.
 
@@ -368,7 +369,7 @@ The same profile makes the nits of an approving review ([delivery.md](delivery.m
 
 ### Designs, spikes and triage
 
-**Proposed.** Five roles beyond the table above, specified in [issues.md](issues.md). The Designer's full-epic mode has its own read-only template and uses the Designer profiles. The architectural review adds two more below, and the review's checker one.
+**Proposed.** Six roles beyond the table above, specified in [issues.md](issues.md). The Designer's full-epic mode has its own read-only template and uses the Designer profiles. The architectural review adds two more below, and the review's checker one.
 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
@@ -377,7 +378,12 @@ The same profile makes the nits of an approving review ([delivery.md](delivery.m
 | Designer split | [Designer profiles](#profiles) | WorkItem, read-only for a full epic | Groups of existing children ([template](../../roles/designer-split.md)) |
 | Investigator | [Profiles](#profiles) | WorkItem, for a spike that blocks selected work | A report under `docs/spikes/`, `answered` or `inconclusive`, and up to five typed follow-ups that name which of the spike's dependants wait for each ([template](../../roles/investigator.md)) |
 | Spike reviewer | [Profiles](#profiles), preferably from another family than the Investigator's | Review, for an Investigator's report | Verdict against the spike criteria, on the report and its follow-ups together |
-| Triager | [Profiles](#profiles) | WorkItem, when the controller cannot link a `prerequisite` need, an attempt stops on a `design` need or a limit is spent | Checks the issue against its linked work, the tracker and the current default branch, then returns `retry`, `existing`, `task`, `design`, `maintainer`, `change`, `redo`, `split` or `close_issue`. A close finding carries the reason and evidence. Replans carry guidance, a replacement issue body and a disposition when a pull request is open ([template](../../roles/triager.md)) |
+| Triager | [Profiles](#profiles) | WorkItem, when the controller cannot link a `prerequisite` need, an attempt stops on a `design` need or a limit is spent | Checks the issue against its linked work, the tracker and the current default branch, then returns `retry`, `existing`, `task`, `design`, `maintainer`, `change`, `redo`, `split`, `close_issue` or `unresolved`. An unresolved stop or close finding carries the reason and evidence. Replans carry guidance, a replacement issue body and a disposition when a pull request is open ([template](../../roles/triager.md)) |
+| Diagnoser | [Profiles](#profiles) | WorkItem, before an eligible [hold](issues.md#diagnosis) or at the [ceiling](issues.md#rescoping-at-the-ceiling) | Cause, evidence and one permitted action. Below the ceiling choose `retry`, `existing`, `task`, `design`, `seter` or `maintainer`. At the ceiling choose `seter`, `scope` or `maintainer`. |
+
+The Diagnoser uses the Triager's profile list for a comparable judgment. Run one unbatched [ask](agent-layer.md#asks) with a fresh session, read-only default branch, admitted tracker access and no web tools. It may be judging a refusal of a change. It can report insufficient evidence in its statement. Start with 30 minutes per turn and two compactions, with the usual single repair inside the attempt. No escalation, handover or resumption. The [diagnosis allowance](issues.md#diagnosis) includes a failed grant.
+
+Use Prose for the cause, evidence and guidance. Reuse triage's issue references, draft and statement. A `seter` answer identifies affected attempts by IDs from the brief, the component (`control-plane`, `runner` or `both`) and the fix reference from the brief if known. WorkItem checks the IDs against the recorded stop and the reference against the deployment's records. No field authorises a build. Inactive fields are null.
 
 In [ceiling triage](issues.md#rescoping-at-the-ceiling) the brief lists only the available subset of `split`, `close_issue` and `maintainer`. A split adds `moved_outcome`, a Line quoted from the original acceptance criteria. The replacement Planner receives that line and the part number and returns the same line in `excluded_outcome` alongside a plan that excludes the delivered work. Each field is null outside its request. The controller checks the answer against the request and the recorded scope before applying it.
 
@@ -430,6 +436,7 @@ katl ran its Washup on `sonnet/low` to gather evidence, and asked the design tie
 | Debugger | Yes, as already designed | The failure bundle is built without a model and the Log reader cuts large logs ([delivery.md](delivery.md#delivery-loop)) |
 | Implementers | Yes, as already designed | The context pack is built without a model |
 | Triager | Partly | Its brief holds the evidence and the nearest issues by the scorer. It still checks the claimed obstacle against the repository itself, because what to look for is not known until it reads the claim |
+| Diagnoser | Partly | Code assembles the stop, stream excerpts and build identities. The role checks the cause against the admitted evidence and the repository. |
 | Designer | No | Reading the designs is the work, they are a few thousand lines, and a cheap summary drops the qualifications a design decision turns on. Revisit if a designer attempt's input grows with the designs |
 | Correctness reviewers | No | The diff and what surrounds it are what they judge, and a finding often lies in code nobody thought to cite |
 | Investigator | No | Finding out is its job |

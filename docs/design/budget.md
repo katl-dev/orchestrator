@@ -387,7 +387,7 @@ The order makes the charges exclusive. A share that an earlier merge already cla
 
 | Case | Counted toward the merged PR |
 | --- | --- |
-| Attempts of every role: planner, implementer, debugger, reviewers, re-checker, triager, journeys | Yes. Each is charged to the issue |
+| Attempts of every role: planner, implementer, debugger, reviewers, re-checker, triager, diagnoser, journeys | Yes. Each is charged to the issue |
 | Failed, lost, superseded and stopped attempts | Yes, at whatever usage the store holds. A PR costs what was spent to get it merged |
 | Attempts on an earlier PR for the same issue that was closed without merging | Yes. Attribution reads the attempts charged to the issue, and the closed PR is not a merge |
 | An issue reopened after a merge | Attempts granted after that merge count toward its next merged PR and are `open` until there is one |
