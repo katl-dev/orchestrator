@@ -348,15 +348,11 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 	var stepErr error
 	for _, cause := range f.releasedStops {
 		next, err := r.decisions.WatchReleasedHold(ctx, issue, decisions.HoldStop, cause)
-		if next > 0 && (wait == 0 || next < wait) {
-			wait = next
-		}
+		wait = sooner(wait, next)
 		stepErr = errors.Join(stepErr, err)
 	}
 	polled := func(state decisions.HoldState, next time.Duration, err error) {
-		if next > 0 && (wait == 0 || next < wait) {
-			wait = next
-		}
+		wait = sooner(wait, next)
 		if err == nil && state == decisions.Released {
 			r.issues.InvalidateIssue(issue)
 			r.store.Requeue(key)
@@ -389,9 +385,7 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 // record, so it is safe across requeues and restarts.
 func (r reconciler) keepStopHold(ctx context.Context, key controlplane.Key, issue int, stop workStop, wait time.Duration, watchErr error) (time.Duration, error) {
 	state, next, err := r.decisions.Hold(ctx, stop.holdRequest(issue))
-	if next > 0 && (wait == 0 || next < wait) {
-		wait = next
-	}
+	wait = sooner(wait, next)
 	if err == nil && state == decisions.Released {
 		r.issues.InvalidateIssue(issue)
 		r.store.Requeue(key)
