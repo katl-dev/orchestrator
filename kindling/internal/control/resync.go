@@ -157,6 +157,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			heldHomes[i.Number] = true
 		}
 	}
+	// Retirement also checks the ledger for holds recorded before their label is listed.
 	if err := s.store.retireRefusedFilings(heldHomes); err != nil {
 		s.log.Error("retire refused filings", "err", err)
 		return

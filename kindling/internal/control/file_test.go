@@ -1049,6 +1049,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f.postDrafts(a.Started, schedulerEpic(), d)
 	f.edit(func(st *ghState) {
 		st.Issue.User.Login = "me"
+		st.Issue.FieldValues = fakePriorityValue("p1")
 		st.ListGraph = true
 	})
 	f.must()
@@ -1066,6 +1067,14 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
 	}
 	f.removeLabel(labelActionNeeded)
+	f.s.resync(ctx)
+	if f.s.selected[100] || f.s.selected[101] {
+		t.Fatalf("refused drafts were selected before the ledger recorded release: %v", f.s.selected)
+	}
+	f.must()
+	if f.document().Ledger.last().Outcome != outcomeReleased {
+		t.Fatalf("expected recorded release: %s", f.outcomes())
+	}
 	f.s.resync(ctx)
 	if !f.s.selected[101] || !f.s.selected[100] {
 		t.Fatalf("refused drafts remained excluded after release: %v", f.s.selected)
