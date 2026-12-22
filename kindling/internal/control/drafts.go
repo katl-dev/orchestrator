@@ -286,7 +286,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 	stood, err := s.fileDrafts(ctx, source, n, note, drafts)
 	var r refusal
 	if errors.As(err, &r) {
-		return hold(fixedStatement(causeDrafts, r.Error()))
+		return s.mergedFilingRefusal(ctx, o, r, hold)
 	} else if err != nil {
 		return err
 	}

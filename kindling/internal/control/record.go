@@ -189,6 +189,7 @@ const (
 	outcomeDeferred      = "deferred"       // grants attempts by the rule in attemptAllowance
 	outcomeLinked        = "linked"         // records prerequisites without granting attempts
 	outcomeRefused       = "refused"        // kindling could not apply an unblock decision or link a stop
+	outcomeFilingRefused = "filing_refused" // merged filing still refused after hold release
 	outcomeReplanned     = "replanned"      // kindling: carried out a replan decision
 	outcomeRestored      = "restored"       // kindling restored the approved head after failed nit CI
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
@@ -734,6 +735,11 @@ type Ledger struct {
 
 func (l Ledger) mergedInvestigation(head string) *Attempt {
 	investigation, _ := l.authorship(head, config.RoleInvestigator, true)
+	// Releasing a filing refusal revalidates the merged report's drafts.
+	// Other releases start a new investigation.
+	if l.releasedFilingHold(head) {
+		return investigation
+	}
 	current := l.sinceRelease()
 	for i := range current {
 		if &current[i] == investigation {
@@ -741,6 +747,19 @@ func (l Ledger) mergedInvestigation(head string) *Attempt {
 		}
 	}
 	return nil
+}
+
+// releasedFilingHold identifies the hold associated with the latest release.
+func (l Ledger) releasedFilingHold(head string) bool {
+	for i := len(l.Attempts) - 1; i > 0; i-- {
+		if l.Attempts[i].Outcome != outcomeReleased {
+			continue
+		}
+		hold := l.Attempts[i-1]
+		return hold.Outcome == outcomeEscalated && hold.Head == head &&
+			hold.Statement != nil && hold.Statement.Cause == causeDrafts
+	}
+	return false
 }
 
 const roleKindling = "kindling"

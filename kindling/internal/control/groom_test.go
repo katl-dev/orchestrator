@@ -122,3 +122,55 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 		})
 	}
 }
+
+// A full dependant must keep waiting on the spike. Releasing its hold
+// revalidates once and a still-full relation stops the filing.
+func TestGroomDependencyCapacity(t *testing.T) {
+	for _, repaired := range []bool{false, true} {
+		name := "still full"
+		if repaired {
+			name = "repaired"
+		}
+		t.Run(name, func(t *testing.T) { testGroomDependencyCapacity(t, repaired) })
+	}
+}
+
+func testGroomDependencyCapacity(t *testing.T, repaired bool) {
+	f := newFiling(t, "kind/spike")
+	f.add(github.Issue{Number: 10, Title: "Waiting issue"})
+	f.fillBlockers(10, 16)
+	pr := openPR("report-head", true)
+	pr.Merged, pr.State, pr.Head.Ref = true, "closed", branchName(7)
+	f.edit(func(st *ghState) {
+		st.Edges[10] = append(st.Edges[10], 7)
+		st.PR = pr
+	})
+	a := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
+	a.Answer, a.Report = "answered", "docs/spikes/7-registry.md"
+	a.Followups, a.Dependants = spikeFollowups()[:1], []int{10}
+	f.record(a)
+	f.must()
+	assertHeld(t, f)
+	if repaired {
+		f.edit(func(st *ghState) { st.Edges[10] = st.Edges[10][1:] })
+	}
+	f.removeLabel(labelActionNeeded)
+	f.must()
+	f.reopenStore()
+	f.must()
+	f.must()
+	st := f.state()
+	if repaired {
+		if st.Issue.State != "closed" || len(st.Edges[10]) != 100 || f.writes("POST issues/10/dependencies/blocked_by") != 1 ||
+			f.writes("POST issues") != 1 || f.document().Ledger.last().Outcome != outcomeGroomed {
+			t.Fatalf("repaired grooming did not settle the merged report: %v", st.Writes)
+		}
+		return
+	}
+	if st.Issue.State != "open" || len(st.Edges[10]) != 100 || !slices.Contains(st.Edges[10], 7) ||
+		f.writes("POST issues/10/dependencies/blocked_by") != 0 || len(f.statements()) != 1 ||
+		f.document().Ledger.last().Outcome != outcomeFilingRefused {
+		t.Fatalf("grooming lost the wait or repeated a refusal: last = %+v, next = %+v, blockers = %v, statements = %v, writes = %v", f.document().Ledger.last(), f.next(), st.Edges[10], f.statements(), st.Writes)
+	}
+	assertNotHeld(t, f)
+}
