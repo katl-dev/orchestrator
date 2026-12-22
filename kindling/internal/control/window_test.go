@@ -23,7 +23,11 @@ func windowFixture(t *testing.T, h *scriptedReviewer) *fixture {
 	f.fakeDelivery(h)
 	f.configure(func(c *config.Config) {
 		c.Slots = 1
-		c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
+		// These controller fixtures exercise hot-file crossings with
+		// scripted answers. Use documentation paths to isolate those
+		// crossings from the independent code-unit measures.
+		c.Architecture = config.Architecture{Docs: []string{"**/*.go"}}
+		c.Spread.DocsP90 = c.Spread.CodeP90
 		c.Spread.Window, c.Spread.Stride = 4, 1
 		c.Spread.HotPercent = 50
 		c.Spread.TogetherCount, c.Spread.TestCount = 4, 4

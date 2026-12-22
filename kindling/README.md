@@ -464,6 +464,8 @@ default-branch window measures.
 | Setting | Default | Meaning |
 | --- | ---: | --- |
 | `repeat_files` | 4 | Distinct paths with the same replacement on a head |
+| `decision_files` | 3 | Minimum files in a gain set or author decision group |
+| `gain_count` | 2 | Minimum eligible changes gaining in every member |
 | `window` | 300 | First-parent changes per window |
 | `stride` | 50 | Changes between window evaluations |
 | `total_p90` | 21 | 90th-percentile floor for total changed paths |
@@ -475,12 +477,17 @@ default-branch window measures.
 | `together_count` | 8 | Minimum changes touching both paths |
 | `pair_files` | 50 | Maximum changed paths in a change counted for pairs |
 | `test_count` | 8 | Minimum changes editing an existing test path |
+| `unit_percent` | 25 | Minimum share of changes touching direct code files in a unit |
+| `unit_growth` | 8 | Minimum net ordinary code file growth in a unit |
+| `group_count` | 2 | Minimum joint changes linking two files within a unit |
+| `group_overlap_percent` | 10 | Maximum overlap as a percentage of smaller group support |
 | `revisit_percent` | 150 | Percentage of the previously judged level to ask again |
 
 Omitted settings use these defaults. All values must be positive integers.
-The repeat, window and pair sizes and the two support counts must be at least
-two. The stride and support counts must fit within the window. The two share
-floors must be at most 100 and the revisit percentage must exceed 100.
+The repeat, window and pair sizes and the support counts must be at least
+two. The stride and support counts must fit within the window. Shares and
+group overlap must be at most 100, decision files must be between three and
+ten, and the revisit percentage must exceed 100.
 
 ### Sub-issues
 

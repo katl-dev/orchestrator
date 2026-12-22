@@ -255,10 +255,7 @@ func (t Translation) TranslateKey(key Key, from string) (Key, []NameTranslation)
 	if key.Companion != "" {
 		n := follow(keyName(key.Companion, key.CompanionHistory, from, key.Unit))
 		key.Companion, key.CompanionHistory = n.Path, n.history()
-		if key.Unit && (key.Path > key.Companion || key.Path == key.Companion && key.PathHistory > key.CompanionHistory) {
-			key.Path, key.Companion = key.Companion, key.Path
-			key.PathHistory, key.CompanionHistory = key.CompanionHistory, key.PathHistory
-		}
+		key = key.canonicalUnitPair()
 	}
 	if key.Members != "" {
 		members := key.memberNames(from)
@@ -268,6 +265,14 @@ func (t Translation) TranslateKey(key Key, from string) (Key, []NameTranslation)
 		key = key.WithMembers(members)
 	}
 	return key, links
+}
+
+func (k Key) canonicalUnitPair() Key {
+	if k.Unit && k.Companion != "" && (k.Path > k.Companion || k.Path == k.Companion && k.PathHistory > k.CompanionHistory) {
+		k.Path, k.Companion = k.Companion, k.Path
+		k.PathHistory, k.CompanionHistory = k.CompanionHistory, k.PathHistory
+	}
+	return k
 }
 
 // Active reports whether every name can be used for selection at the key's end.

@@ -33,6 +33,17 @@ func TestSettingsValidation(t *testing.T) {
 		{"test_count", func(s *Settings) { s.TestCount = 1 }},
 		{"test_count", func(s *Settings) { s.TestCount = s.Window + 1 }},
 		{"revisit_percent", func(s *Settings) { s.RevisitPercent = 100 }},
+		{"decision_files", func(s *Settings) { s.DecisionFiles = 2 }},
+		{"decision_files", func(s *Settings) { s.DecisionFiles = 11 }},
+		{"gain_count", func(s *Settings) { s.GainCount = 1 }},
+		{"gain_count", func(s *Settings) { s.GainCount = s.Window + 1 }},
+		{"unit_percent", func(s *Settings) { s.UnitPercent = 0 }},
+		{"unit_percent", func(s *Settings) { s.UnitPercent = 101 }},
+		{"unit_growth", func(s *Settings) { s.UnitGrowth = 0 }},
+		{"group_count", func(s *Settings) { s.GroupCount = 1 }},
+		{"group_count", func(s *Settings) { s.GroupCount = s.Window + 1 }},
+		{"group_overlap_percent", func(s *Settings) { s.GroupOverlapPercent = 0 }},
+		{"group_overlap_percent", func(s *Settings) { s.GroupOverlapPercent = 101 }},
 	} {
 		t.Run(tt.key, func(t *testing.T) {
 			settings := defaults
@@ -47,6 +58,8 @@ func TestSettingsValidation(t *testing.T) {
 		TotalP90: 1, CodeP90: 1, TestsP90: 1, DocsP90: 1,
 		HotPercent: 100, TogetherPercent: 100, TogetherCount: 2,
 		PairFiles: 2, TestCount: 2, RevisitPercent: 101,
+		DecisionFiles: 10, GainCount: 2, UnitPercent: 100, UnitGrowth: 1,
+		GroupCount: 2, GroupOverlapPercent: 100,
 	}
 	if err := boundary.Validate(); err != nil {
 		t.Fatal(err)

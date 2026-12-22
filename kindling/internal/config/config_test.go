@@ -110,6 +110,12 @@ func TestSpreadConfiguration(t *testing.T) {
 		{"stride too large", "[spread]\nstride = 301\n\n", 0, "spread.stride"},
 		{"support too large", "[spread]\ntogether_count = 301\n\n", 0, "spread.together_count"},
 		{"share too large", "[spread]\nhot_percent = 101\n\n", 0, "spread.hot_percent"},
+		{"decision files too few", "[spread]\ndecision_files = 2\n\n", 0, "spread.decision_files"},
+		{"gain count too large", "[spread]\ngain_count = 301\n\n", 0, "spread.gain_count"},
+		{"unit share too large", "[spread]\nunit_percent = 101\n\n", 0, "spread.unit_percent"},
+		{"zero unit growth", "[spread]\nunit_growth = 0\n\n", 0, "spread.unit_growth"},
+		{"group count too low", "[spread]\ngroup_count = 1\n\n", 0, "spread.group_count"},
+		{"zero overlap", "[spread]\ngroup_overlap_percent = 0\n\n", 0, "spread.group_overlap_percent"},
 		{"fractional", "[spread]\nrepeat_files = 4.5\n\n", 0, "repeat_files"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

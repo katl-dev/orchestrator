@@ -25,6 +25,9 @@ func TestWindowTestEdits(t *testing.T) {
 	if got := testEdits(hunks, testClass); !slices.Equal(got, []string{"replacement_test.go"}) {
 		t.Fatalf("test edit proxy = %v", got)
 	}
+	if got := gainingFiles(hunks, testClass); !slices.Equal(got, []string{"added_test.go", "growing_test.go"}) {
+		t.Fatalf("gaining files = %v", got)
+	}
 }
 
 // A root (or shallow boundary) cannot be treated as one first-parent step.
