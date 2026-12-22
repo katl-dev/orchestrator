@@ -3,6 +3,8 @@ package control
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,9 +36,13 @@ func TestRecordedPrerequisites(t *testing.T) {
 func rejectedPrerequisite(t *testing.T, results []string, scripts ...string) (*fixture, *scriptedReviewer, string) {
 	t.Helper()
 	f, h := replanFixture(t, results, scripts...)
+	f.repo.commit("main", map[string]string{"a.go": "package example\n\nfunc repoName() string { return \"repo\" }\n"}, "existing resolver")
 	head := f.approvedPR(func(dir string) {
 		write(t, "old-pr.txt")(dir)
 		write(t, "a.txt")(dir)
+		if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("package example\n\nfunc projectName() string { return \"project\" }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	})
 	f.clearReviews()
 	f.seedReview(Review{
@@ -103,8 +109,10 @@ func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
 
 // A retry granted by diagnosis must survive restart and the rebase, and get
 // a full review on the new head instead of carrying the erroneous rejection.
+// A scout and architectural judgment required by a resolver's rewrite must
+// also leave the review pending.
 func TestDiagnosedResumeWithMergedPrerequisite(t *testing.T) {
-	for _, variant := range []string{"clean", "failed fixer", "risk judge"} {
+	for _, variant := range []string{"clean", "failed fixer", "risk judge", "architecture"} {
 		t.Run(variant, func(t *testing.T) {
 			testDiagnosedResumeWithMergedPrerequisite(t, variant)
 		})
@@ -127,6 +135,12 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	case "risk judge":
 		results = append(results, ordinaryVerdict)
 		scripts = append(scripts, "test -f design.md")
+	case "architecture":
+		results = append(results,
+			marshal(t, implementerResult{Status: outcomeDone}),
+			marshal(t, scoutResult{Searched: []string{"name"}, Candidates: []Candidate{duplicateCandidate()}}),
+			marshal(t, archResult{Status: "judged", Summary: "The names serve different callers.", Instances: []Instance{}}))
+		scripts = append(scripts, "printf 'resolved\\n' > a.txt", "test -f design.md", "test -f design.md")
 	}
 	results = append(results, raw, confirmReview(raw))
 	scripts = append(scripts, "test -f old-pr.txt; test -f design.md")
@@ -135,8 +149,21 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	f.clearReviews()
 	f.seedReview(Review{Head: head, Verdict: outcomeApprove, Profile: "two/d/low", Summary: "Earlier approval"})
 	f.seedReview(rejection)
+	files := map[string]string{"design.md": "settled\n"}
+	if variant == "architecture" {
+		files["a.txt"] = "one\nTWO from design\nthree\n"
+		f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1}
+		f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+		f.s.config().Roles[config.RoleArchitecture] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+		f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+		// The original head already passed an empty scout before its review.
+		scout := doneRow(config.RoleScout, withHead(head), withStarted(time.Now().Add(-time.Minute)))
+		scout.Trigger = scoutAdded
+		history := f.ledger()
+		f.record(slices.Insert(history, len(history)-1, scout)...)
+	}
 	deferOnDesign(t, f, head)
-	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
+	merged := mergePrerequisite(f, files)
 	// The previous build sent the author to the stale head. Reproduce that
 	// stop and the completed triage that sends it to diagnosis.
 	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer,
@@ -168,6 +195,12 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 		f.replanStep(actJudgeRisk)
 		f.restartReplan()
 	}
+	if variant == "architecture" {
+		f.replanStep(actScout)
+		f.restartReplan()
+		f.replanStep(actArchReview)
+		f.restartReplan()
+	}
 	f.replanStep(actReview)
 	if len(h.specs) != len(results)-1 {
 		t.Fatalf("got %d launches, want %d including full reviewer; ledger %q", len(h.specs), len(results)-1, f.outcomes())
@@ -176,6 +209,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	if len(reviews) != 3 || reviews[2].Verdict != outcomeApprove || reviews[2].Head == head {
 		t.Fatalf("recovery reviews = %+v", reviews)
 	}
+	briefHas(t, h.specs[len(h.specs)-1].Brief, []string{"Earlier approval"}, []string{prerequisiteFinding})
 	f.repo.run(f.repo.origin, "merge-base", "--is-ancestor", merged, reviews[2].Head)
 	assertNotHeld(t, f)
 	assertNoStatements(t, f)

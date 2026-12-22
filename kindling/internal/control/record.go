@@ -573,6 +573,12 @@ func (a *Attempt) recordedBlockers() []int {
 	}
 }
 
+func (a *Attempt) unreleasedBlockers() []int {
+	return slices.DeleteFunc(a.recordedBlockers(), func(n int) bool {
+		return slices.Contains(a.ReleasedBlockers, n)
+	})
+}
+
 // replan finds the decision behind the most recent completion, including
 // across a release, and the successful planner entry after that completion.
 func (l Ledger) replan() (decision, planned *Attempt) {
@@ -794,9 +800,7 @@ func (l Ledger) heldBlockers() []int {
 	if grant == nil {
 		return nil
 	}
-	return slices.DeleteFunc(grant.recordedBlockers(), func(n int) bool {
-		return slices.Contains(grant.ReleasedBlockers, n)
-	})
+	return grant.unreleasedBlockers()
 }
 
 // recordedPrerequisites retains prerequisite evidence across later grants,
@@ -807,9 +811,7 @@ func (l Ledger) recordedPrerequisites() []int {
 		if a.Outcome != outcomeDeferred && a.Outcome != outcomeLinked {
 			continue
 		}
-		blockers := slices.DeleteFunc(a.recordedBlockers(), func(n int) bool {
-			return slices.Contains(a.ReleasedBlockers, n)
-		})
+		blockers := a.unreleasedBlockers()
 		prerequisites = mergeBlockers(slices.Concat(prerequisites, blockers))
 	}
 	return prerequisites

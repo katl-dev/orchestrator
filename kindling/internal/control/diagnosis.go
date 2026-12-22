@@ -131,9 +131,10 @@ func (l Ledger) awaitsDiagnosedFix() bool {
 }
 
 // awaitsDiagnosedReview keeps the recovery review pending through mechanical
-// rebase attempts (even failed ones), risk judgments of rewritten heads, and
-// attempts on the same head or its rewrite in the same plan that produced no
-// full review verdict. The harness failure limit still bounds retries.
+// rebase attempts (even failed ones), risk judgments and architectural review
+// of rewritten heads, and attempts on the same head or its rewrite in the same
+// plan that produced no full review verdict. The harness failure limit still
+// bounds retries.
 func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 	current := l.current()
 	for _, a := range current {
@@ -147,6 +148,11 @@ func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 		}
 		if (a.Head != head && !l.rewriteOf(head, a.Head)) || !a.PlanStarted.Equal(planStarted) {
 			return false
+		}
+		// A resolver's rewrite may require renewed architectural evidence
+		// before the correctness review can run.
+		if (a.Role == config.RoleScout || a.Role == config.RoleArchitecture) && l.rebasedTo(a.Head) {
+			continue
 		}
 		// A recheck decides nothing about the rejection and never ends the
 		// recovery. A holds attempt whose carry was interrupted must not put
