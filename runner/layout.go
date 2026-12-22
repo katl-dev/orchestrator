@@ -51,7 +51,11 @@ const workItemPrefix = "wi-"
 
 func (d *diskLayout) workRoot() string   { return filepath.Join(d.root, "work") }
 func (d *diskLayout) reviewRoot() string { return filepath.Join(d.root, "review") }
-func (d *diskLayout) worldRoot() string  { return filepath.Join(d.root, "vm") }
+
+func (d *diskLayout) reviewWorktree(item, head string) string {
+	return filepath.Join(d.reviewRoot(), item+"-"+head)
+}
+func (d *diskLayout) worldRoot() string { return filepath.Join(d.root, "vm") }
 
 func (d *diskLayout) worldDir(id string) string {
 	return filepath.Join(d.worldRoot(), id)
@@ -353,6 +357,35 @@ func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (s
 		return "", err
 	}
 	return src, nil
+}
+
+// Review checkouts are separate from the author's worktree. Repeating a
+// preparation restores only the review checkout to the granted head.
+func (d *diskLayout) ensureReviewWorktree(ctx context.Context, item, commit string) (string, error) {
+	if !pathname.ValidComponent(item) || !commitPattern.MatchString(commit) {
+		return "", errors.New("invalid review worktree identity")
+	}
+	dir := d.reviewWorktree(item, commit)
+	if d.removalPending(dir) {
+		if err := d.remove(dir); err != nil {
+			return "", err
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	created, err := d.linkWorktree(ctx, dir, commit)
+	if err != nil {
+		return "", err
+	}
+	if !created {
+		if _, err := runGit(ctx, "-C", dir, "checkout", "--force", "--detach", commit); err != nil {
+			return "", err
+		}
+		if _, err := runGit(ctx, "-C", dir, "clean", "-ffdx"); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 // linkWorktree makes dir a detached worktree of the mirror at commit. A

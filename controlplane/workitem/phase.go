@@ -85,7 +85,7 @@ type Facts struct {
 	Replan                                     Replan
 	Queued                                     bool
 	Removal                                    Removal
-	DesignerDrafted, Risky                     bool
+	DesignerDrafted, Risky, Unclassified       bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
 	NitHead, OwnPaths, MaintainerApproved      bool
 	NitsSettled                                bool
@@ -191,19 +191,13 @@ func (f Facts) reviewLimitReached(planGeneration int64) bool {
 }
 
 func (f Facts) verdict() review.Verdict {
-	if f.PR == nil {
+	if f.PR == nil || f.Unclassified {
 		return ""
 	}
-	var current Review
-	for _, r := range f.Reviews {
-		if r.Head == f.PR.Head && r.Generation > current.Generation {
-			current = r
-		}
-	}
-	if current.Generation != 0 {
+	if current := directReview(f, f.PR.Head); current != nil && current.Risky == f.Risky {
 		return current.Verdict
 	}
-	if f.CarriedReview != nil {
+	if f.CarriedReview != nil && f.CarriedReview.Risky == f.Risky && (f.CarriedReview.PR == 0 || f.CarriedReview.PR == f.PR.Number && f.CarriedReview.Plan == latestPlan(f.Plans).Generation) {
 		return f.CarriedReview.Verdict
 	}
 	return ""

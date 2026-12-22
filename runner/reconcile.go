@@ -45,8 +45,10 @@ func (r *Runner) reconcileDiskLoop(ctx context.Context) {
 }
 
 func (r *Runner) reconcileDisk(ctx context.Context) {
-	r.reconcileWorkItems(ctx)
+	// Review checkout ownership uses the held item record, so release them
+	// before forgetting a released item.
 	r.reconcileReviews(ctx)
+	r.reconcileWorkItems(ctx)
 	r.reconcileEnvironments(ctx)
 	if r.units != nil {
 		r.reconcileWorlds(ctx)
@@ -111,16 +113,21 @@ func (r *Runner) reconcileWorkItem(ctx context.Context, path, item string) error
 		if err == nil && !r.hasWorkAttempt(item) {
 			err = r.forgetWorkItemLocked(item)
 		}
-		if startErr := r.startWaiting(ctx); startErr != nil {
-			select {
-			case r.failures <- fmt.Errorf("resume waiting attempts after work item %s release: %w", item, startErr):
-			default:
-			}
-		}
+		r.resumeAfterDiskRelease(ctx, item)
 		r.mu.Unlock()
 	}
 	r.layout.pruneReleasedWorktrees(ctx)
 	return err
+}
+
+// resumeAfterDiskRelease runs with mu held after clearing a release mark.
+func (r *Runner) resumeAfterDiskRelease(ctx context.Context, item string) {
+	if err := r.startWaiting(ctx); err != nil {
+		select {
+		case r.failures <- fmt.Errorf("resume waiting attempts after disk release for item %s: %w", item, err):
+		default:
+		}
+	}
 }
 
 // claimWorkRelease checks ownership with mu held. The mark queues a new lease
@@ -179,13 +186,53 @@ func (r *Runner) reconcileReviews(ctx context.Context) {
 		if !entry.IsDir() {
 			continue
 		}
-		// The writer of review directories must also record which PR heads own them.
+		// The latest review lease and the item release mark are durable.
+		item, head := "", ""
+		if split := strings.LastIndexByte(entry.Name(), '-'); split > 0 &&
+			pathname.ValidComponent(entry.Name()[:split]) && commitPattern.MatchString(entry.Name()[split+1:]) {
+			item, head = entry.Name()[:split], entry.Name()[split+1:]
+		}
 		r.mu.Lock()
-		claimed, err := r.claimDiskOrphan(path, reviewOwner)
+		if item != "" && (r.releasing[item] || r.hasWorkAttempt(item)) {
+			r.mu.Unlock()
+			continue
+		}
+		var known bool
+		if item != "" {
+			var released bool
+			var latest sql.NullString
+			err = r.db.QueryRowContext(ctx, `SELECT w.released, h.head FROM work_items w
+				LEFT JOIN review_heads h ON w.work_item = h.work_item WHERE w.work_item = ?`, item).Scan(&released, &latest)
+			known = err == nil
+			if known && !released && latest.Valid && latest.String == head {
+				r.mu.Unlock()
+				continue
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			}
+			if err != nil {
+				r.mu.Unlock()
+				slog.Warn("read review checkout owner", "path", path, "error", err)
+				continue
+			}
+		}
+		claimed := known
+		if !known {
+			claimed, err = r.claimDiskOrphan(path, reviewOwner)
+		}
+		if claimed && item != "" {
+			// A new preparation must wait until the old checkout is released.
+			r.releasing[item] = true
+		}
 		r.mu.Unlock()
 		if claimed {
 			err = r.layout.remove(path)
 			r.layout.pruneReleasedWorktrees(ctx)
+			r.mu.Lock()
+			delete(r.releasing, item)
+			r.resumeAfterDiskRelease(ctx, item)
+			r.mu.Unlock()
 		}
 		if err != nil {
 			slog.Warn("reconcile review directory", "path", path, "error", err)

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/review"
 )
 
 // Rejects filing without labels on the create, using the home as parent,
@@ -295,6 +296,42 @@ func TestFilingDecisionsUseTypedReasons(t *testing.T) {
 			}
 			if !slices.Equal(result.Issues, []int{100}) || !strings.Contains(f.api.created[0].Body, "Distinct from #21. "+field.Neutralise(reason)) {
 				t.Fatalf("valid distinct decision was lost: %+v, %+v", result, f.api.created)
+			}
+		})
+	}
+}
+
+// A review follow-up must pass the actual filing intake with or without a
+// configured acceptance section, inherit the home issue's parent, and create
+// one issue across repeated passes.
+func TestFilesReviewFollowupOnce(t *testing.T) {
+	for _, section := range []string{"", "Acceptance criteria"} {
+		t.Run(section, func(t *testing.T) {
+			f := setup(t, 0)
+			config := strings.Replace(filingTarget, "required_section = \"Done when\"", "required_section = "+fmt.Sprintf("%q", section), 1)
+			if err := f.store.RecordTarget([]byte(config), "review-config"); err != nil {
+				t.Fatal(err)
+			}
+			finding := review.FollowupFinding{
+				At:    review.Site{Path: "main.go", Line: 2},
+				Title: "Handle empty input", DoneWhen: "Empty input succeeds.",
+				Effect: "The input fails.", Evidence: "The parser rejects empty input.",
+			}
+			title, body, err := finding.Render(section)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := batch(Draft{Key: "review-3-1", Title: title, Body: body, Kind: "task", Defect: true})
+			for range 3 {
+				result, _ := f.file(b)
+				if result.State != Filed {
+					t.Fatalf("filing state = %+v", result)
+				}
+			}
+			f.api.mu.Lock()
+			defer f.api.mu.Unlock()
+			if len(f.api.created) != 1 || f.api.parents[f.api.created[0].Number].Number != epic {
+				t.Fatalf("created %+v, parents %+v", f.api.created, f.api.parents)
 			}
 		})
 	}

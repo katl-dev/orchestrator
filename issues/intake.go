@@ -137,7 +137,7 @@ func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error) {
 	if !slices.Contains(draftKinds, d.Kind) {
 		return Outcome{Refused: fmt.Sprintf("unknown issue kind %q", d.Kind)}, nil
 	}
-	if !HasSection(d.Body, in.cfg.RequiredSection) {
+	if in.cfg.RequiredSection != "" && !HasSection(d.Body, in.cfg.RequiredSection) {
 		return Outcome{Refused: fmt.Sprintf("draft needs a nonempty %q section", in.cfg.RequiredSection)}, nil
 	}
 
@@ -431,4 +431,12 @@ func issueLines(body string) iter.Seq[issueLine] {
 			}
 		}
 	}
+}
+
+// RequiredSectionLine renders the configured acceptance section, if any.
+func RequiredSectionLine(section, text string) string {
+	if section == "" {
+		return ""
+	}
+	return "**" + section + ":** " + text
 }

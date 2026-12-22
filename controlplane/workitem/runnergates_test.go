@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -307,7 +308,7 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 			f := setupRunnerGate(t, runnerGatePaths+ciConfig, "shell", "shell")
 			approve := func(generation int64, head string) {
 				t.Helper()
-				if err := RecordReview(t.Context(), f.store, issueNumber, generation, head, review.Approve); err != nil {
+				if err := f.seedReview(t.Context(), generation, head, review.Approve); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -386,7 +387,7 @@ func TestRunnerGateResultSurvivesBaseMove(t *testing.T) {
 			})
 			approve := func(generation int64, head string) {
 				t.Helper()
-				if err := RecordReview(t.Context(), f.store, issueNumber, generation, head, review.Approve); err != nil {
+				if err := f.seedReview(t.Context(), generation, head, review.Approve); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -417,6 +418,10 @@ func TestRunnerGateResultSurvivesBaseMove(t *testing.T) {
 					api.base = "release/2"
 				}
 			})
+			// The Review controller reclassifies the same head against the new base.
+			if err := f.seedReview(t.Context(), 1, head, review.Approve); err != nil {
+				t.Fatal(err)
+			}
 			f.pass()
 			f.pass()
 			f.grant("", "")
@@ -977,4 +982,8 @@ func TestRunnerGateRetryAndNextGate(t *testing.T) {
 	f.check(initialGateHead, "vm", "success", "gate report", "")
 	f.pass()
 	f.grant("", "")
+}
+
+func (f *runnerGateFixture) seedReview(ctx context.Context, generation int64, head string, verdict review.Verdict) error {
+	return seedReview(ctx, f.store, generation, f.api.pr, f.api.baseOID, head, verdict)
 }

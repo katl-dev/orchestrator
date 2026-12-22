@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/measures"
 )
@@ -180,4 +181,110 @@ func TestRecheckInputsBinaryChange(t *testing.T) {
 			t.Errorf("interdiff = %q, want empty = %t", got, tc.empty)
 		}
 	}
+}
+
+// Rejects mounting the author's existing checkout when a read-only review
+// lease names a different commit, and deleting the pinned review checkout
+// while the runner still holds the attempt.
+func TestReviewLeaseUsesGrantedHead(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, role := range []string{"reviewer", "risky-change-reviewer", "checker", "rechecker"} {
+		t.Run(role, func(t *testing.T) {
+			repo := testRepo(t)
+			a := repo.commit(t, "old-review", map[string]string{"f.txt": "old head\n"})
+			b := repo.commit(t, "new-review", map[string]string{"f.txt": "new head\n"})
+			body := reviewerResult
+			if role == "checker" {
+				body = checkerBody(checkedFinding("1", "[]", "null"))
+			}
+			if role == "rechecker" {
+				body = `{"verdict":"holds","reason":"Compared the heads."}`
+			}
+			r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", fake.New(bin, resultScript(t, body))))
+			if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
+				t.Fatal(err)
+			}
+			author, err := r.layout.ensureWorktree(t.Context(), "1", a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(author, "f.txt"), []byte("local author edit\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			lease := testLease("new-review-attempt", b)
+			lease.Role = role
+			if role == "checker" {
+				lease.ResultContext = &apiv1.ResultContext{Elsewhere: []*apiv1.ResultContext_Finding{{}}}
+			}
+			if role == "rechecker" {
+				lease.ReviewedHead = a
+			}
+			receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+			waitForAttempts(t, r)
+			argv := r.units.(*processUnits).spec(unitPrefix + lease.AttemptId).Argv
+			var mounted string
+			for i := 0; i+2 < len(argv); i++ {
+				if argv[i] == "--ro-bind" && argv[i+2] == "/work" {
+					mounted = argv[i+1]
+				}
+			}
+			if mounted == "" || mounted == author {
+				t.Fatalf("review work mount = %q (author %q)", mounted, author)
+			}
+			r.reconcileReviews(t.Context())
+			data, err := os.ReadFile(filepath.Join(mounted, "f.txt"))
+			if err != nil || string(data) != "new head\n" {
+				t.Fatalf("review checkout held %q (%v)", data, err)
+			}
+			data, err = os.ReadFile(filepath.Join(author, "f.txt"))
+			if err != nil || string(data) != "local author edit\n" {
+				t.Fatalf("author checkout changed: %q (%v)", data, err)
+			}
+		})
+	}
+}
+
+// An acknowledgement must not evict the checkout between judging roles.
+// A newer review lease and the item's release must still retire old trees.
+func TestReviewCheckoutRetainedBetweenAttempts(t *testing.T) {
+	repo := testRepo(t)
+	a := repo.commit(t, "review-a", map[string]string{"f.txt": "head a\n"})
+	b := repo.commit(t, "review-b", map[string]string{"f.txt": "head b\n"})
+	cfg := runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t))
+	r := testRunner(t, cfg)
+	first := testLease("finder-a", a)
+	finish := func(lease *apiv1.Lease) {
+		t.Helper()
+		receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+		waitForAttempts(t, r)
+		uploadOnce(t, r)
+		receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{lease.AttemptId}})
+	}
+	finish(first)
+	dirA := filepath.Join(r.layout.reviewRoot(), "1-"+a)
+	// The record must survive a runner restart after acknowledgement.
+	r = testRunner(t, cfg)
+	r.reconcileDisk(t.Context())
+	if !r.layout.linkedToMirror(t.Context(), dirA) {
+		t.Fatal("finder checkout removed before checker")
+	}
+	check := testLease("checker-a", a)
+	check.Role, check.Generation = "checker", 2
+	finish(check)
+	r.reconcileDisk(t.Context())
+	if !r.layout.linkedToMirror(t.Context(), dirA) {
+		t.Fatal("checker checkout removed while item still open")
+	}
+	next := testLease("finder-b", b)
+	next.Generation = 3
+	finish(next)
+	dirB := filepath.Join(r.layout.reviewRoot(), "1-"+b)
+	r.reconcileDisk(t.Context())
+	assertRemovalAbsent(t, dirA)
+	if !r.layout.linkedToMirror(t.Context(), dirB) {
+		t.Fatal("latest review checkout removed")
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1"}})
+	r.reconcileDisk(t.Context())
+	assertRemovalAbsent(t, dirB)
 }

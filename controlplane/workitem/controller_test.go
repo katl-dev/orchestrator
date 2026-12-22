@@ -110,7 +110,7 @@ func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 		return github.Issue{Number: n, State: g.causeState}, nil
 	}
 	if g.cachedState != "" {
-		return github.Issue{Number: n, State: g.cachedState, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
+		return github.Issue{Number: n, State: g.cachedState, Labels: g.liveLabels, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 	}
 	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 }
@@ -677,7 +677,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 	f.phase(WaitChecks)
 	f.noGrant()
 	for range 2 {
-		if err := RecordReview(ctx, f.store, issueNumber, 3, "delivered", review.Approve); err != nil {
+		if err := f.seedReview(ctx, 3, "delivered", review.Approve); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -911,7 +911,7 @@ func TestWorkItemFixBriefKeepsPlan(t *testing.T) {
 		}
 	}
 	f.repo.prs = []github.PR{{Number: 42, HeadOID: "delivered", State: "OPEN", Author: github.Actor{ID: botAccount}}}
-	if err := RecordReview(ctx, f.store, issueNumber, 3, "delivered", review.Changes); err != nil {
+	if err := f.seedReview(ctx, 3, "delivered", review.Changes); err != nil {
 		t.Fatal(err)
 	}
 	f.pass()
@@ -1247,7 +1247,7 @@ func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 				pr.Labels = []string{issues.ActionNeededLabel}
 			}
 			f.repo.prs = []github.PR{pr}
-			if err := RecordReview(t.Context(), f.store, issueNumber, 1, pr.HeadOID, review.Approve); err != nil {
+			if err := f.seedReview(t.Context(), 1, pr.HeadOID, review.Approve); err != nil {
 				t.Fatal(err)
 			}
 			cfg, _, _ := f.store.Target()
@@ -1361,4 +1361,31 @@ func TestNextRoleIgnoresRebases(t *testing.T) {
 	if got := nextRole(ToImplement, Facts{Attempts: []controlplane.AttemptRecord{failed, rebase, failed}}); got != debugger {
 		t.Fatalf("a rebase between model failures selected %q, want debugger", got)
 	}
+}
+
+func (f *fixture) seedReview(ctx context.Context, generation int64, head string, verdict review.Verdict) error {
+	pr := latestPullRequest(f.repo.prs)
+	return seedReview(ctx, f.store, generation, pr.Number, pr.BaseOID, head, verdict)
+}
+
+func seedReview(ctx context.Context, store *controlplane.Store, generation int64, pr int, base, head string, verdict review.Verdict) error {
+	key := controlplane.IssueKey(issueNumber)
+	_, row, err := loadReviewHead(ctx, store, key, head)
+	if err != nil {
+		return err
+	}
+	_, commit, _ := store.Target()
+	if err := saveReviewHead(ctx, store, key, head, &row, reviewHead{PR: pr, Base: base, Config: commit}); err != nil {
+		return err
+	}
+	itemRow, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	var item itemRecord
+	if err := json.Unmarshal(itemRow.Data, &item); err != nil {
+		return err
+	}
+	plan := latestPlan(item.Plans)
+	return RecordReview(ctx, store, issueNumber, Review{Generation: generation, PR: pr, Head: head, Plan: plan.Generation, Risky: len(plan.Risk) > 0, Verdict: verdict})
 }

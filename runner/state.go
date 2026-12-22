@@ -54,6 +54,13 @@ const workItemsTable = `CREATE TABLE IF NOT EXISTS work_items (
 	released INTEGER NOT NULL
 )`
 
+// reviewHeadsTable retains the most recently granted review head between attempts.
+const reviewHeadsTable = `CREATE TABLE IF NOT EXISTS review_heads (
+	work_item TEXT PRIMARY KEY NOT NULL,
+	head TEXT NOT NULL,
+	generation INTEGER NOT NULL
+)`
+
 // The uses record every tree realised for a work item or world until its
 // owner is forgotten.
 const environmentUsesTable = `CREATE TABLE IF NOT EXISTS environment_uses (
@@ -113,6 +120,9 @@ func openState(path string) (*sql.DB, error) {
 	}
 	if err == nil {
 		_, err = db.Exec(workItemsTable)
+	}
+	if err == nil {
+		_, err = db.Exec(reviewHeadsTable)
 	}
 	if err == nil {
 		_, err = db.Exec(commandResultsSchema)
@@ -544,6 +554,15 @@ func recordWorkItem(ex stateWriter, item string) error {
 	return nil
 }
 
+// recordReviewHead is part of taking in a lease, so the owner survives a
+// restart and a repeated or older lease cannot withdraw a newer head.
+func recordReviewHead(ex stateWriter, item, head string, generation int64) error {
+	_, err := ex.Exec(`INSERT INTO review_heads VALUES (?, ?, ?)
+		ON CONFLICT(work_item) DO UPDATE SET head = excluded.head, generation = excluded.generation
+		WHERE excluded.generation >= review_heads.generation`, item, head, generation)
+	return err
+}
+
 // markWorkItemReleased sets the mark on a recorded row. It never inserts, so an
 // item the runner does not hold is ignored, and repeating it changes nothing.
 func markWorkItemReleased(ex stateWriter, item string) error {
@@ -600,6 +619,9 @@ func (r *Runner) forgetWorkItemLocked(item string) error {
 		return err
 	}
 	if deleted != 0 {
+		if _, err := tx.Exec("DELETE FROM review_heads WHERE work_item = ?", item); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("DELETE FROM environment_uses WHERE work_item = ?", item); err != nil {
 			return err
 		}

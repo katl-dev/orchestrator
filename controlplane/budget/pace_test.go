@@ -229,3 +229,34 @@ func TestDesignerSplitProfiles(t *testing.T) {
 	assertChoice(t, b, "designer-split", 0, nil, cfg.Roles["designer"][0].String())
 	assertChoice(t, b, "designer-split", 1, nil, cfg.Roles["designer"][1].String())
 }
+
+// Retaining a previous profile must respect pacing and family independence,
+// while keeping an equally eligible independent profile across rounds.
+func TestChooseKeepingUsesBestTier(t *testing.T) {
+	cfg := agentConfig(t)
+	cfg.Models["claude/author"] = "author"
+	cfg.Families["author"] = "third"
+	now := weekStart.Add(24 * time.Hour)
+	reset := weekStart.Add(168 * time.Hour)
+	b := &Budget{agents: cfg, last: snapshot{pools: make(map[string]poolPace)}}
+	for _, tc := range []struct {
+		name, author, previous, want string
+		claude, codex                float64
+	}{
+		{"retain independent", "claude/author/medium", "codex/astra/high", "codex/astra/high", 16, 16},
+		{"previous spent", "claude/author/medium", "codex/astra/high", "claude/fable/medium", 16, 90},
+		{"previous ahead", "claude/author/medium", "codex/astra/high", "claude/fable/medium", 16, 20},
+		{"previous same family", "claude/sonnet/medium", "claude/fable/medium", "codex/astra/high", 16, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, used := range map[string]float64{"claude": tc.claude, "codex": tc.codex} {
+				rows := poolRecord{"weekly|": {Reading: &readingRecord{ObservedAt: now, Used: used, ResetsAt: reset}}}
+				b.last.pools[name] = pacePool(now, 5, cfg.Pools[name], rows, nil)
+			}
+			got, ok := b.ChooseKeeping("risky-change-reviewer", &tc.author, tc.previous)
+			if !ok || got.String() != tc.want {
+				t.Fatalf("ChooseKeeping = %s, %t, want %s", got, ok, tc.want)
+			}
+		})
+	}
+}

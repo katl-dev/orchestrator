@@ -37,6 +37,7 @@ type Grant struct {
 	BriefPRHead  string                 `json:"brief_pr_head,omitempty"`
 	Charged      []int                  `json:"charged"`
 	StartHead    string                 `json:"start_head"`
+	ReviewInput  *ReviewInput           `json:"review_input,omitempty"`
 	ReviewedHead string                 `json:"reviewed_head,omitempty"`
 	Rates        map[string]agent.Price `json:"rates"`
 	Inputs       LeaseInputs            `json:"inputs,omitempty"`
@@ -52,6 +53,15 @@ type Grant struct {
 type SpikeDependant struct {
 	Number int    `json:"number"`
 	Title  string `json:"title,omitempty"`
+}
+
+// ReviewInput binds a review attempt to its round and plan.
+type ReviewInput struct {
+	PR      int   `json:"pr"`
+	Plan    int64 `json:"plan"`
+	Earlier int64 `json:"earlier"`
+	Round   int64 `json:"round"`
+	Risky   bool  `json:"risky"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.

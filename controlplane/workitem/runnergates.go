@@ -89,6 +89,12 @@ func carryPathError(err error) error {
 // runnerGates reports when it has finished dispatching and publishing the
 // runner gates, so a different step may use the WorkItem's lease demand.
 func (r reconciler) runnerGates(ctx context.Context, item controlplane.Key, issue int, pr PRFact, attempts []controlplane.AttemptRecord, gates map[string]target.Gate, configCommit string, observation *checkObservation) (time.Duration, bool, error) {
+	// A pull request the App did not open has no gate checks to publish, so
+	// nothing is left to dispatch and the lease demand may be used.
+	app, err := r.repo.AppAccountID(ctx)
+	if err != nil || pr.AuthorID != app {
+		return interval, true, err
+	}
 	if pr.BaseOID == "" {
 		return 0, false, fmt.Errorf("pull request #%d lacks a base commit for runner gates", pr.Number)
 	}
@@ -173,6 +179,17 @@ func (r reconciler) keepFinishedGate(ctx context.Context, item controlplane.Key,
 	prNumber := check.PR
 	if prNumber == 0 && current {
 		prNumber = pr.Number
+	}
+	if pr != nil && pr.Number == prNumber {
+		app, err := r.repo.AppAccountID(ctx)
+		if err != nil {
+			return github.Progress{}, err
+		}
+		if pr.AuthorID != app {
+			// A previously granted result on a foreign PR has no check to
+			// publish. Settle the lease while retaining its result in the store.
+			return github.Progress{Done: true}, nil
+		}
 	}
 	return r.keepGateCheck(ctx, check, prNumber, attempt.StartHead, gate.Name, attempt.ID,
 		current && pr.Number == prNumber)

@@ -84,7 +84,7 @@ The 15 minutes come from what a resume saves and how long a slot takes to free. 
 │   ├── job.json                     # current lease and job spec
 │   ├── reports/                     # check results, failure reports, bundles
 │   └── context-pack.json            # files, dependencies, commands for the worker
-├── review/<pr>-<sha>/               # shared read-only worktree per PR head
+├── review/<item>-<sha>/               # shared read-only worktree per item and head
 ├── vm/<id>/                         # a world's state, a journey's or a development world's: disks, sockets, keys; written only by its host units
 ├── env/<tree>                       # Nix profile per realised shell, a GC root for its environment output
 └── state/runner.db                  # leases, attempts, work items held, session index, worktree index
@@ -232,14 +232,14 @@ Status: proposal
 
 **Evidence.** On the agent team's host, 264 worktrees held 523G. 298G of that was gate builds, each worktree's starting from an empty mkosi cache. Another 40G was Go caches duplicated per worktree. Logs, scratch files and abandoned directories also collected under `~/.local/state/katl-dev`. Nothing owned removal, so removal happened only when someone noticed the disk filling.
 
-**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to the runner's row for that WorkItem ([Work items the runner holds](#work-items-the-runner-holds)), `review/<pr>-<sha>` to a PR head, `vm/<id>` to a world, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone through the one remover ([Removing a tree](#removing-a-tree)), so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through the target's `journeys.clean` from `trusted/main`, given the identifiers still live ([target-repository.md](target-repository.md#journeys)).
+**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to the runner's row for that WorkItem ([Work items the runner holds](#work-items-the-runner-holds)), `review/<item>-<sha>` to the work item and its last granted review head, `vm/<id>` to a world, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone through the one remover ([Removing a tree](#removing-a-tree)), so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through the target's `journeys.clean` from `trusted/main`, given the identifiers still live ([target-repository.md](target-repository.md#journeys)).
 
-**Release conditions.**
+**Release conditions.** The runner records the head of its latest review lease in runner.db. It retains that head's checkout between review attempts. A runner that has not yet learned about a head move or item release retains its last known checkout.
 
 | Owner | Released when | Kept until then |
 | --- | --- | --- |
 | Work item | It closes, which the runner learns from the sync answer, and the control plane has acknowledged every result of its attempts, which the runner learns from `runner.db` holding no attempt of it ([Work items the runner holds](#work-items-the-runner-holds)); a runner reports a commit only after pushing it to its attempt ref ([Pushes and fencing](#pushes-and-fencing)) | Worktree, reports, build outputs, its cache |
-| Review worktree | The PR's head moves or the PR closes | Everything |
+| Review worktree | The item is no longer held, is released or its latest review lease names a different head, and no attempt of the item is held | Everything |
 | Attempt reports | They reach the orchestrator, and the work item closes | Raw stream and logs in `reports/` |
 | Attempt scratch | The attempt's unit stops | Nothing: the sandbox's `/tmp` is private to the unit |
 | World (`vm/<id>`, the unit `seter-vm-<id>`) | Its owner is gone: a journey has passed, or failed and its judge's attempt has ended or the world hold has passed; a development world's attempt has stopped or closed it. Then `journeys.clean` has run with the identifier no longer live, and the runner has stopped the unit ([Worlds on the host](#worlds-on-the-host)) | The VMs and their state |
@@ -292,7 +292,7 @@ Before step 3 the remover reads the host's mount table and refuses a tree that h
 | --- | --- | --- |
 | `work/wi-<n>/` with its worktree, `cache/`, `home/`, `reports/` and build outputs | The work item's row in `runner.db` ([Work items the runner holds](#work-items-the-runner-holds)) | The item is released; build outputs alone under disk pressure; a worktree that is not linked to the mirror is replaced, and the mirror's worktree registrations are pruned after it |
 | `work/wi-<n>/tmp/<attempt>/` | The attempt's unit | The unit stops |
-| `review/<pr>-<sha>/` | The PR head | The head moves or the PR closes, or disk pressure |
+| `review/<item>-<sha>/` | The work item and its last granted review head | The item is no longer held, is released or its latest review lease names a different head, and no attempt of the item is held, or disk pressure |
 | `vm/<id>/` with its `home/` | The world ([Worlds on the host](#worlds-on-the-host)) | `journeys.clean` has released the identifier and the unit has stopped |
 | A host unit's runtime directory | The unit | The unit stops |
 | `env/<tree>` and its profile links | The work items and caches of its environment, and the usage probe for the newest usable one | No work item or cache uses it and the probe has a newer usable environment or cannot use this one |

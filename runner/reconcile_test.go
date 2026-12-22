@@ -32,7 +32,13 @@ func TestDiskReconcileRequiresReleaseAndAcknowledgement(t *testing.T) {
 			t.Fatalf("attempt %s result = %v, want done", id, result)
 		}
 
-		uncommitted := filepath.Join(r.layout.worktree(item), "uncommitted")
+		// Model a prior author's uncommitted files; the review no longer
+		// creates or mounts this worktree.
+		author, err := r.layout.ensureWorktree(t.Context(), item, lease.StartHead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uncommitted := filepath.Join(author, "uncommitted")
 		writeTestFile(t, uncommitted, "keep me")
 		release := &apiv1.SyncResponse{Released: []string{item}}
 		ack := &apiv1.SyncResponse{Acknowledged: []string{id}}
@@ -172,14 +178,21 @@ func assertReopenedWorktree(t *testing.T, r *Runner, work, oldFile, attempt stri
 	if r.layout.removalPending(work) {
 		t.Fatal("reopened item still has an in-place retry")
 	}
+	// The reviewer has its own pinned checkout, held across the result
+	// acknowledgement. The reopened author directory need not contain a
+	// checkout until an author actually runs.
+	judged := filepath.Join(r.layout.reviewRoot(), "1-"+testRepo(t).main)
+	if !r.layout.linkedToMirror(t.Context(), judged) {
+		t.Fatal("reopened review checkout is missing or detached from the mirror")
+	}
 	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{attempt}})
 	r.reconcileDisk(t.Context())
 	r.layout.drain(t.Context())
 	if released, held := releasedMark(t, r, "1"); released || !held {
 		t.Fatalf("reopened item: released=%v, held=%v", released, held)
 	}
-	if !r.layout.linkedToMirror(t.Context(), r.layout.worktree("1")) {
-		t.Fatal("reopened item's worktree is missing or detached from the mirror")
+	if _, err := os.Stat(work); err != nil {
+		t.Fatalf("reopened item's directory was removed: %v", err)
 	}
 }
 

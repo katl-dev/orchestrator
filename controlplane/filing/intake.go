@@ -70,6 +70,7 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 	if !ok {
 		return "", errors.New("filing requires an active target configuration")
 	}
+
 	// Validate required sections before reading the corpus. Intake owns the
 	// rule, including the target's configured section name.
 	validation := issues.NewIntake(cfg.Intake, nil)

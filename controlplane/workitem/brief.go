@@ -50,7 +50,7 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		appendHandovers(&brief, f)
 		appendLatestReview(&brief, f)
 	}
-	if role == implementer || role == debugger {
+	if role == implementer || role == debugger || reviewRole(role) {
 		appendPlan(&brief, latestPlan(item.Plans))
 	}
 	if role == investigator {

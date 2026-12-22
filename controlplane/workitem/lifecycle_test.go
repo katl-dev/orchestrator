@@ -79,7 +79,7 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 	}
 	f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "failure", Title: "Unit tests failed"}}
 	f.repo.jobLogs = map[int64][]byte{1: []byte("assertion failed")}
-	if err := RecordReview(ctx, f.store, issueNumber, 1, deliveryHead, review.Approve); err != nil {
+	if err := f.seedReview(ctx, 1, deliveryHead, review.Approve); err != nil {
 		t.Fatal(err)
 	}
 	restart()
@@ -105,7 +105,7 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 	restart()
 	f.phase(WaitChecks)
 	f.noGrant()
-	if err := RecordReview(ctx, f.store, issueNumber, 2, fixedHead, review.Approve); err != nil {
+	if err := f.seedReview(ctx, 2, fixedHead, review.Approve); err != nil {
 		t.Fatal(err)
 	}
 	restart()

@@ -336,37 +336,55 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.Spike = labelFacts.Kind == "spike"
-	f.Risky = hasRiskLabel(snapshot, cfg.Risk.Label)
-	if f.IssueClosed {
-		if f.PR != nil && f.PR.Merged {
-			// A merged PR may still need the label for release tooling.
-			// Consult recorded holds before any such write.
-			err = r.readSteering(ctx, item.Issue, &f)
+	var labels []string
+	if f.PR != nil {
+		labels = latestPullRequest(prs).Labels
+		head, row, err := loadReviewHead(ctx, r.store, key, f.PR.Head)
+		if err != nil {
+			return Facts{}, err
 		}
-		return f, err
+		_, commit, _ := r.store.Target()
+		f.Unclassified = row.Revision == 0 || !head.matches(f.PR.Number, f.PR.BaseOID, commit)
+		f.Risky = !f.Unclassified && head.PathsRisky
 	}
-	open := r.issues.OpenIssues()
-	if !slices.ContainsFunc(open, func(issue github.Issue) bool { return issue.Number == item.Issue }) {
-		open = append(open, snapshot)
+	f.Risky = f.Risky || riskMarked(snapshot, labels, item.Plans, cfg.Risk.Label)
+	if f.IssueClosed && f.PR == nil {
+		return f, nil
 	}
-	order := controlplane.OrderInput{
-		Open:        make([]controlplane.OrderIssue, 0, len(open)),
-		BlockedBy:   make(map[int][]int),
-		TopPriority: cfg.Priority.TopRank(),
-	}
-	repository := r.store.Identity().Repository
-	for _, issue := range open {
-		entry, blockers, _ := scope.OrderEntry(cfg, repository, issue)
-		order.Open = append(order.Open, entry)
-		if len(blockers) != 0 {
-			order.BlockedBy[issue.Number] = blockers
+	if !f.IssueClosed {
+		open := r.issues.OpenIssues()
+		if !slices.ContainsFunc(open, func(issue github.Issue) bool { return issue.Number == item.Issue }) {
+			open = append(open, snapshot)
+		}
+		order := controlplane.OrderInput{
+			Open:        make([]controlplane.OrderIssue, 0, len(open)),
+			BlockedBy:   make(map[int][]int),
+			TopPriority: cfg.Priority.TopRank(),
+		}
+		repository := r.store.Identity().Repository
+		for _, issue := range open {
+			entry, blockers, _ := scope.OrderEntry(cfg, repository, issue)
+			order.Open = append(order.Open, entry)
+			if len(blockers) != 0 {
+				order.BlockedBy[issue.Number] = blockers
+			}
+		}
+		f.P0 = controlplane.EffectiveTop(order, item.Issue)
+		if err := r.readSteering(ctx, item.Issue, &f); err != nil {
+			return Facts{}, err
 		}
 	}
-	f.P0 = controlplane.EffectiveTop(order, item.Issue)
-	if err := r.readSteering(ctx, item.Issue, &f); err != nil {
-		return Facts{}, err
+	if f.IssueClosed && f.PR != nil && f.PR.Merged {
+		// A merged PR may still need the label for release tooling.
+		// Consult recorded holds before any such write.
+		if err := r.readSteering(ctx, item.Issue, &f); err != nil {
+			return Facts{}, err
+		}
 	}
 	f.Reviews, err = itemReviews(ctx, r.store, key)
+	if err == nil && f.PR != nil {
+		f.CarriedReview = carriedReview(f, f.PR.Head)
+	}
 	return f, err
 }
 
@@ -527,7 +545,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	// The attempt's state fences repeated settlement. The store's
 	// notification schedules the next decision from the settled result.
 	for _, attempt := range f.Attempts {
-		if attempt.State == measures.StateEnded {
+		if attempt.State == measures.StateEnded && !reviewRole(attempt.Role) {
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
@@ -804,7 +822,7 @@ func nextRole(phase Phase, f Facts) string {
 	failures := 0
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
-		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge {
+		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || reviewRole(a.Role) || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge {
 			continue
 		}
 		if !failed(a) {

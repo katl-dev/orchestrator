@@ -38,7 +38,7 @@ func (f *fixture) openCIHead() {
 
 func (f *fixture) approveCIHead() {
 	f.t.Helper()
-	if err := RecordReview(f.t.Context(), f.store, issueNumber, 1, f.repo.prs[0].HeadOID, review.Approve); err != nil {
+	if err := f.seedReview(f.t.Context(), 1, f.repo.prs[0].HeadOID, review.Approve); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -138,7 +138,7 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 	t.Run("readiness sees stored runner pass without admission", func(t *testing.T) {
 		f := setupRunnerGate(t, runnerGatePaths, "shell")
 		ctx := t.Context()
-		if err := RecordReview(ctx, f.store, issueNumber, 1, initialGateHead, review.Approve); err != nil {
+		if err := f.seedReview(ctx, 1, initialGateHead, review.Approve); err != nil {
 			t.Fatal(err)
 		}
 		f.run(initialGateHead, "vm", "pass")
@@ -169,8 +169,9 @@ func TestCIGateRecordsGitHubEvidenceWithoutWritingACheck(t *testing.T) {
 	f.approveCIHead()
 	const link = "https://example.test/runs/45"
 	api := &gateAPI{
-		issue: issueNumber, pr: f.repo.prs[0].Number,
-		t: t, state: "OPEN", base: "main", head: f.repo.prs[0].HeadOID,
+		issue: issueNumber,
+		pr:    f.repo.prs[0].Number,
+		t:     t, state: "OPEN", base: "main", head: f.repo.prs[0].HeadOID,
 		checkRuns: []map[string]any{{
 			"id": 45, "name": "CI", "html_url": link, "conclusion": "success",
 			"app": map[string]any{"slug": "github-actions"},

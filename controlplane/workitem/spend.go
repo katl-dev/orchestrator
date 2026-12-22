@@ -8,7 +8,6 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
-	"github.com/katl-dev/orchestrator/issues"
 )
 
 // SpendCap resolves the configured cap for an open item's risk class.
@@ -33,18 +32,9 @@ func SpendCap(store *controlplane.Store, source issueSource) func(context.Contex
 		if err != nil {
 			return 0, false, err
 		}
-		if hasRiskLabel(snapshot, cfg.Risk.Label) || len(latestPlan(item.Plans).Risk) != 0 {
+		if riskMarked(snapshot, nil, item.Plans, cfg.Risk.Label) {
 			return cfg.Work.SpendCap.Risky, true, nil
 		}
 		return cfg.Work.SpendCap.Ordinary, true, nil
 	}
-}
-
-func hasRiskLabel(snapshot github.Issue, riskLabel string) bool {
-	for label := range snapshot.Labels {
-		if riskLabel != "" && issues.SameLabel(riskLabel, label) {
-			return true
-		}
-	}
-	return false
 }

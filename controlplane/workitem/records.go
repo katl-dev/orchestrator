@@ -32,9 +32,18 @@ type PlanRisk struct {
 }
 
 type Review struct {
-	Generation int64          `json:"generation"`
-	Head       string         `json:"head"`
-	Verdict    review.Verdict `json:"verdict"`
+	PR           int                 `json:"pr,omitempty"`
+	RenderFailed bool                `json:"render_failed,omitempty"`
+	Risky        bool                `json:"risky,omitempty"`
+	Plan         int64               `json:"plan,omitempty"`
+	Earlier      int64               `json:"earlier,omitempty"`
+	Reviewer     string              `json:"reviewer,omitempty"`
+	Checker      string              `json:"checker,omitempty"`
+	Post         github.ReviewRecord `json:"post,omitempty"`
+	Decisions    []review.Decision   `json:"decisions,omitempty"`
+	Generation   int64               `json:"generation"`
+	Head         string              `json:"head"`
+	Verdict      review.Verdict      `json:"verdict"`
 }
 
 type triageDecision struct {
@@ -349,27 +358,47 @@ func recordItemResult(ctx context.Context, store *controlplane.Store, issue int,
 	return err
 }
 
+func reviewKey(item controlplane.Key, generation int64) controlplane.Key {
+	return controlplane.Key{Kind: controlplane.Review, ID: fmt.Sprintf("%s/%d", item.ID, generation)}
+}
+
 // RecordReview records one Review per reviewer generation and wakes its item.
-func RecordReview(ctx context.Context, store *controlplane.Store, issue int, generation int64, head string, verdict review.Verdict) error {
+func RecordReview(ctx context.Context, store *controlplane.Store, issue int, rv Review) error {
 	item := controlplane.IssueKey(issue)
-	key := controlplane.Key{Kind: controlplane.Review, ID: fmt.Sprintf("%s/%d", item.ID, generation)}
-	data, err := json.Marshal(reviewRecord{
-		WorkItem: item.ID, Review: Review{Generation: generation, Head: head, Verdict: verdict},
-	})
+	key := reviewKey(item, rv.Generation)
+	row, err := store.Get(ctx, key)
 	if err != nil {
 		return err
 	}
-	// The item and generation key and its checkpoint identify a repeated review.
-	written, err := store.Write(ctx, key, controlplane.Change{
-		Step: "record", Phase: string(verdict), Data: data, Cause: "review recorded",
+	return saveReview(ctx, store, item, &row, rv, "record")
+}
+
+func saveReview(ctx context.Context, store *controlplane.Store, item controlplane.Key, row *controlplane.Resource, rv Review, step string) error {
+	data, err := json.Marshal(reviewRecord{WorkItem: item.ID, Review: rv})
+	if err != nil {
+		return err
+	}
+	// A durable round and its checkpoint identify repeated applications.
+	written, err := store.Write(ctx, reviewKey(item, rv.Generation), controlplane.Change{
+		ExpectedRevision: row.Revision, Step: step, Phase: string(rv.Verdict), Data: data, Cause: "review progress",
 	})
 	if written {
+		row.Revision++
 		store.Requeue(item)
 	}
 	return err
 }
 
-func itemReviews(ctx context.Context, store *controlplane.Store, item controlplane.Key) ([]Review, error) {
+func loadReview(ctx context.Context, store *controlplane.Store, item controlplane.Key, generation int64) (Review, controlplane.Resource, error) {
+	row, err := store.Get(ctx, reviewKey(item, generation))
+	var record reviewRecord
+	if err == nil && row.Revision != 0 {
+		err = json.Unmarshal(row.Data, &record)
+	}
+	return record.Review, row, err
+}
+
+func reviewRounds(ctx context.Context, store *controlplane.Store, item controlplane.Key) ([]Review, error) {
 	keys, err := store.List(ctx, controlplane.Review)
 	if err != nil {
 		return nil, err
@@ -385,9 +414,14 @@ func itemReviews(ctx context.Context, store *controlplane.Store, item controlpla
 		}
 		var record reviewRecord
 		if err := json.Unmarshal(row.Data, &record); err != nil {
-			return nil, fmt.Errorf("decode Review %s: %w", key.ID, err)
+			return nil, err
 		}
 		reviews = append(reviews, record.Review)
 	}
 	return reviews, nil
+}
+
+func itemReviews(ctx context.Context, store *controlplane.Store, item controlplane.Key) ([]Review, error) {
+	rounds, err := reviewRounds(ctx, store, item)
+	return slices.DeleteFunc(rounds, func(rv Review) bool { return rv.Verdict == "" }), err
 }

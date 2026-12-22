@@ -402,6 +402,12 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				} else {
 					resyncs.Go(func() { workItems.Run(checkCtx) })
 				}
+				reviews, err := workitem.NewReviewController(store, active, pacing, cfg.githubClient, cache, issueAdmitter, filer)
+				if err != nil {
+					log.Error("start Review controller", "error", err)
+				} else {
+					resyncs.Go(func() { reviews.Run(checkCtx) })
+				}
 				merges, err := merge.NewController(store, cfg.githubClient, holds, workitem.MergeReadiness(store, cfg.githubClient, cache))
 				if err != nil {
 					log.Error("start Merge controller", "error", err)
