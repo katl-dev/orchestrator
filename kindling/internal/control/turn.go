@@ -330,16 +330,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		return agentRun{}, err
 	}
 	rec.EnvID = env.ID
-	if rec.Purpose == "" {
-		s.mu.Lock()
-		if j := s.running[n]; j != nil && j.recovery {
-			rec.Purpose = purposeCeilingRecovery
-		}
-		s.mu.Unlock()
-	}
-	if rec.Purpose == "" {
-		rec.Purpose = attemptPurpose(*rec)
-	}
+	s.stampPurpose(n, rec)
 	// A replacement can reach disk before reporting a sync error. The job
 	// owns this identity even if that write returns an error.
 	s.noteAttempt(n, rec)
@@ -444,6 +435,22 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	s.log.Info("attempt ended", "issue", n, "role", role, "profile", profile, "outcome", run.outcome, "cost", fmt.Sprintf("%.4f", run.cost))
 	return run, nil
+}
+
+// stampPurpose records the job's replacement even if preparation fails before
+// a model turn. An explicit purpose belongs to the attempt itself.
+func (s *Kindling) stampPurpose(n int, rec *Attempt) {
+	if rec.Purpose != "" {
+		return
+	}
+	s.mu.Lock()
+	if j := s.running[n]; j != nil && j.recovery {
+		rec.Purpose = purposeCeilingRecovery
+	}
+	s.mu.Unlock()
+	if rec.Purpose == "" {
+		rec.Purpose = attemptPurpose(*rec)
+	}
 }
 
 // price prices usage beyond baseline. A model other than the profile's is a

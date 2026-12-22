@@ -155,10 +155,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		// there to remove them, and the refresh command fetches afterwards.
 		if !ok {
 			if len(d.conflicted) == 0 {
-				return s.appendAttempt(ctx, n, Attempt{
+				rec := Attempt{
 					Role: o.authorRole(), Profile: d.profile, Outcome: outcomeFailed,
 					Detail: prepareFailedPrefix + lastLines(report, 3), EnvID: env.ID, Started: started, Resumed: d.resume != "",
-				})
+				}
+				s.stampPurpose(n, &rec)
+				return s.appendAttempt(ctx, n, rec)
 			}
 			s.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(report, 3))
 		}

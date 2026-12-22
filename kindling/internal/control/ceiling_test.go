@@ -2,6 +2,8 @@ package control
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,81 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
+
+// A failed preparation consumes the one replacement even though it grants no
+// model turn. Reconciliation after restart must not launch preparation again.
+func TestCeilingReplacementPrepareFails(t *testing.T) {
+	f, h := replanFixture(t, nil)
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.config().Self.Rebuild = []string{"rebuild"}
+	counter := filepath.Join(t.TempDir(), "prepare")
+	f.s.config().Commands.Prepare = []string{"bash", "-ec", `echo prepare >> "$1"; exit 1`, "prepare", counter}
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelNoPlan})
+	})
+
+	at := time.Now().Add(-time.Hour)
+	var attempts []Attempt
+	for range f.s.config().Limits.Attempts {
+		attempts = append(attempts, failedRow(config.RoleImplementer, "Author failed", withStarted(at), withCost(2)))
+		at = at.Add(time.Second)
+	}
+	stop := attempts[len(attempts)-1].Started
+	diagnosis := &ceilingDiagnosis{
+		Role: config.RoleImplementer, Stop: stop, Affected: []time.Time{stop},
+		Blocked: "Author attempts exhausted", Cause: "Author fault",
+	}
+	attempts = append(attempts,
+		Attempt{
+			Role: config.RoleDiagnoser, Outcome: outcomeDone, Started: at, Purpose: purposeCeilingDiagnosis,
+			CeilingDiagnosis: diagnosis, Triage: &Triage{Action: triageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
+		},
+		Attempt{Role: roleKindling, Outcome: outcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis},
+	)
+	f.record(attempts...)
+	f.add(github.Issue{Number: 41, Title: "Correct author fault", State: "closed", StateReason: "completed"})
+	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the author fault")
+	f.edit(func(st *ghState) {
+		fix := openPR(merged, false)
+		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Merged, fix.MergeCommitSHA = true, merged
+		st.OtherPRs = []github.PR{*fix}
+	})
+	f.s.setBuildCommit(merged)
+	if next := f.next(); next.kind != actImplement || !next.recovery {
+		t.Fatalf("next = %+v, want replacement author attempt", next)
+	}
+	for range 4 {
+		f.must()
+		f.s.jobs.Wait()
+		f.restartReplan()
+		f.s.setBuildCommit(merged)
+	}
+
+	data, err := os.ReadFile(counter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "prepare\n" || len(h.specs) != 0 {
+		t.Fatalf("preparation runs = %q, model calls = %d", data, len(h.specs))
+	}
+	var failures []Attempt
+	for _, a := range f.ledger()[len(attempts):] {
+		if a.failedPreparation() {
+			failures = append(failures, a)
+		}
+	}
+	if len(failures) != 1 || failures[0].Purpose != purposeCeilingRecovery {
+		t.Fatalf("preparation failures = %+v", failures)
+	}
+	assertHeld(t, f)
+	statements := f.statements()
+	if len(statements) != 1 || !strings.Contains(statements[0], "The replacement step failed.") {
+		t.Fatalf("hold statements = %q", statements)
+	}
+}
 
 // The same spend crossing must not grant ordinary author work, or another
 // diagnosis if the result does not establish a fault on this issue.
