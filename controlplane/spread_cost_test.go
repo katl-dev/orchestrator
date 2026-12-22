@@ -149,3 +149,59 @@ func TestMergeCostRetainsPricedInexactObservation(t *testing.T) {
 		t.Errorf("upper bound observation = %+v", got)
 	}
 }
+
+// A completed model result without a check establishes that its initial
+// delivery round ended without a fix. It must not hide later fix evidence.
+func TestMergeCostFirstRoundWithoutCheck(t *testing.T) {
+	for _, test := range []struct {
+		status, need string
+		outcome      measures.Outcome
+		known        bool
+	}{
+		{status: "stopped", need: "handover", outcome: measures.OutcomeStopped, known: true},
+		{status: "met", outcome: measures.OutcomeDone, known: true},
+		{status: "done", need: measures.NeedRoundLimit, outcome: measures.OutcomeStopped},
+	} {
+		t.Run(test.status, func(t *testing.T) {
+			store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+			leases := NewLeases(store, LeaseConfig{})
+			ctx := t.Context()
+			grant := Grant{
+				Runner: "worker", WorkItem: "7", Role: "implementer", Charged: []int{7},
+				WritesBranch: true, Branch: "work",
+			}
+			first := grantAttempt(t, store, grant)
+			if _, apply, err := store.EndAttempt(ctx, first.ID, AttemptResult{
+				Outcome: test.outcome, Need: test.need, Body: []byte(fmt.Sprintf(`{"status":%q}`, test.status)),
+			}); err != nil || !apply {
+				t.Fatalf("end first attempt: %t, %v", apply, err)
+			}
+			if _, err := store.SettleApplied(ctx, first.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			later := grantAttempt(t, store, grant)
+			for round := int64(1); round <= 2; round++ {
+				files := map[string][]byte{apitransport.CheckReportName: []byte("check report")}
+				if _, err := leases.RecordRoundFiles(ctx, "worker", later.ID, later.Generation, round, files); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, apply, err := store.EndAttempt(ctx, later.ID, AttemptResult{
+				Outcome: measures.OutcomeDone, Body: []byte(`{"status":"done"}`),
+			}); err != nil || !apply {
+				t.Fatalf("end later attempt: %t, %v", apply, err)
+			}
+			costs, err := store.MergeCosts(ctx, []measures.MergedPR{
+				{Issue: 7, Number: 70, Merged: later.Granted.Add(time.Minute)},
+			}, []int{70})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixes := costs[70].FixRounds
+			if (fixes != nil) != test.known || fixes != nil && *fixes != 1 {
+				t.Errorf("fix rounds = %v, want one with coverage %t", fixes, test.known)
+			}
+		})
+	}
+}

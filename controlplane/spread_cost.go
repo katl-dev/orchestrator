@@ -83,9 +83,6 @@ func (s *Store) deliveryFixRounds(ctx context.Context, record AttemptRecord) (in
 	if err != nil {
 		return 0, false, err
 	}
-	if len(rounds) == 0 {
-		return 0, false, nil
-	}
 	// A later delivery round establishes that the preceding check led to
 	// another turn. Repairs happen inside a round and replay keeps one copy
 	// of each report. A hand-back can terminate a round without a check.
@@ -104,7 +101,9 @@ func (s *Store) deliveryFixRounds(ctx context.Context, record AttemptRecord) (in
 	}
 	// A terminal check's report establishes the last round. An interrupted
 	// attempt can have started another turn without uploading its report.
-	// A model result without a check may also have ended such a turn.
+	// A model result without a check establishes the final round itself.
+	// The runner delivers all round files before reporting the result, so
+	// an explicit stop or met in the initial round establishes zero fixes.
 	fixes := max(0, len(rounds)-1)
 	if record.State == measures.StateOpen || record.State == measures.StateExpired {
 		return fixes, false, nil
@@ -116,11 +115,11 @@ func (s *Store) deliveryFixRounds(ctx context.Context, record AttemptRecord) (in
 		case "handed_back":
 			return fixes, handedBack, nil
 		case "done":
-			return fixes, true, nil
+			return fixes, len(rounds) > 0, nil
 		}
 	}
 	if record.Need == measures.NeedNoProgress || record.Need == measures.NeedRoundLimit {
-		return fixes, !handedBack, nil
+		return fixes, len(rounds) > 0 && !handedBack, nil
 	}
 	// A valid model stop ended a round before its mechanical check.
 	if record.Outcome == measures.OutcomeStopped && result.Status == "stopped" {
