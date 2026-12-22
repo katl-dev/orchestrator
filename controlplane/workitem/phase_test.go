@@ -9,7 +9,8 @@ import (
 )
 
 // This rejects evaluating attempts before a terminal PR state, using records
-// for the wrong head, or advancing to a later rule while an earlier one holds.
+// for the wrong head, advancing to a later rule while an earlier one holds,
+// or letting a terminal PR bypass a dependency wait on newly available work.
 func TestCompute(t *testing.T) {
 	pr := &PRFact{Number: 42, Head: "a"}
 	merged := &PRFact{Number: 42, Head: "a", Merged: true}
@@ -33,16 +34,23 @@ func TestCompute(t *testing.T) {
 		rule  int
 	}{
 		{"closed before hold", Facts{IssueClosed: true, Hold: true}, Done, 1},
+		{"closed issue before dependencies", Facts{IssueClosed: true, DependencyWaiting: true}, Done, 1},
 		{"hold before live attempt or merge", Facts{Hold: true, Attempts: open, PR: merged}, WaitMaintainer, 2},
+		{"hold before dependencies", Facts{Hold: true, DependencyWaiting: true}, WaitMaintainer, 2},
 		{"merge before open attempt", Facts{PR: merged, Attempts: open}, Done, 3},
+		{"merge before dependencies", Facts{PR: merged, DependencyWaiting: true}, Done, 3},
 		{"reopen after merge", Facts{PR: merged, ReopenedAfterMerge: true}, Ready, 3},
+		{"reopen after merge with dependencies", Facts{PR: merged, ReopenedAfterMerge: true, DependencyWaiting: true}, WaitBlockers, 3},
 		{"closed PR before ended attempt", Facts{PR: closed, Attempts: ended}, Ready, 4},
+		{"closed PR with dependencies", Facts{PR: closed, DependencyWaiting: true}, WaitBlockers, 4},
 		{"open before answer", Facts{Attempts: open, Unanswered: true}, AtWork, 5},
 		{"ended", Facts{Attempts: ended}, AtWork, 5},
 		{"unacknowledged", Facts{UnackedResult: true}, AtWork, 5},
 		{"answer before replan", Facts{Unanswered: true, ReplanPending: true}, WaitAnswer, 6},
 		{"replan before blockers", Facts{ReplanPending: true, SplitBlocked: true}, ApplyReplan, 7},
 		{"blockers before queue", Facts{PR: pr, SplitBlocked: true, Queued: true}, WaitBlockers, 8},
+		{"dependencies before queue", Facts{PR: pr, DependencyWaiting: true, Queued: true}, WaitBlockers, 8},
+		{"dependencies before removal", Facts{PR: pr, DependencyWaiting: true, Removal: Removal{Unsettled: true}}, WaitBlockers, 8},
 		{"stop before ready on reopen", Facts{PR: merged, ReopenedAfterMerge: true, Attempts: stop}, ToTriage, 9},
 		{"stop before ready on PR close", Facts{PR: closed, Attempts: stop}, ToTriage, 9},
 		{"closed issue before stop", Facts{IssueClosed: true, Attempts: stop}, Done, 1},

@@ -1,0 +1,201 @@
+package scope
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
+	"github.com/katl-dev/orchestrator/issues"
+)
+
+// Reject choosing the lowest vertex irrespective of selection, treating a
+// foreign number as local, or treating every vertex reached from a cycle as
+// cyclic. Design issues and spikes selected through dependencies can represent
+// a component, even without a WorkItem.
+func TestScopePublishesOpenDependencyCycles(t *testing.T) {
+	store := recordedStore(t, "")
+	link := func(n int) github.IssueRef { return github.IssueRef{Number: n, Repository: repository} }
+	source := &fakeSource{open: []github.Issue{
+		{Number: 1, Labels: map[string]github.Attribution{"excluded": {}}, BlockedBy: []github.IssueRef{link(2)}},
+		{Number: 2, BlockedBy: []github.IssueRef{link(1)}},
+		{Number: 3, Labels: map[string]github.Attribution{"design": {}}, BlockedBy: []github.IssueRef{link(4)}},
+		{Number: 4, Labels: map[string]github.Attribution{"spike": {}}, BlockedBy: []github.IssueRef{link(3)}},
+		{Number: 5, BlockedBy: []github.IssueRef{link(5)}},
+		{Number: 6, Labels: map[string]github.Attribution{skipLabel: {}}, BlockedBy: []github.IssueRef{link(7)}},
+		{Number: 7, Labels: map[string]github.Attribution{"design": {}}, BlockedBy: []github.IssueRef{link(6)}},
+		{Number: 8, BlockedBy: []github.IssueRef{link(3), link(2)}},
+		{Number: 9, BlockedBy: []github.IssueRef{{Number: 9, Repository: "elsewhere/repo"}}},
+	}}
+	r := setupScope(store, source, &fakeAdmitter{})
+	pass(t, r)
+	want := map[int][][2]int{
+		1: {{1, 2}, {2, 1}}, 2: {{1, 2}, {2, 1}},
+		3: {{3, 4}, {4, 3}}, 4: {{3, 4}, {4, 3}},
+		5: {{5, 5}},
+		6: {{6, 7}, {7, 6}}, 7: {{6, 7}, {7, 6}},
+	}
+	raises := map[int]string{}
+	for n := 1; n <= 9; n++ {
+		fact := store.Dependencies(n)
+		if fact.Waiting != (n != 9) || !slices.Equal(fact.Cycle.Edges, want[n]) {
+			t.Fatalf("#%d dependency fact = %+v", n, fact)
+		}
+		if fact.Raise != "" {
+			raises[n] = fact.Raise
+		}
+		if workItem(t, store, n).Revision != 0 {
+			t.Fatalf("waiting issue #%d admitted", n)
+		}
+	}
+	if len(raises) != 3 || raises[2] == "" || raises[3] == "" || raises[5] == "" {
+		t.Fatalf("cycle representatives = %v", raises)
+	}
+	slices.Reverse(source.open)
+	pass(t, r)
+	for n, cause := range raises {
+		if store.Dependencies(n).Raise != cause {
+			t.Fatalf("reordering changed the identity for #%d", n)
+		}
+	}
+	// The next pass excludes a closed vertex and clears an erased self-link.
+	source.byNumber[1] = github.Issue{Number: 1, State: "CLOSED", StateReason: "COMPLETED"}
+	source.byNumber[5] = github.Issue{Number: 5, State: "OPEN"}
+	pass(t, r)
+	for _, n := range []int{1, 2, 5} {
+		if fact := store.Dependencies(n); fact.Waiting || len(fact.Cycle.Members) != 0 || fact.Raise != "" {
+			t.Fatalf("stale dependency fact for #%d: %+v", n, fact)
+		}
+	}
+	for _, n := range []int{2, 5} {
+		if item := workItem(t, store, n); item.Phase != "admitted" {
+			t.Fatalf("ready issue #%d = %+v", n, item)
+		}
+	}
+	if keys, err := store.List(t.Context(), controlplane.Decision); err != nil || len(keys) != 0 {
+		t.Fatalf("Scope wrote hold checkpoints: %v, %v", keys, err)
+	}
+}
+
+// Reject waiving an unchanged cycle after release, and admitting the issue
+// when the maintainer removes an edge but has yet to release the escalation.
+func TestScopeRechecksCycleAfterRelease(t *testing.T) {
+	store := recordedStore(t, "")
+	source := &fakeSource{open: []github.Issue{
+		{Number: 1, BlockedBy: []github.IssueRef{{Number: 1, Repository: repository}}},
+	}}
+	r := setupScope(store, source, &fakeAdmitter{})
+	pass(t, r)
+	first := store.Dependencies(1).Raise
+	if first == "" {
+		t.Fatal("self-link has no representative")
+	}
+	gh := holdtest.NewGitHub()
+	now := testNow
+	service, err := decisions.New(store, gh, nil, decisions.Config{Prefix: issues.ToolPrefix, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := decisions.HoldRequest{Number: 1, Category: decisions.HoldDependencyCycle, Cause: first, What: "#1 is blocked by #1"}
+	holdPass := func() decisions.HoldState {
+		t.Helper()
+		state, after, err := service.Hold(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(max(after, time.Second))
+		return state
+	}
+	for range 12 {
+		holdPass()
+	}
+	pass(t, r)
+	if store.Dependencies(1).Raise != "" {
+		t.Fatal("Scope requested another hold while the first was active")
+	}
+	delete(gh.IssueLabels, 1)
+	if state := holdPass(); state != decisions.Released {
+		t.Fatalf("state = %s after release", state)
+	}
+	pass(t, r)
+	request.Cause = store.Dependencies(1).Raise
+	if request.Cause == "" || request.Cause == first {
+		t.Fatalf("still cyclic after release, cause = %q", request.Cause)
+	}
+	for range 12 {
+		holdPass()
+	}
+	if len(gh.Posted[1]) != 2 {
+		t.Fatalf("statements after unchanged cycle was released = %v", gh.Posted[1])
+	}
+	source.open[0].BlockedBy = nil
+	pass(t, r)
+	if fact := store.Dependencies(1); fact.Waiting || fact.Raise != "" {
+		t.Fatalf("removed edge left stale membership: %+v", fact)
+	}
+	if workItem(t, store, 1).Revision != 0 {
+		t.Fatal("admitted before release")
+	}
+	delete(gh.IssueLabels, 1)
+	if state := holdPass(); state != decisions.Released {
+		t.Fatalf("state = %s after release", state)
+	}
+	pass(t, r)
+	if workItem(t, store, 1).Phase != "admitted" {
+		t.Fatal("ready issue did not resume after release")
+	}
+}
+
+// Reject using the stale list entry for a skipped control issue after a
+// keyed read has observed the maintainer's dependency edit.
+func TestScopeRefreshesSkippedCycleVertexAfterRelease(t *testing.T) {
+	store := recordedStore(t, "")
+	control := markedIssue(controlNumber)
+	control.BlockedBy = []github.IssueRef{{Number: 1, Repository: repository}}
+	source := &fakeSource{open: []github.Issue{
+		control,
+		{Number: 1, BlockedBy: []github.IssueRef{{Number: controlNumber, Repository: repository}}},
+	}}
+	r := setupScope(store, source, &fakeAdmitter{})
+	source.byNumber[controlNumber] = control
+	pass(t, r)
+	fact := store.Dependencies(1)
+	if fact.Raise == "" || !slices.Equal(fact.Cycle.Members, []int{1, controlNumber}) {
+		t.Fatalf("cycle through control issue = %+v", fact)
+	}
+	gh := holdtest.NewGitHub()
+	now := testNow
+	service, err := decisions.New(store, gh, nil, decisions.Config{Prefix: issues.ToolPrefix, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := decisions.HoldRequest{Number: 1, Category: decisions.HoldDependencyCycle, Cause: fact.Raise, What: "Cycle through the control issue"}
+	holdPass := func() decisions.HoldState {
+		t.Helper()
+		state, after, err := service.Hold(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(max(after, time.Second))
+		return state
+	}
+	for range 12 {
+		holdPass()
+	}
+	control.BlockedBy = nil
+	source.byNumber[controlNumber] = control
+	delete(gh.IssueLabels, 1)
+	if state := holdPass(); state != decisions.Released {
+		t.Fatalf("state after release = %s", state)
+	}
+	pass(t, r)
+	if fact := store.Dependencies(1); len(fact.Cycle.Members) != 0 || fact.Raise != "" || !fact.Waiting {
+		t.Fatalf("stale cycle after link removed: %+v", fact)
+	}
+	if len(gh.Posted[1]) != 1 {
+		t.Fatalf("statements after release = %v", gh.Posted[1])
+	}
+}

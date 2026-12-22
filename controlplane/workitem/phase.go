@@ -78,6 +78,7 @@ type Facts struct {
 	journeyRequestGeneration        int64
 
 	UnackedResult, ReplanPending, SplitBlocked bool
+	DependencyWaiting                          bool
 	Replan                                     Replan
 	Queued                                     bool
 	Removal                                    Removal
@@ -102,8 +103,14 @@ func Compute(f Facts) (Phase, int) {
 	case f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge:
 		return Done, 3
 	case f.PR != nil && f.PR.Merged && stop.phase == "":
+		if f.DependencyWaiting {
+			return WaitBlockers, 3
+		}
 		return Ready, 3
 	case f.PR != nil && f.PR.Closed && stop.phase == "":
+		if f.DependencyWaiting {
+			return WaitBlockers, 4
+		}
 		return Ready, 4
 	case f.UnackedResult || slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
 		return a.JourneyRequestGeneration == 0 && busy(a)
@@ -113,7 +120,7 @@ func Compute(f Facts) (Phase, int) {
 		return WaitAnswer, 6
 	case f.ReplanPending:
 		return ApplyReplan, 7
-	case f.SplitBlocked:
+	case f.SplitBlocked || f.DependencyWaiting:
 		return WaitBlockers, 8
 	case stop.phase != "":
 		return stop.phase, 9

@@ -23,11 +23,12 @@ const (
 type HoldCategory string
 
 const (
-	HoldSpend         HoldCategory = "spend"
-	HoldMergeSettings HoldCategory = "merge-settings"
-	HoldFiling        HoldCategory = "filing"
-	HoldQueueRemoval  HoldCategory = "queue-removal"
-	HoldStop          HoldCategory = "stopped-attempt"
+	HoldSpend           HoldCategory = "spend"
+	HoldMergeSettings   HoldCategory = "merge-settings"
+	HoldFiling          HoldCategory = "filing"
+	HoldQueueRemoval    HoldCategory = "queue-removal"
+	HoldStop            HoldCategory = "stopped-attempt"
+	HoldDependencyCycle HoldCategory = "dependency-cycle"
 )
 
 type HoldState string
@@ -59,7 +60,7 @@ type holdRecord struct {
 // Hold keeps an item held until the maintainer removes its action-needed label.
 // The cause identifies one hold across requeues and restarts.
 func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Duration, error) {
-	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldQueueRemoval && r.Category != HoldStop) || strings.TrimSpace(r.Cause) == "" ||
+	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldQueueRemoval && r.Category != HoldStop && r.Category != HoldDependencyCycle) || strings.TrimSpace(r.Cause) == "" ||
 		strings.Contains(r.Cause, "/") || strings.TrimSpace(r.What) == "" {
 		return "", 0, errors.New("invalid hold request")
 	}
@@ -78,6 +79,18 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 	}
 	if row.Revision == 0 {
 		record.Request = r
+		if r.Category == HoldDependencyCycle {
+			// Record the existing manual hold without publishing a statement
+			// or copying labels. Its release must retire this graph's cause
+			// before Scope can request another escalation.
+			held, err := d.labelHolds(ctx, r.Number)
+			if err != nil {
+				return Held, 0, err
+			}
+			if held {
+				return Held, time.Minute, d.write(ctx, key, row, "open", "observed existing hold", "", &record)
+			}
+		}
 		// The pull request open at the raise gets the label and the pointer. A
 		// repeat reads it from the row.
 		if record.PR, err = d.gh.OpenPullRequest(ctx, r.Number); err != nil {

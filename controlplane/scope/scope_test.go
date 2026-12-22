@@ -46,6 +46,7 @@ type fakeSource struct {
 }
 
 func (f *fakeSource) OpenIssues() []github.Issue { return f.open }
+func (f *fakeSource) HasResynced() bool          { return true }
 
 func (f *fakeSource) IssueFields() ([]issues.SingleSelectField, bool) {
 	return f.fields, f.fieldsRead
