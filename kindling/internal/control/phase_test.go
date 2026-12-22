@@ -1328,12 +1328,13 @@ func TestChooseAuthorAfterHandover(t *testing.T) {
 func TestMergedSpikeObservation(t *testing.T) {
 	for _, tc := range []struct {
 		name, answer string
-		released     bool
+		releaseCause string
 		want         actionKind
 	}{
-		{"rebased", "answered", false, actGroom},
-		{"released", "answered", true, actImplement},
-		{"inconclusive", "inconclusive", false, actEscalate},
+		{"rebased", "answered", "", actGroom},
+		{"released", "answered", causeSpike, actImplement},
+		{"released legacy filing hold", "answered", causeDrafts, actImplement},
+		{"inconclusive", "inconclusive", "", actEscalate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFiling(t, "kind/spike")
@@ -1345,8 +1346,10 @@ func TestMergedSpikeObservation(t *testing.T) {
 				doneRow(config.RoleInvestigator, withHead("author-head"), func(a *Attempt) { a.Answer = tc.answer }),
 				rebasedRow("author-head", "rebased-head"),
 			}
-			if tc.released {
-				attempts = append(attempts, kindlingRow(outcomeReleased))
+			if tc.releaseCause != "" {
+				hold := kindlingRow(outcomeEscalated, withHead(pr.Head.SHA))
+				hold.Statement = &Statement{Cause: tc.releaseCause}
+				attempts = append(attempts, hold, kindlingRow(outcomeReleased))
 			}
 			f.record(attempts...)
 

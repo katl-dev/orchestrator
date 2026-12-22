@@ -53,7 +53,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	stood, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
 	var r refusal
 	if errors.As(err, &r) {
-		return s.mergedFilingRefusal(ctx, o, r, hold)
+		return hold(fixedStatement(causeSpike, r.Error()))
 	}
 	if err != nil {
 		return err

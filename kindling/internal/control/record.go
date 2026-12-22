@@ -736,11 +736,6 @@ type Ledger struct {
 
 func (l Ledger) mergedInvestigation(head string) *Attempt {
 	investigation, _ := l.authorship(head, config.RoleInvestigator, true)
-	// Releasing a filing refusal revalidates the merged report's drafts.
-	// Other releases start a new investigation.
-	if l.releasedFilingHold(head) {
-		return investigation
-	}
 	current := l.sinceRelease()
 	for i := range current {
 		if &current[i] == investigation {
