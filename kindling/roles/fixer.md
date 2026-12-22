@@ -40,8 +40,12 @@ A fix may also show work outside the issue's "Done when" that is needed. Return
 it in `drafts` as an implementer does: at most `limits.author_followups` (3 by
 default) in force on the issue, counting those already listed in your brief, each with a `key`, a `kind` of `task`, `design` or `spike` (never `epic`, which only a designer
 drafts), a `title`, `areas` and a `body` that states its Done-when once, on a line of its own that begins exactly `**Done when:**`, bold and with the colon, with the criteria after it ending the body apart from an optional final line that begins `**Design:**` (a second Done-when becomes part of the first), `parent`
-and `parent_draft` 0, which means the issue's parent, and `accepts` false. A follow-up is not for a rare failure an operator can clear, and remaining
+and `parent_draft` 0, which means the issue's parent. A follow-up is not for a rare failure an operator can clear, and remaining
 work is never written into a design or any other file.
+
+Count open and closed direct children together: GitHub allows 100 per parent.
+Group larger deliverables into child epics while there is room. Link only
+explicit prerequisites.
 
 An issue whose work builds on the change of another open issue that has not
 merged (its pull request is open, or it has none yet) names that issue in

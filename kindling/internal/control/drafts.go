@@ -15,7 +15,95 @@ import (
 // attemptDrafts holds the drafts of one author attempt, identified by Started.
 type attemptDrafts struct {
 	Started time.Time `json:"started"`
-	Drafts  []draft   `json:"drafts"`
+	Drafts  draftSet  `json:"drafts"`
+}
+
+// draftSet reads both current results and draft sets kept by older builds.
+// Their one-based indexes belong to the original set, so dropping a retired
+// task must also translate references before the set is joined or filed.
+type draftSet []draft
+
+type storedDraft struct {
+	draft
+	Retired bool `json:"accepts"`
+}
+
+// retiredDraftKeys reads the old identities for the filing-registration
+// migration. Closure filings qualify their keys with the triage attempt.
+func retiredDraftKeys(data []byte) (map[string]bool, map[string]bool, error) {
+	type storedSet struct {
+		Drafts []storedDraft `json:"drafts"`
+	}
+	var doc struct {
+		Ledger             Ledger                     `json:"ledger"`
+		Drafts             []displayRecord[storedSet] `json:"drafts"`
+		ClosureAssessments []displayRecord[storedSet] `json:"closure_assessments"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, nil, err
+	}
+	keys, closureKeys := map[string]bool{}, map[string]bool{}
+	for _, rec := range doc.Drafts {
+		for _, d := range rec.Value.Drafts {
+			if d.Retired {
+				keys[d.Key] = true
+			}
+		}
+	}
+	for _, rec := range doc.ClosureAssessments {
+		for _, a := range doc.Ledger.Attempts {
+			if rec.Display.Marker != keyMarker(kindClosure, timeKey(a.Started)) {
+				continue
+			}
+			for _, d := range rec.Value.Drafts {
+				if d.Retired {
+					closureKeys[closureDraftKey(a.Started, d.Key)] = true
+				}
+			}
+		}
+	}
+	return keys, closureKeys, nil
+}
+
+func (ds *draftSet) UnmarshalJSON(data []byte) error {
+	var stored []storedDraft
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return err
+	}
+	positions := make([]int, len(stored)+1)
+	var surviving draftSet
+	if stored != nil {
+		surviving = make(draftSet, 0, len(stored))
+	}
+	for i, entry := range stored {
+		if !entry.Retired {
+			surviving = append(surviving, entry.draft)
+			positions[i+1] = len(surviving)
+		}
+	}
+	if len(surviving) != len(stored) {
+		for i := range surviving {
+			d := &surviving[i]
+			if d.ParentDraft != 0 {
+				if d.ParentDraft < 0 || d.ParentDraft >= len(positions) || positions[d.ParentDraft] == 0 {
+					return fmt.Errorf("draft %q names a missing parent draft", d.Key)
+				}
+				d.ParentDraft = positions[d.ParentDraft]
+			}
+			after := d.After[:0]
+			for _, p := range d.After {
+				if p < 1 || p >= len(positions) {
+					return fmt.Errorf("draft %q names a missing prerequisite draft", d.Key)
+				}
+				if positions[p] != 0 {
+					after = append(after, positions[p])
+				}
+			}
+			d.After = after
+		}
+	}
+	*ds = surviving
+	return nil
 }
 
 func renderDrafts(role string, d attemptDrafts) string {
@@ -40,9 +128,6 @@ func renderDrafts(role string, d attemptDrafts) string {
 		}
 		if dr.ParentDraft != 0 {
 			fmt.Fprintf(&b, "- Parent draft: %d\n", dr.ParentDraft)
-		}
-		if dr.Accepts {
-			b.WriteString("- Accepts the parent epic\n")
 		}
 		if len(dr.After) != 0 {
 			fmt.Fprintf(&b, "- After drafts: %v\n", dr.After)

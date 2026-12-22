@@ -86,7 +86,6 @@ type draft struct {
 	Areas          []string `json:"areas"`                  // each area/<name>
 	Parent         int      `json:"parent"`                 // an open epic by number, or 0
 	ParentDraft    int      `json:"parent_draft,omitempty"` // one-based index of an earlier draft of kind epic, or 0; not with Parent
-	Accepts        bool     `json:"accepts"`                // the task that accepts its parent epic; kindling writes the Accepts line
 	After          []int    `json:"after"`                  // one-based indexes of earlier drafts it waits on
 	BlockedBy      []int    `json:"blocked_by"`             // prerequisites, open or closed as completed
 	Blocks         []int    `json:"blocks"`                 // open issues that wait on it
@@ -398,11 +397,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if stood[k].Issue.Number > 0 {
 			continue
 		}
-		parent := 0
-		if resolved[k] != nil {
-			parent = resolved[k].Number
-		}
-		i, err := s.createDraft(ctx, source, notes[k], d, parent, external)
+		i, err := s.createDraft(ctx, source, notes[k], d)
 		if err != nil {
 			return nil, err
 		}
@@ -439,7 +434,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	if err := s.putUnderParents(ctx, stood, resolved, known); err != nil {
 		return nil, err
 	}
-	if err := s.linkDrafts(ctx, drafts, stood, resolved, external); err != nil {
+	if err := s.linkDrafts(ctx, drafts, stood, external); err != nil {
 		return nil, err
 	}
 	if hook.verify != nil {
@@ -505,7 +500,6 @@ func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) 
 	}
 
 	keys := map[string]bool{}
-	accepting := map[acceptor]bool{}
 	for k, d := range drafts {
 		what := func(field string) string { return fmt.Sprintf("draft %d (%q), %s", k+1, d.Key, field) }
 		bad := func(field, format string, args ...any) error {
@@ -528,17 +522,8 @@ func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) 
 			return nil, bad("parent_draft", "%d is not an earlier draft", d.ParentDraft)
 		case d.ParentDraft != 0 && drafts[d.ParentDraft-1].Kind != draftEpic:
 			return nil, bad("parent_draft", "draft %d is not an epic", d.ParentDraft)
-		case d.Accepts && d.Kind != draftTask:
-			return nil, bad("accepts", "only a task accepts its parent epic")
-		case d.Accepts && d.Parent == 0 && d.ParentDraft == 0:
-			return nil, bad("accepts", "needs a parent or a parent_draft that is an epic")
-		case d.Accepts && accepting[acceptor{d.Parent, d.ParentDraft}]:
-			return nil, bad("accepts", "the epic already has an acceptance task in this batch")
 		case d.Kind == draftEpic && !hasDoneWhen(d.Body):
 			return nil, bad("body", "an epic states a %s", doneWhenHeading)
-		}
-		if d.Accepts {
-			accepting[acceptor{d.Parent, d.ParentDraft}] = true
 		}
 		keys[d.Key] = true
 		for _, a := range d.Areas {
@@ -568,19 +553,8 @@ func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) 
 			}
 		}
 	}
-	// Kindling links every draft under an epic as blocking its acceptance task,
-	// so an epic filed without one would be reported by the epic pass.
-	for k, d := range drafts {
-		if d.Kind == draftEpic && !accepting[acceptor{0, k + 1}] {
-			return nil, refusal(fmt.Sprintf("draft %d (%q), body: an epic comes with an acceptance task in the same batch, a task with accepts set and this epic as its parent_draft", k+1, d.Key))
-		}
-	}
 	return external, nil
 }
-
-// acceptor names the epic a draft accepts: an open issue, or the one-based
-// position of an epic draft.
-type acceptor struct{ issue, draft int }
 
 // filedFor returns the issue kindling opened for each draft key of source, open
 // or closed. When a race left two, the earlier one stands.
@@ -697,10 +671,9 @@ func hasDoneWhen(body string) bool {
 	return issues.HasSection(body, doneWhenName)
 }
 
-// createDraft opens the issue for d, which resolved to the parent numbered
-// parent. A repeat is detected by the next pass, which finds the origin marker
-// in the issue kindling authored.
-func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft, parent int, external map[int]github.Issue) (github.Issue, error) {
+// createDraft opens the issue for d. A repeat is detected by the next pass,
+// which finds the origin marker in the issue kindling authored.
+func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft) (github.Issue, error) {
 	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey(), Generation: d.Generation})
 	if err != nil {
 		return github.Issue{}, err
@@ -736,13 +709,8 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 		// and any Markdown fence it leaves open.
 		text = d.Workflow.Markdown() + text
 	}
-	if d.Accepts {
-		// The designer cannot know the number of an epic drafted in the same
-		// batch, so kindling writes the line that acceptsRE reads.
-		text += fmt.Sprintf("**Accepts:** #%d\n\n", parent)
-	}
 	text += fmt.Sprintf("%s\n\n%s\n", note, marker)
-	option := priorityOptions[s.draftPriority(d, external)]
+	option := priorityOptions[s.draftPriority(d)]
 	var fields map[int64]string
 	var fieldID int64
 	var fieldErr error
@@ -773,19 +741,15 @@ func (s *Kindling) logUnsetPriority(number int, option string, err error) {
 	s.log.Error("issue priority was not set", "issue", number, "field", priorityField, "option", option, "err", err)
 }
 
-func (s *Kindling) draftPriority(d draft, external map[int]github.Issue) priority {
+func (s *Kindling) draftPriority(d draft) priority {
 	if d.Defect == defectFailsCheck {
 		return p0
 	}
 	if !d.KindlingChange {
 		return unprioritised
 	}
-	for _, n := range d.Blocks {
-		i := external[n]
-		parent := s.gh.ParentOf(i)
-		if parent == 0 || !acceptsRE(parent).MatchString(i.Body) {
-			return p0
-		}
+	if len(d.Blocks) > 0 {
+		return p0
 	}
 	return p1
 }
@@ -831,7 +795,7 @@ type link struct{ waiting, blocker github.Issue }
 // linkDrafts records what each draft waits on and what waits on it, and reads
 // every link back. A link with a closed issue at either end blocks nothing and
 // is dropped, and so is one from an issue to itself, which a match can produce.
-func (s *Kindling) linkDrafts(ctx context.Context, drafts []draft, stood []standing, resolved []*github.Issue, external map[int]github.Issue) error {
+func (s *Kindling) linkDrafts(ctx context.Context, drafts []draft, stood []standing, external map[int]github.Issue) error {
 	var links []link
 	for k, d := range drafts {
 		this := stood[k].Issue
@@ -845,11 +809,7 @@ func (s *Kindling) linkDrafts(ctx context.Context, drafts []draft, stood []stand
 			links = append(links, link{external[n], this})
 		}
 	}
-	acceptance, err := s.acceptanceLinks(ctx, drafts, stood, resolved)
-	if err != nil {
-		return err
-	}
-	return s.applyLinks(ctx, append(links, acceptance...))
+	return s.applyLinks(ctx, links)
 }
 
 func (s *Kindling) applyLinks(ctx context.Context, links []link) error {
@@ -883,65 +843,6 @@ func (s *Kindling) applyLinks(ctx context.Context, links []link) error {
 		}
 	}
 	return nil
-}
-
-// acceptanceLinks makes each issue filed for a draft under an epic block that
-// epic's acceptance task, so the task closes after every draft under the epic,
-// in this batch or an earlier one. The acceptance task is the one the batch
-// files for the epic, or else the lowest-numbered open sub-issue of the epic
-// that names it in an Accepts line; an epic with neither gets no link, which
-// the epic pass reports. A matched issue gets none, since it may sit under
-// another parent. addLink decides whether a link is already recorded.
-func (s *Kindling) acceptanceLinks(ctx context.Context, drafts []draft, stood []standing, resolved []*github.Issue) ([]link, error) {
-	accepting := map[int]github.Issue{} // by the number of the epic accepted
-	for k, d := range drafts {
-		if d.Accepts && resolved[k] != nil {
-			accepting[resolved[k].Number] = stood[k].Issue
-		}
-	}
-	read := map[int]bool{}
-	found := map[int]github.Issue{} // the acceptance task of each epic read
-	acceptanceOf := func(epic int) (github.Issue, bool, error) {
-		if a, ok := accepting[epic]; ok {
-			return a, true, nil
-		}
-		if !read[epic] {
-			subs, err := s.gh.SubIssues(ctx, epic)
-			if err != nil {
-				return github.Issue{}, false, err
-			}
-			read[epic] = true
-			re := acceptsRE(epic)
-			for _, sub := range subs {
-				if have, ok := found[epic]; sub.State == "open" && re.MatchString(sub.Body) && (!ok || sub.Number < have.Number) {
-					found[epic] = sub
-				}
-			}
-		}
-		a, ok := found[epic]
-		return a, ok, nil
-	}
-
-	var links []link
-	for k, d := range drafts {
-		parent := resolved[k]
-		if stood[k].Matched || parent == nil {
-			continue
-		}
-		// An epic filed for a draft of the batch counts whatever type its
-		// creation answer carries.
-		if !isEpic(*parent) && (d.ParentDraft == 0 || drafts[d.ParentDraft-1].Kind != draftEpic) {
-			continue
-		}
-		a, ok, err := acceptanceOf(parent.Number)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			links = append(links, link{a, stood[k].Issue})
-		}
-	}
-	return links, nil
 }
 
 // linked reports whether GitHub records l. Issue IDs are compared, since a

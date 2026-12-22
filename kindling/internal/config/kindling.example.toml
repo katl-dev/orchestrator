@@ -49,7 +49,6 @@ exclude = ["kindling/skip"]
 # lower-priority work.
 # Filing sets Priority to p0 for a check-breaking defect. Otherwise, a new issue
 # about kindling/ gets p1, or p0 if its draft lists an open issue in blocks.
-# Epic acceptance tasks are exempt from that count.
 
 # These globs match whole paths, ** matches any number of segments, and dir alone does not cover dir/….
 [architecture]

@@ -101,13 +101,13 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	  "decisions": [],
 	  "follow_ups": [
 	    {"key": "group", "title": "Group the work", "body": "Group.\n\n**Done when:** grouped.", "kind": "epic", "areas": ["area/x"],
-	     "parent": null, "parent_draft": null, "accepts": null, "after": [], "blocked_by": [], "blocks": [], "workflow": null},
+	     "parent": null, "parent_draft": null, "after": [], "blocked_by": [], "blocks": [], "workflow": null},
 	    {"key": "first", "title": "First part", "body": "First.", "kind": "task", "areas": [],
-	     "parent": null, "parent_draft": "group", "accepts": "no", "after": [], "blocked_by": [9], "blocks": [],
+	     "parent": null, "parent_draft": "group", "after": [], "blocked_by": [9], "blocks": [],
 	     "workflow": {"start": "A running cluster", "commands": "seter issue graph --snapshot snapshot.json",
 	      "progress": "The issue counts appear.", "errors": "Supply a readable snapshot.", "end": "The counts are shown."}},
-	    {"key": "accept", "title": "Accept it", "body": "Accept.", "kind": "task", "areas": [],
-	     "parent": null, "parent_draft": "group", "accepts": "yes", "after": ["first"], "blocked_by": [], "blocks": [4], "workflow": null}
+	    {"key": "second", "title": "Second part", "body": "Second.", "kind": "task", "areas": [],
+	     "parent": null, "parent_draft": "group", "after": ["first"], "blocked_by": [], "blocks": [4], "workflow": null}
 	  ],
 	  "need": null, "met": null, "journey": null}`
 	got, problems := decodeImplementer(tmpl, json.RawMessage(raw), nil)
@@ -123,13 +123,13 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	}
 	// A one-based position and not a zero-based one, and the key's position
 	// rather than its own.
-	if d := got.Drafts[1]; d.ParentDraft != 1 || d.Accepts || !slices.Equal(d.BlockedBy, []int{9}) {
+	if d := got.Drafts[1]; d.ParentDraft != 1 || !slices.Equal(d.BlockedBy, []int{9}) {
 		t.Errorf("first = %+v", d)
 	}
-	if d := got.Drafts[2]; d.ParentDraft != 1 || !d.Accepts || !slices.Equal(d.After, []int{2}) || !slices.Equal(d.Blocks, []int{4}) {
-		t.Errorf("accept = %+v", d)
+	if d := got.Drafts[2]; d.ParentDraft != 1 || !slices.Equal(d.After, []int{2}) || !slices.Equal(d.Blocks, []int{4}) {
+		t.Errorf("second = %+v", d)
 	}
-	if d := got.Drafts[0]; d.ParentDraft != 0 || d.Parent != 0 || d.Accepts || len(d.After) != 0 {
+	if d := got.Drafts[0]; d.ParentDraft != 0 || d.Parent != 0 || len(d.After) != 0 {
 		t.Errorf("group = %+v", d)
 	}
 	// Each follow-up keeps its own workflow, and a null one stays nil.
@@ -262,11 +262,8 @@ func listed(drafts []draft) []draft {
 func followUpJSON(key, kind string, extra map[string]any) map[string]any {
 	f := map[string]any{
 		"key": key, "title": "Do " + key + " in the scheduler", "body": formBody("Work on "+key+" for the scheduler.", key+" is done."),
-		"kind": kind, "areas": []string{}, "parent": nil, "parent_draft": nil, "accepts": nil,
+		"kind": kind, "areas": []string{}, "parent": nil, "parent_draft": nil,
 		"after": []string{}, "blocked_by": []int{}, "blocks": []int{}, "workflow": nil,
-	}
-	if kind == draftTask {
-		f["accepts"] = "no"
 	}
 	maps.Copy(f, extra)
 	return f
@@ -282,15 +279,15 @@ func doneJSON(t *testing.T, followUps ...map[string]any) string {
 }
 
 // An implementer result in the template's shape reaches the derived schema's
-// reader, is recorded, and is filed under its epic with the Accepts line and
-// its links. Wrong implementations: positions read as zero-based or dropped,
-// keys that name no parent, and an Accepts line for the wrong epic.
+// reader, is recorded, and is filed under its epic with its explicit links.
+// Wrong implementations: positions read as zero-based or dropped, keys that
+// name no parent, or extra links from membership.
 func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	result := doneJSON(t,
 		followUpJSON("scheduler", draftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
 		followUpJSON("first-part", draftTask, map[string]any{"parent_draft": "scheduler"}),
 		followUpJSON("second-part", draftTask, map[string]any{"parent_draft": "scheduler", "after": []string{"first-part"}}),
-		followUpJSON("acceptance", draftTask, map[string]any{"parent_draft": "scheduler", "accepts": "yes", "title": "Show the scheduler rewrite in kindling/ runs"}),
+		followUpJSON("third-part", draftTask, map[string]any{"parent_draft": "scheduler", "title": "Show the scheduler rewrite in kindling/ runs"}),
 	)
 	if err := implementerTemplate(t).Validate([]byte(result), roles.Context{}); err != nil {
 		t.Fatalf("the fixture is not in the template's shape: %v", err)
@@ -313,34 +310,31 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 		t.Fatalf("drafts comments %+v, want one holding four", comments)
 	}
 	drafts := comments[0].Drafts
-	if drafts[1].ParentDraft != 1 || drafts[2].ParentDraft != 1 || !slices.Equal(drafts[2].After, []int{2}) || !drafts[3].Accepts || drafts[2].Accepts {
+	if drafts[1].ParentDraft != 1 || drafts[2].ParentDraft != 1 || !slices.Equal(drafts[2].After, []int{2}) {
 		t.Fatalf("recorded drafts %s", marshal(t, drafts))
 	}
 
 	filed := f.mustFile(drafts...)
 
-	epic, first, second, acceptance := filed[0].Issue.Number, filed[1].Issue.Number, filed[2].Issue.Number, filed[3].Issue.Number
+	epic, first, second, third := filed[0].Issue.Number, filed[1].Issue.Number, filed[2].Issue.Number, filed[3].Issue.Number
 	if view := f.state().view(epic); view.Type == nil || view.Type.Name != typeEpic {
 		t.Errorf("the epic filed as %+v", view)
 	}
-	for _, n := range []int{first, second, acceptance} {
+	for _, n := range []int{first, second, third} {
 		if p := f.parentOf(n); p != epic {
 			t.Errorf("#%d has parent %d, want the new epic #%d", n, p, epic)
 		}
-	}
-	if body := f.state().view(acceptance).Body; !acceptsRE(epic).MatchString(body) {
-		t.Errorf("the acceptance task does not accept #%d:\n%s", epic, body)
 	}
 	edges := f.state().Edges
 	if !slices.Equal(edges[second], []int{first}) {
 		t.Errorf("#%d blocked by %v, want its after follow-up #%d", second, edges[second], first)
 	}
-	if got := slices.Sorted(slices.Values(edges[acceptance])); !slices.Equal(got, []int{first, second}) {
-		t.Errorf("the acceptance task is blocked by %v, want its siblings %v", got, []int{first, second})
+	if len(edges) != 1 {
+		t.Errorf("unexpected dependency links: %v", edges)
 	}
 	// Only the follow-up that names kindling/ gets a priority.
 	assertFiledPriority(t, f.state().view(first), "")
-	assertFiledPriority(t, f.state().view(acceptance), "p1")
+	assertFiledPriority(t, f.state().view(third), "p1")
 }
 
 // A key that names no earlier follow-up goes back in the turn with its path,
@@ -354,7 +348,7 @@ func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 	)
 	unknown := doneJSON(t,
 		followUpJSON("scheduler", draftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
-		followUpJSON("first", draftTask, map[string]any{"parent_draft": "schedular", "accepts": "yes"}),
+		followUpJSON("first", draftTask, map[string]any{"parent_draft": "schedular"}),
 	)
 	fixed := doneJSON(t, followUpJSON("first", draftTask, nil), followUpJSON("second", draftTask, map[string]any{"after": []string{"first"}}))
 	for name, tt := range map[string]struct{ bad, path string }{

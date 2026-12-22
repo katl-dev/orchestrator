@@ -528,14 +528,28 @@ The type decides, never the label: an epic gets `kind/epic` and loses its other
 `kind/*` labels, an issue labelled `kind/epic` with no type gets the type Epic
 once, and `kind/epic` on an issue of another type is removed. Setting a type
 needs push access; when GitHub does not set it, kindling logs an error naming
-that access. An epic's body states a `**Done when:**`, and one of its
-sub-issues, blocked by the others, is its acceptance task, marked with an
-`**Accepts:** #<epic>` line. Kindling reports and never repairs an epic with an
-open pull request from kindling, an epic closed while a sub-issue is open, an
-open epic with no Done-when and an open epic with sub-issues and no acceptance task. `kindling status` lists
-them after the table and groups open issues under their nearest epic, marking an
-epic with no sub-issues as empty. The rules are in
-[issues.md](../docs/design/issues.md#epics).
+that access. An epic's body states a `**Done when:**` describing its observable
+outcome. Kindling reports and never repairs an epic with an open pull request
+from kindling, an epic closed while a sub-issue is open, or an open epic with no
+Done-when. `kindling status` lists them after the table and groups open issues
+under their nearest epic, marking an epic with no sub-issues as empty.
+GitHub allows 100 direct sub-issues per parent, including closed children.
+Count both before drafting and group larger deliverables into child epics while
+there is room. The rules are in [issues.md](../docs/design/issues.md#epics).
+
+#### Retiring existing acceptance tasks
+
+As a one-time tracker cleanup when deploying the retirement decided in #1133,
+stop Kindling and close existing acceptance tasks as not planned before
+resuming it on the new build. Inspect the epic's actual sub-issue relationship
+and confirm that the child's body contains its
+controller-generated `**Accepts:** #<epic>` line naming that parent. Open
+examples to inspect are #209, #216, #226, #227 and #943. Verify the relationship,
+marker and current state before closing each. A title alone is insufficient.
+Leave issues carrying `kindling/skip`, including operator-owned #33, to their
+owner. Leave ordinary tasks, their links and parent relationships alone.
+Kindling does not perform this cleanup on resync. Recheck the closed issues'
+state reason and confirm ordinary children remain as they were.
 
 ### Which issue takes a slot
 
@@ -677,8 +691,7 @@ into its stored result types. For the implementer, the fields map as follows.
   Kindling turns each key into the position of that follow-up, and refuses a
   key that names no earlier follow-up, an unknown one, a later one or its own,
   with its path in the result, for example
-  `follow_ups[2].after[0]: "x" names no earlier follow-up`. `accepts` of `yes`
-  makes the task its parent epic's acceptance task. The templates have no
+  `follow_ups[2].after[0]: "x" names no earlier follow-up`. The templates have no
   `kindling_change` field, so a follow-up whose title or body contains
   `kindling/` is treated as expected to touch kindling for [filing](#filing).
   The supplement tells the agent to write the path only in a follow-up that does.
@@ -1044,8 +1057,7 @@ A defect that fails the default branch's checks or the checks of several pull
 requests gets `p0`. Other work expected to touch `kindling/`, including mixed
 changes, gets `p1`.
 Any open issue explicitly named in the draft's `blocks` raises that priority to
-`p0`. Acceptance tasks for their own parent epics are exempt from
-that count. The rule applies to every drafting role. An existing issue found
+`p0`. The rule applies to every drafting role. An existing issue found
 by duplicate matching or by replaying a filing keeps its priority and labels.
 If Kindling cannot look up the field or option, or GitHub drops or refuses the
 value on create, the issue is filed without the value and Kindling logs its
@@ -1081,17 +1093,11 @@ as filed, since an accepted write is not proof, and a pass that stops partway is
 repeated safely. Newly created issues stay out of scheduling until placement
 and links are verified.
 
-An epic draft states a `**Done when:**` and comes with exactly one acceptance
-task in its batch: a task whose `parent_draft` is the epic and whose `accepts`
-flag is set. Kindling writes the line `**Accepts:** #<epic>` after that draft's
-body, because the designer cannot know the number of an epic filed in the same
-batch. Every issue filed for a draft under an epic, in that batch or a later
-one, is linked as blocking the epic's acceptance task: the batch's accepting
-draft, or else the open sub-issue of the epic with that line, the lowest number
-if there are several. An epic without one gets no link and is reported. A
-matched issue gets none, since it may sit under another epic. An epic draft
-without a Done-when or an acceptance task, and `accepts` on a draft that is not a
-task or has no epic as parent, are refused with the other malformed drafts.
+An epic draft states a `**Done when:**`. For undesigned work elsewhere, the
+designer drafts a child epic under the other epic and a design under the child.
+The consuming task waits on the child epic through `after`; the design files
+the implementation before it closes. Kindling records only explicit dependency
+links. An epic without a Done-when is refused with the other malformed drafts.
 
 Kindling refuses a batch over `limits.filed_drafts` (20), a malformed draft,
 or a parent or link that is not an open issue of the right kind before filing

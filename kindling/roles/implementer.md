@@ -46,10 +46,13 @@ beginning exactly `Blocked by #N, #M:`.
   of the first.
 - A follow-up whose work touches `kindling/` names `kindling/` in its title or
   body, in exactly that form, so that kindling sets its `Priority` field to `p1`, or
-  `p0` when it blocks an open issue other than an epic's acceptance task.
+  `p0` when it blocks an open issue.
   Write the path in no other follow-up.
 - A review's follow-up findings are filed as their own issues when the pull
   request merges. When you fix a review, do not act on them.
+- Count open and closed direct children together: GitHub allows 100 per parent.
+  Group larger deliverables into child epics while there is room.
+  Link only explicit prerequisites.
 - Search the tracker first and do not draft what an open issue already covers.
   An issue whose work builds on the change of another open issue that has not
   merged (its pull request is open, or it has none yet) names that issue in

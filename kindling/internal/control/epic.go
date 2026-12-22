@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -14,10 +13,9 @@ import (
 // The cases kindling reports on epics and their parents. It repairs none of
 // them.
 const (
-	problemEpicPR       = "an epic has an open pull request from kindling"
-	problemClosedEpic   = "an epic is closed while a sub-issue is open"
-	problemNoDoneWhen   = "an open epic has no " + doneWhenHeading
-	problemNoAcceptance = "an open epic with sub-issues has no acceptance task"
+	problemEpicPR     = "an epic has an open pull request from kindling"
+	problemClosedEpic = "an epic is closed while a sub-issue is open"
+	problemNoDoneWhen = "an open epic has no " + doneWhenHeading
 )
 
 // Report is one case of epics gone wrong that kindling names and leaves alone.
@@ -31,12 +29,6 @@ type EpicState struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
 	Empty  bool   `json:"empty"` // it has no sub-issues
-}
-
-// acceptsRE matches the line that names a sub-issue as the acceptance task of
-// epic n.
-func acceptsRE(n int) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`(?m)^\*\*Accepts:\*\* #%d[ \t\r]*$`, n))
 }
 
 // keepEpics makes the type of each open issue kindling admits decide its epic
@@ -80,9 +72,6 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 			}
 			if !hasDoneWhen(i.Body) {
 				report(n, problemNoDoneWhen)
-			}
-			if i.SubIssues.Total > 0 && !s.hasAcceptance(ctx, i) {
-				report(n, problemNoAcceptance)
 			}
 		}
 
@@ -163,17 +152,4 @@ func (s *Kindling) alignEpicLabels(ctx context.Context, i github.Issue) {
 			return
 		}
 	}
-}
-
-// hasAcceptance reports whether one of epic's sub-issues, open or closed, names
-// it as the one it accepts. A sub-issue list that cannot be read counts as
-// having one, so a failed read reports nothing.
-func (s *Kindling) hasAcceptance(ctx context.Context, epic github.Issue) bool {
-	subs, err := s.gh.SubIssues(ctx, epic.Number)
-	if err != nil {
-		s.log.Error("list sub-issues", "issue", epic.Number, "err", err)
-		return true
-	}
-	re := acceptsRE(epic.Number)
-	return slices.ContainsFunc(subs, func(sub github.Issue) bool { return re.MatchString(sub.Body) })
 }

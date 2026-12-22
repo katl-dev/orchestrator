@@ -23,7 +23,8 @@ const (
 	// Version 4 protects the repository's spread review checkpoints.
 	// Version 5 protects the bound issue ceiling and grant purpose.
 	// Version 6 protects membership registrations and close claims.
-	storeVersion          = 6
+	// Version 7 retires acceptance drafts from interrupted filing registrations.
+	storeVersion          = 7
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -297,7 +298,7 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
-	case 1, 2, 3, 4, 5:
+	case 1, 2, 3, 4, 5, 6:
 		// The document schema needs no rewrite. A repeat sees the current
 		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
@@ -308,6 +309,9 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 				return err
 			}
 			if _, err := tx.Exec(membershipSchema); err != nil {
+				return err
+			}
+			if err := retireAcceptanceFilings(tx); err != nil {
 				return err
 			}
 			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", storeVersion))
@@ -797,6 +801,90 @@ type filingEndpoint struct {
 	key    string
 	number int
 	epic   bool
+}
+
+// retireAcceptanceFilings moves interrupted author registrations to the
+// surviving batch identity. The origin keys and recorded issue numbers of
+// surviving drafts stay intact, even if GitHub's listing lags their creation.
+// The format upgrade commits this together with the version change.
+func retireAcceptanceFilings(tx *sql.Tx) error {
+	rows, err := tx.Query(`
+		SELECT DISTINCT f.source, f.home, f.batch, i.document
+		FROM filings f JOIN issues i ON i.number = f.home
+	`)
+	if err != nil {
+		return err
+	}
+	type migration struct {
+		batch   filingBatch
+		retired []string
+		next    string
+		closure bool
+	}
+	var changes []migration
+	for rows.Next() {
+		var b filingBatch
+		var document []byte
+		if err := rows.Scan(&b.source, &b.home, &b.key, &document); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		keys, closureKeys, err := retiredDraftKeys(document)
+		if err != nil {
+			_ = rows.Close()
+			return err
+		}
+		var m migration
+		m.batch = b
+		var surviving []string
+		for _, key := range strings.Split(b.key, ",") {
+			if keys[key] || closureKeys[key] {
+				m.retired = append(m.retired, key)
+				m.closure = m.closure || closureKeys[key]
+			} else {
+				surviving = append(surviving, key)
+			}
+		}
+		if len(m.retired) != 0 {
+			m.next = strings.Join(surviving, ",")
+			changes = append(changes, m)
+		}
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, m := range changes {
+		b := m.batch
+		for _, key := range m.retired {
+			if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND key = ?", b.source, b.home, b.key, key); err != nil {
+				return err
+			}
+		}
+		if m.closure {
+			// The closure account must be reassessed if it assigned a
+			// requirement to a retired draft. Release its parent reservations
+			// as on any filing refusal.
+			if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ? AND key = ''", b.source, b.home, b.key); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE filings SET refused = 1 WHERE source = ? AND home = ? AND batch = ?", b.source, b.home, b.key); err != nil {
+				return err
+			}
+		}
+		if m.next != "" {
+			if _, err := tx.Exec(`INSERT INTO filings(source, home, batch, key, number, epic, refused)
+				SELECT source, home, ?, key, number, epic, refused FROM filings WHERE source = ? AND home = ? AND batch = ?
+				ON CONFLICT(source, home, batch, key, number) DO UPDATE SET refused = MIN(filings.refused, excluded.refused)`, m.next, b.source, b.home, b.key); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ?", b.source, b.home, b.key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // registerFiling extends a batch atomically, or leaves it untouched if a

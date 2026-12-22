@@ -71,7 +71,6 @@ type followUp struct {
 	Areas       []string                `json:"areas"`
 	Parent      *int                    `json:"parent"`
 	ParentDraft *string                 `json:"parent_draft"`
-	Accepts     *string                 `json:"accepts"`
 	After       []string                `json:"after"`
 	BlockedBy   []int                   `json:"blocked_by"`
 	Blocks      []int                   `json:"blocks"`
@@ -304,7 +303,7 @@ func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft,
 		}
 		d := draft{
 			Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind,
-			Areas: nonNil(f.Areas), Parent: deref(f.Parent), Accepts: deref(f.Accepts) == "yes",
+			Areas: nonNil(f.Areas), Parent: deref(f.Parent),
 			After: []int{}, BlockedBy: nonNil(f.BlockedBy), Blocks: nonNil(f.Blocks),
 			KindlingChange: mentionsKindling(f.Title, f.Body),
 			Workflow:       f.Workflow,
@@ -357,7 +356,7 @@ func renderFollowUps(drafts []draft) []map[string]any {
 	for _, d := range drafts {
 		f := map[string]any{
 			"key": d.Key, "title": d.Title, "body": d.Body, "kind": d.Kind,
-			"areas": nonNil(d.Areas), "parent": nil, "parent_draft": nil, "accepts": nil,
+			"areas": nonNil(d.Areas), "parent": nil, "parent_draft": nil,
 			"after": keys(d.After), "blocked_by": nonNil(d.BlockedBy), "blocks": nonNil(d.Blocks),
 			"workflow": d.Workflow,
 		}
@@ -366,12 +365,6 @@ func renderFollowUps(drafts []draft) []map[string]any {
 		}
 		if d.ParentDraft != 0 {
 			f["parent_draft"] = drafts[d.ParentDraft-1].Key
-		}
-		if d.Kind == draftTask {
-			f["accepts"] = "no"
-			if d.Accepts {
-				f["accepts"] = "yes"
-			}
 		}
 		out = append(out, f)
 	}
