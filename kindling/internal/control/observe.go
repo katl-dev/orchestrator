@@ -72,6 +72,10 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			if err != nil {
 				return o, err
 			}
+			if o.pr != nil && o.faultRole(*fault) != fault.Role {
+				// Promotion changes which interrupted step owns the head.
+				o.selectReview()
+			}
 		}
 	}
 	if fault, grants := o.ledger.ceilingFault(); fault != nil {
@@ -351,23 +355,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.risk.risky() && !o.spike() {
 				o.risk.judged, o.risk.unjudged = o.ledger.judgedRisk(pr.Head.SHA, o.planScope())
 			}
-			// A diagnosis-backed deferral grants one review of a rejected head
-			// from the review before the rejection, so erroneous dispositions
-			// in that rejection do not carry into the recovery.
-			o.review = nil
-			for i := len(o.reviews) - 1; i >= 0; i-- {
-				r := &o.reviews[i]
-				if o.risk.risky() && !r.Risky {
-					continue
-				}
-				if !o.rereview && (r.Head == pr.Head.SHA || o.ledger.rewriteOf(pr.Head.SHA, r.Head)) && r.Verdict != outcomeApprove &&
-					o.ledger.awaitsDiagnosedReview(pr.Head.SHA, o.planScope()) {
-					o.rereview = true
-					continue
-				}
-				o.review = r
-				break
-			}
+			o.selectReview()
 		}
 	}
 	if !o.design() {
@@ -418,6 +406,29 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 	}
 	return o, nil
+}
+
+// A diagnosis-backed deferral may grant a fresh review from the review before
+// a rejection. A failed rebase repair diagnosed at the ceiling instead owes
+// the author handover and must retain the outstanding rejection in its brief.
+func (o *observed) selectReview() {
+	fault, _ := o.ledger.ceilingFault()
+	authorRepair := fault != nil && o.faultRole(*fault.CeilingDiagnosis) != fault.CeilingDiagnosis.Role
+	head := o.pr.Head.SHA
+	o.review, o.rereview = nil, false
+	for i := len(o.reviews) - 1; i >= 0; i-- {
+		r := &o.reviews[i]
+		if o.risk.risky() && !r.Risky {
+			continue
+		}
+		if !authorRepair && !o.rereview && (r.Head == head || o.ledger.rewriteOf(head, r.Head)) && r.Verdict != outcomeApprove &&
+			o.ledger.awaitsDiagnosedReview(head, o.planScope()) {
+			o.rereview = true
+			continue
+		}
+		o.review = r
+		break
+	}
 }
 
 var (

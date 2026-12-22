@@ -289,6 +289,7 @@ func escalation(cause, reason string, facts ...string) action {
 type fixInput struct {
 	head       string
 	ci         []github.Job    // failing CI jobs
+	repair     *Attempt        // failed rebase fixer whose edits were discarded
 	group      bool            // the jobs ran in the merge queue
 	review     *Review         // blocking review of the head, or nil
 	asked      bool            // the maintainer asked for changes in a review or a comment
@@ -713,19 +714,21 @@ func step(o observed, limits config.Limits) action {
 	reviewed := o.review != nil && o.review.Head == head && !o.rereview
 	rejected := !o.design() && reviewed && o.review.Verdict != outcomeApprove
 	missing := o.missingPrerequisite()
+	failedRepair := o.ci == ciFailure && !o.design() && o.ledger.failedRebaseRepair(head) != nil
 	switch {
 	case o.ci == ciFailure && o.ledger.nitDelivery(head) != nil:
 		return action{kind: actRestoreNits, reason: "CI failed on nit head " + shortSHA(head)}
-	case (rejected || o.rereview) && !o.spike() && missing != nil && !o.ceilingRecoveryPending():
-		return rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before the author answers the review", missing.issue, missing.commit))
+	case (rejected || o.rereview || failedRepair) && !o.spike() && missing != nil && !o.ceilingRecoveryPending():
+		return rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before continuing repair", missing.issue, missing.commit))
 	case o.conflict && !rejected && !o.rereview:
 		// A pending recovery review or the author's answer to a rejection
 		// belongs on the reviewed head, before a resolver can rewrite it.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
-	case o.ci == ciFailure && o.behind && !rejected && !o.rereview:
+	case o.ci == ciFailure && o.behind && !rejected && !o.rereview && !failedRepair:
 		// The old base may have caused the failure. A rejected head goes
 		// to the author with both the failed jobs and the review first. A
 		// pending recovery review must also precede the rebase.
+		// A rebase that already failed its repair goes to the author.
 		return rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", shortSHA(head)))
 	case o.ci == ciFailure && !o.rereview:
 		// Fixing CI would change the head before its owed recovery review.
@@ -862,7 +865,7 @@ func (o observed) pendingKeptUpdate() *Attempt {
 }
 
 func plan(o observed, limits config.Limits) action {
-	if n := o.ledger.spentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts, o.blockedBy) && !o.ledger.replacesRole(config.RolePlanner) {
+	if n := o.ledger.spentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts, o.blockedBy) && !o.replacesRole(config.RolePlanner) {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(causeBudget, reason, reason)
 	}
@@ -894,7 +897,7 @@ func rebase(o observed, limits config.Limits, reason string) action {
 		return action{kind: actRebase, reason: reason}
 	}
 	reason += "; the resolver could not resolve it"
-	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) && !o.ledger.replacesRole(o.authorRole()) {
+	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) && !o.replacesRole(o.authorRole()) {
 		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
 		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	}
@@ -910,7 +913,7 @@ func issueRefs(ns []int) string {
 }
 
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) && !o.ledger.replacesRole(o.authorRole()) {
+	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) && !o.replacesRole(o.authorRole()) {
 		reason = fmt.Sprintf("%d %s attempts", n, o.authorRole())
 		if last := lastAuthorIn(o.ledger.sinceRelease(), o.authorRole()); last != nil {
 			reason += "; the last ended " + last.Outcome
@@ -986,6 +989,9 @@ func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, gro
 		return fixChecks(o, limits, head, jobs, group, reason)
 	}
 	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked, requested: o.requested}
+	if !group {
+		fix.repair = o.ledger.failedRebaseRepair(head)
+	}
 	if !o.rereview && o.review != nil && o.review.Verdict != outcomeApprove &&
 		(o.review.Head == head || o.ledger.rewriteOf(head, o.review.Head)) {
 		fix.review = o.review
@@ -997,7 +1003,7 @@ func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, gro
 // designer. A failure the fixer already left unfixed on this head, or too many
 // fixer attempts, goes to the maintainer.
 func fixChecks(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
-	if n := o.ledger.currentAttempts(config.RoleFixer); (n >= limits.Attempts || o.ledger.fixerFailed(head)) && !o.ledger.replacesRole(config.RoleFixer) {
+	if n := o.ledger.currentAttempts(config.RoleFixer); (n >= limits.Attempts || o.ledger.fixerFailed(head)) && !o.replacesRole(config.RoleFixer) {
 		reason := fmt.Sprintf("CI still fails on %s after %d fixer attempts", shortSHA(head), n)
 		return escalation(causeBudget, reason, reason)
 	}

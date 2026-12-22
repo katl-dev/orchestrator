@@ -234,7 +234,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		return err
 	}
 	if changes == "" {
-		if o.ledger.replacesRole(config.RoleReviewer) {
+		if o.replacesRole(config.RoleReviewer) {
 			rec.Purpose = purposeCeilingRecovery
 		}
 		// Nothing differs between the reviewed change and the rebased one, so
