@@ -107,6 +107,36 @@ func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
 	assertNoStatements(t, f)
 }
 
+// Reject handing a stale failed repair to the author after its recorded
+// prerequisite merges. The author must receive the prerequisite in /work.
+func TestFailedRebaseRepairIncorporatesMergedPrerequisite(t *testing.T) {
+	f, h := replanFixture(t, []string{`{"status":"done","commit_subject":"Repair"}`, replanDelivery},
+		": > partial-repair", "test -f dependency.txt; touch answer.txt")
+	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.s.config().Commands.Check = []string{"bash", "-ec", "test -f dependency.txt"}
+	f.approvedPR(write(t, "change.txt"))
+	f.repo.commit("main", map[string]string{"base.txt": "move base\n"}, "move base")
+	f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 1, "failure" })
+	f.replanStep(actRebase)
+	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != outcomeChecksFailed {
+		t.Fatalf("fixer = %+v, want failed repair", fixer)
+	}
+	f.add(github.Issue{Number: 41})
+	f.record(append(f.ledger(), kindlingRow(outcomeDeferred, func(a *Attempt) { a.Blockers = []int{41} }))...)
+	f.replanStep(actWait)
+	merged := mergePrerequisite(f, map[string]string{"dependency.txt": "ready\n"})
+	f.restartReplan()
+	f.replanStep(actRebase)
+	f.edit(func(st *ghState) { st.Behind = 0 })
+	f.replanStep(actImplement)
+	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != outcomeDone {
+		t.Fatalf("calls %d, ledger %q, want one fixer and one author", len(h.specs), f.outcomes())
+	}
+	briefHas(t, h.specs[1].Brief, []string{"#41 closed", merged}, []string{"Its edits were discarded"})
+	final := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	f.repo.run(f.repo.origin, "merge-base", "--is-ancestor", merged, final)
+}
+
 // A retry granted by diagnosis must survive restart and the rebase, and get
 // a full review on the new head instead of carrying the erroneous rejection.
 // A scout and architectural judgment required by a resolver's rewrite must

@@ -260,10 +260,11 @@ type Attempt struct {
 	Detail         string              `json:"detail,omitempty"` // need summary, failure or deferral reason
 	Met            *MetEvidence        `json:"met,omitempty"`
 	Rounds         int                 `json:"rounds,omitempty"`
-	FixRounds      *int                `json:"fix_rounds,omitempty"` // further check-driven rounds, excluding result repairs
-	Plan           bool                `json:"plan,omitempty"`       // reviewer: reviewed a plan, not a head, in an earlier ledger
-	Head           string              `json:"head,omitempty"`       // commit pushed or reviewed
-	From           string              `json:"from,omitempty"`       // rebased or mechanical: the head it rewrote
+	FixRounds      *int                `json:"fix_rounds,omitempty"`    // further check-driven rounds, excluding result repairs
+	Plan           bool                `json:"plan,omitempty"`          // reviewer: reviewed a plan, not a head, in an earlier ledger
+	Head           string              `json:"head,omitempty"`          // commit pushed or reviewed
+	From           string              `json:"from,omitempty"`          // rebased or mechanical: the head it rewrote
+	RebaseRepair   *time.Time          `json:"rebase_repair,omitempty"` // rebase delivery: failed fixer's identity, zero if none, nil for older records
 	EnvID          string              `json:"env,omitempty"`
 	Turns          []executionEvidence `json:"turns,omitempty"` // one entry per launch of the attempt
 	Cost           float64             `json:"cost"`
@@ -1181,8 +1182,10 @@ func (l Ledger) fixerFailed(head string) bool {
 }
 
 // failedRebaseRepair finds the failed fixer recorded in the same delivery
-// batch as a rebase. The delivery names the pushed head, which may differ
-// from the fixer's starting head. Deferrals must preserve this evidence.
+// batch as a rebase. A delivery explicitly identifies its failed fixer.
+// Older clean deliveries were constructed after the fixer finished, whereas
+// a resolver's delivery preceded its fixer and must match its starting head.
+// Mere adjacency to an undelivered repair does not establish a connection.
 func (l Ledger) failedRebaseRepair(head string) *Attempt {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 2; i >= 0; i-- {
@@ -1191,7 +1194,14 @@ func (l Ledger) failedRebaseRepair(head string) *Attempt {
 			(delivery.Role == roleKindling && delivery.Outcome == outcomeRebased ||
 				delivery.Role == config.RoleResolver && delivery.Outcome == outcomeDone) &&
 			fixer.Role == config.RoleFixer && fixer.class().is(kindMechanical) && fixer.Outcome != outcomeDone {
-			return fixer
+			if delivery.RebaseRepair != nil {
+				if !delivery.RebaseRepair.IsZero() && delivery.RebaseRepair.Equal(fixer.Started) {
+					return fixer
+				}
+			} else if delivery.Role == roleKindling && !fixer.Started.IsZero() && delivery.Started.After(fixer.Started) ||
+				delivery.Role == config.RoleResolver && delivery.Head == fixer.From && fixer.Started.After(delivery.Started) {
+				return fixer
+			}
 		}
 	}
 	return nil

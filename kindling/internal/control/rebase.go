@@ -230,6 +230,13 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		recs = append([]Attempt{rebase}, recs...)
 	}
 	final := 0
+	// Identify the failed repair inside this batch before staging the push.
+	// A zero identity distinguishes a delivery without a failed repair from
+	// older records and prevents a later standalone fixer from matching it.
+	recs[0].RebaseRepair = new(time.Time)
+	if len(recs) > 1 && recs[1].Outcome != outcomeDone {
+		recs[0].RebaseRepair = &recs[1].Started
+	}
 	if fixerWrote && head != rebased {
 		final = len(recs) - 1
 	} else {

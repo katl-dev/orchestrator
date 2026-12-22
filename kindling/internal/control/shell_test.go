@@ -31,6 +31,10 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	if head == old || fixer.Outcome != outcomeChecksFailed || len(h.specs) != 1 {
 		t.Fatalf("head %s, fixer %+v, calls %d", head, fixer, len(h.specs))
 	}
+	delivery := f.lastAttempt(roleKindling)
+	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.Equal(fixer.Started) {
+		t.Fatalf("delivery %+v does not identify failed fixer", delivery)
+	}
 	if got := f.repo.run(f.repo.origin, "ls-tree", "--name-only", head); strings.Contains(got, "partial-repair") {
 		t.Fatalf("pushed discarded edits: %s", got)
 	}
@@ -53,6 +57,42 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 		"Integration: failure", "integration mismatch",
 		"The fixer's repair ended " + fixer.Outcome + ": " + fixer.Detail, "Its edits were discarded",
 	}, nil)
+}
+
+// A later rebase can fail before staging its delivery, leaving a standalone
+// fixer immediately after an earlier successful clean rebase.
+func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
+	f, h := replanFixture(t, []string{`{"status":"done","commit_subject":"Repair"}`},
+		"rm .git")
+	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.approvedPR(write(t, "change.txt"))
+	f.repo.commit("main", map[string]string{"base.txt": "first base\n"}, "move base")
+	f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 1, "failure" })
+	f.replanStep(actRebase)
+	delivery := f.lastAttempt(roleKindling)
+	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.IsZero() {
+		t.Fatalf("clean delivery = %+v, want explicit absence of a failed repair", delivery)
+	}
+	f.repo.commit("main", map[string]string{"base.txt": "second base\n"}, "move base again")
+	f.s.config().Commands.Check = []string{"false"}
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.rebaseJob(ctx, o, derive(o, f.s.config().Limits)); err == nil {
+		t.Fatal("expected the fixer's worktree failure to prevent delivery")
+	}
+	ledger := f.document().Ledger
+	if len(h.specs) != 1 || ledger.last().Role != config.RoleFixer || ledger.last().Outcome != outcomeFailed ||
+		ledger.last().From == delivery.Head || ledger.failedRebaseRepair(delivery.Head) != nil {
+		t.Fatalf("calls %d, ledger %q, want standalone failed fixer with no delivery", len(h.specs), f.outcomes())
+	}
+	if head := f.repo.run(f.repo.origin, "rev-parse", branchName(7)); head != delivery.Head {
+		t.Fatalf("branch moved to %s, want %s", head, delivery.Head)
+	}
+	f.restartReplan()
+	requireNext(t, f, actRebase)
 }
 
 // A fix can change the shell after the first refresh. Checking with the old

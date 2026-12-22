@@ -756,6 +756,15 @@ func TestDeriveRebaseEscalation(t *testing.T) {
 // skipping the first rebase of an unrelated author head.
 func TestDeriveFailedRebaseRepair(t *testing.T) {
 	fixer := endedRow(config.RoleFixer, outcomeChecksFailed, withFrom("h2"), withStarted(time.Now()))
+	delivered := withStarted(fixer.Started.Add(time.Second))
+	earlier := withStarted(fixer.Started.Add(-time.Second))
+	resolvedAmended := doneRow(config.RoleResolver, withFrom("h1"), withHead("h2-amended"), earlier)
+	resolvedAmended.RebaseRepair = &fixer.Started
+	unrepaired := rebasedRow("h1", "h2", delivered)
+	unrepaired.RebaseRepair = new(time.Time)
+	wrongRepair := rebasedRow("h1", "h2", delivered)
+	otherStart := fixer.Started.Add(-time.Minute)
+	wrongRepair.RebaseRepair = &otherStart
 	jobs := []github.Job{{Name: "checks", Conclusion: "failure"}}
 	for _, tc := range []struct {
 		name, head string
@@ -765,12 +774,18 @@ func TestDeriveFailedRebaseRepair(t *testing.T) {
 		want       actionKind
 	}{
 		{name: "first failure", head: "h1", want: actRebase},
-		{name: "failed clean rebase", head: "h2", delivery: rebasedRow("h1", "h2"), want: actImplement},
-		{name: "new author head", head: "h3", delivery: rebasedRow("h1", "h2"), want: actRebase},
-		{name: "amended delivery", head: "h2-amended", delivery: rebasedRow("h1", "h2-amended"), want: actImplement},
-		{name: "resolved rebase", head: "h2", delivery: doneRow(config.RoleResolver, withFrom("h1"), withHead("h2")), want: actImplement},
-		{name: "design", head: "h2", delivery: rebasedRow("h1", "h2"), design: true, want: actRebase},
-		{name: "conflict", head: "h2", delivery: rebasedRow("h1", "h2"), conflict: true, want: actRebase},
+		{name: "failed clean rebase", head: "h2", delivery: rebasedRow("h1", "h2", delivered), want: actImplement},
+		{name: "new author head", head: "h3", delivery: rebasedRow("h1", "h2", delivered), want: actRebase},
+		{name: "amended delivery", head: "h2-amended", delivery: rebasedRow("h1", "h2-amended", delivered), want: actImplement},
+		{name: "resolved rebase", head: "h2", delivery: doneRow(config.RoleResolver, withFrom("h1"), withHead("h2"), earlier), want: actImplement},
+		{name: "amended resolved delivery", head: "h2-amended", delivery: resolvedAmended, want: actImplement},
+		{name: "standalone fixer after clean delivery", head: "h1-rebased", delivery: rebasedRow("h1", "h1-rebased", earlier), want: actRebase},
+		{name: "later fixer on same head", head: "h2", delivery: rebasedRow("h1", "h2", earlier), want: actRebase},
+		{name: "standalone fixer after resolver delivery", head: "h1-rebased", delivery: doneRow(config.RoleResolver, withFrom("h1"), withHead("h1-rebased"), earlier), want: actRebase},
+		{name: "delivery with no failed repair", head: "h2", delivery: unrepaired, want: actRebase},
+		{name: "delivery identifies another repair", head: "h2", delivery: wrongRepair, want: actRebase},
+		{name: "design", head: "h2", delivery: rebasedRow("h1", "h2", delivered), design: true, want: actRebase},
+		{name: "conflict", head: "h2", delivery: rebasedRow("h1", "h2", delivered), conflict: true, want: actRebase},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := observed{issue: openIssue(), pr: openPR(tc.head, true), ci: ciFailure, ciFailed: jobs, behind: true, conflict: tc.conflict}

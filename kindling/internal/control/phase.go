@@ -707,16 +707,17 @@ func step(o observed, limits config.Limits) action {
 	reviewed := o.review != nil && o.review.Head == head && !o.rereview
 	rejected := !o.design() && reviewed && o.review.Verdict != outcomeApprove
 	missing := o.missingPrerequisite()
+	failedRepair := o.ci == ciFailure && !o.design() && o.ledger.failedRebaseRepair(head) != nil
 	switch {
 	case o.ci == ciFailure && o.ledger.nitDelivery(head) != nil:
 		return action{kind: actRestoreNits, reason: "CI failed on nit head " + shortSHA(head)}
-	case (rejected || o.rereview) && !o.spike() && missing != nil && !o.ceilingRecoveryPending():
-		return rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before the author answers the review", missing.issue, missing.commit))
+	case (rejected || o.rereview || failedRepair) && !o.spike() && missing != nil && !o.ceilingRecoveryPending():
+		return rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before continuing repair", missing.issue, missing.commit))
 	case o.conflict && !rejected && !o.rereview:
 		// A pending recovery review or the author's answer to a rejection
 		// belongs on the reviewed head, before a resolver can rewrite it.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
-	case o.ci == ciFailure && o.behind && !rejected && !o.rereview && (o.design() || o.ledger.failedRebaseRepair(head) == nil):
+	case o.ci == ciFailure && o.behind && !rejected && !o.rereview && !failedRepair:
 		// The old base may have caused the failure. A rejected head goes
 		// to the author with both the failed jobs and the review first. A
 		// pending recovery review must also precede the rebase.

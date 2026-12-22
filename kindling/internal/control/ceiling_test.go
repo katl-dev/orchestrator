@@ -405,7 +405,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 		Kind: needHandover, Summary: "The attempt failed", What: "Tried to repair the change",
 		Why: "The work still fails", State: "The change is incomplete", Suggest: "retry",
 	}})
-	for _, mode := range []string{"legacy", "legacy amended head", "stopping attempt", "affected attempt", "unrelated fixer", "failed replacement"} {
+	for _, mode := range []string{"legacy", "legacy amended head", "legacy rejected review", "stopping attempt", "affected attempt", "unrelated fixer", "undelivered fixer", "rejected review", "failed replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			result := replanDelivery
 			if mode == "failed replacement" {
@@ -421,6 +421,9 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				f.s.config().Models[name] = model
 			}
 			old := f.seedReplan(outcomeApprove, Attempt{})
+			if mode == "rejected review" || mode == "legacy rejected review" {
+				f.seedReview(Review{Head: old, Verdict: outcomeChanges, Summary: "Outstanding rejection", Profile: "two/d/low"})
+			}
 			head := f.repo.commit(branchName(7), map[string]string{"base.txt": "rebased\n"}, "Rebase")
 			f.edit(func(st *ghState) {
 				st.Behind, st.CIConclusion = 1, "failure"
@@ -434,18 +437,29 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				attempts = append(attempts, doneRow(config.RoleImplementer, withHead(old), withStarted(at), withCost(2)))
 				at = at.Add(time.Second)
 			}
+			if mode == "rejected review" || mode == "legacy rejected review" {
+				attempts = append(attempts, reviewRow(config.RoleReviewer, outcomeChanges, old, withStarted(at)))
+				at = at.Add(time.Second)
+			}
 			unrelated := at
 			attempts = append(attempts, endedRow(config.RoleFixer, outcomeChecksFailed, withFrom("other-head"), withStarted(unrelated), withCost(1)))
 			at = at.Add(time.Second)
-			attempts = append(attempts, rebasedRow(old, head, withStarted(at)))
+			delivery := rebasedRow(old, head, withStarted(at))
 			at = at.Add(time.Second)
 			stop := at
 			from := head
 			if mode == "legacy amended head" {
 				from = "head-before-amend"
 			}
+			if mode == "undelivered fixer" {
+				from = "another-rebase"
+			} else {
+				// A legacy clean delivery is constructed after its fixer.
+				delivery.Started = stop.Add(time.Second)
+			}
+			attempts = append(attempts, delivery)
 			attempts = append(attempts, endedRow(config.RoleFixer, outcomeChecksFailed, withFrom(from), withStarted(stop), withCost(1), withDetail("mechanical repair failed")))
-			at = at.Add(time.Second)
+			at = at.Add(2 * time.Second)
 			diagnosis := &ceilingDiagnosis{
 				Role: config.RoleFixer, Head: head, Stop: stop,
 				Blocked: "Repeated rebase repairs", Cause: "Correct the repair handover",
@@ -463,7 +477,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				Triage:    &Triage{Action: triageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
 			}
 			deferral := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis}
-			if mode == "legacy" || mode == "legacy amended head" {
+			if strings.HasPrefix(mode, "legacy") {
 				diagnoser.Purpose, diagnoser.CeilingDiagnosis, deferral.CeilingDiagnosis = "", nil, nil
 			}
 			f.record(append(attempts, diagnoser, deferral)...)
@@ -485,7 +499,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				t.Fatalf("spend before replacement = %f, want %f", spend, before)
 			}
 			next := f.next()
-			if mode == "unrelated fixer" {
+			if mode == "unrelated fixer" || mode == "undelivered fixer" {
 				if next.kind != actEscalate || !strings.Contains(next.reason, "does not explain the next step") || len(h.specs) != 0 {
 					t.Fatalf("unrelated fault: %+v, calls %d", next, len(h.specs))
 				}
@@ -515,6 +529,9 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				t.Fatalf("replacement calls %d, spend %f, ledger %q", len(h.specs), d.recordedSpend(), f.outcomes())
 			}
 			briefHas(t, h.specs[0].Brief, []string{"Integration: failure", "integration mismatch", "mechanical repair failed"}, nil)
+			if mode == "rejected review" || mode == "legacy rejected review" {
+				briefHas(t, h.specs[0].Brief, []string{"Outstanding rejection", "## Review findings"}, nil)
+			}
 			if mode == "failed replacement" {
 				if next := f.next(); next.kind != actEscalate || !strings.Contains(next.reason, "The replacement step failed.") {
 					t.Fatalf("failed replacement: %+v", next)
