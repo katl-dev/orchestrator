@@ -135,6 +135,7 @@ type deliveryTestOptions struct {
 	refresh         string
 	advanceHead     bool
 	baseFiles       map[string]string
+	targetConfig    string
 	files           map[string][]byte
 	configure       func(*Config)
 	configureRunner func(*Runner)
@@ -152,6 +153,18 @@ func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flake
 	}
 	if settings.brief == "" {
 		settings.brief = deliveryBrief
+	}
+	if settings.targetConfig != "" {
+		repo := testRepo(t)
+		if err := os.MkdirAll(filepath.Join(repo.source, filepath.Dir(target.ConfigPath)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{target.ConfigPath: settings.targetConfig}
+		for name, contents := range settings.baseFiles {
+			files[name] = contents
+		}
+		repo.commit(t, "main", files)
+		settings.baseFiles = nil
 	}
 	sys := startLeaseSystem(t)
 	h := &deliveryHarness{Harness: harness}
@@ -208,6 +221,9 @@ flakes = "flakes.txt"
 printf 'context\n' >> ignored/order
 printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"absent","reason":"test"},{"path":"ignored/order","reason":"test"}]}'`,
 		"printf 'refresh\\n' >> ignored/order\n"+settings.refresh, fix, check)
+	if settings.targetConfig != "" {
+		cfg = settings.targetConfig
+	}
 	if err := sys.store.RecordTarget([]byte(cfg), p.start); err != nil {
 		t.Fatal(err)
 	}
@@ -289,6 +305,76 @@ func TestDebuggerChecksAndPushesFix(t *testing.T) {
 	}
 	if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "done" {
 		t.Fatalf("debugger result after checked push = %v", result)
+	}
+}
+
+// Reject ignoring role path classes, checking only the model's named report,
+// or checking the paths before the mechanical fixes have run.
+func TestInvestigatorDeliveryChecksRolePaths(t *testing.T) {
+	const report = "docs/spikes/1-question.md"
+	const body = `{"status":"done","answer":"answered","report":"docs/spikes/1-question.md","summary":"Answer the question.","commit":{"subject":"Report the answer","body":"Record the evidence."},"followups":[],"need":null}`
+	const config = `
+[commands]
+check = ["/bin/sh", "-c", %q]
+fix = [["/bin/sh", "-c", %q]]
+timeout = "10s"
+[environment]
+shell = "default"
+[priority]
+field = "Priority"
+options = ["p0"]
+[labels]
+design = ["design"]
+spike = ["spike"]
+bug = ["bug"]
+area_prefix = "area/"
+[paths]
+documentation = ["docs/**/*.md"]
+`
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name, extra, fix string
+		passes           bool
+	}{
+		{name: "report only", passes: true},
+		{name: "source change", extra: "docs/spikes/source.go"},
+		{name: "source deletion by fix", fix: "rm source.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := fileEvent(t, 0, report, "The answer.\n")
+			if tc.extra != "" {
+				script = append(script, fileEvent(t, 0, tc.extra, "package source\n")...)
+			}
+			script = append(script, resultScript(t, body)...)
+			check := "printf '%s\\n' '" + strings.TrimSpace(passingCheck) + "'"
+			fix := tc.fix
+			if fix == "" {
+				fix = ":"
+			}
+			f := startDelivery(t, fake.New(bin, script), 1, "", "",
+				deliveryTestOptions{
+					role: "investigator", baseFiles: map[string]string{"source.go": "package source\n"},
+					targetConfig: fmt.Sprintf(config, check, fix),
+				})
+			f.round(t)
+			if tc.passes {
+				f.finishPush(t)
+				if got := fixtureGit(t, f.p.remote, "show", f.p.ref()+":"+report); got != "The answer.\n" {
+					t.Fatalf("pushed report = %q", got)
+				}
+				if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "done" {
+					t.Fatalf("report result = %v, want done", result)
+				}
+				return
+			}
+			if result := onlyReport(t, f.p.r).GetResult(); result.GetNeed() != measures.NeedRoundLimit || result.GetOutcome() != "stopped" {
+				t.Fatalf("result = %v, want stopped at round limit", result)
+			}
+			assertNoPush(t, f.p.r)
+			if count := f.p.r.units.(*processUnits).startCount(checkPrefix + f.p.lease.GetAttemptId()); count != 1 {
+				t.Fatalf("started %d check units, want only fix", count)
+			}
+		})
 	}
 }
 

@@ -61,6 +61,11 @@ func TestWorkItemGrantsSpikeToInvestigator(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupSpike(t)
+			cfg := strings.ReplaceAll(fixtureTarget, `spike = ["spike"]`, fmt.Sprintf("spike = [%q]", spikeLabel))
+			cfg = strings.ReplaceAll(cfg, "Done when", "Acceptance criteria")
+			if err := f.store.RecordTarget([]byte(cfg), defaultHead); err != nil {
+				t.Fatal(err)
+			}
 			f.repo.issueAuthor, f.repo.issueBody = github.Actor{ID: tc.author}, tc.body
 			blockedBySpike := func(repository string) []github.IssueRef {
 				return []github.IssueRef{{Number: issueNumber, Repository: repository}}
@@ -79,7 +84,14 @@ func TestWorkItemGrantsSpikeToInvestigator(t *testing.T) {
 			f.pass()
 			f.phase(ToPlan)
 			grant := f.grant(investigator, 1)
-			for _, want := range []string{"## Open dependants\n\n- #20 First dependant\n- #21 (title withheld)\n"} {
+			filingFact := "The control loop did not file this spike. Follow-ups may be tasks, designs or spikes."
+			if tc.filedByLoop {
+				filingFact = "The control loop filed this spike. Follow-ups may be tasks or designs only."
+			}
+			for _, want := range []string{
+				"## Open dependants\n\n- #20 First dependant\n- #21 (title withheld)\n",
+				"Required section: Acceptance criteria", filingFact,
+			} {
 				if !strings.Contains(grant.Brief, want) {
 					t.Errorf("brief does not include %q:\n%s", want, grant.Brief)
 				}
@@ -101,7 +113,7 @@ func TestWorkItemGrantsSpikeToInvestigator(t *testing.T) {
 				t.Fatalf("investigator grant does not write the WorkItem branch: %+v", record.Grant)
 			}
 			got := grant.ResultContext
-			if got == nil || !slices.Equal(got.SpikeDependants, []int{20, 21}) || got.SpikeFiledByLoop != tc.filedByLoop || got.RequiredSection != "Done when" {
+			if got == nil || !slices.Equal(got.SpikeDependants, []int{20, 21}) || got.SpikeFiledByLoop != tc.filedByLoop || got.RequiredSection != "Acceptance criteria" {
 				t.Fatalf("lease result context = %+v", got)
 			}
 		})
@@ -180,6 +192,11 @@ func TestNextRoleKeepsInvestigatorAfterFailures(t *testing.T) {
 		}
 	}
 	// Without the label the Investigator's failures still count.
+	for phase, want := range map[Phase]string{ToPlan: planner, Ready: implementer, ToImplement: implementer, ToFix: implementer} {
+		if got := nextRole(phase, Facts{Attempts: twice[:1]}); got != want {
+			t.Errorf("task at %s after one investigator failure selected %q, want %q", phase, got, want)
+		}
+	}
 	if got := nextRole(ToImplement, Facts{Attempts: twice}); got != debugger {
 		t.Errorf("task after two investigator failures selected %q, want debugger", got)
 	}

@@ -1283,7 +1283,7 @@ timeout = "1m"
 	// changes. The brief without the target fields must still fit.
 	grant := controlplane.Grant{WorkItem: f.key.ID, Role: triager, Profile: "fixture/plan/high", StartHead: defaultHead}
 	facts := Facts{Attempts: f.requireAttempts(handovers + 1)}
-	brief, admitted, err := f.brief(t.Context(), itemRecord{Issue: issueNumber}, facts, grant, int64(handovers+2), "ready")
+	brief, admitted, err := f.brief(t.Context(), itemRecord{Issue: issueNumber}, facts, grant, int64(handovers+2), "ready", "Done when")
 	if err != nil || !admitted {
 		t.Fatalf("brief admitted = %v, error = %v", admitted, err)
 	}

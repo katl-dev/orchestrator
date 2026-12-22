@@ -93,7 +93,7 @@ func TestWorkItemBriefUsesRecordedPullRequestText(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, item := f.phase("admitted")
-			brief, ok, err := f.brief(t.Context(), item, Facts{PR: &PRFact{Number: 42}}, controlplane.Grant{Role: implementer}, 1, "")
+			brief, ok, err := f.brief(t.Context(), item, Facts{PR: &PRFact{Number: 42}}, controlplane.Grant{Role: implementer}, 1, "", "Done when")
 			if err != nil || !ok {
 				t.Fatalf("brief admitted = %t, error = %v", ok, err)
 			}

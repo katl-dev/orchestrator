@@ -809,8 +809,10 @@ func nextRole(phase Phase, f Facts) string {
 		if failures == failuresBeforeDebugger {
 			return debugger
 		}
+		// Failed investigations count after a kind change, but only the
+		// task's authoring roles can be retried.
 		switch a.Role {
-		case planner, implementer, debugger, investigator:
+		case planner, implementer, debugger:
 			role = a.Role
 		}
 	}
@@ -823,7 +825,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		r.leases.Withdraw(key.ID)
 		return false, nil
 	}
-	_, defaultHead, _ := r.store.Target()
+	cfg, defaultHead, _ := r.store.Target()
 	grant := controlplane.Grant{
 		WorkItem: key.ID, Role: role, Charged: []int{item.Issue}, StartHead: defaultHead,
 		Profile: profile.String(), Rates: r.budget.Rates(profile),
@@ -871,7 +873,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			return false, err
 		}
 	}
-	brief, admitted, err := r.brief(ctx, item, f, grant, generation, readyLabel)
+	brief, admitted, err := r.brief(ctx, item, f, grant, generation, readyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		r.leases.Withdraw(key.ID)
 		return false, err
@@ -881,7 +883,6 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		Brief: brief, Generation: generation, P0: f.P0,
 	}
 	if role == investigator {
-		cfg, _, _ := r.store.Target()
 		c := resultContext(grant, cfg.Intake.RequiredSection)
 		job.ResultContext = &controlplane.ResultContext{
 			SpikeDependants: c.SpikeDependants, SpikeFiledByLoop: c.SpikeFiledByLoop, RequiredSection: c.RequiredSection,

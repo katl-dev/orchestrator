@@ -18,7 +18,7 @@ type materialSource interface {
 	HeadAdmitted(context.Context, controlplane.Key, string, string) (bool, error)
 }
 
-func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant controlplane.Grant, generation int64, readyLabel string) (string, bool, error) {
+func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant controlplane.Grant, generation int64, readyLabel, requiredSection string) (string, bool, error) {
 	issue, err := r.material.IssueMaterial(ctx, item.Issue, readyLabel)
 	if err != nil || !issue.Admitted {
 		return "", false, err
@@ -34,8 +34,7 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 	fmt.Fprintf(&brief, "## Issue #%d\n\n", item.Issue)
 	appendMaterial(&brief, issue)
 	if role == triager {
-		cfg, _, _ := r.store.Target()
-		appendTriageBrief(&brief, f, grant, cfg.Intake.RequiredSection)
+		appendTriageBrief(&brief, f, grant, requiredSection)
 		return brief.String(), true, nil
 	}
 	if role == planner || role == implementer || role == debugger {
@@ -55,6 +54,12 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		appendPlan(&brief, latestPlan(item.Plans))
 	}
 	if role == investigator {
+		fmt.Fprintf(&brief, "\n## Follow-up requirements\n\nRequired section: %s\n\n", requiredSection)
+		if grant.SpikeFiledByLoop {
+			brief.WriteString("The control loop filed this spike. Follow-ups may be tasks or designs only.\n")
+		} else {
+			brief.WriteString("The control loop did not file this spike. Follow-ups may be tasks, designs or spikes.\n")
+		}
 		appendSpikeDependants(&brief, grant.SpikeDependants)
 	}
 	if pr := f.PR; pr != nil {
