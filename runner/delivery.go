@@ -219,7 +219,7 @@ func (r *Runner) startCheck(ctx context.Context, a *attempt) {
 		outcome = r.screenRoundReport(a, job.round, outcome)
 		err := outcome.unitErr
 		if err == nil && check.Err() == nil {
-			err = r.recordRoundFiles(a.lease.GetAttemptId(), job.round, map[string][]byte{"report.md": []byte(outcome.report)})
+			err = r.recordRoundFiles(a.lease.GetAttemptId(), job.round, map[string][]byte{apitransport.CheckReportName: []byte(outcome.report)})
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()

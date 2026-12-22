@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"time"
 )
 
 // CreatePullRequest opens a pull request. After an uncertain response, the
@@ -43,4 +45,42 @@ func (c *Client) DefaultBranch(ctx context.Context) (string, error) {
 		return "", errors.New("GitHub returned no default branch")
 	}
 	return result.Name, nil
+}
+
+// MergeHistory finds PRs for the requested first-parent commits and the merge
+// history of their repository-local head branches. Only merge facts are
+// populated in these snapshots. Merges to other bases can
+// bound charges to a reused branch. Creation order is stable across PR edits
+// but does not bound merge time, so read every page.
+func (c *Client) MergeHistory(ctx context.Context, base string, commits []string) ([]PR, error) {
+	if len(commits) == 0 {
+		return nil, nil
+	}
+	wanted := map[string]bool{}
+	for _, commit := range commits {
+		wanted[commit] = true
+	}
+	branches := map[string]bool{}
+	var prs []PR
+	_, err := scan(ctx, true, time.Time{}, func(after *string) (connection[graphPR], error) {
+		data, err := graphQuery[struct{ PullRequests connection[graphPR] }](ctx, c, mergedPRsQuery,
+			map[string]any{"after": after})
+		return data.PullRequests, err
+	}, func(node graphPR) time.Time { return node.MergedAt }, func(node graphPR) error {
+		if node.Number <= 0 || !node.Merged || node.MergedAt.IsZero() {
+			return fmt.Errorf("GitHub returned an incomplete merged PR: %d", node.Number)
+		}
+		prs = append(prs, node.snapshot())
+		if node.BaseRefName == base && wanted[node.MergeCommit.OID] && !node.IsCrossRepository {
+			branches[node.HeadRefName] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(prs, func(pr PR) bool {
+		return (pr.BaseRef != base || !wanted[pr.MergeOID]) &&
+			(pr.IsCrossRepository || !branches[pr.HeadRef])
+	}), nil
 }

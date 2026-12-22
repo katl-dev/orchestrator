@@ -1091,6 +1091,12 @@ func TestDeliveryRepairsPullRequestTextBeforePush(t *testing.T) {
 			if result.GetOutcome() != want || result.GetUsage()["model-a"].GetInput() != 18 || len(f.harness.briefs) != 2 {
 				t.Fatalf("result = %v with %d turns, want %s with both turns' usage", result, len(f.harness.briefs), want)
 			}
+			uploadOnce(t, f.p.r)
+			reports, err := f.sys.store.AttemptRoundFiles(t.Context(), f.p.lease.GetAttemptId())
+			if err != nil || repairValid && (len(reports) != 1 || len(reports[1][apitransport.CheckReportName]) == 0) ||
+				!repairValid && len(reports) != 0 {
+				t.Fatalf("check reports after result repair = %v, error %v", reports, err)
+			}
 		})
 	}
 }

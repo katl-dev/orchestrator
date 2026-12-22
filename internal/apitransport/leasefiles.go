@@ -15,6 +15,9 @@ import (
 // MaxLeaseFilesSize caps the files in a single lease.
 const MaxLeaseFilesSize = 512 << 10
 
+// CheckReportName identifies a mechanical delivery round's uploaded report.
+const CheckReportName = "report.md"
+
 const (
 	checkLogPrefix = "check-"
 	checkLogSuffix = ".log"

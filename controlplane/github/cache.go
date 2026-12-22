@@ -64,6 +64,8 @@ type PR struct {
 	Title, Body             string
 	Author                  Actor
 	Merged                  bool
+	IsCrossRepository       bool
+	MergeOID                string
 	MergedAt, UpdatedAt     time.Time
 	Labels                  []string
 }
