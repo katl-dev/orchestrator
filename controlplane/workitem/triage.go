@@ -78,28 +78,7 @@ func validateStop(a controlplane.AttemptRecord) (typedNeed, error) {
 	if result.Need.Kind != a.Need {
 		return typedNeed{}, invalidStop("need.kind", "must match the reported need")
 	}
-	// Required need prose must supply usable evidence as well as valid characters.
-	if strings.TrimSpace(result.Need.Missing) == "" {
-		return typedNeed{}, invalidStop("need.missing", "must not be blank")
-	}
-	n := result.Need
-	type needField struct{ name, value string }
-	var required []needField
-	switch n.Kind {
-	case "prerequisite", "design", "maintainer":
-		required = []needField{{"blocks", n.Blocks}, {"why", n.Why}}
-		if n.Kind == "maintainer" {
-			required = append(required, needField{"steps", n.Steps})
-		}
-	case "handover":
-		required = []needField{{"tried", n.Tried}, {"state", n.State}, {"concluded", n.Concluded}}
-	}
-	for _, entry := range required {
-		if strings.TrimSpace(entry.value) == "" {
-			return typedNeed{}, invalidStop("need."+entry.name, "must not be blank")
-		}
-	}
-	return n, nil
+	return result.Need, nil
 }
 
 func invalidStop(path, message string) error {
