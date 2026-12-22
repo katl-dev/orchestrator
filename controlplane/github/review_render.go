@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,14 +13,18 @@ import (
 
 // ReviewOutput holds the typed result of a review whose verdict has been decided.
 type ReviewOutput struct {
-	Verdict  review.Verdict
-	Risky    bool
-	Summary  field.Prose
-	Findings []ReviewFinding
+	Verdict      review.Verdict
+	Risky        bool
+	Summary      field.Prose
+	OpenDecision field.Prose
+	Findings     []ReviewFinding
+	Dropped      []DroppedFinding
 }
 
 // ReviewFinding carries the finder's report with the disposition code gave it.
 type ReviewFinding struct {
+	Number      int
+	Capped      bool
 	Disposition review.Disposition
 	At          field.Location
 	Question    field.Choice
@@ -36,6 +41,12 @@ type ReviewFinding struct {
 	Carries     field.Line
 }
 
+type DroppedFinding struct {
+	Number int
+	At     field.Location
+	Reason field.Line
+}
+
 type ReviewLineEdit struct {
 	At      field.Location
 	Before  field.Line
@@ -44,6 +55,9 @@ type ReviewLineEdit struct {
 
 // TextLimit is the maximum GitHub body size used by our Markdown renderers.
 const TextLimit = 65_536
+
+// ErrReviewTooLong is a permanent rendering refusal.
+var ErrReviewTooLong = errors.New("review exceeds the text limit")
 
 type reviewComment struct {
 	Path string `json:"path"`
@@ -68,6 +82,7 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 	}
 	var summary reviewSection
 	summary.add("Summary", output.Summary.Markdown())
+	summary.add("Open decision", output.OpenDecision.Markdown())
 	sections := []reviewSection{summary}
 	var comments []reviewComment
 	for _, blocking := range []bool{true, false} {
@@ -80,7 +95,14 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 			default:
 				return "", nil, fmt.Errorf("unknown disposition %q for finding %d", finding.Disposition, index+1)
 			}
-			heading := fmt.Sprintf("### Finding %d (%s)", index+1, finding.Disposition)
+			number := finding.Number
+			if number == 0 {
+				number = index + 1
+			}
+			heading := fmt.Sprintf("### Finding %d (%s)", number, finding.Disposition)
+			if finding.Capped {
+				heading += " (not on a line added since the earlier review)"
+			}
 			section := finding.section()
 			if !diff.contains(finding.At) {
 				section.heading = heading
@@ -93,6 +115,13 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 			}
 			comments = append(comments, reviewComment{Path: finding.At.Path(), Line: finding.At.Line(), Side: "RIGHT", Body: body})
 		}
+	}
+	if len(output.Dropped) > 0 {
+		section := reviewSection{heading: "### Did not hold"}
+		for _, dropped := range output.Dropped {
+			section.add(fmt.Sprintf("Finding %d", dropped.Number), renderReviewLocation(dropped.At)+"\n\n"+dropped.Reason.Markdown())
+		}
+		sections = append(sections, section)
 	}
 	title += " (" + reviewRiskClass(output.Risky) + ")"
 	body, err := fitReviewText(title, "\n\n"+marker, sections)
@@ -148,21 +177,36 @@ func fitReviewText(start, footer string, sections []reviewSection) (string, erro
 	const separator = ", "
 	const end = "."
 
-	// Reserve each section's heading and full omission note, plus the footer.
-	size := len(start) + len(footer)
-	for _, section := range sections {
-		if section.heading != "" {
-			size += len(gap) + len(section.heading)
-		}
-		if len(section.values) != 0 {
-			size += len(omission) + (len(section.values)-1)*len(separator) + len(end)
-			for _, value := range section.values {
-				size += len(value.label)
+	// Reserve headings and omission notes before fitting whole values.
+	reserved := func(sections []reviewSection) int {
+		size := len(start) + len(footer)
+		for _, section := range sections {
+			if section.heading != "" {
+				size += len(gap) + len(section.heading)
+			}
+			if len(section.values) != 0 {
+				size += len(omission) + (len(section.values)-1)*len(separator) + len(end)
+				for _, value := range section.values {
+					size += len(value.label)
+				}
 			}
 		}
+		return size
+	}
+	var dropped []string
+	size := reserved(sections)
+	for size > TextLimit && len(sections) > 1 {
+		last := sections[len(sections)-1]
+		if last.heading == "" {
+			break
+		}
+		name := strings.TrimPrefix(last.heading, "### ")
+		dropped = append([]string{strings.TrimPrefix(name, "Finding ")}, dropped...)
+		sections = sections[:len(sections)-1]
+		size = reserved(sections) + len(omission+"findings "+strings.Join(dropped, separator)+end)
 	}
 	if size > TextLimit {
-		return "", fmt.Errorf("review headings, omission notes and footer exceed %d bytes", TextLimit)
+		return "", ErrReviewTooLong
 	}
 
 	var text strings.Builder
@@ -191,6 +235,9 @@ func fitReviewText(start, footer string, sections []reviewSection) (string, erro
 		if len(omitted) > 0 {
 			text.WriteString(omission + strings.Join(omitted, separator) + end)
 		}
+	}
+	if len(dropped) > 0 {
+		text.WriteString(omission + "findings " + strings.Join(dropped, separator) + end)
 	}
 	text.WriteString(footer)
 	return text.String(), nil

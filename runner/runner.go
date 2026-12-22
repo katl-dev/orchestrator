@@ -614,6 +614,11 @@ func (r *Runner) takeInLeases(response *apiv1.SyncResponse) ([]*attempt, error) 
 			if err := recordWorkItem(tx, item); err != nil {
 				return nil, err
 			}
+			if head := a.lease.GetStartHead(); usesReviewWorktree(a.lease.GetRole()) && commitPattern.MatchString(head) {
+				if err := recordReviewHead(tx, item, head, a.lease.GetGeneration()); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

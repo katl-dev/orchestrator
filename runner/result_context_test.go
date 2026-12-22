@@ -218,3 +218,28 @@ func TestDecodeResultContextKeepsSpikeFacts(t *testing.T) {
 		t.Fatalf("decoded context = %+v, error %v", got, err)
 	}
 }
+
+// Reject validating a review against the author's existing worktree. That
+// checkout may hold a different commit, while the lease binds the review head.
+func TestReviewResultUsesLeaseHead(t *testing.T) {
+	repo := testRepo(t)
+	old := repo.commit(t, "author", map[string]string{"finding.go": "old\n"})
+	head := repo.commit(t, "review-head", map[string]string{"finding.go": "new\nsecond\n"})
+	body := strings.Replace(reviewerBody(`"1"`), `"path":"flake.lock","line":1`, `"path":"finding.go","line":2`, 1)
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", fake.New(buildHarnessExecutable(t), resultScript(t, body))))
+	if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.layout.ensureWorktree(t.Context(), "1", old); err != nil {
+		t.Fatal(err)
+	}
+	lease := testLease("review-head-attempt", head)
+	lease.Role = "risky-change-reviewer"
+	lease.ResultContext = &apiv1.ResultContext{LaterRound: true, EarlierFindings: 1}
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	if got := onlyReport(t, r).GetResult().GetOutcome(); got != string(measures.OutcomeDone) {
+		t.Fatalf("review of lease head outcome = %q", got)
+	}
+}

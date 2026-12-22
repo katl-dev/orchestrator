@@ -37,6 +37,9 @@ type LeaseConfig struct {
 // the Top and Place that WorkOrder gives its item.
 type Job struct {
 	Grant
+	// Owner distinguishes demand from the WorkItem and Review controllers.
+	// The zero value is WorkItem.
+	Owner Kind
 	// Generation binds a brief assembled from earlier attempts to the next
 	// grant it was prepared for. Zero permits any generation.
 	Generation int64
@@ -212,7 +215,7 @@ type Leases struct {
 	start time.Time
 
 	mu     sync.Mutex
-	demand map[string]Job
+	demand map[demandKey]Job
 }
 
 // NewLeases starts a new reconciliation grace for runners with persisted leases.
@@ -222,10 +225,10 @@ func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Leases{store: store, cfg: cfg, start: cfg.Now(), demand: make(map[string]Job)}
+	return &Leases{store: store, cfg: cfg, start: cfg.Now(), demand: make(map[demandKey]Job)}
 }
 
-// Want posts or replaces demand for a WorkItem.
+// Want posts or replaces demand for one controller of a WorkItem.
 func (l *Leases) Want(job Job) error {
 	if job.Resume != "" && (job.Kind() != KindRole || !job.WritesBranch || job.Holder == "" || job.ResumeBrief == "") {
 		return errors.New("session resume requires a delivery job, holder and resume brief")
@@ -255,6 +258,10 @@ func (l *Leases) Want(job Job) error {
 		return err
 	}
 	job.Files = maps.Clone(job.Files)
+	if job.ReviewInput != nil {
+		input := *job.ReviewInput
+		job.ReviewInput = &input
+	}
 	if job.ResultContext != nil {
 		resultContext := *job.ResultContext
 		resultContext.Elsewhere = slices.Clone(resultContext.Elsewhere)
@@ -275,12 +282,13 @@ func (l *Leases) Want(job Job) error {
 	if phase == measures.StateEnded {
 		return nil
 	}
+	key := job.demandKey()
 	job.readyAt = l.cfg.Now()
 	// Reconciliation refreshes demand without extending a session wait.
-	if previous, ok := l.demand[job.WorkItem]; ok && previous.Resume == job.Resume && previous.Holder == job.Holder && previous.Generation == job.Generation {
+	if previous, ok := l.demand[key]; ok && previous.Resume == job.Resume && previous.Holder == job.Holder && previous.Generation == job.Generation {
 		job.readyAt = previous.readyAt
 	}
-	l.demand[job.WorkItem] = job
+	l.demand[key] = job
 	return nil
 }
 
@@ -288,7 +296,7 @@ func (l *Leases) Want(job Job) error {
 func (l *Leases) Withdraw(workItem string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.demand, workItem)
+	delete(l.demand, demandKey{WorkItem, workItem})
 }
 
 // Sync records a heartbeat, processes attempts and grants matching demand.
@@ -511,8 +519,9 @@ func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result At
 	if ended.State != measures.StateSettled {
 		// Demand repeated during the open lease can replace an expired
 		// attempt. A current result consumes it and leaves the next
-		// scheduling decision to the WorkItem controller.
-		delete(l.demand, record.WorkItem)
+		// scheduling decision to the controllers.
+		delete(l.demand, demandKey{WorkItem, record.WorkItem})
+		delete(l.demand, demandKey{Review, record.WorkItem})
 	}
 	return ended, nil
 }
@@ -566,7 +575,8 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			}
 			return 1
 		}
-		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.WorkItem, b.WorkItem))
+		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.WorkItem, b.WorkItem),
+			cmp.Compare(a.demandKey().owner, b.demandKey().owner))
 	})
 
 	for _, job := range jobs {
@@ -574,7 +584,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		boundCommit := boundConfigCommit(job)
 		skip, drop := def.resolve(l, &job, cfg, commit, report)
 		if drop {
-			delete(l.demand, job.WorkItem)
+			delete(l.demand, job.demandKey())
 		}
 		if skip {
 			continue
@@ -625,7 +635,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			return err
 		}
 		if stale {
-			delete(l.demand, job.WorkItem)
+			delete(l.demand, job.demandKey())
 			if boundCommit != "" {
 				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
 			}
@@ -641,7 +651,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		// A retry can take new demand. This grant stays busy even if the
 		// answer is lost, and expires when the runner never reports it.
-		delete(l.demand, job.WorkItem)
+		delete(l.demand, job.demandKey())
 		answer.Granted = append(answer.Granted, lease)
 	}
 	return nil
@@ -662,4 +672,20 @@ func (job Job) fits(labels map[string]bool, free map[string]int, buildQueued boo
 		}
 	}
 	return true
+}
+
+type demandKey struct {
+	owner Kind
+	item  string
+}
+
+func (job Job) demandKey() demandKey {
+	return demandKey{cmp.Or(job.Owner, WorkItem), job.WorkItem}
+}
+
+// WithdrawReview removes only Review controller demand.
+func (l *Leases) WithdrawReview(workItem string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.demand, demandKey{Review, workItem})
 }

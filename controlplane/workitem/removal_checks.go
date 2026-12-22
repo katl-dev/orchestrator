@@ -12,12 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
@@ -310,7 +311,7 @@ func (r reconciler) mergeJudgeBrief(ctx context.Context, removal MergeRemoval) (
 	fmt.Fprintf(&brief, "## A merge group's failure\n\nPR #%d, head %s, group %s, base %s. Queue removal reason: %s.\n", removal.PR, removal.Head, removal.Group, removal.Base, removal.Reason)
 	if cfg.Intake.RequiredSection != "" {
 		fmt.Fprintf(&brief, "End a cause issue body with a line of the exact form %q, replacing the example text with a testable acceptance criterion.\n",
-			"**"+cfg.Intake.RequiredSection+":** The affected job passes under the stated conditions.")
+			issues.RequiredSectionLine(cfg.Intake.RequiredSection, "The affected job passes under the stated conditions."))
 	}
 	var baseRuns []github.MergeCheckRun
 	var files map[string][]byte
@@ -349,13 +350,7 @@ func (r reconciler) mergeJudgeBrief(ctx context.Context, removal MergeRemoval) (
 }
 
 func evidencePrefix(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	for limit > 0 && !utf8.RuneStart(text[limit]) {
-		limit--
-	}
-	return text[:limit]
+	return field.PrefixBytes(text, limit)
 }
 
 func (removal MergeRemoval) jobEvidence(otherGroups map[string]bool, base []github.MergeCheckRun, limit int) string {

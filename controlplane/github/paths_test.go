@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/gitdiff"
 )
 
 // Reject following commit pages, counting rename paths toward the file cap,
@@ -116,5 +119,32 @@ func TestTreeDiff(t *testing.T) {
 				t.Fatalf("TreeDiff = (%+v, %v)", got, err)
 			}
 		})
+	}
+}
+
+// Rejects treating context lines as additions or using a partial comparison
+// to cap a new finding.
+
+// Reject a comparison format that cannot be parsed by the shared hunk parser,
+// and treating an incomplete comparison as a complete earlier-head diff.
+func TestComparePatchesHunks(t *testing.T) {
+	for _, base := range []string{"before", "other"} {
+		api := fakeGitHub(t, false, nil)
+		api.rest = func(w http.ResponseWriter, r *http.Request) {
+			reply(t, w, map[string]any{
+				"files": []map[string]string{
+					{"filename": "new file.go", "previous_filename": "old file.go", "patch": "@@ -1 +1 @@\n-before\n+after"},
+				},
+				"merge_base_commit": map[string]string{"sha": base},
+			})
+		}
+		patch, err := api.ComparePatches(t.Context(), "before", "after")
+		hunks := slices.Collect(gitdiff.Hunks(string(patch)))
+		if err != nil || len(hunks) != 1 || hunks[0].Old.Path != "old file.go" || hunks[0].New.Path != "new file.go" {
+			t.Fatalf("patch hunks = %+v (%v)", hunks, err)
+		}
+		if strings.HasPrefix(string(patch), "Comparison incomplete") != (base != "before") {
+			t.Fatalf("comparison completeness = %q", patch)
+		}
 	}
 }

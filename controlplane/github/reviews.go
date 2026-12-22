@@ -268,3 +268,8 @@ func (c *Client) settlePendingReviews(ctx context.Context, now time.Time, prefix
 	}
 	return nil
 }
+
+// ReviewHTMLURL links to a submitted round on GitHub.
+func (c *Client) ReviewHTMLURL(pr int, id int64) string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", c.auth.repositoryPath, pr, id)
+}

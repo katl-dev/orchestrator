@@ -91,8 +91,8 @@ func (r *Runner) attemptResultContext(a *attempt) (roles.Context, error) {
 		return roles.Context{}, err
 	}
 	switch a.lease.GetRole() {
-	case "reviewer", "checker":
-		resultContext.HeadLine = checkoutHeadLine(r.layout.worktree(a.lease.GetWorkItem()))
+	case "reviewer", "risky-change-reviewer", "checker":
+		resultContext.HeadLine = checkoutHeadLine(r.layout.reviewWorktree(a.lease.GetWorkItem(), a.lease.GetStartHead()))
 	case "journey-runner":
 		resultContext.CallKinds, err = worldCallKinds(r.layout.worldReportsDir(a.lease.GetWorkItem(), a.lease.GetAttemptId()))
 		if err != nil {

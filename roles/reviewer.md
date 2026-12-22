@@ -1,6 +1,7 @@
 +++
 # The reviewer's template. The format is specified in
 # docs/design/roles.md#role-templates; the role in docs/design/delivery.md.
+# Deliberate duplication: risky-change-reviewer.md shares this contract; merge templates if a third reviewer variant appears.
 role = "reviewer"
 access = "read"
 web = false

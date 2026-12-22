@@ -43,17 +43,22 @@ func (c *Client) compareFiles(ctx context.Context, base, head string) ([]compare
 
 // ComparePatches returns the file paths and patches GitHub reports for the comparison.
 func (c *Client) ComparePatches(ctx context.Context, base, head string) ([]byte, error) {
-	files, err := c.compareFiles(ctx, base, head)
+	comp, err := c.compareFirst(ctx, base, head)
 	if err != nil {
 		return nil, err
 	}
 	var diff strings.Builder
-	for _, file := range files {
+	// A comparison against a different merge base or with omitted files
+	// remains useful context, but cannot prove which lines were added.
+	if comp.MergeBase.SHA != base || comp.Files == nil || len(comp.Files) >= 300 {
+		diff.WriteString("Comparison incomplete or based on another commit.\n")
+	}
+	for _, file := range comp.Files {
+		old := file.Filename
 		if file.PreviousFilename != "" {
-			fmt.Fprintf(&diff, "File %s (was %s)\n", file.Filename, file.PreviousFilename)
-		} else {
-			fmt.Fprintf(&diff, "File %s\n", file.Filename)
+			old = file.PreviousFilename
 		}
+		fmt.Fprintf(&diff, "diff --git %q %q\n--- %q\n+++ %q\n", "a/"+old, "b/"+file.Filename, "a/"+old, "b/"+file.Filename)
 		fmt.Fprintln(&diff, file.Patch)
 	}
 	return []byte(diff.String()), nil

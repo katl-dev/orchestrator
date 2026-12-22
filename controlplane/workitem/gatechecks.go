@@ -112,6 +112,19 @@ func (r reconciler) maintainGateChecks(ctx context.Context, item controlplane.Ke
 		if err != nil {
 			return 0, err
 		}
+		if pr != nil && pr.Number == check.PR {
+			app, err := r.repo.AppAccountID(ctx)
+			if err != nil {
+				return 0, err
+			}
+			if pr.AuthorID != app {
+				// Retire a pending publication on a PR the App did not open.
+				if err := check.save(ctx, r.store, ""); err != nil {
+					return 0, err
+				}
+				continue
+			}
+		}
 		current := pr != nil && pr.Number == check.PR && pr.Head == head && !pr.Closed && !pr.Merged
 		if check.phase == gateCheckWatching && !current {
 			if err := check.save(ctx, r.store, ""); err != nil {

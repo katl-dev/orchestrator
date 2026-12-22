@@ -234,7 +234,11 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 		}
 	}
 	if !usesWorld(p.role) {
-		p.worktree, err = r.layout.ensureWorktree(setup, lease.GetWorkItem(), commit)
+		if usesReviewWorktree(p.role.Role) {
+			p.worktree, err = r.layout.ensureReviewWorktree(setup, lease.GetWorkItem(), commit)
+		} else {
+			p.worktree, err = r.layout.ensureWorktree(setup, lease.GetWorkItem(), commit)
+		}
 		if err != nil {
 			return prepareOutcome{err: err}
 		}
@@ -685,4 +689,8 @@ func validateCommandIdentity(id, item string) error {
 		return fmt.Errorf("lease %q has an invalid identity", id)
 	}
 	return nil
+}
+
+func usesReviewWorktree(role string) bool {
+	return role == "reviewer" || role == "risky-change-reviewer" || role == "checker" || role == "rechecker"
 }

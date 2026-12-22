@@ -85,11 +85,7 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 			},
 			Save: func(ctx context.Context) error {
 				previous := plan.Post
-				if post.Refused {
-					// The intent write wakes the controller. Delay another
-					// create even if that wakeup arrives before error backoff.
-					post.NextAt = now.Add(interval)
-				}
+				delayRefusedPost(&post, now)
 				plan.Post = post
 				err := r.saveItemProgress(ctx, key, &row, item)
 				if err != nil {
@@ -108,6 +104,14 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 		after = sooner(after, progress.After)
 	}
 	return after, postErr
+}
+
+func delayRefusedPost(post *github.KeyedCreate, now time.Time) {
+	if post.Refused {
+		// The intent write wakes the controller. Delay another create even if
+		// that wakeup arrives before error backoff.
+		post.NextAt = now.Add(interval)
+	}
 }
 
 func renderPlanComment(plan Plan, key string) string {

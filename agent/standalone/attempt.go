@@ -56,7 +56,7 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 	}
 	tmpl := a.Template
 	validation := a.Context
-	if tmpl.Role == "reviewer" {
+	if tmpl.Role == "reviewer" || tmpl.Role == "risky-change-reviewer" {
 		head, closeHead, err := openReviewerContext(a.Dir)
 		if err != nil {
 			return report, err

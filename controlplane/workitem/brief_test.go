@@ -30,7 +30,7 @@ func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 		Number: 42, HeadOID: "head", State: "OPEN", Title: "raw title", Body: "raw body",
 		Author: github.Actor{ID: botAccount, Bot: true},
 	}}
-	if err := RecordReview(t.Context(), f.store, issueNumber, 1, "head", review.Changes); err != nil {
+	if err := f.seedReview(t.Context(), 1, "head", review.Changes); err != nil {
 		t.Fatal(err)
 	}
 	client := materialClient(t)

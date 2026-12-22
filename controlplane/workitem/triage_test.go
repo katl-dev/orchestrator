@@ -668,7 +668,7 @@ func (f *fixture) recordReviewVerdict(verdict review.Verdict) int64 {
 	if ok, err := f.store.SettleApplied(ctx, a.ID); err != nil || !ok {
 		f.t.Fatalf("review settled = %v, error = %v", ok, err)
 	}
-	if err := RecordReview(ctx, f.store, issueNumber, a.Generation, "head", verdict); err != nil {
+	if err := seedReview(ctx, f.store, a.Generation, 42, "", "head", verdict); err != nil {
 		f.t.Fatal(err)
 	}
 	return a.Generation

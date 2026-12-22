@@ -83,6 +83,17 @@ func (b *Budget) profileState(p agent.Profile) paceState {
 // Choose selects from the role's list starting at from. When supplied, author
 // is the profile text of the attempt whose work is being judged.
 func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, bool) {
+	return b.choose(role, from, author, "")
+}
+
+// ChooseKeeping retains the previous judging profile when it is still in the
+// best pace and family tier. A spent, ahead or same-family profile yields to
+// the usual budget and independence preferences.
+func (b *Budget) ChooseKeeping(role string, author *string, previous string) (agent.Profile, bool) {
+	return b.choose(role, 0, author, previous)
+}
+
+func (b *Budget) choose(role string, from int, author *string, previous string) (agent.Profile, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -106,14 +117,13 @@ func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, b
 			continue
 		}
 		rank := int(state) * 2
-		if agent.RelateFamilies(author, profile.String(), family) == agent.SameFamily {
+		relation := agent.RelateFamilies(author, profile.String(), family)
+		if relation == agent.SameFamily {
 			rank++
 		}
-		if rank < best {
+		keep := profile.String() == previous && relation != agent.AuthorUnknown && author != nil
+		if rank < best || rank == best && keep {
 			chosen, best = profile, rank
-		}
-		if rank == 0 {
-			break
 		}
 	}
 	return chosen, best < noCandidate

@@ -547,3 +547,55 @@ func TestRenderReviewRejectsUnknownVerdictAndDisposition(t *testing.T) {
 		}
 	}
 }
+
+// Rejects silently removing a refuted finding or renumbering the remaining
+// findings, and omitting the reason why a later-round block was capped.
+func TestReviewOutputIncludesRefutationsAndCaps(t *testing.T) {
+	reason, err := field.NewLine("The caller accepts that input.", field.LineCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := reviewLocation(t, "src/parser.go", 11)
+	body, _, err := renderReview(ReviewOutput{
+		Verdict:  review.Approve,
+		Summary:  reviewProse(t, "The change is ready."),
+		Findings: []ReviewFinding{{Number: 2, Disposition: review.FollowUp, Capped: true, At: at}},
+		Dropped:  []DroppedFinding{{Number: 1, At: at, Reason: reason}},
+	}, nil, "marker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Finding 2 (follow-up) (not on a line added since the earlier review)", "### Did not hold", "Finding 1", reason.Markdown()} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review missing %q: %s", want, body)
+		}
+	}
+}
+
+// Reject failing to render a review whose omission notes alone exceed the
+// limit. Keep blocking findings ahead of cosmetic findings.
+func TestRenderReviewDropsWholeSections(t *testing.T) {
+	at := reviewLocation(t, "off-diff.go", 1)
+	output := ReviewOutput{Verdict: review.Changes, Findings: []ReviewFinding{
+		{Number: 1, Disposition: review.Block, At: at, Effect: reviewProse(t, "A blocking defect.")},
+	}}
+	for i := range 7 {
+		finding := ReviewFinding{Number: i + 2, Disposition: review.Nit, At: at}
+		for range 20 {
+			edit := ReviewLineEdit{At: at}
+			for range 20 {
+				line, err := field.NewLine(strings.Repeat("x", 120), field.LineCap)
+				if err != nil {
+					t.Fatal(err)
+				}
+				edit.Replace = append(edit.Replace, line)
+			}
+			finding.Edit = append(finding.Edit, edit)
+		}
+		output.Findings = append(output.Findings, finding)
+	}
+	body, _, err := renderReview(output, nil, "marker")
+	if err != nil || len(body) > TextLimit || !strings.Contains(body, "A blocking defect.") || !strings.Contains(body, "Left out: findings") || !strings.HasSuffix(body, "marker") {
+		t.Fatalf("rendered %d bytes, block retained %t, omitted sections %t, error %v", len(body), strings.Contains(body, "A blocking defect."), strings.Contains(body, "Left out: findings"), err)
+	}
+}
