@@ -1027,6 +1027,11 @@ func TestValidateTriager(t *testing.T) {
 					t.Run("task workflow", func(t *testing.T) {
 						checkDraftWorkflow(t, role, encode(t, valid), Context{}, "draft.workflow")
 					})
+					t.Run("direct task workflow", func(t *testing.T) {
+						direct := withField(valid, "mode", "direct")
+						direct["mode_reason"] = fields["mode_reason"]
+						checkDraftWorkflow(t, role, encode(t, direct), Context{}, "draft.workflow")
+					})
 				}
 			}
 			if tc.replacement {
@@ -1085,6 +1090,11 @@ func TestValidateTriager(t *testing.T) {
 			case "design":
 				changed := withField(valid, "draft.defect_pull_request", 13)
 				assertProblems(t, role.Validate(encode(t, changed), Context{}), "draft.defect_pull_request")
+			case "maintainer":
+				withoutSteps := maps.Clone(statement)
+				delete(withoutSteps, "steps")
+				changed := withField(valid, "statement", withoutSteps)
+				assertProblems(t, role.Validate(encode(t, changed), Context{}), "statement.steps")
 			}
 		})
 	}
