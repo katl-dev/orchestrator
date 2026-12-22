@@ -443,6 +443,12 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 	}
 	rec.Candidates = len(o.scoutReport.Candidates)
 	rec.SpreadCandidates = o.spreadHead.Candidates
+	rec.SpreadDiscarded = o.spreadHead.Discarded
+	for _, identity := range o.spreadHead.Identities {
+		if slices.ContainsFunc(rec.SpreadCandidates, func(c spread.Candidate) bool { return c.ID == identity.ID }) {
+			rec.SpreadIdentities = append(rec.SpreadIdentities, identity)
+		}
+	}
 	spreadText, evidence, err := s.spreadBrief(ctx, o)
 	if err != nil {
 		return err

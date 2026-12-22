@@ -90,6 +90,7 @@ type observed struct {
 	addedSince            int
 	minAdded              int
 	spreadHead            spread.Head
+	spreadMerged          *spreadMerge
 	spreadBindings        []spreadBinding
 	spreadUnfiled         []string
 	archFollowUps         []draft

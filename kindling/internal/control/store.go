@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/internal/filelock"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 	_ "modernc.org/sqlite"
 )
 
@@ -24,7 +26,8 @@ const (
 	// Version 5 protects the bound issue ceiling and grant purpose.
 	// Version 6 protects membership registrations and close claims.
 	// Version 7 retires acceptance drafts from interrupted filing registrations.
-	storeVersion          = 7
+	// Version 8 protects checked decision cohorts and merge evidence.
+	storeVersion          = 8
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -63,7 +66,18 @@ type issueDocument struct {
 	Filed              map[int]map[string]int         `json:"filed,omitempty"`
 	// SpreadPaths records the original cohort of surviving candidates for
 	// each spread correction, indexed by the same source and key as Filed.
-	SpreadPaths map[int]map[string][]string `json:"spread_paths,omitempty"`
+	SpreadPaths   map[int]map[string][]string              `json:"spread_paths,omitempty"`
+	SpreadCohorts map[int]map[string][]spread.HeadIdentity `json:"spread_cohorts,omitempty"`
+	SpreadMerged  map[int]spreadMerge                      `json:"spread_merged,omitempty"`
+}
+
+// spreadMerge retains checked author additions and complete candidate memberships
+// at the squash for subsequent window measurements.
+type spreadMerge struct {
+	Revision   string
+	Identities []spread.HeadIdentity
+	Decisions  []spread.CheckedDecision
+	Discarded  []roles.DecisionSite
 }
 
 // The ledger is append-only. The pending push owns this half-open span and

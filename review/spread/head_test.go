@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func testClass(path string) Class {
@@ -428,5 +430,68 @@ func TestReadError(t *testing.T) {
 		if err != want || !reflect.DeepEqual(got, Head{}) {
 			t.Fatalf("%s failure: result = %+v, error = %v, want empty result and %v", command, got, err, want)
 		}
+	}
+}
+
+// Reject accepting context, blank additions, documentation or stale locations,
+// and selecting author groups separately from repeated edits.
+func TestAuthorDecisionHeadEvidence(t *testing.T) {
+	paths := []string{"a.go", "b.go", "c_test.go", "d.go", "docs/e.go"}
+	var patch strings.Builder
+	for i, path := range paths {
+		patch.WriteString(filePatch(path, fmt.Sprintf("@@ -1,6 +1,8 @@\n context\n-old0-x\n-old1-x\n-old2-x\n-old3-x\n-old4-x\n+new0-y\n+new1-y\n+new2-y\n+new3-y\n+new4-y\n+role%d\n+ \n", i)))
+	}
+	groups := []roles.DecisionGroup{
+		{Decision: "Extend role lists", Sites: []roles.DecisionSite{{Path: paths[0], Line: 7}, {Path: paths[1], Line: 7}, {Path: paths[2], Line: 7}, {Path: paths[3], Line: 7}, {Path: paths[4], Line: 7}}},
+		{Decision: "Stale sites", Sites: []roles.DecisionSite{{Path: paths[0], Line: 1}, {Path: paths[1], Line: 8}, {Path: paths[2], Line: 99}}},
+	}
+	git := fakeGit(t, paths, patch.String())
+	h, err := MeasureHead(git, "base", "head", testClass, Defaults(), AuthorAccount("head", groups))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Candidates) != 5 || len(h.Identities) != 6 || h.OmittedCandidates != 1 || h.Candidates[0].Kind != AuthorDecision {
+		t.Fatalf("mixed cap or ordering: %+v", h)
+	}
+	if len(h.Discarded) != 4 || len(h.Decisions[0].Sites) != 4 || len(h.Decisions[1].Sites) != 0 {
+		t.Fatalf("checked sites = %+v, discarded = %+v", h.Decisions, h.Discarded)
+	}
+	for _, site := range h.Decisions[0].Sites {
+		if site.Digest == "" {
+			t.Fatal("missing digest")
+		}
+	}
+	selected := map[string]bool{}
+	for _, id := range h.Identities {
+		selected[id.ID] = true
+	}
+	surviving, err := SurvivingHead(git, "base", "head", testClass, Defaults(), selected, AuthorAccount("head", groups))
+	if err != nil || len(surviving.Candidates) != 6 {
+		t.Fatalf("selected identities = %+v, %v", surviving, err)
+	}
+	settings := Defaults()
+	settings.DecisionFiles = 5
+	h, err = MeasureHead(git, "base", "head", testClass, settings, AuthorAccount("head", groups))
+	if err != nil || len(h.Identities) != 5 {
+		t.Fatalf("decision floor ignored: %+v, %v", h, err)
+	}
+}
+
+// A formatter can leave the original coordinate naming a different addition.
+// Only the exact captured text can authenticate an initial author site.
+func TestAuthorDecisionFormatterEvidence(t *testing.T) {
+	paths := []string{"a.go", "b.go", "c.go"}
+	var patch strings.Builder
+	var group roles.DecisionGroup
+	group.Decision = "Extend a role list"
+	for _, path := range paths {
+		patch.WriteString(filePatch(path, "@@ -1 +1,2 @@\n context\n+other added text\n"))
+		group.Sites = append(group.Sites, roles.DecisionSite{Path: path, Line: 2})
+	}
+	account := CaptureAuthorAccount([]roles.DecisionGroup{group}, func(roles.DecisionSite) string { return "original added text" })
+	account.Revision = "head"
+	got, err := MeasureHead(fakeGit(t, paths, patch.String()), "base", "head", testClass, Defaults(), account)
+	if err != nil || len(got.Candidates) != 0 || len(got.Discarded) != 3 {
+		t.Fatalf("stale formatter evidence = %+v, %v", got, err)
 	}
 }

@@ -505,7 +505,7 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 	writePlan(&b, o.plan)
 	for _, a := range o.ledger.Attempts {
 		if a.PR == o.pr.Number && len(a.SpreadAnswers) > 0 {
-			b.WriteString("\nEarlier spread judgment, already answered. Do not repeat it.\n")
+			b.WriteString("\nEarlier spread judgment, including any checked author decisions. Judge only newly supplied candidates.\n")
 			writeSpreadAnswers(&b, a)
 		}
 	}

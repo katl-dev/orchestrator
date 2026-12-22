@@ -525,7 +525,13 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		if err != nil {
 			return err
 		}
-		o.spreadHead = pendingSpread(measured, o.ledger.Attempts, o.pr.Number)
+		if len(measured.Discarded) > 0 {
+			s.log.Info("discarded author decision sites", "pr", o.pr.Number, "sites", measured.Discarded)
+		}
+		o.spreadHead, err = s.pendingSpread(ctx, *o, measured)
+		if err != nil {
+			return err
+		}
 	}
 	o.minAdded = cfg.MinAdded
 	scope := o.planScope()

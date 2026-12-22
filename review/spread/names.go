@@ -91,11 +91,22 @@ func NewTranslation(end string, changes []Change) Translation {
 // ReadTreeTranslation compares measured trees directly, including across a
 // rebase. The mapping is local to those two trees, not default-branch history.
 func ReadTreeTranslation(git func(...string) ([]byte, error), from, to string, classify func(string) Class) (Translation, error) {
-	facts, err := readTreeChange(git, from, to, classify)
-	if err != nil {
-		return Translation{}, err
+	return ReadTreeTranslations(git, from, []string{to}, classify)
+}
+
+// ReadTreeTranslations follows successive measured trees so an exact rename
+// remains identifiable even if a later edit changes most of the renamed file.
+func ReadTreeTranslations(git func(...string) ([]byte, error), from string, revisions []string, classify func(string) Class) (Translation, error) {
+	var changes []Change
+	for _, to := range revisions {
+		facts, err := readTreeChange(git, from, to, classify)
+		if err != nil {
+			return Translation{}, err
+		}
+		changes = append(changes, Change{Parent: from, Commit: to, Structure: facts.structure})
+		from = to
 	}
-	return NewTranslation(to, []Change{{Parent: from, Commit: to, Structure: facts.structure}}), nil
+	return NewTranslation(from, changes), nil
 }
 
 // Follow translates a name without changing the original identity. Each
