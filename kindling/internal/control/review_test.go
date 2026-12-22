@@ -960,6 +960,57 @@ func TestCheckerOverlongReasonRepairs(t *testing.T) {
 	}
 }
 
+// A 121-character Done-when must trigger a field-specific finder repair with
+// concise-writing guidance, and only the corrected finding reaches the checker.
+func TestFinderOverlongDoneWhenRepairs(t *testing.T) {
+	const (
+		limitInstruction  = "one line of at most 120 characters"
+		repairInstruction = "rewrite that field well under the limit"
+		criterion         = "A successful retry resets the backoff to its initial value."
+	)
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 1, groundRule, 0))
+	longCriterion := strings.Repeat("a", 121)
+	overlong := strings.Replace(raw, "The cited case works.", longCriterion, 1)
+	corrected := strings.Replace(raw, "The cited case works.", criterion, 1)
+	h := &scriptedReviewer{results: []string{overlong, corrected, confirmReview(corrected)}}
+	f, _ := reviewFixture(t, h, false, "")
+	cfg := f.s.config()
+	if cfg.Instructions == nil {
+		cfg.Instructions = make(map[string]string)
+	}
+	cfg.Instructions[config.RoleReviewer] = reviewerTemplate.CommonBody + "\n\n" + reviewerTemplate.Body
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 3 {
+		t.Fatalf("got %d launches, want finder, repair and checker", len(h.specs))
+	}
+	if h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
+		t.Errorf("repair and checker resume sessions = %q and %q, want repair in s1 and fresh checker", h.specs[1].Resume, h.specs[2].Resume)
+	}
+	for i := 0; i <= 1; i++ {
+		for _, phrase := range []string{limitInstruction, repairInstruction} {
+			if !strings.Contains(h.specs[i].Instructions, phrase) {
+				t.Errorf("launch %d instructions missing %q", i, phrase)
+			}
+		}
+	}
+	if brief := h.specs[1].Brief; !strings.Contains(brief, "findings[0].done_when") || !strings.Contains(brief, "120") {
+		t.Errorf("repair brief did not identify findings[0].done_when and its 120-character limit: %s", brief)
+	}
+	if brief := h.specs[2].Brief; !strings.Contains(brief, criterion) || strings.Contains(brief, longCriterion) {
+		t.Errorf("checker brief did not carry only the corrected criterion: %s", brief)
+	}
+	attempts, reviews := f.ledger(), f.postedReviews()
+	if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleChecker || attempts[1].Outcome != outcomeVerified {
+		t.Errorf("want a verified checker attempt after the finder, got %+v", attempts)
+	}
+	if len(reviews) != 1 || reviews[0].Verdict != outcomeChanges {
+		t.Errorf("want one review requesting changes, got %+v", reviews)
+	}
+}
+
 // Startup settles both checkpoints from an interrupted review. Counting them
 // separately would exhaust the allowance after one crash.
 func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
