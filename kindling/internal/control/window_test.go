@@ -112,6 +112,55 @@ func TestWindowCrossingsAndRestart(t *testing.T) {
 	}
 }
 
+// Reject missing settings decoding as zero or replacing the saved settings
+// wholesale with defaults or the current configuration.
+func TestWindowPendingAcrossSettingsUpgrade(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.windowStep("unclassified", 1)
+	f.windowStep("unclassified", 2)
+	for i := range 2 {
+		f.repo.commit("main", map[string]string{"a.go": fmt.Sprintf("var a = %d\n", i), "b.go": fmt.Sprintf("var b = %d\n", i)}, "both crossing")
+	}
+	f.reserveSpread()
+	doc := f.windowDoc()
+	if doc.Pending == nil || len(doc.Pending.Selected) != 2 {
+		t.Fatalf("expected both hot crossings, got %+v", doc.Pending)
+	}
+	want := doc.Settings
+	want.RevisitPercent = 200
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(marshal(t, doc)), &raw); err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(raw["Settings"], &settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"DecisionFiles", "GainCount", "UnitPercent", "UnitGrowth", "GroupCount", "GroupOverlapPercent"} {
+		delete(settings, key)
+	}
+	settings["RevisitPercent"] = json.RawMessage(marshal(t, want.RevisitPercent))
+	raw["Settings"] = json.RawMessage(marshal(t, settings))
+	if _, err := f.s.store.db.Exec("UPDATE spread_review SET document = ? WHERE id = 1", marshal(t, raw)); err != nil {
+		t.Fatal(err)
+	}
+
+	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave"), windowAnswer(hotKey("b.go"), "leave")}}))
+	f.reopenStore()
+	f.windowPass()
+	if len(h.specs) != 1 {
+		t.Fatalf("window launched %d specs, want 1", len(h.specs))
+	}
+	doc = f.windowDoc()
+	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
+		t.Fatalf("upgraded window did not complete: pending %+v, attempt %+v", doc.Pending, summary.Attempt)
+	}
+	if doc.Settings != want {
+		t.Fatalf("upgraded settings = %+v, want %+v", doc.Settings, want)
+	}
+}
+
 // Reject applying issue spend admission to the window job, or treating a
 // zero cap as unlimited or exempting ordinary issue grants from admission.
 func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
