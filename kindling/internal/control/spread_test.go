@@ -2,6 +2,9 @@ package control
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -409,5 +412,273 @@ func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
 	f.record(implemented(child, 0))
 	if o := spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
 		t.Fatalf("stack parent's edits reached child's architectural review: %+v", o.spreadHead)
+	}
+}
+
+// The implementer can supply a lead on unlike additions even with no scout
+// candidates. A rewrite must retain the judgment, and squash must check the
+// actual additions before filing and retaining the comparison cohort.
+func TestAuthorDecisionJudgmentAndMerge(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		t.Run(fmt.Sprint("removed=", remove), func(t *testing.T) {
+			ctx := context.Background()
+			h := &scriptedReviewer{}
+			f, _, old := spreadFixture(t, h, false, 1)
+			delete(old, "existing.go")
+			old["a.go"] += "var roles = []string{\"newRole\"}\n"
+			old["b.go"] += "const dispatchNewRole = 1\n"
+			old["c.go"] += "func registerNewRole() {}\n"
+			head := f.repo.commit("kindling/issue-7", old, "extend role lists")
+			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			author := implemented(head, 0)
+			author.Decisions = []roles.DecisionGroup{{Decision: "Add new role to registration and dispatch", Sites: []roles.DecisionSite{{Path: "a.go", Line: 4}, {Path: "b.go", Line: 4}, {Path: "c.go", Line: 4}}}}
+			captured := spread.CaptureAuthorAccount(author.Decisions, func(site roles.DecisionSite) string {
+				return strings.Split(old[site.Path], "\n")[site.Line-1]
+			})
+			author.DecisionAccount = &captured
+			f.record(author)
+			o := spreadObserve(t, f)
+			if len(o.spreadHead.Candidates) != 1 || o.spreadHead.Candidates[0].Kind != spread.AuthorDecision {
+				t.Fatalf("author candidate = %+v", o.spreadHead)
+			}
+			h.results = []string{mustJSON(scoutResult{Searched: []string{"role"}})}
+			act := derive(o, f.s.config().Limits)
+			if act.kind != actScout {
+				t.Fatalf("first action = %+v", act)
+			}
+			if err := f.s.scoutJob(ctx, o, act); err != nil {
+				t.Fatal(err)
+			}
+			o = spreadObserve(t, f)
+			c := o.spreadHead.Candidates[0]
+			a := answerSpread(c, "issue")
+			a.Correction = &roles.SpreadCorrection{Title: "Centralize role registration", Kind: "task", Change: "Use one role registry while preserving dispatch and validation.", Acceptance: "A new role is registered and dispatched by extending one list.", Planning: "plan"}
+			h.results = append(h.results, mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}}))
+			if derive(o, f.s.config().Limits).kind != actArchReview {
+				t.Fatal("empty scout suppressed author decision")
+			}
+			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+			if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() || len(last.SpreadIdentities) != 1 {
+				t.Fatalf("judgment = %+v", last)
+			}
+			if len(f.created()) != 0 || len(h.specs) != 2 {
+				t.Fatal("expected one judgment and no eager draft")
+			}
+			f.repo.commit("main", map[string]string{"unrelated.txt": "new base\n"}, "advance base")
+			f.repo.run(f.repo.origin, "checkout", "-q", "kindling/issue-7")
+			f.repo.run(f.repo.origin, "rebase", "main")
+			rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			f.repo.run(f.repo.origin, "checkout", "-q", "main")
+			f.record(append(f.ledger(), rebasedRow(head, rebased))...)
+			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+			if o = spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 {
+				t.Fatalf("rebase repeated author judgment: %+v", o.spreadHead)
+			}
+			// A rename of the cited file also translates its identity and
+			// leaves the original judgment key intact.
+			f.repo.run(f.repo.origin, "checkout", "-q", "kindling/issue-7")
+			f.repo.run(f.repo.origin, "mv", "a.go", "renamed.go")
+			f.repo.run(f.repo.origin, "commit", "-m", "rename cited file")
+			renamed := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			f.repo.run(f.repo.origin, "checkout", "-q", "main")
+			f.record(append(f.ledger(), rebasedRow(rebased, renamed))...)
+			rebased = renamed
+			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+			if o = spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 {
+				t.Fatalf("rename repeated author judgment: %+v", o.spreadHead)
+			}
+			shifted := "package fixture\n\n// New context\nvar other = resolveOld()\nvar roles = []string{\"newRole\"}\n"
+			edited := f.repo.commit("kindling/issue-7", map[string]string{"renamed.go": shifted}, "edit renamed file")
+			f.record(append(f.ledger(), rebasedRow(rebased, edited))...)
+			rebased = edited
+			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+			if o = spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 {
+				t.Fatalf("edit after rename repeated author judgment: %+v", o.spreadHead)
+			}
+			if remove {
+				rebased = f.repo.commit("kindling/issue-7", map[string]string{"b.go": strings.Split(old["b.go"], "const dispatch")[0]}, "remove role dispatch")
+				f.record(append(f.ledger(), rebasedRow(f.state().PR.Head.SHA, rebased))...)
+			}
+			f.repo.run(f.repo.origin, "merge", "--squash", "kindling/issue-7")
+			f.repo.run(f.repo.origin, "commit", "-m", "squash")
+			merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			f.edit(func(st *ghState) {
+				st.PR.Head.SHA = rebased
+				st.PR.State = "closed"
+				st.PR.Merged = true
+				st.PR.MergeCommitSHA = merged
+			})
+			f.must()
+			f.must()
+			want := 1
+			if remove {
+				want = 0
+			}
+			if len(f.created()) != want {
+				t.Fatalf("filed %d, want %d", len(f.created()), want)
+			}
+			doc := f.document()
+			key := spreadKey(a, 70)
+			if !remove {
+				if !strings.Contains(f.created()[0].Body, "renamed.go:5") {
+					t.Fatalf("draft lacks translated evidence: %s", f.created()[0].Body)
+				}
+				cohort := doc.SpreadCohorts[70][key]
+				if len(cohort) != 1 || cohort[0].Kind != spread.AuthorDecision || len(cohort[0].CheckedSites) != 3 || len(doc.SpreadPaths[70][key]) != 3 || !slices.Contains(doc.SpreadPaths[70][key], "renamed.go") {
+					t.Fatalf("merged cohort = %+v", cohort)
+				}
+			}
+			if doc.SpreadMerged[70].Revision != merged {
+				t.Fatal("missing squash measurement")
+			}
+		})
+	}
+}
+
+// An author account and a repeated replacement on one checked head must
+// share a single review demand, even when the scout has no candidates.
+func TestAuthorAndRepeatedSpreadOneJudgment(t *testing.T) {
+	h := &scriptedReviewer{}
+	f, head, _ := spreadFixture(t, h, false, 100)
+	author := implemented(head, 0)
+	author.Decisions = []roles.DecisionGroup{{Decision: "Select the resolver together", Sites: []roles.DecisionSite{{Path: "a.go", Line: 3}, {Path: "b.go", Line: 3}, {Path: "c.go", Line: 3}}}}
+	captured := spread.CaptureAuthorAccount(author.Decisions, func(site roles.DecisionSite) string {
+		return "var " + strings.TrimSuffix(site.Path, ".go") + " = resolveNew()"
+	})
+	author.DecisionAccount = &captured
+	f.record(author)
+	o := spreadObserve(t, f)
+	if len(o.spreadHead.Candidates) != 2 || o.spreadHead.Candidates[0].Kind != spread.RepeatedEdit || o.spreadHead.Candidates[1].Kind != spread.AuthorDecision {
+		t.Fatalf("mixed candidates = %+v", o.spreadHead.Candidates)
+	}
+	a := answerSpread(o.spreadHead.Candidates[0], "leave")
+	a.Candidates = append(a.Candidates, roles.SpreadCitation{Candidate: o.spreadHead.Candidates[1].ID, Evidence: []string{"1", "2"}})
+	h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}})}
+	if derive(o, f.s.config().Limits).kind != actArchReview {
+		t.Fatal("mixed head did not ask for judgment")
+	}
+	if err := f.s.archReviewJob(context.Background(), o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 1 || !f.lastAttempt(config.RoleArchitecture).archJudgment() || f.next().kind != actReview {
+		t.Fatal("mixed evidence did not settle in one judgment")
+	}
+}
+
+// Legacy raw locations cannot authenticate text which may have been rewritten
+// by the formatter before the checked commit was made.
+func TestSpreadRejectsLegacyDecisionAccount(t *testing.T) {
+	f, head, _ := spreadFixture(t, &scriptedReviewer{}, false, 100)
+	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 5 })
+	author := implemented(head, 0)
+	author.Decisions = []roles.DecisionGroup{{Decision: "Legacy role", Sites: []roles.DecisionSite{{Path: "a.go", Line: 3}, {Path: "b.go", Line: 3}, {Path: "c.go", Line: 3}}}}
+	f.record(author)
+	got := spreadObserve(t, f).spreadHead
+	if len(got.Discarded) != 3 || len(got.Candidates) != 0 {
+		t.Fatalf("unverified account = %+v", got)
+	}
+}
+
+// Recover the judged PR ref after its source branch and the mirror's copy
+// disappear. A spread-only judgment must still file both kinds of evidence.
+func TestSpreadRecoversDeletedPRHead(t *testing.T) {
+	ctx := context.Background()
+	h := &scriptedReviewer{}
+	f, head, _ := spreadFixture(t, h, false, 100)
+	author := implemented(head, 0)
+	author.Decisions = []roles.DecisionGroup{{Decision: "Select the resolver together", Sites: []roles.DecisionSite{{Path: "a.go", Line: 3}, {Path: "b.go", Line: 3}, {Path: "c.go", Line: 3}}}}
+	captured := spread.CaptureAuthorAccount(author.Decisions, func(site roles.DecisionSite) string {
+		return "var " + strings.TrimSuffix(site.Path, ".go") + " = resolveNew()"
+	})
+	author.DecisionAccount = &captured
+	f.record(author)
+	o := spreadObserve(t, f)
+	a := answerSpread(o.spreadHead.Candidates[0], "issue")
+	a.Candidates = append(a.Candidates, roles.SpreadCitation{Candidate: o.spreadHead.Candidates[1].ID, Evidence: []string{"1", "2"}})
+	a.Correction = &roles.SpreadCorrection{Title: "Share resolver registration", Kind: "task", Change: "Use one registration while retaining callers.", Acceptance: "All callers use one registration.", Planning: "plan"}
+	h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}})}
+	if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	if !f.lastAttempt(config.RoleArchitecture).archJudgment() {
+		t.Fatal("missing judgment")
+	}
+	f.repo.run(f.repo.origin, "merge", "--squash", "kindling/issue-7")
+	f.repo.run(f.repo.origin, "commit", "-m", "squash")
+	merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.run(f.repo.origin, "update-ref", "refs/pull/70/head", head)
+	f.repo.run(f.repo.origin, "branch", "-D", "kindling/issue-7")
+	if err := os.RemoveAll(f.repo.ws.mirror()); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.run("", "clone", "--no-local", "-q", "--bare", f.repo.origin, f.repo.ws.mirror())
+	f.repo.run(f.repo.ws.mirror(), "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	if f.s.ws.hasCommit(ctx, head) {
+		t.Fatal("rebuilt mirror already holds the PR head")
+	}
+	f.edit(func(st *ghState) { st.PR.State = "closed"; st.PR.Merged = true; st.PR.MergeCommitSHA = merged })
+	f.must()
+	f.must()
+	if len(f.created()) != 1 || len(f.document().SpreadCohorts[70][spreadKey(a, 70)]) != 2 {
+		t.Fatalf("lost recovered spread evidence: %+v", f.created())
+	}
+}
+
+// Repeated-edit citations must use the actual remaining pair at its renamed
+// path and shifted line.
+func TestRepeatedSpreadMergeTranslatesCitation(t *testing.T) {
+	ctx := context.Background()
+	h := &scriptedReviewer{}
+	f, _, old := spreadFixture(t, h, false, 100)
+	for i := range 20 {
+		old["a.go"] += fmt.Sprintf("const marker%d = %d\n", i, i)
+	}
+	f.repo.commit("main", map[string]string{"a.go": old["a.go"]}, "extend caller context")
+	f.repo.run(f.repo.origin, "checkout", "-q", "kindling/issue-7")
+	f.repo.run(f.repo.origin, "reset", "--hard", "main")
+	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	changed := map[string]string{}
+	for _, path := range []string{"a.go", "b.go", "c.go", "d.go"} {
+		changed[path] = strings.ReplaceAll(old[path], "resolveOld", "resolveNew")
+	}
+	head := f.repo.commit("kindling/issue-7", changed, "change resolvers")
+	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	f.record(implemented(head, 0))
+	o := spreadObserve(t, f)
+	if len(o.spreadHead.Candidates) != 1 {
+		t.Fatalf("expected repeated edit, got %+v", o.spreadHead.Candidates)
+	}
+	a := answerSpread(o.spreadHead.Candidates[0], "issue")
+	a.Correction = &roles.SpreadCorrection{Title: "Centralize resolver", Kind: "task", Change: "Share resolver selection while preserving callers.", Acceptance: "All callers use one resolver.", Planning: "plan"}
+	h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}})}
+	if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	if !f.lastAttempt(config.RoleArchitecture).archJudgment() {
+		t.Fatal("missing judgment")
+	}
+	f.repo.run(f.repo.origin, "checkout", "-q", "kindling/issue-7")
+	f.repo.run(f.repo.origin, "mv", "a.go", "renamed.go")
+	f.repo.run(f.repo.origin, "commit", "-m", "rename")
+	renamed := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	edited := f.repo.commit("kindling/issue-7", map[string]string{"renamed.go": "// new header\n" + changed["a.go"]}, "shift quoted pair")
+	f.record(append(f.ledger(), rebasedRow(head, renamed), rebasedRow(renamed, edited))...)
+	f.repo.run(f.repo.origin, "merge", "--squash", "kindling/issue-7")
+	f.repo.run(f.repo.origin, "commit", "-m", "squash")
+	merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.edit(func(st *ghState) {
+		st.PR.Head.SHA = edited
+		st.PR.State = "closed"
+		st.PR.Merged = true
+		st.PR.MergeCommitSHA = merged
+	})
+	f.must()
+	f.must()
+	filed := f.created()
+	if len(filed) != 1 || !strings.Contains(filed[0].Body, "renamed.go:4") || strings.Contains(filed[0].Body, "a.go:3") || strings.Contains(filed[0].Body, "Affected paths: a.go") {
+		t.Fatalf("filed stale or missing citation: %+v", filed)
 	}
 }

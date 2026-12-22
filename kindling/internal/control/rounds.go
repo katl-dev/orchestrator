@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // rounds is the inner loop of one author attempt: the agent works, the
@@ -22,10 +23,11 @@ type rounds struct {
 	attempt  func(*Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
-	validate  func(implementerResult, json.RawMessage) (string, error)
-	check     func() (bool, string, error)
-	halt      func() error
-	canResume func(profile string) bool
+	validate     func(implementerResult, json.RawMessage) (string, error)
+	check        func() (bool, string, error)
+	decisionWork string // worktree to capture author locations before checks
+	halt         func() error
+	canResume    func(profile string) bool
 	// giveUp, when set, is asked after a failed check; a non-empty answer ends
 	// the attempt as checks_failed with it as the detail, so the agent is not
 	// given the failure to fix.
@@ -198,6 +200,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		}
 
 		var passed bool
+		var account *spread.DecisionAccount
 		var report string
 		refused := len(refusal) > 0
 		if refused {
@@ -219,6 +222,10 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 					return res, err
 				}
 			}
+			if r.decisionWork != "" {
+				captured := captureDecisionAccount(r.decisionWork, res.result.Decisions)
+				account = &captured
+			}
 			if passed, report, err = r.check(); err != nil {
 				if errors.Is(err, errSwitching) && report != "" {
 					res.report = report
@@ -229,6 +236,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		res.report = report
 		switch {
 		case passed:
+			res.record.DecisionAccount = account
 			res.record.Outcome = outcomeDone
 			return res, nil
 		case r.giveUp != nil && r.giveUp() != "":

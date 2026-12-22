@@ -59,7 +59,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 			t.Fatal("decision account leaked into public delivery text")
 		}
 	}
-	if first.Outcome != outcomeDone || first.Head == "" {
+	if first.Outcome != outcomeDone || first.Head == "" || first.DecisionAccount == nil || len(first.DecisionAccount.Groups) != 1 || len(first.DecisionAccount.Groups[0].Sites) != 3 {
 		t.Fatalf("expected checked delivery, got %q", f.outcomes())
 	}
 	f.reopenStore()
@@ -145,5 +145,28 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 				t.Fatalf("expected a delivered empty account, got %+v", attempt)
 			}
 		})
+	}
+}
+
+// The check's formatter can rewrite the very lines the author cited while
+// leaving them as additions. Their initial text must be pinned before it runs.
+func TestImplementerDecisionFormatterDiscardsSites(t *testing.T) {
+	account := []roles.DecisionGroup{{Decision: "Extend role registration", Sites: []roles.DecisionSite{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "c.go", Line: 1}}}}
+	result := implementerResult{Status: outcomeDone, Summary: "Register a role.", CommitSubject: "Register a role", CommitBody: "Extend the role lists.", Decisions: account}
+	f := newFiling(t)
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
+	f.s.config().Slots = 1
+	f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}}
+	h := &scriptedReviewer{results: []string{templated(t, result)}, scripts: []string{"printf 'registerRole()\n' > a.go\nprintf 'validateRole()\n' > b.go\nprintf 'dispatchRole()\n' > c.go"}}
+	f.fakeDelivery(h)
+	f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "printf 'otherRegistration()\n' > a.go"}}
+	f.edit(func(st *ghState) { st.TrackPR = true })
+	if err := f.runAuthor(); err != nil {
+		t.Fatal(err)
+	}
+	o := spreadObserve(t, f)
+	if len(o.spreadHead.Candidates) != 0 || len(o.spreadHead.Discarded) != 1 || o.spreadHead.Discarded[0].Path != "a.go" {
+		t.Fatalf("formatter-invalidated account = %+v", o.spreadHead)
 	}
 }

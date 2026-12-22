@@ -811,24 +811,11 @@ func (w *workspace) literalMirrorGit(ctx context.Context) func(...string) ([]byt
 }
 
 func (shifts lineChanges) currentRange(r Range) (Range, bool) {
-	start, end := r.Line, r.Line+r.Lines
-	for _, h := range shifts[r.Path] {
-		at, after := h.Old.Line, h.Old.Line+h.Old.Lines
-		if h.Old.Lines == 0 {
-			// A zero-length hunk starts after the line named by Git.
-			at, after = at+1, after+1
-		}
-		switch {
-		case after <= start:
-			r.Line += h.New.Lines - h.Old.Lines
-		case at >= end:
-			return r, r.Lines <= maxScoutRangeLines
-		case h.Old.Lines == 0:
-			r.Lines += h.New.Lines
-		default:
-			return Range{}, false
-		}
+	line, count, ok := gitdiff.TranslateRange(r.Line, r.Lines, shifts[r.Path])
+	if !ok {
+		return Range{}, false
 	}
+	r.Line, r.Lines = line, count
 	return r, r.Lines <= maxScoutRangeLines
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // attemptDrafts holds the drafts of one author attempt, identified by Started.
@@ -295,8 +296,23 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 	// covered by existing work or duplicate drafts to their standing issues.
 	// Assignment by source and key makes the recording safe to repeat.
 	var spreadCoverage []string
-	if len(o.spreadBindings) > 0 {
+	if len(o.spreadBindings) > 0 || o.spreadMerged != nil {
 		if err := s.store.edit(n, func(doc *issueDocument) {
+			if o.spreadMerged != nil {
+				if doc.SpreadMerged == nil {
+					doc.SpreadMerged = map[int]spreadMerge{}
+				}
+				doc.SpreadMerged[source] = *o.spreadMerged
+			}
+			if len(o.spreadBindings) == 0 {
+				return
+			}
+			if doc.SpreadCohorts == nil {
+				doc.SpreadCohorts = map[int]map[string][]spread.HeadIdentity{}
+			}
+			if doc.SpreadCohorts[source] == nil {
+				doc.SpreadCohorts[source] = map[string][]spread.HeadIdentity{}
+			}
 			if doc.Filed == nil {
 				doc.Filed = map[int]map[string]int{}
 			}
@@ -321,6 +337,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 				if issue > 0 {
 					doc.Filed[source][binding.Key] = issue
 					doc.SpreadPaths[source][binding.Key] = binding.Paths
+					doc.SpreadCohorts[source][binding.Key] = binding.Cohort
 					if covered {
 						spreadCoverage = append(spreadCoverage, fmt.Sprintf("- Repeated-edit correction %s is covered by #%d.", binding.Key, issue))
 					}

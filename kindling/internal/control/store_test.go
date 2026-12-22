@@ -20,6 +20,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func legacyMarker(kind, payload string) string {
@@ -696,6 +698,20 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	push := donePush(1, 2, 1)
 	push.Expected, push.Error = "old", "remote rejected"
 	push.Carry = &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."}
+	spreadPaths := []string{"kindling/lease.go", "kindling/new.go", "kindling/store.go", "kindling/main.go"}
+	decision := roles.DecisionGroup{Decision: "Recognise new lease kind"}
+	var members []spread.Name
+	for _, path := range spreadPaths {
+		decision.Sites = append(decision.Sites, roles.DecisionSite{Path: path, Line: 12})
+		members = append(members, spread.Name{Path: path, Revision: "squash"})
+	}
+	account := spread.CaptureAuthorAccount([]roles.DecisionGroup{decision}, func(site roles.DecisionSite) string {
+		return site.Path + ": new lease kind"
+	})
+	cohort := []spread.HeadIdentity{{
+		ID: "author-lease", Kind: spread.AuthorDecision, Decision: decision.Decision,
+		CheckedSites: account.Groups[0].Sites, Key: (spread.Key{}).WithMembers(members),
+	}}
 	docs := []issueDocument{
 		{
 			Ingest:            &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
@@ -719,9 +735,14 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 				},
 				Display: published(110),
 			}},
-			Duplicates:  []display{published(111)},
-			Filed:       map[int]map[string]int{70: {followUp.Key: 41, "spread-lease": 42}},
-			SpreadPaths: map[int]map[string][]string{70: {"spread-lease": {"kindling/lease.go", "kindling/new.go", "kindling/store.go", "kindling/main.go"}}},
+			Duplicates:    []display{published(111)},
+			Filed:         map[int]map[string]int{70: {followUp.Key: 41, "spread-lease": 42}},
+			SpreadPaths:   map[int]map[string][]string{70: {"spread-lease": spreadPaths}},
+			SpreadCohorts: map[int]map[string][]spread.HeadIdentity{70: {"spread-lease": cohort}},
+			SpreadMerged: map[int]spreadMerge{70: {
+				Revision: "squash", Identities: cohort, Decisions: account.Groups,
+				Discarded: []roles.DecisionSite{{Path: "kindling/old.go", Line: 8}},
+			}},
 		},
 		{
 			Running:       []Attempt{attemptRow(config.RoleDesigner, withProfile("one/a/low"), withStarted(start.Add(time.Minute)))},

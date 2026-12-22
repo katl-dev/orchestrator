@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const (
@@ -37,6 +38,8 @@ type Site struct {
 type Candidate struct {
 	Number             int
 	ID                 string
+	Kind               CandidateKind
+	Decision           string `json:",omitempty"`
 	Edit               Edit
 	Paths              []string
 	FileCount          int
@@ -59,12 +62,33 @@ type Head struct {
 	// Identities includes every qualifying candidate, with complete edit and
 	// membership before display limits. Keep it with the measured revision.
 	Identities []HeadIdentity
+	Decisions  []CheckedDecision
+	Discarded  []roles.DecisionSite
+	// Full sites are held only in this in-memory measurement. Filing can
+	// refresh a cited path even after it moves outside the displayed sample.
+	sitesByID map[string]map[string]Site
 }
 
+// SiteAtPath returns actual surviving evidence from a measured candidate.
+func (h Head) SiteAtPath(id, path string) (Site, bool) {
+	site, ok := h.sitesByID[id][path]
+	return site, ok
+}
+
+type CandidateKind string
+
+const (
+	RepeatedEdit   CandidateKind = "repeat"
+	AuthorDecision CandidateKind = "decision"
+)
+
 type HeadIdentity struct {
-	ID   string
-	Edit Edit
-	Key  Key
+	Kind         CandidateKind
+	Decision     string
+	CheckedSites []CheckedSite
+	ID           string
+	Edit         Edit
+	Key          Key
 }
 
 // MatchHead matches earlier candidate IDs to current IDs after translating
@@ -88,6 +112,15 @@ func MatchHead(previous, current Head, translation Translation) map[string]strin
 			paths = append(paths, name.Path)
 		}
 		id := identity(item.Edit, paths)
+		if item.Kind == AuthorDecision {
+			var sites []CheckedSite
+			for _, site := range item.CheckedSites {
+				name := translation.Follow(Name{Path: site.Path, Revision: previous.Revision}).Name
+				site.Path = name.Path
+				sites = append(sites, site)
+			}
+			id = decisionIdentity(sites)
+		}
 		if currentIDs[id] {
 			matches[item.ID] = id
 		}
@@ -98,17 +131,17 @@ func MatchHead(previous, current Head, translation Translation) map[string]strin
 // MeasureHead compares a checked head with the merge base of its own base.
 // The callback supplies Git stdout verbatim and owns execution and timeouts.
 // The classifier supplies the resolved class of each changed path.
-func MeasureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings) (Head, error) {
-	return measureHead(git, base, head, classify, settings, nil)
+func MeasureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, accounts ...DecisionAccount) (Head, error) {
+	return measureHead(git, base, head, classify, settings, nil, accounts)
 }
 
 // SurvivingHead selects previously judged identities even if newer edits push
 // them below the display limit.
-func SurvivingHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool) (Head, error) {
-	return measureHead(git, base, head, classify, settings, selected)
+func SurvivingHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool, accounts ...DecisionAccount) (Head, error) {
+	return measureHead(git, base, head, classify, settings, selected, accounts)
 }
 
-func measureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool) (Head, error) {
+func measureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool, accounts []DecisionAccount) (Head, error) {
 	if err := settings.Validate(); err != nil {
 		return Head{}, err
 	}
@@ -128,8 +161,38 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		}
 	}
 	result := Head{Revision: head, Paths: change.paths, RemainingPaths: change.remaining, Structure: change.structure}
-	if len(eligible) < settings.RepeatFiles {
-		return result, nil
+	sitesByID := map[string]map[string]Site{}
+	result.sitesByID = sitesByID
+	for _, account := range accounts {
+		checked, discarded, err := checkDecisions(git, head, classify, change, eligible, account)
+		if err != nil {
+			return Head{}, err
+		}
+		result.Decisions = append(result.Decisions, checked...)
+		result.Discarded = append(result.Discarded, discarded...)
+		ordered := slices.Clone(checked)
+		slices.SortStableFunc(ordered, func(a, b CheckedDecision) int { return cmp.Compare(a.Decision, b.Decision) })
+		for _, decision := range ordered {
+			sites := map[string]Site{}
+			for _, site := range decision.Sites {
+				if _, seen := sites[site.Path]; !seen {
+					sites[site.Path] = Site{Path: site.Path, NewLine: site.Line, After: additionText(change, site.DecisionSite)}
+				}
+			}
+			if len(sites) < settings.DecisionFiles {
+				continue
+			}
+			id := decisionIdentity(decision.Sites)
+			if _, seen := sitesByID[id]; seen {
+				continue
+			}
+			paths := slices.Sorted(maps.Keys(sites))
+			result.Identities = append(result.Identities, HeadIdentity{ID: id, Kind: AuthorDecision, Decision: decision.Decision, CheckedSites: decision.Sites, Key: headKey(head, paths)})
+			sitesByID[id] = sites
+			if selected == nil || selected[id] {
+				result.Candidates = append(result.Candidates, Candidate{ID: id, Kind: AuthorDecision, Decision: decision.Decision, Paths: paths, FileCount: len(paths)})
+			}
+		}
 	}
 	groups := map[Edit]map[string]Site{}
 	for _, hunk := range change.hunks {
@@ -159,22 +222,21 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		}
 		paths := slices.Sorted(maps.Keys(sites))
 		id := identity(edit, paths)
-		var names []Name
-		for _, path := range paths {
-			names = append(names, Name{Path: path, Revision: head})
-		}
-		result.Identities = append(result.Identities, HeadIdentity{ID: id, Edit: edit, Key: (Key{}).WithMembers(names)})
+		sitesByID[id] = sites
+		result.Identities = append(result.Identities, HeadIdentity{ID: id, Kind: RepeatedEdit, Edit: edit, Key: headKey(head, paths)})
 		if selected != nil && !selected[id] {
 			continue
 		}
 		result.Candidates = append(result.Candidates, Candidate{
-			ID: id, Edit: edit, Paths: paths, FileCount: len(paths),
+			ID: id, Kind: RepeatedEdit, Edit: edit, Paths: paths, FileCount: len(paths),
 		})
 	}
 	slices.SortFunc(result.Identities, func(a, b HeadIdentity) int { return cmp.Compare(a.ID, b.ID) })
 	slices.SortFunc(result.Candidates, func(a, b Candidate) int {
 		return cmp.Or(cmp.Compare(b.FileCount, a.FileCount),
-			cmp.Compare(a.Edit.Before, b.Edit.Before), cmp.Compare(a.Edit.After, b.Edit.After))
+			cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Decision, b.Decision),
+			cmp.Compare(a.Edit.Before, b.Edit.Before), cmp.Compare(a.Edit.After, b.Edit.After),
+			slices.Compare(a.Paths, b.Paths), cmp.Compare(a.ID, b.ID))
 	})
 	if selected == nil && len(result.Candidates) > maxCandidates {
 		result.OmittedCandidates = len(result.Candidates) - maxCandidates
@@ -193,7 +255,7 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		candidate.OmittedSites = candidate.FileCount
 		budget := newElementBudget(allowance, candidate)
 		for _, path := range fullPaths[:min(maxSites, candidate.FileCount)] {
-			site := groups[fullEdit][path]
+			site := sitesByID[candidate.ID][path]
 			if !budget.admit(site) {
 				break
 			}
@@ -209,6 +271,14 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		candidate.OmittedPaths = candidate.FileCount - len(candidate.Paths)
 	}
 	return result, nil
+}
+
+func headKey(head string, paths []string) Key {
+	var names []Name
+	for _, path := range paths {
+		names = append(names, Name{Path: path, Revision: head})
+	}
+	return (Key{}).WithMembers(names)
 }
 
 // fitString keeps the longest whole-character prefix within the JSON byte
@@ -295,8 +365,13 @@ func replacement(before, after string) (Edit, bool) {
 
 func identity(edit Edit, paths []string) string {
 	// Quote each field to preserve unambiguous boundaries and raw path bytes.
+	return hashIdentity("", append([]string{edit.Before, edit.After}, paths...))
+}
+
+func hashIdentity(domain string, fields []string) string {
 	hash := sha256.New()
-	for _, value := range append([]string{edit.Before, edit.After}, paths...) {
+	_, _ = hash.Write([]byte(domain))
+	for _, value := range fields {
 		_, _ = hash.Write([]byte(strconv.Quote(value)))
 	}
 	return hex.EncodeToString(hash.Sum(nil))

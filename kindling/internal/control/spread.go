@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -26,46 +28,213 @@ func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[s
 	if o.pr.Base.Ref != "" {
 		base = "origin/" + o.pr.Base.Ref
 	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	git := s.spreadGit(ctx)
+	synced := false
+	if o.pr.Merged && o.pr.MergeCommitSHA != "" && !s.ws.hasCommit(ctx, o.pr.MergeCommitSHA) {
+		if err := s.ws.sync(ctx); err != nil {
+			return spread.Head{}, err
+		}
+	}
+	if o.pr.Merged && o.pr.MergeCommitSHA == "" {
+		if _, err := s.architectureRevision(ctx, o, head, &synced); err != nil {
+			return spread.Head{}, err
+		}
+	}
+	var accounts []spread.DecisionAccount
+	var discarded []roles.DecisionSite
+	author, rewrites := o.ledger.authorship(head, config.RoleImplementer, false)
+	if author != nil && len(author.Decisions) > 0 {
+		if author.DecisionAccount == nil {
+			// A legacy account lacks the text captured before formatting.
+			// Its coordinates alone cannot authenticate an addition.
+			for _, group := range author.Decisions {
+				discarded = append(discarded, group.Sites...)
+			}
+		} else {
+			account := *author.DecisionAccount
+			account.Revision = author.Head
+			// Check the account at its own pinned revision before following any
+			// mechanical rewrites. A discarded location cannot be revived later.
+			revisions := []string{author.Head}
+			for _, rewrite := range rewrites {
+				revisions = append(revisions, rewrite.Head)
+			}
+			if o.pr.Merged || author.Head != head {
+				for _, revision := range revisions {
+					found, err := s.architectureRevision(ctx, o, revision, &synced)
+					if err != nil {
+						return spread.Head{}, err
+					}
+					if !found {
+						for _, group := range account.Groups {
+							for _, site := range group.Sites {
+								discarded = append(discarded, site.DecisionSite)
+							}
+						}
+						account.Groups = nil
+						break
+					}
+					measured, err := spread.MeasureHead(git, base, revision, cfg.Architecture.Classify, cfg.Spread, account)
+					if err != nil {
+						return spread.Head{}, err
+					}
+					account = spread.DecisionAccount{Revision: revision, Groups: measured.Decisions}
+					discarded = append(discarded, measured.Discarded...)
+				}
+			}
+			accounts = append(accounts, account)
+		}
+	}
 	if o.pr.Merged && o.pr.MergeCommitSHA != "" {
 		// A squash's first parent excludes work already on the base.
 		head = o.pr.MergeCommitSHA
 		base = head + "^"
 	}
-	if o.pr.Merged && !s.ws.hasCommit(ctx, head) {
-		if err := s.ws.sync(ctx); err != nil {
-			return spread.Head{}, err
+	var measured spread.Head
+	var err error
+	if selected != nil {
+		measured, err = spread.SurvivingHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, selected, accounts...)
+	} else {
+		measured, err = spread.MeasureHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, accounts...)
+	}
+	measured.Discarded = append(discarded, measured.Discarded...)
+	return measured, err
+}
+
+// Read the author's location before running the configured fix commands.
+// Only ordinary files inside the worktree contribute evidence.
+func captureDecisionAccount(work string, groups []roles.DecisionGroup) spread.DecisionAccount {
+	root, err := os.OpenRoot(work)
+	if err == nil {
+		defer func() { _ = root.Close() }()
+	}
+	files := map[string][]string{}
+	return spread.CaptureAuthorAccount(groups, func(site roles.DecisionSite) string {
+		if root == nil {
+			return ""
 		}
+		lines, seen := files[site.Path]
+		if !seen {
+			if stat, err := root.Lstat(site.Path); err == nil && stat.Mode().IsRegular() {
+				if data, err := root.ReadFile(site.Path); err == nil {
+					lines = strings.Split(string(data), "\n")
+				}
+			}
+			files[site.Path] = lines
+		}
+		if site.Line < 1 || site.Line > len(lines) {
+			return ""
+		}
+		return lines[site.Line-1]
+	})
+}
+
+func (s *Kindling) spreadGit(ctx context.Context) func(...string) ([]byte, error) {
+	return func(args ...string) ([]byte, error) {
+		return s.ws.gitOutput(ctx, s.ws.mirror(), "", nil, args...)
+	}
+}
+
+// matchSpread preserves immutable judgment keys across translated file names.
+// Older ledger rows have only their original identifiers.
+type spreadMatch struct {
+	ids         map[string]string
+	translation spread.Translation
+}
+
+func (s *Kindling) matchSpread(ctx context.Context, o observed, head spread.Head, attempt int) (spreadMatch, error) {
+	a := o.ledger.Attempts[attempt]
+	match := spreadMatch{ids: map[string]string{}, translation: spread.NewTranslation(head.Revision, nil)}
+	if len(head.Identities) == 0 {
+		return match, nil
+	}
+	if a.Head == head.Revision || len(a.SpreadIdentities) == 0 {
+		current := map[string]bool{}
+		for _, identity := range head.Identities {
+			current[identity.ID] = true
+		}
+		for _, c := range a.SpreadCandidates {
+			if current[c.ID] {
+				match.ids[c.ID] = c.ID
+			}
+		}
+		return match, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	git := func(args ...string) ([]byte, error) {
-		return s.ws.gitOutput(ctx, s.ws.mirror(), "", nil, args...)
+	// Follow the recorded rewrites between the judgment and PR head, then
+	// compare the PR head to its squash. Comparing just the endpoints can
+	// lose an exact rename when a later rewrite edits its destination.
+	revisions := spreadRevisions(o.ledger.Attempts[attempt+1:], a.Head, o.pr.Head.SHA)
+	if head.Revision != revisions[len(revisions)-1] {
+		revisions = append(revisions, head.Revision)
 	}
-	if selected != nil {
-		return spread.SurvivingHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, selected)
+	synced := false
+	for _, revision := range revisions {
+		found, err := s.architectureRevision(ctx, o, revision, &synced)
+		if err != nil {
+			return spreadMatch{}, err
+		}
+		if !found {
+			return match, nil
+		}
 	}
-	return spread.MeasureHead(git, base, head, cfg.Architecture.Classify, cfg.Spread)
+	translation, err := spread.ReadTreeTranslations(s.spreadGit(ctx), revisions[0], revisions[1:], s.config().Architecture.Classify)
+	if err != nil {
+		return spreadMatch{}, err
+	}
+	match.ids = spread.MatchHead(spread.Head{Revision: a.Head, Identities: a.SpreadIdentities}, head, translation)
+	match.translation = translation
+	return match, nil
+}
+
+// spreadRevisions walks known rewrites back from the current PR head, with
+// a direct comparison across any part of the chain without a rewrite record.
+func spreadRevisions(attempts []Attempt, from, to string) []string {
+	revisions := []string{to}
+	for _, a := range slices.Backward(attempts) {
+		if to == from {
+			break
+		}
+		if a.Head == to && a.rewrote() && a.From != to {
+			to = a.From
+			revisions = append(revisions, to)
+		}
+	}
+	if to != from {
+		revisions = append(revisions, from)
+	}
+	slices.Reverse(revisions)
+	return revisions
 }
 
 // Earlier attempts settle identities even when the lines move. A wider search
 // is an intermediate result and cannot settle spread candidates.
-func pendingSpread(head spread.Head, attempts []Attempt, pr int) spread.Head {
+func (s *Kindling) pendingSpread(ctx context.Context, o observed, head spread.Head) (spread.Head, error) {
 	settled := map[string]bool{}
-	for _, a := range attempts {
-		if a.PR != pr || a.Outcome == outcomeMore {
+	for i, a := range o.ledger.Attempts {
+		if a.PR != o.pr.Number || a.Outcome == outcomeMore || len(a.SpreadCandidates) == 0 {
 			continue
 		}
-		for _, c := range a.SpreadCandidates {
-			settled[c.ID] = true
+		matches, err := s.matchSpread(ctx, o, head, i)
+		if err != nil {
+			return spread.Head{}, err
+		}
+		for _, id := range matches.ids {
+			settled[id] = true
 		}
 	}
 	head.Candidates = slices.DeleteFunc(head.Candidates, func(c spread.Candidate) bool { return settled[c.ID] })
-	return head
+	return head, nil
 }
 
 func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []spread.Evidence, error) {
 	if len(o.spreadHead.Candidates) == 0 {
-		return "", nil, nil
+		var b strings.Builder
+		writeDiscardedSites(&b, o.spreadHead.Discarded)
+		return b.String(), nil, nil
 	}
 	all, err := s.gh.Items(ctx, time.Time{})
 	if err != nil {
@@ -74,7 +243,8 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	corpus := s.spreadCorpus(all, o.issue.Number)
 	scorer := issues.NewScorer(corpus)
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n## Repeated edits (threshold %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, o.spreadHead.OmittedCandidates)
+	fmt.Fprintf(&b, "\n## Repeated edits and author decisions (thresholds %d and %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, s.config().Spread.DecisionFiles, o.spreadHead.OmittedCandidates)
+	writeDiscardedSites(&b, o.spreadHead.Discarded)
 	structure := o.spreadHead.Structure
 	if len(structure.Moves)+len(structure.Splits)+len(structure.NameEdits) > 0 {
 		fmt.Fprintf(&b, "Spread uses %d remaining paths out of %d changed paths. Structural work includes %d moves, %d splits and %d paths with name substitutions.\n", len(o.spreadHead.RemainingPaths), len(o.spreadHead.Paths), len(structure.Moves), len(structure.Splits), len(structure.NameEdits))
@@ -97,7 +267,7 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	}
 	var evidence []spread.Evidence
 	for _, c := range o.spreadHead.Candidates {
-		fmt.Fprintf(&b, "\nSpread candidate %d, identifier %s, %d paths (%d sites omitted). Edit %q -> %q\n", c.Number, c.ID, c.FileCount, c.OmittedSites, truncateBytes(c.Edit.Before, 1024), truncateBytes(c.Edit.After, 1024))
+		fmt.Fprintf(&b, "\nSpread candidate %d, identifier %s, %d paths (%d sites omitted). %s\n", c.Number, c.ID, c.FileCount, c.OmittedSites, spreadDescription(c))
 		e := spread.Evidence{ID: c.ID, Sites: map[string]string{}, Matches: map[int]bool{}}
 		for i, site := range c.Sites {
 			id := strconv.Itoa(i + 1)
@@ -105,10 +275,29 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 			fmt.Fprintf(&b, "Evidence %s at %s (old line %d, new line %d): %q -> %q\n", id, site.Path, site.OldLine, site.NewLine, site.Before, site.After)
 		}
 		query := issues.Text{Title: "Repeated edit " + c.Edit.Before + " " + c.Edit.After, Body: strings.Join(c.Paths, " ")}
+		for _, identity := range o.spreadHead.Identities {
+			if identity.ID == c.ID {
+				var paths []string
+				for _, name := range identity.Key.Names(o.spreadHead.Revision) {
+					paths = append(paths, name.Path)
+				}
+				query.Body = strings.Join(paths, " ")
+				break
+			}
+		}
+		if c.Kind == spread.AuthorDecision {
+			query.Title = c.Decision
+		}
 		writeSpreadMatches(&b, scorer, corpus, query, &e)
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
+}
+
+func writeDiscardedSites(b *strings.Builder, sites []roles.DecisionSite) {
+	for _, site := range sites {
+		fmt.Fprintf(b, "\nDiscarded author site %s:%d (no verified remaining addition).\n", truncateBytes(site.Path, 128), site.Line)
+	}
 }
 
 func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.Text {
@@ -159,6 +348,13 @@ func spreadPaths(a roles.SpreadAnswer, candidates []spread.Candidate) []string {
 	return slices.Compact(paths)
 }
 
+func spreadDescription(c spread.Candidate) string {
+	if c.Kind == spread.AuthorDecision {
+		return "Author decision: " + c.Decision
+	}
+	return fmt.Sprintf("Edit %q -> %q", truncateBytes(c.Edit.Before, 1024), truncateBytes(c.Edit.After, 1024))
+}
+
 func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (draft, error) {
 	var evidence strings.Builder
 	for _, citation := range a.Candidates {
@@ -166,7 +362,7 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 			if c.ID != citation.Candidate {
 				continue
 			}
-			fmt.Fprintf(&evidence, "\n- %q to %q across %d files\n", c.Edit.Before, c.Edit.After, c.FileCount)
+			fmt.Fprintf(&evidence, "\n- %s across %d files\n", spreadDescription(c), c.FileCount)
 			for _, id := range citation.Evidence {
 				index, err := strconv.Atoi(id)
 				if err == nil && index >= 1 && index <= len(c.Sites) {
@@ -177,7 +373,11 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 		}
 	}
 	paths := spreadPaths(a, candidates)
-	return renderSpreadDraft(a, spreadKey(a, pr), fmt.Sprintf("Repeated-edit evidence:%s\nAffected paths: %s", evidence.String(), strings.Join(paths, ", ")))
+	heading := "Repeated-edit evidence"
+	if slices.ContainsFunc(candidates, func(c spread.Candidate) bool { return c.Kind == spread.AuthorDecision }) {
+		heading = "Spread evidence"
+	}
+	return renderSpreadDraft(a, spreadKey(a, pr), fmt.Sprintf("%s:%s\nAffected paths: %s", heading, evidence.String(), strings.Join(paths, ", ")))
 }
 
 func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string) (draft, error) {
@@ -206,10 +406,9 @@ func writeSpreadAnswers(b *strings.Builder, a Attempt) {
 	if len(a.SpreadAnswers) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "\nRepeated-edit answers on %s:\n", shortSHA(a.Head))
+	fmt.Fprintf(b, "\nRepeated-edit answers and author decisions on %s:\n", shortSHA(a.Head))
 	for _, c := range a.SpreadCandidates {
-		fmt.Fprintf(b, "\n- %s, %d paths, %q to %q\n", c.ID, c.FileCount,
-			truncateBytes(c.Edit.Before, 256), truncateBytes(c.Edit.After, 256))
+		fmt.Fprintf(b, "\n- %s, %d paths, %s\n", c.ID, c.FileCount, spreadDescription(c))
 		for i, site := range c.Sites {
 			fmt.Fprintf(b, "  - Evidence %d: %s:%d\n", i+1, site.Path, site.NewLine)
 		}
@@ -225,18 +424,48 @@ type spreadBinding struct {
 	DuplicateKey string
 	Issue        int
 	Paths        []string
+	Cohort       []spread.HeadIdentity
 }
 
 func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplicates []draft) ([]draft, error) {
+	if o.spike() || len(o.ledger.authorDecisions(o.pr.Head.SHA)) == 0 && !slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
+		return a.PR == o.pr.Number && a.archJudgment() && len(a.SpreadAnswers) > 0
+	}) {
+		return nil, nil
+	}
+	head, err := s.measureSpread(ctx, *o, nil)
+	if err != nil {
+		return nil, err
+	}
+	if o.pr.Merged && head.Revision != "" {
+		o.spreadMerged = &spreadMerge{Revision: head.Revision, Identities: head.Identities, Decisions: head.Decisions, Discarded: head.Discarded}
+		if len(head.Discarded) > 0 {
+			s.log.Info("discarded author decision sites at merge", "pr", o.pr.Number, "sites", head.Discarded)
+		}
+	}
+	identities := map[string]spread.HeadIdentity{}
+	for _, identity := range head.Identities {
+		identities[identity.ID] = identity
+	}
+	// Select judged identities from the complete measurement, even below the
+	// five-candidate display cap.
 	selected := map[string]bool{}
-	for _, a := range o.ledger.Attempts {
-		if a.PR != o.pr.Number || !a.archJudgment() {
+	byAttempt := map[int]spreadMatch{}
+	for i, a := range o.ledger.Attempts {
+		if a.PR != o.pr.Number || !a.archJudgment() || len(a.SpreadAnswers) == 0 {
 			continue
 		}
+		matches, err := s.matchSpread(ctx, *o, head, i)
+		if err != nil {
+			return nil, err
+		}
+		byAttempt[i] = matches
 		for _, answer := range a.SpreadAnswers {
 			if answer.Decision == "issue" {
 				for _, c := range answer.Candidates {
-					selected[c.Candidate] = true
+					if id := matches.ids[c.Candidate]; id != "" {
+						selected[id] = true
+					}
 				}
 			}
 		}
@@ -244,12 +473,12 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	if len(selected) == 0 {
 		return nil, nil
 	}
-	head, err := s.measureSpread(ctx, *o, selected)
+	survivingHead, err := s.measureSpread(ctx, *o, selected)
 	if err != nil {
 		return nil, err
 	}
 	surviving := map[string]bool{}
-	for _, c := range head.Candidates {
+	for _, c := range survivingHead.Candidates {
 		surviving[c.ID] = true
 	}
 	corpus := map[int]issues.Text{}
@@ -257,7 +486,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 		corpus[i+1] = issues.Text{Title: duplicate.Title, Body: duplicate.Body}
 	}
 	var drafts []draft
-	for _, a := range o.ledger.Attempts {
+	for i, a := range o.ledger.Attempts {
 		if a.PR != o.pr.Number || !a.archJudgment() {
 			continue
 		}
@@ -267,11 +496,21 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 			}
 			key := spreadKey(answer, o.pr.Number)
 			answer.Candidates = slices.Clone(answer.Candidates)
-			answer.Candidates = slices.DeleteFunc(answer.Candidates, func(c roles.SpreadCitation) bool { return !surviving[c.Candidate] })
+			answer.Candidates = slices.DeleteFunc(answer.Candidates, func(c roles.SpreadCitation) bool { return !surviving[byAttempt[i].ids[c.Candidate]] })
 			if len(answer.Candidates) == 0 {
 				continue
 			}
-			paths := spreadPaths(answer, a.SpreadCandidates)
+			var paths []string
+			var cohort []spread.HeadIdentity
+			for _, c := range answer.Candidates {
+				identity := identities[byAttempt[i].ids[c.Candidate]]
+				cohort = append(cohort, identity)
+				for _, name := range identity.Key.Names(head.Revision) {
+					paths = append(paths, name.Path)
+				}
+			}
+			slices.Sort(paths)
+			paths = slices.Compact(paths)
 			if answer.CoveredBy != nil {
 				// Recheck coverage at merge. Closed coverage awaits fresh evidence.
 				issue, problem, err := s.openIssueByNumber(ctx, *answer.CoveredBy)
@@ -279,25 +518,88 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 					return nil, err
 				}
 				if problem == "" && s.trusts(issue.User.Login) && !isEpic(issue) {
-					o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, Issue: *answer.CoveredBy, Paths: paths})
+					o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, Issue: *answer.CoveredBy, Paths: paths, Cohort: cohort})
 				} else if o.pr.Merged {
 					o.spreadUnfiled = append(o.spreadUnfiled, fmt.Sprintf("%s: coverage #%d is no longer admitted open work", key, *answer.CoveredBy))
 				}
 				continue
 			}
-			d, err := spreadDraft(answer, a.SpreadCandidates, o.pr.Number)
+			candidates := translatedSpreadEvidence(a, byAttempt[i], identities, survivingHead)
+			d, err := spreadDraft(answer, candidates, o.pr.Number)
 			if err != nil {
-				return nil, err
+				// A later rename may lengthen the rendered evidence. A
+				// correction that no longer fits is unfiled, not a merge hold.
+				if o.pr.Merged {
+					o.spreadUnfiled = append(o.spreadUnfiled, key+": "+err.Error())
+				}
+				continue
 			}
 			// Keep the duplicate finding when its draft covers the same correction.
 			d.Key = key
 			if match, matched := issues.Duplicate(issues.Text{Title: d.Title, Body: d.Body}, corpus, func(int) bool { return true }); matched {
-				o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, DuplicateKey: duplicates[match.Number-1].Key, Paths: paths})
+				o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, DuplicateKey: duplicates[match.Number-1].Key, Paths: paths, Cohort: cohort})
 				continue
 			}
 			drafts = append(drafts, d)
-			o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, Paths: paths})
+			o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, Paths: paths, Cohort: cohort})
 		}
 	}
 	return drafts, nil
+}
+
+// Preserve the review's citation indices while expressing both kinds of
+// evidence at the surviving paths and coordinates.
+func translatedSpreadEvidence(a Attempt, match spreadMatch, current map[string]spread.HeadIdentity, measured spread.Head) []spread.Candidate {
+	candidates := slices.Clone(a.SpreadCandidates)
+	for i := range candidates {
+		c := &candidates[i]
+		next, ok := current[match.ids[c.ID]]
+		if !ok {
+			continue
+		}
+		oldIndex := slices.IndexFunc(a.SpreadIdentities, func(id spread.HeadIdentity) bool { return id.ID == c.ID })
+		pathLimit := len(c.Paths)
+		c.Paths = nil
+		for _, name := range next.Key.Names(match.translation.End) {
+			c.Paths = append(c.Paths, name.Path)
+		}
+		if c.Kind != spread.AuthorDecision {
+			// Keep the previous path excerpt limit while the complete cohort
+			// remains in the binding. Every cited site is refreshed below.
+			c.Paths = c.Paths[:min(pathLimit, len(c.Paths))]
+		}
+		c.Sites = slices.Clone(c.Sites)
+		for j := range c.Sites {
+			site := &c.Sites[j]
+			path := site.Path
+			if oldIndex >= 0 {
+				name := match.translation.Follow(spread.Name{Path: site.Path, Revision: a.Head}).Name
+				path = name.Path
+			}
+			if c.Kind != spread.AuthorDecision {
+				if surviving, ok := measured.SiteAtPath(next.ID, path); ok {
+					*site = surviving
+				}
+				continue
+			}
+			if oldIndex < 0 {
+				continue
+			}
+			prior := a.SpreadIdentities[oldIndex]
+			index := slices.IndexFunc(prior.CheckedSites, func(checked spread.CheckedSite) bool {
+				return checked.Path == site.Path && checked.Line == site.NewLine
+			})
+			if index < 0 {
+				continue
+			}
+			checked := prior.CheckedSites[index]
+			nextIndex := slices.IndexFunc(next.CheckedSites, func(s spread.CheckedSite) bool {
+				return s.Path == path && s.Digest == checked.Digest
+			})
+			if nextIndex >= 0 {
+				site.Path, site.NewLine = next.CheckedSites[nextIndex].Path, next.CheckedSites[nextIndex].Line
+			}
+		}
+	}
+	return candidates
 }

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Use the same pinned objects as the mirror readers, without a working tree.
@@ -157,6 +159,14 @@ func TestDirectoryMovementSpread(t *testing.T) {
 		return h
 	}
 	got := measure(pure)
+	group := roles.DecisionGroup{Decision: "Move imports"}
+	for _, path := range callers[:3] {
+		group.Sites = append(group.Sites, roles.DecisionSite{Path: path, Line: 1})
+	}
+	checked, err := MeasureHead(git, base, pure, testClass, settings, AuthorAccount(pure, []roles.DecisionGroup{group}))
+	if err != nil || len(checked.Candidates) != 0 || len(checked.Discarded) != 3 {
+		t.Fatalf("structural citations = %+v, %v", checked, err)
+	}
 	if len(got.Paths) != 16 || len(got.RemainingPaths) != 0 || len(got.Candidates) != 0 || len(got.Structure.NameEdits) != 12 || !reflect.DeepEqual(got.Structure.Directories, []DirectoryMove{{"old", "new"}}) {
 		t.Fatalf("pure move = %+v", got)
 	}

@@ -285,6 +285,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 		r.reloads = 0
 	}
 	if role == config.RoleImplementer {
+		r.decisionWork = work
 		template := s.config().Templates[role]
 		r.decode = func(raw json.RawMessage) (implementerResult, []string) {
 			return decodeImplementer(template, raw, nil)
