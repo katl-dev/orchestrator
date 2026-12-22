@@ -116,19 +116,24 @@ func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacin
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	holdAfter, holdErr := r.stepRemovalHolds(ctx, key)
 	filingAfter, filingErr := r.stepRemovalFilings(ctx, key)
-	if filingAfter > 0 && (holdAfter == 0 || filingAfter < holdAfter) {
-		holdAfter = filingAfter
-	}
+	holdAfter = sooner(holdAfter, filingAfter)
 	after, err := r.step(ctx, key)
 	// Posting is independent of dispatch and uses any plan just recorded by step.
 	postAfter, postErr := r.postPlans(ctx, key)
 	evidenceAfter, evidenceErr := r.publishEvidence(ctx, key)
 	for _, next := range []time.Duration{holdAfter, postAfter, evidenceAfter} {
-		if next > 0 && (after == 0 || next < after) {
-			after = next
-		}
+		after = sooner(after, next)
 	}
 	return after, errors.Join(holdErr, filingErr, err, postErr, evidenceErr)
+}
+
+// sooner combines polling delays. Zero means no poll requested, so plain min
+// would let zero win over a positive interval.
+func sooner(current, next time.Duration) time.Duration {
+	if next > 0 && (current == 0 || next < current) {
+		return next
+	}
+	return current
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {

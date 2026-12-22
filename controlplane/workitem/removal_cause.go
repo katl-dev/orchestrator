@@ -146,9 +146,7 @@ func (r reconciler) stepRemovalFilings(ctx context.Context, key controlplane.Key
 		if err != nil {
 			return 0, err
 		}
-		if next > 0 && (after == 0 || next < after) {
-			after = next
-		}
+		after = sooner(after, next)
 		// Each batch has its own recorded draft key. Reload the revision on
 		// the next pass if this batch changed the merge record.
 		if removal.Cause != beforeCause || removal.CauseFiling != beforeFiling || removal.Hold != beforeHold {
