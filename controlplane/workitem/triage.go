@@ -264,7 +264,7 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 	return stop
 }
 
-// latestReview supplies the review evidence for a stop and its brief.
+// latestReview supplies the most recent review for the brief.
 func (f Facts) latestReview() (latest Review) {
 	for _, r := range f.Reviews {
 		if r.Generation > latest.Generation {
@@ -281,11 +281,16 @@ func (f Facts) latestReview() (latest Review) {
 // retain their precedence over review stops.
 func (f Facts) reviewStop() workStop {
 	_, cycle := f.planCycle()
-	design := f.verdict() == review.Design
-	if !design && !f.reviewLimitReached(cycle) {
-		return workStop{}
+	r := f.verdictReview()
+	design := r.Verdict == review.Design
+	if !design {
+		var reached bool
+		r, reached = f.reviewLimitReached(cycle)
+		if !reached {
+			return workStop{}
+		}
 	}
-	stop := workStop{review: f.latestReview(), phase: ToTriage}
+	stop := workStop{review: r, phase: ToTriage}
 	if slices.Contains(f.releasedStops, stop.cause()) {
 		return workStop{}
 	}
