@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/internal/filelock"
+	"github.com/katl-dev/orchestrator/review/spread"
 	_ "modernc.org/sqlite"
 )
 
@@ -510,7 +511,9 @@ func readSpread(q querier) (spreadDocument, error) {
 	if err != nil {
 		return spreadDocument{}, err
 	}
-	var doc *spreadDocument
+	// Decode stored settings over Defaults so a row written before a field
+	// existed can still be measured.
+	doc := &spreadDocument{Settings: spread.Defaults()}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return spreadDocument{}, err
 	}
