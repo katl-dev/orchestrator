@@ -367,7 +367,7 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 		stop.holdReason = oversizedTriageReason
 	}
 	if oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer {
-		polledCause = stop.attempt.ID
+		polledCause = stop.cause()
 		polled(r.decisions.Hold(ctx, stop.holdRequest(issue)))
 	}
 	// A release of another hold can change the stop's route. Every recorded
