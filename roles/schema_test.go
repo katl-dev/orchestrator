@@ -89,6 +89,23 @@ func TestTriagerTemplate(t *testing.T) {
 	if got := readSchema(t, properties["action"]).Enum; !slices.Equal(got, want) {
 		t.Errorf("action enum = %v, want %v", got, want)
 	}
+	for _, tc := range []struct {
+		name   string
+		fields []string
+	}{
+		{"draft", []string{"title", "body", "workflow", "blocked_by", "defect", "defect_pull_request"}},
+		{"statement", []string{"category", "missing", "blocks", "why", "steps"}},
+	} {
+		node := readSchema(t, properties[tc.name])
+		if len(node.AnyOf) != 2 {
+			t.Fatalf("%s must be nullable: %s", tc.name, properties[tc.name])
+		}
+		object := readSchema(t, node.AnyOf[0])
+		keys, _ := orderedProperties(t, object.Properties)
+		if !slices.Equal(keys, tc.fields) || !slices.Equal(object.Required, tc.fields) {
+			t.Errorf("%s properties = %v, required = %v, want %v", tc.name, keys, object.Required, tc.fields)
+		}
+	}
 }
 
 func TestInvestigatorTemplate(t *testing.T) {
@@ -452,7 +469,13 @@ func TestOperatorWorkflowSchema(t *testing.T) {
 			list := readSchema(t, root["drafts"])
 			draft = readSchema(t, list.Items)
 		}
-		_, properties := orderedProperties(t, draft.Properties)
+		keys, properties := orderedProperties(t, draft.Properties)
+		if name == "washup" {
+			want := []string{"key", "kind", "title", "body", "workflow", "priority", "evidence", "mode", "reason"}
+			if !slices.Equal(keys, want) || !slices.Equal(draft.Required, want) {
+				t.Errorf("Washup draft properties = %v, required = %v, want %v", keys, draft.Required, want)
+			}
+		}
 		workflow := readSchema(t, properties["workflow"])
 		if !slices.Contains(draft.Required, "workflow") || len(workflow.AnyOf) != 2 {
 			t.Fatalf("%s workflow must be required and nullable: %s", name, properties["workflow"])
@@ -527,7 +550,11 @@ func TestImplementerMetSchema(t *testing.T) {
 	}
 
 	need := readSchema(t, readSchema(t, root["need"]).AnyOf[0])
-	_, needFields := orderedProperties(t, need.Properties)
+	keys, needFields := orderedProperties(t, need.Properties)
+	want := []string{"kind", "missing", "blocks", "why", "issue", "commands", "tried", "state", "concluded", "suggest", "category", "steps"}
+	if !slices.Equal(keys, want) || !slices.Equal(need.Required, want) {
+		t.Errorf("need properties = %v, required = %v, want %v", keys, need.Required, want)
+	}
 	commands := readSchema(t, needFields["commands"]).Description
 	if !strings.Contains(commands, "Null unless kind is environment. When it holds, it is a list") ||
 		strings.Contains(commands, "empty when there is none") {

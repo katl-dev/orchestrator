@@ -66,9 +66,9 @@ values = ["retry", "design", "split"]
 when = { kind = ["handover"] }
 doc = "retry: another attempt could finish it. design: a decision is missing. split: the task is too big for one attempt."
 
-# Deliberate duplication: the statement group in roles/triager.md declares the
+# Deliberate duplication: the statement group in roles/common.md declares the
 # same categories and the missing, blocks, why and steps fields. Join them if a
-# third template declares these categories, the category set changes, or these
+# third group declares these categories, the category set changes, or these
 # maintainer fields become their own group.
 [[group.need]]
 name = "category"
@@ -81,6 +81,72 @@ doc = "Why only the maintainer can provide it: access or a credential, spend, a 
 name = "steps"
 type = "Prose"
 when = { kind = ["maintainer"] }
+doc = "What the maintainer should do, concrete enough to follow without reading a log."
+
+# A prerequisite or first part of a stopped issue: docs/design/issues.md#triage.
+[[group.prerequisite_draft]]
+name = "title"
+type = "Line"
+doc = "The issue's title."
+
+[[group.prerequisite_draft]]
+name = "body"
+type = "Prose"
+doc = "The issue's body, including the acceptance section the target repository requires."
+
+[[group.prerequisite_draft]]
+name = "workflow"
+group = "workflow"
+optional = true
+doc = "Required for a task that changes an operator workflow, including a defect task, a split's first part or a direct task. Null for every other task and every design, spike or epic. Classify each draft on its own, independently of the source issue. The rendered workflow must fit within 16,384 UTF-8 bytes."
+
+[[group.prerequisite_draft]]
+name = "blocked_by"
+type = "Issue reference"
+list = 10
+doc = "The draft's open prerequisites. Use an empty list when there are none."
+
+[[group.prerequisite_draft]]
+name = "defect"
+type = "Choice"
+values = ["none", "merged", "fails_check"]
+doc = "Use merged for a defect in merged code. Use fails_check when that defect also fails a check on the default branch or the checks of several pull requests. Otherwise use none."
+
+[[group.prerequisite_draft]]
+name = "defect_pull_request"
+type = "Issue reference"
+optional = true
+when = { defect = ["merged", "fails_check"] }
+doc = "The merged pull request that introduced the defect, when known."
+
+# Deliberate duplication: the need group in roles/common.md declares the same
+# categories and maintainer statement fields. Join them if a third group
+# declares these categories, the category set changes, or need's maintainer
+# fields become their own group.
+[[group.statement]]
+name = "category"
+type = "Choice"
+values = ["access", "spend", "requirement", "outside", "installation"]
+doc = "Why only the maintainer can resolve this. The categories cover access or a credential, spend, a change to the north star or a stated requirement, something outside the repository, and the orchestrator's own installation."
+
+[[group.statement]]
+name = "missing"
+type = "Line"
+doc = "What is missing, in one line. It becomes the heading of the statement."
+
+[[group.statement]]
+name = "blocks"
+type = "Prose"
+doc = "What cannot proceed without it, and what you tried."
+
+[[group.statement]]
+name = "why"
+type = "Prose"
+doc = "Why the orchestrator cannot resolve this itself."
+
+[[group.statement]]
+name = "steps"
+type = "Prose"
 doc = "What the maintainer should do, concrete enough to follow without reading a log."
 
 # A new issue, filed through intake: docs/design/issues.md#filing-an-issue.
