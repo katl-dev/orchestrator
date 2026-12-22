@@ -1275,6 +1275,62 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 	}
 }
 
+func TestRunnerSettlesJourneyWithUnreadableWorldCalls(t *testing.T) {
+	// Reject blocking a failed result on a corrupt record or uploading the
+	// subset of the record that parses.
+	sys := startLeaseSystem(t)
+	client := &worldCallUploads{APIClient: sys.client}
+	r := testRunner(t, runnerConfig(t, client, "a-token", buildHarness(t)))
+	sys.wantRole(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}, "journey-runner")
+	ctx, cancel := r.apiContext(t.Context())
+	defer cancel()
+	granted, err := client.Sync(ctx, &apiv1.SyncRequest{
+		Labels: r.cfg.Labels, FreeSlots: map[string]int32{"agent": 1},
+	})
+	if err != nil || len(granted.GetGranted()) != 1 {
+		t.Fatalf("grant = %v (error %v)", granted, err)
+	}
+	lease := granted.GetGranted()[0]
+	id := lease.GetAttemptId()
+	a := &attempt{lease: lease, phase: started}
+	if err := r.saveAttempt(a); err != nil {
+		t.Fatal(err)
+	}
+	r.attempts[id] = a
+	dir := r.layout.worldReportsDir(lease.GetWorkItem(), id)
+	writeTestFile(t, filepath.Join(dir, "1.json"), `{"number":1,"kind":"user"}`)
+	writeTestFile(t, filepath.Join(dir, "2.json"), `{"number":2`)
+	result := &apiv1.AttemptResult{
+		Kind: apitransport.KindRole, Outcome: string(measures.OutcomeDone),
+		Body: []byte(`{"outcomes":[{"expected":"Ready","status":"pass","calls":["1"],"observed":"Ready."}],"surprises":[],"failed_state":null}`),
+	}
+	r.mu.Lock()
+	err = r.readTurnEnded(a, result, nil, nil)
+	r.mu.Unlock()
+	if err != nil || a.phase != ended || a.result.GetOutcome() != string(measures.OutcomeFailed) {
+		t.Fatalf("collected result = %v (error %v), want failed ended attempt", a.result, err)
+	}
+	// Exercise the result upload in the same pass that attempts the record.
+	a.resultDeferred = true
+	uploadOnce(t, r)
+	if record := sys.check(t, id, measures.StateEnded); record.Outcome != measures.OutcomeFailed || !bytes.Equal(record.Result, a.result.GetBody()) {
+		t.Fatalf("stored result = %+v, want collected failure", record)
+	}
+	if len(client.chunks) != 0 {
+		t.Fatal("uploaded part of an unreadable world call record")
+	}
+	if calls, err := sys.store.AttemptWorldCalls(t.Context(), id); err != nil || len(calls) != 0 {
+		t.Fatalf("stored %d world calls (error %v), want none", len(calls), err)
+	}
+	if settled, err := sys.store.SettleApplied(t.Context(), id); !settled || err != nil {
+		t.Fatalf("settle failed result = (%t, %v)", settled, err)
+	}
+	syncOnce(t, r)
+	if len(r.attempts) != 0 {
+		t.Fatal("runner retained the settled attempt")
+	}
+}
+
 func TestOversizedResultDoesNotBlockOtherAttempts(t *testing.T) {
 	sys := startLeaseSystem(t)
 	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))

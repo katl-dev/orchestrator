@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -161,7 +162,10 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 func (r *Runner) uploadWorldCalls(ctx context.Context, request *apiv1.UploadRequest, dir string) error {
 	calls, err := readWorldCalls(dir)
 	if err != nil {
-		return err
+		// Collection has already failed the result for this unreadable record.
+		// Partial evidence must not stand in for the record, but the result can settle.
+		slog.Warn("world call record unreadable", "attempt", request.GetAttemptId(), "err", err)
+		return nil
 	}
 	for _, record := range calls {
 		if record.call.Purpose == target.PurposeDevelop {
