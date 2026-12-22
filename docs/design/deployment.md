@@ -97,6 +97,12 @@ These rules hold for every request:
 
 **Off the network.** A runner that cannot reach the gateway stops syncing, its leases run out after their grace period, and on its return a sync tells it which it lost, and what it pushed meanwhile stays on its attempt refs ([runner.md](runner.md#pushes-and-fencing)). The client does not work from there. The maintainer needs it for nothing: every escalation and every steering input has a GitHub form, Decisions never wait for the maintainer, and notifications reach the phone ([releases.md](releases.md#answering-off-the-network)).
 
+## Evidence of an installed fix
+
+For a [diagnosed seter fault](issues.md#waiting-for-a-fix-to-seter), the control plane can take a list of known corrections from the operator in either mode. `SETER_FIXES` is an optional JSON array. Each entry has a unique HTTPS `link` to the fix, a short `description` safe to show in a brief, and lists of corrected executable digests in `control_plane` and `runner`. Omit a component the fix does not touch. An optional `diagnoses` list names the diagnosis attempts that reported this fault before the fix was known. A given ID may name only one fix. An optional `expected_by` is an RFC 3339 deadline for installation. An affected component may have an empty list during an expected rollout. That list matches nothing.
+
+A digest is `sha256:` followed by the 64 lowercase hexadecimal digits of the running binary's SHA-256. Each process reads its own executable at startup. The runner sends its identity in the sync's build field. If identification fails, report unknown and keep serving other work. The operator supplies the association of builds with corrections when starting the control plane. The settings and sync are the whole interface. No controller fetches a link or requires access to the operator's deployment tools.
+
 ## Store initialisation
 
 Status: proposal

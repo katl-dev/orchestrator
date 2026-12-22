@@ -16,6 +16,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 | Journey | `vm` per VM, plus `agent` | The work item's, or the gate's | Failures of one gate run, judged together |
 | Decision | `ask` | `trusted/main`, read-only | Yes, by kind |
 | Groom, triage | `ask` | `trusted/main`, read-only | Already batched |
+| Diagnosis | `ask` | `trusted/main`, read-only | No, the evidence belongs to one stop |
 
 - `agent` is a harness session doing work; `build` is CPU-heavy work of the target's checks, gates and image builds; `vm` is KVM; `ask` is a short read-only attempt of one turn that needs no work item's worktree ([agent-layer.md](agent-layer.md#asks)), in its own larger pool so decisions never wait behind implementation.
 - A slot is held only while a step that uses it runs, and a lease holds none ([Slots and leases](#slots-and-leases)). Waiting on CI, review or the queue holds nothing, so fewer slots carry today's throughput. Starting point: 4 `agent` slots across all runners.
@@ -23,7 +24,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 - An account or model with its own allowance is a quota held by the Budget controller, not a slot type.
 - Running attempts at any moment = the smallest of free slots, ready work and what the budget allows.
 
-**Leases.** The runner asks for work matching its labels and the admission rule of [Slots and leases](#slots-and-leases). The orchestrator grants an Attempt with a lease that the runner renews with each heartbeat. If renewals stop, the lease expires and the Runner controller reschedules the Attempt.
+**Leases.** The runner asks for work matching its labels and the admission rule of [Slots and leases](#slots-and-leases). The orchestrator grants an Attempt with a lease that the runner renews with each heartbeat. If renewals stop, the lease expires and the controller reschedules work within its allowance. An expired [diagnosis](issues.md#diagnosis) consumes its one grant.
 
 **Local loop.** The runner reconciles its leases against the agent processes it runs, every few seconds and on every process event:
 
@@ -465,7 +466,7 @@ Slots belong to steps, and leases belong to jobs. A lease lasts from its grant t
 | Review, re-check | Shared worktree for the head or window end | Runner | None |
 | | Review turn | Model | `agent` |
 | Journey | Boot the VMs and run the turn, as one step | Runner, then model | `vm` per VM and `agent`, together |
-| Decision, groom, triage | The call | Model | `ask` |
+| Decision, groom, triage, diagnosis | The call | Model | `ask` |
 
 A journey is one step because its agent works in the VMs the runner boots for it. As two steps, the booted VMs would hold `vm` while the turn waited for `agent`. The cost is an `agent` slot that sits idle while the VMs boot, which the per-commit image cache of [journeys.md](journeys.md) keeps short.
 
@@ -536,7 +537,7 @@ A runner that cannot start pasta in a user namespace does not advertise `agent` 
 
 ### Judging roles
 
-**Proposed.** Judging roles (the reviewers, the scout, the architecture reviewer, the re-checker and the triager), the journey runner and the `ask` calls (Decisions, grooming, triage) have the same network as authoring roles. What they lack is the harness's web search and fetch, which the agent layer leaves off at launch unless the role's template asks for them, and which its conformance check asserts ([delivery.md](delivery.md#equipped-attempts)).
+**Proposed.** Judging roles (the reviewers, the scout, the architecture reviewer, the re-checker and the triager), the journey runner and the `ask` calls (Decisions, grooming, triage, diagnosis) have the same network as authoring roles. What they lack is the harness's web search and fetch, which the agent layer leaves off at launch unless the role's template asks for them, and which its conformance check asserts ([delivery.md](delivery.md#equipped-attempts)).
 
 The reason is the harness itself: every role's harness reaches its model provider from inside the sandbox, so a judge without the network needs a filter that lets the provider through and nothing else, which is the proxy rejected above. What withholding the web tools buys is that a judge is not offered the web; it keeps the purpose of the restriction, that the check on a change has not read the page that may have steered its author. A judge can still fetch a page with a shell command. It would have to be steered into that by the change it judges, which its brief already shows it, and what it can then cause is its typed result.
 
