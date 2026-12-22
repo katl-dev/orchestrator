@@ -53,7 +53,7 @@ func prStage(o observed, act action) string {
 		return "Fixing findings"
 	case actDiagnose:
 		return "Diagnosis"
-	case actTriage, actUnblock, actAssessClosure, actApplyClosure:
+	case actTriage, actUnblock, actAssessClosure, actApplyClosure, actAssessEpicSplit:
 		return "Triage"
 	case actPlan, actPlanStop:
 		return "Planning"

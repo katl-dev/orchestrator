@@ -46,22 +46,24 @@ type issueStore struct {
 }
 
 type issueDocument struct {
-	Ingest             *ingestion                     `json:"ingest,omitempty"`
-	Push               *pendingPush                   `json:"push,omitempty"`
-	Running            []Attempt                      `json:"running,omitempty"`
-	Suspended          *suspendedJob                  `json:"suspended,omitempty"`
-	Ledger             Ledger                         `json:"ledger"`
-	LedgerDisplay      *display                       `json:"ledger_display,omitempty"`
-	Plans              []displayRecord[Plan]          `json:"plans,omitempty"`
-	Drafts             []displayRecord[attemptDrafts] `json:"drafts,omitempty"`
-	Statements         []displayRecord[Statement]     `json:"statements,omitempty"`
-	PullRequests       map[int]pullRequestRecords     `json:"pull_requests,omitempty"`
-	Blocked            *display                       `json:"blocked,omitempty"`
-	Closing            *display                       `json:"closing,omitempty"`
-	MovedRequirements  *Closing                       `json:"moved_requirements,omitempty"`
-	ClosureAssessments []displayRecord[closureResult] `json:"closure_assessments,omitempty"`
-	Duplicates         []display                      `json:"duplicates,omitempty"`
-	Filed              map[int]map[string]int         `json:"filed,omitempty"`
+	EpicSplit           *epicSplit                     `json:"epic_split,omitempty"`
+	CompletedEpicSplits []epicSplit                    `json:"completed_epic_splits,omitempty"`
+	Ingest              *ingestion                     `json:"ingest,omitempty"`
+	Push                *pendingPush                   `json:"push,omitempty"`
+	Running             []Attempt                      `json:"running,omitempty"`
+	Suspended           *suspendedJob                  `json:"suspended,omitempty"`
+	Ledger              Ledger                         `json:"ledger"`
+	LedgerDisplay       *display                       `json:"ledger_display,omitempty"`
+	Plans               []displayRecord[Plan]          `json:"plans,omitempty"`
+	Drafts              []displayRecord[attemptDrafts] `json:"drafts,omitempty"`
+	Statements          []displayRecord[Statement]     `json:"statements,omitempty"`
+	PullRequests        map[int]pullRequestRecords     `json:"pull_requests,omitempty"`
+	Blocked             *display                       `json:"blocked,omitempty"`
+	Closing             *display                       `json:"closing,omitempty"`
+	MovedRequirements   *Closing                       `json:"moved_requirements,omitempty"`
+	ClosureAssessments  []displayRecord[closureResult] `json:"closure_assessments,omitempty"`
+	Duplicates          []display                      `json:"duplicates,omitempty"`
+	Filed               map[int]map[string]int         `json:"filed,omitempty"`
 	// SpreadPaths records the original cohort of surviving candidates for
 	// each spread correction, indexed by the same source and key as Filed.
 	SpreadPaths map[int]map[string][]string `json:"spread_paths,omitempty"`
@@ -1081,7 +1083,10 @@ func pendingFiling(q querier, n int, mark *origin) (bool, error) {
 		source, key = mark.For, mark.key()
 	}
 	var pending bool
-	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM filings WHERE number = ? OR (source = ? AND key = ? AND key <> ''))", n, source, key).Scan(&pending)
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM filings WHERE number = ? OR (source = ? AND key = ? AND key <> ''))
+		OR EXISTS(SELECT 1 FROM issues WHERE json_extract(document, '$.epic_split.applying')
+			AND (json_extract(document, '$.epic_split.epic') = ?
+				OR EXISTS(SELECT 1 FROM json_each(document, '$.epic_split.numbers') WHERE value = ?)))`, n, source, key, n, n).Scan(&pending)
 	return pending, err
 }
 

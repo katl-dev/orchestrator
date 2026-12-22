@@ -372,7 +372,7 @@ func (a Attempt) class() attemptClass {
 	switch {
 	case a.Nit:
 		c.kind = kindNit
-	case !a.ClosureFor.IsZero():
+	case !a.ClosureFor.IsZero() || a.Purpose == purposeEpicSplit:
 		c.kind = kindClosureAttempt
 	case a.Role == roleKindling:
 		c.kind = kindKindling
@@ -874,7 +874,7 @@ func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 
 func (l Ledger) lastIndex() int {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if !l.Attempts[i].class().operatorStopped {
+		if !l.Attempts[i].class().operatorStopped && l.Attempts[i].Purpose != purposeEpicSplit {
 			return i
 		}
 	}

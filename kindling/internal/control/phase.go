@@ -30,6 +30,7 @@ const (
 // observed is everything kindling knows about one issue, read from GitHub
 // and the issue store on each reconcile.
 type observed struct {
+	epicSplit     *epicSplit
 	investigation *Attempt
 	suspended     *suspendedJob
 	issue         github.Issue
@@ -157,6 +158,7 @@ const (
 	actFix                           // run the fixer on a design PR head whose CI failed
 	actCloseParent                   // every sub-issue is done: close the parent
 	actAssessClosure
+	actAssessEpicSplit
 	actApplyClosure
 	actFileDrafts // the pull request merged: file its drafts, then close the issue
 	actCloseMet   // the default branch already meets the issue's Done-when
@@ -171,36 +173,37 @@ const (
 
 func (k actionKind) String() string {
 	return [actCount]string{
-		actNone:          "none",
-		actWait:          "wait",
-		actAskMerge:      "ask-merge",
-		actRecordHold:    "record-hold",
-		actEscalate:      "escalate",
-		actRelease:       "release",
-		actImplement:     "implement",
-		actOpenPR:        "open-pr",
-		actReview:        "review",
-		actRebase:        "rebase",
-		actMerge:         "merge",
-		actQueue:         "queue",
-		actPlan:          "plan",
-		actNits:          "nits",
-		actRestoreNits:   "restore-nits",
-		actRecheck:       "recheck",
-		actTriage:        "triage",
-		actUnblock:       "unblock",
-		actFix:           "fix",
-		actCloseParent:   "close-parent",
-		actAssessClosure: "assess-closure",
-		actApplyClosure:  "apply-closure",
-		actFileDrafts:    "file-drafts",
-		actCloseMet:      "close-met",
-		actGroom:         "groom",
-		actScout:         "scout",
-		actArchReview:    "arch-review",
-		actDiagnose:      "diagnose",
-		actPlanStop:      "plan-stop",
-		actJudgeRisk:     "judge-risk",
+		actNone:            "none",
+		actWait:            "wait",
+		actAskMerge:        "ask-merge",
+		actRecordHold:      "record-hold",
+		actEscalate:        "escalate",
+		actRelease:         "release",
+		actImplement:       "implement",
+		actOpenPR:          "open-pr",
+		actReview:          "review",
+		actRebase:          "rebase",
+		actMerge:           "merge",
+		actQueue:           "queue",
+		actPlan:            "plan",
+		actNits:            "nits",
+		actRestoreNits:     "restore-nits",
+		actRecheck:         "recheck",
+		actTriage:          "triage",
+		actUnblock:         "unblock",
+		actFix:             "fix",
+		actCloseParent:     "close-parent",
+		actAssessClosure:   "assess-closure",
+		actAssessEpicSplit: "assess-epic-split",
+		actApplyClosure:    "apply-closure",
+		actFileDrafts:      "file-drafts",
+		actCloseMet:        "close-met",
+		actGroom:           "groom",
+		actScout:           "scout",
+		actArchReview:      "arch-review",
+		actDiagnose:        "diagnose",
+		actPlanStop:        "plan-stop",
+		actJudgeRisk:       "judge-risk",
 	}[k]
 }
 
@@ -342,6 +345,10 @@ func deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
 	case o.pr != nil && o.pr.Merged && o.filingRefused():
 		return action{kind: actNone, reason: "filing refused after release: " + o.ledger.last().Detail}
+	case o.epicSplit != nil && o.epicSplit.Refusals >= 2 && o.ledger.last() != nil && o.ledger.last().Outcome == outcomeFilingRefused:
+		return action{kind: actNone, reason: "epic split filing refused after release: " + o.ledger.last().Detail}
+	case o.epicSplit != nil && o.epicSplit.Groups == nil && o.epicSplit.Failure == "":
+		return action{kind: actAssessEpicSplit, reason: "group a full epic"}
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	// An issue that is not an epic is worked whether or not it has sub-issues.
 	case isParent(o.issue):

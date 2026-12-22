@@ -201,6 +201,20 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	defer func() {
 		var rejected refusal
 		if errors.As(resultErr, &rejected) {
+			if home > 0 {
+				if _, err := s.store.update(home, func(d *issueDocument) bool {
+					if p := d.EpicSplit; p != nil && p.Source == source && p.Batch == registration.key {
+						p.Refused = true
+						p.Refusals++
+						p.LastRefusal = rejected.Error()
+						return true
+					}
+					return false
+				}); err != nil {
+					resultErr = err
+					return
+				}
+			}
 			if err := s.store.refuseFiling(registration); err != nil {
 				resultErr = err
 			}
@@ -208,6 +222,24 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	}()
 	if len(drafts) == 0 && len(hooks) == 0 {
 		return nil, nil
+	}
+	var saved *epicSplit
+	if home > 0 {
+		doc, err := s.store.load(home)
+		if err != nil {
+			return nil, err
+		}
+		if doc.EpicSplit != nil && doc.EpicSplit.Source == source && doc.EpicSplit.Batch == registration.key {
+			saved = doc.EpicSplit
+		} else {
+			for i := len(doc.CompletedEpicSplits) - 1; i >= 0; i-- {
+				p := &doc.CompletedEpicSplits[i]
+				if p.Source == source && p.Batch == registration.key && !p.Refused {
+					saved = p
+					break
+				}
+			}
+		}
 	}
 	var hook filingHooks
 	if len(hooks) > 0 {
@@ -299,6 +331,12 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	}
 	// Resolve matches before writing anything. A new parent's temporary
 	// negative number cannot match any existing issue or its parent.
+	savedPlacements := map[string]epicPlacement{}
+	if saved != nil {
+		for _, p := range saved.Placements {
+			savedPlacements[p.Key] = p
+		}
+	}
 	for k, d := range drafts {
 		switch {
 		case d.Parent != 0:
@@ -309,6 +347,33 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			resolved[k] = &p
 		default:
 			resolved[k] = defaultParent
+		}
+		if saved != nil {
+			placement, ok := savedPlacements[d.originKey()]
+			if !ok || len(savedPlacements) != len(drafts) {
+				return nil, refusal("The pending epic split's batch changed.")
+			}
+			resolved[k] = nil
+			if placement.Parent != 0 {
+				p, err := s.gh.Issue(ctx, placement.Parent)
+				if err != nil {
+					return nil, err
+				}
+				resolved[k] = &p
+			}
+			i, err := s.gh.Issue(ctx, placement.Child)
+			if err != nil {
+				return nil, err
+			}
+			stood[k] = standing{Issue: i, Matched: placement.Matched}
+			if !placement.Matched {
+				endpoints = append(endpoints, filingEndpoint{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic})
+			}
+			if resolved[k] != nil {
+				endpoints = append(endpoints, filingEndpoint{number: placement.Parent, epic: isEpic(*resolved[k])})
+				destinations[placement.Parent] = true
+			}
+			continue
 		}
 		parent := 0
 		if resolved[k] != nil {
@@ -363,6 +428,22 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		endpoints = append(endpoints, filingEndpoint{key: d.originKey(), epic: d.Kind == draftEpic})
 	}
 
+	if saved != nil {
+		// Restore closure registrations even if a hold released the original
+		// batch's endpoints. Completed groups are recovered by their bindings.
+		doc, err := s.store.load(home)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range doc.CompletedEpicSplits {
+			if p.Source != source || p.Batch != registration.key || p.Refused {
+				continue
+			}
+			for key, n := range p.Numbers {
+				endpoints = append(endpoints, filingEndpoint{key: p.groupKey(key), number: n, epic: true})
+			}
+		}
+	}
 	if err := s.store.registerFiling(registration, endpoints); err != nil {
 		return nil, err
 	}
@@ -388,7 +469,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 	}
 	for k, d := range drafts {
-		if d.ParentDraft != 0 {
+		if saved == nil && d.ParentDraft != 0 {
 			p := stood[d.ParentDraft-1].Issue
 			resolved[k] = &p
 		}
@@ -444,7 +525,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		return nil, err
 	}
 
-	if err := s.putUnderParents(ctx, stood, resolved, known); err != nil {
+	if err := s.putUnderParents(ctx, registration, drafts, stood, resolved); err != nil {
 		return nil, err
 	}
 	if err := s.linkDrafts(ctx, drafts, stood, external); err != nil {
@@ -771,35 +852,167 @@ func (s *Kindling) draftPriority(d draft) priority {
 // the draft resolved to, and reads each one it added back. An issue that
 // already has a parent keeps it, since someone placed it there, and a matched
 // issue is not changed.
-func (s *Kindling) putUnderParents(ctx context.Context, stood []standing, resolved []*github.Issue, known map[int]github.Issue) error {
-	type placement struct{ child, parent int }
-	var added []placement
-	for k, st := range stood {
-		parent := resolved[k]
-		if st.Matched || parent == nil || parent.Number == st.Issue.Number {
-			continue
-		}
-		// An issue the pass created is not in known, and has no parent yet. A
-		// repeat finds the parent GitHub already records and adds nothing.
-		if listed, ok := known[st.Issue.Number]; ok && s.gh.ParentOf(listed) != 0 {
-			continue
-		}
-		if err := s.gh.AddSubIssue(ctx, parent.Number, st.Issue.ID); err != nil {
-			return err
-		}
-		added = append(added, placement{st.Issue.Number, parent.Number})
+func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, drafts []draft, stood []standing, resolved []*github.Issue) error {
+	s.placementMu.Lock()
+	defer s.placementMu.Unlock()
+	splits, err := s.store.epicSplits()
+	if err != nil {
+		return err
 	}
-	// An accepted write is not proof of a parent.
-	for _, p := range added {
-		i, err := s.gh.Issue(ctx, p.child)
+	active := splits[batch.home]
+	if active != nil {
+		if active.Source != batch.source || active.Batch != batch.key {
+			if active.Applying || !active.Refused {
+				return refusal("An interrupted epic split belongs to another filing.")
+			}
+			if err := s.store.edit(batch.home, func(d *issueDocument) {
+				d.CompletedEpicSplits = append(d.CompletedEpicSplits, *d.EpicSplit)
+				d.EpicSplit = nil
+			}); err != nil {
+				return err
+			}
+			active = nil
+			delete(splits, batch.home)
+		}
+	}
+
+	// Complete all placements at one epic before reserving another.
+	var order []int
+	parents := map[int][]int{}
+	var parentOrder []int
+	for k, parent := range resolved {
+		if parent == nil || stood[k].Matched || parent.Number == stood[k].Issue.Number {
+			continue
+		}
+		if _, exists := parents[parent.Number]; !exists {
+			parentOrder = append(parentOrder, parent.Number)
+		}
+		parents[parent.Number] = append(parents[parent.Number], k)
+	}
+	if active != nil {
+		// Settle the exact interrupted placement first, even if another child
+		// of this batch was moved or detached while the decision ran.
+		var remaining []int
+		for _, k := range parents[active.Epic] {
+			if drafts[k].originKey() == active.Key {
+				order = append(order, k)
+			} else {
+				remaining = append(remaining, k)
+			}
+		}
+		if len(order) == 0 {
+			return refusal("The interrupted epic split's pending placement changed.")
+		}
+		order = append(order, remaining...)
+	}
+	for _, parent := range parentOrder {
+		if active == nil || parent != active.Epic {
+			order = append(order, parents[parent]...)
+		}
+	}
+	for _, k := range order {
+		st, parent := stood[k], resolved[k]
+		pending := active != nil && active.Key == drafts[k].originKey()
+		child, err := s.gh.Issue(ctx, st.Issue.Number)
 		if err != nil {
 			return err
 		}
-		if got := s.gh.ParentOf(i); got != p.parent {
-			return fmt.Errorf("#%d is not yet recorded as a sub-issue of #%d", p.child, p.parent)
+		unattached := s.gh.ParentOf(child) == 0 && child.ParentURL == ""
+		if unattached || pending && active.Applying {
+			for home, split := range splits {
+				if split.Epic == parent.Number && home != batch.home && (!split.Refused || split.Applying) {
+					return errEpicSplitPending
+				}
+			}
+		}
+		if pending && (active.Applying || unattached) {
+			if err := s.applyEpicSplit(ctx, batch, active); err != nil {
+				return err
+			}
+			child, err = s.gh.Issue(ctx, child.Number)
+			if err != nil {
+				return err
+			}
+			unattached = s.gh.ParentOf(child) == 0 && child.ParentURL == ""
+		}
+		if unattached {
+			members, err := s.tryParentPlacement(ctx, child, parent.Number)
+			if err != nil {
+				return err
+			}
+			if members != nil {
+				if pending {
+					return refusal("The epic is still full after its recorded split.")
+				}
+				return s.requestEpicSplit(ctx, batch, drafts, stood, resolved, k, parent.Number, members)
+			}
+		}
+		if pending {
+			if err := s.store.edit(batch.home, func(d *issueDocument) {
+				d.EpicSplit.Refused = false
+				d.CompletedEpicSplits = append(d.CompletedEpicSplits, *d.EpicSplit)
+				d.EpicSplit = nil
+			}); err != nil {
+				return err
+			}
+			delete(splits, batch.home)
+			active = nil
 		}
 	}
 	return nil
+}
+
+// tryParentPlacement returns the complete membership when a new child will
+// not fit, including when a competing write takes the last place. An attached
+// child takes no place. The caller has just read its parent.
+func (s *Kindling) tryParentPlacement(ctx context.Context, child github.Issue, parent int) ([]github.Issue, error) {
+	if members, err := s.parentCapacity(ctx, child, parent); err != nil || members != nil {
+		return members, err
+	}
+	// The fresh parent observation detects a repeat.
+	writeErr := s.gh.AddSubIssue(ctx, parent, child.ID)
+	if writeErr != nil && !github.IsRefused(writeErr) {
+		return nil, writeErr
+	}
+	child, err := s.gh.Issue(ctx, child.Number)
+	if err != nil {
+		return nil, err
+	}
+	if s.gh.ParentOf(child) == parent {
+		return nil, nil
+	}
+	if writeErr == nil {
+		return nil, fmt.Errorf("#%d is not yet recorded as a sub-issue of #%d", child.Number, parent)
+	}
+	if s.gh.ParentOf(child) != 0 || child.ParentURL != "" {
+		return nil, nil
+	}
+	members, err := s.parentCapacity(ctx, child, parent)
+	if err != nil || members != nil {
+		return members, err
+	}
+	return nil, refusal(fmt.Sprintf("GitHub refused placing #%d under #%d: %v", child.Number, parent, writeErr))
+}
+
+// parentCapacity counts every direct relation, with a stale parent read
+// distinguished from a child that requires a new place.
+func (s *Kindling) parentCapacity(ctx context.Context, child github.Issue, parent int) ([]github.Issue, error) {
+	members, err := s.gh.SubIssues(ctx, parent)
+	if err != nil {
+		return nil, err
+	}
+	var refs []issues.IssueRef
+	for _, member := range members {
+		refs = append(refs, s.issueRef(member))
+	}
+	settled, fits := issues.RelationCapacity(refs, s.issueRef(child))
+	if settled {
+		return nil, fmt.Errorf("#%d is listed under #%d but its parent is not yet visible", child.Number, parent)
+	}
+	if !fits {
+		return members, nil
+	}
+	return nil, nil
 }
 
 // link records that waiting is blocked by blocker.
@@ -933,21 +1146,22 @@ func (s *Kindling) checkLink(ctx context.Context, l link, prior map[int64][]gith
 	return true, nil
 }
 
+func (s *Kindling) issueRef(i github.Issue) issues.IssueRef {
+	return issues.IssueRef{Number: i.Number, Repository: s.gh.RepositoryOf(i)}
+}
+
 // linkCapacity counts the full relation, including closed blockers and earlier
 // additions that may be absent from the live read. A visible addition counts
 // only once.
 func (s *Kindling) linkCapacity(l link, blockers, prior []github.Issue) (bool, error) {
-	ref := func(i github.Issue) issues.IssueRef {
-		return issues.IssueRef{Number: i.Number, Repository: s.gh.RepositoryOf(i)}
-	}
 	var relations []issues.IssueRef
 	for _, b := range slices.Concat(blockers, prior) {
-		r := ref(b)
+		r := s.issueRef(b)
 		if !slices.Contains(relations, r) {
 			relations = append(relations, r)
 		}
 	}
-	settled, fits := issues.RelationCapacity(relations, ref(l.blocker))
+	settled, fits := issues.RelationCapacity(relations, s.issueRef(l.blocker))
 	if !fits {
 		return false, refusal(fmt.Sprintf("#%d cannot be recorded as blocked by #%d: %d blockers, limit %d",
 			l.waiting.Number, l.blocker.Number, len(relations), issues.RelationLimit))

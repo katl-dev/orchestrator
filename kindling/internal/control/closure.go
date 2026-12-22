@@ -85,7 +85,7 @@ func closureScope(i github.Issue) string {
 // A released hold can resume a transfer only when its original ledger
 // entries still exist. The body marker contributes scheduling, not authority.
 func (o observed) pendingClosure() (decision, assessment *Attempt) {
-	attempts := o.ledger.Attempts
+	attempts := slices.DeleteFunc(slices.Clone(o.ledger.Attempts), func(a Attempt) bool { return a.Purpose == purposeEpicSplit })
 	end := len(attempts)
 	for end >= 3 && attempts[end-1].Outcome == outcomeReleased && attempts[end-2].Outcome == outcomeEscalated {
 		end -= 2
@@ -261,6 +261,15 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 	var rejected refusal
 	err := s.transferClosure(ctx, o, decision, assessment)
 	if errors.As(err, &rejected) {
+		doc, err := s.store.load(o.issue.Number)
+		if err != nil {
+			return err
+		}
+		if p := doc.EpicSplit; p != nil && p.Source == o.issue.Number && p.Refusals >= 2 {
+			return s.appendAttempt(ctx, o.issue.Number, Attempt{
+				Role: roleKindling, Outcome: outcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
+			})
+		}
 		return s.handOver(ctx, o, fixedStatement(causeTriage, rejected.Error()))
 	}
 	return err

@@ -64,6 +64,7 @@ type Kindling struct {
 	drained   chan struct{} // closed by Drain
 	stop      chan struct{} // closed by Stop
 
+	placementMu    sync.Mutex // serializes placement and split requests
 	issueStatusMu  sync.Mutex
 	issueStatusIDs map[status]string // cached once available, guarded by issueStatusMu
 
