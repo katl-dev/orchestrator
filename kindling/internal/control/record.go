@@ -1180,6 +1180,23 @@ func (l Ledger) fixerFailed(head string) bool {
 	return false
 }
 
+// failedRebaseRepair finds the failed fixer recorded in the same delivery
+// batch as a rebase. The delivery names the pushed head, which may differ
+// from the fixer's starting head. Deferrals must preserve this evidence.
+func (l Ledger) failedRebaseRepair(head string) *Attempt {
+	attempts := l.sinceRelease()
+	for i := len(attempts) - 2; i >= 0; i-- {
+		delivery, fixer := attempts[i], &attempts[i+1]
+		if delivery.Head == head && delivery.rewrote() &&
+			(delivery.Role == roleKindling && delivery.Outcome == outcomeRebased ||
+				delivery.Role == config.RoleResolver && delivery.Outcome == outcomeDone) &&
+			fixer.Role == config.RoleFixer && fixer.class().is(kindMechanical) && fixer.Outcome != outcomeDone {
+			return fixer
+		}
+	}
+	return nil
+}
+
 // resolverGaveUp reports whether the resolver tried to rebase head and did not
 // produce a head that passed the checks.
 func (l Ledger) resolverGaveUp(head string) bool {

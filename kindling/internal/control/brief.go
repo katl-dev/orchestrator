@@ -163,13 +163,16 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 			b.WriteString("\nThe review's comments on lines of the diff are not shown here. Read them with the tracker's `read_issue` tool, passing `reviews`.\n")
 		}
 	}
-	if len(fix.ci) > 0 {
+	if len(fix.ci) > 0 || fix.repair != nil {
 		b.WriteString("\n## CI failures\n")
 		if fix.group {
 			b.WriteString("\n" + mergeGroupEvidence + "\n")
 		}
 		for _, job := range fix.ci {
 			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
+		}
+		if r := fix.repair; r != nil {
+			fmt.Fprintf(b, "\nKindling rebased this head onto the default branch and ran the checks. The fixer's repair ended %s: %s. Its edits were discarded and the rebase was pushed as it was.\n", r.Outcome, neutralise(r.Detail))
 		}
 	}
 	if fix.review != nil {

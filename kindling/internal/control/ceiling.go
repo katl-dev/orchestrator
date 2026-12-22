@@ -180,7 +180,7 @@ func ceilingAction(o observed, act action) action {
 			return ceilingHold(o, "The replacement step failed.")
 		}
 		if finished {
-			if act.kind == actTriage || act.kind == actPlanStop || act.kind == actPlan && fault.CeilingDiagnosis.Role == config.RolePlanner || act.kind == actReview && o.rereview {
+			if act.kind == actTriage || act.kind == actPlanStop || act.kind == actPlan && o.faultRole(*fault.CeilingDiagnosis) == config.RolePlanner || act.kind == actReview && o.rereview {
 				return ceilingHold(o, "The replacement step has already been granted.")
 			}
 			return act
@@ -206,7 +206,8 @@ func ceilingAction(o observed, act action) action {
 		if act.kind == actWait {
 			return act
 		}
-		if recoveryRole(o, act) == f.Role && f.Role != "" && (!started || f.Role == config.RoleReviewer && act.kind == actReview) {
+		role := o.faultRole(*f)
+		if recoveryRole(o, act) == role && role != "" && (!started || role == config.RoleReviewer && act.kind == actReview) {
 			act.recovery = true
 			return act
 		}
@@ -293,8 +294,10 @@ func (o observed) legacyCeilingFault() (*Attempt, *ceilingDiagnosis) {
 	if fault.Role == "" || fault.Stop.IsZero() {
 		return nil, nil
 	}
-	// The deferral has to be on the head that was stopped.
-	if fault.Head != "" && !slices.ContainsFunc(before.sinceRelease(), func(a Attempt) bool {
+	// The deferral has to be on the head that was stopped. A failed rebase
+	// repair may name its starting head, so its delivery establishes the
+	// connection when faultRole maps it to the author.
+	if fault.Head != "" && stop.faultRole(*fault) == fault.Role && !slices.ContainsFunc(before.sinceRelease(), func(a Attempt) bool {
 		return a.Started.Equal(fault.Stop) && (a.Head == fault.Head || a.From == fault.Head)
 	}) {
 		return nil, nil
@@ -371,10 +374,22 @@ func (d *ceilingDiagnosis) includeReview(l Ledger) {
 	}
 }
 
-func (l Ledger) replacesRole(role string) bool {
-	fault, grants := l.ceilingFault()
+// faultRole maps a diagnosed failed rebase fixer to the author who must
+// repair the delivered head. Other fixer faults retain their original role.
+func (o observed) faultRole(f ceilingDiagnosis) string {
+	if f.Role == config.RoleFixer && !o.design() {
+		if r := o.ledger.failedRebaseRepair(f.Head); r != nil &&
+			(r.Started.Equal(f.Stop) || slices.ContainsFunc(f.Affected, r.Started.Equal)) {
+			return o.authorRole()
+		}
+	}
+	return f.Role
+}
+
+func (o observed) replacesRole(role string) bool {
+	fault, grants := o.ledger.ceilingFault()
 	started, _, _ := recoveryResult(grants)
-	return fault != nil && !started && fault.CeilingDiagnosis.Role == role
+	return fault != nil && !started && o.faultRole(*fault.CeilingDiagnosis) == role
 }
 
 // A suspended ordinary step was already granted below the ceiling. Finish

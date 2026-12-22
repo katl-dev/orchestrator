@@ -391,8 +391,155 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			if allowance := d.Ledger.attemptAllowance(tc.role, limit, nil); allowance != limit {
 				t.Fatalf("allowance = %d, want %d", allowance, limit)
 			}
-			if d.Ledger.replacesRole(tc.role) {
+			if (observed{ledger: d.Ledger}).replacesRole(tc.role) {
 				t.Fatal("replacement bypass is still available")
+			}
+		})
+	}
+}
+
+// Reject replacing an unrelated fixer, buying a second author grant after a
+// failed replacement, or bypassing checks and review after a successful one.
+func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
+	handover := templated(t, implementerResult{Status: outcomeStopped, Need: Need{
+		Kind: needHandover, Summary: "The attempt failed", What: "Tried to repair the change",
+		Why: "The work still fails", State: "The change is incomplete", Suggest: "retry",
+	}})
+	for _, mode := range []string{"legacy", "legacy amended head", "stopping attempt", "affected attempt", "unrelated fixer", "failed replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			result := replanDelivery
+			if mode == "failed replacement" {
+				result = handover
+			}
+			f, h := replanFixture(t, []string{result}, ": > repaired")
+			f.s.config().Limits = spendLimits()
+			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+			f.s.config().Self.Sources = []string{"kindling/"}
+			f.s.config().Self.Rebuild = []string{"rebuild"}
+			for name, model := range f.s.config().Models {
+				model.Price.Input = 1e5
+				f.s.config().Models[name] = model
+			}
+			old := f.seedReplan(outcomeApprove, Attempt{})
+			head := f.repo.commit(branchName(7), map[string]string{"base.txt": "rebased\n"}, "Rebase")
+			f.edit(func(st *ghState) {
+				st.Behind, st.CIConclusion = 1, "failure"
+				st.MainSHA, st.MainLog = head, "integration mismatch"
+				st.MainJobs = []github.Job{{ID: 42, Name: "Integration", Status: "completed", Conclusion: "failure"}}
+			})
+			at := time.Now().Add(-time.Hour)
+			attempts := []Attempt{planned()}
+			limit := f.s.config().Limits.Attempts
+			for range limit {
+				attempts = append(attempts, doneRow(config.RoleImplementer, withHead(old), withStarted(at), withCost(2)))
+				at = at.Add(time.Second)
+			}
+			unrelated := at
+			attempts = append(attempts, endedRow(config.RoleFixer, outcomeChecksFailed, withFrom("other-head"), withStarted(unrelated), withCost(1)))
+			at = at.Add(time.Second)
+			attempts = append(attempts, rebasedRow(old, head, withStarted(at)))
+			at = at.Add(time.Second)
+			stop := at
+			from := head
+			if mode == "legacy amended head" {
+				from = "head-before-amend"
+			}
+			attempts = append(attempts, endedRow(config.RoleFixer, outcomeChecksFailed, withFrom(from), withStarted(stop), withCost(1), withDetail("mechanical repair failed")))
+			at = at.Add(time.Second)
+			diagnosis := &ceilingDiagnosis{
+				Role: config.RoleFixer, Head: head, Stop: stop,
+				Blocked: "Repeated rebase repairs", Cause: "Correct the repair handover",
+			}
+			if mode == "affected attempt" || mode == "unrelated fixer" {
+				diagnosis.Stop = unrelated
+				if mode == "affected attempt" {
+					diagnosis.Affected = []time.Time{stop}
+				}
+			}
+			diagnoser := Attempt{
+				Role: config.RoleDiagnoser, Outcome: outcomeDone, Started: at, Cost: 1,
+				Purpose: purposeCeilingDiagnosis, CeilingDiagnosis: diagnosis,
+				Statement: &Statement{Cause: causeBudget, Blocks: diagnosis.Blocked},
+				Triage:    &Triage{Action: triageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
+			}
+			deferral := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis}
+			if mode == "legacy" || mode == "legacy amended head" {
+				diagnoser.Purpose, diagnoser.CeilingDiagnosis, deferral.CeilingDiagnosis = "", nil, nil
+			}
+			f.record(append(attempts, diagnoser, deferral)...)
+			before := float64(2*limit + 3)
+			prior := f.document()
+			f.add(github.Issue{Number: 41, Title: "Correct the repair handover", Labels: []github.Label{{Name: "bug"}}})
+			build := f.repo.run(f.repo.origin, "rev-parse", "main")
+			f.s.setBuildCommit(build)
+			f.replanStep(actWait)
+			f.restartReplan()
+			f.s.setBuildCommit(build)
+			installed := mergeCeilingFix(f, "legacy")
+			if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+				t.Fatalf("before installation: %+v", next)
+			}
+			f.restartReplan()
+			f.s.setBuildCommit(installed)
+			if spend := f.document().recordedSpend(); spend != before {
+				t.Fatalf("spend before replacement = %f, want %f", spend, before)
+			}
+			next := f.next()
+			if mode == "unrelated fixer" {
+				if next.kind != actEscalate || !strings.Contains(next.reason, "does not explain the next step") || len(h.specs) != 0 {
+					t.Fatalf("unrelated fault: %+v, calls %d", next, len(h.specs))
+				}
+				f.replanStep(actEscalate)
+				assertHeld(t, f)
+				return
+			}
+			if next.kind != actImplement || !next.recovery || next.fix.repair == nil {
+				t.Fatalf("next = %+v, want the replacement author", next)
+			}
+			f.replanStep(actImplement)
+			f.restartReplan()
+			f.s.setBuildCommit(installed)
+			d := f.document()
+			replacements := 0
+			var replacementCost float64
+			for _, a := range d.Ledger.Attempts {
+				if a.Role == config.RoleImplementer && a.Purpose == purposeCeilingRecovery {
+					replacements++
+					replacementCost += a.Cost
+				}
+			}
+			if replacements != 1 || len(h.specs) != 1 || replacementCost <= 0 || d.recordedSpend() != before+replacementCost ||
+				d.Ledger.spentAttempts(config.RoleImplementer) != limit ||
+				!reflect.DeepEqual(d.Ledger.Attempts[:len(attempts)], prior.Ledger.Attempts[:len(attempts)]) ||
+				!reflect.DeepEqual(d.latestPlan(), prior.latestPlan()) {
+				t.Fatalf("replacement calls %d, spend %f, ledger %q", len(h.specs), d.recordedSpend(), f.outcomes())
+			}
+			briefHas(t, h.specs[0].Brief, []string{"Integration: failure", "integration mismatch", "mechanical repair failed"}, nil)
+			if mode == "failed replacement" {
+				if next := f.next(); next.kind != actEscalate || !strings.Contains(next.reason, "The replacement step failed.") {
+					t.Fatalf("failed replacement: %+v", next)
+				}
+				f.replanStep(actEscalate)
+				f.restartReplan()
+				f.s.setBuildCommit(installed)
+				f.must()
+				f.s.jobs.Wait()
+				assertHeld(t, f)
+				if len(h.specs) != 1 {
+					t.Fatal("restart granted another replacement")
+				}
+				return
+			}
+			if pr := f.state().PR; pr.Number != 70 || pr.State != "open" || merged(f.state()) {
+				t.Fatalf("replacement changed PR disposition: %+v", pr)
+			}
+			f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
+			if next := f.next(); next.kind != actWait || next.waitStage != "Running CI" {
+				t.Fatalf("replacement bypassed CI: %+v", next)
+			}
+			f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
+			if next := f.next(); next.kind != actReview || next.recovery {
+				t.Fatalf("replacement bypassed normal review: %+v", next)
 			}
 		})
 	}

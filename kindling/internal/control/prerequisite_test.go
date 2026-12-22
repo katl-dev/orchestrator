@@ -706,6 +706,10 @@ func TestRebaseFixerPrerequisiteLinksAreBounded(t *testing.T) {
 		f.replanStep(actWait)
 		f.edit(func(st *ghState) { st.update(30+i, func(i *github.Issue) { i.State = "closed" }) })
 		f.restartReplan()
+		requireNext(t, f, actImplement)
+		// Each new author head can need its own rebase repair. The limit
+		// on mechanical links must still hold across those deliveries.
+		f.repo.commit(branchName(7), map[string]string{"author.txt": fmt.Sprintf("repair %d\n", i)}, "author repair")
 	}
 	f.edit(func(st *ghState) { st.Behind = 0 })
 	requireNext(t, f, actImplement)

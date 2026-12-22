@@ -8,7 +8,52 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// A failed mechanical repair is pushed, and another advance of main must
+// send that head to the author even after restarting the controller.
+func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
+	f, h := replanFixture(t, []string{`{"status":"done","commit_subject":"Repair"}`, replanDelivery},
+		": > partial-repair", ": > repaired")
+	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
+	old := f.approvedPR(write(t, "a.txt"))
+	f.repo.commit("main", map[string]string{"other.txt": "main\n"}, "move base")
+	f.edit(func(st *ghState) {
+		st.Behind, st.CIConclusion = 1, "failure"
+	})
+	f.replanStep(actRebase)
+
+	head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+	fixer := f.lastAttempt(config.RoleFixer)
+	if head == old || fixer.Outcome != outcomeChecksFailed || len(h.specs) != 1 {
+		t.Fatalf("head %s, fixer %+v, calls %d", head, fixer, len(h.specs))
+	}
+	if got := f.repo.run(f.repo.origin, "ls-tree", "--name-only", head); strings.Contains(got, "partial-repair") {
+		t.Fatalf("pushed discarded edits: %s", got)
+	}
+	f.edit(func(st *ghState) {
+		st.Behind = 0
+		st.MainSHA, st.MainLog = head, "integration mismatch"
+		st.MainJobs = []github.Job{{ID: 42, Name: "Integration", Status: "completed", Conclusion: "failure"}}
+	})
+	if next := f.next(); next.kind != actImplement || next.fix.head != head || len(next.fix.ci) != 1 {
+		t.Fatalf("next = %+v, want CI repair on delivered head", next)
+	}
+	f.repo.commit("main", map[string]string{"another.txt": "main again\n"}, "move base again")
+	f.edit(func(st *ghState) { st.Behind = 1 })
+	f.restartReplan()
+	f.replanStep(actImplement)
+	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != outcomeDone {
+		t.Fatalf("calls %d, ledger %q, want one fixer and one successful author", len(h.specs), f.outcomes())
+	}
+	briefHas(t, h.specs[1].Brief, []string{
+		"Integration: failure", "integration mismatch",
+		"The fixer's repair ended " + fixer.Outcome + ": " + fixer.Detail, "Its edits were discarded",
+	}, nil)
+}
 
 // A fix can change the shell after the first refresh. Checking with the old
 // shell, or selecting the new shell without preparing it, both fail here.
