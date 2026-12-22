@@ -1670,3 +1670,162 @@ func TestFilingReleasesRegistrationOnRefusedRetry(t *testing.T) {
 		}
 	}
 }
+
+// fillBlockers reproduces the relation in issue 1133, with 83 closed blockers
+// and the requested number of open blockers. The links survive closure.
+func (f *fixture) fillBlockers(waiting, open int) {
+	f.t.Helper()
+	f.edit(func(st *ghState) {
+		if st.Edges == nil {
+			st.Edges = map[int][]int{}
+		}
+		if st.Others == nil {
+			st.Others = map[int]otherIssue{}
+		}
+		for k := range 83 + open {
+			n := 200 + k
+			state := "closed"
+			if k >= 83 {
+				state = "open"
+			}
+			st.Others[n] = otherIssue{Issue: github.Issue{Number: n, ID: int64(n) * 1000, State: state, Title: fmt.Sprintf("Blocker %d", n)}}
+			st.Edges[waiting] = append(st.Edges[waiting], n)
+		}
+	})
+}
+
+// Reject counting only open blockers, double-counting visible batch additions,
+// or allowing two pending additions to consume the same final place.
+func TestDependencyCapacity(t *testing.T) {
+	for _, mode := range []string{"sequential", "batch", "hidden"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFiling(t)
+			f.fillBlockers(7, 16)
+			f.add(github.Issue{Number: 30})
+			f.add(github.Issue{Number: 31})
+			st := f.state()
+			a, b := link{st.Issue, st.view(30)}, link{st.Issue, st.view(31)}
+			ctx := context.Background()
+			switch mode {
+			case "batch":
+				err := f.s.addLinks(ctx, []link{a, a, b}, nil)
+				if !isRefusal(err) || !strings.Contains(err.Error(), "#31: 100 blockers, limit 100") || f.writes(postPrerequisite) != 0 {
+					t.Fatalf("overfull batch: %v, writes %v", err, f.state().Writes)
+				}
+			case "hidden":
+				f.edit(func(st *ghState) { st.HideEdges = 7 })
+				err := f.s.applyLinks(ctx, []link{a, b})
+				if !isRefusal(err) || !strings.Contains(err.Error(), "#31: 100 blockers, limit 100") || f.writes(postPrerequisite) != 1 {
+					t.Fatalf("hidden addition: %v, writes %v", err, f.state().Writes)
+				}
+			case "sequential":
+				if err := f.s.applyLinks(ctx, []link{a, a}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.s.addLinks(ctx, []link{a}, nil); err != nil {
+					t.Fatal(err)
+				}
+				err := f.s.addLinks(ctx, []link{b}, nil)
+				if !isRefusal(err) || !strings.Contains(err.Error(), "#7 cannot be recorded as blocked by #31: 100 blockers, limit 100") ||
+					f.writes(postPrerequisite) != 1 || len(f.state().Edges[7]) != 100 {
+					t.Fatalf("missing 101st: %v, writes %v", err, f.state().Writes)
+				}
+			}
+			for _, w := range f.state().Writes {
+				if strings.HasPrefix(w, "DELETE ") {
+					t.Fatalf("capacity caused deletion: %s", w)
+				}
+			}
+		})
+	}
+}
+
+// Reject treating every 422 as capacity, retrying a visible racing write,
+// or returning an unrelated permanent refusal as a transient failure.
+func TestDependencyWriteRefusal(t *testing.T) {
+	for _, mode := range []string{"visible", "capacity race", "unrelated"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFiling(t)
+			f.fillBlockers(7, 16)
+			f.add(github.Issue{Number: 30})
+			f.add(github.Issue{Number: 31})
+			f.edit(func(st *ghState) {
+				st.RefuseLink, st.LinkVisibleOnRefusal = postPrerequisite, mode == "visible"
+				if mode == "capacity race" {
+					st.BlockerOnRefusal = 31
+				}
+			})
+			st := f.state()
+			err := f.s.applyLinks(context.Background(), []link{{st.Issue, st.view(30)}})
+			switch mode {
+			case "visible":
+				if err != nil || len(f.state().Edges[7]) != 100 {
+					t.Fatalf("visible refused link: %v", err)
+				}
+			case "capacity race":
+				if !isRefusal(err) || !strings.Contains(err.Error(), "#30: 100 blockers, limit 100") {
+					t.Fatalf("capacity race: %v", err)
+				}
+			case "unrelated":
+				if !isRefusal(err) || !strings.Contains(err.Error(), "injected dependency validation refusal") || !strings.Contains(err.Error(), "99 blockers, limit 100") {
+					t.Fatalf("unrelated refusal: %v", err)
+				}
+			}
+			if f.writes(postPrerequisite) != 1 {
+				t.Fatalf("dependency POSTs: %v", f.state().Writes)
+			}
+		})
+	}
+}
+
+// Reject repeatedly raising a filing hold after its release or closing a
+// merged source without its required dependency.
+func TestMergedDependencyRefusalSettles(t *testing.T) {
+	for _, mode := range []string{"capacity", "422", "repaired"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFiling(t, "kind/design")
+			a := designDone("h1")
+			a.Started = time.Now()
+			mergedDesign(f, a)
+			f.add(github.Issue{Number: 10, Title: "Waiting issue"})
+			d := leaseDraft()
+			d.Blocks = []int{10}
+			f.postDrafts(a.Started, d)
+			const write = "POST issues/10/dependencies/blocked_by"
+			if mode == "422" {
+				f.fillBlockers(10, 16)
+				f.edit(func(st *ghState) { st.RefuseLink = write })
+			} else {
+				f.fillBlockers(10, 17)
+			}
+			f.must()
+			assertHeld(t, f)
+			f.removeLabel(labelActionNeeded)
+			if mode == "repaired" {
+				f.edit(func(st *ghState) { st.Edges[10] = st.Edges[10][:99] })
+			}
+			f.must() // records release
+			f.reopenStore()
+			f.must() // revalidates the filing
+			f.reopenStore()
+			f.must()
+			f.must()
+			if mode == "repaired" {
+				if f.state().Issue.State != "closed" || f.writes(write) != 1 {
+					t.Fatalf("repaired filing: %v", f.state().Writes)
+				}
+				return
+			}
+			want := 0
+			if mode == "422" {
+				want = 2 // initial refusal and explicit release's single retry
+			}
+			last := f.document().Ledger.last()
+			if last.Outcome != outcomeFilingRefused || len(f.statements()) != 1 || f.writes(write) != want ||
+				f.state().Issue.State != "open" || f.writes("POST issues") != 1 {
+				t.Fatalf("unsettled refusal: %+v, writes %v", last, f.state().Writes)
+			}
+			assertNotHeld(t, f)
+		})
+	}
+}

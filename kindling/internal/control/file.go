@@ -125,6 +125,19 @@ type refusal string
 
 func (r refusal) Error() string { return string(r) }
 
+// mergedFilingRefusal uses the ordinary hold path once. After its release a
+// second refusal records the terminal outcome for this merged head, leaving
+// the source open for manual resolution.
+func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r refusal, hold func(Statement) error) error {
+	if o.ledger.releasedFilingHold(o.pr.Head.SHA) {
+		return s.appendAttempt(ctx, o.issue.Number, Attempt{
+			Role: roleKindling, Outcome: outcomeFilingRefused, Head: o.pr.Head.SHA,
+			Started: time.Now(), Detail: r.Error(),
+		})
+	}
+	return hold(fixedStatement(causeDrafts, r.Error()))
+}
+
 // isEpic reports whether i is an epic: its type says so. The label decides
 // nothing.
 func isEpic(i github.Issue) bool {
@@ -862,26 +875,51 @@ func (s *Kindling) addLink(ctx context.Context, l link, prior map[int64][]github
 // multi-link set have the same waiting issue, so each cycle check is independent.
 func (s *Kindling) addLinks(ctx context.Context, links []link, prior map[int64][]github.Issue) error {
 	var pending []link
+	planned := make(map[int64][]github.Issue, len(prior))
+	for id, blockers := range prior {
+		planned[id] = slices.Clone(blockers)
+	}
 	for _, l := range links {
-		add, err := s.checkLink(ctx, l, prior)
+		add, err := s.checkLink(ctx, l, planned)
 		if err != nil {
 			return err
 		}
 		if add {
 			pending = append(pending, l)
+			planned[l.waiting.ID] = append(planned[l.waiting.ID], l.blocker)
 		}
 	}
 	for _, l := range pending {
 		// checkLink observes any write from an earlier pass.
 		if err := s.gh.AddBlockedBy(ctx, l.waiting.Number, l.blocker.ID); err != nil {
-			return err
+			if !github.IsRefused(err) {
+				return err
+			}
+			// A racing write may have installed the link or used the last place.
+			blockers, readErr := s.gh.BlockedBy(ctx, l.waiting.Number)
+			if readErr != nil {
+				return readErr
+			}
+			settled, capacityErr := s.linkCapacity(l, blockers, nil)
+			if settled {
+				continue
+			}
+			if capacityErr != nil {
+				return capacityErr
+			}
+			return refusal(fmt.Sprintf("#%d cannot be recorded as blocked by #%d: GitHub refused the link (%d blockers, limit %d): %v",
+				l.waiting.Number, l.blocker.Number, len(blockers), issues.RelationLimit, err))
 		}
 	}
 	return nil
 }
 
 func (s *Kindling) checkLink(ctx context.Context, l link, prior map[int64][]github.Issue) (bool, error) {
-	if linked, err := s.linked(ctx, l); err != nil || linked {
+	blockers, err := s.gh.BlockedBy(ctx, l.waiting.Number)
+	if err != nil {
+		return false, err
+	}
+	if settled, err := s.linkCapacity(l, blockers, prior[l.waiting.ID]); settled || err != nil {
 		return false, err
 	}
 	what := fmt.Sprintf("#%d cannot be recorded as blocked by #%d", l.waiting.Number, l.blocker.Number)
@@ -893,6 +931,28 @@ func (s *Kindling) checkLink(ctx context.Context, l link, prior map[int64][]gith
 		return false, refusal(fmt.Sprintf("%s: it would close a cycle, since #%d already waits on #%d, directly or through an epic", what, l.blocker.Number, l.waiting.Number))
 	}
 	return true, nil
+}
+
+// linkCapacity counts the full relation, including closed blockers and earlier
+// additions that may be absent from the live read. A visible addition counts
+// only once.
+func (s *Kindling) linkCapacity(l link, blockers, prior []github.Issue) (bool, error) {
+	ref := func(i github.Issue) issues.IssueRef {
+		return issues.IssueRef{Number: i.Number, Repository: s.gh.RepositoryOf(i)}
+	}
+	var relations []issues.IssueRef
+	for _, b := range slices.Concat(blockers, prior) {
+		r := ref(b)
+		if !slices.Contains(relations, r) {
+			relations = append(relations, r)
+		}
+	}
+	settled, fits := issues.RelationCapacity(relations, ref(l.blocker))
+	if !fits {
+		return false, refusal(fmt.Sprintf("#%d cannot be recorded as blocked by #%d: %d blockers, limit %d",
+			l.waiting.Number, l.blocker.Number, len(relations), issues.RelationLimit))
+	}
+	return settled, nil
 }
 
 // removeLink removes l unless GitHub no longer records it, which detects a

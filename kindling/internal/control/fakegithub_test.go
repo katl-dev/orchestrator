@@ -78,6 +78,11 @@ type ghState struct {
 	HideEdges       int
 	Hidden          map[int][]int
 	ForeignBlockers map[int][]github.Issue
+	// RefuseLink rejects this dependency POST with 422, optionally after
+	// recording the edge as if another writer had installed it.
+	RefuseLink           string
+	LinkVisibleOnRefusal bool
+	BlockerOnRefusal     int // another writer uses the last available place
 	// Parents maps an issue's number to its parent's, as a sub-issue write set
 	// it. HideParent accepts writes under that parent and shows none.
 	Parents     map[int]int
@@ -573,6 +578,14 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		case r.Method == "POST" && parts[len(parts)-1] == "blocked_by":
 			n, _ := strconv.Atoi(parts[1])
+			if st.RefuseLink == write && !st.LinkVisibleOnRefusal {
+				if st.BlockerOnRefusal != 0 {
+					st.Edges[n] = append(st.Edges[n], st.BlockerOnRefusal)
+				}
+				st.save(g.file)
+				apiError(http.StatusUnprocessableEntity, "injected dependency validation refusal")
+				return
+			}
 			edges := &st.Edges
 			if st.HideEdges == n {
 				edges = &st.Hidden
@@ -584,6 +597,11 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				if i.ID == int64(body["issue_id"].(float64)) {
 					(*edges)[n] = append((*edges)[n], i.Number)
 				}
+			}
+			if st.RefuseLink == write {
+				st.save(g.file)
+				apiError(http.StatusUnprocessableEntity, "injected dependency validation refusal")
+				return
 			}
 		case r.Method == "DELETE" && len(parts) == 5 && parts[3] == "blocked_by":
 			n, _ := strconv.Atoi(parts[1])

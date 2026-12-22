@@ -339,6 +339,8 @@ func deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	case o.pr != nil && o.pr.Merged && o.filingRefused():
+		return action{kind: actNone, reason: "filing refused after release: " + o.ledger.last().Detail}
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	// An issue that is not an epic is worked whether or not it has sub-issues.
 	case isParent(o.issue):
@@ -420,6 +422,11 @@ func deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
 	return act
+}
+
+func (o observed) filingRefused() bool {
+	last := o.ledger.last()
+	return last != nil && last.Outcome == outcomeFilingRefused && last.Head == o.pr.Head.SHA
 }
 
 // awaitBuild waits instead of raising Action needed, whose label only the

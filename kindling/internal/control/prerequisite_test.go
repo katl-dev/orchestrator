@@ -3,6 +3,7 @@ package control
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -423,5 +424,84 @@ func TestNitFixerPrerequisiteDoesNotBlockMerge(t *testing.T) {
 	f.replanStep(actMerge)
 	if f.mergedHead() != head || f.writes(postPrerequisite) != 0 || len(h.specs) != 1 {
 		t.Fatalf("merged %s, wrote %d links and ran %d agents", f.mergedHead(), f.writes(postPrerequisite), len(h.specs))
+	}
+}
+
+// Reject retrying a refused stop or triage decision on each pass, and losing
+// a dependant's explicitly released wait when the new dependency is refused.
+func TestPrerequisiteAndTriageDependencyCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		triage bool
+		refuse bool
+	}{
+		{"prerequisite capacity", false, false},
+		{"triage capacity", true, false},
+		{"prerequisite 422", false, true},
+		{"triage 422", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t)
+			open, writes, detail := 17, 0, "#30: 100 blockers, limit 100"
+			if tc.refuse {
+				open, writes, detail = 16, 1, "injected dependency validation refusal"
+				f.edit(func(st *ghState) { st.RefuseLink = postPrerequisite })
+			}
+			f.fillBlockers(7, open)
+			f.add(github.Issue{Number: 30})
+			f.add(github.Issue{Number: 8})
+			f.edit(func(st *ghState) { st.Edges[8] = []int{7} })
+			if err := f.s.store.edit(8, func(d *issueDocument) {
+				d.Ledger.Attempts = []Attempt{{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{7}, Started: time.Now()}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			stop := stoppedRow(config.RolePlanner, prerequisiteNeed(30))
+			f.record(stop)
+			if tc.triage {
+				f.record(stop, triageRow(Triage{Action: triageExisting, BlockedBy: []int{30}, ReleaseDependants: []int{8}}))
+			}
+			f.must()
+			f.reopenStore()
+			f.must()
+			f.must()
+			last := f.document().Ledger.last()
+			if last.Outcome != outcomeRefused || f.writes(postPrerequisite) != writes || len(f.state().Edges[7]) != 83+open ||
+				!strings.Contains(last.Detail, detail) {
+				t.Fatalf("refusal = %+v, writes %v", last, f.state().Writes)
+			}
+			dependant, err := f.s.store.load(8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(f.state().Edges[8]); (got == 0) != tc.triage || (len(dependant.Ledger.heldBlockers()) == 0) != tc.triage {
+				t.Fatalf("dependant links = %d, recorded waits = %v, triage = %t", got, dependant.Ledger.heldBlockers(), tc.triage)
+			}
+		})
+	}
+}
+
+// A closed blocker stops consuming a wait but still occupies its relation.
+// Reopening restores the wait without another link write.
+func TestCapacityLinkWaitRestoredOnReopen(t *testing.T) {
+	f := newFiling(t)
+	f.fillBlockers(7, 16)
+	f.add(github.Issue{Number: 30})
+	f.record(stoppedRow(config.RolePlanner, prerequisiteNeed(30)))
+	f.must()
+	requireNext(t, f, actWait)
+	f.edit(func(st *ghState) {
+		for _, n := range st.Edges[7] {
+			st.update(n, func(i *github.Issue) { i.State = "closed" })
+		}
+	})
+	if got := f.next(); got.kind == actWait {
+		t.Fatalf("closed blockers still held the source: %+v", got)
+	}
+	f.edit(func(st *ghState) { st.update(30, func(i *github.Issue) { i.State = "open" }) })
+	f.reopenStore()
+	requireNext(t, f, actWait)
+	if len(f.state().Edges[7]) != 100 || f.writes(postPrerequisite) != 1 {
+		t.Fatalf("reopening changed dependency links: %v", f.state().Writes)
 	}
 }
