@@ -1154,3 +1154,53 @@ func TestStoreReleasesAbandonedFilings(t *testing.T) {
 	pending(100, true)
 	pending(101, true)
 }
+
+// A stale label listing must preserve refused draft identities throughout
+// a recorded hold, including before the label write, until ledger release.
+func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
+	f := newFixture(t)
+	s := f.s.store
+	batch := filingBatch{source: 70, home: 7, key: "held"}
+	if err := s.registerFiling(batch, []filingEndpoint{
+		{key: "held", epic: true},
+		{key: "held", number: 100, epic: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refuseFiling(batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, outcome := range []string{outcomeRaised, outcomeEscalated} {
+		if err := s.edit(7, func(d *issueDocument) {
+			if last := d.Ledger.last(); last != nil {
+				last.Outcome = outcome
+			} else {
+				d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcome})
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.retireRefusedFilings(nil); err != nil {
+			t.Fatal(err)
+		}
+		m, err := s.membership()
+		if err != nil || !m.pending[100] || !m.origins[70]["held"] || m.homes[7] {
+			t.Fatalf("membership during %s hold = %+v, %v", outcome, m, err)
+		}
+	}
+	if err := s.edit(7, func(d *issueDocument) {
+		d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.retireRefusedFilings(nil); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.membership()
+	if err != nil || m.pending[100] || m.origins[70]["held"] || m.homes[7] {
+		t.Fatalf("membership after release = %+v, %v", m, err)
+	}
+	if claimed, err := s.claimEpic(100, &origin{For: 70, Key: "held"}); err != nil || !claimed {
+		t.Fatalf("claim after release = %t, %v", claimed, err)
+	}
+}

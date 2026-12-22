@@ -1036,7 +1036,8 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 
 // A refusal after placing a new epic and its child task keeps both
 // excluded while the source's filing hold stands. Reject either immediate
-// retirement or permanent exclusion after a maintainer releases the hold.
+// retirement or permanent exclusion after a maintainer releases the hold
+// on a home that no longer qualifies for ordinary work.
 func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f := newFiling(t, "kind/design")
 	a := designDone("h1")
@@ -1044,12 +1045,14 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	mergedDesign(f, a)
 	f.addEpic(20)
 	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
+	f.add(github.Issue{Number: 9, Title: "Dependent work", Labels: []github.Label{{Name: "kindling"}}})
 	d := underEpic(leaseDraft())
 	d.BlockedBy, d.Blocks = []int{8}, []int{8}
 	f.postDrafts(a.Started, schedulerEpic(), d)
 	f.edit(func(st *ghState) {
 		st.Issue.User.Login = "me"
-		st.ListGraph = true
+		st.Edges = map[int][]int{9: {7}}
+		st.ListGraph, st.TrackPR = true, true
 	})
 	f.must()
 	assertHeld(t, f)
@@ -1059,14 +1062,42 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f.reopenStore()
 	ctx := context.Background()
 	f.s.resync(ctx)
+	if !f.s.selected[7] {
+		t.Fatal("the dependent work should select the design during the hold")
+	}
 	if f.s.selected[100] || f.s.selected[101] {
 		t.Fatalf("refused drafts were selected during the hold: %v", f.s.selected)
 	}
 	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || claimed {
 		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
 	}
+	f.drain()
+	f.edit(func(st *ghState) { delete(st.Edges, 9) })
 	f.removeLabel(labelActionNeeded)
 	f.s.resync(ctx)
+	if f.s.selected[100] || f.s.selected[101] {
+		t.Fatalf("refused drafts were selected before the ledger recorded release: %v", f.s.selected)
+	}
+	if f.s.selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("expected release-only reconciliation for the unselected home: %v", f.s.selected)
+	}
+	// The fresh reconcile must respect a hold that reappears after listing.
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+	})
+	f.must()
+	if !f.document().Ledger.escalated() {
+		t.Fatalf("recorded release despite fresh hold: %s", f.outcomes())
+	}
+	f.removeLabel(labelActionNeeded)
+	f.must()
+	if f.document().Ledger.last().Outcome != outcomeReleased {
+		t.Fatalf("expected recorded release: %s", f.outcomes())
+	}
+	f.s.resync(ctx)
+	if f.s.selected[7] {
+		t.Fatal("recording release reselected the design for ordinary work")
+	}
 	if !f.s.selected[101] || !f.s.selected[100] {
 		t.Fatalf("refused drafts remained excluded after release: %v", f.s.selected)
 	}

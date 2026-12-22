@@ -73,6 +73,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 
 	if selected != nil && !selected[n] {
+		// Retained refused drafts need the release recorded even if their
+		// home no longer qualifies for delivery work. Use the fresh observation.
+		if membership.refusedHomes[n] && s.selects(v.Issue) && doc.Ledger.escalated() && !held(v.Issue, v.PR) {
+			return s.release(ctx, observed{issue: v.Issue, pr: v.PR})
+		}
 		// A PR can outlive selection when its issue loses a required label
 		// or a design loses its priority. Only maintain its label projection;
 		// admission still excludes skipped issues and untrusted authors.

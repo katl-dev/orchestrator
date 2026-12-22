@@ -157,6 +157,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			heldHomes[i.Number] = true
 		}
 	}
+	// Retirement also checks the ledger for holds recorded before their label is listed.
 	if err := s.store.retireRefusedFilings(heldHomes); err != nil {
 		s.log.Error("retire refused filings", "err", err)
 		return
@@ -384,6 +385,13 @@ func (s *Kindling) resync(ctx context.Context) {
 	for _, n := range recovery {
 		selected[n] = true
 		s.queue.add(n)
+	}
+	// A refused filing can outlive selection of its home. Queue a release-only
+	// pass when the listing no longer shows a hold, without selecting the home.
+	for n := range membership.refusedHomes {
+		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) && !held(i, openPR[n]) && !s.unverifiedDraft(i, membership) {
+			s.queue.add(n)
+		}
 	}
 	// An open epic can lose admission while a close claim is outstanding.
 	// Reconcile the claim even if selection now excludes it.
