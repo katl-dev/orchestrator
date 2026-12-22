@@ -245,7 +245,7 @@ func readyHead(f Facts) (int, string) {
 }
 
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
-	f := Facts{Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds}
+	f := Facts{Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds, journeyRuns: item.JourneyRuns}
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err
@@ -302,6 +302,9 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil
 		f.Removal.Judged = f.Removal.Real
 		f.Removal.Handover = latestRebaseHandover(merge, pr.Number, pr.HeadOID) != nil
+		if run := item.currentJourney(f.PR); run != nil {
+			f.JourneyFix = run.blockingReal()
+		}
 	}
 
 	read := r.issues.Issue
@@ -529,6 +532,12 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
+	// Filing remains live even if its own intake hold changes the phase.
+	for i := range item.JourneyRuns {
+		if item.JourneyRuns[i].Filing {
+			return r.fileJourney(ctx, key, i, f.Attempts, cfg)
+		}
+	}
 	if merged && !f.IssueClosed {
 		return 0, r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}
@@ -557,11 +566,18 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			}
 			return wait, err
 		}
+		if item.JourneyRequired && item.Journey != nil {
+			journeyWait, err := r.stepJourney(ctx, key, item, f, cfg)
+			return sooner(wait, journeyWait), err
+		}
 		return wait, nil
 	}
 	if !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
 		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged) {
 		return r.requestJourneySpec(ctx, key, item, f, cfg.Work.ReadyLabel)
+	}
+	if !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers {
+		return r.stepJourney(ctx, key, item, f, cfg)
 	}
 	return 0, nil
 }
@@ -617,6 +633,21 @@ func (r reconciler) settleGateAttempt(ctx context.Context, key controlplane.Key,
 }
 
 func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key, issue int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
+	if attempt.Role == journeyRunner {
+		return 0, r.settleJourneyRun(ctx, key, attempt)
+	}
+	if attempt.Role == journeyJudge {
+		item, row, err := r.journeyItem(ctx, key)
+		if err != nil {
+			return 0, err
+		}
+		for i := range item.JourneyRuns {
+			run := &item.JourneyRuns[i]
+			if run.matchesJudge(attempt) {
+				return 0, r.settleJourneyJudge(ctx, key, item, row, run, f.Attempts, attempt)
+			}
+		}
+	}
 	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
 		return 0, r.settleRemovalAttempt(ctx, key, issue, f.PR, attempt)
 	}
@@ -781,7 +812,7 @@ func nextRole(phase Phase, f Facts) string {
 	failures := 0
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
-		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge {
+		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge || a.Role == journeyRunner {
 			continue
 		}
 		if !failed(a) {
@@ -904,6 +935,11 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				}
 				break
 			}
+		}
+	}
+	if rule == fixRule && (role == implementer || role == debugger) && f.JourneyFix {
+		if err := r.appendJourneyFix(ctx, &job, item, f); err != nil {
+			return false, err
 		}
 	}
 	// Want replaces demand by WorkItem. Sync consumes it once and checks that

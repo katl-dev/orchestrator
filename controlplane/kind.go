@@ -322,6 +322,7 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 	lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 	lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
 	lease.WorldHold = l.cfg.WorldHold
+	lease.JourneySetup = job.JourneySetup
 	// Reply admission can shorten tails on this candidate without
 	// changing the files in queued demand.
 	lease.Files = maps.Clone(job.Files)

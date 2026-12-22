@@ -107,6 +107,9 @@ func (r *Runner) disposeJourneyWorld(ctx context.Context, a *attempt, body []byt
 	if err := json.Unmarshal(body, &journey); err != nil {
 		return
 	}
+	// Deliberate duplication: workitem.settleJourneyRun applies the same
+	// failure rule to decide whether to judge. Share the result decoder when
+	// another consumer needs it.
 	failed := len(journey.Surprises) != 0
 	for _, outcome := range journey.Outcomes {
 		failed = failed || outcome.Status == "fail" || outcome.Status == "unreached"

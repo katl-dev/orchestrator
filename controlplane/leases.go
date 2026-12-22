@@ -46,13 +46,15 @@ type Job struct {
 	Resume, Holder, ResumeBrief string
 	readyAt                     time.Time
 
-	Brief  string
-	Labels []string
-	Slots  map[string]int
-	Build  bool
-	P0     bool
-	Order  int64
-	Rounds int
+	Brief        string
+	Labels       []string
+	AvoidRunners []string
+	JourneySetup *target.UpSetup
+	Slots        map[string]int
+	Build        bool
+	P0           bool
+	Order        int64
+	Rounds       int
 
 	// Files are inputs to the first turn. Callers must not change their bytes
 	// after passing the job to Want.
@@ -233,6 +235,11 @@ func (l *Leases) Want(job Job) error {
 		return fmt.Errorf("invalid round limit %d", job.Rounds)
 	}
 	job.Labels = slices.Clone(job.Labels)
+	job.AvoidRunners = slices.Clone(job.AvoidRunners)
+	if job.JourneySetup != nil {
+		setup := *job.JourneySetup
+		job.JourneySetup = &setup
+	}
 	if job.Profile != "" {
 		profile, err := agent.ParseProfile(job.Profile)
 		if err != nil {
@@ -583,6 +590,15 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		if !job.fits(labels, free, report.BuildQueued) {
 			continue
+		}
+		if slices.Contains(job.AvoidRunners, runner) {
+			alternative, err := l.hasAlternativeRunner(ctx, job)
+			if err != nil {
+				return err
+			}
+			if alternative {
+				continue
+			}
 		}
 		// Sync holds the lease mutex across this read and grant. All dispatches
 		// use this path, so another grant cannot slip between the two.

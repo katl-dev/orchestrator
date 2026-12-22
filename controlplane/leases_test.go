@@ -804,3 +804,37 @@ func TestSyncAnswerCarriesTheCurrentEnvironmentAndTimeout(t *testing.T) {
 		t.Fatal("an answer carried an environment before any target was recorded")
 	}
 }
+
+// Reject dispatching to an avoided runner when an alternative has all labels,
+// or starving a retry when the alternative is lost or has the wrong labels.
+func TestLeaseAvoidRunners(t *testing.T) {
+	for _, alternative := range []string{"eligible", "wrong-label", "lost", "absent"} {
+		t.Run(alternative, func(t *testing.T) {
+			leases, offset := testLeases(t)
+			labels := []string{"images"}
+			if alternative != "absent" {
+				if alternative == "wrong-label" {
+					labels = nil
+				}
+				syncRunner(t, leases, "r2", SyncReport{Labels: labels})
+				if alternative == "lost" {
+					*offset += 24 * time.Hour
+					if _, err := leases.ReconcileRunner(t.Context(), Key{Kind: Runner, ID: "r2"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "journey-runner"}, Labels: []string{"images"}, AvoidRunners: []string{"r1"}})
+			report := SyncReport{Labels: []string{"images"}}
+			result := syncRunner(t, leases, "r1", report)
+			if alternative == "eligible" {
+				if len(result.Granted) != 0 {
+					t.Fatalf("avoided runner got %+v", result.Granted)
+				}
+				oneGrant(t, syncRunner(t, leases, "r2", report))
+			} else {
+				oneGrant(t, result)
+			}
+		})
+	}
+}

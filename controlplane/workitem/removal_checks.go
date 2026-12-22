@@ -89,7 +89,7 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 		// lost on restart. Lease admission rejects a stale generation.
 		return r.leases.Want(job)
 	}
-	if attempt := findRemovalAttempt(attempts, removal.JudgeGeneration, controlplane.KindRole, journeyJudge, removal.Head); attempt != nil {
+	if attempt := findRemovalAttempt(attempts, removal.JudgeGeneration, controlplane.KindRole, journeyJudge, removal.Head); attempt != nil && attempt.BriefPR == 0 {
 		return r.settleRemovalAttempt(ctx, key, issue, pr, *attempt)
 	}
 	profile, ok := r.budget.Choose(journeyJudge, 0, nil)
@@ -173,7 +173,7 @@ func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.K
 		if removal.Head != attempt.StartHead {
 			continue
 		}
-		if attempt.Role == journeyJudge && removal.JudgeGeneration == attempt.Generation {
+		if attempt.Role == journeyJudge && attempt.BriefPR == 0 && removal.JudgeGeneration == attempt.Generation {
 			if removal.Verdict == "" {
 				removal.applyJudgement(attempt)
 				err = r.writeRemovalChange(ctx, key, row, record, "merge queue removal judged "+removal.Verdict, removal.Settled != "")
@@ -227,21 +227,8 @@ func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.K
 func (removal *MergeRemoval) applyJudgement(attempt controlplane.AttemptRecord) {
 	removal.Verdict, removal.Settled = "real", "real"
 	removal.VerdictReason = "The Journey judge produced no valid verdict."
-	if attempt.State != measures.StateEnded || attempt.Outcome != measures.OutcomeDone || attempt.EnvironmentError != "" {
-		return
-	}
-	template, err := roles.Load(journeyJudge)
-	if err != nil || template.Validate(attempt.Result, roles.Context{}) != nil {
-		return
-	}
-	var result struct {
-		Judgements []struct {
-			Surprise, Answer, Reason string
-			Calls                    []string
-		}
-		Cause *struct{ Title, Body string }
-	}
-	if json.Unmarshal(attempt.Result, &result) != nil || len(result.Judgements) == 0 {
+	result, ok := decodeJudgement(attempt)
+	if !ok {
 		return
 	}
 	verdict := "flake"
@@ -418,4 +405,25 @@ func (r reconciler) removalConflict(key controlplane.Key, err error) error {
 		return nil
 	}
 	return err
+}
+
+type judgeResult struct {
+	Judgements []struct {
+		Surprise, Answer, Reason string
+		Calls                    []string
+	}
+	Cause *struct{ Title, Body string }
+}
+
+func decodeJudgement(attempt controlplane.AttemptRecord) (judgeResult, bool) {
+	var result judgeResult
+	if attempt.State != measures.StateEnded || attempt.Outcome != measures.OutcomeDone || attempt.EnvironmentError != "" {
+		return result, false
+	}
+	template, err := roles.Load(journeyJudge)
+	if err != nil || template.Validate(attempt.Result, roles.Context{}) != nil {
+		return result, false
+	}
+	err = json.Unmarshal(attempt.Result, &result)
+	return result, err == nil && len(result.Judgements) != 0
 }

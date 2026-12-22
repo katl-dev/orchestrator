@@ -286,7 +286,7 @@ Before raising a WorkItem hold, apply [Diagnosis](issues.md#diagnosis). Pending 
 2. An Action needed hold is in force: wait for the maintainer.
 3. Its latest pull request merged. An issue reopened after that merge is ready again from the default branch unless a stopped attempt is unresolved. Otherwise tasks and design issues enter [Filing](issues.md#states) and a spike enters [Grooming](issues.md#grooming). Closing a spike at merge would release its dependants before they wait on the follow-ups. If the investigation predates the last release from Action needed, the spike is ready for a new investigation instead.
 4. Its latest pull request was closed without merging and the issue is open: ready again from the default branch unless a stopped attempt is unresolved.
-5. The store holds an `open` or `ended` attempt for the item, or a runner reports a result for the item not yet acknowledged: that attempt's role is at work.
+5. The store holds an `open` or `ended` attempt for the item, or a runner reports a result for the item not yet acknowledged: that attempt's role is at work. Spec-only planning and journey runs and their judges do not prevent merge readiness.
 6. A Decision or Approval in the store for the issue or pull request is unanswered: waiting for the answer.
 7. A triage replan decision is pending: apply it and record its completion in the store.
 8. A completed split still has open blockers: wait, even when its pull request is open.
@@ -296,7 +296,7 @@ Before raising a WorkItem hold, apply [Diagnosis](issues.md#diagnosis). Pending 
 12. The store records a removal of the head from the queue that the WorkItem controller has not settled: settle it by its reason ([The Merge controller](#the-merge-controller)). A removal for failed checks waits for the Journey judge's verdict, and one it judges `real` makes the head to fix, with the failing jobs, until the head changes.
 13. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once the store records it ([delivery.md](delivery.md#delivery-loop)).
 14. Stop for triage when the review in force has the `design` verdict or the current plan cycle reaches `work.review_rounds`. Count the first rejection and each later rejection that follows an author attempt delivering a head or answering the previous rejection on an unchanged head.
-15. The review in force asks for changes, or a required check failed on the head that no Journey judge attempt for the head calls a flake or the environment: to fix. A head that a nit edit produced is never to fix: a failed required check on it drops the edit, and the head the fixer started from is pushed back ([delivery.md](delivery.md#nits)).
+15. The review in force asks for changes, or a required check failed on the head that no Journey judge attempt for the head calls a flake or the environment, or the latest journey on the head has a blocking `real` judgement: to fix. A journey fix brief carries the record and the judge's reason. A head that a nit edit produced is never to fix: a failed required check on it drops the edit, and the head the fixer started from is pushed back ([delivery.md](delivery.md#nits)).
 16. The review in force approves and the head's required checks passed: ready to merge once the store records the nits of the review in force as made or dropped, and to make the nits until then ([delivery.md](delivery.md#nits)).
 17. A pull request exists: waiting for its checks or its review.
 18. Otherwise: ready, to plan or to implement by the item's risk class.
