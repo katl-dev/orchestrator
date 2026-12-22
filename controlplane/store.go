@@ -441,6 +441,14 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			data BLOB NOT NULL,
 			PRIMARY KEY (attempt_id, round, name)
 		);
+		CREATE TABLE IF NOT EXISTS attempt_world_calls (
+			attempt_id TEXT NOT NULL,
+			number INTEGER NOT NULL CHECK (number >= 1),
+			offset INTEGER NOT NULL,
+			size INTEGER NOT NULL,
+			data BLOB NOT NULL,
+			PRIMARY KEY (attempt_id, number, offset)
+		);
 		CREATE TABLE IF NOT EXISTS machine_records (
 			digest TEXT PRIMARY KEY NOT NULL,
 			runner TEXT NOT NULL,

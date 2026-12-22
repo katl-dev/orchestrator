@@ -333,6 +333,7 @@ message UploadRequest {
     RoundFiles round_files = 6;
     AttemptResult result = 7;
     CommandResult command_result = 8;
+    WorldCallChunk world_call = 9;
   }
 }
 
@@ -370,6 +371,14 @@ message LogChunk {
   bytes data = 2;
 }
 
+// WorldCallChunk carries part of one numbered world call JSON file.
+message WorldCallChunk {
+  int64 number = 1;
+  int64 size = 2;
+  int64 offset = 3;
+  bytes data = 4;
+}
+
 message TokensByModel {
   map<string, Tokens> tokens = 1;
 }
@@ -391,6 +400,8 @@ message UploadResponse {
   int64 round_files_end = 4;
   // The highest command result number held for the attempt.
   int64 command_results_end = 5;
+  // The number of bytes held for the uploaded world call.
+  int64 world_call_end = 6;
 }
 
 message ListDecisionsRequest {}

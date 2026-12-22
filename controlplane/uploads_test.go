@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -77,6 +79,71 @@ func TestRecordLogAppendsOnlyUnseenBytes(t *testing.T) {
 	}
 	if _, err := leases.RecordLog(ctx, "a", lease.ID, lease.Generation, 20, []byte("gap")); !errors.Is(err, ErrUploadGap) {
 		t.Fatalf("log gap returned %v, want ErrUploadGap", err)
+	}
+}
+
+func TestRecordWorldCallChunks(t *testing.T) {
+	// Reject replacing chunks, appending repeated bytes, returning incomplete
+	// calls, and ordering by arrival instead of call number.
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	large := apitransport.WorldCall{Number: 2, RawRequest: bytes.Repeat([]byte("x"), apitransport.MaxMessageSize)}
+	small := apitransport.WorldCall{Number: 1, Kind: "user"}
+	encode := func(call apitransport.WorldCall) []byte {
+		t.Helper()
+		data, err := json.Marshal(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	big, little := encode(large), encode(small)
+	record := func(number, size, offset int64, data []byte, want int64) {
+		t.Helper()
+		end, err := leases.RecordWorldCall(ctx, "a", lease.ID, lease.Generation, number, size, offset, data)
+		if err != nil || end != want {
+			t.Fatalf("call %d at %d: end = %d, want %d (error %v)", number, offset, end, want, err)
+		}
+	}
+	size := int64(len(big))
+	const chunk = 256 << 10
+	record(2, size, 0, big[:chunk], chunk)
+	if calls, err := leases.store.AttemptWorldCalls(ctx, lease.ID); err != nil || len(calls) != 0 {
+		t.Fatalf("partial world call returned %d calls (error %v)", len(calls), err)
+	}
+	for _, tc := range []struct {
+		generation, size, offset int64
+		data                     []byte
+		want                     error
+	}{
+		{lease.Generation, size, chunk + 1, big[:1], ErrUploadGap},
+		{lease.Generation, size + 1, 0, big[:1], ErrUploadGap},
+		{lease.Generation, size, chunk, big, ErrUploadGap},
+		{lease.Generation + 1, size, chunk, big[chunk : chunk+1], ErrNotHolder},
+	} {
+		if _, err := leases.RecordWorldCall(ctx, "a", lease.ID, tc.generation, 2, tc.size, tc.offset, tc.data); !errors.Is(err, tc.want) {
+			t.Fatalf("invalid world call chunk returned %v, want %v", err, tc.want)
+		}
+	}
+	// Overlap the stored prefix and append its unseen suffix.
+	record(2, size, chunk/2, big[chunk/2:2*chunk], 2*chunk)
+	for offset := int64(2 * chunk); offset < size; offset += chunk {
+		end := min(offset+chunk, size)
+		record(2, size, offset, big[offset:end], end)
+	}
+	record(1, int64(len(little)), 0, little, int64(len(little)))
+	record(3, 2, 0, []byte("{"), 1)
+	for offset := int64(0); offset < size; offset += chunk {
+		record(2, size, offset, big[offset:min(offset+chunk, size)], size)
+	}
+	record(1, int64(len(little)), 0, little, int64(len(little)))
+	calls, err := leases.store.AttemptWorldCalls(ctx, lease.ID)
+	if err != nil || len(calls) != 2 || !bytes.Equal(encode(calls[0]), little) || !bytes.Equal(encode(calls[1]), big) {
+		t.Fatalf("stored calls = %d, want two whole calls in order (error %v)", len(calls), err)
+	}
+	record(3, 2, 1, []byte("!"), 2)
+	if _, err := leases.store.AttemptWorldCalls(ctx, lease.ID); err == nil {
+		t.Fatal("reader accepted a malformed complete call")
 	}
 }
 

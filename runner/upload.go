@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
+	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -138,7 +140,54 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 		}
 	}
 
+	if a.lease.GetRole() == "journey-runner" {
+		r.mu.Lock()
+		send := a.phase == ended && !a.worldCallsHeld
+		r.mu.Unlock()
+		if send {
+			if a.reportable() {
+				if err := r.uploadWorldCalls(ctx, request, r.layout.worldReportsDir(a.lease.GetWorkItem(), id)); err != nil {
+					return err
+				}
+			}
+			r.mu.Lock()
+			a.worldCallsHeld = true
+			r.mu.Unlock()
+		}
+	}
 	return r.uploadResult(ctx, a, request)
+}
+
+// uploadWorldCalls sends the ended journey's records whole, including refusals.
+func (r *Runner) uploadWorldCalls(ctx context.Context, request *apiv1.UploadRequest, dir string) error {
+	calls, err := readWorldCalls(dir)
+	if err != nil {
+		// Collection has already failed the result for this unreadable record.
+		// Partial evidence must not stand in for the record, but the result can settle.
+		slog.Warn("world call record unreadable", "attempt", request.GetAttemptId(), "err", err)
+		return nil
+	}
+	for _, record := range calls {
+		if record.call.Purpose == target.PurposeDevelop {
+			continue
+		}
+		size := int64(len(record.data))
+		for offset := int64(0); offset < size; {
+			end := min(offset+maxLogChunk, size)
+			request.Body = &apiv1.UploadRequest_WorldCall{WorldCall: &apiv1.WorldCallChunk{
+				Number: int64(record.call.Number), Size: size, Offset: offset, Data: record.data[offset:end],
+			}}
+			response, err := r.sendUpload(ctx, request)
+			if err != nil {
+				return err
+			}
+			if response.GetWorldCallEnd() < end {
+				return status.Error(codes.Internal, "upload did not acknowledge the world call chunk")
+			}
+			offset = response.GetWorldCallEnd()
+		}
+	}
+	return nil
 }
 
 // uploadRoundFiles sends the outbox's rounds in order and drops each the

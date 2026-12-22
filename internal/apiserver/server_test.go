@@ -812,6 +812,10 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 		{"missing machine digest", "a-token", 0, commandResultBody("prepare", "passed", ""), codes.InvalidArgument},
 		{"invalid command outcome", "a-token", 0, commandResultBody("prepare", "bogus", "digest"), codes.InvalidArgument},
 		{"other runner command result", "b-token", 0, commandResultBody("prepare", "passed", "digest"), codes.PermissionDenied},
+		{"zero world call number", "a-token", 0, worldCallBody(0, 1, 0), codes.InvalidArgument},
+		{"zero world call size", "a-token", 0, worldCallBody(1, 0, 0), codes.InvalidArgument},
+		{"negative world call offset", "a-token", 0, worldCallBody(1, 1, -1), codes.InvalidArgument},
+		{"stale world call", "a-token", 1, worldCallBody(1, 1, 0), codes.PermissionDenied},
 		{"invalid outcome", "a-token", 0, resultBody(&apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "bogus"}), codes.InvalidArgument},
 		{"invalid body", "a-token", 0, resultBody(&apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: string(measures.OutcomeDone), Body: []byte("{")}), codes.InvalidArgument},
 		{"missing result", "a-token", 0, &apiv1.UploadRequest{Body: &apiv1.UploadRequest_Result{}}, codes.InvalidArgument},
@@ -847,6 +851,12 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 	if record, err := store.Attempt(ctx, lease.GetAttemptId()); err != nil || record.State != measures.StateEnded || string(record.Result) != `{"status":"done"}` {
 		t.Fatalf("uploaded result left attempt %+v (error %v)", record, err)
 	}
+}
+
+func worldCallBody(number, size, offset int64) *apiv1.UploadRequest {
+	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_WorldCall{WorldCall: &apiv1.WorldCallChunk{
+		Number: number, Size: size, Offset: offset, Data: []byte("x"),
+	}}}
 }
 
 func commandResultBody(name, outcome, digest string) *apiv1.UploadRequest {

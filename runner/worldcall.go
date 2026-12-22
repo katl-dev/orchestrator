@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/runnerclient"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
@@ -124,27 +125,9 @@ func (r *Runner) prepareWorldDocs(ctx context.Context, lease *apiv1.Lease) (stri
 	return dir, nil
 }
 
-type worldCall struct {
-	Number     uint64     `json:"number"`
-	Attempt    string     `json:"attempt"`
-	World      string     `json:"world"`
-	Purpose    string     `json:"purpose"`
-	Position   string     `json:"position"`
-	Kind       string     `json:"kind"`
-	Tool       string     `json:"tool"`
-	Arguments  []string   `json:"arguments"`
-	RawRequest []byte     `json:"raw_request,omitempty"`
-	Start      time.Time  `json:"start"`
-	End        *time.Time `json:"end,omitempty"`
-	ExitStatus *int       `json:"exit_status"`
-	TimedOut   bool       `json:"timed_out"`
-	Refusal    string     `json:"refusal,omitempty"`
-	Error      string     `json:"error,omitempty"`
-}
-
 // readWorldRequest keeps the invalid request bytes for evidence, and reads
 // stdin even when the arguments already require a refusal.
-func readWorldRequest(conn io.Reader, call *worldCall) []byte {
+func readWorldRequest(conn io.Reader, call *apitransport.WorldCall) []byte {
 	reader := bufio.NewReaderSize(conn, worldArgsLimit+1)
 	line, err := reader.ReadSlice('\n')
 	var args [][]byte
@@ -183,33 +166,33 @@ func readWorldRequest(conn io.Reader, call *worldCall) []byte {
 		}
 	}
 	if err != nil {
-		call.refuse(fmt.Sprintf("read argument line: %q", err))
+		refuseWorldCall(call, fmt.Sprintf("read argument line: %q", err))
 		return nil
 	}
 	stdin, err := io.ReadAll(io.LimitReader(httputil.NewChunkedReader(reader), runnerclient.WorldInputLimit+1))
 	switch {
 	case len(stdin) > runnerclient.WorldInputLimit:
-		call.refuse("standard input exceeds 16 MiB")
+		refuseWorldCall(call, "standard input exceeds 16 MiB")
 		return stdin[:runnerclient.WorldInputLimit]
 	case errors.Is(err, io.ErrUnexpectedEOF):
-		call.refuse("incomplete standard input upload")
+		refuseWorldCall(call, "incomplete standard input upload")
 	case err != nil:
-		call.refuse(fmt.Sprintf("read standard input: %q", err))
+		refuseWorldCall(call, fmt.Sprintf("read standard input: %q", err))
 	}
 	return stdin
 }
 
-func (c *worldCall) refuse(reason string) {
+func refuseWorldCall(c *apitransport.WorldCall, reason string) {
 	if c.Refusal != "" {
 		c.Refusal += ". "
 	}
 	c.Refusal += reason
 }
 
-func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *worldCall) (worldRecord, []string) {
+func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *apitransport.WorldCall) (worldRecord, []string) {
 	w, err := r.callerWorld(ctx, caller.Attempt)
 	if errors.Is(err, errNoCallerWorld) || errors.Is(err, errMultipleCallerWorlds) {
-		call.refuse(err.Error())
+		refuseWorldCall(call, err.Error())
 		return w, nil
 	}
 	if err != nil {
@@ -221,7 +204,7 @@ func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *worldCa
 		call.Purpose = target.PurposeDevelop
 	}
 	if w.holdPassed(time.Now()) {
-		call.refuse(w.holdError().Error())
+		refuseWorldCall(call, w.holdError().Error())
 		return w, nil
 	}
 	up, err := w.allowlist()
@@ -238,19 +221,19 @@ func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *worldCa
 			return w, nil
 		}
 		if strings.Contains(call.Tool, "/") || !slices.Contains(position.Tools, call.Tool) {
-			call.refuse(fmt.Sprintf("tool %q is not allowed at position %q", call.Tool, call.Position))
+			refuseWorldCall(call, fmt.Sprintf("tool %q is not allowed at position %q", call.Tool, call.Position))
 			return w, nil
 		}
 		argv := append(slices.Clone(position.Exec), call.Tool)
 		return w, append(argv, call.Arguments...)
 	}
 	if call.Refusal == "" {
-		call.refuse(fmt.Sprintf("unknown position %q", call.Position))
+		refuseWorldCall(call, fmt.Sprintf("unknown position %q", call.Position))
 	}
 	return w, nil
 }
 
-func claimWorldCall(dir string, call *worldCall) (string, error) {
+func claimWorldCall(dir string, call *apitransport.WorldCall) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -283,16 +266,22 @@ func claimWorldCall(dir string, call *worldCall) (string, error) {
 	return "", errors.New("world call numbers exhausted")
 }
 
-// worldCallKinds supplies the result validator with the recorded position
-// kinds, independent of anything the agent claims in its result.
+type recordedWorldCall struct {
+	call apitransport.WorldCall
+	data []byte
+}
+
 // An empty record may be left by a crash after claimWorldCall reserves its
-// number. It has no kind to cite, so leave the reservation in place and skip it.
-func worldCallKinds(dir string) (map[int]string, error) {
+// number. Leave the reservation in place and skip it.
+func readWorldCalls(dir string) ([]recordedWorldCall, error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	kinds := make(map[int]string)
+	var calls []recordedWorldCall
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok {
@@ -309,15 +298,33 @@ func worldCallKinds(dir string) (map[int]string, error) {
 		if len(data) == 0 {
 			continue
 		}
-		var call worldCall
+		var call apitransport.WorldCall
 		if err := json.Unmarshal(data, &call); err != nil {
 			return nil, err
 		}
 		if call.Number != uint64(number) {
 			return nil, fmt.Errorf("world call %d has number %d", number, call.Number)
 		}
+		calls = append(calls, recordedWorldCall{call: call, data: data})
+	}
+	slices.SortFunc(calls, func(a, b recordedWorldCall) int {
+		return cmp.Compare(a.call.Number, b.call.Number)
+	})
+	return calls, nil
+}
+
+// worldCallKinds supplies the result validator with the recorded position
+// kinds, independent of anything the agent claims in its result.
+func worldCallKinds(dir string) (map[int]string, error) {
+	calls, err := readWorldCalls(dir)
+	if err != nil {
+		return nil, err
+	}
+	kinds := make(map[int]string)
+	for _, record := range calls {
+		call := record.call
 		if call.Kind != "" && call.Purpose != target.PurposeDevelop {
-			kinds[number] = call.Kind
+			kinds[int(call.Number)] = call.Kind
 		}
 	}
 	return kinds, nil
@@ -329,11 +336,11 @@ func (r *Runner) serveWorld(ctx context.Context, caller Caller, conn net.Conn) {
 
 func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.Conn, uploadTimeout time.Duration) {
 	defer func() { _ = conn.Close() }()
-	call := worldCall{Attempt: caller.Attempt, Start: time.Now().UTC(), Arguments: []string{}}
+	call := apitransport.WorldCall{Attempt: caller.Attempt, Start: time.Now().UTC(), Arguments: []string{}}
 	var input []byte
 	// One deadline covers the full upload, including discarding over-limit arguments.
 	if err := conn.SetReadDeadline(time.Now().Add(uploadTimeout)); err != nil {
-		call.refuse(fmt.Sprintf("set upload deadline: %q", err))
+		refuseWorldCall(&call, fmt.Sprintf("set upload deadline: %q", err))
 	} else {
 		readDone := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
 		input = readWorldRequest(conn, &call)
@@ -391,7 +398,7 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 			call.ExitStatus = &state.ExitStatus
 		}
 		if errors.Is(err, errWorldHoldPassed) || errors.Is(err, errNoCallerWorld) {
-			call.refuse(err.Error())
+			refuseWorldCall(&call, err.Error())
 		} else if err != nil && state == (unitState{}) {
 			call.Error = err.Error()
 		}
@@ -423,14 +430,14 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 		slog.Warn("publish world call", "attempt", caller.Attempt, "call", op, "err", err)
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
-	_ = json.NewEncoder(conn).Encode(call.reply(spec, filepath.Join(sandboxlayout.WorldDir, name)))
+	_ = json.NewEncoder(conn).Encode(worldCallReply(call, spec, filepath.Join(sandboxlayout.WorldDir, name)))
 }
 
 func (r *Runner) worldCallDir(w worldRecord, item, attempt string) string {
 	return r.layout.worldReportsDir(cmp.Or(w.workItem, item), cmp.Or(w.attempt, attempt))
 }
 
-func (c worldCall) reply(spec unitSpec, path string) runnerclient.WorldReply {
+func worldCallReply(c apitransport.WorldCall, spec unitSpec, path string) runnerclient.WorldReply {
 	var output bytes.Buffer
 	status, label := 1, "unavailable"
 	if c.Refusal != "" {
