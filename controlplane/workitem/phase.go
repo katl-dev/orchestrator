@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 )
@@ -14,6 +15,7 @@ import (
 type Phase string
 
 const (
+	Grooming       Phase = "grooming"
 	Done           Phase = controlplane.WorkItemDone
 	WaitMaintainer Phase = "wait-maintainer"
 	AtWork         Phase = "at-work"
@@ -70,6 +72,10 @@ type Facts struct {
 	IssueUserFacing                 bool
 	// Spike reports that the issue's configured kind labels make it a spike.
 	Spike                    bool
+	StaleReport              bool
+	investigation            *mergedReport
+	groomHolds               []decisions.HoldView
+	otherHold                bool
 	PR                       *PRFact
 	Hold, Unanswered         bool
 	Attempts                 []controlplane.AttemptRecord
@@ -103,7 +109,9 @@ func Compute(f Facts) (Phase, int) {
 		return Done, 1
 	case f.Hold:
 		return WaitMaintainer, 2
-	case f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge:
+	case f.Spike && f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge && !f.StaleReport:
+		return Grooming, 3
+	case f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge && !f.Spike:
 		return Done, 3
 	case f.PR != nil && f.PR.Merged && stop.phase == "":
 		return Ready, 3

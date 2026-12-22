@@ -10,9 +10,11 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
@@ -207,10 +209,15 @@ func TestNextRoleKeepsInvestigatorAfterFailures(t *testing.T) {
 
 func TestWorkItemMergedSpikeReportLeavesSpikeOpen(t *testing.T) {
 	f := setupSpike(t)
+	holds, err := decisions.New(f.store, holdtest.NewGitHub(), nil, decisions.Config{Prefix: "seter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.decisions = holds
 	f.repo.prs = []github.PR{{Number: 42, State: "MERGED"}}
 	f.pass()
 	f.pass()
-	f.phase(Done)
+	f.phase(WaitMaintainer)
 	f.noGrant()
 	if f.repo.closes != 0 || f.repo.state != "OPEN" {
 		t.Fatalf("spike state %q after %d closes", f.repo.state, f.repo.closes)

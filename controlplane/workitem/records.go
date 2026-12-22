@@ -44,6 +44,7 @@ type triageDecision struct {
 }
 
 type itemRecord struct {
+	Groom           *groomRecord     `json:"groom,omitempty"`
 	Issue           int              `json:"issue"`
 	Plans           []Plan           `json:"plans,omitempty"`
 	TriageDecisions []triageDecision `json:"triage_decisions,omitempty"`

@@ -5,17 +5,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
-	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
-	"github.com/katl-dev/orchestrator/issues"
 )
 
 func (record MergeRecord) repeatedFailure(index int) bool {
@@ -62,63 +58,12 @@ func (r reconciler) stepRemovalCause(ctx context.Context, key controlplane.Key, 
 	return r.saveRemoval(ctx, key, row, record, "merge queue removal settled by cause closure", true)
 }
 
-var errExternalCauseBlocker = errors.New("dependency outside the target repository")
-
 func (r reconciler) linkRemovalCause(ctx context.Context, issue, cause int) (string, error) {
-	repository := r.store.Identity().Repository
-	readLink := func() (bool, error) {
-		item, err := r.issues.RefreshIssue(ctx, issue)
-		return slices.ContainsFunc(item.BlockedBy, func(ref github.IssueRef) bool {
-			return ref.Number == cause && strings.EqualFold(ref.Repository, repository)
-		}), err
+	linked, hold, err := r.ensureBlockedBy(ctx, issue, cause, fmt.Sprintf("queue failure cause #%d", cause))
+	if err == nil && hold == "" && !linked {
+		err = fmt.Errorf("GitHub has not confirmed that #%d blocks #%d", cause, issue)
 	}
-	// The live read finds a link whose write or checkpoint was lost.
-	if linked, err := readLink(); err != nil || linked {
-		return "", err
-	}
-	cycle, err := issues.ClosesCycle(issue, cause, func(number int) ([]int, error) {
-		item, err := r.issues.RefreshIssue(ctx, number)
-		if errors.Is(err, github.ErrNotFound) || err == nil && item.State == "CLOSED" {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		var blockers []int
-		for _, ref := range item.BlockedBy {
-			if !strings.EqualFold(ref.Repository, repository) {
-				return nil, errExternalCauseBlocker
-			}
-			blockers = append(blockers, ref.Number)
-		}
-		return blockers, nil
-	})
-	switch {
-	case cycle:
-		return fmt.Sprintf("Linking queue failure cause #%d would create a dependency cycle.", cause), nil
-	case errors.Is(err, errExternalCauseBlocker):
-		return fmt.Sprintf("Cannot check the dependency of queue failure cause #%d outside this repository.", cause), nil
-	case err != nil:
-		return "", err
-	}
-	writeErr := r.repo.AddBlockedBy(ctx, issue, cause)
-	var status *github.StatusError
-	refused := errors.As(writeErr, &status) && status.Status == http.StatusUnprocessableEntity
-	if writeErr != nil && !refused {
-		return "", writeErr
-	}
-	linked, err := readLink()
-	if err != nil {
-		return "", err
-	}
-	if linked {
-		r.issues.InvalidateIssue(issue)
-		return "", nil
-	}
-	if refused {
-		return fmt.Sprintf("GitHub refused the dependency on queue failure cause #%d.", cause), nil
-	}
-	return "", fmt.Errorf("GitHub has not confirmed that #%d blocks #%d", cause, issue)
+	return hold, err
 }
 
 // A filing hold can take precedence over SettleRemoval. Maintain the batch

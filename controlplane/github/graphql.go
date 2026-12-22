@@ -60,6 +60,56 @@ const blockersQuery = `query Blockers($owner: String!, $repo: String!, $number: 
 	}
 }`
 
+const dependantsQuery = `query Dependants($owner: String!, $repo: String!, $number: Int!, $after: String) {
+ repository(owner: $owner, name: $repo) {
+  issue(number: $number) {
+   blocking(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { number state repository { nameWithOwner } }
+   }
+  }
+ }
+}`
+
+// OpenDependants reads all live open dependants, including those in other repositories.
+func (c *Client) OpenDependants(ctx context.Context, number int) ([]IssueRef, error) {
+	type dependant struct {
+		graphIssueRef
+		State string
+	}
+	var refs []IssueRef
+	var after *string
+	cursors := make(map[string]bool)
+	for {
+		data, err := graphQuery[struct {
+			Issue *struct{ Blocking *connection[dependant] }
+		}](ctx, c, dependantsQuery, map[string]any{"number": number, "after": after})
+		if err != nil {
+			return nil, err
+		}
+		if data.Issue == nil {
+			return nil, ErrNotFound
+		}
+		page := data.Issue.Blocking
+		if page == nil {
+			return nil, fmt.Errorf("GitHub issue #%d has unreadable dependants", number)
+		}
+		for _, node := range page.Nodes {
+			switch node.State {
+			case "OPEN":
+				refs = append(refs, node.ref())
+			case "CLOSED":
+			default:
+				return nil, fmt.Errorf("GitHub dependant #%d has unreadable state", node.Number)
+			}
+		}
+		after, err = nextPage(page.PageInfo, cursors)
+		if err != nil || after == nil {
+			return refs, err
+		}
+	}
+}
+
 const prFields = `
 	number baseRefName baseRefOid headRefName headRefOid state merged mergedAt updatedAt title body
 	mergeCommit { oid } isCrossRepository

@@ -123,6 +123,11 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 			steps = "Check whether the draft was filed. If two issues with the draft's title appear, close the later one as a duplicate."
 			release = "to permit one more lookup and, if it finds nothing, one more create"
 		}
+	case HoldGrooming:
+		heading = "spike grooming cannot finish"
+		reason = "Continuing would release dependants early."
+		steps = "Supply what is missing, or close the spike to let its dependants start."
+		release = "to start a new investigation of the spike"
 	case HoldStop:
 		heading, reason, steps = r.Heading, r.Why, r.Steps
 		release = "to resume work after addressing the stop"

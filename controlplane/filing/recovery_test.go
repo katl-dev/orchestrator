@@ -19,15 +19,15 @@ func TestFilingRecoversClosedIssueByAppMarker(t *testing.T) {
 	f := setup(t, 0)
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	marker := issues.Marker(issues.ToolPrefix, OriginKind, "90/gateway")
-	f.api.mu.Lock()
-	f.api.issues = []testIssue{{postedIssue: postedIssue{Number: 98, Body: marker}, authorID: 1, state: "CLOSED"}}
-	f.api.issueOutcomes = []string{"closed"}
-	f.api.afterWrite = func(write string) {
+	f.api.Mu.Lock()
+	f.api.Issues = []testIssue{{PostedIssue: postedIssue{Number: 98, Body: marker}, AuthorID: 1, State: "CLOSED"}}
+	f.api.IssueOutcomes = []string{"closed"}
+	f.api.AfterWrite = func(write string) {
 		if write == "issue" {
-			f.api.issues = append(f.api.issues, testIssue{postedIssue: postedIssue{Number: 101, Body: marker}, authorID: appID, state: "CLOSED"})
+			f.api.Issues = append(f.api.Issues, testIssue{PostedIssue: postedIssue{Number: 101, Body: marker}, AuthorID: appID, State: "CLOSED"})
 		}
 	}
-	f.api.mu.Unlock()
+	f.api.Mu.Unlock()
 	b := batch(draft)
 	intent := f.now
 	result, _ := f.file(b)
@@ -36,11 +36,11 @@ func TestFilingRecoversClosedIssueByAppMarker(t *testing.T) {
 	}
 	f.reopen(0)
 	result, _ = f.until(b, filed)
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if !slices.Equal(result.Issues, []int{100}) || !slices.Equal(f.api.writes, []string{"issue", "parent-100"}) ||
-		len(f.api.lookups) != 1 || !f.api.lookups[0].Equal(intent.Add(-5*time.Minute)) {
-		t.Errorf("result %+v, writes %v, lookup cutoffs %v", result, f.api.writes, f.api.lookups)
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if !slices.Equal(result.Issues, []int{100}) || !slices.Equal(f.api.Writes, []string{"issue", "parent-100"}) ||
+		len(f.api.Lookups) != 1 || !f.api.Lookups[0].Equal(intent.Add(-5*time.Minute)) {
+		t.Errorf("result %+v, writes %v, lookup cutoffs %v", result, f.api.Writes, f.api.Lookups)
 	}
 }
 
@@ -50,34 +50,34 @@ func TestFilingReleasePermitsAtMostOneMoreCreate(t *testing.T) {
 	for _, outcome := range []string{"success", "found on release", "second response lost", "restart before POST"} {
 		t.Run(outcome, func(t *testing.T) {
 			f := setup(t, 0)
-			f.api.mu.Lock()
-			f.api.issueOutcomes = []string{"missing"}
+			f.api.Mu.Lock()
+			f.api.IssueOutcomes = []string{"missing"}
 			if outcome == "second response lost" {
-				f.api.issueOutcomes = append(f.api.issueOutcomes, "missing")
+				f.api.IssueOutcomes = append(f.api.IssueOutcomes, "missing")
 			}
-			f.api.mu.Unlock()
+			f.api.Mu.Unlock()
 			b := batch(makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline."))
 			raised := func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel }
 			f.until(b, raised)
 			f.file(b)
-			f.api.mu.Lock()
-			if !slices.Equal(f.api.writes, []string{"issue", "comment-7", "label-7"}) || len(f.api.lookups) != 5 {
-				t.Errorf("unexpected writes/lookups while held: %v, %v", f.api.writes, f.api.lookups)
+			f.api.Mu.Lock()
+			if !slices.Equal(f.api.Writes, []string{"issue", "comment-7", "label-7"}) || len(f.api.Lookups) != 5 {
+				t.Errorf("unexpected writes/lookups while held: %v, %v", f.api.Writes, f.api.Lookups)
 			}
-			statement := f.api.comments[home][0].body
+			statement := f.api.Comments[home][0].Body
 			for _, want := range []string{"90/gateway", "Gateway timeout", "open and closed", "2026-10-01T11:55:00Z", "one more lookup", "later one as a duplicate"} {
 				if !strings.Contains(statement, want) {
 					t.Errorf("statement is missing %q: %s", want, statement)
 				}
 			}
-			f.api.mu.Unlock()
+			f.api.Mu.Unlock()
 			f.removeHold()
 			if outcome == "found on release" {
-				f.api.mu.Lock()
-				f.api.issues = append(f.api.issues, testIssue{
-					postedIssue: f.api.created[0], authorID: appID, state: "CLOSED",
+				f.api.Mu.Lock()
+				f.api.Issues = append(f.api.Issues, testIssue{
+					PostedIssue: f.api.Created[0], AuthorID: appID, State: "CLOSED",
 				})
-				f.api.mu.Unlock()
+				f.api.Mu.Unlock()
 			}
 			f.reopen(0)
 
@@ -109,33 +109,33 @@ func TestFilingReleasePermitsAtMostOneMoreCreate(t *testing.T) {
 					t.Fatalf("release result = %+v, want %s", result, want)
 				}
 			}
-			f.api.mu.Lock()
-			if len(f.api.lookups) != 6 {
-				t.Errorf("release did not permit exactly one additional lookup before POST: %v", f.api.lookups)
+			f.api.Mu.Lock()
+			if len(f.api.Lookups) != 6 {
+				t.Errorf("release did not permit exactly one additional lookup before POST: %v", f.api.Lookups)
 			}
-			f.api.mu.Unlock()
+			f.api.Mu.Unlock()
 			if outcome == "success" || outcome == "found on release" {
-				f.api.mu.Lock()
-				defer f.api.mu.Unlock()
+				f.api.Mu.Lock()
+				defer f.api.Mu.Unlock()
 				wantAttempts := 2
 				if outcome == "found on release" {
 					wantAttempts = 1
 				}
-				if len(f.api.created) != wantAttempts || len(f.api.comments[home]) != 1 {
-					t.Fatalf("release writes = %v", f.api.writes)
+				if len(f.api.Created) != wantAttempts || len(f.api.Comments[home]) != 1 {
+					t.Fatalf("release writes = %v", f.api.Writes)
 				}
 				return
 			}
 			f.until(b, raised)
 			f.file(b)
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
 			wantAttempts := 2
 			if outcome == "restart before POST" {
 				wantAttempts = 1
 			}
-			if len(f.api.created) != wantAttempts || len(f.api.comments[home]) != 2 {
-				t.Errorf("second unknown window writes = %v", f.api.writes)
+			if len(f.api.Created) != wantAttempts || len(f.api.Comments[home]) != 2 {
+				t.Errorf("second unknown window writes = %v", f.api.Writes)
 			}
 		})
 	}
@@ -168,12 +168,12 @@ func TestFilingRefusesWholeBatchAndRevalidatesOnRelease(t *testing.T) {
 			}
 			b := batch(draft, other)
 			f.until(b, func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
-			f.api.mu.Lock()
-			if !slices.Equal(f.api.writes, []string{"comment-7", "label-7"}) ||
-				!strings.Contains(f.api.comments[home][0].body, "File by hand") {
-				t.Errorf("refusal writes = %v, comments = %+v", f.api.writes, f.api.comments)
+			f.api.Mu.Lock()
+			if !slices.Equal(f.api.Writes, []string{"comment-7", "label-7"}) ||
+				!strings.Contains(f.api.Comments[home][0].Body, "File by hand") {
+				t.Errorf("refusal writes = %v, comments = %+v", f.api.Writes, f.api.Comments)
 			}
-			f.api.mu.Unlock()
+			f.api.Mu.Unlock()
 			f.removeHold()
 
 			if tt.raiseCap {
@@ -191,10 +191,10 @@ func TestFilingRefusesWholeBatchAndRevalidatesOnRelease(t *testing.T) {
 				}
 				f.reopen(tt.cap)
 			}
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
-			if !slices.Equal(f.api.writes, []string{"comment-7", "label-7"}) {
-				t.Errorf("release repeated the refusal: %v", f.api.writes)
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
+			if !slices.Equal(f.api.Writes, []string{"comment-7", "label-7"}) {
+				t.Errorf("release repeated the refusal: %v", f.api.Writes)
 			}
 		})
 	}
@@ -209,10 +209,10 @@ func TestFilingKeepsDecidedBatchUnderLoweredCap(t *testing.T) {
 
 	t.Run("partly filed", func(t *testing.T) {
 		f := setup(t, 20)
-		f.api.mu.Lock()
+		f.api.Mu.Lock()
 		// Lose the second create response so the pass pauses after saving the first issue.
-		f.api.issueOutcomes = []string{"", "closed"}
-		f.api.mu.Unlock()
+		f.api.IssueOutcomes = []string{"", "closed"}
+		f.api.Mu.Unlock()
 		b := batch(first, second, third)
 		f.until(b, func(r Result) bool { return r.Issues[0] != 0 && !filed(r) })
 
@@ -224,10 +224,10 @@ func TestFilingKeepsDecidedBatchUnderLoweredCap(t *testing.T) {
 		if f.label(home) == issues.ActionNeededLabel {
 			t.Error("home acquired Action needed")
 		}
-		f.api.mu.Lock()
-		defer f.api.mu.Unlock()
-		if slices.Contains(f.api.writes, "comment-7") || slices.Contains(f.api.writes, "label-7") {
-			t.Errorf("filing wrote a refusal hold: %v", f.api.writes)
+		f.api.Mu.Lock()
+		defer f.api.Mu.Unlock()
+		if slices.Contains(f.api.Writes, "comment-7") || slices.Contains(f.api.Writes, "label-7") {
+			t.Errorf("filing wrote a refusal hold: %v", f.api.Writes)
 		}
 	})
 
@@ -273,10 +273,10 @@ func TestFilingHoldRecoversEachWriteAcrossRestart(t *testing.T) {
 			if result.State != Refused {
 				t.Fatalf("released refusal = %+v", result)
 			}
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
-			if !slices.Equal(f.api.writes, []string{"comment-7", "label-7"}) {
-				t.Errorf("hold writes repeated: %v", f.api.writes)
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
+			if !slices.Equal(f.api.Writes, []string{"comment-7", "label-7"}) {
+				t.Errorf("hold writes repeated: %v", f.api.Writes)
 			}
 		})
 	}
@@ -288,20 +288,20 @@ func TestFilingWatchesMatchedCommentAfterFiled(t *testing.T) {
 	f := setup(t, 0)
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	f.seed(21, draft, 1, time.Time{})
-	f.api.mu.Lock()
-	f.api.hideComment = true
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.HideComment = true
+	f.api.Mu.Unlock()
 	b := batch(draft)
 	result, after := f.until(b, filed)
 	if after <= 0 || !slices.Equal(result.Issues, []int{21}) {
 		t.Fatalf("filed result has no comment watch: %+v, %s", result, after)
 	}
-	f.api.mu.Lock()
-	f.api.comments[21][0].hidden = false
-	foreign := f.api.comments[21][0]
-	foreign.id, foreign.authorID = 99, 1
-	f.api.comments[21] = append(f.api.comments[21], foreign)
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.Comments[21][0].Hidden = false
+	foreign := f.api.Comments[21][0]
+	foreign.ID, foreign.AuthorID = 99, 1
+	f.api.Comments[21] = append(f.api.Comments[21], foreign)
+	f.api.Mu.Unlock()
 	restore := f.failSaveAfter("delete-comment", "filings")
 	f.now = f.now.Add(after)
 	_, _, err := f.filer.File(t.Context(), b)
@@ -310,10 +310,10 @@ func TestFilingWatchesMatchedCommentAfterFiled(t *testing.T) {
 	}
 	restore()
 	f.file(b)
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if !slices.Equal(f.api.writes, []string{"comment-21", "comment-21", "delete-comment"}) ||
-		len(f.api.comments[21]) != 2 || f.api.comments[21][0].id != 2 || f.api.comments[21][1].id != 99 {
-		t.Errorf("stray cleanup = %v, comments %+v", f.api.writes, f.api.comments[21])
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if !slices.Equal(f.api.Writes, []string{"comment-21", "comment-21", "delete-comment"}) ||
+		len(f.api.Comments[21]) != 2 || f.api.Comments[21][0].ID != 2 || f.api.Comments[21][1].ID != 99 {
+		t.Errorf("stray cleanup = %v, comments %+v", f.api.Writes, f.api.Comments[21])
 	}
 }
