@@ -1,0 +1,482 @@
+// Package githubtest supplies the HTTP fixture shared by filing and grooming tests.
+package githubtest
+
+import (
+	"cmp"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane/github"
+)
+
+const AppID = 42
+
+type PostedIssue struct {
+	Number      int
+	Title, Body string
+	Labels      []string
+	Fields      []github.IssueFieldValue `json:"issue_field_values"`
+}
+
+type TestIssue struct {
+	PostedIssue
+	AuthorID          int
+	State, IssueType  string
+	Updated, ClosedAt time.Time
+}
+
+type TestComment struct {
+	ID       int64
+	AuthorID int
+	Body     string
+	Hidden   bool
+}
+
+type Server struct {
+	T   *testing.T
+	Mu  sync.Mutex
+	URL string
+
+	AccountID          int
+	Issues             []TestIssue
+	PullRequests       []github.PR
+	Parents            map[int]github.IssueRef
+	Comments           map[int][]TestComment
+	Labels             map[int]string
+	Writes             []string
+	Lookups            []time.Time
+	Created            []PostedIssue
+	IssueOutcomes      []string
+	HideComment        bool
+	HideIssueLookup    bool
+	HideParent         bool
+	CorpusScans        int
+	NextComment        int64
+	AfterWrite         func(string)
+	FieldValues        map[int]map[string]string
+	DropPriority       bool
+	HidePriority       bool
+	Blockers           map[int][]github.IssueRef
+	ExternalDependants map[int][]github.IssueRef
+	HideNextLink       bool
+	hiddenWaiting      int
+	RefuseLink         bool
+	PageSize           int
+}
+
+func New(t *testing.T) (*Server, *github.Client) {
+	t.Helper()
+	api := &Server{
+		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
+		Comments: make(map[int][]TestComment), Labels: make(map[int]string),
+		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
+	}
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	api.URL = server.URL
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := github.NewClient(server.URL, "o/r", "123", pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api, client
+}
+
+func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	switch r.URL.Path {
+	case "/repos/o/r/installation":
+		g.reply(w, map[string]int{"id": 123})
+	case "/app/installations/123/access_tokens":
+		g.reply(w, map[string]any{"token": "test-token", "expires_at": time.Now().Add(time.Hour)})
+	case "/app":
+		g.reply(w, map[string]string{"slug": "seter"})
+	case "/users/seter[bot]":
+		g.reply(w, map[string]int{"id": g.AccountID})
+	case "/graphql":
+		g.graph(w, r)
+	case "/repos/o/r/labels":
+		if r.URL.Query().Get("page") == "" {
+			w.Header().Set("Link", "<"+g.URL+r.URL.RequestURI()+"&page=2>; rel=\"next\"")
+			g.reply(w, []map[string]string{{"name": "area/ui"}})
+		} else {
+			g.reply(w, []map[string]string{{"name": "area/Core"}})
+		}
+	case "/repos/o/r/issues":
+		if r.Method == http.MethodPost {
+			g.createIssue(w, r)
+		} else {
+			g.lookupIssues(w, r)
+		}
+	default:
+		g.issueRoute(w, r)
+	}
+}
+
+func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Query     string
+		Variables struct {
+			States []string
+			Number int
+			After  string
+		}
+	}
+	g.decode(r, &request)
+	n := request.Variables.Number
+	response := make(map[string]any)
+	switch {
+	case strings.HasPrefix(request.Query, "query TargetConfig("):
+		response["issueFields"] = map[string]any{"nodes": []any{
+			map[string]any{
+				"__typename": "IssueFieldSingleSelect", "name": "Priority", "id": "P", "fullDatabaseId": 8000,
+				"options": []map[string]string{{"name": "p0"}, {"name": "p1"}},
+			},
+		}}
+		response["defaultBranchRef"] = map[string]any{"target": map[string]any{
+			"oid": "config", "file": map[string]any{"object": map[string]string{"text": "config"}},
+		}}
+	case strings.HasPrefix(request.Query, "query PRs("):
+		response["pullRequests"] = map[string]any{"nodes": []any{}}
+	case strings.HasPrefix(request.Query, "query Issue("):
+		for _, issue := range g.Issues {
+			if issue.Number == n {
+				var values []map[string]any
+				for name, value := range g.FieldValues[n] {
+					values = append(values, map[string]any{
+						"__typename": "IssueFieldSingleSelectValue",
+						"name":       value, "field": map[string]string{"name": name},
+					})
+				}
+				response["issue"] = map[string]any{
+					"number": n, "issueFieldValues": map[string]any{"nodes": values},
+					"blockedBy": g.blockerPage(n, ""), "labels": map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
+					"title": issue.Title, "body": issue.Body, "state": issue.State, "author": actor(issue.AuthorID),
+				}
+				break
+			}
+		}
+	case strings.HasPrefix(request.Query, "query Blockers("):
+		response["issue"] = map[string]any{"blockedBy": g.blockerPage(n, request.Variables.After)}
+	case strings.HasPrefix(request.Query, "query Dependants("):
+		var nodes []map[string]any
+		for _, issue := range g.Issues {
+			if slices.Contains(g.Blockers[issue.Number], github.IssueRef{Number: n, Repository: "o/r"}) {
+				nodes = append(nodes, map[string]any{"number": issue.Number, "state": issue.State, "repository": map[string]string{"nameWithOwner": "o/r"}})
+			}
+		}
+		for _, ref := range g.ExternalDependants[n] {
+			nodes = append(nodes, map[string]any{"number": ref.Number, "state": "OPEN", "repository": map[string]string{"nameWithOwner": ref.Repository}})
+		}
+		response["issue"] = map[string]any{"blocking": g.page(nodes, request.Variables.After)}
+	case strings.HasPrefix(request.Query, "query Issues("):
+		g.CorpusScans++
+		if !strings.Contains(request.Query, "closedAt") {
+			g.T.Error("intake scan did not request the closing timestamp")
+		}
+		var nodes []map[string]any
+		for _, issue := range g.Issues {
+			if len(request.Variables.States) != 1 || issue.State == request.Variables.States[0] {
+				nodes = append(nodes, map[string]any{
+					"number": issue.Number, "title": issue.Title, "body": issue.Body,
+					"state": issue.State, "author": actor(issue.AuthorID),
+					"updatedAt": issue.Updated, "closedAt": issue.ClosedAt,
+					"issueType": map[string]string{"name": issue.IssueType}, "issueFieldValues": map[string]any{"nodes": []any{}},
+				})
+			}
+		}
+		response["issues"] = map[string]any{"nodes": nodes}
+	case strings.HasPrefix(request.Query, "query IssueParent("):
+		var parent any
+		if ref := g.Parents[n]; ref.Number != 0 {
+			parent = map[string]any{"number": ref.Number, "repository": map[string]string{"nameWithOwner": ref.Repository}}
+		}
+		response["issue"] = map[string]any{"parent": parent}
+	case strings.HasPrefix(request.Query, "query BranchPRs("):
+		var nodes []map[string]any
+		for _, pr := range g.PullRequests {
+			nodes = append(nodes, map[string]any{"number": pr.Number, "state": pr.State, "merged": pr.Merged, "headRefOid": pr.HeadOID})
+		}
+		response["pullRequests"] = map[string]any{"nodes": nodes}
+	case strings.HasPrefix(request.Query, "query IssueComments("):
+		var nodes []map[string]any
+		for _, c := range g.Comments[n] {
+			if !c.Hidden {
+				nodes = append(nodes, map[string]any{
+					"fullDatabaseId": strconv.FormatInt(c.ID, 10),
+					"author":         actor(c.AuthorID), "body": c.Body,
+				})
+			}
+		}
+		response["issue"] = map[string]any{"comments": map[string]any{"nodes": nodes}}
+	default:
+		g.T.Errorf("unexpected GraphQL request %s", request.Query)
+	}
+	g.reply(w, map[string]any{"data": map[string]any{"repository": response}})
+}
+
+func labelNodes(labels []string, extra string) []map[string]string {
+	var nodes []map[string]string
+	for _, label := range labels {
+		nodes = append(nodes, map[string]string{"name": label})
+	}
+	if extra != "" {
+		nodes = append(nodes, map[string]string{"name": extra})
+	}
+	return nodes
+}
+
+func (g *Server) blockerPage(n int, after string) map[string]any {
+	refs := g.Blockers[n]
+	if g.hiddenWaiting == n {
+		refs = refs[:len(refs)-1]
+		g.hiddenWaiting = 0
+	}
+	var nodes []map[string]any
+	for _, ref := range refs {
+		nodes = append(nodes, map[string]any{"number": ref.Number, "repository": map[string]string{"nameWithOwner": ref.Repository}})
+	}
+	return g.page(nodes, after)
+}
+
+func (g *Server) page(nodes []map[string]any, after string) map[string]any {
+	start, _ := strconv.Atoi(after)
+	end := len(nodes)
+	if g.PageSize > 0 {
+		end = min(end, start+g.PageSize)
+	}
+	return map[string]any{"nodes": nodes[start:end], "pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}}
+}
+
+func actor(ID int) map[string]any {
+	kind := "User"
+	if ID == AppID {
+		kind = "Bot"
+	}
+	return map[string]any{"__typename": kind, "databaseId": ID}
+}
+
+func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
+	var issue PostedIssue
+	g.decode(r, &issue)
+	issue.Number = 100 + len(g.Created)
+	g.Created = append(g.Created, issue)
+	var outcome string
+	if len(g.IssueOutcomes) != 0 {
+		outcome, g.IssueOutcomes = g.IssueOutcomes[0], g.IssueOutcomes[1:]
+	}
+	if outcome != "missing" {
+		g.FieldValues[issue.Number] = map[string]string{"Other": "small"}
+		for _, value := range issue.Fields {
+			if value.FieldID != 8000 {
+				g.T.Errorf("unexpected create field %+v", value)
+			}
+			if !g.DropPriority {
+				g.FieldValues[issue.Number]["Priority"] = value.Value
+			}
+		}
+	}
+	g.wrote("issue")
+	switch outcome {
+	case "missing":
+		w.WriteHeader(http.StatusInternalServerError)
+	case "closed":
+		g.Issues = append(g.Issues, TestIssue{PostedIssue: issue, AuthorID: AppID, State: "CLOSED"})
+		w.WriteHeader(http.StatusInternalServerError)
+	default:
+		g.Issues = append(g.Issues, TestIssue{PostedIssue: issue, AuthorID: AppID, State: "OPEN"})
+		g.reply(w, map[string]int{"number": issue.Number})
+	}
+}
+
+func (g *Server) lookupIssues(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	since, err := time.Parse(time.RFC3339, query.Get("since"))
+	if err != nil || query.Get("state") != "all" || query.Get("creator") != "seter[bot]" {
+		g.T.Errorf("invalid lookup query %s", r.URL.RawQuery)
+	}
+	g.Lookups = append(g.Lookups, since)
+	var rows []map[string]any
+	// Include another account's results even when the creator filter was
+	// supplied. The client must enforce the author check itself.
+	ordered := slices.Clone(g.Issues)
+	slices.SortFunc(ordered, func(a, b TestIssue) int { return cmp.Compare(b.Number, a.Number) })
+	for _, issue := range ordered {
+		if g.HideIssueLookup && issue.AuthorID == AppID {
+			continue
+		}
+		rows = append(rows, map[string]any{
+			"number": issue.Number, "body": issue.Body, "state": issue.State,
+			"user": map[string]int{"id": issue.AuthorID},
+		})
+	}
+	g.reply(w, rows)
+}
+
+func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
+	repoPath, issuePath, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/repos/"), "/issues/")
+	if !ok {
+		g.T.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	number, suffix, _ := strings.Cut(issuePath, "/")
+	n, _ := strconv.Atoi(number)
+	switch r.Method + " " + suffix {
+	case "POST issue-field-values":
+		var request struct {
+			Fields []github.IssueFieldValue `json:"issue_field_values"`
+		}
+		g.decode(r, &request)
+		if len(request.Fields) != 1 || request.Fields[0].FieldID != 8000 || request.Fields[0].Value == "" {
+			g.T.Errorf("unsafe field write %+v", request)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		if !g.HidePriority {
+			g.FieldValues[n]["Priority"] = request.Fields[0].Value
+		}
+		g.wrote(fmt.Sprintf("priority-%d", n))
+		g.reply(w, nil)
+	case "POST dependencies/blocked_by":
+		var request struct {
+			ID int `json:"issue_id"`
+		}
+		g.decode(r, &request)
+		if g.RefuseLink {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		blocker := request.ID - 1000
+		ref := github.IssueRef{Number: blocker, Repository: repoPath}
+		if !slices.Contains(g.Blockers[n], ref) {
+			g.Blockers[n] = append(g.Blockers[n], ref)
+		}
+		if g.HideNextLink {
+			g.HideNextLink = false
+			g.hiddenWaiting = n
+		}
+		g.wrote(fmt.Sprintf("link-%d-%d", n, blocker))
+		g.reply(w, nil)
+	case "PATCH ":
+		var request struct{ State string }
+		g.decode(r, &request)
+		if request.State != "closed" {
+			g.T.Errorf("unexpected issue state %q", request.State)
+		}
+		for i := range g.Issues {
+			if g.Issues[i].Number == n {
+				g.Issues[i].State = "CLOSED"
+			}
+		}
+		g.wrote(fmt.Sprintf("close-%d", n))
+		g.reply(w, nil)
+	case "GET ":
+		g.reply(w, map[string]int{"id": 1000 + n})
+	case "POST sub_issues":
+		var request struct {
+			ID      int  `json:"sub_issue_id"`
+			Replace bool `json:"replace_parent"`
+		}
+		g.decode(r, &request)
+		child := request.ID - 1000
+		if child < 100 || request.Replace || g.Parents[child].Number != 0 {
+			g.T.Errorf("unsafe parent write %+v for child %d", request, child)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		if !g.HideParent {
+			g.Parents[child] = github.IssueRef{Number: n, Repository: repoPath}
+		}
+		g.wrote(fmt.Sprintf("parent-%d", child))
+		g.reply(w, nil)
+	case "POST comments":
+		var request struct{ Body string }
+		g.decode(r, &request)
+		g.NextComment++
+		g.Comments[n] = append(g.Comments[n], TestComment{ID: g.NextComment, AuthorID: AppID, Body: request.Body, Hidden: g.HideComment})
+		g.wrote(fmt.Sprintf("comment-%d", n))
+		if g.HideComment {
+			g.HideComment = false
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		g.reply(w, map[string]int64{"id": g.NextComment})
+	case "DELETE " + suffix:
+		if number != "comments" {
+			g.T.Errorf("unexpected delete %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		ID, _ := strconv.ParseInt(suffix, 10, 64)
+		for number, Comments := range g.Comments {
+			for i, c := range Comments {
+				if c.ID == ID && c.AuthorID == AppID {
+					g.Comments[number] = append(Comments[:i], Comments[i+1:]...)
+					g.wrote("delete-comment")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	case "GET labels", "POST labels":
+		if r.Method == http.MethodPost {
+			var request struct{ Labels []string }
+			g.decode(r, &request)
+			if len(request.Labels) != 1 {
+				g.T.Errorf("label request %+v", request)
+				return
+			}
+			g.Labels[n] = request.Labels[0]
+			g.wrote(fmt.Sprintf("label-%d", n))
+		}
+		var Labels []map[string]string
+		if label := g.Labels[n]; label != "" {
+			Labels = append(Labels, map[string]string{"name": label})
+		}
+		g.reply(w, Labels)
+	default:
+		g.T.Errorf("unexpected issue request %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (g *Server) wrote(write string) {
+	g.Writes = append(g.Writes, write)
+	if g.AfterWrite != nil {
+		g.AfterWrite(write)
+	}
+}
+
+func (g *Server) decode(r *http.Request, value any) {
+	g.T.Helper()
+	if err := json.NewDecoder(r.Body).Decode(value); err != nil {
+		g.T.Error(err)
+	}
+}
+
+func (g *Server) reply(w http.ResponseWriter, value any) {
+	g.T.Helper()
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		g.T.Error(err)
+	}
+}

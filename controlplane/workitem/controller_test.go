@@ -233,6 +233,18 @@ func (g *fakeRepository) CompareCommits(context.Context, string, string) ([]gith
 	return []github.ComparedCommit{{SHA: "ahead", Title: "Queued change"}}, nil
 }
 
+func (g *fakeRepository) OpenDependants(_ context.Context, n int) ([]github.IssueRef, error) {
+	var refs []github.IssueRef
+	for _, issue := range g.openIssues {
+		if issue.State == "OPEN" && slices.ContainsFunc(issue.BlockedBy, func(ref github.IssueRef) bool {
+			return ref.Number == n && strings.EqualFold(ref.Repository, "o/r")
+		}) {
+			refs = append(refs, github.IssueRef{Number: issue.Number, Repository: "o/r"})
+		}
+	}
+	return refs, nil
+}
+
 func (g *fakeRepository) AddBlockedBy(_ context.Context, _, blocker int) error {
 	g.blockWrites++
 	if !g.skipBlockWrite {

@@ -64,6 +64,7 @@ type repository interface {
 	ComparePatches(context.Context, string, string) ([]byte, error)
 	CompareCommits(context.Context, string, string) ([]github.ComparedCommit, error)
 	AddBlockedBy(context.Context, int, int) error
+	OpenDependants(context.Context, int) ([]github.IssueRef, error)
 	MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error)
 	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
 	JobLog(context.Context, int64, int) ([]byte, error)
@@ -330,6 +331,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			return Facts{}, err
 		}
 	}
+	f.otherHold = f.Hold
 	for label := range snapshot.Labels {
 		f.Hold = f.Hold || isActionNeeded(label)
 	}
@@ -365,6 +367,15 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	f.P0 = controlplane.EffectiveTop(order, item.Issue)
 	if err := r.readSteering(ctx, item.Issue, &f); err != nil {
 		return Facts{}, err
+	}
+	if f.Spike && f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge {
+		f.investigation, err = r.mergedInvestigation(ctx, f)
+		if err != nil {
+			return Facts{}, err
+		}
+		if f.investigation != nil && f.investigation.attempt.Role == investigator {
+			f.StaleReport = f.StaleReport || f.investigation.attempt.Generation <= f.releasedThrough()
+		}
 	}
 	f.Reviews, err = itemReviews(ctx, r.store, key)
 	return f, err
@@ -430,7 +441,18 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 			continue
 		}
 		f.Hold = f.Hold || hold.Active()
-		if hold.Phase == string(decisions.Released) && hold.Released.After(f.lastRelease) {
+		ownFiling := f.Spike && hold.Category == decisions.HoldFiling && strings.HasPrefix(hold.Cause, fmt.Sprintf("%d-", issue))
+		ownGroom := f.Spike && f.PR != nil && hold.Category == decisions.HoldGrooming && hold.Cause == groomCause(f.PR)
+		if hold.Active() {
+			if ownFiling || ownGroom {
+				f.groomHolds = append(f.groomHolds, hold)
+			}
+			f.otherHold = f.otherHold || (!ownFiling && !ownGroom)
+		}
+		if ownGroom && hold.Phase == string(decisions.Released) {
+			f.StaleReport = true
+		}
+		if !ownFiling && hold.Phase == string(decisions.Released) && hold.Released.After(f.lastRelease) {
 			f.lastRelease = hold.Released
 		}
 		if hold.Category == decisions.HoldStop {
@@ -531,8 +553,20 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
-	// A spike's merged report leaves the spike open, with its dependants
-	// still blocked, for grooming (docs/design/issues.md#grooming).
+	if phase == Grooming || phase == WaitMaintainer && f.Spike && f.PR != nil && f.PR.Merged &&
+		!f.otherHold && len(f.groomHolds) != 0 {
+		// Phase publication can advance the revision. Grooming checkpoints from
+		// the current row rather than the snapshot used to compute the phase.
+		row, err := r.store.Get(ctx, key)
+		if err != nil {
+			return 0, err
+		}
+		item = itemRecord{}
+		if err := json.Unmarshal(row.Data, &item); err != nil {
+			return 0, err
+		}
+		return r.groom(ctx, key, row, item, f, cfg)
+	}
 	if merged && !f.IssueClosed && !f.Spike {
 		return 0, r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}

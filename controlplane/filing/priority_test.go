@@ -25,42 +25,42 @@ func TestFilingSettlesPriority(t *testing.T) {
 			draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 			draft.Priority = "P1"
 			b := batch(draft)
-			f.api.mu.Lock()
-			f.api.dropPriority = drop
-			f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			f.api.DropPriority = drop
+			f.api.Mu.Unlock()
 
 			result, _ := f.until(b, filed)
 			if !slices.Equal(result.Issues, []int{100}) {
 				t.Fatalf("filed issues = %v", result.Issues)
 			}
-			f.api.mu.Lock()
-			created, values := f.api.created[0], f.api.fieldValues[100]
+			f.api.Mu.Lock()
+			created, values := f.api.Created[0], f.api.FieldValues[100]
 			want := []string{"issue", "parent-100"}
 			if drop {
 				want = append(want, "priority-100")
 			}
 			if !slices.Equal(created.Fields, []github.IssueFieldValue{{FieldID: 8000, Value: "p1"}}) ||
 				!slices.Equal(created.Labels, []string{"task"}) || values["Priority"] != "p1" ||
-				values["Other"] != "small" || !slices.Equal(f.api.writes, want) {
-				t.Errorf("create = %+v, values = %v, writes = %v", created, values, f.api.writes)
+				values["Other"] != "small" || !slices.Equal(f.api.Writes, want) {
+				t.Errorf("create = %+v, values = %v, writes = %v", created, values, f.api.Writes)
 			}
-			f.api.mu.Unlock()
+			f.api.Mu.Unlock()
 			assertPriorityRecord(t, f, draft.Key, "p1")
 			for _, changed := range []string{"p0", ""} {
-				f.api.mu.Lock()
+				f.api.Mu.Lock()
 				if changed == "" {
 					delete(values, "Priority")
 				} else {
 					values["Priority"] = changed
 				}
-				f.api.mu.Unlock()
+				f.api.Mu.Unlock()
 				f.reopen(0)
 				f.file(b)
-				f.api.mu.Lock()
-				if values["Priority"] != changed || !slices.Equal(f.api.writes, want) {
-					t.Errorf("settled priority changed: values = %v, writes = %v", values, f.api.writes)
+				f.api.Mu.Lock()
+				if values["Priority"] != changed || !slices.Equal(f.api.Writes, want) {
+					t.Errorf("settled priority changed: values = %v, writes = %v", values, f.api.Writes)
 				}
-				f.api.mu.Unlock()
+				f.api.Mu.Unlock()
 				assertPriorityRecord(t, f, draft.Key, "p1")
 			}
 		})
@@ -74,19 +74,19 @@ func TestFilingLeavesExistingPriority(t *testing.T) {
 	f.loadFields()
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	draft.Priority = "p1"
-	f.api.mu.Lock()
-	f.api.afterWrite = func(write string) {
+	f.api.Mu.Lock()
+	f.api.AfterWrite = func(write string) {
 		if write == "issue" {
-			f.api.fieldValues[100]["Priority"] = "unlisted"
+			f.api.FieldValues[100]["Priority"] = "unlisted"
 		}
 	}
-	f.api.mu.Unlock()
+	f.api.Mu.Unlock()
 	f.until(batch(draft), filed)
-	f.api.mu.Lock()
-	if f.api.fieldValues[100]["Priority"] != "unlisted" || !slices.Equal(f.api.writes, []string{"issue", "parent-100"}) {
-		t.Errorf("priority changed: %v, writes = %v", f.api.fieldValues[100], f.api.writes)
+	f.api.Mu.Lock()
+	if f.api.FieldValues[100]["Priority"] != "unlisted" || !slices.Equal(f.api.Writes, []string{"issue", "parent-100"}) {
+		t.Errorf("priority changed: %v, writes = %v", f.api.FieldValues[100], f.api.Writes)
 	}
-	f.api.mu.Unlock()
+	f.api.Mu.Unlock()
 	assertPriorityRecord(t, f, draft.Key, "p1")
 }
 
@@ -100,10 +100,10 @@ func TestFilingPriorityRecovery(t *testing.T) {
 			draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 			draft.Priority = "p1"
 			b := batch(draft)
-			f.api.mu.Lock()
-			f.api.dropPriority = true
-			f.api.hidePriority = interrupted == "unobserved"
-			f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			f.api.DropPriority = true
+			f.api.HidePriority = interrupted == "unobserved"
+			f.api.Mu.Unlock()
 
 			var restore func()
 			if interrupted != "unobserved" {
@@ -119,22 +119,22 @@ func TestFilingPriorityRecovery(t *testing.T) {
 				}
 				restore()
 			} else {
-				f.api.mu.Lock()
-				f.api.hidePriority = false
-				f.api.mu.Unlock()
+				f.api.Mu.Lock()
+				f.api.HidePriority = false
+				f.api.Mu.Unlock()
 				f.reopen(0)
 			}
 			result, _ = f.until(b, filed)
-			f.api.mu.Lock()
+			f.api.Mu.Lock()
 			want := []string{"issue", "parent-100", "priority-100"}
 			if interrupted == "unobserved" {
 				want = append(want, "priority-100")
 			}
-			if !slices.Equal(result.Issues, []int{100}) || !slices.Equal(f.api.writes, want) ||
-				f.api.fieldValues[100]["Priority"] != "p1" {
-				t.Errorf("result = %+v, writes = %v, fields = %v", result, f.api.writes, f.api.fieldValues[100])
+			if !slices.Equal(result.Issues, []int{100}) || !slices.Equal(f.api.Writes, want) ||
+				f.api.FieldValues[100]["Priority"] != "p1" {
+				t.Errorf("result = %+v, writes = %v, fields = %v", result, f.api.Writes, f.api.FieldValues[100])
 			}
-			f.api.mu.Unlock()
+			f.api.Mu.Unlock()
 			assertPriorityRecord(t, f, draft.Key, "p1")
 		})
 	}
@@ -146,15 +146,15 @@ func TestFilingMatchedPriorityIsUntouched(t *testing.T) {
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	draft.Priority = "p1"
 	f.seed(21, draft, 1, time.Time{})
-	f.api.mu.Lock()
-	f.api.fieldValues[21] = map[string]string{"Priority": "p0"}
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.FieldValues[21] = map[string]string{"Priority": "p0"}
+	f.api.Mu.Unlock()
 	result, _ := f.until(batch(draft), filed)
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if !slices.Equal(result.Issues, []int{21}) || !slices.Equal(f.api.writes, []string{"comment-21"}) ||
-		f.api.fieldValues[21]["Priority"] != "p0" {
-		t.Errorf("result = %+v, writes = %v, fields = %v", result, f.api.writes, f.api.fieldValues[21])
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if !slices.Equal(result.Issues, []int{21}) || !slices.Equal(f.api.Writes, []string{"comment-21"}) ||
+		f.api.FieldValues[21]["Priority"] != "p0" {
+		t.Errorf("result = %+v, writes = %v, fields = %v", result, f.api.Writes, f.api.FieldValues[21])
 	}
 }
 
