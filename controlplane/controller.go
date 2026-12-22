@@ -34,6 +34,16 @@ func NewController(store *Store, kind Kind, interval time.Duration, reconcile fu
 	}, nil
 }
 
+// Sooner keeps the earliest positive polling delay. The current delay must be
+// zero or positive. A zero or negative next delay requests no poll, so plain
+// min would let zero win over a positive interval.
+func Sooner(current, next time.Duration) time.Duration {
+	if next > 0 && (current == 0 || next < current) {
+		return next
+	}
+	return current
+}
+
 // Enqueue schedules a key affected by a webhook, runner event or store write.
 // Event sources may enqueue before the resource exists in the store.
 func (c *Controller) Enqueue(key Key) {

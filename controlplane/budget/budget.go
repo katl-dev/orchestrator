@@ -250,9 +250,7 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 		if err != nil {
 			failures = append(failures, fmt.Errorf("spend hold for #%d: %w", issue, err))
 		}
-		if wait > 0 && (after == 0 || wait < after) {
-			after = wait
-		}
+		after = controlplane.Sooner(after, wait)
 	}
 	return after, errors.Join(failures...)
 }

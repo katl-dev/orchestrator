@@ -149,7 +149,7 @@ func (r reconciler) stepRemovalHolds(ctx context.Context, key controlplane.Key) 
 				why = "merge queue removal comment watch finished"
 			}
 		}
-		after = sooner(after, next)
+		after = controlplane.Sooner(after, next)
 		err = errors.Join(err, holdErr)
 		if why == "" {
 			continue

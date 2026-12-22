@@ -51,7 +51,7 @@ func (r reconciler) publishEvidence(ctx context.Context, key controlplane.Key) (
 		}
 		var next time.Duration
 		next, err = r.stepEvidence(ctx, key, &item, &previous.evidencePublication, previous.PR, markerKey, previous.Body, savePrevious)
-		after = sooner(after, next)
+		after = controlplane.Sooner(after, next)
 		if err == nil && previous.Evidence.ObjectID != 0 && !previous.Evidence.Watching(r.now()) && previous.Published == evidenceDigest(previous.Body) {
 			// Retain the checkpoint for other lookups and a returning head.
 			previous.Body = ""
