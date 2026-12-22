@@ -753,6 +753,44 @@ func TestWorkItemReviewStopTriagesOnce(t *testing.T) {
 	}
 }
 
+// An uncounted rejection after a durable triage decision must not grant
+// another triager for the same review stop.
+func TestWorkItemReviewStopIgnoresUncountedReview(t *testing.T) {
+	f := setup(t, "[work]\nreview_rounds = 3\n")
+	generation := f.reviewStopFixture(true, review.Changes)
+	f.pass()
+	f.phase(ToTriage)
+	g := f.grant(triager, generation+1)
+	if _, err := f.leases.RecordRoundFiles(t.Context(), "worker", g.ID, g.Generation, 1,
+		map[string][]byte{"replacement.md": []byte(replacementText)}); err != nil {
+		t.Fatal(err)
+	}
+	result := harnessResult(t, strings.Replace(redoDecision, `"pr_disposition":null`, `"pr_disposition":"keep"`, 1))
+	f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: result})
+	f.pass()
+	f.noGrant()
+	f.pass()
+	_, item := f.phase(ToTriage)
+	if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != g.Generation {
+		t.Fatalf("review stop decision = %+v", item.TriageDecisions)
+	}
+	f.requireAttempts(int(g.Generation))
+
+	f.recordReviewVerdict(review.Changes)
+	for i := range 3 {
+		if i == 1 {
+			f.restart()
+		}
+		f.pass()
+		f.noGrant()
+		_, item := f.phase(ToTriage)
+		if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != g.Generation {
+			t.Fatalf("review stop decision = %+v", item.TriageDecisions)
+		}
+		f.requireAttempts(int(g.Generation) + 1)
+	}
+}
+
 // Reject replanning twice and skipping the first author on the kept PR,
 // including when the design verdict remains on the unchanged head.
 func TestWorkItemUnplannedReviewStopPlansFirst(t *testing.T) {

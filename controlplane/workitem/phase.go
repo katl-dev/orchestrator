@@ -185,14 +185,18 @@ func busy(a controlplane.AttemptRecord) bool {
 	return a.State == measures.StateOpen || a.State == measures.StateEnded
 }
 
-func (f Facts) reviewLimitReached(planGeneration int64) bool {
-	count := rejectionCount(f.Reviews, f.Attempts, planGeneration)
-	return count > 0 && count >= f.ReviewRounds
+func (f Facts) reviewLimitReached(planGeneration int64) (Review, bool) {
+	count, last := rejectionCount(f.Reviews, f.Attempts, planGeneration)
+	return last, count > 0 && count >= f.ReviewRounds
 }
 
 func (f Facts) verdict() review.Verdict {
+	return f.verdictReview().Verdict
+}
+
+func (f Facts) verdictReview() Review {
 	if f.PR == nil {
-		return ""
+		return Review{}
 	}
 	var current Review
 	for _, r := range f.Reviews {
@@ -201,17 +205,15 @@ func (f Facts) verdict() review.Verdict {
 		}
 	}
 	if current.Generation != 0 {
-		return current.Verdict
+		return current
 	}
 	if f.CarriedReview != nil {
-		return f.CarriedReview.Verdict
+		return *f.CarriedReview
 	}
-	return ""
+	return Review{}
 }
 
-func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, planGeneration int64) int {
-	count := 0
-	var previous int64
+func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, planGeneration int64) (count int, last Review) {
 	for _, r := range slices.SortedFunc(slices.Values(reviews), func(a, b Review) int {
 		return cmp.Compare(a.Generation, b.Generation)
 	}) {
@@ -219,12 +221,12 @@ func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, pla
 			continue
 		}
 		if count == 0 || slices.ContainsFunc(attempts, func(a controlplane.AttemptRecord) bool {
-			return a.Generation > previous && a.Generation < r.Generation &&
+			return a.Generation > last.Generation && a.Generation < r.Generation &&
 				(a.Role == implementer || a.Role == debugger || a.Role == investigator)
 		}) {
 			count++
-			previous = r.Generation
+			last = r
 		}
 	}
-	return count
+	return count, last
 }

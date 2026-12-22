@@ -120,3 +120,28 @@ func TestComputeCountsReviewRoundsByAuthorGeneration(t *testing.T) {
 		t.Fatalf("rule = %d in a new plan cycle, want 15", rule)
 	}
 }
+
+// Reject keying the stop to either the latest review or the first review
+// that reached the limit. Only another counted rejection changes its cause.
+func TestReviewStopUsesLastCountedRejection(t *testing.T) {
+	facts := Facts{
+		PR: &PRFact{Number: 42, Head: "head"}, ReviewRounds: 2,
+		Plans: []Plan{{Generation: 2}},
+		Reviews: []Review{
+			{Generation: 3, Head: "head", Verdict: review.Changes},
+			{Generation: 6, Head: "head", Verdict: review.Changes},
+			{Generation: 7, Head: "head", Verdict: review.Changes},
+		},
+		Attempts: []controlplane.AttemptRecord{
+			{Generation: 5, Grant: controlplane.Grant{Role: debugger}},
+		},
+	}
+	if cause := facts.reviewStop().cause(); cause != "review-6" {
+		t.Fatalf("stop cause = %q, want review-6", cause)
+	}
+	facts.Attempts = append(facts.Attempts, controlplane.AttemptRecord{Generation: 8, Grant: controlplane.Grant{Role: debugger}})
+	facts.Reviews = append(facts.Reviews, Review{Generation: 9, Head: "head", Verdict: review.Changes})
+	if cause := facts.reviewStop().cause(); cause != "review-9" {
+		t.Fatalf("stop cause = %q, want review-9", cause)
+	}
+}
