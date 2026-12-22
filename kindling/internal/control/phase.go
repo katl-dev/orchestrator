@@ -76,6 +76,7 @@ type observed struct {
 	spawned         bool         // kindling filed this issue
 	generation      int          // triage filings in the chain that produced this issue
 	landedSplits    int          // applied splits whose parts are closed as completed
+	remainderPart   github.Issue // current observation of the ceiling split part
 	needsBuild      *rebuildNeed
 	recoveryProblem error
 
@@ -213,10 +214,12 @@ type action struct {
 	final         bool      // final triage: existing within the cap, or maintainer
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
-	escalated bool
-	ceiling   *ceilingDiagnosis
-	recovery  bool
-	statement *Statement // actEscalate: what to tell the maintainer
+	escalated   bool
+	ceiling     *ceilingDiagnosis
+	restricted  bool
+	allowFiling bool
+	recovery    bool
+	statement   *Statement // actEscalate: what to tell the maintainer
 }
 
 // authorRole is the role whose attempts write the issue's change, are limited,
@@ -299,6 +302,9 @@ type fixInput struct {
 // waitsOnBlockers reports whether derive holds o's issue on its open blockers. laneEntry
 // uses it too, so a pull request that derive holds is never ahead of another in the lane.
 func (o observed) waitsOnBlockers() bool {
+	if o.ledger.ceilingRemainder() != nil && (o.remainderPart.State == "open" || len(o.blockedBy) > 0) {
+		return true
+	}
 	grant := o.ledger.lastGrant()
 	return grant != nil && (grant.Outcome == outcomeDeferred || grant.Outcome == outcomeLinked) && len(o.blockedBy) > 0
 }
@@ -316,14 +322,14 @@ func derive(o observed, limits config.Limits) action {
 	act := deriveNext(o, limits)
 	if o.spend.outcome == issues.AtCap {
 		switch act.kind {
-		case actNone, actRecordHold, actRelease, actOpenPR, actUnblock:
+		case actNone, actRecordHold, actRelease, actOpenPR, actUnblock, actApplyClosure:
 			// Respect existing holds and finish delivery and recorded unblock
 			// decisions before raising a spend hold.
 		default:
 			return o.spend.hold()
 		}
 	}
-	return ceilingAction(o, act)
+	return ceilingAction(o, act, limits)
 }
 
 func deriveNext(o observed, limits config.Limits) action {
@@ -347,6 +353,14 @@ func deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}
 	case o.unfinishedFiling():
 		return filing(o)
+	case o.pr != nil && o.pr.Merged && (o.ledger.ceilingTriage() != nil || o.ledger.pendingCeilingSplit() != nil ||
+		closure != nil && (o.spend.outcome == issues.AtCeiling || assessment != nil && assessment.Purpose == purposeCeilingClosure)):
+		if o.spike() {
+			return grooming(o)
+		}
+		return filing(o)
+	case o.ledger.pendingCeilingSplit() != nil:
+		return action{kind: actUnblock, reason: "apply the recorded ceiling split"}
 	case o.ledger.diagnosed():
 		return diagnosed(o)
 	case closure != nil && assessment == nil:
@@ -491,7 +505,8 @@ const maxFinalLinks = 4
 // triageable reports whether ordinary triage is available: the issue
 // is within the generation bound and has triage allowance left.
 func triageable(o observed, limits config.Limits) bool {
-	return o.generation < maxTriageGeneration && o.ledger.triages()-min(o.landedSplits, maxSplitCredits) < limits.Triages
+	return o.ledger.ceilingTriage() == nil && o.ledger.ceilingRemainder() == nil &&
+		o.generation < maxTriageGeneration && o.ledger.triages()-min(o.landedSplits, maxSplitCredits) < limits.Triages
 }
 
 // triaged follows the triager's latest attempt: its decision is carried out,
@@ -500,6 +515,9 @@ func triaged(o observed, limits config.Limits) action {
 	last := o.ledger.last()
 	if last.Outcome != outcomeDone || last.Triage == nil {
 		reason := "triage did not finish: " + last.Detail
+		if last.Purpose == purposeCeilingTriage {
+			return ceilingHold(o, reason)
+		}
 		if last.Final {
 			return finalTriageEscalation(o, limits, last, "The final triage did not finish: "+last.Detail)
 		}
@@ -507,6 +525,12 @@ func triaged(o observed, limits config.Limits) action {
 	}
 	t := last.Triage
 	if t.Action == triageMaintainer {
+		if last.Purpose == purposeCeilingTriage {
+			act := ceilingHold(o, t.Reason)
+			st := maintainerStatement(*act.statement, t)
+			act.statement = &st
+			return act
+		}
 		st := maintainerStatement(fixedStatement(causeTriage, t.Reason), t)
 		if strings.TrimSpace(t.Reason) == "" {
 			st.Blocks = stopReason(o, limits)

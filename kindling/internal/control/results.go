@@ -204,10 +204,11 @@ var (
 	plannerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "plan", "need", "met"],
+  "required": ["status", "plan", "need", "met", "excluded_outcome"],
   "properties": {
     "status": {"type": "string", "enum": ["plan", "stopped", "met"]},
     "plan": {"type": "string"},
+    "excluded_outcome": {"type": ["string", "null"]},
     MET_PROPERTY,
     "need": `+needSchema+`
   }
@@ -240,7 +241,7 @@ var (
 	triagerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body", "blocked_by", "release_dependants", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change", "summary", "why", "do", "category"],
+  "required": ["action", "reason", "issue", "title", "body", "blocked_by", "release_dependants", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change", "summary", "why", "do", "category", "moved_outcome"],
   "properties": {
     "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"]},
     "reason": {"type": "string"},
@@ -257,6 +258,7 @@ var (
     "defect": {"type": "string", "enum": ["none", "merged", "fails_check"]},
     "guidance": {"type": "string"},
     "replacement_body": {"type": "string"},
+    "moved_outcome": {"type": ["string", "null"]},
     "pr_disposition": {"type": "string", "enum": ["", "keep", "close"]},
     "kindling_change": {"type": "boolean"}
   }
@@ -269,10 +271,11 @@ type recheckerResult struct {
 }
 
 type plannerResult struct {
-	Status string   `json:"status"`
-	Plan   string   `json:"plan"`
-	Need   Need     `json:"need"`
-	Met    metClaim `json:"met"`
+	ExcludedOutcome string   `json:"excluded_outcome"`
+	Status          string   `json:"status"`
+	Plan            string   `json:"plan"`
+	Need            Need     `json:"need"`
+	Met             metClaim `json:"met"`
 }
 
 type metClaim struct {

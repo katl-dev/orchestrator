@@ -292,7 +292,24 @@ before a pull request and the current head's risk marks thereafter. The label
 `risk.label` selects the risky ceiling at binding and the risky spend cap for
 every issue, including designs and spikes. Design changes still skip review,
 and other marked heads use the risky-change reviewer. The lower crossing is
-available for scope resolution. At the outer cap Kindling lets the bounded
+available for scope resolution. When the next step needs a model, Kindling
+first uses the issue's diagnosis allowance. A scope diagnosis grants one
+restricted triage. It may split off an independently testable outcome while
+ordinary filing allowance remains, seek independently assessed closure, or
+raise Action needed. The open PR stays intact during diagnosis and triage.
+Kindling closes the recorded PR when applying a split. A ready PR can finish
+without another model.
+
+After a ceiling split, the source waits for the filed part to close as
+completed and for its other blockers to clear. It receives one fresh plan
+excluding the moved outcome, two author grants and one normal review cycle
+within the remaining spend cap. The source keeps its recorded spend and
+gains no split credit. A reopened part blocks again. A missing or
+unsuccessfully closed part, refused decision or exhausted remainder allowance
+raises Action needed with the recorded evidence.
+Kindling does not diagnose that hold again.
+
+At the outer cap Kindling lets the bounded
 attempt already in flight settle, grants no further attempt,
 including diagnosis, and raises Action needed for spend. Removing the hold
 starts a fresh allowance. A replan, closed blocker or landed split preserves

@@ -265,7 +265,7 @@ func writeHandovers(b *strings.Builder, l Ledger, role string) {
 	start := len(l.Attempts)
 	for start > 0 {
 		a := l.Attempts[start-1]
-		if authored(a, role) && a.Outcome == outcomeDone {
+		if authored(a, role) && a.Outcome == outcomeDone || a.Replan != nil && a.Purpose == purposeCeilingTriage {
 			break
 		}
 		start--
@@ -294,6 +294,9 @@ func writeHandovers(b *strings.Builder, l Ledger, role string) {
 }
 
 func writeTriageGuidance(b *strings.Builder, o observed, role string) {
+	if o.ledger.ceilingRemainder() != nil {
+		return
+	}
 	_, decision := o.ledger.deferral(role)
 	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
 		heading := "Triage guidance"
@@ -669,6 +672,10 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 	}
 	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a complete replacement plan for the issue above.\n")
 	t, target := o.replan.Triage, o.replan.TriageTarget
+	if completion := o.ledger.ceilingRemainder(); completion != nil {
+		fmt.Fprintf(&b, "\nThe completed part #%d delivered this outcome, now out of scope: %s\nReturn this exact line in excluded_outcome and describe the delivered work as out of scope in the new plan. Plan only the rewritten issue.\n\n%s\n", completion.Replan.SplitPart, t.MovedOutcome, t.Guidance)
+		return b.String(), nil
+	}
 	fmt.Fprintf(&b, "\n## Triage reason and guidance\n\n%s\n\n%s\n", t.Reason, t.Guidance)
 	writeTriageGuidance(&b, o, config.RolePlanner)
 	if t.Action != triageChange {

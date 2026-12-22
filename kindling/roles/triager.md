@@ -135,3 +135,18 @@ When a need says the work's complexity comes from an existing contract that is s
   otherwise empty.
 - `pr_disposition`: `keep` or `close` for those three decisions when the brief
   shows an open pull request, otherwise empty.
+
+For a ceiling decision, choose only the actions explicitly offered in the brief.
+A split must name `moved_outcome`, quoting an independently testable criterion
+verbatim from the source's Done when. Include that criterion in the first
+part's Done when and omit it from the rewritten issue's Done when. State
+what remains and ensure both outcomes can be tested independently. Close the
+recorded open PR for a ceiling split, or leave the disposition empty when
+there is none. Set `moved_outcome` to null for all other decisions.
+
+For a ceiling split, judge the first part and the remainder independently for
+changes to the operator's workflow. For each that changes it, include the
+intended workflow in its issue body before the Done when. Give the starting
+state, exact public commands, visible progress, expected errors and recovery,
+and how to verify the end state. Keep each body's workflow within that
+body's scope.

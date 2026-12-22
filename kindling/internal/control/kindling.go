@@ -138,6 +138,7 @@ const hardStopGrace = 10 * time.Second
 
 type job struct {
 	recovery  bool
+	remainder bool
 	atCeiling bool
 	risky     bool      // risk class observed when this job was admitted
 	stage     string    // shared PR stage for the running job

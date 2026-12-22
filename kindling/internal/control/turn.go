@@ -446,6 +446,8 @@ func (s *Kindling) stampPurpose(n int, rec *Attempt) {
 	s.mu.Lock()
 	if j := s.running[n]; j != nil && j.recovery {
 		rec.Purpose = purposeCeilingRecovery
+	} else if j != nil && j.remainder {
+		rec.Purpose = purposeCeilingRemainder
 	}
 	s.mu.Unlock()
 	if rec.Purpose == "" {

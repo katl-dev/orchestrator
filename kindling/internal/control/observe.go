@@ -178,6 +178,13 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		o.pr = pr
 	}
 	var splitParts map[int]github.Issue
+	if completion := o.ledger.ceilingRemainder(); completion != nil && completion.Replan.SplitPart > 0 && o.issue.State == "open" && !o.held() && (o.pr == nil || !o.pr.Merged) {
+		part, err := s.recordedIssue(ctx, completion.Replan.SplitPart)
+		if err != nil {
+			return o, fmt.Errorf("observe ceiling split part #%d: %w", completion.Replan.SplitPart, err)
+		}
+		o.remainderPart = part
+	}
 	if o.issue.State == "open" && !o.held() && o.generation < maxTriageGeneration && o.ledger.triages() >= s.config().Limits.Triages {
 		splitParts = make(map[int]github.Issue)
 		for _, n := range o.ledger.splitParts() {

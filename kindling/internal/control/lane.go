@@ -64,10 +64,11 @@ func (o observed) laneEntry() (laneEntry, bool) {
 		return laneEntry{}, false
 	}
 	owned := o.owned() && !o.waitsOnBlockers()
+	resolvingScope := o.ledger.scopeDiagnosis() != nil && o.ledger.ceilingRemainder() == nil
 	return laneEntry{
 		pr:      o.pr.Number,
 		owned:   owned,
-		inLane:  owned && !o.conflict && o.ci != ciFailure && o.approved() && !o.waitsOnBlockers(),
+		inLane:  owned && !resolvingScope && !o.conflict && o.ci != ciFailure && o.approved() && !o.waitsOnBlockers(),
 		behind:  o.behind,
 		overlap: o.overlap,
 	}, true
