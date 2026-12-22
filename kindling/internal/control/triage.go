@@ -291,26 +291,26 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		var markSplit func() error
 		if kind == triageSplit {
 			kind = draftTask
-			markSplit = func() error {
-				marker, err := encodeMarker(kindSplit, last.Started)
-				if err != nil {
-					return err
-				}
-				// The marker only keeps the source scheduled. A retry finds
-				// the same marker and leaves the visible text intact.
-				if strings.Contains(o.issue.Body, marker) {
-					return nil
-				}
+			marker, err := encodeMarker(kindSplit, last.Started)
+			if err != nil {
+				return err
+			}
+			// Validate the body before registering a filing that has no
+			// effects to recover. The marker write itself stays under the
+			// registration and a retry finds it on the source.
+			if !strings.Contains(o.issue.Body, marker) {
 				marked := o.issue
 				marked.Body += "\n\n" + marker
 				if len(marked.Body) > maxCommentBody || len(replacementBody(marked, t.ReplacementBody)) > maxCommentBody {
-					return refusal("There is no room to record the pending split in the source issue body.")
+					return refuse("There is no room to record the pending split in the source issue body.")
 				}
-				if err := s.gh.SetIssueBody(ctx, n, marked.Body); err != nil {
-					return err
+				markSplit = func() error {
+					if err := s.gh.SetIssueBody(ctx, n, marked.Body); err != nil {
+						return err
+					}
+					o.issue = marked
+					return nil
 				}
-				o.issue = marked
-				return nil
 			}
 		}
 		blocks := []int{n}
@@ -321,7 +321,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
 			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: blocks, Defect: t.Defect, Distinct: t.Action == triageSplit,
 			KindlingChange: t.KindlingChange, Generation: o.generation + 1,
-		}}, markSplit)
+		}}, filingHooks{before: markSplit})
 		var refused refusal
 		if errors.As(err, &refused) {
 			return refuse(refused.Error())

@@ -254,7 +254,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 
 // Rejects a format bump that strands older stores or rewrites their documents.
 func TestStoreUpgradesOlderFormats(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4} {
+	for _, old := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			testStoreUpgrade(t, old)
 		})
@@ -270,6 +270,9 @@ func olderTestStore(t *testing.T, old int) (*issueStore, string) {
 	}
 	const document = `{"ledger": {"attempts": [{"cost": 7}]}}`
 	if _, err := s.db.Exec("INSERT INTO issues (number, document) VALUES (7, ?)", document); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DROP TABLE filings; DROP TABLE joined_epics"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
@@ -306,7 +309,7 @@ func testStoreUpgrade(t *testing.T, old int) {
 
 // Checking ownership only after committing the upgrade strands the old store.
 func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4} {
+	for _, old := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			s, document := olderTestStore(t, old)
 			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)
@@ -880,4 +883,145 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 		}
 		checkRefusal("failed its integrity check")
 	})
+}
+
+// The exclusion is transactional and belongs to a batch, so one filing's
+// completion never releases another's reservation of the same epic.
+func TestStoreOrdersFilingAndEpicClaims(t *testing.T) {
+	f := newFixture(t)
+	s := f.s.store
+	if err := s.registerFiling(filingBatch{source: 7, home: 7}, []filingEndpoint{{number: 20, epic: true}, {key: "new-epic", epic: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.registerFiling(filingBatch{source: 8, home: 8}, []filingEndpoint{{number: 20, epic: true}}); err != nil {
+		t.Fatal(err)
+	}
+	f.reopenStore()
+	s = f.s.store
+	if claimed, err := s.claimEpic(100, &origin{For: 7, Key: "new-epic"}); err != nil || claimed {
+		t.Fatalf("unbound epic claim = %t, %v", claimed, err)
+	}
+	if err := s.registerFiling(filingBatch{source: 7, home: 7}, []filingEndpoint{{key: "new-epic", number: 100, epic: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(100, nil); err != nil || claimed {
+		t.Fatalf("bound epic claim = %t, %v", claimed, err)
+	}
+	if _, err := s.finishFiling(filingBatch{source: 7, home: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(20, nil); err != nil || claimed {
+		t.Fatalf("claim during second filing = %t, %v", claimed, err)
+	}
+	if _, err := s.finishFiling(filingBatch{source: 8, home: 8}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(20, nil); err != nil || !claimed {
+		t.Fatalf("claim after both filings = %t, %v", claimed, err)
+	}
+	if err := s.registerFiling(filingBatch{source: 9, home: 9}, []filingEndpoint{{number: 30}, {number: 20}}); err == nil {
+		t.Fatal("registered a claimed epic")
+	}
+	if claimed, err := s.claimEpic(30, nil); err != nil || !claimed {
+		t.Fatalf("failed registration left a partial reservation: %t, %v", claimed, err)
+	}
+	m, err := s.membership()
+	if _, joined := m.joined[100]; err != nil || !joined {
+		t.Fatalf("verified created epic not joined: %v, %v", m.joined, err)
+	}
+}
+
+// Adopting a refused draft releases only its old draft identity. Other
+// refused drafts and another filing's active reservations remain pending.
+func TestStoreAdoptsOnlyVerifiedRefusedDrafts(t *testing.T) {
+	f := newFixture(t)
+	s := f.s.store
+	refused := filingBatch{source: 7, home: 7, key: "first"}
+	active := filingBatch{source: 8, home: 8, key: "active"}
+	adopting := filingBatch{source: 9, home: 9, key: "adopting"}
+	if err := s.registerFiling(refused, []filingEndpoint{
+		{key: "one"},
+		{key: "one", number: 100},
+		{key: "two"},
+		{key: "two", number: 101},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refuseFiling(refused); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.registerFiling(active, []filingEndpoint{{key: "other", number: 100}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.registerFiling(adopting, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.reopenStore()
+	s = f.s.store
+	if _, err := s.finishFiling(adopting, 100); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.membership()
+	if err != nil || m.origins[7]["one"] || !m.origins[7]["two"] || !m.pending[100] || !m.pending[101] || m.homes[7] || !m.homes[8] || m.homes[9] {
+		t.Fatalf("adoption did not preserve unrelated reservations: %+v, %v", m, err)
+	}
+}
+
+// Retirement must preserve active filings (even from the same home) and
+// both identities of a held draft, including the lost-create-response key.
+func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
+	f := newFixture(t)
+	s := f.s.store
+	held := filingBatch{source: 70, home: 7, key: "held"}
+	unheld := filingBatch{source: 80, home: 8, key: "unheld"}
+	spread := filingBatch{key: "spread"}
+	active := filingBatch{source: 80, home: 8, key: "active"}
+	for k, batch := range []filingBatch{held, unheld, spread, active} {
+		n := 100 + k
+		if err := s.registerFiling(batch, []filingEndpoint{
+			{key: batch.key, epic: true},
+			{key: batch.key, number: n, epic: true},
+			{number: 20, epic: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if batch != active {
+			if err := s.refuseFiling(batch); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.reopenStore()
+	s = f.s.store
+	if err := s.retireRefusedFilings(map[int]bool{7: true}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.membership()
+	if err != nil || !m.pending[100] || m.pending[101] || m.pending[102] || !m.pending[103] ||
+		!m.origins[70]["held"] || m.origins[80]["unheld"] || m.origins[0]["spread"] || !m.origins[80]["active"] ||
+		m.homes[7] || !m.homes[8] {
+		t.Fatalf("membership after retirement = %+v, %v", m, err)
+	}
+	if claimed, err := s.claimEpic(101, &origin{For: 80, Key: "unheld"}); err != nil || !claimed {
+		t.Fatalf("claim after unheld refusal = %t, %v", claimed, err)
+	}
+	// Retrying a refused batch reactivates its identities before it writes.
+	if err := s.registerFiling(held, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.retireRefusedFilings(nil); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := s.pendingFiling(100); err != nil || !pending {
+		t.Fatalf("retry reservation = %t, %v", pending, err)
+	}
+	if err := s.refuseFiling(held); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.retireRefusedFilings(nil); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(100, &origin{For: 70, Key: "held"}); err != nil || !claimed {
+		t.Fatalf("claim after final refusal = %t, %v", claimed, err)
+	}
 }

@@ -2,7 +2,6 @@ package control
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -112,13 +111,8 @@ type observed struct {
 	ready bool
 	asked bool
 	// subIssues are the sub-issues of a parent, open and closed.
-	subIssues []github.Issue
-	// accounted holds the sub-issues closed as not planned that carry a closing
-	// marker of kindling's own, and movedOpen the open issues that such a
-	// sub-issue's requirements moved to, by the sub-issue. Both are read only
-	// when no sub-issue is open.
-	accounted map[int]bool
-	movedOpen map[int]int
+	subIssues         []github.Issue
+	pendingMembership bool
 	// Drafts and follow-ups in force. Once merged, these come from the
 	// author and fixers on the merged head's rewrite chain.
 	drafts    *attemptDrafts
@@ -336,7 +330,7 @@ func deriveNext(o observed, limits config.Limits) action {
 	o.ledger = o.ledger.withoutSpentDiagnosis()
 	closure, assessment := o.pendingClosure()
 	switch {
-	case o.issue.State != "open" && !o.unfinishedFiling():
+	case o.issue.State != "open" && (isEpic(o.issue) || !o.unfinishedFiling()):
 		return action{kind: actNone, reason: "issue closed"}
 	// While either label is set, kindling only completes the hold record.
 	case o.held() && !o.ledger.escalated():
@@ -345,6 +339,12 @@ func deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	// A parent is never worked, whatever its labels: its sub-issues are the work.
+	// An issue that is not an epic is worked whether or not it has sub-issues.
+	case isParent(o.issue):
+		return parent(o)
+	case isEpic(o.issue):
+		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}
 	case o.unfinishedFiling():
 		return filing(o)
 	case o.ledger.diagnosed():
@@ -368,12 +368,7 @@ func deriveNext(o observed, limits config.Limits) action {
 			return grooming(o)
 		}
 		return filing(o)
-	// A parent is never worked, whatever its labels: its sub-issues are the work.
-	// An issue that is not an epic is worked whether or not it has sub-issues.
-	case isParent(o.issue):
-		return parent(o)
-	case isEpic(o.issue):
-		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}
+
 	}
 
 	last := o.ledger.last()
@@ -457,38 +452,29 @@ func (o observed) authorDrafts() []draft {
 	return o.followUps
 }
 
-// parent decides a parent from its sub-issues. It closes once every sub-issue
-// is done: closed as completed, or closed as not planned with the closing
-// marker that says its requirements moved, to issues that are closed too.
-// Any other closed state, an empty reason included, counts as completed.
+// parent decides only from complete, nonempty direct membership.
 func parent(o observed) action {
-	open := 0
-	var dropped []string
-	for _, s := range o.subIssues {
-		switch {
-		case s.State == "open":
-			open++
-		case s.StateReason == "duplicate":
-			dropped = append(dropped, fmt.Sprintf("#%d %s (duplicate)", s.Number, s.Title))
-		case s.StateReason == "not_planned" && !o.accounted[s.Number]:
-			dropped = append(dropped, fmt.Sprintf("#%d %s (not planned)", s.Number, s.Title))
+	if o.pendingMembership {
+		return action{kind: actWait, reason: "parent: waiting for filing to finish"}
+	}
+	if len(o.subIssues) == 0 || len(o.subIssues) != o.issue.SubIssues.Total {
+		return action{kind: actWait, reason: "parent: incomplete sub-issue list"}
+	}
+	closed := 0
+	seen := map[int64]bool{}
+	for _, sub := range o.subIssues {
+		if sub.Number == 0 || sub.ID == 0 || seen[sub.ID] {
+			return action{kind: actWait, reason: "parent: incomplete sub-issue list"}
+		}
+		seen[sub.ID] = true
+		if sub.State == "closed" {
+			closed++
 		}
 	}
-
-	switch {
-	case open > 0:
-		return action{kind: actWait, reason: fmt.Sprintf("parent: %d of %d sub-issues closed", len(o.subIssues)-open, len(o.subIssues))}
-	case len(dropped) > 0:
-		list := strings.Join(dropped, "; ")
-		return escalation(causeParent, "parent: sub-issues closed without being done: "+list, "Closed without being done: "+list)
-	case len(o.movedOpen) > 0:
-		var waits []string
-		for _, n := range slices.Sorted(maps.Keys(o.movedOpen)) {
-			waits = append(waits, fmt.Sprintf("#%d, which carries requirements of #%d", n, o.movedOpen[n]))
-		}
-		return action{kind: actWait, reason: "parent: waiting for " + strings.Join(waits, "; ")}
+	if closed != len(o.subIssues) {
+		return action{kind: actWait, reason: fmt.Sprintf("parent: %d of %d sub-issues closed", closed, len(o.subIssues))}
 	}
-	return action{kind: actCloseParent, reason: fmt.Sprintf("parent: all %d sub-issues completed", len(o.subIssues))}
+	return action{kind: actCloseParent, reason: fmt.Sprintf("parent: all %d sub-issues closed", closed)}
 }
 
 // maxTriageGeneration bounds chains of issues that triage files for one

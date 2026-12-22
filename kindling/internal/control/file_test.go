@@ -880,6 +880,156 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	}
 }
 
+// A lost dependency-write response leaves the newly filed blocker excluded
+// from selection. Its home must remain runnable to finish the filing.
+func TestTriageFilingResumesThroughResync(t *testing.T) {
+	f := newFiling(t, "kindling")
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.Parent = 30
+		st.FailOn, st.Lost = postPrerequisite, true
+		st.ListGraph = true
+	})
+	d := leaseDraft()
+	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	if err := f.reconcile(); err == nil || !slices.Equal(f.state().Edges[7], []int{100}) {
+		t.Fatalf("expected a lost dependency write: %v, edges %v", err, f.state().Edges)
+	}
+	f.reopenStore()
+	f.s.queue = newQueue(f.s.before)
+	ctx := context.Background()
+	f.s.resync(ctx)
+	if f.s.selected[100] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("unverified blocker selected or home idle: %v", f.s.selected)
+	}
+	f.must()
+	f.s.resync(ctx)
+	if !f.s.selected[100] || len(f.created()) != 1 {
+		t.Fatalf("replay did not schedule the verified blocker: %v", f.s.selected)
+	}
+	if pending, err := f.s.store.pendingFiling(30); err != nil || pending {
+		t.Fatalf("destination reservation after replay = %t, %v", pending, err)
+	}
+}
+
+// A triage refusal after creating and placing a task must not permanently
+// exclude it from selection. A later decision may still adopt it as a match.
+func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
+	f := newFiling(t, "kindling")
+	f.addEpic(20)
+	f.add(github.Issue{Number: 40, Title: "Prerequisite"})
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.Parent = 20
+		st.Edges = map[int][]int{40: {7}}
+		st.ListGraph = true
+	})
+	d := leaseDraft()
+	first := f.triaged(triageStart, triageTask, d.Title, d.Body)
+	first.Triage.BlockedBy = []int{40}
+	f.record(first)
+	f.must()
+	if f.document().Ledger.last().Outcome != outcomeRefused || len(f.created()) != 1 || f.parentOf(100) != 20 {
+		t.Fatalf("expected refusal after creating a draft: %s, %v", f.outcomes(), f.state().Writes)
+	}
+	assertNotHeld(t, f)
+	f.reopenStore()
+	ctx := context.Background()
+	f.s.resync(ctx)
+	if !f.s.selected[100] {
+		t.Fatal("refused triage draft remained unscheduled")
+	}
+	f.edit(func(st *ghState) { delete(st.Edges, 40) })
+	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), triageTask, d.Title, d.Body))...)
+	f.must()
+	f.s.resync(ctx)
+	if !f.s.selected[100] || len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{100}) {
+		t.Fatalf("verified match remained unscheduled: %v, edges %v", f.s.selected, f.state().Edges)
+	}
+}
+
+// A refusal after placing a new epic and its acceptance task keeps both
+// excluded while the source's filing hold stands. Reject either immediate
+// retirement or permanent exclusion after a maintainer releases the hold.
+func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	a := designDone("h1")
+	a.Started = time.Now()
+	mergedDesign(f, a)
+	f.addEpic(20)
+	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
+	d := accepting(leaseDraft())
+	d.BlockedBy, d.Blocks = []int{8}, []int{8}
+	f.postDrafts(a.Started, schedulerEpic(), d)
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.ListGraph = true
+	})
+	f.must()
+	assertHeld(t, f)
+	if len(f.created()) != 2 || f.parentOf(100) != 20 || f.parentOf(101) != 100 {
+		t.Fatalf("expected refusal after placement: %v", f.state().Writes)
+	}
+	f.reopenStore()
+	ctx := context.Background()
+	f.s.resync(ctx)
+	if f.s.selected[100] || f.s.selected[101] {
+		t.Fatalf("refused drafts were selected during the hold: %v", f.s.selected)
+	}
+	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || claimed {
+		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
+	}
+	f.removeLabel(labelActionNeeded)
+	f.s.resync(ctx)
+	if !f.s.selected[101] || !f.s.selected[100] {
+		t.Fatalf("refused drafts remained excluded after release: %v", f.s.selected)
+	}
+	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || !claimed {
+		t.Fatalf("refused epic claim after hold = %t, %v", claimed, err)
+	}
+}
+
+func TestFilingStandsAloneUnderClosedDefaultEpic(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Parent = 30
+		st.update(30, func(i *github.Issue) { i.State = "closed" })
+	})
+	d := leaseDraft()
+	f.mustFile(d)
+	if f.parentOf(100) != 0 || f.writes("POST issues/30/sub_issues") != 0 {
+		t.Fatal("draft was attached to a closed default epic")
+	}
+}
+
+// A split whose marker cannot fit is refused before any filing effects.
+// The abandoned triage must not leave a reservation on the parent epic.
+func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Parent = 30
+		st.Issue.Body = strings.Repeat("x", maxCommentBody)
+	})
+	f.record(triageRow(replanDecision(triageSplit, ""), func(a *Attempt) {
+		a.TriageTarget = &triageTarget{}
+	}))
+	f.must()
+	last := f.document().Ledger.last()
+	if last.Outcome != outcomeRefused || !strings.Contains(last.Detail, "no room to record the pending split") {
+		t.Fatalf("expected marker size refusal, got %+v", last)
+	}
+	f.reopenStore()
+	if claimed, err := f.s.store.claimEpic(30, nil); err != nil || !claimed {
+		t.Fatalf("refused split still reserves the parent: %t, %v", claimed, err)
+	}
+	if f.writes("POST issues") != 0 || f.writes("PATCH issues/7") != 0 {
+		t.Fatalf("refused split made filing writes: %v", f.state().Writes)
+	}
+}
+
 // triagedDefect is a triage entry for the action that says what kind of defect
 // the issue it files fixes.
 func (f *fixture) triagedDefect(action, defect string) Attempt {
@@ -1370,5 +1520,203 @@ func TestFilingReturnsPriorityRateLimit(t *testing.T) {
 	}
 	if posted, created := f.writes("POST issues"), len(f.created()); posted != 1 || created != 0 {
 		t.Fatalf("posted %d times and created %d issues, want one post and no issue", posted, created)
+	}
+}
+
+// Reject an all-closed observation that wins over an interrupted filing from
+// another home, even when the new issue's creation response was lost.
+func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(20)
+	f.edit(func(st *ghState) {
+		st.SubIssues = map[int][]github.Issue{20: {subIssue(21, "closed", "completed")}}
+		st.FailOn, st.Lost = "POST issues", true
+	})
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 20)
+	if err != nil || parent(o).kind != actCloseParent {
+		t.Fatalf("initial observation: %+v, %v", o, err)
+	}
+	d := leaseDraft()
+	d.Parent = 20
+	if _, err := f.fileDrafts(d); err == nil {
+		t.Fatal("expected lost response to create")
+	}
+	f.reopenStore()
+	if err := f.s.closeParent(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if f.state().view(20).State != "open" || f.writes("POST issues/20/comments") != 0 {
+		t.Fatal("stale observation closed epic during filing")
+	}
+	f.edit(func(st *ghState) { st.ListGraph = true })
+	f.s.resync(ctx)
+	if f.s.selected[100] {
+		t.Fatal("new issue was selected before placement was verified")
+	}
+	f.mustFile(d)
+	if err := f.s.closeParent(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if f.state().view(20).State != "open" || f.parentOf(100) != 20 {
+		t.Fatal("stale observation ignored the newly placed open child")
+	}
+	f.s.resync(ctx)
+	if !f.s.selected[100] {
+		t.Fatal("verified issue did not join selection")
+	}
+}
+
+// Reject a registration that accepts a destination while its closure is
+// claimed, or that attaches to it after the claim has completed.
+func TestFilingCannotAttachToClaimedEpic(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(20)
+	f.edit(func(st *ghState) { st.SubIssues = map[int][]github.Issue{20: {subIssue(21, "closed", "completed")}} })
+	ctx := context.Background()
+	if claimed, err := f.s.store.claimEpic(20, nil); err != nil || !claimed {
+		t.Fatalf("claim = %t, %v", claimed, err)
+	}
+	f.reopenStore()
+	d := leaseDraft()
+	d.Parent = 20
+	if _, err := f.fileDrafts(d); err == nil || isRefusal(err) || len(f.state().Writes) != 0 {
+		t.Fatalf("filing did not wait for claim: %v, writes %v", err, f.state().Writes)
+	}
+	if err := f.s.reconcile(ctx, 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fileDrafts(d); !isRefusal(err) || f.writes("POST issues") != 0 || f.writes("POST issues/20/sub_issues") != 0 {
+		t.Fatalf("filing attached to closed epic: %v, writes %v", err, f.state().Writes)
+	}
+}
+
+// An accepted placement or link write is insufficient to release the home
+// and destination. Reject an implementation that clears the registration
+// after creation or placement instead of after the whole batch's read-back.
+func TestFilingKeepsRegistrationUntilReadBack(t *testing.T) {
+	for _, missing := range []string{"placement", "link"} {
+		t.Run(missing, func(t *testing.T) {
+			f := newFiling(t)
+			f.addEpic(20)
+			f.add(github.Issue{Number: 40, Title: "Dependant", State: "open"})
+			f.edit(func(st *ghState) {
+				st.Parent = 20
+				if missing == "placement" {
+					st.HideParent = 20
+				} else {
+					st.HideEdges = 40
+				}
+			})
+			d := leaseDraft()
+			d.Blocks = []int{40}
+			if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
+				t.Fatalf("unverified filing = %v, want a retry", err)
+			}
+			f.reopenStore()
+			for _, n := range []int{7, 20, 100} {
+				if claimed, err := f.s.store.claimEpic(n, nil); err != nil || claimed {
+					t.Fatalf("claim #%d during filing = %t, %v", n, claimed, err)
+				}
+			}
+			f.edit(func(st *ghState) { st.HideParent, st.HideEdges = 0, 0 })
+			f.mustFile(d)
+			for _, n := range []int{7, 20, 100} {
+				if pending, err := f.s.store.pendingFiling(n); err != nil || pending {
+					t.Fatalf("pending filing at #%d = %t, %v", n, pending, err)
+				}
+			}
+			if len(f.created()) != 1 || f.parentOf(100) != 20 || !slices.Contains(f.state().Edges[40], 100) {
+				t.Fatal("replay did not verify the original draft's placement and link")
+			}
+		})
+	}
+}
+
+// Closure transfers change bodies and dependency links, without moving
+// members. A refusal in either hook must release the epic reservation.
+func TestFilingReleasesRegistrationAfterRefusedTransfer(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(20)
+	ctx := context.Background()
+	destination := f.state().view(20)
+	hook := filingHooks{
+		destinations: []github.Issue{destination},
+		before: func() error {
+			if err := f.s.gh.SetIssueBody(ctx, 20, "Transferred scope", destination.Body); err != nil {
+				return err
+			}
+			return refusal("another destination changed")
+		},
+	}
+	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); !isRefusal(err) {
+		t.Fatalf("partial transfer = %v, want refusal", err)
+	}
+	f.reopenStore()
+	if claimed, err := f.s.store.claimEpic(20, nil); err != nil || !claimed {
+		t.Fatalf("claim after partial transfer refusal = %t, %v", claimed, err)
+	}
+	if err := f.s.store.releaseEpic(20, false); err != nil {
+		t.Fatal(err)
+	}
+	hook.before = nil
+	hook.verify = func([]standing) error { return refusal("another transfer is unverified") }
+	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); !isRefusal(err) {
+		t.Fatalf("unverified transfer = %v, want refusal", err)
+	}
+	if claimed, err := f.s.store.claimEpic(20, nil); err != nil || !claimed {
+		t.Fatalf("claim after unverified transfer refusal = %t, %v", claimed, err)
+	}
+	if err := f.s.store.releaseEpic(20, false); err != nil {
+		t.Fatal(err)
+	}
+	hook.verify = nil
+	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := f.s.store.pendingFiling(20); err != nil || pending {
+		t.Fatalf("pending transfer after verification = %t, %v", pending, err)
+	}
+}
+
+// Reject cleanup that only runs for fresh registrations or only after
+// placement. A retry can refuse a previously created, now closed draft.
+func TestFilingReleasesRegistrationOnRefusedRetry(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(20)
+	f.addEpic(30)
+	f.edit(func(st *ghState) {
+		st.Parent = 30
+		st.FailOn = "POST issues/20/sub_issues"
+	})
+	d := leaseDraft()
+	d.Parent, d.OriginKey = 20, "closure-lease"
+	if _, err := f.fileDrafts(d, tableDraft()); err == nil || isRefusal(err) {
+		t.Fatalf("expected interrupted placement, got %v", err)
+	}
+	if len(f.created()) != 2 {
+		t.Fatalf("expected both drafts created before interruption: %v", f.state().Writes)
+	}
+	f.reopenStore()
+	for _, n := range []int{7, 20, 30} {
+		if claimed, err := f.s.store.claimEpic(n, nil); err != nil || claimed {
+			t.Fatalf("claim #%d during filing = %t, %v", n, claimed, err)
+		}
+	}
+	f.edit(func(st *ghState) {
+		st.update(100, func(i *github.Issue) { i.State = "closed" })
+	})
+	if _, err := f.fileDrafts(d, tableDraft()); !isRefusal(err) || !strings.Contains(err.Error(), "has since closed") {
+		t.Fatalf("expected closed-draft refusal, got %v", err)
+	}
+	f.reopenStore()
+	m, err := f.s.store.membership()
+	if err != nil || m.homes[7] || !m.pending[100] || !m.pending[101] {
+		t.Fatalf("membership after refusal = %+v, %v", m, err)
+	}
+	for _, n := range []int{7, 20, 30} {
+		if claimed, err := f.s.store.claimEpic(n, nil); err != nil || !claimed {
+			t.Fatalf("claim #%d after refusal = %t, %v", n, claimed, err)
+		}
 	}
 }

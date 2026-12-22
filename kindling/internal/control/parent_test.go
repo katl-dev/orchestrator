@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -18,6 +19,7 @@ func subIssue(n int, state, reason string) github.Issue {
 func (f *fixture) subIssues(subs ...github.Issue) {
 	f.edit(func(st *ghState) {
 		st.Issue.Type = typed(typeEpic)
+		st.Issue.User.Login = "me"
 		st.SubIssues = map[int][]github.Issue{7: subs}
 	})
 }
@@ -99,85 +101,182 @@ func TestParentClosesOnceWhenEverySubIssueCompletes(t *testing.T) {
 	}
 }
 
-func TestDroppedSubIssueMakesParentActionNeeded(t *testing.T) {
-	for _, reason := range []string{"not_planned", "duplicate"} {
+// Reject both the old dropped-child escalation and the wait on destinations
+// outside the epic. A nested epic closes before its own parent for every reason.
+func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
+	for _, reason := range []string{"completed", "not_planned", "duplicate", ""} {
 		t.Run(reason, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
-			f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", reason))
-
+			f.subIssues(subIssue(8, "open", ""))
+			child := subIssue(8, "open", "")
+			child.Type = typed(typeEpic)
+			child.User.Login = "me"
+			f.other(child, 7)
+			f.other(subIssue(12, "open", ""), 0)
+			f.closingComment(9, "a", 12)
+			f.edit(func(st *ghState) {
+				st.SubIssues[8] = []github.Issue{subIssue(9, "closed", reason)}
+				st.SubIssues[7] = []github.Issue{child}
+			})
 			f.must()
-
-			st := f.state()
-			assertHeld(t, f)
-			if s := f.statements(); len(s) != 1 || !strings.Contains(s[0], "#9") || strings.Contains(s[0], "#8") {
-				t.Errorf("statements = %q, want one naming #9 only", s)
+			if f.state().Issue.State != "open" {
+				t.Fatal("outer epic closed before its direct child")
 			}
-			if slices.Contains(st.Writes, "PATCH issues/7") || st.Issue.State == "closed" {
-				t.Errorf("a parent with a dropped sub-issue was closed: %q", st.Writes)
+			ctx := context.Background()
+			if err := f.s.reconcile(ctx, 8); err != nil {
+				t.Fatal(err)
+			}
+			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+				t.Fatal("closing the inner epic did not queue its parent")
+			}
+			f.must()
+			f.must()
+			if err := f.s.reconcile(ctx, 8); err != nil {
+				t.Fatal(err)
+			}
+			st := f.state()
+			if st.view(8).State != "closed" || st.Issue.State != "closed" || st.view(12).State != "open" {
+				t.Fatalf("unexpected states: inner = %s, outer = %s, destination = %s", st.view(8).State, st.Issue.State, st.view(12).State)
+			}
+			if !slices.Equal(st.Writes, []string{"POST issues/8/comments", "PATCH issues/8", "POST issues/7/comments", "PATCH issues/7"}) {
+				t.Fatalf("closures not ordered exactly once: %v", st.Writes)
 			}
 		})
 	}
 }
 
-func TestAccountedSubIssueCountsAsCompleted(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	f.s.self = "kindling-bot"
-	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
-	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", "not_planned"))
-	f.closingComment(9, "a", 12)
-	f.other(subIssue(12, "open", ""), 0)
-
-	act := f.next()
-	if act.kind != actWait || !strings.Contains(act.reason, "#12") {
-		t.Fatalf("next = %v %q, want a wait for #12", act.kind, act.reason)
-	}
-	f.must()
-	if f.state().Issue.State == "closed" {
-		t.Fatal("closed before the issue its requirements moved to")
-	}
-
-	f.other(subIssue(12, "closed", "completed"), 0)
-	f.must()
-	if f.state().Issue.State != "closed" {
-		t.Errorf("not closed once #12 closed; next = %v", f.next().kind)
-	}
-}
-
-// Using the admission rule for closing would accept kindling's implicit login.
-func TestClosingMarkerRequiresTrustedLogin(t *testing.T) {
+func TestParentRequiresCompleteNonemptyMembership(t *testing.T) {
 	for _, tc := range []struct {
-		name, login string
-		listSelf    bool
-		want        bool
+		name  string
+		total int
+		subs  []github.Issue
 	}{
-		{"first trusted login", "a", false, true},
-		{"second trusted login", "b", false, true},
-		{"implicit kindling login", "kindling-bot", false, false},
-		{"outsider", "other", false, false},
-		{"listed kindling login", "kindling-bot", true, true},
+		{"empty", 0, nil},
+		{"missing", 2, []github.Issue{subIssue(8, "closed", "completed")}},
+		{"duplicate", 2, []github.Issue{subIssue(8, "closed", ""), subIssue(8, "closed", "")}},
+		{"unknown state", 1, []github.Issue{subIssue(8, "", "")}},
+		{"open", 1, []github.Issue{subIssue(8, "open", "")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
-			f.s.self = "kindling-bot"
-			if tc.listSelf {
-				f.s.trusted = append(f.s.trusted, f.s.self)
-			}
-			f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
-			f.subIssues(subIssue(9, "closed", "not_planned"))
-			f.closingComment(9, tc.login, 12)
-			f.other(subIssue(12, "closed", "completed"), 0)
-
+			f.subIssues(tc.subs...)
+			f.edit(func(st *ghState) { st.Issue.SubIssues.Total = tc.total })
 			f.must()
-
-			if closed := f.state().Issue.State == "closed"; closed != tc.want {
-				t.Errorf("parent closed = %t with a closing marker by %s, want %t", closed, tc.login, tc.want)
-			}
-			if tc.want {
-				assertNotHeld(t, f)
-			} else {
-				assertHeld(t, f)
+			if f.state().Issue.State != "open" || len(f.state().Writes) != 0 {
+				t.Fatalf("parent closed with %s membership: %v", tc.name, f.state().Writes)
 			}
 		})
+	}
+}
+
+// Issue numbers are scoped to their repositories. Two distinct closed
+// children with the same number still constitute a complete membership.
+func TestParentClosesWithCrossRepositoryChildren(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	local := subIssue(8, "closed", "completed")
+	external := subIssue(8, "closed", "not_planned")
+	external.ID = 8000
+	external.RepositoryURL = "https://api.github.com/repos/other/repo"
+	f.subIssues(local, external)
+	f.must()
+	if f.state().Issue.State != "closed" {
+		t.Fatal("distinct children with the same issue number prevented closure")
+	}
+	if comments := f.closings(); len(comments) != 1 || !strings.Contains(comments[0], "other/repo#8") {
+		t.Fatalf("closing account did not identify the external child: %v", comments)
+	}
+}
+
+// Blockers of an epic govern its work, while a hold or loss of admission
+// still prevents closure even when every child has closed.
+func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, author string
+		closes              bool
+	}{
+		{"blocked", "", "me", true},
+		{"held", labelActionNeeded, "me", false},
+		{"skipped", "kindling/skip", "me", false},
+		{"untrusted", "", "stranger", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "kind/task")
+			f.subIssues(subIssue(8, "closed", "not_planned"))
+			f.other(subIssue(9, "open", ""), 0)
+			f.s.config().Issues.Exclude = []string{"kindling/skip"}
+			f.edit(func(st *ghState) {
+				st.ListGraph = true
+				st.Blockers = []github.Issue{subIssue(9, "open", "")}
+				st.Issue.User.Login = tc.author
+				if tc.label != "" {
+					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: tc.label})
+				}
+			})
+			if claimed, err := f.s.store.claimEpic(7, nil); err != nil || !claimed {
+				t.Fatalf("initial claim = %t, %v", claimed, err)
+			}
+			f.reopenStore()
+			f.s.resync(context.Background())
+			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+				t.Fatal("resync lost the open epic's close claim")
+			}
+			f.must()
+			if closed := f.state().Issue.State == "closed"; closed != tc.closes {
+				t.Fatalf("closed = %t, want %t", closed, tc.closes)
+			}
+			m, err := f.s.store.membership()
+			if err != nil || m.joined[7] {
+				t.Fatalf("claim survived reconciliation: %v, %v", m.joined, err)
+			}
+		})
+	}
+}
+
+// Reject a close retry that trusts the earlier all-closed read after its
+// claim survived a failed write and a maintainer adds an open child.
+func TestParentRefreshesMembershipUnderRecoveredClaim(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	f.subIssues(subIssue(8, "closed", "completed"))
+	f.edit(func(st *ghState) { st.FailAt = 2 })
+	if err := f.reconcile(); err == nil {
+		t.Fatal("expected close failure")
+	}
+	f.reopenStore()
+	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "open", ""))
+	f.must()
+	if f.state().Issue.State != "open" {
+		t.Fatal("closed with a newly open member")
+	}
+	m, err := f.s.store.membership()
+	if err != nil || m.joined[7] {
+		t.Fatalf("claim after discovering open child: %v, %v", m.joined, err)
+	}
+}
+
+// A successful close whose response was lost must settle the claim after a
+// restart, even though the epic is no longer listed among open issues.
+func TestParentRecoversLostCloseResponse(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	f.subIssues(subIssue(8, "closed", "duplicate"))
+	f.edit(func(st *ghState) {
+		st.FailOn, st.Lost = "close issues/7", true
+		st.ListGraph = true
+	})
+	if err := f.reconcile(); err == nil || f.state().Issue.State != "closed" {
+		t.Fatalf("lost close response = %v, state %s", err, f.state().Issue.State)
+	}
+	f.reopenStore()
+	f.s.resync(context.Background())
+	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("resync lost the unfinished close claim")
+	}
+	f.must()
+	m, err := f.s.store.membership()
+	if _, joined := m.joined[7]; err != nil || joined {
+		t.Fatalf("joined state after confirmed closure = %v, %v", m.joined, err)
+	}
+	if f.writes("PATCH issues/7") != 1 || len(f.closings()) != 1 {
+		t.Fatalf("closure repeated: %v", f.state().Writes)
 	}
 }
 
@@ -349,5 +448,48 @@ func TestOnlyEpicsBlockersHoldThroughNonEpicParents(t *testing.T) {
 				t.Errorf("next = %v %q, want a wait on #6 and not #5", act.kind, act.reason)
 			}
 		})
+	}
+}
+
+// An epic discovered via its only selected child must remain selected after
+// the child closes, even on the first poll following a restart.
+func TestParentSelectionSurvivesLastSelectedChild(t *testing.T) {
+	f := newFiling(t, "kindling")
+	f.addEpic(20)
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.Parent = 20
+		st.SubIssues = map[int][]github.Issue{20: {st.Issue}}
+		st.ListGraph = true
+	})
+	ctx := context.Background()
+	f.s.resync(ctx)
+	if !f.s.selected[20] {
+		t.Fatal("epic did not join via its child")
+	}
+	f.edit(func(st *ghState) {
+		st.Issue.State, st.Issue.StateReason = "closed", "duplicate"
+		st.SubIssues[20] = []github.Issue{st.Issue}
+	})
+	f.reopenStore()
+	f.s.resync(ctx)
+	if !f.s.selected[20] {
+		t.Fatal("epic disappeared with its last selected child")
+	}
+	if err := f.s.reconcile(ctx, 20); err != nil {
+		t.Fatal(err)
+	}
+	if f.state().view(20).State != "closed" {
+		t.Fatal("joined epic did not close")
+	}
+}
+
+func TestOrdinaryIssueClosesWithOpenFollowUp(t *testing.T) {
+	f := newFiling(t, "kind/task")
+	mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1")))
+	f.followUp(subIssue(8, "open", ""))
+	f.must()
+	if f.state().Issue.State != "closed" {
+		t.Fatal("merged ordinary issue waited for its open follow-up")
 	}
 }
