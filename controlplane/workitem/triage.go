@@ -64,8 +64,7 @@ func validateStop(a controlplane.AttemptRecord) (typedNeed, error) {
 	if err != nil {
 		return typedNeed{}, err
 	}
-	// Stored stops may predate conditional properties added to the role's template.
-	if err := template.Validate(a.Result, roles.Context{AllowMissingInactive: true}); err != nil {
+	if err := template.ValidateStored(a.Result); err != nil {
 		return typedNeed{}, err
 	}
 	var result stoppedResult

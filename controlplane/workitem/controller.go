@@ -752,7 +752,7 @@ func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.At
 	if err != nil {
 		return nil, err
 	}
-	if err := template.Validate(attempt.Result, roles.Context{}); err != nil {
+	if err := template.ValidateStored(attempt.Result); err != nil {
 		return nil, err
 	}
 	rounds, err := r.store.AttemptRoundFiles(ctx, attempt.ID)

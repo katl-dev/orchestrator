@@ -115,6 +115,19 @@ func (t *Template) Validate(result []byte, c Context) error {
 	return err
 }
 
+// ValidateStored checks a result the control plane stored earlier. The result
+// may predate conditional properties added to the template since then, so
+// missing properties are allowed when their conditions do not hold.
+func (t *Template) ValidateStored(result []byte) error {
+	_, err := t.validateStored(result, Context{})
+	return err
+}
+
+func (t *Template) validateStored(result []byte, c Context) (field.CommitMessage, error) {
+	c.AllowMissingInactive = true
+	return t.validate(result, c)
+}
+
 func (t *Template) validate(result []byte, c Context) (field.CommitMessage, error) {
 	doc, err := decodeDocument(result)
 	if err != nil {

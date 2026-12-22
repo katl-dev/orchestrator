@@ -144,6 +144,26 @@ func TestWorkItemSettlesDeliveryWithHeldPush(t *testing.T) {
 	}
 }
 
+// Strict validation of a historical delivery would settle it failed instead
+// of publishing its checked push.
+func TestWorkItemPublishesHistoricalDelivery(t *testing.T) {
+	f := setup(t)
+	result := strings.Replace(implementerResult(deliverySummary, deliveryRisk), `,"met":null`, "", 1)
+	id := f.endDelivery(implementer, result, controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prCreates != 1 || len(f.repo.prs) != 1 {
+		t.Fatalf("historical delivery published %d pull requests", f.repo.prCreates)
+	}
+	pr := f.repo.prs[0]
+	wantBody := fmt.Sprintf("%s\n\nRisks:\n\n- %s\n\nRefs #7\n\n%s", deliverySummary, deliveryRisk,
+		issues.Marker(issues.ToolPrefix, "pull-request", "7/"+id))
+	want := queue.Text{PR: pr.Number, Title: deliveryTitle, Body: wantBody}
+	if pr.HeadOID != deliveryHead || pr.Title != want.Title || pr.Body != want.Body || f.publishedPR() != want {
+		t.Fatalf("published PR = %+v, recorded = %+v, want %+v", pr, f.publishedPR(), want)
+	}
+}
+
 // Reject labelling a stale PR head, labelling when either path rule misses,
 // and revisiting the label decision for a head already published.
 func TestWorkItemLabelsOpenedPullRequest(t *testing.T) {
