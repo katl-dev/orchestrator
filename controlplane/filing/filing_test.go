@@ -51,7 +51,7 @@ func TestFilesOrderedBatchAndSettlesParents(t *testing.T) {
 	}
 	for i, wantLabels := range [][]string{{"design", "area/Core"}, {"bug"}} {
 		got, draft := f.api.created[i], b.Drafts[i]
-		key, ok := issues.MarkerKey(got.Body, issues.ToolPrefix, originKind)
+		key, ok := issues.MarkerKey(got.Body, issues.ToolPrefix, OriginKind)
 		if !ok || key != fmt.Sprintf("%d/%s", source, draft.Key) ||
 			got.Title != draft.Title.Markdown() || !slices.Equal(got.Labels, wantLabels) ||
 			f.api.parents[got.Number] != (github.IssueRef{Number: epic, Repository: testRepo}) {

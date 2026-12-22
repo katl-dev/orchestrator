@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -182,6 +183,7 @@ func TestRunnerRejectsMalformedLeaseResultContext(t *testing.T) {
 			{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 0}}},
 		}}},
 		{"empty follow-up key", "follow_up_keys[1]", &apiv1.ResultContext{FollowUpKeys: []string{"fix-parser", ""}}},
+		{"zero spike dependant", "spike_dependants[1]", &apiv1.ResultContext{SpikeDependants: []int64{12, 0}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log bytes.Buffer
@@ -203,5 +205,16 @@ func TestRunnerRejectsMalformedLeaseResultContext(t *testing.T) {
 				t.Fatalf("log = %q, want attempt and %s without the supplied path", logged, tc.cause)
 			}
 		})
+	}
+}
+
+// Dropping the spike facts would let delivery accept a follow-up that names a
+// dependant the brief never showed, or a second spike from a loop-filed one.
+func TestDecodeResultContextKeepsSpikeFacts(t *testing.T) {
+	got, err := decodeResultContext(&apiv1.ResultContext{
+		SpikeDependants: []int64{12, 20}, SpikeFiledByLoop: true, RequiredSection: "Done when",
+	})
+	if err != nil || !slices.Equal(got.SpikeDependants, []int{12, 20}) || !got.SpikeFiledByLoop || got.RequiredSection != "Done when" {
+		t.Fatalf("decoded context = %+v, error %v", got, err)
 	}
 }

@@ -231,7 +231,7 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 		body := issue.Body
 		var origin string
 		if issue.Author.ID == app {
-			if key, ok := issues.MarkerKey(body, issues.ToolPrefix, originKind); ok {
+			if key, ok := issues.MarkerKey(body, issues.ToolPrefix, OriginKind); ok {
 				if batchKeys[key] {
 					continue
 				}

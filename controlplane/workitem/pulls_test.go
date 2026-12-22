@@ -32,11 +32,16 @@ func implementerResult(summary, risk string) string {
 
 func (f *fixture) endDelivery(role, result string, outcome controlplane.PushOutcome) string {
 	f.t.Helper()
+	return f.endGrantedDelivery(controlplane.Grant{Role: role}, result, outcome)
+}
+
+// endGrantedDelivery ends a delivery granted with grant's role and facts.
+func (f *fixture) endGrantedDelivery(grant controlplane.Grant, result string, outcome controlplane.PushOutcome) string {
+	f.t.Helper()
 	ctx := f.t.Context()
-	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: role,
-		WritesBranch: true, Branch: Branch(issueNumber),
-	})
+	grant.Runner, grant.Grace, grant.WorkItem = "worker", time.Hour, f.key.ID
+	grant.WritesBranch, grant.Branch = true, Branch(issueNumber)
+	attempt, err := f.store.GrantAttempt(ctx, grant)
 	if err != nil {
 		f.t.Fatal(err)
 	}

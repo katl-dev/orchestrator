@@ -107,6 +107,13 @@ func TestWorkItemBriefUsesRecordedPullRequestText(t *testing.T) {
 
 func materialClient(t *testing.T, additionalIssueComments ...string) *github.Client {
 	t.Helper()
+	return materialClientWithIssues(t, nil, additionalIssueComments...)
+}
+
+// materialClientWithIssues serves each numbered issue's GraphQL node from
+// issueNodes, and issue 7 otherwise.
+func materialClientWithIssues(t *testing.T, issueNodes map[int]string, additionalIssueComments ...string) *github.Client {
+	t.Helper()
 	issueComments := []string{
 		`{"fullDatabaseId":"1","author":{"__typename":"User","databaseId":7},"body":"trusted issue note"}`,
 		`{"fullDatabaseId":"2","author":{"__typename":"User","databaseId":8},"body":"outsider note"}`,
@@ -135,14 +142,19 @@ func materialClient(t *testing.T, additionalIssueComments ...string) *github.Cli
 		case "/repos/o/r/activity":
 			body = `[]`
 		case "/graphql":
-			var req struct{ Query string }
+			var req struct {
+				Query     string
+				Variables struct{ Number int }
+			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Error(err)
 				http.Error(w, "invalid request", http.StatusBadRequest)
 				return
 			}
 			var data string
-			switch {
+			switch node, ok := issueNodes[req.Variables.Number]; {
+			case strings.HasPrefix(req.Query, "query Issue(") && ok:
+				data = `"issue":` + node
 			case strings.HasPrefix(req.Query, "query Issue("):
 				data = `"issue":{"number":7,"state":"OPEN","title":"Issue title","body":"Issue body","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":7}}`
 			case strings.HasPrefix(req.Query, "query IssueComments("):

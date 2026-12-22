@@ -54,6 +54,9 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 	if role == implementer || role == debugger {
 		appendPlan(&brief, latestPlan(item.Plans))
 	}
+	if role == investigator {
+		appendSpikeDependants(&brief, grant.SpikeDependants)
+	}
 	if pr := f.PR; pr != nil {
 		var title, body string
 		if text := item.PublishedText; text != nil && text.PR == pr.Number {
@@ -187,5 +190,22 @@ func appendLatestReview(brief *strings.Builder, f Facts) {
 			fmt.Fprintf(brief, "\n%s\n", field.CodeBlock(string(a.Result)))
 			break
 		}
+	}
+}
+
+// appendSpikeDependants lists the open dependants a follow-up's blocks may
+// name, exactly as the grant fixed them.
+func appendSpikeDependants(brief *strings.Builder, dependants []controlplane.SpikeDependant) {
+	brief.WriteString("\n## Open dependants\n\n")
+	if len(dependants) == 0 {
+		brief.WriteString("The spike has no open dependants.\n")
+		return
+	}
+	for _, dependant := range dependants {
+		title := dependant.Title
+		if title == "" {
+			title = "(title withheld)"
+		}
+		fmt.Fprintf(brief, "- #%d %s\n", dependant.Number, title)
 	}
 }

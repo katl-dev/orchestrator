@@ -274,7 +274,7 @@ func TestFilingWorkflowRecoversPendingOrigin(t *testing.T) {
 				}
 				f.reopen(0)
 			}
-			marker := issues.Marker(issues.ToolPrefix, originKind, "90/gateway")
+			marker := issues.Marker(issues.ToolPrefix, OriginKind, "90/gateway")
 			f.api.mu.Lock()
 			f.api.issues = append(f.api.issues, testIssue{postedIssue: postedIssue{Number: 98, Body: marker}, authorID: 1, state: "OPEN"})
 			f.api.hideIssueLookup = true

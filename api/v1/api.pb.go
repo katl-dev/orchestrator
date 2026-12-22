@@ -1793,10 +1793,16 @@ type ResultContext struct {
 	LaterRound      bool                   `protobuf:"varint,1,opt,name=later_round,json=laterRound,proto3" json:"later_round,omitempty"`
 	EarlierFindings int64                  `protobuf:"varint,2,opt,name=earlier_findings,json=earlierFindings,proto3" json:"earlier_findings,omitempty"`
 	// Each entry counts as a finding, even if it has no sites.
-	Elsewhere     []*ResultContext_Finding `protobuf:"bytes,3,rep,name=elsewhere,proto3" json:"elsewhere,omitempty"`
-	FollowUpKeys  []string                 `protobuf:"bytes,4,rep,name=follow_up_keys,json=followUpKeys,proto3" json:"follow_up_keys,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Elsewhere    []*ResultContext_Finding `protobuf:"bytes,3,rep,name=elsewhere,proto3" json:"elsewhere,omitempty"`
+	FollowUpKeys []string                 `protobuf:"bytes,4,rep,name=follow_up_keys,json=followUpKeys,proto3" json:"follow_up_keys,omitempty"`
+	// The spike's open dependants that the Investigator's brief listed.
+	SpikeDependants []int64 `protobuf:"varint,5,rep,packed,name=spike_dependants,json=spikeDependants,proto3" json:"spike_dependants,omitempty"`
+	// Whether the control loop filed the spike.
+	SpikeFiledByLoop bool `protobuf:"varint,6,opt,name=spike_filed_by_loop,json=spikeFiledByLoop,proto3" json:"spike_filed_by_loop,omitempty"`
+	// The target's configured intake acceptance section.
+	RequiredSection string `protobuf:"bytes,7,opt,name=required_section,json=requiredSection,proto3" json:"required_section,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ResultContext) Reset() {
@@ -1855,6 +1861,27 @@ func (x *ResultContext) GetFollowUpKeys() []string {
 		return x.FollowUpKeys
 	}
 	return nil
+}
+
+func (x *ResultContext) GetSpikeDependants() []int64 {
+	if x != nil {
+		return x.SpikeDependants
+	}
+	return nil
+}
+
+func (x *ResultContext) GetSpikeFiledByLoop() bool {
+	if x != nil {
+		return x.SpikeFiledByLoop
+	}
+	return false
+}
+
+func (x *ResultContext) GetRequiredSection() string {
+	if x != nil {
+		return x.RequiredSection
+	}
+	return ""
 }
 
 type Command struct {
@@ -4273,13 +4300,16 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"<\n" +
 	"\fJourneySetup\x12\x14\n" +
 	"\x05nodes\x18\x01 \x01(\x05R\x05nodes\x12\x16\n" +
-	"\x06config\x18\x02 \x01(\tR\x06config\"\xc5\x02\n" +
+	"\x06config\x18\x02 \x01(\tR\x06config\"\xca\x03\n" +
 	"\rResultContext\x12\x1f\n" +
 	"\vlater_round\x18\x01 \x01(\bR\n" +
 	"laterRound\x12)\n" +
 	"\x10earlier_findings\x18\x02 \x01(\x03R\x0fearlierFindings\x12D\n" +
 	"\telsewhere\x18\x03 \x03(\v2&.orchestrator.v1.ResultContext.FindingR\telsewhere\x12$\n" +
-	"\x0efollow_up_keys\x18\x04 \x03(\tR\ffollowUpKeys\x1a|\n" +
+	"\x0efollow_up_keys\x18\x04 \x03(\tR\ffollowUpKeys\x12)\n" +
+	"\x10spike_dependants\x18\x05 \x03(\x03R\x0fspikeDependants\x12-\n" +
+	"\x13spike_filed_by_loop\x18\x06 \x01(\bR\x10spikeFiledByLoop\x12)\n" +
+	"\x10required_section\x18\a \x01(\tR\x0frequiredSection\x1a|\n" +
 	"\aFinding\x12A\n" +
 	"\x05sites\x18\x01 \x03(\v2+.orchestrator.v1.ResultContext.Finding.SiteR\x05sites\x1a.\n" +
 	"\x04Site\x12\x12\n" +

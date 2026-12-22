@@ -184,10 +184,18 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 		return roles.Context{}, errors.New("earlier_findings must be zero in the first round")
 	}
 	resultContext := roles.Context{
-		LaterRound:      message.GetLaterRound(),
-		EarlierFindings: int(earlier),
-		Elsewhere:       make([][]field.Location, len(message.GetElsewhere())),
-		FollowUpKeys:    message.GetFollowUpKeys(),
+		LaterRound:       message.GetLaterRound(),
+		EarlierFindings:  int(earlier),
+		Elsewhere:        make([][]field.Location, len(message.GetElsewhere())),
+		FollowUpKeys:     message.GetFollowUpKeys(),
+		SpikeFiledByLoop: message.GetSpikeFiledByLoop(),
+		RequiredSection:  message.GetRequiredSection(),
+	}
+	for i, number := range message.GetSpikeDependants() {
+		if number <= 0 || number > math.MaxInt {
+			return roles.Context{}, fmt.Errorf("spike_dependants[%d] is not an issue number", i)
+		}
+		resultContext.SpikeDependants = append(resultContext.SpikeDependants, int(number))
 	}
 	// The checker only compares sites for equality, so it needs no head line counts.
 	anyFile := func(string) (int, bool) { return math.MaxInt, true }

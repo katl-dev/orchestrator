@@ -18,7 +18,7 @@ import (
 func TestFilingRecoversClosedIssueByAppMarker(t *testing.T) {
 	f := setup(t, 0)
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
-	marker := issues.Marker(issues.ToolPrefix, originKind, "90/gateway")
+	marker := issues.Marker(issues.ToolPrefix, OriginKind, "90/gateway")
 	f.api.mu.Lock()
 	f.api.issues = []testIssue{{postedIssue: postedIssue{Number: 98, Body: marker}, authorID: 1, state: "CLOSED"}}
 	f.api.issueOutcomes = []string{"closed"}

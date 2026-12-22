@@ -38,7 +38,7 @@ type stoppedResult struct {
 
 func isAuthor(role string) bool {
 	switch role {
-	case planner, implementer, debugger:
+	case planner, implementer, debugger, investigator:
 		return true
 	}
 	return false

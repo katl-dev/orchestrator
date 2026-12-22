@@ -125,7 +125,12 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 		return r.endAttempt(a, result)
 	}
 	template := a.prepared.role
-	if err := template.Validate(result.Body, roles.Context{}); err != nil {
+	resultContext, err := r.attemptResultContext(a)
+	if err != nil {
+		slog.Warn("invalid lease result context", "attempt", a.lease.GetAttemptId(), "error", err)
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	if err := template.Validate(result.Body, resultContext); err != nil {
 		var invalid *roles.Invalid
 		if errors.As(err, &invalid) && !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
 			// Repair the result before any mechanical check or passing push.
