@@ -540,20 +540,24 @@ func (s *issueStore) editSpread(edit func(*spreadDocument)) error {
 // A repeat finds the terminal identity or the same triage's credits.
 func (s *issueStore) completeAttempt(n int, a Attempt) (bool, error) {
 	return s.update(n, func(d *issueDocument) bool {
-		if slices.ContainsFunc(d.Ledger.Attempts, func(prior Attempt) bool {
-			return !a.Started.IsZero() && prior.Started.Equal(a.Started) ||
-				a.Replan != nil && prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
-		}) {
-			return false
-		}
-		d.removeRunning(a.Started)
-		d.Ledger.Attempts = append(d.Ledger.Attempts, a)
-		if a.Outcome == outcomeReleased {
-			d.Ledger.Ceiling = nil
-		}
-		d.showLedger(n)
-		return true
+		return d.completeAttempt(n, a)
 	})
+}
+
+func (d *issueDocument) completeAttempt(n int, a Attempt) bool {
+	if slices.ContainsFunc(d.Ledger.Attempts, func(prior Attempt) bool {
+		return !a.Started.IsZero() && prior.Started.Equal(a.Started) ||
+			a.Replan != nil && prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
+	}) {
+		return false
+	}
+	d.removeRunning(a.Started)
+	d.Ledger.Attempts = append(d.Ledger.Attempts, a)
+	if a.Outcome == outcomeReleased {
+		d.Ledger.Ceiling = nil
+	}
+	d.showLedger(n)
+	return true
 }
 
 func (d *issueDocument) removeRunning(started time.Time) {

@@ -188,6 +188,14 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		}
 	}
 	rec.Outcome = review.Verdict
+	if rec.Purpose == purposeCeilingRecovery {
+		attempts := []Attempt{rec}
+		if checked {
+			checker.Outcome = outcomeVerified
+			attempts = append(attempts, checker)
+		}
+		return s.recordReview(ctx, n, o.pr.Number, review, attempts...)
+	}
 
 	// The ledger is written first: a crash before the review is recorded costs a
 	// repeated review, never an unrecorded spend.
@@ -226,6 +234,9 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		return err
 	}
 	if changes == "" {
+		if o.ledger.replacesRole(config.RoleReviewer) {
+			rec.Purpose = purposeCeilingRecovery
+		}
 		// Nothing differs between the reviewed change and the rebased one, so
 		// there is nothing for a model to judge. A repeat after an interrupted
 		// recording appends another identical entry, as a repeated model run does.
@@ -240,8 +251,10 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 			return err
 		}
 	}
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
-		return err
+	if rec.Outcome != outcomeHolds || rec.Purpose != purposeCeilingRecovery {
+		if err := s.appendAttempt(ctx, n, rec); err != nil {
+			return err
+		}
 	}
 	if rec.Outcome != outcomeHolds {
 		return nil
@@ -256,6 +269,9 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		src.Family, src.Author = s.familyRelation(o.ledger.writer(head), rec.Profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, rec.Detail)
+	if rec.Purpose == purposeCeilingRecovery {
+		return s.carryReview(ctx, n, o.pr.Number, src, head, note, rec)
+	}
 	return s.carryReview(ctx, n, o.pr.Number, src, head, note)
 }
 

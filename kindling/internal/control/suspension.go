@@ -10,6 +10,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
+var errCeilingReobserve = errors.New("observe settled suspended work before another ceiling grant")
+
 const switchStopDetail = "kindling stopped to switch to a newer build"
 
 type suspendedJob struct {
@@ -140,8 +142,16 @@ func (s *Kindling) restoreSuspended(ctx context.Context, n int, j *job, sj *susp
 		resume = err == nil && head == sj.Head
 	}
 	sj, err := s.store.takeSuspended(n, resume)
-	if err != nil || !resume || sj == nil {
+	if err != nil {
 		return err
+	}
+	if j.atCeiling && !resume {
+		// The retired checkpoint may consume the one diagnosis or recovery.
+		// Observe its settlement before proceeding with another grant.
+		return errCeilingReobserve
+	}
+	if !resume || sj == nil {
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

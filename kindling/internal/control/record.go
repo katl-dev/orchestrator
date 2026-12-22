@@ -237,8 +237,9 @@ const (
 
 // Attempt is one ledger line.
 type Attempt struct {
-	Purpose           string `json:"purpose,omitempty"`            // purpose of the grant, retained across suspension
-	SwitchInterrupted bool   `json:"switch_interrupted,omitempty"` // at most one switch interruption per attempt
+	CeilingDiagnosis  *ceilingDiagnosis `json:"ceiling_diagnosis,omitempty"`
+	Purpose           string            `json:"purpose,omitempty"`            // purpose of the grant, retained across suspension
+	SwitchInterrupted bool              `json:"switch_interrupted,omitempty"` // at most one switch interruption per attempt
 
 	Answer         string              `json:"answer,omitempty"`
 	Followups      []Followup          `json:"followups,omitempty"`
@@ -437,6 +438,7 @@ const (
 	causeDelivery = "delivery"
 	causeBudget   = "budget"
 	causeSpend    = "spend"
+	causeCeiling  = "ceiling"
 	causeManual   = "manual"
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"
@@ -609,7 +611,7 @@ func (l Ledger) planApplication(started time.Time) *Attempt {
 func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int {
 	credited := map[time.Time]bool{}
 	for _, a := range l.sinceRelease() {
-		if a.Outcome == outcomeDeferred && role != config.RolePlanner {
+		if a.Outcome == outcomeDeferred && a.CeilingDiagnosis == nil && role != config.RolePlanner {
 			blockers := a.recordedBlockers()
 			switch {
 			case len(blockers) == 0:
@@ -1044,6 +1046,11 @@ func authored(a Attempt, role string) bool {
 
 // currentAttempts counts the attempts in role since the issue was last stuck.
 func (l Ledger) currentAttempts(role string) int {
+	if fault, _ := l.ceilingFault(); fault != nil {
+		l.Attempts = slices.DeleteFunc(slices.Clone(l.Attempts), func(a Attempt) bool {
+			return a.Started.Equal(fault.Started)
+		})
+	}
 	return countAttempts(l.current(), role)
 }
 
@@ -1054,7 +1061,7 @@ func (l Ledger) spentAttempts(role string) int {
 func countAttempts(attempts []Attempt, role string) int {
 	n := 0
 	for _, a := range attempts {
-		if authored(a, role) && !a.class().operatorStopped {
+		if authored(a, role) && !a.class().operatorStopped && a.Purpose != purposeCeilingRecovery {
 			n++
 		}
 	}
@@ -1084,6 +1091,35 @@ func (l Ledger) sincePlan(planStarted time.Time, match func(Attempt) bool) int {
 
 func (l Ledger) rejections(planStarted time.Time, author string) (count int, latest string) {
 	answered := true // The first rejection uses a round of its own.
+	if fault, grants := l.ceilingFault(); fault != nil {
+		// A ceiling fault consumes no new review cycle. Keep the earlier
+		// rounds, excluding at most the one rejected verdict being replaced.
+		// The other affected attempts explain the spend, not the allowance.
+		var replaced *Attempt
+		if d := fault.CeilingDiagnosis; d.Role == config.RoleReviewer {
+			history := l.sinceRelease()
+			before := history[:len(history)-len(grants)-1]
+			for _, a := range slices.Backward(before) {
+				if !reviews(a.Role) || a.Plan || a.class().operatorStopped || a.Head != d.Head || !a.PlanStarted.Equal(d.Plan) {
+					continue
+				}
+				switch a.Outcome {
+				case outcomeChanges, outcomeDesign:
+					if slices.ContainsFunc(d.Affected, a.Started.Equal) {
+						replaced = &a
+					}
+				case outcomeApprove:
+				default:
+					continue
+				}
+				break
+			}
+		}
+		l.Attempts = slices.DeleteFunc(slices.Clone(l.Attempts), func(a Attempt) bool {
+			return a.Started.Equal(fault.Started) ||
+				replaced != nil && a.Started.Equal(replaced.Started)
+		})
+	}
 	count = l.sincePlan(planStarted, func(a Attempt) bool {
 		if authored(a, author) && a.Outcome == outcomeDone && a.Head != "" {
 			answered = true

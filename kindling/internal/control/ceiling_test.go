@@ -1,0 +1,239 @@
+package control
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
+)
+
+// The same spend crossing must not grant ordinary author work, or another
+// diagnosis if the result does not establish a fault on this issue.
+func TestCeilingDiagnosisResults(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name, result    string
+		disabled, spent bool
+		calls           int
+		scope           bool
+	}{
+		{"scope", `{"action":"scope","reason":"The work has two independent outcomes","affected_attempts":[]}`, false, false, 1, true},
+		{"unrelated attempt", `{"action":"existing","reason":"Fix a bug","blocked_by":[41],"affected_attempts":["2000-01-01T00:00:00Z"]}`, false, false, 1, false},
+		{"disabled", "", true, false, 0, false},
+		{"already diagnosed", "", false, true, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := diagnosisFixture(t, tc.result)
+			f.s.config().Limits = spendLimits()
+			f.s.config().Limits.FiledDrafts = 20
+			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+			f.record(doneRow(config.RolePlanner, withStarted(at), withCost(6)))
+			if tc.disabled {
+				delete(f.s.config().Roles, config.RoleDiagnoser)
+			}
+			if tc.spent {
+				f.seed(func(d *issueDocument) {
+					d.Ledger.Attempts = append(d.Ledger.Attempts, failedRow(config.RoleDiagnoser, "No decision"))
+				})
+			}
+			for range 4 {
+				f.must()
+				f.s.jobs.Wait()
+				f.restartReplan()
+			}
+			assertHeld(t, f)
+			if len(h.specs) != tc.calls || (f.document().Ledger.scopeDiagnosis() != nil) != tc.scope {
+				t.Fatalf("calls %d, ledger %+v", len(h.specs), f.ledger())
+			}
+		})
+	}
+}
+
+// Reject granting a review on the old build, rescoping the PR, losing the
+// earlier capped finding, or buying another recovery with the same deferral.
+func TestCeilingDiagnosedReview(t *testing.T) {
+	for _, mode := range []string{"legacy", "new", "handmade", "unlinked", "unrelated", "unverified", "failed recovery"} {
+		t.Run(mode, func(t *testing.T) {
+			testCeilingDiagnosedReview(t, mode)
+		})
+	}
+}
+
+func testCeilingDiagnosedReview(t *testing.T, mode string) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	f, head := reviewFixture(t, h, false, "")
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.s.config().Slots = 1
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.config().Self.Rebuild = []string{"rebuild"}
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
+	for name, model := range f.s.config().Models {
+		model.Price.Input = 1e5
+		f.s.config().Models[name] = model
+	}
+	if mode == "failed recovery" {
+		h.results = []string{"{}", "{}"}
+	}
+	prior := followUpAt("a.go", 9, tableDraft())
+	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
+	f.seedReview(Review{Head: head, Verdict: outcomeApprove, Profile: "two/c/low", Summary: "Earlier approval", Findings: []Finding{prior}})
+	block := blockingAt("a.go", 9, groundRule, 1)
+	block.Disposition = reviewpolicy.Block
+	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "two/c/low", Summary: "False rejection", Findings: []Finding{block}})
+	at := time.Now().Add(-time.Hour)
+	var attempts []Attempt
+	for range f.s.config().Limits.ReviewRounds {
+		attempts = append(attempts, doneRow(config.RoleImplementer, withHead(head), withStarted(at), withCost(2)))
+		at = at.Add(time.Second)
+		attempts = append(attempts, Attempt{Role: config.RoleReviewer, Head: head, Outcome: outcomeChanges, Started: at, Cost: 1})
+		at = at.Add(time.Second)
+	}
+	f.add(github.Issue{Number: 41, Title: "Correct disposition", Labels: []github.Label{{Name: "bug"}}})
+	old := f.repo.run(f.repo.origin, "rev-parse", "main")
+	f.s.setBuildCommit(old)
+	calls := 2
+	if mode == "new" {
+		f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
+		// All rejections may be affected by the defect, but citing all of
+		// them must not replenish the whole review cycle.
+		var affected []time.Time
+		for _, a := range attempts {
+			if reviews(a.Role) {
+				affected = append(affected, a.Started)
+			}
+		}
+		h.results = append([]string{fmt.Sprintf(`{"action":"existing","reason":"The cap promotes follow-ups","blocked_by":[41],"affected_attempts":%s}`, marshal(t, affected))}, h.results...)
+		f.record(attempts...)
+		f.replanStep(actDiagnose)
+		f.restartReplan()
+		f.s.setBuildCommit(old)
+		f.replanStep(actUnblock)
+		f.restartReplan()
+		f.s.setBuildCommit(old)
+		calls++
+		briefHas(t, h.specs[0].Brief, []string{"Issue ceiling diagnosis", "Recorded charges", "False rejection", "9.00"}, nil)
+	} else {
+		attempts = append(attempts, Attempt{
+			Role: config.RoleDiagnoser, Outcome: outcomeDone, Started: at,
+			Statement: &Statement{Cause: causeBudget, Blocks: "Reviews did not converge"}, Triage: &Triage{Action: triageExisting, Reason: "The cap promotes follow-ups", BlockedBy: []int{41}},
+		})
+		if mode == "unrelated" {
+			// This deferral was applied for an ordinary triage decision,
+			// not for the recorded diagnosis.
+			at = at.Add(time.Second)
+			attempts = append(attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Started: at, Triage: &Triage{Action: triageExisting, BlockedBy: []int{41}}})
+		}
+		attempts = append(attempts, Attempt{Role: roleKindling, Outcome: outcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}})
+		f.record(attempts...)
+	}
+	before := f.document().recordedSpend()
+	f.replanStep(actWait)
+	f.restartReplan()
+	f.s.setBuildCommit(old)
+	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	f.edit(func(st *ghState) {
+		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+		fix := openPR(merged, false)
+		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Merged, fix.MergeCommitSHA = true, merged
+		if mode == "handmade" || mode == "unlinked" {
+			fix.Number, fix.Head.Ref = 71, "maintainer-fix"
+			ref := map[string]any{"number": 71, "repository": map[string]string{"nameWithOwner": "o/r"}}
+			st.RenderedWork = map[string]any{
+				"timelineItems": map[string]any{"nodes": []any{map[string]any{"source": ref}}},
+			}
+			if mode == "handmade" {
+				st.RenderedWork["closedByPullRequestsReferences"] = map[string]any{"nodes": []any{ref}}
+			}
+		}
+		st.OtherPRs = []github.PR{*fix}
+	})
+	if mode == "unlinked" {
+		// A mere cross-reference to a merged PR is insufficient evidence.
+		f.s.setBuildCommit(merged)
+		f.replanStep(actEscalate)
+		assertHeld(t, f)
+		if len(h.specs) != 0 || f.document().recordedSpend() != before {
+			t.Fatal("unlinked merge granted work or changed spend")
+		}
+		return
+	}
+	if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+		t.Fatalf("next = %+v", next)
+	}
+	f.restartReplan()
+	f.s.setBuildCommit(merged)
+	if mode == "unverified" {
+		f.s.setBuildCommit("")
+		f.replanStep(actEscalate)
+		assertHeld(t, f)
+		if len(h.specs) != 0 || f.document().recordedSpend() != before {
+			t.Fatal("unverified build granted work or changed spend")
+		}
+		return
+	}
+	if mode == "unrelated" {
+		f.replanStep(actEscalate)
+		assertHeld(t, f)
+		if len(h.specs) != 0 || f.document().recordedSpend() != before {
+			t.Fatalf("unrelated deferral granted work or changed spend")
+		}
+		return
+	}
+	f.replanStep(actReview)
+	f.restartReplan()
+	f.s.setBuildCommit(merged)
+	d := f.document()
+	if mode == "failed recovery" {
+		f.replanStep(actEscalate)
+		assertHeld(t, f)
+		if len(h.specs) != 2 || d.recordedSpend() <= before {
+			t.Fatal("recovery was repeated or its spend lost")
+		}
+		return
+	}
+	if len(h.specs) != calls || d.recordedSpend() <= before || d.Ledger.attemptAllowance(config.RoleImplementer, 3, nil) != 3 {
+		t.Fatalf("calls %d, spend %f, ledger %+v", len(h.specs), d.recordedSpend(), d.Ledger)
+	}
+	if rounds, _ := d.Ledger.rejections(time.Time{}, config.RoleImplementer); rounds != f.s.config().Limits.ReviewRounds-1 {
+		t.Fatalf("review recovery returned more than one round: %d rejections", rounds)
+	}
+	briefHas(t, h.specs[calls-2].Brief, []string{"Earlier approval"}, []string{"False rejection"})
+	if got := f.postedReviews(); len(got) != 3 || got[2].Verdict != outcomeApprove {
+		t.Fatalf("reviews %+v, repair brief %s", got, h.specs[calls-1].Brief)
+	}
+	if last := d.Ledger.last(); last.Purpose != purposeCeilingRecovery {
+		t.Fatalf("purpose %+v", last)
+	}
+	if f.state().PR.Head.SHA != head || f.state().PR.State != "open" {
+		t.Fatal("recovery changed the PR")
+	}
+	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
+	if next := f.next(); next.kind != actWait || next.waitStage != "Running CI" {
+		t.Fatalf("recovery bypassed required checks: %+v", next)
+	}
+	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
+	if next := f.next(); next.kind == actDiagnose || next.kind == actTriage || next.kind == actReview || strings.Contains(next.reason, "scope") {
+		t.Fatalf("repeated recovery %+v", next)
+	}
+}
+
+// A normal planner grant below the lower limit does not pay for diagnosis.
+func TestCeilingBelowLimit(t *testing.T) {
+	f, h := diagnosisFixture(t, planResult(t))
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.record(failedRow(config.RolePlanner, "Earlier plan failed", withCost(4)))
+	f.replanStep(actPlan)
+	if len(h.specs) != 1 || f.document().Ledger.last().Role != config.RolePlanner {
+		t.Fatalf("below the ceiling: %d calls, ledger %q", len(h.specs), f.outcomes())
+	}
+}

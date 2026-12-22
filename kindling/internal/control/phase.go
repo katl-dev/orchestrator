@@ -78,6 +78,7 @@ type observed struct {
 	generation      int          // triage filings in the chain that produced this issue
 	landedSplits    int          // applied splits whose parts are closed as completed
 	needsBuild      *rebuildNeed
+	recoveryProblem error
 
 	scout                 *Attempt
 	scoutReport           *scoutReport // pending reports with locations in the current head
@@ -219,6 +220,8 @@ type action struct {
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated bool
+	ceiling   *ceilingDiagnosis
+	recovery  bool
 	statement *Statement // actEscalate: what to tell the maintainer
 }
 
@@ -326,7 +329,7 @@ func derive(o observed, limits config.Limits) action {
 			return o.spend.hold()
 		}
 	}
-	return act
+	return ceilingAction(o, act)
 }
 
 func deriveNext(o observed, limits config.Limits) action {
@@ -835,7 +838,7 @@ func (o observed) pendingKeptUpdate() *Attempt {
 }
 
 func plan(o observed, limits config.Limits) action {
-	if n := o.ledger.spentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts, o.blockedBy) {
+	if n := o.ledger.spentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts, o.blockedBy) && !o.ledger.replacesRole(config.RolePlanner) {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(causeBudget, reason, reason)
 	}
@@ -867,7 +870,7 @@ func rebase(o observed, limits config.Limits, reason string) action {
 		return action{kind: actRebase, reason: reason}
 	}
 	reason += "; the resolver could not resolve it"
-	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) {
+	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) && !o.ledger.replacesRole(o.authorRole()) {
 		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
 		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	}
@@ -883,7 +886,7 @@ func issueRefs(ns []int) string {
 }
 
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) {
+	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) && !o.ledger.replacesRole(o.authorRole()) {
 		reason = fmt.Sprintf("%d %s attempts", n, o.authorRole())
 		if last := lastAuthorIn(o.ledger.sinceRelease(), o.authorRole()); last != nil {
 			reason += "; the last ended " + last.Outcome
@@ -969,7 +972,7 @@ func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, gro
 // designer. A failure the fixer already left unfixed on this head, or too many
 // fixer attempts, goes to the maintainer.
 func fixChecks(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
-	if n := o.ledger.currentAttempts(config.RoleFixer); n >= limits.Attempts || o.ledger.fixerFailed(head) {
+	if n := o.ledger.currentAttempts(config.RoleFixer); (n >= limits.Attempts || o.ledger.fixerFailed(head)) && !o.ledger.replacesRole(config.RoleFixer) {
 		reason := fmt.Sprintf("CI still fails on %s after %d fixer attempts", shortSHA(head), n)
 		return escalation(causeBudget, reason, reason)
 	}

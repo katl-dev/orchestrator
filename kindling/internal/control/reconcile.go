@@ -10,6 +10,7 @@ import (
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -123,6 +124,12 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.noteLane(&o)
 	limits := s.config().Limits
 	act := derive(o, limits)
+	if act.kind == actDiagnose {
+		if _, enabled := s.config().Roles[config.RoleDiagnoser]; !enabled {
+			act.kind = actEscalate
+			act.statement.Blocks += "\n\nThe diagnoser is disabled."
+		}
+	}
 	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
 		switch act.kind {
 		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
@@ -133,7 +140,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if o.suspended != nil {
 		switch act.kind {
 		case actEscalate:
-			if act.statement.Cause != causeSpend {
+			if act.statement.Cause != causeSpend && act.statement.Cause != causeCeiling {
 				break
 			}
 			if _, err := s.store.takeSuspended(n, false); err != nil {
@@ -223,7 +230,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		requestedSlot = true
 		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason}
 		stage = prStage(o, diagnose)
-		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, st) })
+		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, st, nil) })
 	}
 	switch act.kind {
 	case actNone, actWait:
@@ -236,6 +243,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.release(ctx, o)
 	case actEscalate:
 		return hold(*act.statement)
+	case actDiagnose:
+		return start("diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, *act.statement, act.ceiling) })
 	case actUnblock:
 		return s.unblock(ctx, o, limits)
 	case actAssessClosure:
@@ -408,7 +417,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	if o.pr != nil {
 		head = o.pr.Head.SHA
 	}
-	j := &job{stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
+	j := &job{recovery: act.recovery, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
@@ -467,7 +476,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		if s.draining {
 			return
 		}
-		if err == nil || errors.Is(err, errSpendCap) {
+		if err == nil || errors.Is(err, errSpendCap) || errors.Is(err, errCeilingReobserve) {
 			s.queue.add(n)
 		}
 	}()

@@ -756,6 +756,14 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(prs)
 	case route == "pulls/70" || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
 		out(g.pull(st))
+	case len(parts) == 2 && parts[0] == "pulls":
+		for _, pr := range st.OtherPRs {
+			if parts[1] == strconv.Itoa(pr.Number) {
+				out(pr)
+				return
+			}
+		}
+		http.Error(w, "no such pull request", http.StatusNotFound)
 	case route == "pulls/70/reviews":
 		out(append([]github.Review{}, st.PRReviews...))
 	case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "reviews":

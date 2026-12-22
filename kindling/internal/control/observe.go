@@ -2,10 +2,12 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -49,6 +51,39 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		}
 	}
 	o.spend, err = s.store.observeSpend(o.issue.Number, doc, s.config().Limits, risky)
+	if err != nil || o.issue.State != "open" || o.held() || o.ledger.escalated() || o.pr != nil && o.pr.Merged {
+		return o, err
+	}
+	if o.spend.outcome == issues.AtCeiling {
+		if grant, fault := o.legacyCeilingFault(); grant != nil && grant.CeilingDiagnosis == nil {
+			// Promote the old deferral once. The timestamp identifies the
+			// same completed unblock across observation and restart.
+			_, err = s.store.update(o.issue.Number, func(d *issueDocument) bool {
+				for i := range d.Ledger.Attempts {
+					a := &d.Ledger.Attempts[i]
+					if a.Started.Equal(grant.Started) && a.CeilingDiagnosis == nil {
+						a.CeilingDiagnosis = fault
+						o.ledger = d.Ledger
+						return true
+					}
+				}
+				return false
+			})
+			if err != nil {
+				return o, err
+			}
+		}
+	}
+	if fault, grants := o.ledger.ceilingFault(); fault != nil {
+		_, finished, failed := recoveryResult(grants)
+		if !finished && !failed {
+			o.needsBuild, err = s.observeRebuild(ctx, o)
+			if errors.Is(err, errUnverifiedFix) {
+				o.recoveryProblem = err
+				err = nil
+			}
+		}
+	}
 	return o, err
 }
 
@@ -209,7 +244,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				o.blockedBy = append(o.blockedBy, n)
 			}
 		}
-		if o.issue.State == "open" && !o.held() {
+		if fault, _ := o.ledger.ceilingFault(); fault == nil && o.issue.State == "open" && !o.held() {
 			if o.needsBuild, err = s.observeRebuild(ctx, o); err != nil {
 				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.issue.Number, "err", err)
 			}
@@ -360,50 +395,127 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	return o, nil
 }
 
+var (
+	errUnverifiedFix        = errors.New("cannot verify the diagnosed Kindling fix in the running build")
+	errRecoveryInstallation = fmt.Errorf("%w: no running build or rebuild procedure can be identified", errUnverifiedFix)
+)
+
 func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed, error) {
 	grant := o.ledger.lastGrant()
+	fault, grants := o.ledger.ceilingFault()
+	_, finished, failed := recoveryResult(grants)
+	strict := fault != nil && !finished && !failed
+	if strict {
+		grant = fault
+		if len(o.blockedBy) > 0 {
+			return nil, nil
+		}
+	}
 	self := s.config().Self
 	if len(self.Sources) == 0 || grant == nil {
+		if strict {
+			return nil, errRecoveryInstallation
+		}
 		return nil, nil
 	}
 	blockers := slices.DeleteFunc(grant.recordedBlockers(), func(n int) bool {
 		return slices.Contains(o.blockedBy, n)
 	})
 	if len(blockers) == 0 {
+		if strict {
+			return nil, errUnverifiedFix
+		}
 		return nil, nil
 	}
 	built, err := s.syncBuild(ctx)
 	if err != nil || built == "" {
+		if err == nil && strict {
+			return nil, errRecoveryInstallation
+		}
 		return nil, err
 	}
 	for _, blocker := range blockers {
 		v, err := s.gh.Observe(ctx, blocker, branchName(blocker))
+		if github.IsNotFound(err) {
+			if strict {
+				return nil, fmt.Errorf("%w: missing blocker #%d", errUnverifiedFix, blocker)
+			}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if v.Issue.State != "closed" || strict && v.Issue.StateReason != "completed" {
+			if strict {
+				return nil, fmt.Errorf("%w: no completed merge for #%d", errUnverifiedFix, blocker)
+			}
+			continue
+		}
+		var merges []string
+		if v.PR != nil && v.PR.Merged && v.PR.MergeCommitSHA != "" {
+			merges = []string{v.PR.MergeCommitSHA}
+		} else if strict {
+			// A diagnosed fix can land in a maintainer's pull request.
+			// Observe only finds Kindling's branch, so use GitHub's closing
+			// references for the completed issue when that branch has no merge.
+			merges, err = s.closingFixMerges(ctx, blocker)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if strict && len(merges) == 0 {
+			return nil, fmt.Errorf("%w: no completed merge for #%d", errUnverifiedFix, blocker)
+		}
+		changed := false
+		for _, merged := range merges {
+			touches, err := s.ws.touches(ctx, merged, self.Sources)
+			if err != nil {
+				return nil, err
+			}
+			if !touches {
+				continue
+			}
+			changed = true
+			contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
+			if err != nil {
+				return nil, err
+			}
+			if !contains {
+				if strict && len(self.Rebuild) == 0 {
+					return nil, errRecoveryInstallation
+				}
+				return &rebuildNeed{blocker: blocker, merged: merged, built: built}, nil
+			}
+		}
+		if strict && !changed {
+			return nil, fmt.Errorf("%w: #%d did not change Kindling sources", errUnverifiedFix, blocker)
+		}
+	}
+	return nil, nil
+}
+
+func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string, error) {
+	refs, err := s.gh.ClosingPullRequests(ctx, blocker)
+	if err != nil {
+		return nil, err
+	}
+	var merges []string
+	for _, ref := range refs {
+		if !strings.EqualFold(ref.Repo, s.gh.Repo) || ref.Number <= 0 {
+			continue
+		}
+		pr, err := s.gh.PR(ctx, ref.Number)
 		if github.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if v.Issue.State != "closed" || v.PR == nil || !v.PR.Merged || v.PR.MergeCommitSHA == "" {
-			continue
-		}
-		merged := v.PR.MergeCommitSHA
-		touches, err := s.ws.touches(ctx, merged, self.Sources)
-		if err != nil {
-			return nil, err
-		}
-		if !touches {
-			continue
-		}
-		contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
-		if err != nil {
-			return nil, err
-		}
-		if !contains {
-			return &rebuildNeed{blocker: blocker, merged: merged, built: built}, nil
+		if pr.Merged && pr.MergeCommitSHA != "" {
+			merges = append(merges, pr.MergeCommitSHA)
 		}
 	}
-	return nil, nil
+	return merges, nil
 }
 
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {

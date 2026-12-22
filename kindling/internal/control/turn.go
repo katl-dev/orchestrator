@@ -331,6 +331,13 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	rec.EnvID = env.ID
 	if rec.Purpose == "" {
+		s.mu.Lock()
+		if j := s.running[n]; j != nil && j.recovery {
+			rec.Purpose = purposeCeilingRecovery
+		}
+		s.mu.Unlock()
+	}
+	if rec.Purpose == "" {
 		rec.Purpose = attemptPurpose(*rec)
 	}
 	// A replacement can reach disk before reporting a sync error. The job

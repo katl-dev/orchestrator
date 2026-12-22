@@ -16,6 +16,7 @@ import (
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
@@ -59,10 +60,17 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 	if _, ok := s.config().Roles[config.RoleDiagnoser]; !ok {
 		return false
 	}
+	if d, _ := o.ledger.lastDiagnosis(); d != nil && d.Purpose == purposeCeilingDiagnosis {
+		return false
+	}
 	switch cause {
+	case causeHarness:
+		if o.spend.outcome == issues.AtCeiling {
+			return false
+		}
 	// No model overrules an attempt's maintainer need. The others already name
 	// their cause and the step only the maintainer can take.
-	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend:
+	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling:
 		return false
 	}
 	// A deferral would abandon a closure that is part way through.
@@ -76,7 +84,7 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 // diagnosed reports whether the ledger ends with a diagnosis to carry out.
 func (l Ledger) diagnosed() bool {
 	last := l.last()
-	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == outcomeDone && last.Triage != nil && last.Statement != nil
+	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == outcomeDone && last.Triage != nil && last.Statement != nil && last.Triage.Action != diagnosisScope
 }
 
 // withoutSpentDiagnosis drops a final diagnosis that decided nothing or that
@@ -100,7 +108,7 @@ func (l Ledger) withoutSpentDiagnosis() Ledger {
 func (l Ledger) lastDiagnosis() (diagnosis *Attempt, refused string) {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
-		if attempts[i].Role != config.RoleDiagnoser || !attempts[i].class().active(kindJudge) {
+		if attempts[i].Role != config.RoleDiagnoser || !attempts[i].class().active(kindJudge) && attempts[i].Purpose != purposeCeilingDiagnosis {
 			continue
 		}
 		if i+1 < len(attempts) && attempts[i+1].Outcome == outcomeRefused {
@@ -164,7 +172,7 @@ func diagnosed(o observed) action {
 // diagnoseJob asks why kindling is about to hand the issue over. Any failure
 // is recorded as a spent diagnosis, so the issue is handed over rather than
 // retried by a kindling that may be what is broken.
-func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement) error {
+func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement, ceiling *ceilingDiagnosis) error {
 	n := o.issue.Number
 	// The attempt that stopped may have met a broken harness, so prefer the other.
 	var stopped *string
@@ -175,10 +183,20 @@ func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement) er
 	}
 	profile, err := shared.SelectIndependent(s.config().Roles[config.RoleDiagnoser].Profiles, stopped, "", s.family)
 	if err != nil {
-		return err
+		if ceiling == nil {
+			return err
+		}
+		return s.appendAttempt(ctx, n, Attempt{
+			Role: config.RoleDiagnoser, Purpose: purposeCeilingDiagnosis, Started: time.Now(),
+			CeilingDiagnosis: ceiling, Statement: &st, Outcome: outcomeFailed, Detail: err.Error(),
+		})
 	}
 	rec := Attempt{Role: config.RoleDiagnoser, Profile: profile, Started: time.Now(), Statement: &st}
 
+	if ceiling != nil {
+		rec.Purpose = purposeCeilingDiagnosis
+		rec.CeilingDiagnosis = ceiling
+	}
 	t, err := s.diagnose(ctx, o, st, &rec)
 	switch {
 	case stopping(ctx, err):
@@ -209,7 +227,12 @@ func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *
 		return nil, err
 	}
 
-	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
+	var schema []json.RawMessage
+	if rec.CeilingDiagnosis != nil {
+		brief += ceilingDiagnosisBrief(o, *rec.CeilingDiagnosis)
+		schema = append(schema, ceilingDiagnoserSchema)
+	}
+	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files, schema...)
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +243,12 @@ func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *
 	var t Triage
 	if err := json.Unmarshal(run.result, &t); err != nil {
 		return nil, fmt.Errorf("result does not match the schema: %w", err)
+	}
+	if rec.CeilingDiagnosis != nil {
+		if err := rec.CeilingDiagnosis.readResult(o, t, run.result); err != nil {
+			return nil, err
+		}
+		return &t, nil
 	}
 	if !slices.Contains([]string{triageRetry, triageExisting, triageTask, triageDesign, triageMaintainer}, t.Action) {
 		return nil, fmt.Errorf("the diagnosis returned the unknown action %q", t.Action)

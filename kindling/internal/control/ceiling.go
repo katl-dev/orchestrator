@@ -1,0 +1,424 @@
+package control
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
+
+const (
+	purposeCeilingDiagnosis = "ceiling-diagnosis"
+	purposeCeilingRecovery  = "ceiling-recovery"
+	diagnosisScope          = "scope"
+)
+
+// The grant records the blocked step and evidence before diagnosis. A successful
+// fault decision adds its cited identities, and unblock records the same
+// information alongside the actual linked fix.
+type ceilingDiagnosis struct {
+	Blocked  string      `json:"blocked"`
+	Cause    string      `json:"cause,omitempty"`
+	Stop     time.Time   `json:"stop"`
+	Crossed  time.Time   `json:"crossed,omitzero"`
+	Role     string      `json:"role"`
+	Head     string      `json:"head,omitempty"`
+	Plan     time.Time   `json:"plan,omitzero"`
+	Affected []time.Time `json:"affected,omitempty"`
+}
+
+var ceilingDiagnoserSchema = json.RawMessage(strings.Replace(strings.ReplaceAll(strings.ReplaceAll(string(diagnoserSchema),
+	`"retry", "existing"`, `"scope", "existing"`),
+	`"properties": {`, `"properties": {
+    "affected_attempts": {"type": "array", "items": {"type": "string"}, "description": "Exact attempt timestamps from the brief for an orchestrator fault, otherwise empty."},`), `"required": [`, `"required": ["affected_attempts", `, 1))
+
+func ceilingDiagnosisBrief(o observed, d ceilingDiagnosis) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n## Issue ceiling diagnosis\n\nThe next blocked step is %s. Recorded spend $%.2f, ceiling $%.2f, outer cap $%.2f. The stopping attempt is %s.\n", d.Blocked, o.spend.total, o.spend.ceiling, o.spend.cap, d.Stop.Format(time.RFC3339Nano))
+	if !d.Crossed.IsZero() {
+		fmt.Fprintf(&b, "The recorded charges first reached the ceiling at attempt %s.\n", d.Crossed.Format(time.RFC3339Nano))
+	}
+	b.WriteString("Use the ceiling-specific actions and affected_attempts field.\n\n## Recorded charges and attempt identities\n\n")
+	for _, a := range o.ledger.sinceRelease() {
+		fmt.Fprintf(&b, "- %s %s %s head %s cost $%.4f: %s\n", a.Started.Format(time.RFC3339Nano), a.Role, a.Outcome, a.Head, a.Cost, neutralise(a.Detail))
+	}
+	return b.String()
+}
+
+func (d *ceilingDiagnosis) readResult(o observed, t Triage, raw json.RawMessage) error {
+	var result struct {
+		Affected []time.Time `json:"affected_attempts"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return err
+	}
+	if result.Affected == nil {
+		return fmt.Errorf("ceiling diagnosis lacks affected_attempts")
+	}
+	if strings.TrimSpace(t.Reason) == "" {
+		return fmt.Errorf("ceiling diagnosis lacks a cause")
+	}
+	switch t.Action {
+	case diagnosisScope, triageMaintainer:
+		if len(result.Affected) != 0 {
+			return fmt.Errorf("only a fault diagnosis may cite affected attempts")
+		}
+	case triageExisting, triageTask, triageDesign:
+		if len(result.Affected) == 0 ||
+			(t.Action != triageExisting && (!t.KindlingChange || t.Defect == defectNone || t.Defect == "")) {
+			return fmt.Errorf("fault diagnosis lacks evidence of the stopping attempt or a Kindling fix")
+		}
+		for _, at := range result.Affected {
+			if at.IsZero() || !slices.ContainsFunc(o.ledger.sinceRelease(), func(a Attempt) bool {
+				return a.Started.Equal(at) && a.Role != roleKindling && a.Role != config.RoleDiagnoser
+			}) {
+				return fmt.Errorf("fault diagnosis cites unknown attempt %s", at)
+			}
+		}
+		// A diagnosis may explain an earlier rejected review that led to
+		// subsequent futile triages. It must cite that review or its checker.
+		if slices.ContainsFunc(o.rejectedAttempts(), func(a Attempt) bool { return slices.ContainsFunc(result.Affected, a.Started.Equal) }) {
+			d.Role = config.RoleReviewer
+		} else if !slices.ContainsFunc(result.Affected, d.Stop.Equal) || d.Role == "" {
+			return fmt.Errorf("fault diagnosis does not identify the interrupted step")
+		}
+		d.Affected = result.Affected
+		d.includeReview(o.ledger)
+		d.Cause = t.Reason
+	default:
+		return fmt.Errorf("invalid ceiling diagnosis action %q", t.Action)
+	}
+	return nil
+}
+
+// The stopping model attempt is the last grant on this issue, including the
+// checker of a rejected review. A checker belongs to the review step.
+func ceilingStop(o observed, act action) *ceilingDiagnosis {
+	d := &ceilingDiagnosis{Blocked: act.kind.String() + ": " + act.reason, Plan: o.planScope()}
+	if o.pr != nil {
+		d.Head = o.pr.Head.SHA
+	}
+	var charged float64
+	for _, a := range o.ledger.sinceRelease() {
+		charged += a.Cost
+		if charged >= o.spend.ceiling && o.spend.ceiling > 0 {
+			d.Crossed = a.Started
+			break
+		}
+	}
+	for _, a := range slices.Backward(o.ledger.sinceRelease()) {
+		if a.Role == roleKindling || a.Role == config.RoleDiagnoser || a.class().operatorStopped {
+			continue
+		}
+		d.Stop, d.Role = a.Started, a.Role
+		if reviews(a.Role) || a.Role == config.RoleChecker || a.Role == config.RoleRechecker {
+			d.Role = config.RoleReviewer
+			if a.Head != d.Head {
+				d.Role = ""
+			}
+		}
+		break
+	}
+	return d
+}
+
+func ceilingHold(o observed, reason string) action {
+	reason = fmt.Sprintf("Issue ceiling $%.2f reached (recorded spend $%.2f, cap $%.2f). %s", o.spend.ceiling, o.spend.total, o.spend.cap, reason)
+	return escalation(causeCeiling, reason, reason)
+}
+
+func ceilingNeedsModel(act action) bool {
+	switch act.kind {
+	case actPlan, actPlanStop, actImplement, actFix, actReview, actRecheck, actTriage, actScout, actArchReview, actJudgeRisk, actNits, actRebase:
+		return true
+	}
+	return false
+}
+
+// The restricted triage path consumes this conclusion; keep it separate from
+// ordinary triage, which could grant another attempt on the unchanged scope.
+func (l Ledger) scopeDiagnosis() *Attempt {
+	d, _ := l.lastDiagnosis()
+	if d != nil && d.Purpose == purposeCeilingDiagnosis && d.Outcome == outcomeDone && d.Triage != nil && d.Triage.Action == diagnosisScope {
+		return d
+	}
+	return nil
+}
+
+func ceilingAction(o observed, act action) action {
+	d, refused := o.ledger.lastDiagnosis()
+	fault, grants := o.ledger.ceilingFault()
+	if o.spend.outcome != issues.AtCeiling && fault == nil && (d == nil || d.Purpose != purposeCeilingDiagnosis) {
+		return act
+	}
+	if o.issue.State != "open" || o.held() || o.pr != nil && o.pr.Merged {
+		return act
+	}
+	switch act.kind {
+	case actRelease, actRecordHold, actNone, actOpenPR, actUnblock:
+		return act
+	}
+	// Existing closure decisions, explicit maintainer needs and a broken
+	// harness have their own paths.
+	if act.kind == actEscalate {
+		switch act.statement.Cause {
+		case causeNeed, causeHarness, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling:
+			return act
+		}
+	}
+	if closure, assessment := o.pendingClosure(); closure != nil {
+		if assessment != nil && assessment.Outcome == closureStands && act.kind == actTriage {
+			return ceilingHold(o, "The closure assessment found that the issue stands.")
+		}
+		return act
+	}
+	if fault != nil {
+		started, finished, failed := recoveryResult(grants)
+		if failed {
+			return ceilingHold(o, "The replacement step failed.")
+		}
+		if finished {
+			if act.kind == actTriage || act.kind == actPlanStop || act.kind == actPlan && fault.CeilingDiagnosis.Role == config.RolePlanner || act.kind == actReview && o.rereview {
+				return ceilingHold(o, "The replacement step has already been granted.")
+			}
+			return act
+		}
+		if o.recoveryProblem != nil {
+			hold := ceilingHold(o, o.recoveryProblem.Error())
+			if errors.Is(o.recoveryProblem, errRecoveryInstallation) {
+				hold.statement.Category = categoryInstallation
+				hold.statement.Do = "Install a build with an identifiable commit containing the linked fix, then release the issue."
+			}
+			return hold
+		}
+		if len(o.blockedBy) > 0 {
+			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		}
+		if o.needsBuild != nil {
+			return awaitBuild(*o.needsBuild)
+		}
+		f := fault.CeilingDiagnosis
+		if f.Head != "" && (o.pr == nil || o.pr.Head.SHA != f.Head) || !f.Plan.Equal(o.planScope()) {
+			return ceilingHold(o, "The interrupted head or plan changed before recovery.")
+		}
+		if act.kind == actWait {
+			return act
+		}
+		if recoveryRole(o, act) == f.Role && f.Role != "" && (!started || f.Role == config.RoleReviewer && act.kind == actReview) {
+			act.recovery = true
+			return act
+		}
+		return ceilingHold(o, "The diagnosed fault does not explain the next step: "+act.reason)
+	}
+	if d == nil && o.continuesSuspended(act) {
+		return act
+	}
+	if ceilingNeedsModel(act) && len(o.blockedBy) > 0 {
+		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	}
+	blockedMerge := d != nil && d.Purpose == purposeCeilingDiagnosis && (act.kind == actMerge || act.kind == actQueue || act.kind == actAskMerge)
+	if !ceilingNeedsModel(act) && act.kind != actEscalate && !blockedMerge {
+		return act
+	}
+	if scope := o.ledger.scopeDiagnosis(); scope != nil {
+		return ceilingHold(o, scope.Triage.Reason)
+	}
+	if d != nil {
+		return ceilingHold(o, "The diagnosis allowance is spent. "+d.Detail+" "+refused)
+	}
+	if o.generation >= maxTriageGeneration {
+		return ceilingHold(o, "The diagnosis filing chain is exhausted.")
+	}
+	st := ceilingHold(o, "The next step would be "+act.reason)
+	return action{kind: actDiagnose, reason: st.reason, statement: st.statement, ceiling: ceilingStop(o, act)}
+}
+
+// ceilingFault returns the applied diagnosis and the replacement grants
+// after it. Unlike the ordinary deferral allowance, the fault is retained
+// through later deliveries until release.
+func (l Ledger) ceilingFault() (*Attempt, []Attempt) {
+	attempts := l.sinceRelease()
+	for i, a := range slices.Backward(attempts) {
+		if a.Outcome == outcomeDeferred && a.CeilingDiagnosis != nil {
+			return &attempts[i], attempts[i+1:]
+		}
+	}
+	return nil, nil
+}
+
+// A legacy diagnosis is relevant only when its own linked deferral still
+// interrupts the work. The stop and the deferral must both be on this issue,
+// and the fix is verified by observeRebuild before any replacement.
+func (o observed) legacyCeilingFault() (*Attempt, *ceilingDiagnosis) {
+	grant := o.ledger.lastGrant()
+	if grant == nil || grant.Outcome != outcomeDeferred || len(grant.recordedBlockers()) == 0 {
+		return nil, nil
+	}
+	history := o.ledger.sinceRelease()
+	i := slices.IndexFunc(history, func(a Attempt) bool { return a.Started.Equal(grant.Started) })
+	if i < 2 {
+		return nil, nil
+	}
+	before := Ledger{Attempts: history[:i]}
+	d := before.last()
+	if d == nil || d.Role != config.RoleDiagnoser || d.Outcome != outcomeDone ||
+		d.Triage == nil || d.Statement == nil || strings.TrimSpace(d.Statement.Blocks) == "" || strings.TrimSpace(d.Triage.Reason) == "" {
+		return nil, nil
+	}
+	switch d.Statement.Cause {
+	case causeNeed, causeHarness, causeSpend, causeParent, causeUnassignedDrafts:
+		return nil, nil
+	}
+	switch d.Triage.Action {
+	case triageExisting:
+		if !slices.Equal(d.Triage.existingBlockers(), grant.recordedBlockers()) {
+			return nil, nil
+		}
+	case triageTask, triageDesign:
+		if !d.Triage.KindlingChange {
+			return nil, nil
+		}
+	default:
+		return nil, nil
+	}
+	before.Attempts = before.Attempts[:before.lastIndex()]
+	stop := o
+	stop.ledger = before
+	fault := ceilingStop(stop, action{kind: actEscalate, reason: d.Statement.Blocks})
+	if attempts := stop.rejectedAttempts(); o.rereview && len(attempts) > 0 {
+		fault.Role = config.RoleReviewer
+		fault.Stop = attempts[0].Started
+	}
+	if fault.Role == "" || fault.Stop.IsZero() {
+		return nil, nil
+	}
+	// The deferral has to be on the head that was stopped.
+	if fault.Head != "" && !slices.ContainsFunc(before.sinceRelease(), func(a Attempt) bool {
+		return a.Started.Equal(fault.Stop) && (a.Head == fault.Head || a.From == fault.Head)
+	}) {
+		return nil, nil
+	}
+	fault.Affected = []time.Time{fault.Stop}
+	fault.Cause = d.Triage.Reason
+	fault.includeReview(before)
+	return grant, fault
+}
+
+// A review includes its checker and the bounded fallback from a recheck or
+// risky review that handed off without a verdict. Other steps get one grant.
+func recoveryResult(grants []Attempt) (started, finished, failed bool) {
+	for _, a := range grants {
+		if a.Purpose != purposeCeilingRecovery {
+			continue
+		}
+		started = true
+		switch a.Role {
+		case config.RoleRechecker:
+			// A successful carry settles the review step. A refusal
+			// gets the usual full review fallback on the same head.
+			finished = finished || a.Outcome == outcomeHolds
+			failed = failed || a.class().operatorStopped
+		case config.RoleChecker:
+			failed = failed || a.Outcome != outcomeVerified
+		default:
+			switch a.Outcome {
+			case outcomeLowRisk:
+			case outcomeDone, outcomeApprove, outcomeChanges, outcomeDesign, outcomeStructured, outcomeRisky, outcomeOrdinary, outcomeMet:
+				finished = true
+			default:
+				failed = true
+			}
+		}
+	}
+	return
+}
+
+func recoveryRole(o observed, act action) string {
+	switch act.kind {
+	case actReview, actRecheck:
+		return config.RoleReviewer
+	case actPlan:
+		return config.RolePlanner
+	case actImplement:
+		return o.authorRole()
+	case actFix:
+		return config.RoleFixer
+	case actScout:
+		return config.RoleScout
+	case actArchReview:
+		return config.RoleArchitecture
+	case actJudgeRisk:
+		return config.RoleRiskJudge
+	case actRebase:
+		return config.RoleResolver
+	}
+	return ""
+}
+
+func (d *ceilingDiagnosis) includeReview(l Ledger) {
+	if d.Role != config.RoleReviewer {
+		return
+	}
+	for _, a := range slices.Backward(l.sinceRelease()) {
+		if a.Started.After(d.Stop) || !reviews(a.Role) || a.Head != d.Head {
+			continue
+		}
+		if !slices.ContainsFunc(d.Affected, a.Started.Equal) {
+			d.Affected = append(d.Affected, a.Started)
+		}
+		return
+	}
+}
+
+func (l Ledger) replacesRole(role string) bool {
+	fault, grants := l.ceilingFault()
+	started, _, _ := recoveryResult(grants)
+	return fault != nil && !started && fault.CeilingDiagnosis.Role == role
+}
+
+// A suspended ordinary step was already granted below the ceiling. Finish
+// that identity before choosing the diagnosis of the next blocked step.
+func (o observed) continuesSuspended(act action) bool {
+	if o.suspended == nil || len(o.suspended.Attempts) == 0 {
+		return false
+	}
+	a := o.suspended.Attempts[0].Attempt
+	if a.Purpose == purposeCeilingDiagnosis || a.Purpose == purposeCeilingRecovery || a.Role == config.RoleDiagnoser {
+		return false
+	}
+	switch act.kind {
+	case actReview:
+		return o.suspended.Kind == "review" || o.suspended.Kind == "risky-review"
+	case actArchReview:
+		return o.suspended.Kind == "architecture"
+	case actJudgeRisk:
+		return o.suspended.Kind == "risk"
+	default:
+		return ceilingNeedsModel(act) && o.suspended.Kind == act.kind.String()
+	}
+}
+
+// A checker and its reviewer are one rejected review of this head.
+func (o observed) rejectedAttempts() []Attempt {
+	if o.pr == nil || o.latestReview == nil || o.latestReview.Head != o.pr.Head.SHA || o.latestReview.Verdict == outcomeApprove {
+		return nil
+	}
+	var attempts []Attempt
+	for _, a := range slices.Backward(o.ledger.sinceRelease()) {
+		if a.Head != o.pr.Head.SHA || !a.PlanStarted.Equal(o.planScope()) {
+			continue
+		}
+		if a.Role == config.RoleChecker && len(attempts) == 0 {
+			attempts = append(attempts, a)
+		}
+		if reviews(a.Role) {
+			return append(attempts, a)
+		}
+	}
+	return attempts
+}
