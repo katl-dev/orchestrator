@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/katl-dev/orchestrator/internal/buildidentity"
 )
 
 // A restart must preserve the maintainer credential and rotate the local
@@ -50,6 +52,9 @@ func TestConfigurationAcrossStarts(t *testing.T) {
 		first.MetricsAddr != "127.0.0.1:9090" || first.WebhookAddr != "" || firstRunner.Remote != "https://github.com/o/r.git" {
 		t.Fatal("incorrect local configuration")
 	}
+	if first.Build != firstRunner.Build || second.Build != secondRunner.Build || !buildidentity.Valid(first.Build) || second.Build != first.Build {
+		t.Fatalf("local identities = %q/%q, %q/%q", first.Build, firstRunner.Build, second.Build, secondRunner.Build)
+	}
 	info, err := os.Stat(filepath.Join(dir, "token"))
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +81,37 @@ func TestConfigurationAcrossStarts(t *testing.T) {
 	collision["SETER_RUNNER_TOKENS"] = `{"local-test":"remote-token"}`
 	if _, _, err := configure(collision, dir); err == nil || !strings.Contains(err.Error(), "already names local runner") {
 		t.Fatalf("duplicate local runner name: %v", err)
+	}
+}
+
+// Local mode must carry the same operator records through its configuration
+// and reject malformed or ambiguous records before either service starts.
+func TestLocalInstalledFixes(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	runtimeDir := t.TempDir()
+	digest := "sha256:" + strings.Repeat("b", 64)
+	fix := `{"link":"https://example.org/fix","description":"Correction","runner":["` + digest + `"],"diagnoses":["one"]}`
+	for _, raw := range []string{
+		"[" + fix + "]",
+		"[" + strings.Replace(fix, digest, "bad", 1) + "]",
+		"[" + fix + "," + fix + "]",
+		"[" + fix + "," + strings.Replace(fix, "/fix", "/other", 1) + "]",
+	} {
+		cp, _, err := configure(environment{
+			"XDG_RUNTIME_DIR":    runtimeDir,
+			"XDG_DATA_HOME":      dir,
+			"SETER_REPOSITORY":   "o/r",
+			"SETER_RUNNER_SLOTS": "agent=1",
+			"SETER_FIXES":        raw,
+		}, dir)
+		if raw == "["+fix+"]" {
+			if err != nil || len(cp.Fixes) != 1 || len(cp.Fixes[0].Runner) != 1 || cp.Fixes[0].Runner[0] != digest {
+				t.Fatalf("valid local fixes = %+v, %v", cp.Fixes, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "SETER_FIXES") {
+			t.Errorf("invalid SETER_FIXES %q: got %v", raw, err)
+		}
 	}
 }
 

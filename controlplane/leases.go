@@ -15,16 +15,18 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
 )
 
-// LeaseConfig sets the heartbeat threshold and world hold. The lease grace by
-// priority comes from the target configuration's [work] table.
+// LeaseConfig sets the control plane build, heartbeat threshold and world hold.
+// The lease grace by priority comes from the target configuration's [work] table.
 type LeaseConfig struct {
-	LostAfter time.Duration
-	WorldHold time.Duration
-	Now       func() time.Time
+	ControlPlaneBuild string
+	LostAfter         time.Duration
+	WorldHold         time.Duration
+	Now               func() time.Time
 	// Admit can defer a grant without consuming its queued demand.
 	Admit func(Grant) bool
 	// Rate supplies a price for an additional model first seen in accepted usage.
@@ -601,6 +603,8 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 
 		job.Runner = runner
+		job.ControlPlaneBuild = buildidentity.Normalize(l.cfg.ControlPlaneBuild)
+		job.RunnerBuild = buildidentity.Normalize(report.Build)
 		job.Grace = job.leaseGrace(cfg)
 		if l.cfg.Admit != nil && !l.cfg.Admit(job.Grant) {
 			continue
