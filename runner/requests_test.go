@@ -408,8 +408,12 @@ func TestRequestLeavesBuildCapacityForWaitingWork(t *testing.T) {
 		t.Fatalf("%d operations started for the refused request", got)
 	}
 	events, err := r.storedRunnerEvents(f.lease.GetAttemptId(), 0)
-	if err != nil || len(events) != 2 {
+	if err != nil || len(events) != 3 || events[2].Kind != apitransport.EventTerminal {
 		t.Fatalf("events after expiration = %v, %v", events, err)
+	}
+	var terminal apitransport.TerminalReport
+	if err := json.Unmarshal(events[2].Data, &terminal); err != nil || terminal.Cause != apitransport.CauseTimeout {
+		t.Fatalf("terminal timeout = %+v, %v", terminal, err)
 	}
 	var timing turnEvent
 	if json.Unmarshal(events[1].Data, &timing) != nil || !timing.LimitReached || timing.RequestMillis != 0 {
@@ -635,7 +639,7 @@ func TestRequestCancelAndAttemptUnitStop(t *testing.T) {
 		t.Fatalf("request unit survived the turn unit: %+v, %v", state, err)
 	}
 	events, err := f.r.storedRunnerEvents(id, 0)
-	if err != nil || len(events) != 5 {
+	if err != nil || len(events) != 6 || events[5].Kind != apitransport.EventTerminal {
 		t.Fatalf("events = %v, %v", events, err)
 	}
 	var end requestEvent

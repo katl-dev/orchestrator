@@ -477,3 +477,129 @@ func TestRecordRoundFilesKeepsAnEmptyFile(t *testing.T) {
 		t.Fatalf("stored round = %v (error %v), want the empty and the nonempty file", got, err)
 	}
 }
+
+// A diagnostic read must not load the full stream, return continuation
+// references, or lose the sequence and omission markers of screened events.
+func TestAttemptEvidenceBoundedSuffix(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	events := []AttemptEvent{
+		{1, agent.EventSession, []byte(`{"Session":"private-session"}`)},
+		{2, agent.EventResult, []byte(`{"Result":"old"}`)},
+		{3, agent.EventResult, append(append([]byte(`{"Result":"`), bytes.Repeat([]byte("x"), 4*AttemptEvidenceLimit)...), []byte(`"}`)...)},
+		{4, agent.EventUsage, []byte(`{"Usage":"irrelevant"}`)},
+		{5, agent.EventResult, []byte(`{"Kind":"result","Redacted":"credential"}`)},
+		{6, agent.EventEnd, append(append([]byte(`{"Kind":"end","End":"done","Session":"private-session","Resume":"private-resume`), bytes.Repeat([]byte("s"), AttemptEvidenceLimit)...), []byte(`"}`)...)},
+		{7, apitransport.EventTerminal, []byte(`{"cause":"validation_refused","problems":[{"path":"result","message":"invalid"}]}`)},
+	}
+	for _, batch := range [][]AttemptEvent{events, events[4:], events} {
+		if end, err := leases.RecordEvents(ctx, "a", lease.ID, lease.Generation, batch); err != nil || end != 7 {
+			t.Fatalf("record events = %d, %v", end, err)
+		}
+	}
+	if _, err := leases.RecordLog(ctx, "a", lease.ID, lease.Generation, 0, []byte("private-stderr")); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
+	if err != nil || evidence.Cause != apitransport.CauseRefusal || !evidence.Truncated ||
+		evidence.Unavailable || evidence.LastSequence != 7 || len(evidence.Events) != 5 {
+		t.Fatalf("evidence = %+v, %v", evidence, err)
+	}
+	var size int
+	for i, want := range []int64{2, 3, 5, 6, 7} {
+		event := evidence.Events[i]
+		if event.Sequence != want || bytes.Contains(event.Data, []byte("private")) {
+			t.Fatalf("event = %+v, want sequence %d without private data", event, want)
+		}
+		size += len(event.Data)
+	}
+	if size > AttemptEvidenceLimit || !bytes.Contains(evidence.Events[1].Data, []byte("Truncated")) ||
+		!bytes.Contains(evidence.Events[2].Data, []byte("Redacted")) ||
+		!bytes.Contains(evidence.Events[3].Data, []byte("done")) {
+		t.Fatalf("evidence lost omission or end information: %+v", evidence)
+	}
+}
+
+func TestAttemptEvidenceUnavailableAndExpired(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
+	if err != nil || !evidence.Unavailable || len(evidence.Events) != 0 {
+		t.Fatalf("missing evidence = %+v, %v", evidence, err)
+	}
+	if _, err := leases.store.ExpireAttempt(ctx, lease.ID); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err = leases.store.AttemptEvidence(ctx, lease.ID)
+	if err != nil || evidence.Cause != apitransport.CauseLease || !evidence.Unavailable {
+		t.Fatalf("expired attempt evidence = %+v, %v", evidence, err)
+	}
+}
+
+func TestAttemptEvidenceStopsAtByteBound(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	data := append(append([]byte(`{"Result":"`), bytes.Repeat([]byte("x"), 1024)...), []byte(`"}`)...)
+	var events []AttemptEvent
+	for i := int64(1); i <= 100; i++ {
+		events = append(events, AttemptEvent{Sequence: i, Kind: agent.EventResult, Data: data})
+	}
+	if end, err := leases.RecordEvents(ctx, "a", lease.ID, lease.Generation, events); err != nil || end != 100 {
+		t.Fatalf("upload end = %d, %v", end, err)
+	}
+	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
+	if err != nil || evidence.Unavailable || !evidence.Truncated ||
+		len(evidence.Events) == 0 || len(evidence.Events) >= len(events) ||
+		evidence.Events[len(evidence.Events)-1].Sequence != 100 {
+		t.Fatalf("bounded evidence = %+v, %v", evidence, err)
+	}
+	size := 0
+	for i, event := range evidence.Events {
+		size += len(event.Data)
+		if i > 0 && event.Sequence != evidence.Events[i-1].Sequence+1 {
+			t.Fatalf("noncontiguous evidence at sequence %d", event.Sequence)
+		}
+	}
+	if size > AttemptEvidenceLimit {
+		t.Fatalf("evidence holds %d bytes, want at most %d", size, AttemptEvidenceLimit)
+	}
+}
+
+func TestAttemptEvidenceRetainsCauseWhenComplaintExceedsBound(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	report, err := json.Marshal(apitransport.TerminalReport{
+		Cause: apitransport.CauseRefusal,
+		Problems: []apitransport.ValidationProblem{{
+			Path: "field", Message: string(bytes.Repeat([]byte("x"), 2*AttemptEvidenceLimit)),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []AttemptEvent{
+		{1, agent.EventResult, []byte(`{"Result":{}}`)},
+		{2, agent.EventEnd, []byte(`{"End":"done"}`)},
+		{3, apitransport.EventTerminal, report},
+	}
+	if _, err := leases.RecordEvents(ctx, "a", lease.ID, lease.Generation, events); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
+	if err != nil || evidence.Cause != apitransport.CauseRefusal || !evidence.Truncated ||
+		len(evidence.Events) != 3 || !bytes.Contains(evidence.Events[2].Data, []byte("Truncated")) {
+		t.Fatalf("oversized refusal evidence = %+v, %v", evidence, err)
+	}
+}
+
+func TestAttemptEvidenceOldFailedResultWithoutReport(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, AttemptResult{Outcome: measures.OutcomeFailed}); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
+	if err != nil || evidence.Cause != apitransport.CauseUnavailable || !evidence.Unavailable {
+		t.Fatalf("missing terminal report evidence = %+v, %v", evidence, err)
+	}
+}

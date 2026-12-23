@@ -44,8 +44,9 @@ type prepared struct {
 
 // prepareOutcome is how the preparing step of an attempt ended.
 type prepareOutcome struct {
-	step any
-	err  error
+	step  any
+	err   error
+	cause apitransport.TerminalCause
 	// The old directory belongs to the remover, including its report paths.
 	blockedWorkDir bool
 	// defaultBranch is set with an *envError whose commit the default branch holds.
@@ -134,6 +135,9 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 		a.logTotal = int64(len(log))
 	}
 	if !isEnv {
+		if outcome.cause != "" {
+			return r.finishAttemptWithCause(a, measures.OutcomeFailed, outcome.cause)
+		}
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
 	if outcome.defaultBranch {
@@ -148,11 +152,11 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 			},
 			tree: outcome.tree, log: envErr.log,
 		}, nil
-		return r.endAttempt(a, &apiv1.AttemptResult{
+		return r.endWithCause(a, &apiv1.AttemptResult{
 			Outcome: string(measures.OutcomeStopped), UsageSequence: 1, EnvironmentError: envErr.log,
-		})
+		}, apitransport.CauseEnvironment)
 	}
-	return r.finishAttempt(a, measures.OutcomeFailed)
+	return r.finishAttemptWithCause(a, measures.OutcomeFailed, apitransport.CauseEnvironment)
 }
 
 // prepareAttempt runs a preparation step outside mu.
@@ -199,7 +203,7 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 			return prepareOutcome{err: err}
 		}
 	} else if err := r.prepareLaunch(p, p.brief, nil); err != nil {
-		return prepareOutcome{err: err}
+		return prepareOutcome{err: err, cause: apitransport.CauseExecution}
 	}
 	// A log left by an interrupted run of this step is not this run's. Nothing
 	// uploads a waiting attempt's log, so removing it makes the step safe to repeat.
@@ -280,7 +284,7 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 			brief, resume = lease.GetResumeBrief(), &session
 		}
 		if err := r.prepareLaunch(p, brief, resume); err != nil {
-			return prepareOutcome{err: err}
+			return prepareOutcome{err: err, cause: apitransport.CauseExecution}
 		}
 	}
 	// The harness comes from the runner's own closure, never from the commit's.

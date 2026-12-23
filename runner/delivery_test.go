@@ -921,6 +921,10 @@ func TestDeliveryStopsPrepareBeforeEnding(t *testing.T) {
 	if free := capacity.GetFreeSlots(); free["agent"] != 0 || free["build"] != 0 || capacity.GetBuildQueued() {
 		t.Fatalf("capacity during prepare = %v, want agent and build reserved with no queued build", capacity)
 	}
+	if result := onlyReport(t, r).GetResult(); result != nil {
+		t.Fatalf("result before terminal event acknowledgement = %v", result)
+	}
+	uploadOnce(t, r)
 	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != "stopped" {
 		t.Fatalf("result = %v, want stopped after cleanup", result)
 	}
@@ -1178,6 +1182,11 @@ func TestDeliveryRepairsPullRequestTextBeforePush(t *testing.T) {
 				t.Fatalf("result = %v with %d turns, want %s with both turns' usage", result, len(f.harness.briefs), want)
 			}
 			uploadOnce(t, f.p.r)
+			evidence, err := f.sys.store.AttemptEvidence(t.Context(), f.p.lease.GetAttemptId())
+			if err != nil || repairValid && evidence.Cause != "" ||
+				!repairValid && evidence.Cause != apitransport.CauseRefusal {
+				t.Fatalf("delivery repair evidence = %+v, %v", evidence, err)
+			}
 			reports, err := f.sys.store.AttemptRoundFiles(t.Context(), f.p.lease.GetAttemptId())
 			if err != nil || repairValid && (len(reports) != 1 || len(reports[1][apitransport.CheckReportName]) == 0) ||
 				!repairValid && len(reports) != 0 {

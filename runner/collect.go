@@ -17,18 +17,22 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"golang.org/x/sys/unix"
 )
 
 // readTurnEnded runs with mu held, including when an adopted unit exits.
-func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport) error {
+func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, cause apitransport.TerminalCause) error {
 	if job := a.delivery; job != nil {
 		result.UsageFinal = job.usageFinal && result.UsageFinal
 	} else if a.turn != nil && a.turn.eventsBase > 0 {
 		// Adoption knows the earlier usage totals but not their finality.
 		result.UsageFinal = false
+	}
+	if cause != "" {
+		return r.endWithCause(a, result, cause)
 	}
 	if result.GetOutcome() != string(measures.OutcomeDone) {
 		return r.endAttempt(a, result)
@@ -51,7 +55,7 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult, session 
 			// Screen the body before its validation problems can reach a repair brief.
 			result, valid := r.screenResult(a, result)
 			if !valid {
-				return r.saveEndedAttempt(a, result)
+				return r.refuseResult(a, result, invalid)
 			}
 			return r.repairOrFailRead(a, result, session, usage, invalid)
 		}
@@ -148,7 +152,7 @@ func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, sessi
 	if a.prepared != nil && a.delivery == nil && session != nil {
 		return r.prepareReadRepair(a, result, session, usage, invalid)
 	}
-	return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	return r.refuseResult(a, result, invalid)
 }
 
 // prepareReadRepair schedules the only repair turn using the delivery scheduler.
@@ -161,7 +165,7 @@ func (r *Runner) prepareReadRepair(a *attempt, result *apiv1.AttemptResult, sess
 	}
 	if err := r.prepareLaunch(p, brief, resume); err != nil {
 		slog.Warn("prepare read-only repair turn", "attempt", a.lease.GetAttemptId(), "error", err)
-		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+		return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
 	}
 	a.delivery = &deliveryJob{round: 2, step: nextTurn, session: session, result: result, usageFinal: result.UsageFinal}
 	a.usageLatest = encodeUsage(usage, result.GetUsageSequence())

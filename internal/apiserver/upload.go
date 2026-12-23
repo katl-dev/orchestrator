@@ -40,12 +40,18 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			kind := agent.EventKind(event.GetKind())
 			switch kind {
 			case agent.EventSession, agent.EventUsage, agent.EventLoad, agent.EventCompaction, agent.EventResult, agent.EventEnd,
-				apitransport.EventRequest, apitransport.EventTurn:
+				apitransport.EventRequest, apitransport.EventTurn, apitransport.EventTerminal:
 			default:
 				return nil, status.Error(codes.InvalidArgument, "unknown attempt event kind")
 			}
 			if event.GetSequence() < 1 || !json.Valid(event.GetData()) {
 				return nil, status.Error(codes.InvalidArgument, "event requires a positive sequence and JSON data")
+			}
+			if kind == apitransport.EventTerminal {
+				var report apitransport.TerminalReport
+				if err := json.Unmarshal(event.GetData(), &report); err != nil || !report.Cause.Valid() {
+					return nil, status.Error(codes.InvalidArgument, "terminal event requires a known cause")
+				}
 			}
 			events = append(events, controlplane.AttemptEvent{Sequence: event.GetSequence(), Kind: kind, Data: event.GetData()})
 		}

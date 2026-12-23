@@ -117,7 +117,7 @@ func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string) (
 	refuse := func(reason string) (requestReply, *requestRun, bool) {
 		event.Reason = strings.Join(strings.Fields(reason), " ")
 		if a != nil && a.clock != nil {
-			r.reportRequestError(a, r.runnerEvent(a, apitransport.EventRequest, event))
+			r.reportRequestError(a, r.runnerEvent(r.db, a, apitransport.EventRequest, event))
 		}
 		return answer(2, event.Reason+"\n")
 	}
@@ -210,7 +210,7 @@ func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string) (
 		return refuse(err.Error())
 	}
 	event.Number, event.Action = number, "started"
-	if err := r.runnerEvent(a, apitransport.EventRequest, event); err != nil {
+	if err := r.runnerEvent(r.db, a, apitransport.EventRequest, event); err != nil {
 		hold.release()
 		r.reportRequestError(a, err)
 		return answer(1, "could not record the request\n")
@@ -364,7 +364,7 @@ func (r *Runner) serveOperation(ctx context.Context, a *attempt, run *requestRun
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer close(run.done)
-	r.reportRequestError(a, r.runnerEvent(a, apitransport.EventRequest, event))
+	r.reportRequestError(a, r.runnerEvent(r.db, a, apitransport.EventRequest, event))
 	if run.err != nil {
 		r.reportRequestError(a, run.err)
 		return
