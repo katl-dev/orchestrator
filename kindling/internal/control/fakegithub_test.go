@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -86,9 +87,11 @@ type ghState struct {
 	BlockerOnRefusal     int // another writer uses the last available place
 	// Parents maps an issue's number to its parent's, as a sub-issue write set
 	// it. HideParent accepts writes under that parent and shows none.
-	Parents     map[int]int
-	ParentRepos map[int]string // overrides the repository of a GraphQL parent
-	HideParent  int
+	Parents              map[int]int
+	ParentRepos          map[int]string // overrides the repository of a GraphQL parent
+	HideParent           int
+	RefuseParent         int // refuse attaching to this parent
+	ChildOnParentRefusal int // competing child takes the last place before refusal
 	// DropType makes a PATCH leave the type unchanged, as GitHub does for a
 	// sign-in without the access.
 	DropType bool
@@ -563,18 +566,42 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			answer = stripFakeFieldNames(i)
 		case r.Method == "POST" && parts[len(parts)-1] == "sub_issues":
 			parent, _ := strconv.Atoi(parts[1])
+			if st.RefuseParent == parent {
+				if n := st.ChildOnParentRefusal; n != 0 {
+					i, _ := st.find(n)
+					st.SubIssues[parent] = append(st.SubIssues[parent], i)
+					st.Parents[n] = parent
+					st.ChildOnParentRefusal, st.RefuseParent = 0, 0
+				}
+				st.save(g.file)
+				apiError(http.StatusUnprocessableEntity, "injected parent refusal")
+				return
+			}
 			for _, i := range st.all() {
-				if i.ID == int64(body["sub_issue_id"].(float64)) && st.HideParent != parent {
-					if st.Parents == nil {
-						st.Parents = map[int]int{}
-					}
-					st.Parents[i.Number] = parent
-					if st.SubIssues == nil {
-						st.SubIssues = map[int][]github.Issue{}
-					}
-					if !slices.ContainsFunc(st.SubIssues[parent], func(sub github.Issue) bool { return sub.Number == i.Number }) {
-						st.SubIssues[parent] = append(st.SubIssues[parent], i)
-					}
+				if i.ID != int64(body["sub_issue_id"].(float64)) || st.HideParent == parent {
+					continue
+				}
+				old := st.parentOf(i.Number)
+				if old == parent {
+					continue
+				}
+				if len(st.SubIssues[parent]) >= issues.RelationLimit || (old != 0 && body["replace_parent"] != true) {
+					st.save(g.file)
+					apiError(http.StatusUnprocessableEntity, "sub-issue capacity or parent conflict")
+					return
+				}
+				if st.Parents == nil {
+					st.Parents = map[int]int{}
+				}
+				st.Parents[i.Number] = parent
+				if st.SubIssues == nil {
+					st.SubIssues = map[int][]github.Issue{}
+				}
+				if old != 0 {
+					st.SubIssues[old] = slices.DeleteFunc(st.SubIssues[old], func(sub github.Issue) bool { return sub.Number == i.Number })
+				}
+				if !slices.ContainsFunc(st.SubIssues[parent], func(sub github.Issue) bool { return sub.Number == i.Number }) {
+					st.SubIssues[parent] = append(st.SubIssues[parent], i)
 				}
 			}
 		case r.Method == "POST" && parts[len(parts)-1] == "blocked_by":

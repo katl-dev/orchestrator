@@ -1096,6 +1096,21 @@ as filed, since an accepted write is not proof, and a pass that stops partway is
 repeated safely. Newly created issues stay out of scheduling until placement
 and links are verified.
 
+When an epic has 100 direct children, including closed ones, Kindling pauses
+the pending placement and reserves that epic for the batch. It records the
+request in the local record for the filing's home issue and runs the Designer
+in read-only epic split mode. The Designer groups related existing children into new epics.
+Kindling validates the membership, eligibility, ancestry and freed capacity,
+then saves the plan. Each group is created by a distinct filing key. Kindling
+moves its existing children before attaching it to the full epic, retaining
+the original ancestor blockers while the group is unattached. It reads each
+parent and group membership back before continuing the original filing and
+links. A restart resumes the saved plan. Other filings wait for the reservation
+and count again before placing their own children.
+A refused grouping or conflicting move follows the filing refusal path.
+A partially applied split keeps both affected epics open until the hierarchy
+has been verified.
+
 An epic draft states a `**Done when:**`. For undesigned work elsewhere, the
 designer drafts a child epic under the other epic and a design under the child.
 The consuming task waits on the child epic through `after`; the design files
@@ -1106,7 +1121,9 @@ Kindling refuses a batch over `limits.filed_drafts` (20), a malformed draft,
 or a parent or link that is not an open issue of the right kind before filing
 anything. A refusal goes back to triage for a triage draft. The other filing
 paths raise Action needed with the reason. A refusal releases the home and
-existing epic reservations. Kindling releases a registration as on refusal
+existing epic reservations, except that a partially applied epic split
+retains its affected epics until the hierarchy is verified. Kindling releases
+a registration as on refusal
 when its home closes with no remaining filing work, or when the same source
 registers a new batch for that home. Drafts the refused or released batch
 created stay out of scheduling while the hold on the home stands. On resync,

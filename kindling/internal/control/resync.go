@@ -72,7 +72,12 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 
 	s.ingest(ctx)
+	// Pair the graph with the saved split ancestry. Otherwise a group can
+	// attach and clear its checkpoint between the graph read and the store read.
+	s.placementMu.Lock()
 	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, nil)
+	splitParents, splitErr := s.store.splitParents()
+	s.placementMu.Unlock()
 	if err != nil && ctx.Err() != nil {
 		return // interrupted by the drain or the hard stop
 	}
@@ -106,6 +111,10 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.log.Error("keep epics", "err", err)
 	}
 
+	if splitErr != nil {
+		s.log.Error("read pending epic split ancestry", "err", splitErr)
+		return
+	}
 	lineages := map[int]ancestor{}
 	for _, i := range issues {
 		lineages[i.Number] = ancestor{i, blockersOf[i.Number]}
@@ -116,7 +125,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	unreadableLineage := map[int]bool{}
 	for _, i := range issues {
 		n := i.Number
-		ancestors, err := s.lineage(ctx, i.Parent, lineages)
+		ancestors, err := s.lineageWithSplits(ctx, i.Parent, lineages, splitParents)
 		if err != nil {
 			s.log.Error("read parents", "issue", n, "err", err)
 			unreadableLineage[n] = true
@@ -525,11 +534,25 @@ type ancestor struct {
 // holds the issues already read, by number, and gains those this walk reads; a
 // nil memo starts empty. The walk stops at an issue it has seen.
 func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([]ancestor, error) {
+	parents, err := s.store.splitParents()
+	if err != nil {
+		return nil, err
+	}
+	return s.lineageWithSplits(ctx, n, memo, parents)
+}
+
+func (s *Kindling) lineageWithSplits(ctx context.Context, n int, memo map[int]ancestor, splitParents map[int]int) ([]ancestor, error) {
 	if memo == nil {
 		memo = map[int]ancestor{}
 	}
 	var found []ancestor
-	for seen := map[int]bool{}; n != 0 && !seen[n]; {
+	seen := map[int]bool{}
+	next := []int{n}
+	for len(next) > 0 {
+		n, next = next[0], next[1:]
+		if n == 0 || seen[n] {
+			continue
+		}
 		seen[n] = true
 		a, ok := memo[n]
 		if !ok {
@@ -543,7 +566,11 @@ func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([
 		if a.issue.State == "open" && isEpic(a.issue) {
 			found = append(found, a)
 		}
-		n = a.issue.Parent
+		if original := splitParents[n]; original != 0 && original != a.issue.Parent {
+			// A conflicting manual parent must not hide either ancestry.
+			next = append(next, original)
+		}
+		next = append(next, a.issue.Parent)
 	}
 	return found, nil
 }

@@ -129,6 +129,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	}
 	var err error
 	o.ledger, o.suspended = doc.Ledger, doc.Suspended
+	o.epicSplit = doc.EpicSplit
 	o.architectureStats = architectureStats(doc)
 	var planned *Attempt
 	o.replan, planned = o.ledger.replan()

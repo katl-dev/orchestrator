@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // agentRun is one harness process, already classified.
@@ -244,6 +245,16 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	instructions, web := cfg.Instructions[role], cfg.Roles[role].Web
 	if n == windowJob {
 		instructions, web = windowInstructions, false
+	}
+	if rec.Purpose == purposeEpicSplit {
+		template, err := roles.Load("designer-split")
+		if err != nil {
+			return agentRun{}, err
+		}
+		instructions, web = template.CommonBody+"\n\n"+template.Body, template.Web
+		if limit := template.Limits.TurnRuntime; limit > 0 && (cfg.Limits.AttemptTimeout.Duration <= 0 || limit < cfg.Limits.AttemptTimeout.Duration) {
+			turn.timeout = limit
+		}
 	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,

@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -696,19 +697,54 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	push := donePush(1, 2, 1)
 	push.Expected, push.Error = "old", "remote rejected"
 	push.Carry = &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."}
+	epic := issues.IssueRef{Repository: "o/r", Number: 30}
+	first := issues.IssueRef{Repository: "o/r", Number: 31}
+	second := issues.IssueRef{Repository: "o/r", Number: 32}
+	split := epicSplit{
+		Source: 70, Batch: followUp.Key, Key: followUp.Key, Epic: epic.Number,
+		Placements: []epicPlacement{{Key: followUp.Key, Child: 41, Parent: epic.Number}},
+		Snapshot: issues.SplitSnapshot{
+			EpicPath: []issues.IssueRef{epic}, Home: 7,
+			PendingChild:    issues.IssueRef{Repository: "o/r", Number: 41},
+			RequiredSection: doneWhenName, BatchCap: 20,
+			Members: []issues.SplitMember{
+				{Issue: first, Parent: epic, Closed: true, Movable: true},
+				{Issue: second, Parent: epic, Movable: true},
+			},
+		},
+		Brief: "Group related children to make room.",
+		Groups: []issues.SplitGroup{{
+			Key: "related", Title: "Related work", Body: "**Done when:** Both children are complete.",
+			Members: []int{31, 32},
+		}},
+		Plan: issues.SplitPlan{
+			Moves: []issues.SplitMove{
+				{Child: first, OldParent: epic, GroupKey: "related"},
+				{Child: second, OldParent: epic, GroupKey: "related"},
+			},
+			FreedPlaces: 1,
+		},
+		Applying: true, Numbers: map[string]int{"related": 43}, Moved: []int{31},
+		Refused: true, Refusals: 1, LastRefusal: "The second move was refused.",
+	}
+	completedSplit := split
+	completedSplit.Moved, completedSplit.Attached = []int{31, 32}, []int{43}
+	completedSplit.Refused = false
 	docs := []issueDocument{
 		{
-			Ingest:            &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
-			Push:              push,
-			Ledger:            Ledger{Attempts: []Attempt{doneRow("", withStarted(start)), attempt}, Writers: map[string]string{"old": "one/a/low"}},
-			LedgerDisplay:     &ledgerDisplay,
-			Plans:             []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
-			Drafts:            []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
-			Statements:        []displayRecord[Statement]{{Value: statement, Display: published(107)}},
-			PullRequests:      map[int]pullRequestRecords{70: pr},
-			Blocked:           new(published(108)),
-			Closing:           new(published(109)),
-			MovedRequirements: &Closing{Moved: []int{41}},
+			EpicSplit:           &split,
+			CompletedEpicSplits: []epicSplit{completedSplit},
+			Ingest:              &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
+			Push:                push,
+			Ledger:              Ledger{Attempts: []Attempt{doneRow("", withStarted(start)), attempt}, Writers: map[string]string{"old": "one/a/low"}},
+			LedgerDisplay:       &ledgerDisplay,
+			Plans:               []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
+			Drafts:              []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
+			Statements:          []displayRecord[Statement]{{Value: statement, Display: published(107)}},
+			PullRequests:        map[int]pullRequestRecords{70: pr},
+			Blocked:             new(published(108)),
+			Closing:             new(published(109)),
+			MovedRequirements:   &Closing{Moved: []int{41}},
 			ClosureAssessments: []displayRecord[closureResult]{{
 				Value: closureResult{
 					Verdict: "close", Reason: "Moved", Drafts: []draft{followUp},

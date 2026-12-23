@@ -651,6 +651,16 @@ func (c *Client) AddSubIssue(ctx context.Context, parent int, child int64) error
 	return err
 }
 
+// ReplaceSubIssue moves a child to parent. Only the caller's fresh observation
+// of the recorded old parent permits replacement. The caller reads back the move.
+func (c *Client) ReplaceSubIssue(ctx context.Context, parent int, child Issue, oldParent int) error {
+	if oldParent == 0 || c.ParentOf(child) != oldParent {
+		return fmt.Errorf("issue #%d does not have expected parent #%d", child.Number, oldParent)
+	}
+	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/sub_issues", c.Repo, parent), map[string]any{"sub_issue_id": child.ID, "replace_parent": true})
+	return err
+}
+
 // IsNotFound reports whether a request failed because what it names does not
 // exist or was deleted.
 func IsNotFound(err error) bool {
