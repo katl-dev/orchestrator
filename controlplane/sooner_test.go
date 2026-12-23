@@ -1,4 +1,4 @@
-package workitem
+package controlplane
 
 import (
 	"testing"
@@ -19,8 +19,8 @@ func TestSoonerKeepsPositiveOverZero(t *testing.T) {
 		{"negative next", 5 * time.Second, -time.Second, 5 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sooner(tc.current, tc.next); got != tc.want {
-				t.Errorf("sooner(%v, %v) = %v, want %v", tc.current, tc.next, got, tc.want)
+			if got := Sooner(tc.current, tc.next); got != tc.want {
+				t.Errorf("Sooner(%v, %v) = %v, want %v", tc.current, tc.next, got, tc.want)
 			}
 		})
 	}

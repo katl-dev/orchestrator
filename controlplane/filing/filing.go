@@ -184,9 +184,7 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		if err != nil {
 			return p.result(p.activeState()), 0, err
 		}
-		if progress.After > 0 && (after == 0 || progress.After < after) {
-			after = progress.After
-		}
+		after = controlplane.Sooner(after, progress.After)
 		if progress.Unconfirmed {
 			what := fmt.Sprintf("Draft %s (%s) has an unconfirmed create. Lookups read the App's open and closed issues updated since %s.",
 				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Create.IssueLookupSince().Format(time.RFC3339))

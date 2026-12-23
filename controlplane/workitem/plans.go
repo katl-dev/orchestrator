@@ -105,7 +105,7 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 		if err != nil {
 			postErr = errors.Join(postErr, fmt.Errorf("post plan from attempt %s: %w", plan.Attempt, err))
 		}
-		after = sooner(after, progress.After)
+		after = controlplane.Sooner(after, progress.After)
 	}
 	return after, postErr
 }

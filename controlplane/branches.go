@@ -94,9 +94,7 @@ func (m *workItemMover) reconcile(ctx context.Context, key Key) (time.Duration, 
 			slog.Warn("move WorkItem branch", "work_item", key.ID, "attempt", push.AttemptID, "push", push.Number, "error", err)
 			wait = m.retryLater(push)
 		}
-		if wait > 0 && (next == 0 || wait < next) {
-			next = wait
-		}
+		next = Sooner(next, wait)
 	}
 	return next, nil
 }

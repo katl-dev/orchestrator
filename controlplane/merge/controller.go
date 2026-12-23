@@ -61,9 +61,7 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	e := entry{key: key, row: row, record: record}
 	watchAfter, watchErr := r.watchReleasedHolds(ctx, &e)
 	after, err := r.step(ctx, e)
-	if watchAfter > 0 && (after == 0 || watchAfter < after) {
-		after = watchAfter
-	}
+	after = controlplane.Sooner(after, watchAfter)
 	return after, errors.Join(watchErr, err)
 }
 
@@ -237,9 +235,7 @@ func (r reconciler) watchReleasedHolds(ctx context.Context, e *entry) (time.Dura
 			pending = append(pending, seq)
 		}
 		err = errors.Join(err, watchErr)
-		if next > 0 && (after == 0 || next < after) {
-			after = next
-		}
+		after = controlplane.Sooner(after, next)
 	}
 	if len(pending) != len(e.record.HoldWatches) {
 		updated := *e
