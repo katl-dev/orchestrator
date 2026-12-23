@@ -1044,7 +1044,8 @@ func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
 	unheld := filingBatch{source: 80, home: 8, key: "unheld"}
 	spread := filingBatch{key: "spread"}
 	active := filingBatch{source: 80, home: 8, key: "active"}
-	for k, batch := range []filingBatch{held, unheld, spread, active} {
+	escalated := filingBatch{source: 90, home: 9, key: "escalated"}
+	for k, batch := range []filingBatch{held, unheld, spread, active, escalated} {
 		n := 100 + k
 		if err := s.registerFiling(batch, []filingEndpoint{
 			{key: batch.key, epic: true},
@@ -1059,25 +1060,38 @@ func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
 			}
 		}
 	}
+	if err := s.edit(9, func(d *issueDocument) {
+		d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeEscalated})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.reopenStore()
 	s = f.s.store
-	if err := s.retireRefusedFilings(map[int]bool{7: true}); err != nil {
+	open := map[int]bool{7: true, 8: true, 9: true}
+	if err := s.retireRefusedFilings(map[int]bool{7: true}, open); err != nil {
 		t.Fatal(err)
 	}
 	m, err := s.membership()
 	if err != nil || !m.pending[100] || m.pending[101] || m.pending[102] || !m.pending[103] ||
 		!m.origins[70]["held"] || m.origins[80]["unheld"] || m.origins[0]["spread"] || !m.origins[80]["active"] ||
-		m.homes[7] || !m.homes[8] {
+		!m.pending[104] || !m.origins[90]["escalated"] || m.homes[7] || !m.homes[8] || m.homes[9] {
 		t.Fatalf("membership after retirement = %+v, %v", m, err)
 	}
 	if claimed, err := s.claimEpic(101, &origin{For: 80, Key: "unheld"}); err != nil || !claimed {
 		t.Fatalf("claim after unheld refusal = %t, %v", claimed, err)
 	}
+	delete(open, 9)
+	if err := s.retireRefusedFilings(map[int]bool{7: true}, open); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.claimEpic(104, &origin{For: 90, Key: "escalated"}); err != nil || !claimed {
+		t.Fatalf("claim after escalated home closed = %t, %v", claimed, err)
+	}
 	// Retrying a refused batch reactivates its identities before it writes.
 	if err := s.registerFiling(held, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.retireRefusedFilings(nil); err != nil {
+	if err := s.retireRefusedFilings(nil, open); err != nil {
 		t.Fatal(err)
 	}
 	if pending, err := s.pendingFiling(100); err != nil || !pending {
@@ -1086,7 +1100,7 @@ func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
 	if err := s.refuseFiling(held); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.retireRefusedFilings(nil); err != nil {
+	if err := s.retireRefusedFilings(nil, open); err != nil {
 		t.Fatal(err)
 	}
 	if claimed, err := s.claimEpic(100, &origin{For: 70, Key: "held"}); err != nil || !claimed {
@@ -1128,7 +1142,7 @@ func TestStoreReleasesAbandonedFilings(t *testing.T) {
 	}
 	pending(101, true)
 	pending(102, true)
-	if err := s.retireRefusedFilings(nil); err != nil {
+	if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
 		t.Fatal(err)
 	}
 	pending(101, false)
@@ -1148,7 +1162,7 @@ func TestStoreReleasesAbandonedFilings(t *testing.T) {
 		pending(103, true)
 	}
 	register(a, endpoints...)
-	if err := s.retireRefusedFilings(nil); err != nil {
+	if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
 		t.Fatal(err)
 	}
 	pending(100, true)
@@ -1180,7 +1194,7 @@ func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.retireRefusedFilings(nil); err != nil {
+		if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
 			t.Fatal(err)
 		}
 		m, err := s.membership()
@@ -1193,7 +1207,7 @@ func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.retireRefusedFilings(nil); err != nil {
+	if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
 		t.Fatal(err)
 	}
 	m, err := s.membership()
