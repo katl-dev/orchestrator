@@ -145,7 +145,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	}
 	argv, err := box.Argv(p.launch.Argv)
 	if err != nil {
-		return r.finishAttempt(a, measures.OutcomeFailed)
+		return r.finishAttemptWithCause(a, measures.OutcomeFailed, apitransport.CauseExecution)
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -180,7 +180,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	call, cancel := context.WithTimeout(ctx, launchTimeout)
 	clock := newTurnClock(limits)
 	// The sandbox clears the environment, so nothing passes through the unit.
-	_ = r.units.start(call, unitSpec{
+	startErr := r.units.start(call, unitSpec{
 		Name: unitPrefix + id, Slice: attemptSlice, Dir: p.launchDir, Argv: argv,
 		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
 		Limits: r.cfg.Limits, Runtime: runtime, Needs: p.launch.Needs,
@@ -189,6 +189,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	// Even when start returns an error, the manager may have received the
 	// request. The watcher resolves the outcome from the unit and its files.
 	a.clock = clock
+	a.launchFailed = startErr != nil
 	r.watch(ctx, a, p.harness, p.model, false)
 	return nil
 }
@@ -209,10 +210,19 @@ func (r *Runner) signInBinds(harness string, needs agent.SandboxNeeds) ([]sandbo
 }
 
 func (r *Runner) finishAttempt(a *attempt, outcome measures.Outcome) error {
-	if a.delivery != nil && a.delivery.result != nil {
-		return r.endAttempt(a, deliveryResult(a.delivery.result, outcome, ""))
+	cause := apitransport.CauseUnavailable
+	if outcome == measures.OutcomeStopped {
+		cause = apitransport.CauseLease
 	}
-	return r.endAttempt(a, &apiv1.AttemptResult{Outcome: string(outcome), UsageSequence: 1})
+	return r.finishAttemptWithCause(a, outcome, cause)
+}
+
+func (r *Runner) finishAttemptWithCause(a *attempt, outcome measures.Outcome, cause apitransport.TerminalCause) error {
+	result := &apiv1.AttemptResult{Outcome: string(outcome), UsageSequence: 1}
+	if a.delivery != nil && a.delivery.result != nil {
+		result = deliveryResult(a.delivery.result, outcome, "")
+	}
+	return r.endWithCause(a, result, cause)
 }
 
 // endAttempt records the result under the attempt's existing durable identity.
@@ -221,13 +231,64 @@ func (r *Runner) endAttempt(a *attempt, result *apiv1.AttemptResult) error {
 	return r.saveEndedAttempt(a, result)
 }
 
+func (r *Runner) endWithCause(a *attempt, result *apiv1.AttemptResult, cause apitransport.TerminalCause) error {
+	result, _ = r.screenResult(a, result)
+	return r.saveEndedReport(a, result, apitransport.TerminalReport{Cause: cause})
+}
+
+func (r *Runner) refuseResult(a *attempt, result *apiv1.AttemptResult, invalid *roles.Invalid) error {
+	report := apitransport.TerminalReport{Cause: apitransport.CauseRefusal}
+	for _, problem := range invalid.Problems {
+		report.Problems = append(report.Problems, apitransport.ValidationProblem{Path: problem.Path, Message: problem.Message})
+	}
+	result, _ = r.screenResult(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	return r.saveEndedReport(a, result, report)
+}
+
 func (r *Runner) saveEndedAttempt(a *attempt, result *apiv1.AttemptResult) error {
+	var cause apitransport.TerminalCause
+	switch {
+	case a.stopRequested:
+		cause = apitransport.CauseLease
+	case result.GetEnvironmentError() != "":
+		cause = apitransport.CauseEnvironment
+	case result.GetNeed() == measures.NeedRoundLimit:
+		cause = apitransport.CauseLimit
+	case result.GetOutcome() == string(measures.OutcomeFailed):
+		cause = apitransport.CauseUnavailable
+	}
+	return r.saveEndedReport(a, result, apitransport.TerminalReport{Cause: cause})
+}
+
+func (r *Runner) saveEndedReport(a *attempt, result *apiv1.AttemptResult, report apitransport.TerminalReport) error {
 	updated := *a
 	updated.phase, updated.result = ended, result
-	if err := r.saveAttempt(&updated); err != nil {
+	if report.Cause != "" && a.lease.GetKind() == apitransport.KindRole {
+		if a.replayingEvents {
+			return errors.New("terminal report before event replay finished")
+		}
+		// The final event and ended row commit together. Adoption replays
+		// the durable sequence without repeating validation or its report.
+		tx, err := r.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := r.runnerEvent(tx, &updated, apitransport.EventTerminal, report); err != nil {
+			return err
+		}
+		updated.eventsTotal = updated.eventSequence
+		if err := writeAttempt(tx, &updated); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	} else if err := r.saveAttempt(&updated); err != nil {
 		return err
 	}
 	a.phase, a.result = updated.phase, updated.result
+	a.pending, a.eventsTotal, a.eventSequence = updated.pending, updated.eventsTotal, updated.eventSequence
 	r.cleanEndedArtifacts(a)
 	return nil
 }
@@ -301,6 +362,18 @@ func (r *Runner) adopt(ctx context.Context) error {
 			}
 		}
 		replay := a.phase == ended && a.eventsAcked < a.eventsTotal
+		if replay {
+			stored, err := r.storedRunnerEvents(a.lease.GetAttemptId(), a.eventsAcked)
+			if err != nil {
+				return err
+			}
+			a.eventSequence = a.eventsAcked
+			if len(stored) > 0 && stored[0].GetSequence() == a.eventsAcked+1 &&
+				int64(len(stored)) == a.eventsTotal-a.eventsAcked && stored[len(stored)-1].GetSequence() == a.eventsTotal {
+				a.replayRunnerEvents(stored)
+				continue
+			}
+		}
 		if a.phase != started && !replay {
 			continue
 		}
@@ -428,8 +501,15 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	}
 	// A crash after the turn event was written can leave the attempt started.
 	// In that case the durable event already closes this turn.
+	var recordedTiming turnEvent
 	turnRecorded := slices.ContainsFunc(stored, func(event *apiv1.AttemptEvent) bool {
-		return event.Kind == apitransport.EventTurn
+		if event.Kind != apitransport.EventTurn {
+			return false
+		}
+		// Older reports have only LimitReached. The observation survives
+		// loss of the original clock on adoption.
+		_ = json.Unmarshal(event.Data, &recordedTiming)
+		return true
 	})
 	r.mu.Lock()
 	stored = a.replayRunnerEvents(stored)
@@ -456,6 +536,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	var end agent.EndReason
 	var session *agent.Session
 	var writeErr error
+	var observedEvent bool
 	decodeErr := harness.Decode(resume, follow, func(event agent.Event) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -464,6 +545,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		if err != nil {
 			return err
 		}
+		observedEvent = true
 		usage.Add(event)
 		switch event.Kind {
 		case agent.EventResult:
@@ -517,8 +599,12 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	}
 	r.mu.Lock()
 	stored = a.replayRunnerEvents(stored)
+	err = r.finishEventReplay(a, stored)
 	sequence, totalEvents, acked := a.eventSequence, a.eventsTotal, a.eventsAcked
 	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	if len(stored) != 0 || sequence < max(acked, totalEvents) {
 		return fmt.Errorf("event replay has a gap after %d", sequence)
 	}
@@ -568,29 +654,53 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		return nil
 	}
 	if r.attempts[id] == a {
-		if decodeErr == nil {
-			switch end {
-			case agent.EndDone:
+		cause := apitransport.CauseUnavailable
+		if end == agent.EndFailed || follow.failed || (a.launchFailed && !observedEvent) {
+			cause = apitransport.CauseExecution
+		}
+		switch end {
+		case agent.EndDone:
+			if decodeErr == nil {
+				cause = ""
 				result.Outcome = string(measures.OutcomeDone)
-			case agent.EndLimit, agent.EndTimeout:
-				result.Outcome = string(measures.OutcomeStopped)
 			}
+		case agent.EndLimit:
+			cause = apitransport.CauseLimit
+			result.Outcome = string(measures.OutcomeStopped)
+		case agent.EndTimeout:
+			cause = apitransport.CauseTimeout
+			result.Outcome = string(measures.OutcomeStopped)
+		}
+		if decodeErr == nil {
 			switch end {
 			case agent.EndDone, agent.EndFailed, agent.EndLimit, agent.EndTimeout:
 				result.UsageFinal = len(usage.Tokens) != 0
 			}
 		}
-		limitReached := follow.timedOut || timing.limitReached
+		limitReached := follow.timedOut || timing.limitReached || recordedTiming.LimitReached
+		if recordedTiming.Cause != "" {
+			cause = recordedTiming.Cause
+			switch cause {
+			case apitransport.CauseLease, apitransport.CauseTimeout, apitransport.CauseLimit:
+				result.Outcome = string(measures.OutcomeStopped)
+			default:
+				result.Outcome = string(measures.OutcomeFailed)
+			}
+		}
 		slog.Info("turn ended", "attempt", id, "role", a.lease.GetRole(),
 			"runtime", timing.runtime, "request_time", timing.requestTime, "limit_reached", limitReached)
 		if a.stopRequested || limitReached {
+			cause = apitransport.CauseTimeout
+			if a.stopRequested {
+				cause = apitransport.CauseLease
+			}
 			result.Outcome = string(measures.OutcomeStopped)
 			result.UsageFinal = false
 		}
 		if !turnRecorded {
-			if err := r.runnerEvent(a, apitransport.EventTurn, turnEvent{
+			if err := r.runnerEvent(r.db, a, apitransport.EventTurn, turnEvent{
 				RuntimeMillis: timing.runtime.Milliseconds(), RequestMillis: timing.requestTime.Milliseconds(),
-				LimitReached: limitReached,
+				LimitReached: limitReached, Cause: cause,
 			}); err != nil {
 				return err
 			}
@@ -605,11 +715,15 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		role, err := r.loadRole(a.lease.GetRole())
 		if err != nil {
 			slog.Warn("could not load the result template", "attempt", id)
-			err = r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+			if cause != "" {
+				err = r.endWithCause(a, result, cause)
+			} else {
+				err = r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+			}
 		} else if role.Access == agent.ReadOnly {
-			err = r.readTurnEnded(a, result, session, total)
+			err = r.readTurnEnded(a, result, session, total, cause)
 		} else {
-			err = r.deliveryTurnEnded(a, result, session, total)
+			err = r.deliveryTurnEnded(a, result, session, total, cause)
 		}
 		if err != nil {
 			return err
@@ -650,13 +764,13 @@ func encodeTokens(byModel map[string]agent.Tokens) map[string]*apiv1.Tokens {
 }
 
 type followReader struct {
-	ctx               context.Context
-	units             units
-	name, path        string
-	poll              time.Duration
-	file              *os.File
-	err               error
-	stopped, timedOut bool
+	ctx                       context.Context
+	units                     units
+	name, path                string
+	poll                      time.Duration
+	file                      *os.File
+	err                       error
+	stopped, timedOut, failed bool
 }
 
 func (r *followReader) Read(p []byte) (int, error) {
@@ -688,7 +802,7 @@ func (r *followReader) Read(p []byte) (int, error) {
 		}
 		if !state.Active {
 			// The unit may have written more bytes after the preceding EOF.
-			r.stopped, r.timedOut = true, state.TimedOut
+			r.stopped, r.timedOut, r.failed = true, state.TimedOut, state.Failed || state.ExitStatus != 0
 			continue
 		}
 		select {

@@ -623,8 +623,9 @@ func TestPrepareValidatesDeviceObjects(t *testing.T) {
 	r, _ := worldFixture(t, newProcessUnits(t))
 	r.cfg.Harnesses = map[string]agent.Harness{"test": buildHarness(t)}
 	r.cfg.Agent = &agent.Config{Models: map[string]string{"test/m": "model-a"}}
-	for _, path := range []string{socket, dir, file} {
-		lease := worldLease(t, r, "invalid-device", filepath.Join(t.TempDir(), "clean"))
+	for i, path := range []string{socket, dir, file} {
+		// Each invalid configuration is a separate lease with its own event stream.
+		lease := worldLease(t, r, fmt.Sprintf("invalid-device-%d", i), filepath.Join(t.TempDir(), "clean"))
 		lease.Environment.Paths = []string{path}
 		outcome := r.prepareAttempt(t.Context(), lease, "")
 		if outcome.err == nil || !strings.Contains(outcome.err.Error(), "configuration error: environment.paths") {
@@ -633,6 +634,10 @@ func TestPrepareValidatesDeviceObjects(t *testing.T) {
 		a := r.attempts[lease.AttemptId]
 		if err := r.finishPrepare(a, outcome); err != nil {
 			t.Fatal(err)
+		}
+		events, err := r.storedRunnerEvents(lease.AttemptId, 0)
+		if err != nil || len(events) != 1 || events[0].GetSequence() != 1 || events[0].GetKind() != apitransport.EventTerminal {
+			t.Fatalf("device %q: terminal events = %v, %v", path, events, err)
 		}
 		data, err := os.ReadFile(r.layout.reports(lease.WorkItem, lease.AttemptId).log)
 		if err != nil || !strings.Contains(string(data), "configuration error: environment.paths") || r.hold != nil {

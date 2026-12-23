@@ -6,6 +6,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 )
 
 const runnerEventsTable = `CREATE TABLE IF NOT EXISTS runner_events (
@@ -17,29 +18,45 @@ const runnerEventsTable = `CREATE TABLE IF NOT EXISTS runner_events (
 )`
 
 type turnEvent struct {
-	RuntimeMillis int64 `json:"runtime_millis"`
-	RequestMillis int64 `json:"request_time_millis"`
-	LimitReached  bool  `json:"limit_reached"`
+	RuntimeMillis int64                      `json:"runtime_millis"`
+	RequestMillis int64                      `json:"request_time_millis"`
+	LimitReached  bool                       `json:"limit_reached"`
+	Cause         apitransport.TerminalCause `json:"cause,omitempty"`
 }
 
 // runnerEvent runs under mu. A durable sequence identifies each event on
 // restart so replay inserts it between the same harness events.
-func (r *Runner) runnerEvent(a *attempt, kind string, payload any) error {
+func (r *Runner) runnerEvent(db stateWriter, a *attempt, kind string, payload any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	event := &apiv1.AttemptEvent{Kind: kind, Data: r.eventData(a, kind, data)}
+	screened := r.eventData(a, kind, data)
+	if report, ok := payload.(apitransport.TerminalReport); ok {
+		// The cause is runner-supplied even when the problems are withheld.
+		var omission apitransport.TerminalReport
+		if err := json.Unmarshal(screened, &omission); err != nil {
+			return err
+		}
+		if omission.Redacted != "" || omission.Truncated {
+			omission.Cause = report.Cause
+			screened, err = json.Marshal(omission)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	event := &apiv1.AttemptEvent{Kind: kind, Data: screened}
 	if a.replayingEvents {
 		a.deferredEvents = append(a.deferredEvents, event)
 		return nil
 	}
-	return r.persistRunnerEvent(a, event)
+	return r.persistRunnerEvent(db, a, event)
 }
 
-func (r *Runner) persistRunnerEvent(a *attempt, event *apiv1.AttemptEvent) error {
+func (r *Runner) persistRunnerEvent(db stateWriter, a *attempt, event *apiv1.AttemptEvent) error {
 	event.Sequence = a.eventSequence + 1
-	if _, err := r.db.Exec("INSERT INTO runner_events VALUES (?, ?, ?, ?)",
+	if _, err := db.Exec("INSERT INTO runner_events VALUES (?, ?, ?, ?)",
 		a.lease.GetAttemptId(), event.Sequence, event.Kind, event.Data); err != nil {
 		return err
 	}
@@ -94,7 +111,7 @@ func (r *Runner) finishEventReplay(a *attempt, remaining []*apiv1.AttemptEvent) 
 	}
 	a.replayingEvents = false
 	for _, event := range a.deferredEvents {
-		if err := r.persistRunnerEvent(a, event); err != nil {
+		if err := r.persistRunnerEvent(r.db, a, event); err != nil {
 			return err
 		}
 	}

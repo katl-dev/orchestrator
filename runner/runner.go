@@ -171,6 +171,7 @@ type attempt struct {
 	delivery      *deliveryJob  // Present only in the process driving the loop.
 	turn          *deliveryTurn // Durable inputs for decoding the latest turn.
 	clock         *turnClock    // In-memory timing for the current turn.
+	launchFailed  bool          // The unit manager refused or could not confirm the start.
 
 	requests        map[int]*requestRun
 	activeRequest   *requestRun

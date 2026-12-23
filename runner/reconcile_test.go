@@ -130,6 +130,10 @@ func TestDiskReconcileClearsFailedRemovalBeforeReopen(t *testing.T) {
 	earlyLease.Profile = "missing/m/default"
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{earlyLease}})
 	waitForAttempts(t, r)
+	if result := onlyReport(t, r).GetResult(); result != nil {
+		t.Fatalf("result before terminal event acknowledgement = %v", result)
+	}
+	uploadOnce(t, r)
 	if got := onlyReport(t, r).GetResult().GetOutcome(); got != string(measures.OutcomeFailed) {
 		t.Fatalf("preparing before removal succeeds = %q, want failed", got)
 	}

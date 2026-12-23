@@ -775,6 +775,7 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 		{"other runner", "b-token", "usage", "{}", 1, codes.PermissionDenied},
 		{"unknown kind", "a-token", "unknown", "{}", 1, codes.InvalidArgument},
 		{"malformed JSON", "a-token", "usage", "{", 1, codes.InvalidArgument},
+		{"unknown terminal cause", "a-token", apitransport.EventTerminal, `{"cause":"unknown"}`, 1, codes.InvalidArgument},
 		{"invalid sequence", "a-token", "usage", "{}", 0, codes.InvalidArgument},
 		{"gap", "a-token", "usage", "{}", 2, codes.FailedPrecondition},
 	} {
