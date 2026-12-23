@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/gitdiff"
 )
 
 // Use the same pinned objects as the mirror readers, without a working tree.
@@ -109,15 +111,19 @@ func TestTreeMovement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var renameHunks []gitdiff.Hunk
 	for _, h := range facts.hunks {
-		if h.path() != "after.go" {
-			continue
+		if h.path() == "after.go" {
+			renameHunks = append(renameHunks, h.Hunk)
 		}
-		for site := range pairedLines(h.Hunk) {
-			if site.OldLine != 6 || site.NewLine != 6 || site.Before != "old tail" || site.After != "new tail" {
-				t.Fatalf("edited rename pairing = %+v", site)
-			}
-		}
+	}
+	if len(renameHunks) != 1 || renameHunks[0].Old.Path != "before.go" {
+		t.Fatalf("edited rename hunks = %+v", renameHunks)
+	}
+	sites := slices.Collect(pairedLines(renameHunks[0]))
+	wantSites := []Site{{Path: "after.go", OldLine: 6, NewLine: 6, Before: "old tail", After: "new tail"}}
+	if !slices.Equal(sites, wantSites) {
+		t.Fatalf("edited rename pairing = %+v, want %+v", sites, wantSites)
 	}
 	steps, err := ReadWindow(git, head, 1, testClass)
 	if err != nil || len(steps) != 1 || !reflect.DeepEqual(steps[0].Structure, got.Structure) || !slices.Equal(steps[0].RemainingPaths, got.RemainingPaths) {
