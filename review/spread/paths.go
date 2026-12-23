@@ -40,22 +40,6 @@ type ChangedPath struct {
 	Class Class
 }
 
-// ChangedPaths reads the distinct paths between two pinned trees. It includes
-// paths without text evidence, and both sides of renames.
-func ChangedPaths(git func(...string) ([]byte, error), from, to string, classify func(string) Class) ([]ChangedPath, error) {
-	paths, err := gitdiff.Paths(git, from, to)
-	if err != nil {
-		return nil, err
-	}
-	slices.Sort(paths)
-	paths = slices.Compact(paths)
-	changed := make([]ChangedPath, 0, len(paths))
-	for _, path := range paths {
-		changed = append(changed, ChangedPath{Path: path, Class: classify(path)})
-	}
-	return changed, nil
-}
-
 // Move records a one-to-one rename, including its direct parent directories.
 type Move struct {
 	From, To       string
