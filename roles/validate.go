@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,7 +104,8 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"checker":        checkerProblems,
 	"rechecker":      recheckerProblems,
 	"journey-runner": journeyRunnerProblems,
-	"triager":        triagerProblems,
+	"triager":        stoppedIssueProblems,
+	"diagnoser":      diagnoserProblems,
 	"washup":         washupProblems,
 	"designer-split": designerSplitProblems,
 	"investigator":   investigatorProblems,
@@ -568,7 +570,7 @@ func checkWorkflow(group document, kind, path string, checkProse bool) []Problem
 	return problems
 }
 
-func triagerProblems(doc document, _ Context) []Problem {
+func stoppedIssueProblems(doc document, _ Context) []Problem {
 	var problems []Problem
 	check := func(object document, parent string, names ...string) {
 		for _, name := range names {
@@ -577,7 +579,7 @@ func triagerProblems(doc document, _ Context) []Problem {
 			}
 		}
 	}
-	check(doc, "", "reason", "guidance", "mode_reason", "evidence")
+	check(doc, "", "reason", "cause", "guidance", "mode_reason", "evidence")
 	draft, _ := doc["draft"].(document)
 	check(draft, "draft", "title", "body")
 	kind, _ := doc["action"].(string)
@@ -587,6 +589,39 @@ func triagerProblems(doc document, _ Context) []Problem {
 	problems = append(problems, workflowProblems(draft["workflow"], kind, "draft.workflow")...)
 	statement, _ := doc["statement"].(document)
 	check(statement, "statement", "missing", "blocks", "why", "steps")
+	return problems
+}
+
+func diagnoserProblems(doc document, c Context) []Problem {
+	problems := stoppedIssueProblems(doc, c)
+	draft, _ := doc["draft"].(document)
+	if body, ok := draft["body"].(string); ok && strings.TrimSpace(body) != "" {
+		problems = append(problems, draftSectionProblems(body, c.RequiredSection, "draft.body")...)
+	}
+	attempts, _ := doc["affected_attempts"].([]any)
+	seen := make(map[string]bool, len(attempts))
+	for i, item := range attempts {
+		id, ok := item.(string)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("affected_attempts[%d]", i)
+		switch {
+		case strings.TrimSpace(id) == "":
+			problems = append(problems, Problem{path, "must not be blank"})
+		case seen[id]:
+			problems = append(problems, Problem{path, "must cite distinct attempt IDs"})
+		}
+		seen[id] = true
+	}
+	if link, ok := doc["fix_link"].(string); ok {
+		u, err := url.ParseRequestURI(link)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			problems = append(problems, Problem{"fix_link", "must be an HTTPS link"})
+		}
+	}
+	// Membership of the attempt IDs and the supplied fix link in the
+	// diagnosis brief is checked by the controller before applying the result.
 	return problems
 }
 
@@ -958,9 +993,16 @@ func investigatorProblems(doc document, c Context) []Problem {
 		if followup["kind"] == "spike" && c.SpikeFiledByLoop {
 			problems = append(problems, Problem{path + ".kind", "a spike filed by the control loop may not raise another spike"})
 		}
-		if body, ok := followup["body"].(string); ok && c.RequiredSection != "" && !issues.HasSection(body, c.RequiredSection) {
-			problems = append(problems, Problem{path + ".body", fmt.Sprintf("must contain the required %q section", c.RequiredSection)})
+		if body, ok := followup["body"].(string); ok {
+			problems = append(problems, draftSectionProblems(body, c.RequiredSection, path+".body")...)
 		}
 	}
 	return problems
+}
+
+func draftSectionProblems(body, requiredSection, path string) []Problem {
+	if requiredSection != "" && !issues.HasSection(body, requiredSection) {
+		return []Problem{{path, fmt.Sprintf("must contain the required %q section", requiredSection)}}
+	}
+	return nil
 }

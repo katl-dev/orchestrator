@@ -716,3 +716,68 @@ func TestWashupCollectionSurvivesRestart(t *testing.T) {
 		})
 	}
 }
+
+// Even a resumable harness gets a fresh diagnosis repair with the original
+// evidence. An answer refused twice must end the grant without a third turn.
+func TestDiagnoserFreshRepair(t *testing.T) {
+	const valid = `{"action":"retry","cause":"The input was corrected.","evidence":"The recorded check now passes.","guidance":"Use the corrected input.","blocked_by":null,"draft":null,"mode":null,"mode_reason":null,"affected_attempts":null,"component":null,"fix_link":null,"statement":null}`
+	invalid := strings.Replace(valid, `"The recorded check now passes."`, "null", 1)
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name    string
+		second  string
+		session bool
+		outcome measures.Outcome
+	}{
+		{"corrected", valid, true, measures.OutcomeDone},
+		{"no session reference", valid, false, measures.OutcomeDone},
+		{"second refusal", invalid, true, measures.OutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			first := resultScript(t, invalid)
+			if tc.session {
+				first = withFileRepairSession(first)
+			}
+			second := withFileRepairSession(resultScript(t, tc.second))
+			harness := &readFileHarness{
+				Harness:       fake.New(bin, first).WithResume("repair", second),
+				repairHarness: fake.New(bin, second),
+			}
+			r := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
+			harness.runner = r
+			sys.wantRole(t, washupWork, "diagnoser")
+			if err := r.sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			waitForAttempts(t, r)
+			id := onlyReport(t, r).GetAttemptId()
+			if onlyReport(t, r).GetResult() != nil || len(harness.specs) != 2 {
+				t.Fatalf("first invalid diagnosis ended the attempt or prepared %d turns", len(harness.specs))
+			}
+			repair := harness.specs[1]
+			if !strings.Contains(repair.Brief, "attempt brief") ||
+				!strings.Contains(repair.Brief, "evidence: must be non-null") {
+				t.Fatalf("repair lacks original brief or validation complaint: %q", repair.Brief)
+			}
+			for _, spec := range harness.specs {
+				if spec.Resume != nil || spec.Web || spec.Access != agent.ReadOnly ||
+					spec.Dirs[0].Access != agent.ReadOnly || spec.RunnerCommands {
+					t.Fatalf("diagnosis granted unexpected access or session: %+v", spec)
+				}
+			}
+			uploadOnce(t, r)
+			waitForAttempts(t, r)
+			if starts := r.units.(*processUnits).startCount(unitPrefix + id); len(harness.specs) != 2 || starts != 2 {
+				t.Fatalf("prepared %d turns and started %d, want two of each", len(harness.specs), starts)
+			}
+			checkStoredReviewResult(t, sys, r, id, tc.second, tc.outcome)
+			record := sys.check(t, id, measures.StateEnded)
+			pushes, err := sys.store.Pushes(t.Context(), id)
+			if err != nil || len(pushes) != 0 || record.WritesBranch || record.Session != "" {
+				t.Fatalf("diagnosis acquired a branch write or session: pushes %v, error %v, writes branch %t, session %q",
+					pushes, err, record.WritesBranch, record.Session)
+			}
+		})
+	}
+}

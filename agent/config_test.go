@@ -293,6 +293,7 @@ func TestCommittedRoles(t *testing.T) {
 		"investigator":               "claude/opus/high codex/sol/high",
 		"spike-reviewer":             "claude/opus/medium codex/astra/medium",
 		"triager":                    "claude/opus/medium codex/sol/medium",
+		"diagnoser":                  "claude/opus/medium codex/sol/medium",
 		"decision":                   "claude/opus/medium codex/sol/medium",
 		"journey-runner":             "claude/haiku/low codex/luna/low",
 		"journey-runner-exploratory": "claude/sonnet/low codex/sol/low",
