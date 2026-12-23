@@ -145,18 +145,22 @@ func checkoutHeadLine(dir string) func(string, int) (string, bool) {
 }
 
 func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
-	if a.prepared != nil && a.delivery == nil && session != nil {
+	if a.prepared != nil && a.delivery == nil && (session != nil || freshReadRepair(a.prepared.role.Role)) {
 		return r.prepareReadRepair(a, result, session, usage, invalid)
 	}
 	return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+}
+
+// Triager and Diagnoser are asks, so even their repair turns start fresh.
+func freshReadRepair(role string) bool {
+	return role == "triager" || role == "diagnoser"
 }
 
 // prepareReadRepair schedules the only repair turn using the delivery scheduler.
 func (r *Runner) prepareReadRepair(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
 	p := a.prepared
 	brief, resume := invalid.RepairBrief(), session
-	// The triager is an ask, so even its repair turn starts a fresh session.
-	if p.role.Role == "triager" || !p.harness.Capabilities().Resume {
+	if freshReadRepair(p.role.Role) || !p.harness.Capabilities().Resume {
 		brief, resume = p.brief+"\n\n"+brief, nil
 	}
 	if err := r.prepareLaunch(p, brief, resume); err != nil {

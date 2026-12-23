@@ -105,6 +105,9 @@ profiles = ["claude/opus/medium", "codex/astra/medium"]
 [roles.triager]
 profiles = ["claude/opus/medium", "codex/sol/medium"]
 
+[roles.diagnoser]
+profiles = ["claude/opus/medium", "codex/sol/medium"]
+
 [roles.decision]
 profiles = ["claude/opus/medium", "codex/sol/medium"]
 

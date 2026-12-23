@@ -57,7 +57,7 @@ func checkDraftWorkflow(t *testing.T, role *Template, base []byte, ctx Context, 
 				t.Fatal(err)
 			}
 			var draft document
-			if role.Role == "triager" {
+			if path == "draft.workflow" {
 				draft = result["draft"].(document)
 			} else {
 				draft = result["drafts"].([]any)[0].(document)
