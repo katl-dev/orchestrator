@@ -152,13 +152,15 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 
 	heldHomes := map[int]bool{}
+	open := make(map[int]bool, len(issues))
 	for _, i := range issues {
+		open[i.Number] = true
 		if i.HasLabel(labelActionNeeded) {
 			heldHomes[i.Number] = true
 		}
 	}
 	// Retirement also checks the ledger for holds recorded before their label is listed.
-	if err := s.store.retireRefusedFilings(heldHomes); err != nil {
+	if err := s.store.retireRefusedFilings(heldHomes, open); err != nil {
 		s.log.Error("retire refused filings", "err", err)
 		return
 	}

@@ -997,12 +997,14 @@ func activeFilingHomes(tx *sql.Tx) (map[int]bool, error) {
 
 // retireRefusedFilings makes drafts from final refusals eligible for ordinary
 // scheduling. A repeat finds no retired rows, and active filings are untouched.
-// A home stays held while its label is listed or its ledger ends with a raised
-// or escalated hold. Resync between refusal and recording the hold can still
-// retire the batch.
+// A home stays held while its label is listed. For open homes the ledger also
+// protects raised or escalated holds until release is recorded, even when the
+// label is absent from the listing. A manually closed home has no hold left to
+// wait for. Resync between refusal and recording the hold can still retire the
+// batch.
 // If resync observes a released hold before its batch retries, a draft may be
 // scheduled just before filing retries its links.
-func (s *issueStore) retireRefusedFilings(held map[int]bool) error {
+func (s *issueStore) retireRefusedFilings(held, open map[int]bool) error {
 	return s.transact(func(tx *sql.Tx) error {
 		rows, err := tx.Query("SELECT DISTINCT home FROM filings WHERE refused")
 		if err != nil {
@@ -1025,12 +1027,14 @@ func (s *issueStore) retireRefusedFilings(held map[int]bool) error {
 			return err
 		}
 		for _, home := range unlabelled {
-			doc, err := s.readRow(tx, home)
-			if err != nil {
-				return err
-			}
-			if doc.Ledger.raised() || doc.Ledger.escalated() {
-				continue
+			if open[home] {
+				doc, err := s.readRow(tx, home)
+				if err != nil {
+					return err
+				}
+				if doc.Ledger.raised() || doc.Ledger.escalated() {
+					continue
+				}
 			}
 			if _, err := tx.Exec("DELETE FROM filings WHERE refused AND home = ?", home); err != nil {
 				return err

@@ -1106,6 +1106,56 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	}
 }
 
+// Reject keeping refused drafts reserved after the maintainer closes their
+// held home, even though no merged PR can bring the home back into reconcile.
+func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	f.addEpic(40)
+	f.addEpic(20)
+	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
+	f.add(github.Issue{Number: 9, Title: "Dependent work", Labels: []github.Label{{Name: "kindling"}}})
+	f.edit(func(st *ghState) {
+		st.Issue.User.Login = "me"
+		st.Parent = 40
+		st.Edges = map[int][]int{9: {7}}
+		st.ListGraph, st.TrackPR = true, true
+	})
+	d := underEpic(leaseDraft())
+	d.BlockedBy, d.Blocks = []int{8}, []int{8}
+	// File from the issue itself, as closure-mode filing does without a PR.
+	_, err := f.fileDrafts(schedulerEpic(), d)
+	if !isRefusal(err) || len(f.created()) != 2 || f.parentOf(100) != 20 || f.parentOf(101) != 100 {
+		t.Fatalf("expected refusal after placement: %v, writes %v", err, f.state().Writes)
+	}
+	ctx := context.Background()
+	if err := f.s.handOver(ctx, observed{issue: f.state().Issue}, fixedStatement(causeTriage, err.Error())); err != nil {
+		t.Fatal(err)
+	}
+	assertHeld(t, f)
+	f.reopenStore()
+	f.s.resync(ctx)
+	if !f.s.selected[7] || !f.document().Ledger.escalated() {
+		t.Fatalf("expected selected home with a recorded hold: %v, %s", f.s.selected, f.outcomes())
+	}
+	if f.s.selected[100] || f.s.selected[101] {
+		t.Fatalf("refused drafts were selected during the hold: %v", f.s.selected)
+	}
+	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || claimed {
+		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
+	}
+	f.edit(func(st *ghState) { st.Issue.State = "closed" })
+	f.s.resync(ctx)
+	if !f.s.selected[100] || !f.s.selected[101] {
+		t.Fatalf("refused drafts remained excluded after home closed: %v", f.s.selected)
+	}
+	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || !claimed {
+		t.Fatalf("refused epic claim after home closed = %t, %v", claimed, err)
+	}
+	if !f.document().Ledger.escalated() || slices.ContainsFunc(f.ledger(), func(a Attempt) bool { return a.Outcome == outcomeReleased }) {
+		t.Fatalf("closing the home changed its hold ledger: %s", f.outcomes())
+	}
+}
+
 func TestFilingStandsAloneUnderClosedDefaultEpic(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(30)
