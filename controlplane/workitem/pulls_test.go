@@ -26,7 +26,7 @@ const (
 )
 
 func implementerResult(summary, risk string) string {
-	return fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":"Explain the parser fix."},"summary":%q,"risks":[%q],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}`,
+	return fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":"Explain the parser fix."},"summary":%q,"risks":[%q],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}`,
 		deliveryTitle, summary, risk)
 }
 
@@ -500,7 +500,7 @@ func TestWorkItemEditsDeliveryInPlace(t *testing.T) {
 	f.pass()
 	original := f.publishedPR()
 
-	const result = `{"status":"done","commit":{"subject":"Handle empty input","body":"Skip empty input in the parser."},"cause":"The parser read an empty input.","ruled_out":"The registry was available.","need":null}`
+	const result = `{"status":"done","commit":{"subject":"Handle empty input","body":"Skip empty input in the parser."},"cause":"The parser read an empty input.","workflow":null,"ruled_out":"The registry was available.","need":null}`
 	second := f.endDelivery(debugger, result, controlplane.PushMoved)
 	f.repo.editPullRequestErr = context.DeadlineExceeded
 	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, context.DeadlineExceeded) {

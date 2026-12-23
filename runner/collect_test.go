@@ -37,7 +37,7 @@ var washupWork = controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}
 
 // A whitespace-only plan must fail collection before it can be uploaded.
 func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {
-	const body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"journey":null}`
+	const body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":null}`
 	template, err := roles.Load("planner")
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func (h *readFileHarness) Capabilities() agent.Capabilities {
 func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
 	const (
 		name = "plan.md"
-		body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"journey":null}`
+		body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":null}`
 		plan = "## Use the parser\n\nReuse the existing code.\n"
 	)
 	bin := buildHarnessExecutable(t)
@@ -712,6 +712,56 @@ func TestWashupCollectionSurvivesRestart(t *testing.T) {
 			result := sys.check(t, id, measures.StateEnded)
 			if result.Outcome != measures.OutcomeDone || string(result.Result) != washupDone || units.startCount(unitPrefix+id) != 1 {
 				t.Fatal("adopted washup did not finish with the original result and a single launch")
+			}
+		})
+	}
+}
+
+// The lease request distinguishes the two spec-only responses from a plan.
+// A plan file must still accompany a plan that discovers an operator route.
+func TestPlannerWorkflowLeaseRequests(t *testing.T) {
+	const workflow = `{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry an unavailable system","end":"Status is visible"}`
+	const journey = `{"goal":"See status","nodes":"1","config":"One system","before":null,"steps":["Request status"],"expect":["Status appears"],"try":["Repeat","Reboot"],"mode":"full"}`
+	const plan = `{"status":"plan","steps":[{"title":"Fix status","kind":"planned"}],"risk":[],"need":null,"workflow":` + workflow + `,"journey":` + journey + `}`
+	const workflowOnly = `{"status":"workflow","steps":null,"risk":null,"need":null,"workflow":` + workflow + `,"journey":null}`
+	const journeyOnly = `{"status":"journey","steps":null,"risk":null,"need":null,"workflow":null,"journey":` + journey + `}`
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name, body, request string
+		file                *string
+		marked              bool
+		outcome             measures.Outcome
+	}{
+		{"plan discovery", plan, "plan", new("## Fix status\n"), false, measures.OutcomeDone},
+		{"marked missing workflow", strings.Replace(plan, workflow, "null", 1), "plan", new("## Fix status\n"), true, measures.OutcomeFailed},
+		{"workflow only", workflowOnly, "workflow", nil, true, measures.OutcomeDone},
+		{"workflow with plan file", workflowOnly, "workflow", new("Stray plan"), true, measures.OutcomeFailed},
+		{"workflow for ordinary plan", workflowOnly, "plan", nil, true, measures.OutcomeFailed},
+		{"journey only", journeyOnly, "journey", nil, true, measures.OutcomeDone},
+		{"journey for workflow request", journeyOnly, "workflow", nil, true, measures.OutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			h := &readFileHarness{Harness: fake.New(bin, fileResultScript(t, tc.body, "plan.md", tc.file))}
+			r := testRunner(t, runnerConfig(t, sys.client, "a-token", h))
+			h.runner = r
+			sys.wantRoleWithContext(t, washupWork, "planner", &controlplane.ResultContext{
+				RequestKind: tc.request, MarkConfigured: true, Marked: tc.marked,
+			})
+			syncOnce(t, r)
+			waitForAttempts(t, r)
+			id := onlyReport(t, r).GetAttemptId()
+			checkStoredReviewResult(t, sys, r, id, tc.body, tc.outcome)
+			files, err := sys.store.AttemptRoundFiles(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if tc.outcome == measures.OutcomeDone && tc.file != nil {
+				want = 1
+			}
+			if len(files) != want {
+				t.Fatalf("recorded %d rounds, want %d", len(files), want)
 			}
 		})
 	}

@@ -15,8 +15,8 @@ rounds = 3
 [[result]]
 name = "status"
 type = "Choice"
-values = ["done", "handed_back", "stopped"]
-doc = "Return done for a fix you have seen work, handed_back for an investigation the next attempt should continue, or stopped when a typed need prevents progress."
+values = ["done", "workflow", "handed_back", "stopped"]
+doc = "Return done for a fix you have seen work, workflow for a newly discovered or corrected operator route before continuing, handed_back for an investigation the next attempt should continue, or stopped when a typed need prevents progress."
 
 [[result]]
 name = "commit"
@@ -55,10 +55,27 @@ name = "need"
 group = "need"
 when = { status = ["stopped"] }
 doc = "The need that prevents you from proceeding."
+[[result]]
+name = "workflow"
+group = "workflow"
+when = { status = ["workflow"] }
+doc = "The complete newly discovered or corrected operator workflow. Every other result property except status must be null and no result files may accompany it."
+
 +++
 
 Debug the failure in the brief. Read the repository's guidance and the
 issue's designs. The plan's scope, design decisions and Done-when bind the fix.
+
+Before editing, check the entire intended operator route against the issue,
+public documentation and code, even for direct or mechanical work. Changes to
+what an operator sees, including progress, errors and recovery, count even
+when command spelling stays the same. If the work is marked and no workflow
+is in force, or you discover or must correct a workflow, return status
+workflow with the complete route, all other properties except status null,
+and no result files. Do this before implementing the affected behaviour,
+including when discovered mid-job. Leave the step unfinished and any partial
+edits in the worktree for continuation. Stop with a design need if you cannot
+settle the public contract within scope.
 
 Follow the same loop for each failure. State a hypothesis, find a minimal
 reproduction, and use it to confirm the cause and verify the fix. Run focused

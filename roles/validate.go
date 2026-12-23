@@ -19,6 +19,12 @@ import (
 
 // Context supplies facts needed to check a role's result.
 type Context struct {
+	// RequestKind is the requested Planner result (plan, workflow or journey).
+	// Empty leaves the request unspecified for validation without a lease.
+	RequestKind     string
+	MarkConfigured  bool
+	Marked          bool
+	HasWorkflow     bool
 	LaterRound      bool
 	EarlierFindings int
 	// Elsewhere lists the sites for each of the finder's numbered findings,
@@ -99,6 +105,7 @@ type document = map[string]any
 var roleRules = map[string]func(document, Context) []Problem{
 	"planner":        plannerProblems,
 	"implementer":    implementerProblems,
+	"debugger":       authorWorkflowProblems,
 	"reviewer":       reviewerProblems,
 	"checker":        checkerProblems,
 	"rechecker":      recheckerProblems,
@@ -399,6 +406,25 @@ func locationProblem(location field.Location, headLine func(string, int) (string
 
 func plannerProblems(doc document, c Context) []Problem {
 	problems := journeyProblems(doc, c)
+	workflow, present := doc["workflow"]
+	problems = append(problems, workflowProblems(workflow, "task", "workflow")...)
+	status, _ := doc["status"].(string)
+	if status != "stopped" && c.RequestKind != "" && status != c.RequestKind {
+		problems = append(problems, Problem{"status", "must match the planning request"})
+	}
+	switch status {
+	case "workflow":
+		if present && workflow == nil {
+			problems = append(problems, Problem{"workflow", "must be non-null for status workflow"})
+		}
+	case "plan":
+		if c.Marked && !c.HasWorkflow && present && workflow == nil {
+			problems = append(problems, Problem{"workflow", "marked work requires a workflow"})
+		}
+		if journey, present := doc["journey"]; c.MarkConfigured && !c.Marked && !c.HasWorkflow && workflow != nil && present && journey == nil {
+			problems = append(problems, Problem{"journey", "a newly discovered user-facing change requires a journey"})
+		}
+	}
 	risks, _ := doc["risk"].([]any)
 	for i, item := range risks {
 		risk, _ := item.(document)
@@ -413,6 +439,7 @@ func plannerProblems(doc document, c Context) []Problem {
 // workflow by that follow-up's own kind.
 func implementerProblems(doc document, c Context) []Problem {
 	problems := decisionProblems(doc)
+	problems = append(problems, authorWorkflowProblems(doc, c)...)
 	problems = append(problems, journeyProblems(doc, c)...)
 	followUps, _ := doc["follow_ups"].([]any)
 	for i, item := range followUps {
@@ -422,6 +449,14 @@ func implementerProblems(doc document, c Context) []Problem {
 		}
 		kind, _ := followUp["kind"].(string)
 		problems = append(problems, workflowProblems(followUp["workflow"], kind, fmt.Sprintf("follow_ups[%d].workflow", i))...)
+	}
+	return problems
+}
+
+func authorWorkflowProblems(doc document, c Context) []Problem {
+	problems := workflowProblems(doc["workflow"], "task", "workflow")
+	if doc["status"] == "done" && c.Marked && !c.HasWorkflow {
+		problems = append(problems, Problem{"workflow", "return status workflow before delivering marked work without a workflow"})
 	}
 	return problems
 }

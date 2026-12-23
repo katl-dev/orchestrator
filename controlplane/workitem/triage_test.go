@@ -48,7 +48,7 @@ func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest strin
 	if kind == "maintainer" {
 		need["category"], need["steps"] = "access", "Grant the fixture access."
 	}
-	doc := map[string]any{"status": "stopped", "need": need}
+	doc := map[string]any{"status": "stopped", "need": need, "workflow": nil}
 	switch grant.Role {
 	case planner:
 		doc["steps"], doc["risk"], doc["journey"] = nil, nil, nil
@@ -580,7 +580,7 @@ func TestWorkItemTriageRequiresDispositionForBriefedPR(t *testing.T) {
 // A limit stop has no agent need. Neither old applied records nor new
 // settlements should be turned into holds or counted as failed authors.
 func TestWorkItemMechanicalStops(t *testing.T) {
-	const deliveryResult = `{"status":"done","summary":"Updated the fixture.","commit":{"subject":"Update the fixture","body":"Exercise the fix."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null}`
+	const deliveryResult = `{"status":"done","summary":"Updated the fixture.","commit":{"subject":"Update the fixture","body":"Exercise the fix."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null,"workflow":null}`
 	for _, need := range []string{"", measures.NeedNoProgress, measures.NeedRoundLimit} {
 		t.Run("need="+need, func(t *testing.T) {
 			f := setup(t)

@@ -713,6 +713,9 @@ func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
 		if strings.Contains(got, "/out") {
 			t.Errorf("%s instructions name a folder kindling does not mount", role)
 		}
+		if role == RoleImplementer && !strings.Contains(got, "Always return null for the top-level workflow property and never return status workflow") {
+			t.Error("implementer instructions must explain Kindling's workflow response contract")
+		}
 	}
 }
 

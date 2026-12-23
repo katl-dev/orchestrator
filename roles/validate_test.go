@@ -86,7 +86,7 @@ func reviewResult(findings ...string) string {
 // The Line constructor accepts an empty string. A risk must explain its mark.
 func TestValidatePlannerRisk(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[%s],"need":null,"journey":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[%s],"need":null,"workflow":null,"journey":null}`
 	for _, tc := range []struct{ name, mark, problem string }{
 		{"unmarked", "", ""},
 		{"valid mark", `{"category":"security","reason":"Parses registry input"}`, ""},
@@ -114,8 +114,8 @@ const fullJourney = `{"goal":"Recover a worker","nodes":"2","config":"A running 
 // text and a full spec with no actions. Both roles must reject those results.
 func TestValidateSharedJourney(t *testing.T) {
 	for _, role := range []struct{ name, result string }{
-		{"planner", `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"risk":[],"need":null,"journey":%s}`},
-		{"implementer", `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":%s}`},
+		{"planner", `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":%s}`},
+		{"implementer", `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":%s}`},
 	} {
 		t.Run(role.name, func(t *testing.T) {
 			template := loadRole(t, role.name)
@@ -186,14 +186,14 @@ func TestValidateSharedJourney(t *testing.T) {
 
 func TestPlannerJourneyOnly(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"journey","steps":null,"risk":null,"need":null,"journey":` + fullJourney + `}`
+	const result = `{"status":"journey","steps":null,"risk":null,"need":null,"workflow":null,"journey":` + fullJourney + `}`
 	assertProblems(t, template.Validate([]byte(result), Context{}))
 	assertProblems(t, template.ValidateFiles([]byte(result), nil))
 	assertProblems(t, template.ValidateFiles([]byte(result), map[string][]byte{"plan.md": []byte("A plan.")}), "plan.md")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, fullJourney, "null", 1)), Context{}), "journey")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"risk":null`, `"risk":[]`, 1)), Context{}), "risk")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"steps":null`, `"steps":[{"title":"Fix","kind":"planned"}]`, 1)), Context{}), "steps")
-	const stopped = `{"status":"stopped","steps":null,"risk":null,"need":{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null},"journey":null}`
+	const stopped = `{"status":"stopped","steps":null,"risk":null,"need":{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null},"workflow":null,"journey":null}`
 	assertProblems(t, template.Validate([]byte(stopped), Context{}))
 	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"journey":null`, `"journey":`+fullJourney, 1)), Context{}), "journey")
 }
@@ -202,16 +202,16 @@ func TestPlannerJourneyOnly(t *testing.T) {
 // Reject both unconditional tolerance and tolerance of active properties.
 func TestValidateMissingInactive(t *testing.T) {
 	template := loadRole(t, "planner")
-	const stopped = `{"status":"stopped","steps":null,"risk":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
+	const stopped = `{"status":"stopped","steps":null,"risk":null,"workflow":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
 	assertProblems(t, template.Validate([]byte(stopped), Context{}), "journey")
 	for _, tc := range []struct {
 		name, body string
 		problem    string
 	}{
 		{"historical stop", stopped, ""},
-		{"missing need", `{"status":"stopped","steps":null,"risk":null,"journey":null}`, "need"},
-		{"missing steps", `{"status":"plan","risk":[],"need":null,"journey":null}`, "steps"},
-		{"missing journey", `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null}`, "journey"},
+		{"missing need", `{"status":"stopped","steps":null,"risk":null,"workflow":null,"journey":null}`, "need"},
+		{"missing steps", `{"status":"plan","risk":[],"need":null,"workflow":null,"journey":null}`, "steps"},
+		{"missing journey", `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"workflow":null}`, "journey"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := template.ValidateStored([]byte(tc.body))
@@ -254,7 +254,7 @@ optional = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	const handover = `{"status":"stopped","steps":null,"risk":null,"journey":null,"need":{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null,"evidence":"The input is empty.","detail":" \n\t"}}`
+	const handover = `{"status":"stopped","steps":null,"risk":null,"journey":null,"workflow":null,"need":{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null,"evidence":"The input is empty.","detail":" \n\t"}}`
 	assertProblems(t, template.Validate([]byte(handover), Context{}))
 	blank := strings.Replace(handover, `"evidence":"The input is empty."`, `"evidence":" \n\t"`, 1)
 	err = template.Validate([]byte(blank), Context{})
@@ -313,7 +313,7 @@ func TestValidateRechecker(t *testing.T) {
 // A map decode alone accepts repeated properties and retains the last value.
 func TestValidatePlannerResultDuplicateProperties(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],%s,"need":null,"journey":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],%s,"need":null,"workflow":null,"journey":null}`
 	cases := []struct {
 		name       string
 		properties string
@@ -356,7 +356,7 @@ func TestPlannerAndDebuggerTemplateAccess(t *testing.T) {
 // validation error for repair and omit it from the logged path.
 func TestUnknownResultNamesStayOutOfLogPaths(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"journey":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":null}`
 	for _, err := range []error{
 		template.Validate([]byte(strings.TrimSuffix(result, "}")+`,"unknown":1}`), Context{}),
 		template.ValidateFiles([]byte(result), map[string][]byte{"plan.md": []byte("Fix"), "unknown": nil}),
@@ -633,9 +633,9 @@ func TestValidateChecker(t *testing.T) {
 
 func TestValidateImplementer(t *testing.T) {
 	role := loadRole(t, "implementer")
-	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
-	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null}`
-	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]},"journey":null}`
+	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}`
+	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"workflow":null,"journey":null}`
+	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]},"workflow":null,"journey":null}`
 	const epic = `{"key":"input-epic","title":"Epic","body":"The work.","kind":"epic","areas":["area/roles"],"parent":12,"parent_draft":null,"after":[],"blocked_by":[3],"blocks":[4],"workflow":null}`
 	const child = `{"key":"input-child","title":"Build","body":"The work.","kind":"task","areas":[],"parent":null,"parent_draft":"input-epic","after":["input-epic"],"blocked_by":[],"blocks":[],"workflow":null}`
 	withFollowUps := func(followUps ...string) string {
@@ -727,8 +727,8 @@ func TestValidateImplementer(t *testing.T) {
 }
 
 func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
-	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null}`
-	const debugger = `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","ruled_out":"The input was readable","need":null}`
+	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}`
+	const debugger = `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","workflow":null,"ruled_out":"The input was readable","need":null}`
 	const investigator = `{"status":"done","answer":"answered","report":"docs/spikes/7-input.md","summary":"Report the input question.","commit":{"subject":"Fix the input","body":"The question needs an answer."},"followups":[{"key":"fix-input","kind":"task","title":"Fix input","body":"Fix it.\n\n**Done when:** it works.","blocks":[12],"after":[]}],"need":null}`
 	for _, tc := range []struct {
 		role, result, body string
@@ -761,7 +761,7 @@ func TestValidateCommitReportsConstructorRefusal(t *testing.T) {
 	result := document{
 		"status": "done", "summary": "The change.",
 		"commit": document{"subject": "Fix the input", "body": "Some prose.\nCo-authored-by: Name <n@example.com>"},
-		"risks":  []any{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "journey": nil,
+		"risks":  []any{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "workflow": nil, "journey": nil,
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
@@ -1102,4 +1102,62 @@ func TestValidateTriager(t *testing.T) {
 		changed := withField(base, "action", action)
 		assertProblems(t, role.Validate(encode(t, changed), Context{}), "action")
 	}
+}
+
+// Reject conflating a workflow discovery with either successful planning or a
+// journey-only request, and accepting a marked plan without its public route.
+func TestPlannerWorkflowRequests(t *testing.T) {
+	role := loadRole(t, "planner")
+	plan := `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"journey":null,"workflow":null}`
+	workflow := `{"status":"workflow","steps":null,"risk":null,"need":null,"journey":null,"workflow":` + completeWorkflow + `}`
+	journey := `{"status":"journey","steps":null,"risk":null,"need":null,"journey":` + fullJourney + `,"workflow":null}`
+	discovery := strings.Replace(plan, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
+	marked := Context{RequestKind: "plan", MarkConfigured: true, Marked: true}
+	assertProblems(t, role.Validate([]byte(plan), marked), "workflow")
+	marked.HasWorkflow = true
+	assertProblems(t, role.Validate([]byte(plan), marked))
+	assertProblems(t, role.Validate([]byte(discovery), Context{RequestKind: "plan"}))
+	assertProblems(t, role.Validate([]byte(discovery), Context{RequestKind: "plan", MarkConfigured: true}), "journey")
+	assertProblems(t, role.Validate([]byte(strings.Replace(discovery, `"journey":null`, `"journey":`+fullJourney, 1)), Context{RequestKind: "plan", MarkConfigured: true}))
+	assertProblems(t, role.Validate([]byte(workflow), Context{RequestKind: "workflow"}))
+	assertProblems(t, role.Validate([]byte(workflow), Context{RequestKind: "plan"}), "status")
+	assertProblems(t, role.Validate([]byte(plan), Context{RequestKind: "workflow"}), "status")
+	assertProblems(t, role.Validate([]byte(journey), Context{RequestKind: "workflow"}), "status")
+	assertProblems(t, role.Validate([]byte(journey), Context{RequestKind: "journey"}))
+	assertProblems(t, role.Validate([]byte(workflow), Context{RequestKind: "journey"}), "status")
+	assertProblems(t, role.Validate([]byte(strings.Replace(workflow, completeWorkflow, "null", 1)), Context{RequestKind: "workflow"}), "workflow")
+	assertProblems(t, role.Validate([]byte(strings.Replace(workflow, `"journey":null`, `"journey":`+fullJourney, 1)), Context{RequestKind: "workflow"}), "journey")
+	assertProblems(t, role.ValidateFiles([]byte(workflow), map[string][]byte{"plan.md": []byte("A plan.")}), "plan.md")
+	assertProblems(t, role.ValidateFiles([]byte(discovery), nil), "plan.md")
+}
+
+// A workflow answer cannot deliver a commit, and all authors must refuse
+// ordinary delivery of marked work until the route is in force.
+func TestAuthorWorkflowResponses(t *testing.T) {
+	implementer := `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":` + completeWorkflow + `}`
+	debugger := `{"status":"workflow","commit":null,"cause":null,"ruled_out":null,"need":null,"workflow":` + completeWorkflow + `}`
+	done := `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null,"workflow":null}`
+	debuggerDone := `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","ruled_out":"The input was readable","need":null,"workflow":null}`
+	for _, tc := range []struct{ role, workflow, done string }{
+		{"implementer", implementer, done},
+		{"mechanical-implementer", implementer, done},
+		{"debugger", debugger, debuggerDone},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			role := loadRole(t, tc.role)
+			marked := Context{Marked: true, MarkConfigured: true}
+			assertProblems(t, role.Validate([]byte(tc.workflow), marked))
+			assertProblems(t, role.Validate([]byte(tc.workflow), Context{}))
+			assertProblems(t, role.Validate([]byte(tc.done), marked), "workflow")
+			marked.HasWorkflow = true
+			assertProblems(t, role.Validate([]byte(tc.done), marked))
+			assertProblems(t, role.Validate([]byte(strings.Replace(tc.done, `"workflow":null`, `"workflow":`+completeWorkflow, 1)), marked), "workflow")
+			assertProblems(t, role.Validate([]byte(strings.Replace(tc.workflow, completeWorkflow, "null", 1)), marked), "workflow")
+			assertProblems(t, role.Validate([]byte(strings.Replace(tc.workflow, `"commit":null`, `"commit":{"subject":"Fix input","body":"Fix it."}`, 1)), marked), "commit")
+			if _, err := role.PullRequestMessage([]byte(tc.workflow), marked); err == nil {
+				t.Fatal("workflow produced a pull request message")
+			}
+		})
+	}
+	assertProblems(t, loadRole(t, "debugger").ValidateFiles([]byte(debugger), map[string][]byte{"hand-back.md": []byte("Hand back.")}), "hand-back.md")
 }

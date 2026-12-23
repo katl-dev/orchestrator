@@ -476,7 +476,9 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 // resultReady runs with mu held. Settlement can delete unsent reports and
 // fence branch moves, so events, log, round files, command results, the
 // journey's world call record and passing pushes must be acknowledged before
-// the result leaves the runner.
+// the result leaves the runner. A successful workflow discovery also waits for
+// salvage, so the next grant can recover the partial work from its recorded
+// push.
 func (r *Runner) resultReady(a *attempt) bool {
 	if a.phase != ended || a.result == nil || a.eventsAcked != a.eventsTotal || a.logAcked != a.logTotal {
 		return false
@@ -488,8 +490,8 @@ func (r *Runner) resultReady(a *attempt) bool {
 	var pending bool
 	err := r.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM round_files WHERE attempt_id = ?)
 		OR EXISTS (SELECT 1 FROM command_results WHERE attempt_id = ?)
-		OR EXISTS (SELECT 1 FROM pushes WHERE attempt_id = ? AND kind = ? AND state IN (?, ?))`,
-		id, id, id, pushPassing, pushIntent, pushPushed).Scan(&pending)
+		OR EXISTS (SELECT 1 FROM pushes WHERE attempt_id = ? AND (kind = ? OR ?) AND state IN (?, ?))`,
+		id, id, id, pushPassing, a.result.GetOutcome() == string(measures.OutcomeDone), pushIntent, pushPushed).Scan(&pending)
 	return err == nil && !pending
 }
 
@@ -651,8 +653,8 @@ func (r *Runner) stop(ctx context.Context, id string) error {
 		return err
 	}
 	if job := a.delivery; job != nil && job.step != runningTurn {
-		if job.cancelCheck != nil {
-			job.cancelCheck()
+		if job.cancelCommand != nil {
+			job.cancelCommand()
 			return nil
 		}
 		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, ""))
@@ -789,7 +791,7 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 }
 
 func (a *attempt) runningCommandStep() bool {
-	return a.cancelPrepare != nil || a.activeRequest != nil || a.delivery != nil && a.delivery.cancelCheck != nil
+	return a.cancelPrepare != nil || a.activeRequest != nil || a.delivery != nil && a.delivery.cancelCommand != nil
 }
 
 func (a *attempt) waitingSlots() map[string]int32 {

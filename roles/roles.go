@@ -36,6 +36,11 @@ func Names() []string {
 
 // Load reads and validates an embedded role template and its shared declaration.
 func Load(role string) (*Template, error) {
+	// Mechanical steps use the same author result contract with a different
+	// configured profile.
+	if role == "mechanical-implementer" {
+		role = "implementer"
+	}
 	common, err := templates.ReadFile("common.md")
 	if err != nil {
 		return nil, err

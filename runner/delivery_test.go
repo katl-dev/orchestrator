@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -61,7 +62,7 @@ func workerScript(body, report string, passed bool, session string, input int) [
 	_ = enc.Encode(map[string]any{"Kind": "result", "Result": map[string]any{
 		"status": "done", "summary": "Update the tested file.",
 		"commit": map[string]string{"subject": deliveryCommit, "body": body},
-		"risks":  []string{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "journey": nil,
+		"risks":  []string{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "workflow": nil, "journey": nil,
 	}})
 	end := map[string]any{"Kind": "end", "End": "done"}
 	if session != "" {
@@ -127,6 +128,7 @@ test -f passed`
 
 type deliveryTestOptions struct {
 	role            string
+	resultContext   *controlplane.ResultContext
 	brief           string
 	resume          string
 	resumeBrief     string
@@ -247,6 +249,7 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 		Grant: controlplane.Grant{WorkItem: "1", Role: settings.role, Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
 		Slots: map[string]int{"agent": 1}, Brief: settings.brief, P0: true, Rounds: rounds, Files: settings.files,
 		Resume: settings.resume, ResumeBrief: settings.resumeBrief, Holder: "a",
+		ResultContext: settings.resultContext,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +285,7 @@ func assertNoPush(t *testing.T, r *Runner) {
 
 func debuggerFixScript(t *testing.T, report string) []byte {
 	t.Helper()
-	body := fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":%q},"cause":"Missing value","ruled_out":"The input was readable","need":null}`, deliveryCommit, deliveryBody)
+	body := fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":%q},"cause":"Missing value","workflow":null,"ruled_out":"The input was readable","need":null}`, deliveryCommit, deliveryBody)
 	return append(fileEvent(t, 0, "check-data", report), resultScript(t, body)...)
 }
 
@@ -384,7 +387,7 @@ func TestDebuggerHandBackRecordsCurrentRoundWithoutCommit(t *testing.T) {
 	const (
 		name = "hand-back.md"
 		note = "The input is readable. Reproduce the missing value next."
-		body = `{"status":"handed_back","commit":null,"cause":null,"ruled_out":null,"need":null}`
+		body = `{"status":"handed_back","commit":null,"cause":null,"workflow":null,"ruled_out":null,"need":null}`
 	)
 	bin := buildHarnessExecutable(t)
 	for _, afterCheck := range []bool{false, true} {
@@ -1297,5 +1300,170 @@ func (f deliveryFixture) repeatUploads(t *testing.T) {
 	}
 	if !proto.Equal(restarted.attempts[id].result, result) || !restarted.attempts[id].resultUploaded {
 		t.Fatal("restart did not replay the recorded result")
+	}
+}
+
+// A discovery after an edit must publish only a salvage copy. Reject treating
+// it as a passing delivery, discarding the edits or reporting before salvage
+// is recorded for the next attempt.
+func TestDeliveryWorkflowDiscovery(t *testing.T) {
+	const workflow = `{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry an unavailable system","end":"Status is visible"}`
+	const body = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":` + workflow + `}`
+	script := append(fileEvent(t, 0, "partial", "unfinished\n"), resultScript(t, body)...)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 3, checkEditedFile, "", deliveryTestOptions{
+		resultContext: &controlplane.ResultContext{Marked: true, MarkConfigured: true},
+	})
+	f.round(t)
+	id := f.p.lease.GetAttemptId()
+	if checks := f.p.r.units.(*processUnits).startCount(checkPrefix + id); checks != 1 {
+		t.Fatalf("started %d check units, want only context", checks)
+	}
+	if got := onlyReport(t, f.p.r).GetResult(); got != nil {
+		t.Fatalf("workflow reported before salvage: %v", got)
+	}
+	syncOnce(t, f.p.r)
+	f.p.pushPending(t)
+	syncOnce(t, f.p.r)
+	waitUntil(t, "salvage acknowledgement", func() bool {
+		pushes, err := f.sys.store.Pushes(t.Context(), id)
+		return err == nil && len(pushes) == 1 && pushes[0].Kind == controlplane.PushSalvage && pushes[0].Outcome == controlplane.PushHeld
+	})
+	syncOnce(t, f.p.r)
+	if head, updates := f.branch.state(); updates != 0 || head != f.p.start {
+		t.Fatalf("delivery branch moved: %s, %d updates", head, updates)
+	}
+	if got := fixtureGit(t, f.p.remote, "show", f.p.ref()+":partial"); got != "unfinished\n" {
+		t.Fatalf("salvaged partial edit = %q", got)
+	}
+	if got := fixtureGit(t, f.p.worktree, "rev-parse", "HEAD"); strings.TrimSpace(got) != f.p.start {
+		t.Fatalf("local checkout advanced to %s", got)
+	}
+	result := onlyReport(t, f.p.r).GetResult()
+	if result.GetOutcome() != "done" || string(result.GetBody()) != body {
+		t.Fatalf("workflow result = %v", result)
+	}
+}
+
+// A stalled salvage must neither hold the renewal lock nor allow the lease
+// to be forgotten while its worktree is in use. Stop must cancel the Git call
+// before any push or successful result is recorded.
+func TestWorkflowSalvageAllowsSyncAndStop(t *testing.T) {
+	const body = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry","end":"Status visible"}}`
+	first := workerScript(deliveryBody, passingCheck, true, "repair", 7)
+	second := append(fileEvent(t, 0, "partial", "unfinished\n"), resultScript(t, body)...)
+	dir := t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(dir, "ready")
+	wrapper := fmt.Sprintf(`#!%s
+for arg in "$@"; do
+    if [ "$arg" = commit-tree ]; then
+        touch %q
+        exec sleep 60
+    fi
+done
+exec %q "$@"
+`, sh, ready, git)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(wrapper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("repair", second), 1, checkEditedFile, "", deliveryTestOptions{
+		resultContext: &controlplane.ResultContext{Marked: true, MarkConfigured: true},
+	})
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	uploadOnce(t, f.p.r)
+	waitUntil(t, "salvage to reach git commit-tree", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
+	id := f.p.lease.GetAttemptId()
+	synced := make(chan error, 1)
+	go func() { synced <- f.p.r.sync(t.Context()) }()
+	select {
+	case err := <-synced:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sync blocked on salvage")
+	}
+	if _, err := os.Stat(ready); err != nil || onlyReport(t, f.p.r).GetResult() != nil {
+		t.Fatal("salvage reported a result while Git was blocked")
+	}
+	assertNoPush(t, f.p.r)
+	stopping := time.Now()
+	if err := f.p.r.receive(t.Context(), &apiv1.SyncResponse{Stop: []string{id}, Acknowledged: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, f.p.r)
+	if time.Since(stopping) > 3*time.Second {
+		t.Fatal("stop did not cancel the stalled Git command")
+	}
+	uploadOnce(t, f.p.r)
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "stopped" {
+		t.Fatalf("stopped salvage result = %v", result)
+	}
+	assertNoPush(t, f.p.r)
+}
+
+// A successful result with no workflow on marked work would silently skip
+// the public route. The delivery validator must use the lease's facts.
+func TestDeliveryRequiresMarkedWorkflow(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, hasWorkflow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("workflow in force %t", hasWorkflow), func(t *testing.T) {
+			f := startDelivery(t, fake.New(bin, workerScript(deliveryBody, passingCheck, true, "", 10)), 1, checkEditedFile, "",
+				deliveryTestOptions{resultContext: &controlplane.ResultContext{Marked: true, MarkConfigured: true, HasWorkflow: hasWorkflow}})
+			f.round(t)
+			if hasWorkflow {
+				f.finishPush(t)
+				if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "done" {
+					t.Fatalf("ordinary delivery result = %v", result)
+				}
+				return
+			}
+			if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "failed" {
+				t.Fatalf("missing workflow result = %v", result)
+			}
+			assertNoPush(t, f.p.r)
+			if checks := f.p.r.units.(*processUnits).startCount(checkPrefix + f.p.lease.GetAttemptId()); checks != 1 {
+				t.Fatalf("started %d checks, want only context", checks)
+			}
+		})
+	}
+}
+
+func TestDeliveryRepairsMissingWorkflowBeforeSalvage(t *testing.T) {
+	const body = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":{"start":"A system","commands":"tool status","progress":"Status appears","errors":"Retry","end":"Status visible"}}`
+	first := workerScript(deliveryBody, passingCheck, true, "repair", 7)
+	second := resultScript(t, body)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("repair", second), 1, checkEditedFile, "",
+		deliveryTestOptions{resultContext: &controlplane.ResultContext{Marked: true, MarkConfigured: true}})
+	if len(f.harness.briefs) != 2 || !strings.Contains(f.harness.briefs[1], "return status workflow") {
+		t.Fatalf("repair briefs = %q", f.harness.briefs)
+	}
+	f.round(t)
+	f.round(t)
+	id := f.p.lease.GetAttemptId()
+	if checks := f.p.r.units.(*processUnits).startCount(checkPrefix + id); checks != 1 {
+		t.Fatalf("started %d checks, want only context", checks)
+	}
+	syncOnce(t, f.p.r)
+	f.p.pushPending(t)
+	syncOnce(t, f.p.r)
+	waitUntil(t, "salvage acknowledgement", func() bool {
+		pushes, err := f.sys.store.Pushes(t.Context(), id)
+		return err == nil && len(pushes) == 1 && pushes[0].Kind == controlplane.PushSalvage && pushes[0].Outcome == controlplane.PushHeld
+	})
+	syncOnce(t, f.p.r)
+	result := onlyReport(t, f.p.r).GetResult()
+	if result.GetOutcome() != "done" || string(result.GetBody()) != body || result.GetUsage()["model-a"].GetInput() != 20 || !result.GetUsageFinal() {
+		t.Fatalf("result = %v, want workflow with both turns' final usage", result)
 	}
 }

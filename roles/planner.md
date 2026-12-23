@@ -11,8 +11,8 @@ compactions = 2
 [[result]]
 name = "status"
 type = "Choice"
-values = ["plan", "journey", "stopped"]
-doc = "Return plan when the plan is ready. Return journey when asked only for a missing journey spec and the spec is ready. Return stopped with a need when you cannot finish the request."
+values = ["plan", "journey", "workflow", "stopped"]
+doc = "Return plan when the plan is ready. Return journey when asked only for a missing journey spec and the spec is ready. Return workflow when asked only for a missing operator workflow and the complete route is ready. Return stopped with a need when you cannot finish the request."
 
 [[result]]
 name = "plan"
@@ -40,14 +40,21 @@ doc = "The applicable risk categories and reasons. An empty list marks nothing."
 name = "need"
 group = "need"
 when = { status = ["stopped"] }
-doc = "The need that prevents a completed plan or journey spec."
+doc = "The need that prevents a completed plan, workflow or journey spec."
 
 [[result]]
 name = "journey"
 group = "journey"
 optional = true
 when = { status = ["plan", "journey"] }
-doc = "The journey spec. Required and non-null for status journey. For status plan, supply it for user-facing work as marked in the brief; otherwise return null."
+doc = "The journey spec. Required and non-null for status journey. For status plan, supply it for user-facing work as marked in the brief or newly discovered on a target with a configured mark; otherwise return null."
+
+[[result]]
+name = "workflow"
+group = "workflow"
+optional = true
+when = { status = ["plan", "workflow"] }
+doc = "On plan, supply a new or corrected operator workflow, required when marked and none is in force. Null keeps the existing workflow. Required and non-null for status workflow."
 
 [[group.step]]
 name = "title"
@@ -77,11 +84,21 @@ issue names. Search the code for existing owners of each responsibility before
 deciding which code to call, extend or add.
 
 When the brief asks only for a missing journey spec, return status journey
-with the complete journey object, null steps, risk and need, and no plan file.
+with the complete journey object, null steps, risk, need and workflow, and no plan file.
 Stop with a need if you cannot supply the spec.
 
+Check the intended operator route against the issue, public documentation and
+code. Cover the complete route, including commands the change must add,
+progress, diagnostics, recovery and verification. This includes changes to
+what an operator sees even when command spelling stays the same. For ordinary
+planning, supply a missing marked workflow, a newly discovered workflow or a
+whole replacement of a corrected workflow alongside the plan. Null retains
+the current workflow. When asked only for a missing workflow, return status
+workflow with the complete workflow group, all other properties except
+status null, and no plan file. Stop with a need if the route cannot be settled.
+
 For ordinary planning, supply a journey spec alongside the plan for work
-marked user-facing in the brief. Use the shared journey fields in the result
+marked user-facing in the brief, including a newly discovered workflow when the target has a configured mark. Use the shared journey fields in the result
 schema. Describe the setup, user actions and observable outcomes in user terms.
 Give a full route where you know it, or select exploratory and let the journey
 runner find the route using the public documentation and help.
