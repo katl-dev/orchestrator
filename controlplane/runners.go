@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/internal/buildidentity"
 )
 
 const (
@@ -30,6 +32,45 @@ type runnerRecord struct {
 	DiskBytes         map[string]int64 `json:"disk_bytes,omitempty"`
 	DiskOrphans       map[string]int64 `json:"disk_orphans,omitempty"`
 	CredentialMatches map[string]int64 `json:"credential_matches,omitempty"`
+}
+
+// RunnerBuild is the latest sync observation, including whether the runner
+// is still considered healthy. It does not identify any past lease.
+type RunnerBuild struct {
+	Name     string
+	Build    string
+	Labels   []string
+	LastSync time.Time
+	Healthy  bool
+}
+
+// RunnerBuilds reads current runner registrations. A replacement grant must
+// still use the build reported on the sync that receives the lease.
+func (s *Store) RunnerBuilds(ctx context.Context) ([]RunnerBuild, error) {
+	keys, err := s.List(ctx, Runner)
+	if err != nil {
+		return nil, err
+	}
+	var builds []RunnerBuild
+	for _, key := range keys {
+		resource, err := s.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if resource.Revision == 0 {
+			continue
+		}
+		var record runnerRecord
+		if err := json.Unmarshal(resource.Data, &record); err != nil {
+			return nil, fmt.Errorf("decode runner %q: %w", key.ID, err)
+		}
+		builds = append(builds, RunnerBuild{
+			Name: key.ID, Build: buildidentity.Normalize(record.Build),
+			Labels: record.Labels, LastSync: record.LastSync,
+			Healthy: resource.Phase == runnerHealthy,
+		})
+	}
+	return builds, nil
 }
 
 // RemovalFailure describes a tree the runner has not been able to remove.

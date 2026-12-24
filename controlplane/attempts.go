@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -24,6 +25,9 @@ type Grant struct {
 	TemplateDigest string        `json:"template_digest"`
 	Profile        string        `json:"profile"`
 	WritesBranch   bool          `json:"writes_branch"`
+	// Build identities describe the processes at grant, even after a reconnect.
+	ControlPlaneBuild string `json:"control_plane_build"`
+	RunnerBuild       string `json:"runner_build"`
 	// Branch is the WorkItem's pull request branch that a passing round moves.
 	Branch string `json:"branch"`
 	// InitialBranchHead overrides the first branch compare when the checkout
@@ -230,6 +234,8 @@ func decodeAttempt(data []byte) (AttemptRecord, error) {
 	if err := json.Unmarshal(data, &record); err != nil {
 		return record, err
 	}
+	record.ControlPlaneBuild = buildidentity.Normalize(record.ControlPlaneBuild)
+	record.RunnerBuild = buildidentity.Normalize(record.RunnerBuild)
 	if record.Inputs.KindInputs == nil {
 		var legacy struct {
 			Gate *GateRun `json:"gate_run"`
@@ -368,6 +374,8 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, adm
 	if err := validateGrant(grant); err != nil {
 		return AttemptRecord{}, err
 	}
+	grant.ControlPlaneBuild = buildidentity.Normalize(grant.ControlPlaneBuild)
+	grant.RunnerBuild = buildidentity.Normalize(grant.RunnerBuild)
 	if grant.Inputs.KindInputs == nil {
 		grant.Inputs = LeaseInputs{RoleInputs{}}
 	}

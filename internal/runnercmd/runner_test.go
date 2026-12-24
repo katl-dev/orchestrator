@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent/fake"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -87,11 +88,15 @@ func TestRunRegistersAndStopsOnCancellation(t *testing.T) {
 		}
 		if resource.Revision > 0 {
 			var record struct {
+				Build     string         `json:"build"`
 				Labels    []string       `json:"labels"`
 				FreeSlots map[string]int `json:"free_slots"`
 			}
 			if err := json.Unmarshal(resource.Data, &record); err != nil {
 				t.Fatal(err)
+			}
+			if !buildidentity.Valid(record.Build) || record.Build != buildidentity.Running() {
+				t.Errorf("reported build = %q, want digest of this executable", record.Build)
 			}
 			if want := []string{"kvm", "test"}; !reflect.DeepEqual(record.Labels, want) {
 				t.Errorf("labels = %v, want %v", record.Labels, want)

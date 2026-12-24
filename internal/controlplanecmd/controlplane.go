@@ -28,6 +28,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/internal/githubrepo"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
@@ -36,6 +37,8 @@ import (
 
 // Config holds the inputs for a control plane instance.
 type Config struct {
+	Build           string
+	Fixes           []controlplane.InstalledFix
 	APIAddr         string
 	MetricsAddr     string
 	WebhookAddr     string
@@ -124,6 +127,12 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 		return Config{}, fmt.Errorf("--world-hold (or SETER_WORLD_HOLD) must be a positive Go duration, got %q", rawWorldHold)
 	}
 	cfg.worldHold = worldHold
+	if raw, ok := lookup("SETER_FIXES"); ok {
+		cfg.Fixes, err = controlplane.ParseInstalledFixes(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("SETER_FIXES: %w", err)
+		}
+	}
 
 	appID, _ := lookup("SETER_GITHUB_APP_ID")
 	privateKey, _ := lookup("SETER_GITHUB_APP_PRIVATE_KEY")
@@ -185,6 +194,7 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 	if err != nil {
 		return Config{}, err
 	}
+	cfg.Build = buildidentity.Running()
 	return cfg, nil
 }
 
@@ -361,8 +371,9 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			return
 		}
 		active := controlplane.NewLeases(store, controlplane.LeaseConfig{
-			WorldHold: cfg.worldHold,
-			Admit:     pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
+			ControlPlaneBuild: cfg.Build,
+			WorldHold:         cfg.worldHold,
+			Admit:             pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
 			Rate: pacing.UsageRate,
 		})
 		controller, err := controlplane.NewRunnerController(store, active)
