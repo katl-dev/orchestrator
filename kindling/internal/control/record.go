@@ -728,7 +728,7 @@ type issueCeiling struct {
 }
 
 type Ledger struct {
-	Ceiling  *issueCeiling `json:"ceiling,omitempty"` // fixed for the current allowance
+	Ceiling  *issueCeiling `json:"ceiling,omitempty"` // bound for the allowance and raised at most once on a risk mark
 	Attempts []Attempt     `json:"attempts"`
 	// Writers holds head profiles from ledgers that recorded them separately.
 	Writers map[string]string `json:"writers,omitempty"`

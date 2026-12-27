@@ -268,7 +268,7 @@ A runner keeps a work item's directory between attempts and removes it once the 
 
 **Usage counts once it is in the store.** A usage snapshot is recorded on its attempt when it arrives, and the one with the highest sequence is kept whole. The sync answer names, for every attempt the runner reports, the sequence the store holds, and while that is below the runner's latest the runner sends its latest again. An expired attempt keeps the usage it holds. The per-PR cap, each pool's pacing and the measures read the store's attempts and nothing else.
 
-**What the limits read.** Both [issue limits](budget.md#the-issue-ceiling) use the item's share of every attempt granted since its last release from a hold or explicit reset. The first grant fixes the ceiling. The current risk class selects the outer cap. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the pool since it, counted from the spend mark stored with the reading ([budget.md](budget.md#pacing-from-a-reading)).
+**What the limits read.** Both [issue limits](budget.md#the-issue-ceiling) use the item's share of every attempt granted since its last release from a hold or explicit reset. The first grant binds the ceiling, and the first risk mark may raise an ordinary ceiling once. The current risk class selects the outer cap. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the pool since it, counted from the spend mark stored with the reading ([budget.md](budget.md#pacing-from-a-reading)).
 
 ### Phase
 
@@ -323,7 +323,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Attempts by role and outcome, failed fixes, Planner attempts, triages | Store | The issue's history since the latest reset, and since the entry the rule counts from ([issues.md](issues.md#triage)) |
 | Parts of completed splits that landed | Store and GitHub | The completion of the split names the part, and the issue of the part is closed as completed ([issues.md](issues.md#splits-that-landed)) |
 | Spend so far | Store | As in [Limits and spend](#limits-and-spend) |
-| Issue ceiling and spend cap | Configuration and store | First grant's `work.rescope_at` and current class's `work.spend_cap` against the same spend since reset ([budget.md](budget.md#the-issue-ceiling)) |
+| Issue ceiling and spend cap | Configuration and store | Stored ceiling bound at first grant and eligible for one raise on a risk mark, and current class's `work.spend_cap` against the same spend since reset ([budget.md](budget.md#the-issue-ceiling)) |
 | Open Decision or Approval | Store | With its answer; for an advisory, the draft's state on GitHub |
 | Lease and its generation | Store and runners | The item's `open` attempt, and the runner's report of it in its next sync |
 | Result not yet acknowledged | Runner | Reported in every sync until acknowledged |

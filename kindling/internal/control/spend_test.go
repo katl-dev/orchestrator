@@ -33,55 +33,55 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	if err := s.grantRunning(7, a, limits, false); err != nil {
 		t.Fatal(err)
 	}
-	check := func(total, ceiling float64) {
+	check := func(total, ceiling float64, risky bool) {
 		t.Helper()
 		d := f.document()
-		if d.recordedSpend() != total || d.Ledger.Ceiling == nil || d.Ledger.Ceiling.Dollars != ceiling || d.Ledger.Ceiling.Risky {
-			t.Fatalf("spend = %v, ceiling = %+v, want %v and %v ordinary", d.recordedSpend(), d.Ledger.Ceiling, total, ceiling)
+		if d.recordedSpend() != total || d.Ledger.Ceiling == nil || *d.Ledger.Ceiling != (issueCeiling{Dollars: ceiling, Risky: risky}) {
+			t.Fatalf("spend = %v, ceiling = %+v, want %v and %v (risky: %t)", d.recordedSpend(), d.Ledger.Ceiling, total, ceiling, risky)
 		}
 	}
-	check(3, 5)
+	check(3, 5, false)
 	if err := s.suspend(7, []time.Time{start}, suspendedJob{Kind: "plan"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	check(3, 5)
+	check(3, 5, false)
 	f.reopenStore()
 	s = f.s.store
-	check(3, 5)
+	check(3, 5, false)
 	sj, err := s.takeSuspended(7, true)
 	if err != nil || sj == nil || sj.Attempts[0].Attempt.Purpose != "ordinary" {
 		t.Fatalf("adopt = %+v, %v", sj, err)
 	}
-	check(3, 5)
+	check(3, 5, false)
 	a.Cost = 7
 	limits.RescopeAt.Ordinary = 100
 	if err := s.grantRunning(7, a, limits, true); err != nil {
 		t.Fatal(err)
 	}
-	check(7, 5)
+	check(7, 10, true)
 	a.Outcome = outcomeDone
 	for range 2 {
 		if _, err := s.completeAttempt(7, a); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check(7, 5)
+	check(7, 10, true)
 	b := Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
 	if err := s.grantRunning(7, b, limits, true); err != nil {
 		t.Fatal(err)
 	}
-	check(9, 5)
+	check(9, 10, true)
 	f.reopenStore()
-	check(9, 5)
+	check(9, 10, true)
 	got := f.document().Ledger.Attempts[1]
 	if got.Outcome != outcomeAbandoned || !got.CostIncomplete || got.Cost != 2 || got.Purpose != "ordinary" {
 		t.Fatalf("abandoned checkpoint = %+v", got)
 	}
 }
 
-// Reject binding a ceiling again when price, plan, risk or split credit changes.
-// The cap is selected from the current risk, and the lower line never denies
-// the next grant at this accounting boundary.
+// A legacy binding can rise on the first risk mark. Price, ordinary settings,
+// deferral and replan leave the allowance intact. The current risk still
+// selects the cap enforced at the grant boundary.
 func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Limits = spendLimits()
@@ -91,7 +91,6 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	if err != nil || o.spend.outcome != issues.AtCap || o.spend.total != 21 || o.spend.ceiling != 5 {
 		t.Fatalf("legacy spend = %+v, %v", o.spend, err)
 	}
-	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
 	f.s.config().Limits.RescopeAt.Ordinary = 100
 	f.s.config().Limits.RescopeAt.Risky = 200
 	f.seed(func(d *issueDocument) {
@@ -99,7 +98,12 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	})
 	f.reopenStore()
 	o, err = f.s.observe(context.Background(), 7)
-	if err != nil || o.spend.outcome != issues.AtCeiling || o.spend.cap != 40 || o.spend.ceiling != 5 || o.spend.total != 21 {
+	if err != nil || o.spend.outcome != issues.AtCap || o.spend.total != 21 || o.spend.ceiling != 5 {
+		t.Fatalf("legacy spend after settings change and replan = %+v, %v", o.spend, err)
+	}
+	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
+	o, err = f.s.observe(context.Background(), 7)
+	if err != nil || o.spend.outcome != issues.BelowLimits || o.spend.cap != 40 || o.spend.ceiling != 200 || o.spend.total != 21 {
 		t.Fatalf("changed risk spend = %+v, %v", o.spend, err)
 	}
 	if err := f.s.store.grantRunning(7, Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
@@ -137,15 +141,91 @@ func TestIssueSpendHeadRiskMark(t *testing.T) {
 	f, _ := reviewFixture(t, &scriptedReviewer{}, false, "")
 	f.s.config().Limits.RescopeAt = issues.DefaultIssueLimits().RescopeAt
 	f.s.config().Limits.SpendCap = issues.DefaultIssueLimits().SpendCap
-	f.record(doneRow(config.RoleImplementer, withCost(21)))
+	f.record(doneRow(config.RoleImplementer, withCost(7)))
 	o, err := f.s.observe(t.Context(), 7)
-	if err != nil || o.spend.outcome != issues.AtCap {
+	if err != nil || o.spend.outcome != issues.AtCeiling || o.spend.ceiling != 5 {
 		t.Fatalf("ordinary head spend = %+v, %v", o.spend, err)
 	}
 	f.s.config().Risk.Paths = []string{"a.go"}
 	o, err = f.s.observe(t.Context(), 7)
-	if err != nil || !o.risk.risky() || o.spend.outcome != issues.AtCeiling || o.spend.ceiling != 5 || o.spend.cap != 40 {
+	if err != nil || !o.risk.risky() || o.spend.outcome != issues.BelowLimits || o.spend.ceiling != 10 || o.spend.cap != 40 {
 		t.Fatalf("risky head spend = %+v, risk %+v, %v", o.spend, o.risk, err)
+	}
+	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 10 {
+		t.Fatalf("risky head stored ceiling = %+v", ceiling)
+	}
+}
+
+// Reject deriving the ceiling from the live risk mark or rebinding it on
+// subsequent marks. Observation must checkpoint the raise before a grant.
+func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
+	f, h := replanFixture(t, []string{planResult(t)})
+	cfg := f.s.config()
+	cfg.Limits = spendLimits()
+	cfg.Limits.AttemptTimeout.Duration = time.Minute
+	cfg.Risk.Label = "risk"
+	cfg.Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
+
+	a := Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary", Cost: 7}
+	if err := f.s.store.grantRunning(7, a, cfg.Limits, false); err != nil {
+		t.Fatal(err)
+	}
+	a.Outcome = outcomeAbandoned
+	if _, err := f.s.store.completeAttempt(7, a); err != nil {
+		t.Fatal(err)
+	}
+	check := func(total, ceiling float64, risky bool, outcome issues.SpendOutcome) {
+		t.Helper()
+		o, err := f.s.observe(t.Context(), 7)
+		if err != nil || o.spend.total != total || o.spend.ceiling != ceiling || o.spend.risky != risky || o.spend.outcome != outcome {
+			t.Fatalf("spend = %+v, %v, want total %v, ceiling %v, risky %t, outcome %v", o.spend, err, total, ceiling, risky, outcome)
+		}
+	}
+	markRisk := func() {
+		f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
+	}
+	check(7, 5, false, issues.AtCeiling)
+	markRisk()
+	check(7, 10, true, issues.BelowLimits)
+	f.reopenStore()
+	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 10 {
+		t.Fatalf("ceiling after restart before grant = %+v", ceiling)
+	}
+	f.replanStep(actPlan)
+	if len(h.specs) != 1 {
+		t.Fatalf("ordinary grants after risk mark = %d, want 1", len(h.specs))
+	}
+	check(10, 10, true, issues.AtCeiling)
+	f.removeLabel("risk")
+	check(10, 10, false, issues.AtCeiling)
+	cfg.Limits.RescopeAt.Risky = 15
+	markRisk()
+	check(10, 10, true, issues.AtCeiling)
+	f.removeLabel("risk")
+	f.seed(func(d *issueDocument) {
+		d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(roleKindling, outcomeReplanned))
+	})
+	markRisk()
+	check(10, 10, true, issues.AtCeiling)
+	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 10 {
+		t.Fatalf("ceiling after repeated risk marks and replan = %+v", ceiling)
+	}
+}
+
+// Even a risky setting below the bound ordinary ceiling uses up the raise.
+func TestIssueSpendRiskMarkCannotLowerCeiling(t *testing.T) {
+	f := newFixture(t)
+	limits := spendLimits()
+	a := Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary"}
+	if err := f.s.store.grantRunning(7, a, limits, false); err != nil {
+		t.Fatal(err)
+	}
+	limits.RescopeAt.Risky = 4
+	if err := f.s.store.grantRunning(7, a, limits, true); err != nil {
+		t.Fatal(err)
+	}
+	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 5 {
+		t.Fatalf("ceiling after mark with lower risky setting = %+v", ceiling)
 	}
 }
 

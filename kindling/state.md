@@ -35,11 +35,13 @@ Kindling commits each write in one transaction, including settlement of all inte
 
 Existing issue documents retain their recorded roles and outcomes. The ledger reads a planner recorded as the architect, a designer recorded as the implementer, and the retired stuck hold. Older usage records retain their recorded spend and session baseline.
 
-Store format 5 protects the grant purpose and the fixed ceiling from older
+Store format 5 protects the grant purpose and the recorded ceiling from older
 writers. Upgrading preserves the existing documents. The first grant binds
 the ceiling dollars and risk class in the same write as its running record.
-An existing allowance without a ceiling binds it on observation. Release
-clears that binding. The outer cap is selected from the current risk class.
+An existing allowance without a ceiling binds it on observation. The first
+risk mark on an ordinary allowance records the risky class and raises the
+ceiling if the configured risky value is higher. Release clears that binding.
+The outer cap is selected from the current risk class.
 
 The store belongs to one repository. A second machine with its own store would work the same issues with fresh allowances, so moving Kindling to another machine means moving the store. `run` refuses a repository or format mismatch. After a repository rename, stop Kindling and use `sqlite3` on `kindling.db` to update `store.repository` to the new owner and repository name. Update the repository configuration to match before restarting.
 

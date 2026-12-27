@@ -86,7 +86,7 @@ group_overlap_percent = 10
 revisit_percent = 150
 
 [limits]
-rescope_at = { ordinary = 5, risky = 10 } # fixed issue ceiling at first grant, in dollars
+rescope_at = { ordinary = 5, risky = 10 } # issue ceiling in dollars, bound at first grant and raised at most once on a risk mark
 spend_cap = { ordinary = 20, risky = 40 } # outer cap since release, by current risk class
 rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # base author or planner allowance between releases

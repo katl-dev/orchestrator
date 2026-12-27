@@ -54,21 +54,32 @@ func (d issueDocument) admitsAttempt(started time.Time, limits config.Limits, ri
 		d.spend(limits, risky).outcome != issues.AtCap
 }
 
+// bindCeiling records the initial allowance or its one transition to risky.
+// Once recorded, the risky class makes repeated marks a no-op.
 func (d *issueDocument) bindCeiling(limits config.Limits, risky bool) bool {
-	if d.Ledger.Ceiling != nil {
-		return false
+	ceiling := d.Ledger.Ceiling
+	if ceiling == nil {
+		d.Ledger.Ceiling = &issueCeiling{Dollars: dollarsForRisk(limits.RescopeAt, risky), Risky: risky}
+		return true
 	}
-	d.Ledger.Ceiling = &issueCeiling{Dollars: dollarsForRisk(limits.RescopeAt, risky), Risky: risky}
-	return true
+	if risky && !ceiling.Risky {
+		ceiling.Dollars = max(ceiling.Dollars, limits.RescopeAt.Risky)
+		ceiling.Risky = true
+		return true
+	}
+	return false
 }
 
 // An existing unbound ledger gets its ceiling on the first observation. An
 // empty allowance is bound only when the first grant is checkpointed.
+// The first risk mark is persisted before deriving the next action.
 func (s *issueStore) observeSpend(n int, doc issueDocument, limits config.Limits, risky bool) (issueSpend, error) {
-	if doc.Ledger.Ceiling == nil && (len(doc.Running) > 0 || doc.Suspended != nil ||
+	ceiling := doc.Ledger.Ceiling
+	legacy := ceiling == nil && (len(doc.Running) > 0 || doc.Suspended != nil ||
 		slices.ContainsFunc(doc.Ledger.sinceRelease(), func(a Attempt) bool {
 			return a.Role != roleKindling && !a.failedPreparation()
-		})) {
+		}))
+	if legacy || (ceiling != nil && risky && !ceiling.Risky) {
 		_, err := s.update(n, func(d *issueDocument) bool {
 			changed := d.bindCeiling(limits, risky)
 			doc = *d
