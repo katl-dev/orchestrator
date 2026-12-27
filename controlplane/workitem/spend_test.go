@@ -17,10 +17,12 @@ import (
 )
 
 type spendIssueSource struct {
-	issueSource // Only cached issue reads are needed.
+	issueSource // Only cached issue and pull request reads are needed.
 	snapshot    github.Issue
 	err         error
 	knownErr    error
+	pr          github.PR
+	prErr       error
 }
 
 func (s spendIssueSource) Issue(context.Context, int) (github.Issue, error) {
@@ -29,6 +31,13 @@ func (s spendIssueSource) Issue(context.Context, int) (github.Issue, error) {
 
 func (s spendIssueSource) KnownIssue(context.Context, int) (github.Issue, error) {
 	return s.snapshot, s.knownErr
+}
+
+func (s spendIssueSource) PR(_ context.Context, number int) (github.PR, error) {
+	if number != s.pr.Number {
+		return github.PR{}, errors.New("unexpected pull request read")
+	}
+	return s.pr, s.prErr
 }
 
 func writeSpendItem(t *testing.T, store *controlplane.Store, item itemRecord) {
@@ -50,6 +59,7 @@ func TestSpendCap(t *testing.T) {
 	// Reject caps for finished work and individual reads of evicted closed
 	// issues, while permitting caps again when a reopen is observed.
 	readErr := errors.New("issue unavailable")
+	prReadErr := errors.New("pull request unavailable")
 	unexpectedRead := errors.New("unexpected issue read")
 	marked := Plan{Generation: 1, Risk: []PlanRisk{{Category: "security", Reason: "parses registry input"}}}
 	cleared := Plan{Generation: 2, Risk: []PlanRisk{}}
@@ -58,6 +68,10 @@ func TestSpendCap(t *testing.T) {
 		noTarget       bool
 		noItem         bool
 		labels         map[string]github.Attribution
+		noRiskLabel    bool
+		pr             github.PR
+		prErr          error
+		pathsRisky     bool
 		plans          []Plan
 		state          string
 		closedObserved bool
@@ -71,6 +85,10 @@ func TestSpendCap(t *testing.T) {
 		{name: "no WorkItem", noItem: true},
 		{name: "ordinary", want: 3, ok: true},
 		{name: "risk label", labels: map[string]github.Attribution{"RISK/CHANGE": {}}, want: 9, ok: true},
+		{name: "path mark without risk label configured", noRiskLabel: true, pr: github.PR{Number: 42}, prErr: prReadErr, pathsRisky: true, want: 9, ok: true},
+		{name: "pull request label", pr: github.PR{Number: 42, Labels: []string{"RISK/CHANGE"}}, want: 9, ok: true},
+		{name: "missing pull request", pr: github.PR{Number: 42}, prErr: github.ErrNotFound, want: 3, ok: true},
+		{name: "failed pull request read", pr: github.PR{Number: 42}, prErr: prReadErr, wantErr: prReadErr},
 		{name: "risky plan", plans: []Plan{marked}, want: 9, ok: true},
 		{name: "latest plan clears mark", plans: []Plan{cleared, marked}, want: 3, ok: true},
 		{name: "missing issue", issueErr: github.ErrNotFound},
@@ -87,13 +105,22 @@ func TestSpendCap(t *testing.T) {
 			if tc.noTarget {
 				store = fixtureStore(t)
 			} else {
-				store = setup(t, "[work.spend_cap]", "ordinary = 3", "risky = 9", "[risk]", `label = "risk/change"`).store
+				label := `label = "risk/change"`
+				if tc.noRiskLabel {
+					label = ""
+				}
+				store = setup(t, "[work.spend_cap]", "ordinary = 3", "risky = 9", "[risk]", label).store
 			}
 			if !tc.noItem {
-				writeSpendItem(t, store, itemRecord{Issue: number, Plans: tc.plans, ClosedObserved: tc.closedObserved})
+				item := itemRecord{Issue: number, Plans: tc.plans, ClosedObserved: tc.closedObserved}
+				if tc.pr.Number != 0 {
+					item.HeadRisk = &headRisk{PR: tc.pr.Number, Paths: tc.pathsRisky}
+				}
+				writeSpendItem(t, store, item)
 			}
 			source := spendIssueSource{
 				snapshot: github.Issue{State: tc.state, Labels: tc.labels}, err: tc.issueErr, knownErr: tc.knownErr,
+				pr: tc.pr, prErr: tc.prErr,
 			}
 			// A completed item must avoid an individual lookup after cache
 			// eviction, while an item with no observed closure can fetch.

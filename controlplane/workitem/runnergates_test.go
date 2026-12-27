@@ -307,7 +307,7 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 			f := setupRunnerGate(t, runnerGatePaths+ciConfig, "shell", "shell")
 			approve := func(generation int64, head string) {
 				t.Helper()
-				if err := RecordReview(t.Context(), f.store, issueNumber, generation, head, review.Approve); err != nil {
+				if err := RecordReview(t.Context(), f.store, issueNumber, Review{Generation: generation, Head: head, Verdict: review.Approve}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -386,7 +386,7 @@ func TestRunnerGateResultSurvivesBaseMove(t *testing.T) {
 			})
 			approve := func(generation int64, head string) {
 				t.Helper()
-				if err := RecordReview(t.Context(), f.store, issueNumber, generation, head, review.Approve); err != nil {
+				if err := RecordReview(t.Context(), f.store, issueNumber, Review{Generation: generation, Head: head, Verdict: review.Approve}); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -155,11 +155,7 @@ func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg
 		}
 		if gate.Paths != nil {
 			if !readPaths {
-				base := f.PR.BaseOID
-				if base == "" {
-					base = f.PR.Base
-				}
-				diff, err := r.repo.ChangedPaths(ctx, base, f.PR.Head)
+				diff, err := r.repo.ChangedPaths(ctx, f.PR.comparisonBase(), f.PR.Head)
 				if err != nil {
 					return nil, fmt.Errorf("resolve gates for pull request #%d: %w", f.PR.Number, err)
 				}

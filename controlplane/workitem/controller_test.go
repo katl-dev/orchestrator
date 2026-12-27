@@ -717,7 +717,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 	f.phase(WaitChecks)
 	f.noGrant()
 	for range 2 {
-		if err := RecordReview(ctx, f.store, issueNumber, 3, "delivered", review.Approve); err != nil {
+		if err := RecordReview(ctx, f.store, issueNumber, Review{Generation: 3, Head: "delivered", Verdict: review.Approve, Risky: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1001,7 +1001,7 @@ func TestWorkItemFixBriefKeepsPlan(t *testing.T) {
 		}
 	}
 	f.repo.prs = []github.PR{{Number: 42, HeadOID: "delivered", State: "OPEN", Author: github.Actor{ID: botAccount}}}
-	if err := RecordReview(ctx, f.store, issueNumber, 3, "delivered", review.Changes); err != nil {
+	if err := RecordReview(ctx, f.store, issueNumber, Review{Generation: 3, Head: "delivered", Verdict: review.Changes}); err != nil {
 		t.Fatal(err)
 	}
 	f.pass()
@@ -1337,7 +1337,7 @@ func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 				pr.Labels = []string{issues.ActionNeededLabel}
 			}
 			f.repo.prs = []github.PR{pr}
-			if err := RecordReview(t.Context(), f.store, issueNumber, 1, pr.HeadOID, review.Approve); err != nil {
+			if err := RecordReview(t.Context(), f.store, issueNumber, Review{Generation: 1, Head: pr.HeadOID, Verdict: review.Approve}); err != nil {
 				t.Fatal(err)
 			}
 			cfg, _, _ := f.store.Target()

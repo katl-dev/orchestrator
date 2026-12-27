@@ -173,6 +173,7 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if err != nil {
 		return 0, err
 	}
+	item.HeadRisk = facts.headRisk
 	labelErr = r.writePriorityLabels(ctx, facts)
 	if err := r.recoverJourneySpec(ctx, key, &row, &item, facts.Attempts); err != nil {
 		return 0, err
@@ -245,7 +246,7 @@ func readyHead(f Facts) (int, string) {
 }
 
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
-	f := Facts{Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds}
+	f := Facts{Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds, headRisk: item.HeadRisk}
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err
@@ -339,7 +340,6 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.Spike = labelFacts.Kind == "spike"
-	f.Risky = hasRiskLabel(snapshot, cfg.Risk.Label)
 	if f.IssueClosed {
 		if f.PR != nil && f.PR.Merged {
 			// A merged PR may still need the label for release tooling.
@@ -347,6 +347,14 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			err = r.readSteering(ctx, item.Issue, &f)
 		}
 		return f, err
+	}
+	f.headRisk, err = r.observeHeadRisk(ctx, item.HeadRisk, f.PR, cfg.Risk.Paths)
+	if err != nil {
+		return Facts{}, err
+	}
+	f.risk = riskMarks{
+		Paths: f.PR != nil && f.headRisk != nil && f.headRisk.Head == f.PR.Head && f.headRisk.Paths,
+		Label: hasRiskLabel(snapshot, pr.Labels, cfg.Risk.Label),
 	}
 	open := r.issues.OpenIssues()
 	if !slices.ContainsFunc(open, func(issue github.Issue) bool { return issue.Number == item.Issue }) {

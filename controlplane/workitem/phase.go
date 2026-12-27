@@ -54,6 +54,13 @@ type PRFact struct {
 	UserFacing          bool
 }
 
+func (pr PRFact) comparisonBase() string {
+	if pr.BaseOID != "" {
+		return pr.BaseOID
+	}
+	return pr.Base
+}
+
 type Replan struct {
 	Active, PlanRecorded, Delivered bool
 	PlanGeneration                  int64
@@ -81,12 +88,14 @@ type Facts struct {
 	activeStopHolds          []string
 	lastRelease              time.Time
 	journeyRequestGeneration int64
+	risk                     riskMarks
+	headRisk                 *headRisk
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	Replan                                     Replan
 	Queued                                     bool
 	Removal                                    Removal
-	DesignerDrafted, Risky                     bool
+	DesignerDrafted                            bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
 	NitHead                                    bool
 	NitsSettled                                bool
@@ -153,11 +162,16 @@ func Compute(f Facts) (Phase, int) {
 		return WaitChecks, 17
 	case currentPlan:
 		return ToImplement, 18
-	case f.Risky:
+	case f.risky():
 		return ToPlan, 18
 	default:
 		return Ready, 18
 	}
+}
+
+func (f Facts) risky() bool {
+	// Historical facts may have an earlier plan in force.
+	return f.risk.risky(f.Plans)
 }
 
 func (f Facts) planCycle() (current bool, cycle int64) {
@@ -205,13 +219,14 @@ func (f Facts) verdictReview() Review {
 			current = r
 		}
 	}
-	if current.Generation != 0 {
-		return current
+	// A direct review supersedes a carried one even if its class no longer covers the head.
+	if current.Generation == 0 && f.CarriedReview != nil {
+		current = *f.CarriedReview
 	}
-	if f.CarriedReview != nil {
-		return *f.CarriedReview
+	if current.Risky != f.risky() {
+		return Review{}
 	}
-	return Review{}
+	return current
 }
 
 func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, planGeneration int64) (count int, last Review) {
