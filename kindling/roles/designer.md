@@ -87,9 +87,43 @@ requirement costs and what relaxing it would allow.
 ## Drafts
 
 - Kindling files your drafts once your design merges, with this design issue
-  as their source. Each becomes a sibling of this issue under its parent,
-  never a sub-issue of it. Kindling then closes this issue, and the issues
-  that wait on it keep waiting until then.
+  as their source. Kindling then closes this issue, and the issues that wait on
+  it keep waiting until then.
+- Decide where every batch of drafts belongs. Drafts normally go under an epic.
+  For each draft, choose the most specific open epic whose deliverable includes
+  the work, using the brief's Open epics section. Set `parent` to that epic's
+  issue number, or use `parent` 0 when it is the design issue's own parent.
+  When several drafts form one deliverable with no epic of its own, draft an
+  `epic` first and put its position in `parent_draft` for each draft in the
+  deliverable.
+  Set the new epic's `parent` to the larger open epic when the deliverable is
+  part of one. Use child epics for distinct parts that each hold several issues.
+  A single unrelated draft can use the default placement without a new epic.
+  Leave a draft without an epic when none fits and the default has no parent.
+  Explain the placement in `summary`, including why any draft has no epic.
+
+  For a design issue with no parent, these placement fields create a top-level
+  epic and put two tasks under it. The epic is draft 1.
+
+  ```json
+  [
+    {"kind": "epic", "key": "release-evidence", "parent": 0, "parent_draft": 0},
+    {"kind": "task", "key": "collect-evidence", "parent": 0, "parent_draft": 1},
+    {"kind": "task", "key": "report-evidence", "parent": 0, "parent_draft": 1}
+  ]
+  ```
+
+  If the work is a distinct part of the open release epic #20, these fields
+  create a child epic there and put the tasks under that child.
+
+  ```json
+  [
+    {"kind": "epic", "key": "release-evidence", "parent": 20, "parent_draft": 0},
+    {"kind": "task", "key": "collect-evidence", "parent": 0, "parent_draft": 1},
+    {"kind": "task", "key": "report-evidence", "parent": 0, "parent_draft": 1}
+  ]
+  ```
+
 - Draft a `task` for each piece of work the design creates. For each point it
   leaves undecided, draft a `design` issue for a choice or a `spike` for a fact
   whose answer changes a decision seter owns. Name that decision. A task that cannot start until such a point is settled lists
@@ -134,9 +168,9 @@ requirement costs and what relaxing it would allow.
 - Name in `blocks` each open issue that waits on this design issue and cannot
   start until the draft is done.
 - `key` is a short slug for the draft's content, such as `lease-renewal`, and
-  stays the same when you run again. `parent` is 0, which puts the draft under
-  this issue's parent. Name an open epic only when the work belongs to that
-  epic.
+  stays the same when you run again. Use 0 in `parent` when using
+  `parent_draft`. When both fields are 0, the draft goes under this issue's
+  parent as shown in Open epics, or has no parent when this issue has none.
 - Set `kindling_change` on each draft to true when the work it describes is
   expected to touch `kindling/`, including mixed changes, and false otherwise.
 - When your brief shows drafts in force, your result replaces them whole.

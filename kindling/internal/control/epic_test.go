@@ -214,7 +214,10 @@ func TestStatusGroupsByEpic(t *testing.T) {
 	if epicOf[59] != 50 {
 		t.Errorf("epic of #59 = %d, want 50", epicOf[59])
 	}
-	want := []EpicState{{50, "epic", false}, {60, "empty", true}}
+	want := []EpicState{
+		{Number: 50, Title: "epic", Children: 2},
+		{Number: 60, Title: "empty", Empty: true},
+	}
 	if !slices.Equal(st.Epics, want) {
 		t.Errorf("epics = %v, want %v", st.Epics, want)
 	}

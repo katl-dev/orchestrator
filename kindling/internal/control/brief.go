@@ -95,6 +95,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			return "", err
 		}
 	}
+	if o.design() {
+		s.writeOpenEpics(&b, o.issue)
+	}
 	if marker := s.config().Architecture.Marker; marker != "" && !o.design() {
 		fmt.Fprintf(&b, "\nThe configured duplication marker is %q.\n", marker)
 	}
@@ -130,6 +133,43 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
+}
+
+func (s *Kindling) writeOpenEpics(b *strings.Builder, issue github.Issue) {
+	s.mu.Lock()
+	epics := slices.Clone(s.epics)
+	s.mu.Unlock()
+
+	b.WriteString("\n## Open epics\n\n")
+	if len(epics) == 0 {
+		b.WriteString("There are no open epics.\n")
+	}
+	parent := s.gh.ParentOf(issue)
+	var parentTitle string
+	// Resync records the admitted epics in issue-number order.
+	for _, epic := range epics {
+		title := stripMarkers(epic.Title)
+		fmt.Fprintf(b, "- #%d %s: ", epic.Number, title)
+		if epic.Parent == 0 {
+			b.WriteString("top level")
+		} else {
+			fmt.Fprintf(b, "parent epic #%d", epic.Parent)
+		}
+		fmt.Fprintf(b, ", %d direct children (open and closed)\n", epic.Children)
+		if epic.Number == parent {
+			parentTitle = title
+		}
+	}
+	b.WriteByte('\n')
+	if parent == 0 {
+		b.WriteString("This issue has no parent.\n")
+		return
+	}
+	fmt.Fprintf(b, "This issue's parent is #%d", parent)
+	if parentTitle != "" {
+		fmt.Fprintf(b, " %s", parentTitle)
+	}
+	b.WriteString(".\n")
 }
 
 func writeCompletedPrerequisites(b *strings.Builder, o observed) {

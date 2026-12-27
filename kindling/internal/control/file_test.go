@@ -170,6 +170,42 @@ func TestFiledUnderNamedParent(t *testing.T) {
 	}
 }
 
+// A parentless design can group its tasks. Using the source's parent for
+// ParentDraft would leave both tasks unparented.
+func TestFileEpicDraftAndItsTasks(t *testing.T) {
+	for name, parent := range map[string]int{"top level": 0, "child epic": 20} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t, "kind/design")
+			f.addEpic(20)
+			epic := draft{
+				Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: parent,
+				Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for."),
+			}
+			first, second := leaseDraft(), tableDraft()
+			first.ParentDraft, second.ParentDraft = 1, 1
+
+			got := f.mustFile(epic, first, second)
+			state := f.state()
+			again := f.mustFile(epic, first, second)
+			replayed := f.state()
+
+			for k, wantParent := range []int{parent, got[0].Issue.Number, got[0].Issue.Number} {
+				n := got[k].Issue.Number
+				before, after := f.s.gh.ParentOf(state.view(n)), f.s.gh.ParentOf(replayed.view(n))
+				if before != wantParent || after != wantParent {
+					t.Errorf("parent of #%d before and after repeat = %d, %d, want %d", n, before, after, wantParent)
+				}
+				if other := again[k].Issue.Number; other != n {
+					t.Errorf("repeated draft %d stands for #%d, want #%d", k+1, other, n)
+				}
+			}
+			if before, after := len(state.all()), len(replayed.all()); after != before {
+				t.Errorf("issue count after repeat = %d, want %d", after, before)
+			}
+		})
+	}
+}
+
 // A draft that names no parent goes under the source's parent, and has none when
 // the source has none.
 func TestFiledUnderSourceParent(t *testing.T) {

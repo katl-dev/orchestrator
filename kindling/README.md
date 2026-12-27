@@ -363,7 +363,7 @@ for that exact head to settle the attempt.
 
 After the pull request merges, Kindling follows the merged head through any
 recorded rewrites to the designer attempt that wrote the change. It files that
-attempt's drafts as siblings of the design issue under its parent, reads every
+attempt's drafts under the parents resolved by [Filing](#filing), reads every
 parent and link back, posts a closing comment and then closes the design issue,
 so the issues waiting on it start once the work exists. A filing refusal, an
 unrecorded author, or a missing draft record makes the issue Action needed. A
@@ -1098,8 +1098,18 @@ match shows as that comment on an issue the source now waits for. Issues under
 the draft's parent are compared first, and an epic is compared only with epics.
 
 A draft may name an open epic, or an earlier epic draft, as its parent. One that
-names none becomes a sub-issue of the parent of the issue being closed (the source for a design and triage, the issue the pull request closes for follow-ups) when it has one, and is never compared with that issue. An
-epic is filed with the issue type Epic. A filed issue that someone moved to
+names none becomes a sub-issue of the parent of the issue being closed (the
+source for a design and triage, the issue the pull request closes for
+follow-ups) when it has one, and is never compared with that issue.
+
+The designer's brief lists the open epics admitted at the last resync,
+with their parents and counts of open and closed direct children. It also
+names the design issue's parent if it has one. The designer normally places
+drafts under an existing, new or child epic and explains its choices in the
+result summary. An epic is optional for a batch, and drafts with neither
+parent field set use the default placement above.
+
+An epic is filed with the issue type Epic. A filed issue that someone moved to
 another parent keeps it. Drafts are filed in order, then linked as blocked by what
 they wait on; no link is removed, and a link that would close a cycle makes the
 source Action needed. Every parent and link is read back before the batch counts
