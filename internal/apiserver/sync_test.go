@@ -51,7 +51,9 @@ func TestEncodeLeaseKindFields(t *testing.T) {
 		inputs       controlplane.KindInputs
 	}{
 		{apitransport.KindGate, "run_gate gate_base", controlplane.GateLease{Gate: gate, Base: "base"}},
-		{apitransport.KindRebase, "role rebase_onto check flakes", controlplane.RebaseInputs{Onto: "onto"}},
+		{apitransport.KindRebase, "role rebase_onto rebase_turns check flakes", controlplane.RebaseInputs{
+			Onto: "onto", Turns: []controlplane.TurnGrant{{Role: "resolver", Profile: "test/m/default"}},
+		}},
 		{apitransport.KindRole, "role profile brief resume_session resume_brief reviewed_head fix context focused check flakes round_limit gates journey_build journey_setup journey_up journey_clean journey_timeout_millis world_hold_millis files result_context journey_requires", controlplane.RoleInputs{}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {

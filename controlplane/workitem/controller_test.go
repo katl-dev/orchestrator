@@ -1456,3 +1456,47 @@ func TestNextRoleIgnoresRebases(t *testing.T) {
 		t.Fatalf("a rebase between model failures selected %q, want debugger", got)
 	}
 }
+
+// An expired rebase with reported usage must not provide a second model
+// failure that advances a work item to the debugger.
+func TestNextRoleIgnoresRecordedRebaseTurns(t *testing.T) {
+	store := fixtureStore(t)
+	ctx := t.Context()
+	failed, err := store.GrantAttempt(ctx, controlplane.Grant{WorkItem: "7", Role: implementer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, apply, err := store.EndAttempt(ctx, failed.ID, controlplane.AttemptResult{Outcome: measures.OutcomeFailed}); err != nil || !apply {
+		t.Fatalf("end implementer attempt = %t (%v)", apply, err)
+	}
+	if applied, err := store.SettleApplied(ctx, failed.ID); err != nil || !applied {
+		t.Fatalf("settle implementer attempt = %t (%v)", applied, err)
+	}
+	rebase, err := store.GrantAttempt(ctx, controlplane.Grant{
+		WorkItem: "7", Runner: "worker", Role: controlplane.RebaseRole,
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "base", Turns: []controlplane.TurnGrant{
+			{Role: "resolver", Profile: "test/m/default"},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.RecordTurnUsage(ctx, "worker", rebase.ID, rebase.Generation, controlplane.TurnUsage{
+		Role: "resolver", Usage: controlplane.UsageSnapshot{
+			Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 100}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if expired, err := store.ExpireAttempt(ctx, rebase.ID); err != nil || !expired {
+		t.Fatalf("expire rebase = %t (%v)", expired, err)
+	}
+	attempts, err := store.WorkItemAttempts(ctx, "7")
+	if err != nil || len(attempts) != 2 || attempts[1].ID != rebase.ID || len(attempts[1].Turns) != 1 {
+		t.Fatalf("work item attempts = %+v (%v)", attempts, err)
+	}
+	if got := nextRole(ToImplement, Facts{Attempts: attempts}); got != implementer {
+		t.Fatalf("selected %q after one failed implementer and an expired rebase, want implementer", got)
+	}
+}

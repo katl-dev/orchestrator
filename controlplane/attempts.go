@@ -88,6 +88,14 @@ type AttemptRecord struct {
 	EnvironmentError string        `json:"environment_error,omitempty"`
 	GateResult       *GateResult   `json:"gate_result,omitempty"`
 	RebaseResult     *RebaseResult `json:"rebase_result,omitempty"`
+	Turns            []TurnRecord  `json:"turns,omitempty"`
+}
+
+// TurnRecord holds a rebase turn's own grant and latest accepted usage.
+type TurnRecord struct {
+	TurnGrant
+	UsageSnapshot
+	Final bool `json:"usage_final"`
 }
 
 // AttemptResult is the final report from a runner.
@@ -270,6 +278,32 @@ func (r AttemptRecord) Measure() measures.Attempt {
 	}
 }
 
+// SpendRecords returns ledger views for the attempt and for each reported turn.
+// The turn views carry the parent attribution and lifecycle without counting as leases.
+func (r AttemptRecord) SpendRecords() []AttemptRecord {
+	if len(r.Turns) == 0 {
+		return []AttemptRecord{r}
+	}
+	records := make([]AttemptRecord, 1, 1+len(r.Turns))
+	records[0] = r
+	for _, turn := range r.Turns {
+		records = append(records, turn.spendRecord(r))
+	}
+	return records
+}
+
+func (t TurnRecord) spendRecord(parent AttemptRecord) AttemptRecord {
+	parent.ID += "/" + t.Role
+	parent.Inputs = LeaseInputs{RoleInputs{}}
+	parent.Role, parent.Profile, parent.Rates = t.Role, t.Profile, t.Rates
+	parent.Usage, parent.UsageSequence, parent.UsageFinal = t.Usage, t.Sequence, t.Final
+	parent.Compactions, parent.CompactionsObserved = t.Compactions, t.CompactionsObserved
+	parent.Loads, parent.LoadsObserved = t.Loads, t.LoadsObserved
+	parent.WritesBranch = false
+	parent.Turns, parent.RebaseResult = nil, nil
+	return parent
+}
+
 func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error) {
 	records, err := s.Attempts(ctx)
 	if err != nil {
@@ -277,8 +311,10 @@ func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error)
 	}
 	var attempts []measures.Attempt
 	for _, record := range records {
-		if leaseKinds[record.Kind()].measured {
-			attempts = append(attempts, record.Measure())
+		for _, view := range record.SpendRecords() {
+			if leaseKinds[view.Kind()].measured {
+				attempts = append(attempts, view.Measure())
+			}
 		}
 	}
 	return attempts, nil

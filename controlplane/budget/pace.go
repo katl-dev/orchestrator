@@ -167,9 +167,11 @@ func fleetLevel(pools map[string]poolPace, margin float64) Level {
 func poolAttempts(pool agent.Pool, records []controlplane.AttemptRecord) []measures.Attempt {
 	var attempts []measures.Attempt
 	for _, record := range records {
-		profile, err := agent.ParseProfile(record.Profile)
-		if err == nil && profile.Harness == pool.Harness {
-			attempts = append(attempts, record.Measure())
+		for _, view := range record.SpendRecords() {
+			profile, err := agent.ParseProfile(view.Profile)
+			if err == nil && profile.Harness == pool.Harness {
+				attempts = append(attempts, view.Measure())
+			}
 		}
 	}
 	return attempts

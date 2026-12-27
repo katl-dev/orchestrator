@@ -25,6 +25,38 @@ const (
 	holdText     = "UNTRUSTED_HOLD"
 )
 
+// Reject losing resolver spend or attributing it to the enclosing rebase role.
+func TestRebaseTurnSpendByRole(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		WorkItem: "7", Runner: "worker", Role: controlplane.RebaseRole, Charged: []int{7},
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "base", Turns: []controlplane.TurnGrant{
+			{Role: "resolver", Profile: "test/m/default", Rates: map[string]agent.Price{"m": {Input: 2}}},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := controlplane.NewLeases(f.store, controlplane.LeaseConfig{})
+	if err := leases.RecordTurnUsage(ctx, "worker", attempt.ID, attempt.Generation, controlplane.TurnUsage{
+		Role: "resolver", Final: true, Usage: controlplane.UsageSnapshot{
+			Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 1_000_000}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := Build(ctx, f.store, nil, nil, attempt.Granted, attempt.Granted.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spend := record.sections[3].(*spendSection)
+	if spend.byRole["resolver"] != 2 || spend.byRole[controlplane.RebaseRole] != 0 ||
+		spend.byItem[7] == nil || spend.byItem[7].dollars != 2 {
+		t.Fatalf("washup spend: by role %v, by item %+v", spend.byRole, spend.byItem[7])
+	}
+}
+
 // This rejects a record that counts out-of-window activity or bills the whole
 // cost of a shared attempt to each charged issue.
 func TestWindowMilestonesAndTable(t *testing.T) {

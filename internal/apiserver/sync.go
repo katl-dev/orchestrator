@@ -48,10 +48,18 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 		report.FreeSlots[name] = int(count)
 	}
 	for _, attempt := range req.GetAttempts() {
-		report.Attempts = append(report.Attempts, controlplane.AttemptReport{
+		decoded := controlplane.AttemptReport{
 			ID: attempt.GetAttemptId(), Generation: attempt.GetGeneration(),
 			Result: decodeResult(attempt.GetResult()),
-		})
+		}
+		for _, turn := range attempt.GetTurns() {
+			if usage, valid := decodeUsage(turn.GetUsage()); valid {
+				decoded.Turns = append(decoded.Turns, controlplane.TurnUsage{
+					Role: turn.GetRole(), Usage: usage, Final: turn.GetFinal(),
+				})
+			}
+		}
+		report.Attempts = append(report.Attempts, decoded)
 	}
 	for _, push := range req.GetPushes() {
 		if decoded, ok := decodePush(push); ok {
@@ -221,7 +229,11 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	wire.Check = encodeCommand(lease.Check, false)
 	wire.Flakes = lease.Flakes
 	if kind == controlplane.KindRebase {
-		wire.RebaseOnto = lease.Inputs.(controlplane.RebaseInputs).Onto
+		rebase := lease.Inputs.(controlplane.RebaseInputs)
+		wire.RebaseOnto = rebase.Onto
+		for _, turn := range rebase.Turns {
+			wire.RebaseTurns = append(wire.RebaseTurns, &apiv1.RebaseTurn{Role: turn.Role, Profile: turn.Profile})
+		}
 		return wire
 	}
 	wire.Profile, wire.Brief = lease.Profile, lease.Brief

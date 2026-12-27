@@ -114,6 +114,17 @@ message AttemptReport {
   int64 generation = 2;
   // Once set, the runner resends the result until acknowledgement.
   AttemptResult result = 3;
+  // For each reported role, the runner repeats its latest snapshot in every
+  // sync until the attempt is acknowledged.
+  repeated TurnUsage turns = 4;
+}
+
+message TurnUsage {
+  string role = 1;
+  // Cumulative usage for this role over the whole rebase lease.
+  UsageSnapshot usage = 2;
+  // A final snapshot must have a higher sequence than the previous one.
+  bool final = 3;
 }
 
 message AttemptResult {
@@ -264,6 +275,13 @@ message Lease {
   string resume_brief = 37;
   // role, gate or rebase. Any other value, including empty, names no kind.
   string kind = 38;
+  // Model turns available on a rebase lease, at most one per role.
+  repeated RebaseTurn rebase_turns = 39;
+}
+
+message RebaseTurn {
+  string role = 1;
+  string profile = 2;
 }
 
 message JourneySetup {

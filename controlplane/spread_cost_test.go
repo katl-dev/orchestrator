@@ -123,6 +123,39 @@ func TestHistoricalMergeCosts(t *testing.T) {
 	}
 }
 
+// Reject omitting a charged turn, counting the parent lease as another attempt,
+// or requiring delivery check evidence for a rebase turn.
+func TestRebaseTurnMergeCost(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	ctx := t.Context()
+	record := grantAttempt(t, store, Grant{
+		WorkItem: "7", Runner: "worker", Role: RebaseRole, Charged: []int{7},
+		Branch: "work", WritesBranch: true,
+		Inputs: LeaseInputs{RebaseInputs{Onto: "base", Turns: []TurnGrant{
+			{Role: "fixer", Profile: "test/m/default", Rates: map[string]agent.Price{"m": {Input: 2}}},
+		}}},
+	})
+	leases := NewLeases(store, LeaseConfig{})
+	if err := leases.RecordTurnUsage(ctx, "worker", record.ID, record.Generation, TurnUsage{
+		Role: "fixer", Final: true, Usage: UsageSnapshot{
+			Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 1_000_000}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, apply, err := store.EndAttempt(ctx, record.ID, AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !apply {
+		t.Fatalf("end rebase = %t (%v)", apply, err)
+	}
+	costs, err := store.MergeCosts(ctx, []measures.MergedPR{
+		{Issue: 7, Number: 70, Merged: record.Granted.Add(time.Minute)},
+	}, []int{70})
+	cost := costs[70]
+	if err != nil || cost.Dollars == nil || *cost.Dollars != 2 || cost.Attempts == nil || *cost.Attempts != 1 ||
+		cost.FixRounds == nil || *cost.FixRounds != 0 {
+		t.Fatalf("rebase turn cost = %+v (%v), want $2, one attempt and zero fix rounds", cost, err)
+	}
+}
+
 // An unstated cache-write retention still has a recorded upper-bound price.
 // It is inexact but supplies a dollar observation, unlike a missing rate.
 func TestMergeCostRetainsPricedInexactObservation(t *testing.T) {

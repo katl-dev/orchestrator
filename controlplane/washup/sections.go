@@ -167,24 +167,25 @@ func (s *spendSection) collect(in inputs) {
 	s.byItem = make(map[int]*itemSpend)
 	s.uncharged = make(map[item]float64)
 	for _, attempt := range in.attempts {
-		record := attempt.record
-		dollars, _ := measures.Spend(record.Measure(), nil)
-		s.byRole[record.Role] += dollars
-		if len(record.Charged) == 0 {
-			s.uncharged[attempt.item] += dollars
-		}
-		share := budget.ChargedShare(record)
-		for _, number := range record.Charged {
-			tally := s.byItem[number]
-			if tally == nil {
-				tally = &itemSpend{item: in.item(number)}
-				if in.cap != nil {
-					tally.cap, tally.hasCap = in.cap(number)
-				}
-				s.byItem[number] = tally
+		for _, view := range attempt.record.SpendRecords() {
+			dollars, _ := measures.Spend(view.Measure(), nil)
+			s.byRole[view.Role] += dollars
+			if len(view.Charged) == 0 {
+				s.uncharged[attempt.item] += dollars
 			}
-			tally.dollars += share
-			tally.attemptIDs = append(tally.attemptIDs, record.ID)
+			share := budget.ChargedShare(view)
+			for _, number := range view.Charged {
+				tally := s.byItem[number]
+				if tally == nil {
+					tally = &itemSpend{item: in.item(number)}
+					if in.cap != nil {
+						tally.cap, tally.hasCap = in.cap(number)
+					}
+					s.byItem[number] = tally
+				}
+				tally.dollars += share
+				tally.attemptIDs = append(tally.attemptIDs, view.ID)
+			}
 		}
 	}
 }
