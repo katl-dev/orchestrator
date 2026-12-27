@@ -50,32 +50,24 @@ func singleLine(text string) bool {
 	return strings.TrimSpace(text) != "" && !strings.ContainsAny(text, "\r\n")
 }
 
-func validateCandidates(lines map[string]int, added map[string]map[int]bool, docs map[string]bool, c []Candidate) []string {
-	if len(c) > 15 {
-		return []string{"candidates: report at most fifteen"}
+func validateCandidates(lines map[string]int, added map[string]map[int]bool, docs map[string]bool, candidates []Candidate) (kept []Candidate, problems []string) {
+	if len(candidates) == 0 {
+		return candidates, nil
 	}
-	var problems []string
-	// A change that edits part of a function leaves a range covering the whole
-	// of it with both added and existing lines, so either side may cite it.
-	checkRange := func(field string, r Range, wantAdded bool) {
-		if !validRange(r, lines[r.Path]) {
-			problems = append(problems, field+": use a range of 1 to 40 lines inside the file")
-			return
-		}
-		for i := range r.Lines {
-			if added[r.Path][r.Line+i] == wantAdded {
-				return
-			}
-		}
-		if wantAdded {
-			problems = append(problems, field+": the range must include an added line")
-		} else {
-			problems = append(problems, field+": the site must include a line the change did not add")
-		}
+	if len(candidates) > 15 {
+		return nil, []string{"candidates: report at most fifteen"}
 	}
-	for i, c := range c {
+	const badRange = ": use a range of 1 to 40 lines inside the file"
+	var siteProblems []string
+	cited := map[string]bool{}
+	for i, c := range candidates {
 		field := fmt.Sprintf("candidates[%d]", i)
-		checkRange(field+".added", c.Added, true)
+		cited[c.Added.Path] = true
+		if !validRange(c.Added, lines[c.Added.Path]) {
+			problems = append(problems, field+".added"+badRange)
+		} else if !rangeHasLine(c.Added, added[c.Added.Path], true) {
+			problems = append(problems, field+".added: the range must include an added line")
+		}
 		if !singleLine(c.Does) {
 			problems = append(problems, field+".does: describe the responsibility in one line")
 		}
@@ -86,15 +78,28 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 			problems = append(problems, field+".designs: report at most three design locations")
 		}
 		for j, at := range c.Designs {
+			cited[at.Path] = true
 			if !docs[at.Path] || !validLocation(at, lines) {
 				problems = append(problems, fmt.Sprintf("%s.designs[%d]: cite an existing line in configured documentation", field, j))
 			}
 		}
+		var sites []Site
 		for j, site := range c.Sites {
 			field := fmt.Sprintf("%s.sites[%d]", field, j)
-			checkRange(field+".at", site.At, false)
-			if site.At.overlaps(c.Added) {
-				problems = append(problems, field+".at: the site must not overlap the candidate's added range")
+			cited[site.At.Path] = true
+			if !validRange(site.At, lines[site.At.Path]) {
+				problems = append(problems, field+".at"+badRange)
+			} else {
+				before := len(siteProblems)
+				if !rangeHasLine(site.At, added[site.At.Path], false) {
+					siteProblems = append(siteProblems, field+".at: the site must include a line the change did not add")
+				}
+				if site.At.overlaps(c.Added) {
+					siteProblems = append(siteProblems, field+".at: the site must not overlap the candidate's added range")
+				}
+				if len(siteProblems) == before {
+					sites = append(sites, site)
+				}
 			}
 			if !singleLine(site.Does) || !singleLine(site.Used) || !singleLine(site.Differs) {
 				problems = append(problems, field+": does, used and differs each need one line")
@@ -103,13 +108,64 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 				problems = append(problems, field+".callers: report at most five callers")
 			}
 			for k, at := range site.Callers {
+				cited[at.Path] = true
 				if !validLocation(at, lines) {
 					problems = append(problems, fmt.Sprintf("%s.callers[%d]: cite an existing line", field, k))
 				}
 			}
 		}
+		if len(sites) > 0 {
+			c.Sites = sites
+			kept = append(kept, c)
+		}
 	}
-	return problems
+	if len(problems) == 0 && len(kept) > 0 {
+		return kept, nil
+	}
+	problems = append(problems, siteProblems...)
+	if len(siteProblems) > 0 {
+		for _, path := range slices.Sorted(maps.Keys(cited)) {
+			if ranges := formatAddedRanges(added[path]); ranges != "" {
+				problems = append(problems, fmt.Sprintf("added lines in `%s`: %s", path, ranges))
+			}
+		}
+	}
+	return nil, problems
+}
+
+// A range may include both added and existing lines, so either side may cite it.
+func rangeHasLine(r Range, added map[int]bool, wantAdded bool) bool {
+	for i := range r.Lines {
+		if added[r.Line+i] == wantAdded {
+			return true
+		}
+	}
+	return false
+}
+
+func formatAddedRanges(added map[int]bool) string {
+	var lines []int
+	for line, isAdded := range added {
+		if isAdded {
+			lines = append(lines, line)
+		}
+	}
+	slices.Sort(lines)
+	var ranges []string
+	for i := 0; i < len(lines); {
+		start, end := lines[i], lines[i]
+		i++
+		for i < len(lines) && lines[i]-end == 1 {
+			end = lines[i]
+			i++
+		}
+		if start == end {
+			ranges = append(ranges, fmt.Sprint(start))
+		} else {
+			ranges = append(ranges, fmt.Sprintf("%d-%d", start, end))
+		}
+	}
+	return strings.Join(ranges, ", ")
 }
 
 // A report can be reused on a later head while the cited code survives.

@@ -405,7 +405,9 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 			}
 		}
 		rec.Outcome = outcomeDone
-		return validateCandidates(counts.counts, added, docs, result.Candidates), counts.err
+		kept, problems := validateCandidates(counts.counts, added, docs, result.Candidates)
+		result.Candidates = kept
+		return problems, counts.err
 	}
 	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
 		return s.recordRepairError(ctx, n, rec, err)

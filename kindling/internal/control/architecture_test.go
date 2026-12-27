@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -45,35 +46,87 @@ func TestValidateCandidates(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		edit func(*Candidate)
-		want string
+		want []string
 	}{
-		{"valid", func(c *Candidate) { c.Designs = []Location{{Path: "docs/design.md", Line: 2}} }, ""},
-		{"range beyond file", func(c *Candidate) { c.Sites[0].At.Lines = 4 }, "candidates[0].sites[0].at"},
-		{"site edited in part", func(c *Candidate) { c.Sites[0].At.Lines = 3 }, ""},
-		{"site wholly added", func(c *Candidate) { c.Sites[0].At.Line = 5 }, "candidates[0].sites[0].at"},
-		{"added range edited in part", func(c *Candidate) { c.Added = Range{Path: "b.go", Line: 2, Lines: 3} }, ""},
-		{"added range outside change", func(c *Candidate) { c.Added.Line = 4 }, "candidates[0].added"},
+		{"valid", func(c *Candidate) { c.Designs = []Location{{Path: "docs/design.md", Line: 2}} }, nil},
+		{"range beyond file", func(c *Candidate) { c.Sites[0].At.Lines = 4 }, []string{"candidates[0].sites[0].at: use a range of 1 to 40 lines inside the file"}},
+		{"site edited in part", func(c *Candidate) { c.Sites[0].At.Lines = 3 }, nil},
+		{"site wholly added", func(c *Candidate) { c.Sites[0].At.Line = 5 }, []string{
+			"candidates[0].sites[0].at: the site must include a line the change did not add",
+			"added lines in `a.go`: 5",
+		}},
+		{"added range edited in part", func(c *Candidate) { c.Added = Range{Path: "b.go", Line: 2, Lines: 3} }, nil},
+		{"added range outside change", func(c *Candidate) { c.Added.Line = 4 }, []string{"candidates[0].added: the range must include an added line"}},
 		{"site is the added range", func(c *Candidate) {
 			c.Added = Range{Path: "a.go", Line: 4, Lines: 2}
 			c.Sites[0].At = c.Added
-		}, "candidates[0].sites[0].at"},
+		}, []string{
+			"candidates[0].sites[0].at: the site must not overlap the candidate's added range",
+			"added lines in `a.go`: 5",
+		}},
 		{"site beside the added range", func(c *Candidate) {
 			c.Added = Range{Path: "a.go", Line: 5, Lines: 1}
 			c.Sites[0].At = Range{Path: "a.go", Line: 3, Lines: 2}
-		}, ""},
-		{"design outside docs", func(c *Candidate) { c.Designs = []Location{{Path: "a.go", Line: 1}} }, "candidates[0].designs[0]"},
+		}, nil},
+		{"design outside docs", func(c *Candidate) { c.Designs = []Location{{Path: "a.go", Line: 1}} }, []string{"candidates[0].designs[0]: cite an existing line in configured documentation"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := duplicateCandidate()
 			tt.edit(&c)
-			got := validateCandidates(lines, added, docs, []Candidate{c})
-			if tt.want == "" && len(got) != 0 || tt.want != "" && !strings.Contains(strings.Join(got, "\n"), tt.want) {
-				t.Fatalf("refusals = %v, want %q", got, tt.want)
+			kept, problems := validateCandidates(lines, added, docs, []Candidate{c})
+			if len(tt.want) == 0 {
+				if len(problems) != 0 || !reflect.DeepEqual(kept, []Candidate{c}) {
+					t.Fatalf("kept = %+v, problems = %v, want the candidate and no problems", kept, problems)
+				}
+				return
+			}
+			if len(kept) != 0 {
+				t.Errorf("kept = %+v, want no candidates", kept)
+			}
+			for _, want := range tt.want {
+				if !slices.Contains(problems, want) {
+					t.Errorf("problems = %v, missing %q", problems, want)
+				}
 			}
 		})
 	}
+	t.Run("keep only the valid site", func(t *testing.T) {
+		valid := duplicateCandidate()
+		mixed := duplicateCandidate()
+		invalid := mixed.Sites[0]
+		invalid.At.Line = 5
+		mixed.Sites = []Site{invalid, mixed.Sites[0]}
+		reported := []Candidate{mixed}
+		kept, problems := validateCandidates(lines, added, docs, reported)
+		if len(problems) != 0 || !reflect.DeepEqual(kept, []Candidate{valid}) {
+			t.Fatalf("kept = %+v, problems = %v, want only the valid site and no problems", kept, problems)
+		}
+		if len(reported[0].Sites) != 2 || reported[0].Sites[0].At != invalid.At {
+			t.Errorf("validation changed the reported sites: %+v", reported[0].Sites)
+		}
+	})
+	t.Run("drop a candidate with no valid site", func(t *testing.T) {
+		valid, invalid := duplicateCandidate(), duplicateCandidate()
+		invalid.Added = Range{Path: "a.go", Line: 4, Lines: 2}
+		invalid.Sites[0].At = invalid.Added
+		kept, problems := validateCandidates(lines, added, docs, []Candidate{valid, invalid})
+		if len(problems) != 0 || !reflect.DeepEqual(kept, []Candidate{valid}) {
+			t.Fatalf("kept = %+v, problems = %v, want only the valid candidate and no problems", kept, problems)
+		}
+	})
+	t.Run("shape problems refuse a report with droppable sites", func(t *testing.T) {
+		mixed, malformed := duplicateCandidate(), duplicateCandidate()
+		invalid := mixed.Sites[0]
+		invalid.At.Line = 5
+		mixed.Sites = append(mixed.Sites, invalid)
+		malformed.Does = ""
+		kept, problems := validateCandidates(lines, added, docs, []Candidate{mixed, malformed})
+		if len(kept) != 0 || !slices.Contains(problems, "candidates[1].does: describe the responsibility in one line") {
+			t.Fatalf("kept = %+v, problems = %v, want refusal naming the malformed candidate", kept, problems)
+		}
+	})
 	candidates := slices.Repeat([]Candidate{duplicateCandidate()}, 16)
-	if got := validateCandidates(lines, added, docs, candidates); len(got) == 0 {
+	if kept, problems := validateCandidates(lines, added, docs, candidates); len(kept) != 0 || len(problems) == 0 {
 		t.Fatal("accepted sixteen candidates")
 	}
 }
@@ -233,6 +286,107 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			}
 			if len(f.commentsOn(70, "**"+decision+"**")) != 1 {
 				t.Errorf("PR lacks the published %s decision", decision)
+			}
+		})
+	}
+}
+
+// Reject repairing a usable report or sending the reviewer a dropped site.
+// If no site survives, the repair brief must identify the added ranges.
+func TestScoutSiteFiltering(t *testing.T) {
+	const pkg = "package example\n\n"
+	const existing = "func repoName() string { return \"repo\" }\n"
+	const added = "func projectName() string { return \"repo\" }\n"
+	const droppedExcerpt = "var newlyAddedSite = true\n"
+	for _, tc := range []struct {
+		name   string
+		repair bool
+	}{
+		{name: "review the surviving candidate"},
+		{name: "repair when no candidate survives", repair: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			valid, invalid := duplicateCandidate(), duplicateCandidate()
+			invalid.Sites[0].At = Range{Path: "b.go", Line: 5, Lines: 1}
+			otherSite := invalid.Sites[0]
+			otherSite.At = Range{Path: "a.go", Line: 4, Lines: 1}
+			invalid.Sites = append(invalid.Sites, otherSite)
+			report := scoutResult{Searched: []string{"name"}, Candidates: []Candidate{valid, invalid}}
+			next := mustJSON(archResult{Status: "judged", Summary: "The existing resolver was reviewed."})
+			if tc.repair {
+				report.Candidates = []Candidate{invalid}
+				next = mustJSON(scoutResult{Searched: report.Searched, Candidates: []Candidate{}})
+			}
+			h := &scriptedReviewer{results: []string{mustJSON(report), next}}
+			f := newFixture(t)
+			f.fakeDelivery(h)
+			f.configure(func(c *config.Config) {
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1}
+				c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low"}}}
+			})
+			const stable = "var stable = true\n"
+			f.repo.commit("main", map[string]string{"a.go": pkg + existing, "b.go": pkg + stable}, "existing code")
+			head := f.repo.commit("kindling/issue-7", map[string]string{
+				"a.go": pkg + existing + "var anotherAddedSite = true\n",
+				"b.go": pkg + added + stable + droppedExcerpt + "var alsoNew = true\n",
+			}, "add another resolver")
+			f.edit(func(st *ghState) {
+				st.PR = openPR(head, true)
+				st.PR.Head.Ref = "kindling/issue-7"
+			})
+			f.record(implemented(head, 0))
+
+			ctx := context.Background()
+			observe := func() observed {
+				t.Helper()
+				o, err := f.s.observe(ctx, 7)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}
+			o := observe()
+			act := derive(o, f.s.config().Limits)
+			if act.kind != actScout {
+				t.Fatalf("first action = %+v, want scout", act)
+			}
+			if err := f.s.scoutJob(ctx, o, act); err != nil {
+				t.Fatal(err)
+			}
+			if tc.repair {
+				if len(h.specs) != 2 || h.specs[1].Resume != "s1" {
+					t.Fatalf("scout ran %d turns, want one scout turn and one resumed repair", len(h.specs))
+				}
+				for _, want := range []string{"candidates[0].sites[0].at", "added lines in `a.go`: 4", "added lines in `b.go`: 3, 5-6"} {
+					if !strings.Contains(h.specs[1].Brief, want) {
+						t.Errorf("repair brief lacks %q: %s", want, h.specs[1].Brief)
+					}
+				}
+				if attempt := f.lastAttempt(config.RoleScout); attempt.Outcome != outcomeDone || attempt.Refused || attempt.Candidates != 0 {
+					t.Errorf("repaired scout attempt = %+v, want an accepted empty report", attempt)
+				}
+				return
+			}
+
+			o = observe()
+			if o.scout == nil || o.scout.Refused || o.scout.Detail != "" || o.scout.Candidates != 1 {
+				t.Fatalf("scout attempt = %+v, want one candidate without a refusal or detail", o.scout)
+			}
+			if o.scoutReport == nil || !reflect.DeepEqual(o.scoutReport.Candidates, []Candidate{valid}) {
+				t.Fatalf("stored report = %+v, want only the valid candidate", o.scoutReport)
+			}
+			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
+				t.Fatalf("next action = %+v, want architecture review", act)
+			}
+			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.specs) != 2 || h.specs[1].Resume != "" {
+				t.Fatalf("harness ran %d turns, want one scout and one architecture turn", len(h.specs))
+			}
+			brief := h.specs[1].Brief
+			if !strings.Contains(brief, "```\n"+existing+"```") || strings.Contains(brief, droppedExcerpt) {
+				t.Errorf("architecture brief must show the valid site and omit the dropped site: %s", brief)
 			}
 		})
 	}
