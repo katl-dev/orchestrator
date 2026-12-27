@@ -35,6 +35,8 @@ type Grant struct {
 	InitialBranchHead *string `json:"initial_branch_head,omitempty"`
 	// JourneyRequestGeneration identifies work on a missing spec, separate from delivery.
 	JourneyRequestGeneration int64 `json:"journey_request_generation,omitempty"`
+	// ReviewAttempt identifies the held reviewer result a checker was granted to verify.
+	ReviewAttempt string `json:"review_attempt,omitempty"`
 	// BriefPR and BriefPRHead identify the pull request shown in the brief.
 	// They are fixed with the grant even when the pull request changes later.
 	BriefPR      int                    `json:"brief_pr,omitempty"`
@@ -839,13 +841,14 @@ func (s *Store) openAttempts(ctx context.Context, runner string) ([]AttemptRecor
 	return records, rows.Err()
 }
 
-func (s *Store) busyAttemptPhase(ctx context.Context, workItem string) (measures.State, error) {
+func (s *Store) busyAttemptPhase(ctx context.Context, workItem, reviewAttempt string) (measures.State, error) {
 	var phase measures.State
 	err := s.db.QueryRowContext(ctx, `
 		SELECT phase FROM attempts
 		WHERE json_extract(data, '$.work_item') = ? AND phase IN ('open', 'ended')
+		AND NOT (id = ? AND phase = 'ended')
 		ORDER BY phase = 'ended' DESC LIMIT 1
-	`, workItem).Scan(&phase)
+	`, workItem, reviewAttempt).Scan(&phase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

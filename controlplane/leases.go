@@ -39,6 +39,8 @@ type LeaseConfig struct {
 // the Top and Place that WorkOrder gives its item.
 type Job struct {
 	Grant
+	// Owner identifies the controller's demand. The zero value means WorkItem.
+	Owner Kind
 	// Generation binds a brief assembled from earlier attempts to the next
 	// grant it was prepared for. Zero permits any generation.
 	Generation int64
@@ -219,7 +221,7 @@ type Leases struct {
 	start time.Time
 
 	mu     sync.Mutex
-	demand map[string]Job
+	demand map[Key]Job
 }
 
 // NewLeases starts a new reconciliation grace for runners with persisted leases.
@@ -229,10 +231,14 @@ func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Leases{store: store, cfg: cfg, start: cfg.Now(), demand: make(map[string]Job)}
+	return &Leases{store: store, cfg: cfg, start: cfg.Now(), demand: make(map[Key]Job)}
 }
 
-// Want posts or replaces demand for a WorkItem.
+func (job Job) demandKey() Key {
+	return Key{Kind: cmp.Or(job.Owner, WorkItem), ID: job.WorkItem}
+}
+
+// Want posts or replaces the owner's demand for a WorkItem.
 func (l *Leases) Want(job Job) error {
 	if job.Resume != "" && (job.Kind() != KindRole || !job.WritesBranch || job.Holder == "" || job.ResumeBrief == "") {
 		return errors.New("session resume requires a delivery job, holder and resume brief")
@@ -275,7 +281,7 @@ func (l *Leases) Want(job Job) error {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	phase, err := l.store.busyAttemptPhase(context.Background(), job.WorkItem)
+	phase, err := l.store.busyAttemptPhase(context.Background(), job.WorkItem, job.ReviewAttempt)
 	if err != nil {
 		return err
 	}
@@ -283,19 +289,29 @@ func (l *Leases) Want(job Job) error {
 		return nil
 	}
 	job.readyAt = l.cfg.Now()
+	key := job.demandKey()
 	// Reconciliation refreshes demand without extending a session wait.
-	if previous, ok := l.demand[job.WorkItem]; ok && previous.Resume == job.Resume && previous.Holder == job.Holder && previous.Generation == job.Generation {
+	if previous, ok := l.demand[key]; ok && previous.Resume == job.Resume && previous.Holder == job.Holder && previous.Generation == job.Generation {
 		job.readyAt = previous.readyAt
 	}
-	l.demand[job.WorkItem] = job
+	l.demand[key] = job
 	return nil
 }
 
-// Withdraw removes outstanding demand for a WorkItem.
+// Withdraw removes the WorkItem controller's demand for an item.
 func (l *Leases) Withdraw(workItem string) {
+	l.withdraw(Key{Kind: WorkItem, ID: workItem})
+}
+
+// WithdrawReview removes the Review controller's demand for an item.
+func (l *Leases) WithdrawReview(workItem string) {
+	l.withdraw(Key{Kind: Review, ID: workItem})
+}
+
+func (l *Leases) withdraw(key Key) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.demand, workItem)
+	delete(l.demand, key)
 }
 
 // Sync records a heartbeat, processes attempts and grants matching demand.
@@ -515,11 +531,16 @@ func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result At
 	if err != nil {
 		return AttemptRecord{}, err
 	}
-	if ended.State != measures.StateSettled {
+	if record.State != measures.StateEnded && ended.State == measures.StateEnded {
 		// Demand repeated during the open lease can replace an expired
 		// attempt. A current result consumes it and leaves the next
-		// scheduling decision to the WorkItem controller.
-		delete(l.demand, record.WorkItem)
+		// scheduling decision to the controllers. A held result is reported
+		// again on sync and must leave the checker's new demand intact.
+		for key := range l.demand {
+			if key.ID == record.WorkItem {
+				delete(l.demand, key)
+			}
+		}
 	}
 	return ended, nil
 }
@@ -573,7 +594,8 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			}
 			return 1
 		}
-		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.WorkItem, b.WorkItem))
+		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.WorkItem, b.WorkItem),
+			cmp.Compare(a.demandKey().Kind, b.demandKey().Kind))
 	})
 
 	for _, job := range jobs {
@@ -581,7 +603,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		boundCommit := boundConfigCommit(job)
 		skip, drop := def.resolve(l, &job, cfg, commit, report)
 		if drop {
-			delete(l.demand, job.WorkItem)
+			delete(l.demand, job.demandKey())
 		}
 		if skip {
 			continue
@@ -599,7 +621,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		// Sync holds the lease mutex across this read and grant. All dispatches
 		// use this path, so another grant cannot slip between the two.
-		phase, err := l.store.busyAttemptPhase(ctx, job.WorkItem)
+		phase, err := l.store.busyAttemptPhase(ctx, job.WorkItem, job.ReviewAttempt)
 		if err != nil {
 			return err
 		}
@@ -634,7 +656,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			return err
 		}
 		if stale {
-			delete(l.demand, job.WorkItem)
+			delete(l.demand, job.demandKey())
 			if boundCommit != "" {
 				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
 			}
@@ -650,7 +672,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		// A retry can take new demand. This grant stays busy even if the
 		// answer is lost, and expires when the runner never reports it.
-		delete(l.demand, job.WorkItem)
+		delete(l.demand, job.demandKey())
 		answer.Granted = append(answer.Granted, lease)
 	}
 	return nil

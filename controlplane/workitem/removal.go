@@ -76,8 +76,8 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr 
 }
 
 func (r reconciler) removalAdmitted(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, head string) (bool, error) {
-	app, err := r.repo.AppAccountID(ctx)
-	if err != nil || app != pr.AuthorID {
+	owned, err := r.openedByApp(ctx, pr)
+	if err != nil || !owned {
 		return false, err
 	}
 	admitted, err := r.material.HeadAdmitted(ctx, key, Branch(issue), head)

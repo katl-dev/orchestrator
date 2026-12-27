@@ -32,10 +32,11 @@ type PlanRisk struct {
 }
 
 type Review struct {
-	Generation int64          `json:"generation"`
-	Head       string         `json:"head"`
-	Verdict    review.Verdict `json:"verdict"`
-	Risky      bool           `json:"risky"`
+	Generation   int64                `json:"generation"`
+	Head         string               `json:"head"`
+	Verdict      review.Verdict       `json:"verdict"`
+	Risky        bool                 `json:"risky"`
+	Dispositions []review.Disposition `json:"dispositions,omitempty"`
 }
 
 type triageDecision struct {

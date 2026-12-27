@@ -92,7 +92,7 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 	if attempt := findRemovalAttempt(attempts, removal.JudgeGeneration, controlplane.KindRole, journeyJudge, removal.Head); attempt != nil {
 		return r.settleRemovalAttempt(ctx, key, issue, pr, *attempt)
 	}
-	profile, ok := r.budget.Choose(journeyJudge, 0, nil)
+	profile, ok := r.budget.Choose(journeyJudge, 0, nil, "")
 	if !ok {
 		return nil
 	}

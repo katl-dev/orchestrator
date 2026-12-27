@@ -146,7 +146,7 @@ func (f *fixture) markedHead(merged bool) {
 	if merged {
 		state, f.repo.state = "MERGED", "CLOSED"
 	}
-	f.repo.prs = []github.PR{{Number: 42, State: state, HeadOID: deliveryHead, Labels: []string{"workflow"}}}
+	f.repo.prs = []github.PR{{Number: 42, State: state, HeadOID: deliveryHead, Labels: []string{"workflow"}, Author: github.Actor{ID: botAccount}}}
 }
 
 func reportJourney(f *fixture, grant controlplane.LeaseGrant) {

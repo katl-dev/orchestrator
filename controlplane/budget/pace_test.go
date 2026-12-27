@@ -176,7 +176,7 @@ func TestSessionAndScopedLimits(t *testing.T) {
 
 func assertChoice(t *testing.T, b *Budget, role string, from int, author *string, want string) {
 	t.Helper()
-	got, ok := b.Choose(role, from, author)
+	got, ok := b.Choose(role, from, author, "")
 	if ok != (want != "") || ok && got.String() != want {
 		t.Fatalf("Choose(%s, %d) = %s, %v, want %q", role, from, got, ok, want)
 	}
@@ -228,4 +228,33 @@ func TestDesignerSplitProfiles(t *testing.T) {
 	b := &Budget{agents: cfg}
 	assertChoice(t, b, "designer-split", 0, nil, cfg.Roles["designer"][0].String())
 	assertChoice(t, b, "designer-split", 1, nil, cfg.Roles["designer"][1].String())
+}
+
+// Ranking the previous profile only within the best pace tier drops an
+// eligible judge. Retention must still account for spending and family.
+func TestChooseKeepsEligiblePreviousProfile(t *testing.T) {
+	cfg := agentConfig(t)
+	now := weekStart.Add(24 * time.Hour)
+	reset := weekStart.Add(168 * time.Hour)
+	for _, tc := range []struct {
+		name, previous, author, want string
+		codex                        float64
+	}{
+		{"ahead", "codex/astra/high", "claude/sonnet/medium", "codex/astra/high", 20},
+		{"spent", "codex/astra/high", "claude/sonnet/medium", "claude/fable/medium", 90},
+		{"same family", "claude/fable/medium", "claude/sonnet/medium", "codex/astra/high", 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pools := make(map[string]poolPace)
+			for name, used := range map[string]float64{"claude": 16, "codex": tc.codex} {
+				rows := poolRecord{"weekly|": {Reading: &readingRecord{ObservedAt: now, Used: used, ResetsAt: reset}}}
+				pools[name] = pacePool(now, 5, cfg.Pools[name], rows, nil)
+			}
+			b := &Budget{agents: cfg, last: snapshot{pools: pools}}
+			got, ok := b.Choose("risky-change-reviewer", 0, &tc.author, tc.previous)
+			if !ok || got.String() != tc.want {
+				t.Fatalf("Choose = %s, %v, want %s", got, ok, tc.want)
+			}
+		})
+	}
 }

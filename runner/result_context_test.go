@@ -41,7 +41,15 @@ func checkerBody(checks ...string) string {
 }
 
 func reviewerBody(carries string) string {
-	return `{"summary":"The review.","findings":[{"question":"defect","at":{"path":"flake.lock","line":1},"origin":"change","trigger":"ordinary","consequence":"wrong_result","effect":"The input fails.","on_main":"The input succeeds.","elsewhere":[],"evidence":"The changed parser rejects empty input.","edit":null,"title":"Handle empty input","done_when":"Empty input succeeds.","carries":` + carries + `}],"open_decision":null}`
+	return reviewBody(reviewerFinding(carries))
+}
+
+func reviewBody(findings ...string) string {
+	return `{"summary":"The review.","findings":[` + strings.Join(findings, ",") + `],"open_decision":null}`
+}
+
+func reviewerFinding(carries string) string {
+	return `{"question":"defect","at":{"path":"flake.lock","line":1},"origin":"change","trigger":"ordinary","consequence":"wrong_result","effect":"The input fails.","on_main":"The input succeeds.","elsewhere":[],"evidence":"The changed parser rejects empty input.","edit":null,"title":"Handle empty input","done_when":"Empty input succeeds.","carries":` + carries + `}`
 }
 
 func checkStoredReviewResult(t *testing.T, sys *leaseTestSystem, r *Runner, id, body string, outcome measures.Outcome) {

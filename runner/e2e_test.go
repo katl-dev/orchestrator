@@ -197,7 +197,7 @@ type leaseTestSystem struct {
 	mints  atomic.Int32
 }
 
-func startLeaseSystem(t *testing.T) *leaseTestSystem {
+func startLeaseSystem(t *testing.T, extraTarget ...string) *leaseTestSystem {
 	t.Helper()
 	sys := &leaseTestSystem{start: time.Now()}
 	path := filepath.Join(t.TempDir(), "store.db")
@@ -209,7 +209,8 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[environment]\nshell = \"default\"\n[priority]\nfield = \"Priority\"\noptions = [\"p0\"]\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\narea_prefix = \"area/\"\n"), "config"); err != nil {
+	config := "[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[environment]\nshell = \"default\"\n[priority]\nfield = \"Priority\"\noptions = [\"p0\"]\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\narea_prefix = \"area/\"\n"
+	if err := store.RecordTarget([]byte(config+strings.Join(extraTarget, "\n")), "config"); err != nil {
 		t.Fatal(err)
 	}
 	sys.store = store

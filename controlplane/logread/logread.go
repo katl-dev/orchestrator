@@ -30,7 +30,7 @@ func Job(pacing *budget.Budget, owner string, charged []int, startHead string, g
 	if pacing == nil {
 		return controlplane.Job{}, false
 	}
-	profile, ok := pacing.Choose(Role, 0, nil)
+	profile, ok := pacing.Choose(Role, 0, nil, "")
 	if !ok {
 		return controlplane.Job{}, false
 	}

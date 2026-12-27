@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -81,7 +82,10 @@ func TestWorkItemRiskClass(t *testing.T) {
 				f.pass()
 				f.phase(MakeNits)
 				reviews, err := itemReviews(t.Context(), f.store, f.key)
-				if err != nil || len(reviews) != 2 || !slices.Contains(reviews, approval) || !slices.Contains(reviews, riskyApproval) {
+				contains := func(want Review) bool {
+					return slices.ContainsFunc(reviews, func(got Review) bool { return reflect.DeepEqual(got, want) })
+				}
+				if err != nil || len(reviews) != 2 || !contains(approval) || !contains(riskyApproval) {
 					t.Fatalf("stored reviews = %+v (%v), want %+v and %+v", reviews, err, approval, riskyApproval)
 				}
 			}

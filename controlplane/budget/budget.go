@@ -81,8 +81,9 @@ func (b *Budget) profileState(p agent.Profile) paceState {
 }
 
 // Choose selects from the role's list starting at from. When supplied, author
-// is the profile text of the attempt whose work is being judged.
-func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, bool) {
+// is the profile text of the attempt whose work is being judged. Keep a
+// previous profile when it can still run and matches the family preference.
+func (b *Budget) Choose(role string, from int, author *string, previous string) (agent.Profile, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -96,6 +97,22 @@ func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, b
 			return ""
 		}
 		return b.agents.Families[b.agents.Models[p.ModelAlias()]]
+	}
+	if previous != "" {
+		var available []string
+		var prior agent.Profile
+		for _, profile := range profiles[from:] {
+			if b.profileState(profile) != spent {
+				name := profile.String()
+				available = append(available, name)
+				if name == previous {
+					prior = profile
+				}
+			}
+		}
+		if selected, _ := agent.SelectIndependent(available, author, previous, family); selected == previous {
+			return prior, true
+		}
 	}
 	var chosen agent.Profile
 	const noCandidate = int(spent) * 2

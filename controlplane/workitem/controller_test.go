@@ -66,6 +66,8 @@ type fakeRepository struct {
 	diffBase, diffHead              string
 	diffReads, checkReads           int
 	patchReads                      int
+	patchBases                      []string
+	checkWrites                     int
 	checkRuns                       []github.MergeCheckRun
 	checkErr                        error
 	annotations                     map[int64]*github.CheckAnnotation
@@ -241,8 +243,9 @@ func (g *fakeRepository) MergeCheckRuns(context.Context, string) ([]github.Merge
 	return g.checkRuns, g.checkErr
 }
 
-func (g *fakeRepository) ComparePatches(context.Context, string, string) ([]byte, error) {
+func (g *fakeRepository) ComparePatches(_ context.Context, base, _ string) ([]byte, error) {
 	g.patchReads++
+	g.patchBases = append(g.patchBases, base)
 	return []byte("+change"), nil
 }
 
@@ -281,7 +284,8 @@ func (*fakeRepository) TreeDiff(context.Context, string, string) (github.Changed
 	return github.ChangedPaths{}, errors.New("unexpected tree diff")
 }
 
-func (*fakeRepository) KeepCheck(context.Context, time.Time, *github.KeyedCreate, github.Check, func(context.Context) error) (github.Progress, error) {
+func (g *fakeRepository) KeepCheck(context.Context, time.Time, *github.KeyedCreate, github.Check, func(context.Context) error) (github.Progress, error) {
+	g.checkWrites++
 	return github.Progress{}, errors.New("unexpected check write")
 }
 

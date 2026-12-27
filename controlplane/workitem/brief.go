@@ -50,8 +50,16 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		appendHandovers(&brief, f)
 		appendLatestReview(&brief, f)
 	}
-	if role == implementer || role == debugger {
+	if role == implementer || role == debugger || isReviewRole(role) {
 		appendPlan(&brief, latestPlan(item.Plans))
+	}
+	if role == riskyReviewer {
+		if risks := latestPlan(item.Plans).Risk; len(risks) != 0 {
+			brief.WriteString("\n## Plan risk reasons\n\n")
+			for _, risk := range risks {
+				fmt.Fprintf(&brief, "- %s — %s\n", risk.Category, risk.Reason)
+			}
+		}
 	}
 	if role == investigator {
 		fmt.Fprintf(&brief, "\n## Follow-up requirements\n\nRequired section: %s\n\n", requiredSection)
