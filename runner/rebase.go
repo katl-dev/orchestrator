@@ -175,29 +175,31 @@ func rebaseConflicts(ctx context.Context, git []string, tip, commit, output stri
 	if len(paths) == 0 {
 		return nil, errors.New("git merge-tree did not report conflicted paths")
 	}
-	// Budget the paths first and reserve the omitted count before adding text.
+	// Budget the paths, omitted count and truncation flags before adding text.
 	result.Omitted = int64(len(paths))
 	left := rebaseConflictBytes - proto.Size(result)
 	var retained []string
 	for _, path := range paths {
-		conflict := &apiv1.RebaseConflict{Path: strings.ToValidUTF8(path, "�")}
+		conflict := &apiv1.RebaseConflict{Path: strings.ToValidUTF8(path, "�"), Truncated: true}
 		size := proto.Size(&apiv1.RebaseResult{Conflicts: []*apiv1.RebaseConflict{conflict}})
 		if size > left {
 			continue
 		}
 		left -= size
 		result.Omitted--
+		conflict.Truncated = false
 		result.Conflicts = append(result.Conflicts, conflict)
 		retained = append(retained, path)
 	}
 	// Reserve room for the text field and the enclosing message's length.
-	addText := func(conflict *apiv1.RebaseConflict, text string) {
+	addText := func(conflict *apiv1.RebaseConflict, text string, limit int) bool {
 		const framing = 10
-		if left <= framing || text == "" {
-			return
+		limit = min(limit, left)
+		if limit <= framing || text == "" {
+			return text != ""
 		}
 		text = strings.ToValidUTF8(text, "�")
-		end := min(len(text), left-framing)
+		end := min(len(text), limit-framing)
 		for end < len(text) && !utf8.RuneStart(text[end]) {
 			end--
 		}
@@ -205,23 +207,25 @@ func rebaseConflicts(ctx context.Context, git []string, tip, commit, output stri
 			conflict.Text += text[:end]
 			left -= end + framing
 		}
+		return end < len(text)
 	}
 	for i, path := range retained {
 		for _, message := range messages[path] {
-			addText(result.Conflicts[i], message)
+			if addText(result.Conflicts[i], message, left) {
+				result.Conflicts[i].Truncated = true
+			}
 		}
 	}
 	for i, path := range retained {
-		if left <= 10 {
-			break
-		}
-		var diff conflictDiff
-		diff.left = left
+		share := left / (len(retained) - i)
+		diff := conflictDiff{left: share}
 		if err := runGitOutput(ctx, nil, nil, &diff, append(git, "--literal-pathspecs", "diff-tree", "-r", "-p",
 			"--no-ext-diff", "--no-textconv", "--no-renames", tip, tree, "--", path)...); err != nil {
 			return nil, err
 		}
-		addText(result.Conflicts[i], diff.buf.String())
+		if addText(result.Conflicts[i], diff.buf.String(), share) || diff.cut {
+			result.Conflicts[i].Truncated = true
+		}
 	}
 	return result, nil
 }
@@ -231,12 +235,14 @@ func rebaseConflicts(ctx context.Context, git []string, tip, commit, output stri
 type conflictDiff struct {
 	buf  bytes.Buffer
 	left int
+	cut  bool
 }
 
 func (d *conflictDiff) Write(p []byte) (int, error) {
 	n := min(len(p), d.left)
 	d.buf.Write(p[:n])
 	d.left -= n
+	d.cut = d.cut || n < len(p)
 	return len(p), nil
 }
 

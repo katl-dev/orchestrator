@@ -411,7 +411,7 @@ func decodeRebaseResult(raw *apiv1.RebaseResult) *controlplane.RebaseResult {
 				return nil
 			}
 			result.Conflicts = append(result.Conflicts, controlplane.RebaseConflict{
-				Path: conflict.GetPath(), Text: conflict.GetText(),
+				Path: conflict.GetPath(), Text: conflict.GetText(), Truncated: conflict.GetTruncated(),
 			})
 		}
 	case "environment":

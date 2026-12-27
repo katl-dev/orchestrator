@@ -207,12 +207,14 @@ func TestRebaseRemovalRefreshesAdmission(t *testing.T) {
 // Rejects retrying a failed mechanical rebase, deriving evidence from GitHub,
 // or preparing the implementer in the failed rebased tree.
 func TestRebaseRemovalHandsOverRecordedFailure(t *testing.T) {
+	const cutNotice = "Conflict text was cut. Read this file in the worktree."
 	for _, tc := range []struct {
 		name   string
 		result *controlplane.RebaseResult
 		want   []string
 	}{
 		{"conflict", &controlplane.RebaseResult{Status: "conflict", Commit: "conflicted", Conflicts: []controlplane.RebaseConflict{{Path: "flake.nix", Text: "<<<<<<< HEAD\nconflicted shell\n======="}}, Omitted: 2}, []string{"flake.nix", "conflicted shell", "2 omitted"}},
+		{"truncated conflict", &controlplane.RebaseResult{Status: "conflict", Commit: "conflicted", Conflicts: []controlplane.RebaseConflict{{Path: "flake.nix", Text: "partial shell patch", Truncated: true}}}, []string{"### flake.nix\n\n" + cutNotice + "\n\npartial shell patch"}},
 		{"environment", &controlplane.RebaseResult{Status: "environment", Commit: "unprepared", Log: "shell does not load"}, []string{"shell does not load"}},
 		{"checks", &controlplane.RebaseResult{Status: "checks", Commit: "unchecked", Report: "compile failure"}, []string{"compile failure"}},
 		{"no result", nil, []string{"ended without a result"}},
@@ -240,6 +242,9 @@ func TestRebaseRemovalHandsOverRecordedFailure(t *testing.T) {
 				if !strings.Contains(fix.Brief, want) {
 					t.Fatalf("brief lacks %q: %s", want, fix.Brief)
 				}
+			}
+			if tc.name == "conflict" && strings.Contains(fix.Brief, cutNotice) {
+				t.Fatalf("brief marks complete conflict text as cut: %s", fix.Brief)
 			}
 			f.restartRemoval()
 			f.pass()
