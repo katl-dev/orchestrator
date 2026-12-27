@@ -285,18 +285,21 @@ last maintainer release, including interrupted attempts' known costs. It counts
 every role, including diagnosis. Price edits affect future usage only.
 
 `limits.rescope_at` defaults to $5 for ordinary work and $10 for risky work.
-Kindling fixes the ceiling and its risk class at the first grant in the
+Kindling binds the ceiling and its risk class at the first grant in the
 allowance (or the first observation of an existing unbound ledger).
+The first risk mark on an ordinary allowance raises its ceiling to the
+configured risky value if higher. Kindling records the risky class either
+way and preserves the ceiling through later marks or cleared marks.
 `limits.spend_cap` defaults to $20 and $40, selected by the issue's risk label
 before a pull request and the current head's risk marks thereafter. The label
-`risk.label` selects the risky ceiling at binding and the risky spend cap for
+`risk.label` marks an allowance as risky and selects the risky spend cap for
 every issue, including designs and spikes. Design changes still skip review,
 and other marked heads use the risky-change reviewer. The lower crossing is
 available for scope resolution. At the outer cap Kindling lets the bounded
 attempt already in flight settle, grants no further attempt,
 including diagnosis, and raises Action needed for spend. Removing the hold
 starts a fresh allowance. A replan, closed blocker or landed split preserves
-the fixed ceiling and all recorded charges. A restored database counts only
+the recorded ceiling and all recorded charges. A restored database counts only
 the records it contains. A fresh database starts with fresh spend allowances,
 and existing GitHub holds still apply.
 
