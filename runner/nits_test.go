@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -134,6 +135,32 @@ func TestNitPathsBoundRepairsToApprovedPullRequest(t *testing.T) {
 		}
 		if err := r.checkNitPaths(ctx, restricted, ""); err == nil {
 			t.Fatal("empty tree reference passed")
+		}
+	})
+
+	// Reject waiting for Git to finish when the caller has no deadline.
+	t.Run("comparison times out", func(t *testing.T) {
+		tree, err := r.commitTree(ctx, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		sh, err := exec.LookPath("sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := exec.LookPath("sleep"); err != nil {
+			t.Fatal(err)
+		}
+		// If left to finish, Git produces an empty diff and exits successfully.
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!"+sh+"\nexec sleep 2\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		scope := restricted
+		scope.commandTimeout = 100 * time.Millisecond
+		if err := r.checkNitPaths(t.Context(), scope, tree); err == nil || !strings.Contains(err.Error(), "read candidate paths") {
+			t.Fatalf("stalled Git comparison returned %v, want a comparison failure", err)
 		}
 	})
 }

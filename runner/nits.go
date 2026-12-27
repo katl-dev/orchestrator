@@ -16,8 +16,9 @@ import (
 // nitScope keeps the approved head with the sorted file list for the brief
 // and the final candidate check.
 type nitScope struct {
-	head  string
-	paths []string
+	head           string
+	paths          []string
+	commandTimeout time.Duration
 }
 
 func (r *Runner) prepareNitScope(ctx context.Context, lease *apiv1.Lease, role *roles.Template, base string) (nitScope, error) {
@@ -28,7 +29,8 @@ func (r *Runner) prepareNitScope(ctx context.Context, lease *apiv1.Lease, role *
 	if !commitPattern.MatchString(head) {
 		return nitScope{}, fmt.Errorf("nit starting head %q is not a commit hash", head)
 	}
-	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
+	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+	call, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	paths, err := r.gateChangedPaths(call, base, head)
 	if err != nil {
@@ -44,7 +46,7 @@ func (r *Runner) prepareNitScope(ctx context.Context, lease *apiv1.Lease, role *
 		})
 	}
 	slices.Sort(paths)
-	return nitScope{head: head, paths: paths}, nil
+	return nitScope{head: head, paths: paths, commandTimeout: timeout}, nil
 }
 
 // partitionFindings takes the primary location of each finding. Its indices
@@ -70,7 +72,9 @@ func (r *Runner) checkNitPaths(ctx context.Context, scope nitScope, tree string)
 	if !commitPattern.MatchString(tree) {
 		return fmt.Errorf("nit candidate tree %q is not an object hash", tree)
 	}
-	changes, err := r.candidateChanges(ctx, scope.head, tree)
+	call, cancel := context.WithTimeout(ctx, scope.commandTimeout)
+	defer cancel()
+	changes, err := r.candidateChanges(call, scope.head, tree)
 	if err != nil {
 		return err
 	}
