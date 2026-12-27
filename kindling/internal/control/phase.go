@@ -1067,7 +1067,7 @@ func architectureStep(o observed, head string) action {
 	if o.review != nil && o.review.Head == head && o.review.Nits.Status == nitMade && len(o.spreadHead.Candidates) == 0 {
 		return action{}
 	}
-	if o.latestJudged != nil && !o.ledger.keptChange(head, o.latestJudged.Head) &&
+	if o.latestJudged != nil && o.latestJudged.PR == o.pr.Number && !o.ledger.keptChange(head, o.latestJudged.Head) &&
 		o.prLines < o.rerunLines && !o.structureFinding() {
 		return action{}
 	}

@@ -851,9 +851,11 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 }
 
 // Reject using the scout's incremental count as PR size, suppressing the
-// first run, or letting pending spread candidates bypass the size check.
+// first run (including on a replacement PR), or letting pending spread
+// candidates bypass the size check.
 func TestArchitectureRerunSize(t *testing.T) {
-	earlier := &Attempt{Head: "earlier"}
+	pr := openPR("current", true)
+	earlier := &Attempt{Head: "earlier", PR: pr.Number}
 	structure := &Review{Findings: []Finding{{Verified: &verifiedFinding{Question: reviewpolicy.QuestionStructure}}}}
 	unverified := &Review{Findings: []Finding{{Severity: "structure"}}}
 	for _, tt := range []struct {
@@ -872,11 +874,13 @@ func TestArchitectureRerunSize(t *testing.T) {
 		{"at threshold", earlier, nil, 2, 700, 700, actScout},
 		{"above threshold with spread alone", earlier, nil, 0, 701, 700, actArchReview},
 		{"first head", nil, nil, 2, 0, 700, actScout},
+		{"first head of replacement PR", &Attempt{Head: "earlier", PR: pr.Number - 1}, nil, 2, 100, 700, actScout},
 		{"size check disabled", earlier, nil, 2, 2, 0, actScout},
-		{"judgment on current head", &Attempt{Head: "current"}, nil, 0, 100, 700, actArchReview},
+		{"judgment on current head", &Attempt{Head: "current", PR: pr.Number}, nil, 0, 100, 700, actArchReview},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{
+				pr:   pr,
 				arch: tt.latest, latestJudged: tt.latest, review: tt.review,
 				addedSince: tt.addedSince, minAdded: 1, prLines: tt.prLines, rerunLines: tt.rerunLines,
 				spreadHead: spread.Head{Candidates: []spread.Candidate{{ID: "edit"}}},
@@ -933,7 +937,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 				st.PR.Head.Ref = branch
 			})
 
-			prior := Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: outcomeRestructure, Instances: []Instance{in}}
+			prior := Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, PR: 70, Outcome: outcomeRestructure, Instances: []Instance{in}}
 			scout := doneRow(config.RoleScout, withHead(head), withStarted(planStarted.Add(time.Minute)))
 			scout.Trigger = scoutAdded
 			scout.Candidates = 1

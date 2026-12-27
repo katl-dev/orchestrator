@@ -615,7 +615,7 @@ func (w *workspace) discard(ctx context.Context, dir string) error {
 // lines are not added, an omitted count is 1, and a count of 0, a pure
 // deletion, adds none.
 //
-// Deliberate duplication: countAdded (called by workspace.added) also reads
+// Deliberate duplication: countChangedLines (called by workspace.added) also reads
 // added lines from a patch. addedLines keeps every location for validation.
 // Parse locations and text together if a caller needs both results from the
 // same patch.
@@ -637,11 +637,11 @@ func addedLines(diff string) map[string]map[int]bool {
 }
 
 // Deliberate duplication: addedLines (called by workspace.changeAdded) also
-// reads added lines from a patch. countAdded uses the text to filter lines
+// reads added lines from a patch. countChangedLines uses the text to filter lines
 // for the scout threshold. Parse locations and text together if a caller needs
 // both results from the same patch. With allChanges it instead counts every
 // added and deleted line on every path, which is the pull request's size.
-func countAdded(diff string, paths, comments []string, allChanges bool) int {
+func countChangedLines(diff string, paths, comments []string, allChanges bool) int {
 	total := 0
 	for hunk := range gitdiff.Hunks(diff) {
 		// Even literal pathspecs include descendants if a file becomes a
@@ -755,7 +755,7 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests, c
 	if err != nil {
 		return 0, err
 	}
-	return countAdded(diff, paths, comments, false), nil
+	return countChangedLines(diff, paths, comments, false), nil
 }
 
 // changed counts textual additions and deletions since the merge base.
@@ -764,28 +764,30 @@ func (w *workspace) changed(ctx context.Context, base, head string) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	return countAdded(diff, nil, nil, true), nil
+	return countChangedLines(diff, nil, nil, true), nil
 }
 
 // branchPatch restricts the merge-base diff to paths selected by include.
-// A nil predicate requests the whole diff.
+// A nil predicate requests the whole diff with rename detection for PR sizing.
 func (w *workspace) branchPatch(ctx context.Context, base, head string, include func(string) bool) (string, []string, error) {
 	common, err := w.git(ctx, w.mirror(), nil, "merge-base", base, head)
 	if err != nil {
 		return "", nil, err
 	}
-	var paths []string
-	if include != nil {
-		paths, err = w.changes(ctx, common, head, nil)
-		if err != nil {
-			return "", nil, err
-		}
-		paths = slices.DeleteFunc(paths, func(path string) bool { return !include(path) })
-		if len(paths) == 0 {
-			return "", nil, nil
-		}
+	git := w.literalMirrorGit(ctx)
+	if include == nil {
+		diff, err := gitdiff.PatchWithRenames(git, common, head)
+		return diff, nil, err
 	}
-	diff, err := gitdiff.Patch(w.literalMirrorGit(ctx), common, head, paths...)
+	paths, err := w.changes(ctx, common, head, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	paths = slices.DeleteFunc(paths, func(path string) bool { return !include(path) })
+	if len(paths) == 0 {
+		return "", nil, nil
+	}
+	diff, err := gitdiff.Patch(git, common, head, paths...)
 	return diff, paths, err
 }
 
