@@ -61,6 +61,8 @@ comments = ["//"]
 docs = ["docs/**", "**/*.md"]
 # Minimum lines of code added since the last scout run.
 min_added = 1
+# Minimum PR additions plus deletions for reruns after a judgment. Zero skips the size check.
+rerun_lines = 700
 # Phrase that identifies a recorded duplication.
 marker = "Deliberate duplication:"
 

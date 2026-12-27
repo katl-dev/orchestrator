@@ -734,6 +734,48 @@ func TestArchitectureAddedGlobs(t *testing.T) {
 	}
 }
 
+// Reject counting from the scout or default tip, and excluding deletions,
+// tests, comments or blanks from the pull request size.
+func TestArchitectureChangedLines(t *testing.T) {
+	r := newGitRepo(t)
+	r.commit("topic", map[string]string{"docs/a.md": "\n// scout note\n"}, "scouted head")
+	r.run(r.origin, "checkout", "-q", "topic")
+	if err := os.Remove(filepath.Join(r.origin, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	head := r.commit("topic", map[string]string{
+		"a.txt": "one\n", "a_test.go": "package example\n// test note\n",
+	}, "two added lines and three deleted lines")
+	base := r.commit("main", map[string]string{"base-only.txt": "default advances\n"}, "advance default")
+	r.fetch()
+
+	if got, err := r.ws.changed(t.Context(), base, head); err != nil || got != 7 {
+		t.Errorf("changed = %d, %v, want 4 additions and 3 deletions", got, err)
+	}
+}
+
+// Reject counting a move as a full deletion and addition. Edits within the
+// moved file still contribute their added and deleted lines.
+func TestArchitectureChangedLinesWithRename(t *testing.T) {
+	r := newGitRepo(t)
+	content := strings.Repeat("unchanged line\n", 400) + "old line\n"
+	base := r.commit("main", map[string]string{"large.txt": content}, "add large file")
+	r.run(r.origin, "checkout", "-qb", "topic")
+	r.run(r.origin, "mv", "large.txt", "renamed.txt")
+	moved := r.commit("topic", map[string]string{"code.go": "package example\n"}, "move file and add code")
+	edited := r.commit("topic", map[string]string{
+		"renamed.txt": strings.TrimSuffix(content, "old line\n") + "new line\n",
+	}, "edit moved file")
+	r.fetch()
+
+	if got, err := r.ws.changed(t.Context(), base, moved); err != nil || got != 1 {
+		t.Errorf("changed with unchanged rename = %d, %v, want 1", got, err)
+	}
+	if got, err := r.ws.changed(t.Context(), base, edited); err != nil || got != 3 {
+		t.Errorf("changed with edited rename = %d, %v, want 3", got, err)
+	}
+}
+
 // Even literal Git pathspecs can include descendants when a selected file
 // becomes a directory. Only matched paths may supply added lines.
 func TestArchitectureAddedFileBecomesDirectory(t *testing.T) {
@@ -786,7 +828,7 @@ func TestArchitectureMatchingGlobs(t *testing.T) {
 	}
 }
 
-func TestCountAdded(t *testing.T) {
+func TestCountChangedLinesForScout(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		diff string
@@ -796,8 +838,8 @@ func TestCountAdded(t *testing.T) {
 		{"next file header", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +0,0 @@\n-x\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+// x\n", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := countAdded(tt.diff, []string{"a", "b"}, []string{"//"}); got != tt.want {
-				t.Errorf("countAdded = %d, want %d", got, tt.want)
+			if got := countChangedLines(tt.diff, []string{"a", "b"}, []string{"//"}, false); got != tt.want {
+				t.Errorf("countChangedLines = %d, want %d", got, tt.want)
 			}
 		})
 	}
