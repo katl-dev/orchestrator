@@ -380,3 +380,48 @@ func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
 		t.Errorf("held %d slots before the child exited, want 2", got)
 	}
 }
+
+// The queue hands an overdue issue out ahead of better-ranked ones, and polls
+// keep returning those that only wait. Reject yielding a free slot to every
+// better-ranked queued issue, which leaves slots idle beside ready work, and
+// yielding to none, which gives the slot to the worse of two that want it.
+func TestFreeSlotYieldsOnlyToBetterQueuedWorkThatMayTakeIt(t *testing.T) {
+	for _, tc := range []struct {
+		last   actionKind
+		starts bool
+	}{
+		{actWait, true},
+		{actNone, true},
+		{actImplement, false},
+	} {
+		t.Run(tc.last.String(), func(t *testing.T) {
+			s := slotFixture(1)
+			s.setRanksLocked(map[int]rankKey{1: {number: 1, started: true}, 2: {number: 2}})
+			s.setStatus(observed{issue: github.Issue{Number: 1}}, action{kind: tc.last}, nil)
+			s.queue.add(1)
+
+			ran := make(chan struct{})
+			err := s.start(context.Background(), observed{issue: github.Issue{Number: 2}}, action{kind: actPlan}, "plan", func(context.Context) error {
+				close(ran)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.jobs.Wait()
+
+			started := false
+			select {
+			case <-ran:
+				started = true
+			default:
+			}
+			if started != tc.starts {
+				t.Errorf("started = %t with better-ranked #1 queued and last at %q, want %t", started, tc.last, tc.starts)
+			}
+			if !tc.starts && !s.queue.any(func(n int) bool { return n == 2 }, false) {
+				t.Error("#2 yielded the slot and was not queued again")
+			}
+		})
+	}
+}

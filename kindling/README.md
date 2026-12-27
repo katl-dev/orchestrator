@@ -574,7 +574,7 @@ under way and waiting for a slot goes ahead of fresh work below p0. Kindling
 uses the same issue rank for its queue and status. Holds and blockers still
 gate admission. An issue queued for five minutes is looked at ahead of
 better-ranked ones, so a busy queue delays it but never starves it. Rank still
-decides which of the queued issues takes a free slot.
+decides which of the queued issues with a step to take gets a free slot.
 
 When ready p0 work needs an occupied slot, kindling interrupts the lowest-ranked
 eligible lower-priority harness and gives up its slot after the child exits

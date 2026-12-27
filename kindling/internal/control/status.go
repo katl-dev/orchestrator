@@ -38,6 +38,11 @@ type IssueState struct {
 	Updated time.Time `json:"updated"`
 }
 
+// idle reports whether the issue's last pass found no step to take.
+func (is IssueState) idle() bool {
+	return is.Action == actNone.String() || is.Action == actWait.String()
+}
+
 // setStatus records an issue's next step and reports whether it differs from
 // the last one recorded, which is when it is worth logging.
 func (s *Kindling) setStatus(o observed, act action, j *job) bool {
@@ -200,11 +205,10 @@ func (s *Kindling) snapshot() Status {
 	}
 	// Issues with a step to take come first, in the order they take slots; the
 	// rest follow by number.
-	idle := func(is IssueState) bool { return is.Action == actNone.String() || is.Action == actWait.String() }
 	sort.Slice(st.Issues, func(i, j int) bool {
 		a, b := st.Issues[i], st.Issues[j]
-		if idle(a) || idle(b) {
-			return !idle(a) || (idle(b) && a.Number < b.Number)
+		if a.idle() || b.idle() {
+			return !a.idle() || (b.idle() && a.Number < b.Number)
 		}
 		return s.before(a.Number, b.Number)
 	})
