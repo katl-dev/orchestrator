@@ -325,7 +325,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	metricsDone := make(chan error, 1)
 	go func() { apiDone <- api.Serve(apiListener) }()
 	go func() { metricsDone <- metrics.Serve(metricsListener) }()
-	addresses := []any{"api_addr", apiListener.Addr().String(), "metrics_addr", metricsListener.Addr().String()}
+	addresses := []any{"api_addr", apitransport.ListenerAddress(apiListener), "metrics_addr", metricsListener.Addr().String()}
 	var webhook *http.Server
 	var webhookDone <-chan error
 	if webhookListener != nil {
