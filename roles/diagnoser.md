@@ -72,7 +72,7 @@ doc = "Distinct exact affected attempt IDs from the brief, including the stoppin
 [[result]]
 name = "component"
 type = "Choice"
-values = ["control_plane", "runner", "both"]
+values = ["control-plane", "runner", "both"]
 when = { action = ["seter"] }
 doc = "The affected component or components of seter."
 
@@ -112,8 +112,8 @@ Distinguish the target revision from seter's executable builds.
   `affected_attempts`, cite the exact IDs from the brief for attempts of
   this issue since release that were affected at this step or its inputs.
   For a filing refusal identify the batch and its author. Choose
-  `control_plane`, `runner` or `both` as the affected component. For a
-  filing controller refusal use `control_plane`. Cite an exact supplied
+  `control-plane`, `runner` or `both` as the affected component. For a
+  filing controller refusal use `control-plane`. Cite an exact supplied
   fix link in `fix_link` if known, otherwise return null. Only the operator
   establishes that a build contains the fix. Do not draft a target issue
   for a seter fault.

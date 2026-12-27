@@ -121,7 +121,7 @@ func TestValidateDiagnoser(t *testing.T) {
 				assertProblems(t, role.Validate(schemaJSON(changed), ctx), "blocked_by")
 			case "seter":
 				changed := maps.Clone(valid)
-				for _, component := range []string{"control_plane", "runner", "both"} {
+				for _, component := range []string{"control-plane", "runner", "both"} {
 					changed["component"] = component
 					changed["fix_link"] = fields["fix_link"]
 					assertProblems(t, role.Validate(schemaJSON(changed), ctx))
@@ -132,6 +132,7 @@ func TestValidateDiagnoser(t *testing.T) {
 					path  string
 				}{
 					{"component", "target", "component"},
+					{"component", "control_plane", "component"},
 					{"affected_attempts", []string{}, "affected_attempts"},
 					{"affected_attempts", []string{" "}, "affected_attempts[0]"},
 					{"affected_attempts", []string{"a", "a"}, "affected_attempts[1]"},
