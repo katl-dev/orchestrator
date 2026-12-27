@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -197,19 +196,13 @@ func realiseFailure(err error) *deliveryEnvironmentFailure {
 	return &deliveryEnvironmentFailure{operation: "reload", detail: "environment setup failed", log: err.Error()}
 }
 
-func (r *Runner) seedDeliveryCache(ctx context.Context, lease *apiv1.Lease, env sandbox.Env) error {
-	seed, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
-	defer cancel()
-	return r.layout.seedCache(seed, lease.GetWorkItem(), env.ID)
-}
-
 func (r *Runner) reloadDeliveryEnvironment(ctx context.Context, a *attempt, refreshName string) (sandbox.Env, *deliveryEnvironmentFailure) {
 	lease := a.lease
 	env, err := r.reload(ctx, lease, a.prepared.worktreeGit)
 	if err != nil {
 		return sandbox.Env{}, realiseFailure(err)
 	}
-	if err := r.seedDeliveryCache(ctx, lease, env); err != nil {
+	if err := r.seedItemCache(ctx, lease, env); err != nil {
 		return sandbox.Env{}, &deliveryEnvironmentFailure{operation: "seed cache", detail: "cache setup failed", log: err.Error()}
 	}
 	if command := lease.GetRefresh(); len(command.GetArgs()) != 0 {

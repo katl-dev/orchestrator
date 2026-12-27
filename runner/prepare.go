@@ -327,9 +327,7 @@ func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, com
 		return env, prepareOutcome{}
 	}
 	// Seeding has its own bound so the closure lookup keeps its full timeout.
-	seed, cancelSeed := context.WithTimeout(ctx, timeout)
-	err = r.layout.seedCache(seed, lease.GetWorkItem(), env.ID)
-	cancelSeed()
+	err = r.seedItemCache(ctx, lease, env)
 	if err != nil {
 		return env, prepareOutcome{err: err}
 	}

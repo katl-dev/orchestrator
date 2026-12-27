@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"golang.org/x/sys/unix"
@@ -33,6 +34,14 @@ func (d *diskLayout) sharedCache(identity string) string {
 // item's cache. It lies outside the mounted cache so a sandbox cannot forge it.
 func (d *diskLayout) cacheIdentity(item string) string {
 	return filepath.Join(d.workDir(item), "cache.identity")
+}
+
+// seedItemCache bounds only the seed by the lease's command timeout. Every
+// caller seeding a work item's cache goes through it.
+func (r *Runner) seedItemCache(ctx context.Context, lease *apiv1.Lease, env sandbox.Env) error {
+	seed, cancel := context.WithTimeout(ctx, millis(lease.GetCommandTimeoutMillis()))
+	defer cancel()
+	return r.layout.seedCache(seed, lease.GetWorkItem(), env.ID)
 }
 
 // seedCache gives the work item a private cache for the environment identity:
