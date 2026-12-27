@@ -263,6 +263,71 @@ func (f requestFixture) checkOutputMount(t *testing.T, number, output string) {
 	}
 }
 
+func TestRequestsRefuseMissingTimeoutBeforeAdmission(t *testing.T) {
+	// Reject a build-only check and a check that runs after request time,
+	// reports, or the previous build's artifacts have already been touched.
+	const build = `
+IFS= read -r input || :
+output=${input#*'"output":"'}
+output=${output%%'"'*}
+printf '%s\n' 'previous build' > "$output/image"
+printf '%s\n' '{"artifacts":["image"]}'
+`
+	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {
+		lease.JourneyBuild, lease.JourneyTimeoutMillis = requestShell(build), 10_000
+		gate := requestGate("vm", "exit 99")
+		gate.TimeoutMillis = 0
+		lease.Gates = []*apiv1.Gate{gate}
+	})
+	out := f.call(t, 0, "build")
+	for strings.Contains(out, "still running") {
+		out = f.call(t, 0, "wait", "1")
+	}
+	if !strings.Contains(out, "Build passed") {
+		t.Fatalf("initial build response = %s", out)
+	}
+
+	f.r.mu.Lock()
+	id := f.lease.GetAttemptId()
+	a := f.r.attempts[id]
+	a.lease.JourneyTimeoutMillis = 0
+	clock, sequence := a.clock, a.eventSequence
+	f.r.mu.Unlock()
+	requestTime := clock.timing().requestTime
+
+	list := f.call(t, 0, "list")
+	for _, name := range []string{"build", "gate vm"} {
+		if !strings.Contains(list, name+" (0s, no timeout configured)") {
+			t.Errorf("request list omitted the timeout diagnosis for %s: %s", name, list)
+		}
+	}
+	if out := f.call(t, 2, "build"); out != "journeys.build has no command timeout\n" {
+		t.Errorf("build refusal = %q", out)
+	}
+	if out := f.call(t, 2, "gate", "vm"); out != "vm has no command timeout\n" {
+		t.Errorf("gate refusal = %q", out)
+	}
+
+	if got := clock.timing().requestTime; got != requestTime {
+		t.Errorf("request time changed from %s to %s", requestTime, got)
+	}
+	if got := readTestFile(t, filepath.Join(f.reports, "1/artifacts/image")); got != "previous build\n" {
+		t.Errorf("previous artifact = %q", got)
+	}
+	assertRemovalAbsent(t, filepath.Join(f.reports, "2"))
+	events, err := f.r.storedRunnerEvents(id, sequence)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events after the initial build = %v, %v, want two refusals", events, err)
+	}
+	for _, entry := range events {
+		var event requestEvent
+		if err := json.Unmarshal(entry.Data, &event); err != nil || entry.Kind != apitransport.EventRequest || event.Action != "refused" {
+			t.Errorf("expected only refusal events after the initial build, got %v, %v", entry, err)
+		}
+	}
+	f.finish(t)
+}
+
 func TestRequestGateRejectsNonUTF8ChangedPath(t *testing.T) {
 	// Reject silently sending a replacement character in the gate's input.
 	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {

@@ -373,6 +373,15 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 			}
 		}
 	}
+	journeys := cfg.Journeys
+	timeout := journeys.Timeout.Duration
+	if timeout == 0 && (journeys.Build != nil || journeys.Up != nil || journeys.Clean != nil) {
+		return fmt.Errorf("journeys.timeout is required")
+	}
+	// The lease carries journey timeouts in whole milliseconds.
+	if timeout > 0 && timeout < time.Millisecond {
+		return fmt.Errorf("journeys.timeout must be at least 1ms")
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 		gate, err := validateGate(metadata, name, cfg.Gates[name])
 		if err != nil {

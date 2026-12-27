@@ -191,6 +191,9 @@ func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string) (
 	if missing := r.missingRequestLabels(op.requires); len(missing) > 0 {
 		return refuse("runner lacks " + strings.Join(missing, ", "))
 	}
+	if op.timeout <= 0 {
+		return refuse(op.name + " has no command timeout")
+	}
 	if a.activeRequest != nil || r.developmentBuilding(a.lease.GetAttemptId()) {
 		return refuse("a request is already in flight")
 	}
@@ -248,7 +251,9 @@ func (r *Runner) listRequests(lease *apiv1.Lease) string {
 	var list strings.Builder
 	write := func(name string, op operation, rule string) {
 		availability := "available"
-		if missing := r.missingRequestLabels(op.requires); len(missing) > 0 {
+		if op.timeout <= 0 {
+			availability = "no timeout configured"
+		} else if missing := r.missingRequestLabels(op.requires); len(missing) > 0 {
 			availability = "runner lacks " + strings.Join(missing, ", ")
 		}
 		_, _ = fmt.Fprintf(&list, "%s (%s, %s) %s\n", name, op.timeout, availability, rule)
