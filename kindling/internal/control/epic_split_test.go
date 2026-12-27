@@ -118,9 +118,11 @@ func TestFullEpicSplitRefusesInvalidGrouping(t *testing.T) {
 	if len(h.specs) != 2 || h.specs[1].Resume == "" {
 		t.Fatal("invalid result did not receive its single repair")
 	}
-	if _, err := f.fileDrafts(d); !isRefusal(err) || f.writes("POST issues") != 1 {
+	f.waitForSplitReservation()
+	if _, err := f.fileDrafts(d); !isRefusal(err) || f.writes("POST issues") != 2 {
 		t.Fatalf("invalid grouping changed membership: %v", err)
 	}
+	f.assertSplitWaiterQueued()
 }
 
 func TestFullEpicSplitPreservesThirdParent(t *testing.T) {
@@ -256,24 +258,38 @@ func TestFullEpicSplitHundredthFits(t *testing.T) {
 
 func TestFullEpicSplitReservesFreedPlacesForOriginalBatch(t *testing.T) {
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001, 1002))
-	f.add(github.Issue{Number: 8, Title: "Another home"})
-	other := tableDraft()
-	other.Parent, other.Distinct = 30, true
-	ctx := context.Background()
 	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
 		t.Fatal(err)
 	}
-	if _, err := f.s.fileDrafts(ctx, 8, 8, note, []draft{other}); !errors.Is(err, errEpicSplitPending) {
-		t.Fatalf("second filing: %v", err)
-	}
 	f.restartReplan()
+	other := f.waitForSplitReservation()
 	f.replanStep(actAssessEpicSplit)
 	f.mustFile(d)
-	if _, err := f.s.fileDrafts(ctx, 8, 8, note, []draft{other}); err != nil {
+	f.assertSplitWaiterQueued()
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 1 || len(f.state().SubIssues[30]) != 100 || f.writes("POST issues") != 3 {
 		t.Fatal("second filing did not use the remaining place")
+	}
+}
+
+func (f *fixture) waitForSplitReservation() draft {
+	f.t.Helper()
+	f.add(github.Issue{Number: 8, Title: "Another home"})
+	other := tableDraft()
+	other.Parent, other.Distinct = 30, true
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); !errors.Is(err, errEpicSplitPending) {
+		f.t.Fatalf("second filing: %v", err)
+	}
+	f.drain()
+	return other
+}
+
+func (f *fixture) assertSplitWaiterQueued() {
+	f.t.Helper()
+	if !f.s.queue.any(func(n int) bool { return n == 8 }, false) {
+		f.t.Fatal("second filing was not requeued when the reservation ended")
 	}
 }
 
