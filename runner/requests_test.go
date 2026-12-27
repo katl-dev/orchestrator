@@ -106,8 +106,8 @@ func (f requestFixture) call(t *testing.T, want int, args ...string) string {
 
 var runningRequestLine = regexp.MustCompile(`(?m)^request ([1-9][0-9]*) is still running\n\z`)
 
-// callFirstUntilDone starts request args and follows it across the fixture's
-// per-call wait limit, waiting on whichever request number is still running.
+// callFirstUntilDone sends the supplied command and follows any still-running
+// reply with a wait for the request number it names.
 // The caller bounds the whole operation with ctx.
 func (f requestFixture) callFirstUntilDone(t *testing.T, ctx context.Context, want int, args ...string) string {
 	t.Helper()
@@ -241,9 +241,7 @@ func TestRequestGateRejectsNonUTF8ChangedPath(t *testing.T) {
 	})
 	const path = "invalid-\xff"
 	writeTestFile(t, filepath.Join(f.worktree, path), "uncommitted\n")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	out := f.callFirstUntilDone(t, ctx, 1, "gate", "vm")
+	out := f.complete(t, 1, "gate", "vm")
 	if !strings.Contains(out, fmt.Sprintf("%q is not UTF-8", path)) {
 		t.Errorf("gate response = %s", out)
 	}
