@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
+	"github.com/katl-dev/orchestrator/target"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -35,6 +37,43 @@ const (
 )
 
 var washupWork = controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}
+
+// Reject both an off-by-one limit and reading the whole file before rejecting it.
+func TestReadRegularFileLimit(t *testing.T) {
+	const limit = target.MaxCommandDocumentBytes
+	path := filepath.Join(t.TempDir(), "stdout")
+	writeTestFile(t, path, "")
+	if err := os.Truncate(path, limit); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readRegularFileLimit(path, limit); err != nil || len(data) != limit {
+		t.Fatalf("read at the limit: got %d bytes, error %v", len(data), err)
+	}
+	if err := os.Truncate(path, limit+1); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readRegularFileLimit(path, limit); err == nil || !strings.Contains(err.Error(), "exceeds") || data != nil {
+		t.Fatalf("read just above the limit: got %d bytes, error %v", len(data), err)
+	}
+
+	const size = 4 * limit
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatal(err)
+	}
+	// A smaller read limit leaves room for allocation overhead under -race
+	// while still detecting a read of the entire sparse file.
+	const readLimit = 1 << 20
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	data, err := readRegularFileLimit(path, readLimit)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") || data != nil {
+		t.Fatalf("read of %d bytes: got %d bytes, error %v", size, len(data), err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > limit {
+		t.Fatalf("read of %d bytes allocated %d bytes, want at most %d", size, allocated, limit)
+	}
+}
 
 // A whitespace-only plan must fail collection before it can be uploaded.
 func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
+	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -196,6 +198,49 @@ printf '%s\n' '{"artifacts":["image"]}'
 	records, err := f.r.pendingCommandResults(f.lease.GetAttemptId())
 	if err != nil || len(records) != 1 || records[0].GetName() != "check-1" {
 		t.Fatalf("only the final check should record a command result: %v, %v", records, err)
+	}
+}
+
+// An oversized document must fail only its request, releasing the build slot.
+func TestRequestsRejectOversizedDocumentsAndContinue(t *testing.T) {
+	large := fmt.Sprintf("head -c %d /dev/zero", target.MaxCommandDocumentBytes+1)
+	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {
+		lease.JourneyBuild, lease.JourneyTimeoutMillis = requestShell(large), 10_000
+		lease.Gates = []*apiv1.Gate{
+			requestGate("large", large),
+			requestGate("small", `printf '%s\n' '{"status":"pass","summary":"small gate passed","failures":[]}'`),
+		}
+	})
+	sizeError := fmt.Sprintf("exceeds %d bytes", target.MaxCommandDocumentBytes)
+	for i, tc := range []struct {
+		args   []string
+		status int
+		want   string
+	}{
+		{[]string{"build"}, 1, sizeError},
+		{[]string{"gate", "large"}, 1, sizeError},
+		{[]string{"gate", "small"}, 0, "small gate passed"},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		var out bytes.Buffer
+		status, err := callRequest(ctx, f.socket, tc.args, &out)
+		for err == nil && status == 0 && strings.Contains(out.String(), "still running") {
+			out.Reset()
+			status, err = callRequest(ctx, f.socket, []string{"wait", strconv.Itoa(i + 1)}, &out)
+		}
+		cancel()
+		if err != nil || status != tc.status || !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("request %v = %d, %v: %s", tc.args, status, err, &out)
+		}
+	}
+	f.finish(t)
+	if got := f.r.attempts[f.lease.GetAttemptId()].result.GetOutcome(); got != "done" {
+		t.Fatalf("attempt outcome = %q, want done", got)
+	}
+	select {
+	case err := <-f.r.failures:
+		t.Fatal(err)
+	default:
 	}
 }
 

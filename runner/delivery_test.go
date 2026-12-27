@@ -1216,12 +1216,40 @@ func TestReadCheckReportClassifiesAbnormalExit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &Runner{}
-			_, err := r.readCheckReport(t.Context(), &apiv1.Lease{Kind: apitransport.KindRole}, tc.state, "", "", 0)
+			_, err := r.readCheckReport(t.Context(), &apiv1.Lease{Kind: apitransport.KindRole}, tc.state, "", "", target.MaxCommandDocumentBytes)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("readCheckReport error = %v, want %q", err, tc.want)
 			}
 		})
 	}
+}
+
+// A non-positive byte limit must fail before opening stdout.
+func TestReadCheckReportRequiresPositiveLimit(t *testing.T) {
+	r := &Runner{}
+	for _, limit := range []int{0, -1} {
+		_, err := r.readCheckReport(t.Context(), &apiv1.Lease{}, unitState{}, "", "", limit)
+		if err == nil || !strings.Contains(err.Error(), "positive byte limit") {
+			t.Fatalf("readCheckReport with limit %d: %v", limit, err)
+		}
+	}
+}
+
+// An oversized check report must be recorded as a could-not-run result.
+func TestDeliveryRejectsOversizedCheckReport(t *testing.T) {
+	script := workerScript(deliveryBody, passingCheck, true, "", 7)
+	check := fmt.Sprintf("head -c %d /dev/zero", target.MaxCommandDocumentBytes+1)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 1, check, "")
+	f.round(t)
+	rounds, err := f.sys.store.AttemptRoundFiles(t.Context(), f.p.lease.GetAttemptId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := string(rounds[1]["report.md"]); !strings.Contains(report, "check could not run.") ||
+		!strings.Contains(report, fmt.Sprintf("exceeds %d bytes", target.MaxCommandDocumentBytes)) {
+		t.Fatalf("stored round report = %q, want a check size error", report)
+	}
+	assertNoPush(t, f.p.r)
 }
 
 // A generic setup error would omit the leftover file, and trimming Git's
