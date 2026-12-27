@@ -550,6 +550,9 @@ func TestControlPlaneCommand(t *testing.T) {
 			`SETER_RUNNER_TOKENS={"workstation":"runner-token"}`,
 		)
 		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel), true)
+		if startup.APIAddr != address {
+			t.Fatalf("logged api_addr = %q, want %q", startup.APIAddr, address)
+		}
 		webhook := localHTTPClient(t)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+*startup.WebhookAddr+"/webhook", nil)
 		if err != nil {
@@ -572,7 +575,7 @@ func TestControlPlaneCommand(t *testing.T) {
 			_ = second.Close()
 			t.Fatal("second listener replaced the live API socket")
 		}
-		conn, err := apitransport.Dial(address)
+		conn, err := apitransport.Dial(startup.APIAddr)
 		if err != nil {
 			t.Fatal(err)
 		}

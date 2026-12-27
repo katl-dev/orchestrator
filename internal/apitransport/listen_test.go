@@ -7,6 +7,30 @@ import (
 	"testing"
 )
 
+func TestListenerAddress(t *testing.T) {
+	t.Run("Unix", func(t *testing.T) {
+		address := "unix:" + filepath.Join(t.TempDir(), "runtime", "api.sock")
+		listener, err := Listen(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		if got := ListenerAddress(listener); got != address {
+			t.Errorf("ListenerAddress = %q, want %q", got, address)
+		}
+	})
+	t.Run("TCP", func(t *testing.T) {
+		listener, err := Listen("127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		if got, want := ListenerAddress(listener), listener.Addr().String(); got != want {
+			t.Errorf("ListenerAddress = %q, want %q", got, want)
+		}
+	})
+}
+
 // Listening must create a private parent, and must leave an existing
 // accessible directory and regular file alone.
 func TestListenUnixSocketPath(t *testing.T) {

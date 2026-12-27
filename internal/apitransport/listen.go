@@ -12,13 +12,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const unixAddressPrefix = "unix:"
+
 // IsUnixAddress reports whether address names a Unix socket rather than TCP.
 func IsUnixAddress(address string) bool {
-	return strings.HasPrefix(address, "unix:")
+	return strings.HasPrefix(address, unixAddressPrefix)
 }
 
 func unixSocketPath(address string) (string, error) {
-	path, ok := strings.CutPrefix(address, "unix:")
+	path, ok := strings.CutPrefix(address, unixAddressPrefix)
 	if !ok {
 		return "", nil
 	}
@@ -26,6 +28,15 @@ func unixSocketPath(address string) (string, error) {
 		return "", fmt.Errorf("API address %q requires an absolute Unix socket path", address)
 	}
 	return path, nil
+}
+
+// ListenerAddress returns the bound address in the form Listen and Dial accept.
+func ListenerAddress(l net.Listener) string {
+	addr := l.Addr()
+	if addr.Network() == "unix" {
+		return unixAddressPrefix + addr.String()
+	}
+	return addr.String()
 }
 
 // Listen binds the API to a Unix socket or a TCP address.
