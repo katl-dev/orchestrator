@@ -265,6 +265,7 @@ A template change takes effect when an image of the control plane that holds it 
 | Designer | `claude/fable/medium`, `claude/opus/high`, `codex/astra/high` | — | Architect, `opus/medium` |
 | Investigator | `claude/opus/high`, `codex/sol/high` | — | — |
 | Spike reviewer | `claude/opus/medium`, `codex/astra/medium` | The Investigator | — |
+| Requirement judge | Same ordered list as Designer | The stopping author | — |
 | Triager | `claude/opus/medium`, `codex/sol/medium` | — | Coordinator, `opus/medium` |
 | Diagnoser | `claude/opus/medium`, `codex/sol/medium` | — | — |
 | Decision | `claude/opus/medium`, `codex/sol/medium` | — | Coordinator, `opus/medium` |
@@ -349,7 +350,7 @@ The checker's profile is read the same way for escaped defects, counted against 
 | Checker | The author of the head | Its verification decides each finding's disposition, and so whether the change merges ([delivery.md](delivery.md#the-checker)) |
 | Re-checker | The resolver or fixer that wrote the head | `holds` lets the head merge on an earlier review. When the rebase kept the change, the interdiff is empty and any profile can see it. When the fixer changed code, the re-checker is the only model that judges that code |
 
-No other role is covered. The scout judges nothing. The Triager, Diagnoser and Decision roles choose what happens next within their own limits. None can approve a change. The journey judge's `flake` or `environment` leads to a rerun and an issue, never to a merge. Nothing reviews a design or a plan, so there is no reviewer for the rule to cover. A model rates text it wrote above text of equal quality by another model, and the more it recognises its own text, the more it does so ([Panickssery et al., 2024](https://arxiv.org/abs/2404.13076)). A judge from another family is the cheapest counter to that, and it is spent where an approval is the last check.
+The [Requirement judge](#the-requirement-judge) also uses this preference against the stopping author because its answer can change the criterion for review. No other role is covered. The scout judges nothing. The Triager, Diagnoser and Decision roles choose what happens next within their own limits. None can approve a change. The journey judge's `flake` or `environment` leads to a rerun and an issue, never to a merge. Nothing reviews a design or a plan, so there is no reviewer for the rule to cover. A model rates text it wrote above text of equal quality by another model, and the more it recognises its own text, the more it does so ([Panickssery et al., 2024](https://arxiv.org/abs/2404.13076)). A judge from another family is the cheapest counter to that, and it is spent where an approval is the last check.
 
 **Family.** Each model in the configuration declares its family ([agent-layer.md](agent-layer.md#configuration)). The family is not derived from the harness, because one harness can drive models of several families.
 
@@ -381,7 +382,7 @@ The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonn
 
 ### Designs, spikes and triage
 
-**Proposed.** Six roles beyond the table above, specified in [issues.md](issues.md). The Designer's full-epic mode has its own read-only template and uses the Designer profiles. The architectural review adds two more below, and the review's checker one.
+**Proposed.** These roles are specified in [issues.md](issues.md). The Designer's full-epic mode has its own read-only template and uses the Designer profiles. The architectural review adds two more below, and the review's checker one.
 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
@@ -390,6 +391,7 @@ The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonn
 | Designer split | [Designer profiles](#profiles) | WorkItem, read-only for a full epic | Groups of existing children ([template](../../roles/designer-split.md)) |
 | Investigator | [Profiles](#profiles) | WorkItem, for a spike that blocks selected work | A report under `docs/spikes/`, `answered` or `inconclusive`, and up to five typed follow-ups that name which of the spike's dependants wait for each ([template](../../roles/investigator.md)) |
 | Spike reviewer | [Profiles](#profiles), preferably from another family than the Investigator's | Review, for an Investigator's report | Verdict against the spike criteria, on the report and its follow-ups together |
+| [Requirement judge](#the-requirement-judge) | Designer profiles | WorkItem, for a delegated requirement conflict | A reasoned choice, a design need or a refusal |
 | Triager | [Profiles](#profiles) | WorkItem, when the controller cannot link a `prerequisite` need, an attempt stops on a `design` need or a limit is spent | Checks the issue against its linked work, the tracker and the current default branch, then returns `retry`, `existing`, `task`, `design`, `maintainer`, `change`, `redo`, `split`, `close_issue` or `unresolved`. An unresolved stop or close finding carries the reason and evidence. Replans carry guidance, a replacement issue body and a disposition when a pull request is open ([template](../../roles/triager.md)) |
 | Diagnoser | [Profiles](#profiles) | WorkItem, before an eligible [hold](issues.md#diagnosis) or at the [ceiling](issues.md#rescoping-at-the-ceiling) | Cause, evidence and one permitted action. Below the ceiling choose `retry`, `existing`, `task`, `design`, `seter` or `maintainer`. At the ceiling choose `seter`, `scope` or `maintainer` ([template](../../roles/diagnoser.md)). |
 
@@ -404,6 +406,22 @@ A role template also declares the paths its change may touch ([The format](#the-
 No role grooms a spike's report into issues. The Investigator returns the follow-ups, the reviewer judges them with the report, and the WorkItem controller files them through intake, moves the spike's dependants onto them and closes the spike last ([issues.md](issues.md#grooming)). The scheduled Groomer reads the filed issues like any other.
 
 Every role that can fail to finish returns `stopped` with a typed need in place of a question. An authoring role whose own build, test and fix loop does not converge returns the `handover` need, and what it wrote is kept for the attempt that follows ([delivery.md](delivery.md#handing-over)). There is no preflight: an agent fetches a module when it needs one, and the `environment` need remains only for reloading the shell after it added a tool ([issues.md](issues.md#the-environment-need)).
+
+### The Requirement judge
+
+WorkItem asks for one independent judgment under [The maintainer need](issues.md#the-maintainer-need). Use the Designer's ordered profiles because changing a requirement has the same downstream cost as a design error. Use a fresh session with no author transcript, handover session or shared writable tree. Prefer another model family than the stopping attempt by the [family preference](#independence), falling back to the same family when necessary. Requiring two families would strand work on a single available account.
+
+Run one unbatched read-only ask with a 30-minute turn limit, two compactions and the usual single format repair within the attempt. No profile escalation, resumption, writes, extra credentials or web tools. It judges an author's evidence and must be independent of pages that may have steered the author. The controller supplies the complete typed need and options, admitted issue and comments, plan, review findings, check evidence, pull request and head diff if any, read-only default branch and admitted tracker access. Read seter's north star and the applicable repository rules and designs. Kindling has the north star in its checkout. For seter the controller includes the north star from its own build as reference material in the brief, since another target such as katl need not carry it. The target checkout supplies its own direction, guidance and designs. The judge cannot change either project's governing direction. Check both sides against their sources, including later maintainer direction. Refuse if the choice requires reserved authority, regardless of the author's scope, or the evidence is insufficient.
+
+Return a Choice `action` and Prose `reason` and `evidence` naming the sources. The other fields are Prose, inactive fields null.
+
+| Action | Required fields and meaning |
+| --- | --- |
+| `decide` | `original` quotes the clause and identifies its source, `replacement` gives the exact operative wording, `rejected` accounts for each discarded alternative and its cost. Choose a supplied option or give a better one within the same scope. Prefer the smallest reversible change that preserves the purpose of both requirements. |
+| `design` | `question` states the separate design needed and why the current change cannot settle it. |
+| `refuse` | `missing` identifies the reserved authority, conflict or evidence gap, `steps` says exactly what the maintainer must supply or decide, including the viable options. Explain why each proposed way forward falls short. |
+
+A forced choice between the author's options would preserve a false dilemma. An unrestricted recommendation would leave routing to another reader. Validate the closed action set and fields before applying the [record, limits and default](issues.md#the-maintainer-need). The judge cannot approve a head or edit a design.
 
 ### The architectural review
 

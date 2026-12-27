@@ -75,13 +75,13 @@ name = "category"
 type = "Choice"
 values = ["access", "spend", "requirement", "outside", "installation"]
 when = { kind = ["maintainer"] }
-doc = "Why only the maintainer can provide it: access or a credential, spend, a change to the north star or a stated requirement, something outside the repository, or the orchestrator's own installation."
+doc = "Use requirement for a conflict with a stated issue or design requirement or the north star. Give sources, options, costs and a recommendation. Only reversible local choices can go to the Requirement judge. North star changes, reserved choices, access or credentials, spend, outside action and installation stay with the maintainer."
 
 [[group.need]]
 name = "steps"
 type = "Prose"
 when = { kind = ["maintainer"] }
-doc = "What the maintainer should do, concrete enough to follow without reading a log."
+doc = "The precise choice or action needed, concrete enough to follow without reading a log."
 
 # A prerequisite or first part of a stopped issue: docs/design/issues.md#triage.
 [[group.prerequisite_draft]]
