@@ -56,6 +56,8 @@ func checkStoredReviewResult(t *testing.T, sys *leaseTestSystem, r *Runner, id, 
 
 // Discarding empty finding entries changes the valid range. Flattening sites
 // or ignoring the keys would allow confirmations or duplicates out of scope.
+// Skipping checkout validation for risky reviews would accept missing files
+// and misquoted edits.
 func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 	bin := buildHarnessExecutable(t)
 	checker := checkerLeaseContext(t)
@@ -69,6 +71,9 @@ func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	mainSite := &controlplane.ResultContext{Elsewhere: [][]field.Location{{pastEnd}, nil, nil}, FollowUpKeys: []string{"fix-parser"}}
+	missingFile := strings.Replace(reviewerBody("null"), "flake.lock", "missing.go", 1)
+	misquotedEdit := strings.Replace(reviewerBody("null"), `"wrong_result"`, `"cosmetic"`, 1)
+	misquotedEdit = strings.Replace(misquotedEdit, `"edit":null`, `"edit":[{"at":{"path":"flake.lock","line":1},"text":"[]","replace":["{}"]}]`, 1)
 	for _, tc := range []struct {
 		name, role, body string
 		resultContext    *controlplane.ResultContext
@@ -82,6 +87,10 @@ func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 		{"unknown follow-up key", "checker", checkerBody(checkedFinding("1", checkedSite, `"unknown"`), second, third), checker, measures.OutcomeFailed},
 		{"later review carries an earlier finding", "reviewer", reviewerBody(`"2"`), later, measures.OutcomeDone},
 		{"later review carries an out-of-range finding", "reviewer", reviewerBody(`"3"`), later, measures.OutcomeFailed},
+		{"later risky review carries an earlier finding", "risky-change-reviewer", reviewerBody(`"2"`), later, measures.OutcomeDone},
+		{"later risky review carries an out-of-range finding", "risky-change-reviewer", reviewerBody(`"3"`), later, measures.OutcomeFailed},
+		{"risky review names a missing file", "risky-change-reviewer", missingFile, nil, measures.OutcomeFailed},
+		{"risky review misquotes the head", "risky-change-reviewer", misquotedEdit, nil, measures.OutcomeFailed},
 		{"first review tries to carry a finding", "reviewer", reviewerBody(`"1"`), &controlplane.ResultContext{}, measures.OutcomeFailed},
 		{"later review with no earlier findings", "reviewer", reviewerBody("null"), &controlplane.ResultContext{LaterRound: true}, measures.OutcomeDone},
 		{"context absent for review", "reviewer", reviewerBody("null"), nil, measures.OutcomeDone},

@@ -90,19 +90,17 @@ func (r *Runner) attemptResultContext(a *attempt) (roles.Context, error) {
 	if err != nil {
 		return roles.Context{}, err
 	}
-	switch a.lease.GetRole() {
-	case "reviewer", "checker":
-		resultContext.HeadLine = checkoutHeadLine(r.layout.worktree(a.lease.GetWorkItem()))
-	case "journey-runner":
+	resultContext.HeadLine = checkoutHeadLine(r.layout.worktree(a.lease.GetWorkItem()))
+	if a.lease.GetRole() == "journey-runner" {
 		resultContext.CallKinds, err = worldCallKinds(r.layout.worldReportsDir(a.lease.GetWorkItem(), a.lease.GetAttemptId()))
 		if err != nil {
 			return roles.Context{}, fmt.Errorf("read world call kinds: %w", err)
 		}
 	}
-	return resultContext, err
+	return resultContext, nil
 }
 
-// Deliberate duplication: agent/standalone/attempt.go's openReviewerContext
+// Deliberate duplication: agent/standalone/attempt.go's openHeadLine
 // reads lines with the same semantics, refusing non-regular files. Join these
 // when standalone and the runner share an attempt context.
 func checkoutHeadLine(dir string) func(string, int) (string, bool) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -116,6 +117,31 @@ func TestReviewerNitDefinition(t *testing.T) {
 	body := strings.Join(strings.Fields(loadRole(t, "reviewer").Body), " ")
 	if !found || !hasDefinition || !hasExamples || !strings.Contains(body, "A nit is "+definition+".") {
 		t.Error("reviewer body omits the design's nit definition")
+	}
+}
+
+// The risky reviewer must use the current review contract and instructions.
+func TestRiskyChangeReviewerParity(t *testing.T) {
+	reviewer := loadRole(t, "reviewer")
+	risky := loadRole(t, "risky-change-reviewer")
+	if risky.Access != reviewer.Access || risky.Web != reviewer.Web ||
+		risky.DifferFromAuthor != reviewer.DifferFromAuthor ||
+		risky.AllowsWorlds() != reviewer.AllowsWorlds() ||
+		!slices.Equal(risky.Paths, reviewer.Paths) || !slices.Equal(risky.Credentials, reviewer.Credentials) {
+		t.Error("risky-change reviewer has different access or independence rules")
+	}
+	if !reflect.DeepEqual(risky.Result, reviewer.Result) || !reflect.DeepEqual(risky.groups, reviewer.groups) {
+		t.Error("risky-change reviewer has a different result contract")
+	}
+
+	const heading = "\n## "
+	reviewerSections := strings.Split(reviewer.Body, heading)[1:]
+	riskySections := strings.Split(risky.Body, heading)[1:]
+	if len(riskySections) < 2 || !strings.HasPrefix(riskySections[1], "Risky changes\n") {
+		t.Fatal("risky-change reviewer needs a Risky changes section after What you have")
+	}
+	if !slices.Equal(slices.Delete(riskySections, 1, 2), reviewerSections) {
+		t.Error("risky-change reviewer changed the shared review instructions")
 	}
 }
 

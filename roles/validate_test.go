@@ -565,7 +565,6 @@ when = {status = ["done"]}
 }
 
 func TestValidateReviewer(t *testing.T) {
-	role := loadRole(t, "reviewer")
 	later := Context{LaterRound: true, EarlierFindings: 2}
 	result := reviewResult(defectFinding)
 	const lineEdit = `[{"at":{"path":"main.go","line":2},"text":"return n","replace":["return count"]}]`
@@ -625,18 +624,23 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "multiple documents", result: result + " {}", paths: []string{"$"}},
 		{name: "malformed UTF-8", result: strings.Replace(result, "The review.", "\xff", 1), paths: []string{"$"}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assertProblems(t, role.Validate([]byte(tc.result), tc.ctx), tc.paths...)
+	for _, name := range []string{"reviewer", "risky-change-reviewer"} {
+		t.Run(name, func(t *testing.T) {
+			role := loadRole(t, name)
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					assertProblems(t, role.Validate([]byte(tc.result), tc.ctx), tc.paths...)
+				})
+			}
+			missingEdit := reviewResult(strings.Replace(cosmetic, `"edit":null,`, "", 1))
+			assertProblems(t, role.ValidateStored([]byte(missingEdit)), "findings[0].edit")
+			if err := role.AllowNull("finding", "edit"); err != nil {
+				t.Fatal(err)
+			}
+			assertProblems(t, role.Validate([]byte(reviewResult(withEdit(cosmetic, wrongText))), withHead), "findings[0].edit[0].text")
+			assertProblems(t, role.ValidateStoredUnder([]byte(missingEdit), withHead))
 		})
 	}
-	missingEdit := reviewResult(strings.Replace(cosmetic, `"edit":null,`, "", 1))
-	assertProblems(t, role.ValidateStored([]byte(missingEdit)), "findings[0].edit")
-	if err := role.AllowNull("finding", "edit"); err != nil {
-		t.Fatal(err)
-	}
-	assertProblems(t, role.Validate([]byte(reviewResult(withEdit(cosmetic, wrongText))), withHead), "findings[0].edit[0].text")
-	assertProblems(t, role.ValidateStoredUnder([]byte(missingEdit), withHead))
 }
 
 // Validate both the quote and each replacement through the type, even if no

@@ -55,15 +55,13 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 		a.Stderr = os.Stderr
 	}
 	tmpl := a.Template
-	validation := a.Context
-	if tmpl.Role == "reviewer" {
-		head, closeHead, err := openReviewerContext(a.Dir)
-		if err != nil {
-			return report, err
-		}
-		defer func() { _ = closeHead() }()
-		validation.HeadLine = head.HeadLine
+	headLine, closeHead, err := openHeadLine(a.Dir)
+	if err != nil {
+		return report, err
 	}
+	defer func() { _ = closeHead() }()
+	validation := a.Context
+	validation.HeadLine = headLine
 	spec := agent.Spec{
 		Profile: a.Profile, ModelID: a.ModelID, LaunchDir: a.LaunchDir,
 		Instructions: tmpl.CommonBody + "\n\n" + tmpl.Body,
@@ -130,15 +128,15 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 	}
 }
 
-// Deliberate duplication: runner/collect.go's checkoutHeadLine reads lines
-// with the same semantics, refusing non-regular files. Join these when
-// standalone and the runner share an attempt context.
-func openReviewerContext(dir string) (roles.Context, func() error, error) {
+// Deliberate duplication: openHeadLine and runner/collect.go's checkoutHeadLine
+// read lines with the same semantics, refusing non-regular files. Join these
+// when standalone and the runner share an attempt context.
+func openHeadLine(dir string) (func(string, int) (string, bool), func() error, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return roles.Context{}, nil, err
+		return nil, nil, err
 	}
-	return roles.Context{HeadLine: func(path string, n int) (string, bool) {
+	return func(path string, n int) (string, bool) {
 		file, err := root.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 		if err != nil {
 			return "", false
@@ -158,5 +156,5 @@ func openReviewerContext(dir string) (roles.Context, func() error, error) {
 			}
 		}
 		return "", false
-	}}, root.Close, nil
+	}, root.Close, nil
 }

@@ -103,18 +103,19 @@ func (e *Invalid) RepairBrief() string {
 type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
-	"planner":        plannerProblems,
-	"implementer":    implementerProblems,
-	"debugger":       authorWorkflowProblems,
-	"reviewer":       reviewerProblems,
-	"checker":        checkerProblems,
-	"rechecker":      recheckerProblems,
-	"journey-runner": journeyRunnerProblems,
-	"triager":        stoppedIssueProblems,
-	"diagnoser":      diagnoserProblems,
-	"washup":         washupProblems,
-	"designer-split": designerSplitProblems,
-	"investigator":   investigatorProblems,
+	"planner":               plannerProblems,
+	"implementer":           implementerProblems,
+	"debugger":              authorWorkflowProblems,
+	"reviewer":              reviewerProblems,
+	"risky-change-reviewer": reviewerProblems,
+	"checker":               checkerProblems,
+	"rechecker":             recheckerProblems,
+	"journey-runner":        journeyRunnerProblems,
+	"triager":               stoppedIssueProblems,
+	"diagnoser":             diagnoserProblems,
+	"washup":                washupProblems,
+	"designer-split":        designerSplitProblems,
+	"investigator":          investigatorProblems,
 }
 
 // Validate checks the document's shape, conditional fields, and role rules.
