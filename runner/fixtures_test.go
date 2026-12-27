@@ -100,6 +100,8 @@ func testRepo(t *testing.T) repoFixture {
 // fakeNix stands in for the nix command. It records each call, realises a shell
 // by linking the profile to a store path of the fixture, and fails on a source
 // that holds brokenFile with a long log.
+// Deliberate duplication: internal/local/internal/testdata/machine models the
+// same healthy commands. Share the responses if both suites use one executable.
 type fakeNix struct {
 	mu      sync.Mutex
 	calls   [][]string
@@ -124,6 +126,8 @@ const nixConfigOK = `{"sandbox":{"value":true},"accept-flake-config":{"value":fa
 
 // shellFixture builds a shell from store paths that the test can see: the
 // store root of the host's env and bash.
+// Deliberate duplication: localShell in internal/local/local_e2e_linux_test.go
+// does the same. Share it if both suites share a Nix fixture.
 func shellFixture(t *testing.T) (id string, path string, closure []string) {
 	t.Helper()
 	var dirs []string

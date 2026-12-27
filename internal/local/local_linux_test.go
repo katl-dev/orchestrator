@@ -33,11 +33,11 @@ func TestConfigurationAcrossStarts(t *testing.T) {
 			"SETER_RUNNER_TOKENS":    `{"remote":"remote-token"}`,
 		}
 	}
-	first, firstRunner, err := configure(config("local-test"), dir)
+	first, firstRunner, err := configure(config("local-test"), dir, dependencies{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, secondRunner, err := configure(config("local-test"), dir)
+	second, secondRunner, err := configure(config("local-test"), dir, dependencies{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestConfigurationAcrossStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostConfig, _, err := configure(config(""), dir)
+	hostConfig, _, err := configure(config(""), dir, dependencies{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestConfigurationAcrossStarts(t *testing.T) {
 	}
 	collision := config("local-test")
 	collision["SETER_RUNNER_TOKENS"] = `{"local-test":"remote-token"}`
-	if _, _, err := configure(collision, dir); err == nil || !strings.Contains(err.Error(), "already names local runner") {
+	if _, _, err := configure(collision, dir, dependencies{}); err == nil || !strings.Contains(err.Error(), "already names local runner") {
 		t.Fatalf("duplicate local runner name: %v", err)
 	}
 }
@@ -104,7 +104,7 @@ func TestLocalInstalledFixes(t *testing.T) {
 			"SETER_REPOSITORY":   "o/r",
 			"SETER_RUNNER_SLOTS": "agent=1",
 			"SETER_FIXES":        raw,
-		}, dir)
+		}, dir, dependencies{})
 		if raw == "["+fix+"]" {
 			if err != nil || len(cp.Fixes) != 1 || len(cp.Fixes[0].Runner) != 1 || cp.Fixes[0].Runner[0] != digest {
 				t.Fatalf("valid local fixes = %+v, %v", cp.Fixes, err)

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/controlplanecmd"
 	"github.com/katl-dev/orchestrator/internal/runnercmd"
 	"github.com/katl-dev/orchestrator/runner"
@@ -22,6 +24,16 @@ func Execute(ctx context.Context, args []string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	return execute(ctx, args, env, log, dependencies{})
+}
+
+type dependencies struct {
+	githubBaseURL string
+	harnesses     func(func(string) string) (map[string]agent.Harness, error)
+	onReady       func(*controlplane.Store, *controlplane.Leases)
+}
+
+func execute(ctx context.Context, args []string, env environment, log *slog.Logger, deps dependencies) error {
 	dir, err := dataDir(env.lookup)
 	if err != nil {
 		return err
@@ -37,7 +49,7 @@ func Execute(ctx context.Context, args []string, log *slog.Logger) error {
 		return controlplanecmd.Execute(ctx, args, env.lookup, log)
 	}
 
-	cp, cfg, err := configure(env, dir)
+	cp, cfg, err := configure(env, dir, deps)
 	if err != nil {
 		return err
 	}
@@ -52,7 +64,7 @@ func Execute(ctx context.Context, args []string, log *slog.Logger) error {
 	})
 }
 
-func configure(env environment, dir string) (controlplanecmd.Config, runner.Config, error) {
+func configure(env environment, dir string, deps dependencies) (controlplanecmd.Config, runner.Config, error) {
 	address, err := socketAddress(env.lookup)
 	if err != nil {
 		return controlplanecmd.Config{}, runner.Config{}, err
@@ -81,7 +93,7 @@ func configure(env environment, dir string) (controlplanecmd.Config, runner.Conf
 		return controlplanecmd.Config{}, runner.Config{}, err
 	}
 	env["SETER_MAINTAINER_TOKEN"] = maintainer
-	cp, err := controlplanecmd.ReadConfig(nil, env.lookup, "")
+	cp, err := controlplanecmd.ReadConfig(nil, env.lookup, deps.githubBaseURL)
 	if err != nil {
 		return controlplanecmd.Config{}, runner.Config{}, err
 	}
@@ -89,7 +101,8 @@ func configure(env environment, dir string) (controlplanecmd.Config, runner.Conf
 		return controlplanecmd.Config{}, runner.Config{}, fmt.Errorf("SETER_RUNNER_TOKENS already names local runner %q", name)
 	}
 	cp.RunnerTokens[name] = token
-	_, cfg, err := runnercmd.ReadConfig(env.lookup)
+	cp.OnReady = deps.onReady
+	_, cfg, err := runnercmd.ReadConfig(env.lookup, deps.harnesses)
 	if err != nil {
 		return controlplanecmd.Config{}, runner.Config{}, err
 	}

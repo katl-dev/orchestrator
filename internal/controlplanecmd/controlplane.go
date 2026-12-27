@@ -55,6 +55,9 @@ type Config struct {
 	// trustedAccounts are the maintainer's account IDs, whom admission trusts
 	// beside the App.
 	trustedAccounts []int64
+
+	// OnReady observes the active store and lease service. It must return promptly.
+	OnReady func(*controlplane.Store, *controlplane.Leases)
 }
 
 // parseTrustedAccounts reads SETER_TRUSTED_ACCOUNTS: comma-separated account
@@ -430,6 +433,9 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 		}
 		// Advertise readiness only after Sync can use the active leases.
 		ready.set(store, nil)
+		if cfg.OnReady != nil {
+			cfg.OnReady(store, active)
+		}
 		if cache != nil {
 			resyncs.Go(func() { cache.Run(checkCtx, log) })
 		}

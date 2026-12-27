@@ -113,9 +113,12 @@ func prepare(address string, cfg runner.Config, dial func(string) (grpc.ClientCo
 }
 
 // ReadConfig reads the control plane address and runner configuration.
-// Run supplies the API client.
-func ReadConfig(lookup func(string) (string, bool)) (string, runner.Config, error) {
-	return configure(lookup, systemDeps.harnesses)
+// Run supplies the API client. A nil harness loader discovers installed harnesses.
+func ReadConfig(lookup func(string) (string, bool), harnesses func(func(string) string) (map[string]agent.Harness, error)) (string, runner.Config, error) {
+	if harnesses == nil {
+		harnesses = systemDeps.harnesses
+	}
+	return configure(lookup, harnesses)
 }
 
 func configure(lookup func(string) (string, bool), harnesses func(func(string) string) (map[string]agent.Harness, error)) (string, runner.Config, error) {
