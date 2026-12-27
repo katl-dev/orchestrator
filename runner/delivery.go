@@ -111,27 +111,40 @@ func deliveryResult(previous *apiv1.AttemptResult, outcome measures.Outcome, nee
 // deliveryTurnEnded runs with mu held. Only the process that prepared the
 // attempt can schedule more work. Adoption accounts for the last turn and
 // stops, leaving the worktree for the next attempt.
-func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport) error {
+func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, cause apitransport.TerminalCause) error {
 	job := a.delivery
 	if job == nil {
+		a.adoptedDelivery = true
 		if a.turn.usageBase == nil && len(usage.Tokens) == 0 && a.usageLatest != nil {
 			result.Usage = a.usageLatest.GetUsage()
 		}
-		result.Outcome, result.UsageFinal = string(measures.OutcomeStopped), false
-		return r.endInterruptedDelivery(a, result)
+		result.UsageFinal = false
+	} else {
+		job.session = session
+		// Capture the continuation on the turn result itself. The checked push
+		// persists that result atomically with its push intent.
+		if session != nil && a.prepared.harness.Capabilities().Resume {
+			result.Session = string(*session)
+		}
+		job.usageFinal = job.usageFinal && result.UsageFinal
+		result.UsageFinal = job.usageFinal
 	}
-	job.session = session
-	// Capture the continuation on the turn result itself. The checked push
-	// persists that result atomically with its push intent.
-	if session != nil && a.prepared.harness.Capabilities().Resume {
-		result.Session = string(*session)
+	if cause != "" {
+		return r.endInterruptedDelivery(a, result, cause)
 	}
-	job.usageFinal = job.usageFinal && result.UsageFinal
-	result.UsageFinal = job.usageFinal
 	if result.Outcome != string(measures.OutcomeDone) {
-		return r.endInterruptedDelivery(a, result)
+		return r.endInterruptedDelivery(a, result, "")
 	}
-	template := a.prepared.role
+	var template *roles.Template
+	if job != nil {
+		template = a.prepared.role
+	} else {
+		var err error
+		template, err = r.loadRole(a.lease.GetRole())
+		if err != nil {
+			return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+		}
+	}
 	resultContext, err := r.attemptResultContext(a)
 	if err != nil {
 		slog.Warn("invalid lease result context", "attempt", a.lease.GetAttemptId(), "error", err)
@@ -140,9 +153,10 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 	if err := template.Validate(result.Body, resultContext); err != nil {
 		var invalid *roles.Invalid
 		if errors.As(err, &invalid) {
-			result, valid := r.screenResult(a, result)
+			var valid bool
+			result, valid = r.screenResult(a, result)
 			if !valid {
-				return r.saveEndedAttempt(a, result)
+				return r.refuseWithheldResult(a, result)
 			}
 			return r.repairOrFailDelivery(a, result, session, usage, invalid)
 		}
@@ -159,6 +173,10 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 		if result.GetOutcome() != string(measures.OutcomeDone) {
 			return r.saveEndedAttempt(a, result)
 		}
+	}
+	if job == nil {
+		// Adoption validates the answer but cannot continue mechanical work.
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, ""))
 	}
 	var worker struct {
 		Status string
@@ -212,10 +230,12 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 
 func (r *Runner) repairOrFailDelivery(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
 	job := a.delivery
-	if !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
+	if job != nil && !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
+		// Repair the result before any mechanical check or passing push.
 		// The repair is another turn of the same delivery round.
 		if err := r.prepareLaunch(a.prepared, invalid.RepairBrief(), session); err == nil {
 			job.repaired = true
+			job.result = result
 			job.step = nextTurn
 			a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
 			if err := r.saveAttempt(a); err != nil {
@@ -224,8 +244,9 @@ func (r *Runner) repairOrFailDelivery(a *attempt, result *apiv1.AttemptResult, s
 			r.enqueue(a)
 			return nil
 		}
+		return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
 	}
-	return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	return r.refuseResult(a, result, invalid)
 }
 
 type roundFailure struct {
@@ -343,7 +364,7 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 	}
 	if err := r.prepareLaunch(p, brief, resume); err != nil {
 		slog.Warn("prepare delivery fix turn", "attempt", a.lease.GetAttemptId(), "error", err)
-		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeFailed, ""))
+		return r.endWithCause(a, deliveryResult(job.result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
 	}
 	job.round++
 	job.repaired = false

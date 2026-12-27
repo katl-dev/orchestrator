@@ -275,8 +275,10 @@ func (*Harness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.
 				return err
 			}
 			if !json.Valid(result) {
-				return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndFailed})
+				return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndUnavailable})
 			}
+			// JSON null still occupies a result slot during replay. The
+			// runner treats it as an unavailable answer.
 			if err := emit(agent.Event{Kind: agent.EventResult, Result: result}); err != nil {
 				return err
 			}

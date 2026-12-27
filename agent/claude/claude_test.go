@@ -235,3 +235,9 @@ func TestSignInSecrets(t *testing.T) {
 		t.Fatal("accepted malformed credentials")
 	}
 }
+
+func TestSuccessfulTurnWithoutStructuredAnswer(t *testing.T) {
+	conformance.Check(t, claude.New(executable, "/state/claude"), nil,
+		[]byte(`{"type":"result","subtype":"success","structured_output":null}`),
+		[]agent.Event{{Kind: agent.EventEnd, End: agent.EndUnavailable}})
+}

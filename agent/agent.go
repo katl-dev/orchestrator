@@ -2,6 +2,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"time"
@@ -215,4 +216,13 @@ const (
 	EndFailed  EndReason = "failed"
 	EndLimit   EndReason = "limit"
 	EndTimeout EndReason = "timeout"
+	// EndUnavailable means execution completed without a usable structured answer.
+	EndUnavailable EndReason = "unavailable"
 )
+
+// HasResult reports whether a decoded result payload contains an answer.
+// A result event can carry JSON null to preserve its sequence on replay.
+func HasResult(data []byte) bool {
+	body := bytes.TrimSpace(data)
+	return len(body) != 0 && !bytes.Equal(body, []byte("null"))
+}

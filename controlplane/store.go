@@ -421,6 +421,7 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 		CREATE INDEX IF NOT EXISTS events_by_resource ON events(kind, resource_id, sequence);
 		CREATE UNIQUE INDEX IF NOT EXISTS attempts_generation
 			ON attempts(json_extract(data, '$.work_item'), json_extract(data, '$.generation'));
+		CREATE INDEX IF NOT EXISTS attempts_evidence ON attempts(id, `+attemptEvidenceColumns+`);
 		CREATE TABLE IF NOT EXISTS filing_standing (
 			filing_id TEXT NOT NULL,
 			standing INTEGER NOT NULL,

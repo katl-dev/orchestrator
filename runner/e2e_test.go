@@ -564,6 +564,10 @@ func TestExpiredRunningAttemptStopsAndReportsPartialUsage(t *testing.T) {
 		stored.UsageFinal || stored.Usage["model-a"].Input != 7 {
 		t.Fatalf("late stopped result = %+v, want fenced with partial usage", stored)
 	}
+	evidence, err := sys.store.AttemptEvidence(t.Context(), id)
+	if err != nil || evidence.Cause != apitransport.CauseLease {
+		t.Fatalf("lost lease evidence = %+v, %v", evidence, err)
+	}
 }
 
 const (
@@ -1306,7 +1310,7 @@ func TestRunnerSettlesJourneyWithUnreadableWorldCalls(t *testing.T) {
 		Body: []byte(`{"outcomes":[{"expected":"Ready","status":"pass","calls":["1"],"observed":"Ready."}],"surprises":[],"failed_state":null}`),
 	}
 	r.mu.Lock()
-	err = r.readTurnEnded(a, result, nil, nil)
+	err = r.readTurnEnded(a, result, nil, nil, "")
 	r.mu.Unlock()
 	if err != nil || a.phase != ended || a.result.GetOutcome() != string(measures.OutcomeFailed) {
 		t.Fatalf("collected result = %v (error %v), want failed ended attempt", a.result, err)
@@ -1567,5 +1571,48 @@ func TestRunnerWithoutBuildSlotAdvertisesNoCapacity(t *testing.T) {
 	a := testRunner(t, cfg)
 	if free := requestOnce(t, a).GetFreeSlots()["agent"]; free != 0 {
 		t.Fatalf("free agent slots = %d, want 0", free)
+	}
+}
+
+// Reject classifying an invalid answer as an execution failure or inferring
+// an execution failure when the unit produced no terminal report.
+func TestRunnerTerminalCauses(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name   string
+		script []byte
+		cause  apitransport.TerminalCause
+	}{
+		{"missing answer after completion", []byte("{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":\"repair\"}\n"), apitransport.CauseUnavailable},
+		{"null answer in a legacy result slot", []byte("{\"Kind\":\"result\",\"Result\":null}\n{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":\"repair\"}\n"), apitransport.CauseUnavailable},
+		{"adapter reports missing answer", []byte("{\"Kind\":\"end\",\"End\":\"unavailable\"}\n"), apitransport.CauseUnavailable},
+		{"failed after completion", append(resultScript(t, reviewerResult), []byte("{\"Kind\":\"file\",\"File\":{\"Dir\":-1}}\n")...), apitransport.CauseExecution},
+		{"invalid answer one", resultScript(t, "{}"), apitransport.CauseRefusal},
+		{"invalid answer two", resultScript(t, "{\"status\":\"wrong\"}"), apitransport.CauseRefusal},
+		{"failed execution one", []byte("{\"Kind\":\"end\",\"End\":\"failed\"}\n"), apitransport.CauseExecution},
+		{"failed execution two", []byte("{\"Kind\":\"result\",\"Result\":{}}\n{\"Kind\":\"end\",\"End\":\"failed\"}\n"), apitransport.CauseExecution},
+		{"failed launch", nil, apitransport.CauseExecution},
+		{"timeout", []byte("{\"Kind\":\"end\",\"End\":\"timeout\"}\n"), apitransport.CauseTimeout},
+		{"vendor limit", []byte("{\"Kind\":\"end\",\"End\":\"limit\"}\n"), apitransport.CauseLimit},
+		{"unavailable report", []byte("{\"Kind\":\"session\",\"Session\":\"private\"}\n"), apitransport.CauseUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			executable := bin
+			if tc.script == nil {
+				executable = filepath.Join(t.TempDir(), "missing-harness")
+			}
+			r := testRunner(t, runnerConfig(t, sys.client, "a-token", fake.New(executable, tc.script)))
+			sys.wantRole(t, washupWork, "reviewer")
+			syncOnce(t, r)
+			waitForAttempts(t, r)
+			id := onlyReport(t, r).GetAttemptId()
+			uploadOnce(t, r)
+			syncOnce(t, r)
+			evidence, err := sys.store.AttemptEvidence(t.Context(), id)
+			if err != nil || evidence.Cause != tc.cause {
+				t.Fatalf("evidence = %+v, %v, want %s", evidence, err, tc.cause)
+			}
+		})
 	}
 }
