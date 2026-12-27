@@ -587,20 +587,27 @@ func TestPrepareLaunchUsesTheRoleTemplate(t *testing.T) {
 }
 
 func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
+	// Check both HEAD and files: moving only HEAD leaves stale source, while
+	// a forced checkout or clean can erase local work and ignored files.
 	for _, tc := range []struct {
-		name         string
-		older, dirty bool
-		repeat       bool
+		name                        string
+		older, dirty, local, repeat bool
 	}{
-		{name: "older checkout", older: true},
-		{name: "dirty requested head", dirty: true},
-		{name: "dirty older checkout", older: true, dirty: true},
+		{name: "older clean checkout", older: true},
+		{name: "writer's dirty work on another head", older: true, dirty: true},
+		{name: "unpushed local commit", older: true, local: true},
 		{name: "repeat on aligned checkout", repeat: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			r, fake, repo := prepareFixture(t)
-			head := repo.commit(t, "delivery", map[string]string{"flake.lock": "{\"delivered\":true}\n"})
+			const deliveredLock = "{\"delivered\":true}\n"
+			deliveryFiles := map[string]string{"flake.lock": deliveredLock}
+			if tc.dirty {
+				// Keep the writer's edits compatible with a non-forced checkout.
+				deliveryFiles = map[string]string{"delivery.txt": "delivered\n"}
+			}
+			head := repo.commit(t, "delivery", deliveryFiles)
 			lease := testLease("attempt", head)
 			lease.Role = "planner"
 			if err := r.layout.ensureMirror(ctx, repo.remote); err != nil {
@@ -616,19 +623,35 @@ func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
 			}
 			lock := filepath.Join(worktree, "flake.lock")
 			untracked := filepath.Join(worktree, "untracked")
-			if tc.dirty {
-				for _, path := range []string{lock, untracked} {
-					if err := os.WriteFile(path, []byte("local edit\n"), 0o600); err != nil {
-						t.Fatal(err)
-					}
+			wantHead, wantLock := head, deliveredLock
+			writeFile := func(path, contents string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+					t.Fatal(err)
 				}
+			}
+			const untrackedContents = "writer's untracked file\n"
+			switch {
+			case tc.dirty:
+				wantHead, wantLock = held, "writer's tracked edit\n"
+				writeFile(lock, wantLock)
+				writeFile(untracked, untrackedContents)
+			case tc.local:
+				wantLock = "unpushed local edit\n"
+				writeFile(lock, wantLock)
+				fixtureGit(t, worktree, "commit", "-am", "local edit")
+				wantHead = strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "HEAD"))
 			}
 			ignored := filepath.Join(worktree, "ignored", "cache")
 			if err := os.MkdirAll(filepath.Dir(ignored), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(ignored, []byte("cached"), 0o600); err != nil {
-				t.Fatal(err)
+			writeFile(ignored, "cached")
+			checkFile := func(path, want string) {
+				t.Helper()
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("%s = %q, %v, want %q", path, got, err, want)
+				}
 			}
 			prepare := func() {
 				t.Helper()
@@ -639,25 +662,16 @@ func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
 				if got := outcome.step.(*prepared).worktree; got != worktree {
 					t.Fatalf("prepared worktree = %s, want %s", got, worktree)
 				}
-				if got := strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "HEAD")); got != head {
-					t.Fatalf("worktree head = %s, want %s", got, head)
+				if got := strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "HEAD")); got != wantHead {
+					t.Errorf("worktree head = %s, want %s", got, wantHead)
+				}
+				checkFile(lock, wantLock)
+				checkFile(ignored, "cached")
+				if tc.dirty {
+					checkFile(untracked, untrackedContents)
 				}
 			}
 			prepare()
-			if got, err := os.ReadFile(lock); err != nil || string(got) != "{\"delivered\":true}\n" {
-				t.Errorf("worktree flake.lock = %q, %v, want the requested head's file", got, err)
-			}
-			if _, err := os.Stat(untracked); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("untracked file stat = %v, want absent", err)
-			}
-			if got, err := os.ReadFile(ignored); err != nil || string(got) != "cached" {
-				t.Errorf("ignored cache = %q, %v, want cached", got, err)
-			}
-			tree := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", head+"^{tree}"))
-			calls := fake.devEnvCalls()
-			if len(calls) != 1 || !slices.Contains(calls[0], r.layout.envProfile(tree)) {
-				t.Fatalf("environment calls = %v, want the requested tree %s", calls, tree)
-			}
 			if tc.repeat {
 				headFile := strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "--path-format=absolute", "--git-path", "HEAD"))
 				unchanged := time.Unix(1_000_000, 0)
@@ -674,6 +688,11 @@ func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
 						t.Errorf("repeat changed the modification time of %s", path)
 					}
 				}
+			}
+			tree := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", head+"^{tree}"))
+			calls := fake.devEnvCalls()
+			if len(calls) != 1 || !slices.Contains(calls[0], r.layout.envProfile(tree)) {
+				t.Fatalf("environment calls = %v, want the requested tree %s", calls, tree)
 			}
 		})
 	}

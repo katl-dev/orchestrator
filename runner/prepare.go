@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -247,18 +248,18 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 			return prepareOutcome{err: err}
 		}
 	}
-	tree, err := r.commitTree(setup, commit)
-	if err != nil {
-		return prepareOutcome{err: err}
-	}
 	if !usesWorld(p.role) && p.role.Access != agent.Write {
 		worktreeGit, err := r.worktreeGitArgs(setup, p.worktree)
 		if err != nil {
 			return prepareOutcome{err: err}
 		}
-		if err := r.alignReadOnlyWorktree(setup, worktreeGit, commit, tree); err != nil {
+		if err := r.alignReadOnlyWorktree(setup, lease.GetWorkItem(), worktreeGit, commit); err != nil {
 			return prepareOutcome{err: err}
 		}
+	}
+	tree, err := r.commitTree(setup, commit)
+	if err != nil {
+		return prepareOutcome{err: err}
 	}
 	env, outcome := r.prepareEnvironment(ctx, lease, commit, tree, timeout, usesWorld(p.role))
 	if outcome.err != nil {
@@ -498,24 +499,33 @@ func (r *Runner) checkoutDeliveryHead(ctx context.Context, lease *apiv1.Lease, w
 	return err
 }
 
-// alignReadOnlyWorktree restores the leased commit's source and keeps ignored
-// build outputs. A checkout whose head and source tree match is a no-op on repeat.
-func (r *Runner) alignReadOnlyWorktree(ctx context.Context, worktreeGit []string, commit, tree string) error {
+// alignReadOnlyWorktree advances a clean checkout without discarding uncommitted
+// files or making local commits unreachable. An aligned checkout is a no-op on repeat.
+func (r *Runner) alignReadOnlyWorktree(ctx context.Context, workItem string, worktreeGit []string, commit string) error {
 	head, err := runGit(ctx, append(slices.Clone(worktreeGit), "rev-parse", "--verify", "HEAD")...)
 	if err != nil {
 		return err
 	}
-	if head == commit {
-		heldTree, err := r.worktreeTree(ctx, worktreeGit)
-		if err != nil || heldTree == tree {
+	status, err := runGit(ctx, append(slices.Clone(worktreeGit), "status", "--porcelain", "--untracked-files=all")...)
+	if err != nil {
+		return err
+	}
+	if status == "" {
+		if head == commit {
+			return nil
+		}
+		_, err := runGit(ctx, append(slices.Clone(worktreeGit), "merge-base", "--is-ancestor", "HEAD", commit)...)
+		if err == nil {
+			_, err = runGit(ctx, append(slices.Clone(worktreeGit), "checkout", "--detach", "--no-overwrite-ignore", commit)...)
+			return err
+		}
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 			return err
 		}
 	}
-	if _, err := runGit(ctx, append(slices.Clone(worktreeGit), "checkout", "--force", "--detach", commit)...); err != nil {
-		return err
-	}
-	_, err = runGit(ctx, append(slices.Clone(worktreeGit), "clean", "-ffd")...)
-	return err
+	slog.Warn("read-only attempt is using the existing worktree checkout", "work_item", workItem, "head", head, "start_head", commit)
+	return nil
 }
 
 // reload realises the shell of the tree that the worktree would commit, for the
