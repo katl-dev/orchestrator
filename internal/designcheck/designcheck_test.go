@@ -101,6 +101,8 @@ func TestCheckDesign(t *testing.T) {
 		{"mechanism sections", "## Planning\n\n## Plan usage\n\n### Found work\n\n### What is left for the maintainer\n", nil},
 		{"run-in status paragraph", "**Status.** The status lists what the check reads.\n", nil},
 		{"fenced block", "```md\n## Open questions\nStatus: draft, X built\n```\n", nil},
+		{"indented fence-like line", "    ```\n## Build order\n", []int{2}},
+		{"backtick in fence info", "```a`b\n## Open questions\n", []int{2}},
 		{"tilde fence closed by a longer run", "~~~\n## Build order\n~~~~~\n## Build order\n", []int{4}},
 		{"line number of a failing status line", "# T\n\nintro\n\nStatus: draft, x\n", []int{5}},
 		{"no status line", "# T\n\ntext\n", nil},

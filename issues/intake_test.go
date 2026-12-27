@@ -220,6 +220,7 @@ func TestIssueIntakeInputs(t *testing.T) {
 		{"missing section", "task", "Issue without criteria", "Acceptance criteria"},
 		{"empty section", "task", "## Acceptance criteria\n\n## Design\n- build", "Acceptance criteria"},
 		{"fenced heading", "task", "```markdown\n## Acceptance criteria\n- example\n```", "Acceptance criteria"},
+		{"backtick in fence info", "task", "```a`b\n## Acceptance criteria\n- x", ""},
 		{"fenced content", "task", "## Acceptance criteria\n~~~\n- example\n~~~", "Acceptance criteria"},
 		{"heading with closing hashes", "task", "## acceptance criteria ##\n- Verify the behavior.", ""},
 	} {
@@ -262,6 +263,7 @@ func TestSection(t *testing.T) {
 		{"fenced only", "**Done when:**\n```\n## Notes\n- a\n```", "\n```\n## Notes\n- a\n```", false},
 		{"fenced boundaries", "## Done when\n~~~\n**Design:** d\n## Notes\n~~~\n  - a\n**Other:** b", "\n~~~\n**Design:** d\n## Notes\n~~~\n  - a", true},
 		{"fenced marker", "```\n**Done when:** a\n```", "", false},
+		{"indented fence-like line", "    ```\n**Done when:** a", " a", true},
 		{"list markers only", "**Done when:**\n-\n1.\n+", "\n-\n1.\n+", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

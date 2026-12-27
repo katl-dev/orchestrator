@@ -39,6 +39,75 @@ func TestOpenFence(t *testing.T) {
 	}
 }
 
+// Reject scanners that mistake indented code or invalid info strings for
+// fences, lose line terminators, or report offsets in characters.
+func TestMarkdownLines(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want []field.MarkdownLine
+	}{
+		{
+			name: "four spaces start indented code",
+			body: "    ```\nx\n",
+			want: []field.MarkdownLine{{Text: "    ```\n"}, {Text: "x\n", Start: 8}},
+		},
+		{
+			name: "backtick in backtick fence info",
+			body: "```a`b\nx\n",
+			want: []field.MarkdownLine{{Text: "```a`b\n"}, {Text: "x\n", Start: 7}},
+		},
+		{
+			name: "backtick in tilde fence info",
+			body: "~~~a`b\nx\n~~~\n",
+			want: []field.MarkdownLine{
+				{Text: "~~~a`b\n", Fence: "~~~", Opener: true},
+				{Text: "x\n", Start: 7, Fence: "~~~"},
+				{Text: "~~~\n", Start: 9, Fence: "~~~", Closer: true},
+			},
+		},
+		{
+			name: "tab starts indented code",
+			body: "\t```\nx",
+			want: []field.MarkdownLine{{Text: "\t```\n"}, {Text: "x", Start: 5}},
+		},
+		{
+			name: "mixed line endings and byte offsets",
+			body: "é\r\n   ```go\r\ncode\r````\r\nafter\n",
+			want: []field.MarkdownLine{
+				{Text: "é\r\n"},
+				{Text: "   ```go\r\n", Start: 4, Fence: "```", Opener: true},
+				{Text: "code\r", Start: 14, Fence: "```"},
+				{Text: "````\r\n", Start: 19, Fence: "```", Closer: true},
+				{Text: "after\n", Start: 25},
+			},
+		},
+		{
+			name: "unclosed fence",
+			body: "```\ncode",
+			want: []field.MarkdownLine{
+				{Text: "```\n", Fence: "```", Opener: true},
+				{Text: "code", Start: 4, Fence: "```"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []field.MarkdownLine
+			var joined strings.Builder
+			for line := range field.MarkdownLines(tc.body) {
+				got = append(got, line)
+				joined.WriteString(line.Text)
+			}
+			if got := joined.String(); got != tc.body {
+				t.Errorf("joined lines = %q, want %q", got, tc.body)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("lines = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFieldTypesAreOpaque(t *testing.T) {
 	// A named string or a struct with a public field would let callers bypass validation.
 	for _, typ := range []reflect.Type{

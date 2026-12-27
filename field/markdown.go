@@ -1,6 +1,7 @@
 package field
 
 import (
+	"iter"
 	"regexp"
 	"strings"
 )
@@ -44,47 +45,70 @@ func CodeBlock(value string) string {
 	return fence + "\n" + value + "\n" + fence
 }
 
+// MarkdownLine holds a line with its terminator and starting byte offset.
+// Fence is the opening delimiter on every line of a top-level fenced block,
+// including the lines marked Opener and Closer. Outside a block it is empty.
+type MarkdownLine struct {
+	Text           string
+	Start          int
+	Fence          string
+	Opener, Closer bool
+}
+
+// MarkdownLines splits s at LF, CRLF, or CR and tracks top-level fenced blocks.
+func MarkdownLines(s string) iter.Seq[MarkdownLine] {
+	return func(yield func(MarkdownLine) bool) {
+		var fence string
+		for start := 0; start < len(s); {
+			end := strings.IndexAny(s[start:], "\r\n")
+			next := len(s)
+			if end < 0 {
+				end = len(s)
+			} else {
+				end += start
+				next = end + 1
+				if next < len(s) && s[end] == '\r' && s[next] == '\n' {
+					next++
+				}
+			}
+
+			line := MarkdownLine{Text: s[start:next], Start: start, Fence: fence}
+			content := s[start:end]
+			trimmed := strings.TrimLeft(content, " ")
+			if len(content)-len(trimmed) <= 3 && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+				marker := trimmed[:1]
+				rest := strings.TrimLeft(trimmed, marker)
+				delimiter := trimmed[:len(trimmed)-len(rest)]
+				if fence != "" {
+					if strings.HasPrefix(delimiter, fence) && strings.Trim(rest, " \t") == "" {
+						line.Closer = true
+						fence = ""
+					}
+				} else if len(delimiter) >= 3 && (marker == "~" || !strings.Contains(rest, "`")) {
+					line.Opener = true
+					line.Fence = delimiter
+					fence = delimiter
+				}
+			}
+			if !yield(line) {
+				return
+			}
+			start = next
+		}
+	}
+}
+
 // OpenFence reports the byte offset of the opener line and the delimiter
 // needed to close a top-level Markdown fence still open at the end of s.
 func OpenFence(s string) (start int, closing string, open bool) {
-	for offset := 0; offset < len(s); {
-		end := strings.IndexAny(s[offset:], "\r\n")
-		if end < 0 {
-			end = len(s)
-		} else {
-			end += offset
-		}
-		lineStart := offset
-		line := s[offset:end]
-		offset = end + 1
-		if end+1 < len(s) && s[end] == '\r' && s[end+1] == '\n' {
-			offset++
-		}
-
-		trimmed := strings.TrimLeft(line, " ")
-		if len(line)-len(trimmed) > 3 || len(trimmed) < 3 {
-			continue
-		}
-		marker := trimmed[:1]
-		if marker != "`" && marker != "~" {
-			continue
-		}
-		rest := strings.TrimLeft(trimmed, marker)
-		delimiter := trimmed[:len(trimmed)-len(rest)]
-		if closing != "" {
-			if strings.HasPrefix(delimiter, closing) && strings.Trim(rest, " \t") == "" {
-				closing = ""
-			}
-			continue
-		}
-		if len(delimiter) >= 3 && (marker == "~" || !strings.Contains(rest, "`")) {
-			start, closing = lineStart, delimiter
+	for line := range MarkdownLines(s) {
+		if line.Opener {
+			start, closing = line.Start, line.Fence
+		} else if line.Closer {
+			start, closing = 0, ""
 		}
 	}
-	if closing == "" {
-		return 0, "", false
-	}
-	return start, closing, true
+	return start, closing, closing != ""
 }
 
 func backtickFence(value string, minimum int) string {

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/katl-dev/orchestrator/field"
 )
 
 type Choice string
@@ -414,19 +416,8 @@ type issueLine struct {
 
 func issueLines(body string) iter.Seq[issueLine] {
 	return func(yield func(issueLine) bool) {
-		var fence string
-		for raw := range strings.Lines(body) {
-			line := strings.TrimSpace(raw)
-			fenced := fence != ""
-			if fenced {
-				if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
-					fence = ""
-				}
-			} else if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-				fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
-				fenced = true
-			}
-			if !yield(issueLine{raw, line, fenced}) {
+		for line := range field.MarkdownLines(body) {
+			if !yield(issueLine{raw: line.Text, trimmed: strings.TrimSpace(line.Text), fenced: line.Fence != ""}) {
 				return
 			}
 		}
