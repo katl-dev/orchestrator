@@ -89,9 +89,16 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, open, record, app))
 }
 
+type scopeIssueKind struct {
+	index    int
+	kind     string
+	excluded bool
+}
+
 func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.Issue, record controlRecord, app int64) error {
 	repository := r.store.Identity().Repository
 	scopeIssues := make([]issues.ScopeIssue, 0, len(open))
+	issueKinds := make(map[int]scopeIssueKind, len(open))
 	order := controlplane.OrderInput{
 		Open:        make([]controlplane.OrderIssue, 0, len(open)),
 		BlockedBy:   make(map[int][]int),
@@ -128,6 +135,8 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		}
 		entry, blockers, foreign := OrderEntry(cfg, repository, issue)
 		foreignBlockers[issue.Number] = foreign
+		kind, excluded := issueKind(cfg, issue)
+		issueKinds[issue.Number] = scopeIssueKind{index: len(scopeIssues), kind: kind, excluded: excluded}
 		skipped := slices.ContainsFunc(slices.Collect(maps.Keys(issue.Labels)), func(label string) bool { return strings.EqualFold(label, skipLabel) })
 		scopeIssues = append(scopeIssues, issues.ScopeIssue{
 			Number: issue.Number, Milestone: issue.Milestone.Number, Selected: entry.Selected,
@@ -140,6 +149,7 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 		}
 	}
 
+	selectBlockingSpikes(scopeIssues, order.Open, issueKinds)
 	scoped := issues.Scope(scopeIssues, cfg.Scope.Milestone != "", milestone)
 	for i, issue := range scopeIssues {
 		_, inScope := slices.BinarySearch(scoped.Admissible, issue.Number)
@@ -180,13 +190,46 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 	return nil
 }
 
+// selectBlockingSpikes extends selection through open design and spike blockers.
+// Scope and the readiness checks still decide which selected issues can start.
+func selectBlockingSpikes(scopeIssues []issues.ScopeIssue, orderIssues []controlplane.OrderIssue, issueKinds map[int]scopeIssueKind) {
+	var walk []int
+	seen := make(map[int]bool)
+	for i, issue := range scopeIssues {
+		if issue.Selected && issue.Admitted && !issue.Skipped {
+			seen[issue.Number] = true
+			walk = append(walk, i)
+		}
+	}
+	for len(walk) > 0 {
+		i := walk[len(walk)-1]
+		walk = walk[:len(walk)-1]
+		for _, n := range scopeIssues[i].Blockers {
+			blocker, open := issueKinds[n]
+			if !open || seen[n] || blocker.excluded || (blocker.kind != "spike" && blocker.kind != "design") {
+				continue
+			}
+			seen[n] = true
+			if blocker.kind == "spike" {
+				scopeIssues[blocker.index].Selected = true
+				orderIssues[blocker.index].Selected = true
+			}
+			walk = append(walk, blocker.index)
+		}
+	}
+}
+
+func issueKind(cfg target.Config, issue github.Issue) (kind string, excluded bool) {
+	facts := cfg.Labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type)
+	return facts.Kind, facts.Excluded
+}
+
 // OrderEntry derives the work order's issue facts and local dependency edges.
 // Foreign blockers prevent admission but cannot raise a local issue's rank.
 func OrderEntry(cfg target.Config, repository string, issue github.Issue) (entry controlplane.OrderIssue, blockers []int, foreign bool) {
-	labels := slices.Collect(maps.Keys(issue.Labels))
-	facts := cfg.Labels.Read(labels, issue.Type)
+	kind, excluded := issueKind(cfg, issue)
 	priority := cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field])
-	selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && priority > 0))
+	selected := !excluded && (kind == "task" || (kind == "design" && priority > 0))
 	for _, ref := range issue.BlockedBy {
 		if strings.EqualFold(ref.Repository, repository) {
 			blockers = append(blockers, ref.Number)

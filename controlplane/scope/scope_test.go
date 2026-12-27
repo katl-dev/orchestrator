@@ -213,6 +213,96 @@ func TestScopeWaitsForEveryBlocker(t *testing.T) {
 	}
 }
 
+func TestScopeAdmitsBlockingSpikes(t *testing.T) {
+	blockedBy := func(numbers ...int) []github.IssueRef {
+		var refs []github.IssueRef
+		for _, n := range numbers {
+			refs = append(refs, github.IssueRef{Number: n, Repository: repository})
+		}
+		return refs
+	}
+	spike := map[string]github.Attribution{"spike": {}}
+	for _, tc := range []struct {
+		name         string
+		config       string
+		open         []github.Issue
+		cachedDenied map[int]bool
+		wantAdmitted []int
+	}{
+		{
+			name: "direct blocker",
+			open: []github.Issue{
+				{Number: 1, BlockedBy: blockedBy(2)},
+				{Number: 2, Labels: spike},
+			},
+			wantAdmitted: []int{2},
+		},
+		{
+			// Reject stopping at the first hop or admitting the unprioritized design.
+			name: "through design",
+			open: []github.Issue{
+				{Number: 1, BlockedBy: blockedBy(3)},
+				{Number: 3, Labels: map[string]github.Attribution{"design": {}}, BlockedBy: blockedBy(4)},
+				{Number: 4, Labels: spike},
+			},
+			wantAdmitted: []int{4},
+		},
+		{
+			// Reject selecting every spike or walking from a task that cannot be selected.
+			name: "unselected spikes",
+			open: []github.Issue{
+				{Number: 1, Labels: map[string]github.Attribution{skipLabel: {}}, BlockedBy: blockedBy(2)},
+				{Number: 2, Labels: spike},
+				{Number: 3, Labels: map[string]github.Attribution{"excluded": {}}, BlockedBy: blockedBy(4)},
+				{Number: 4, Labels: spike},
+				{Number: 5, BlockedBy: blockedBy(6)},
+				{Number: 6, Labels: map[string]github.Attribution{"spike": {}, "excluded": {}}},
+				{Number: 7, Labels: spike},
+				{Number: 8, BlockedBy: blockedBy(9)},
+				{Number: 9, Labels: spike},
+			},
+			cachedDenied: map[int]bool{8: true},
+		},
+		{
+			// Reject looping on a cycle or admitting a spike with open blockers.
+			name: "cycle with an eligible blocker",
+			open: []github.Issue{
+				{Number: 1, BlockedBy: blockedBy(6)},
+				{Number: 5, Labels: spike, BlockedBy: blockedBy(6, 7)},
+				{Number: 6, Labels: spike, BlockedBy: blockedBy(5)},
+				{Number: 7, Labels: spike},
+			},
+			wantAdmitted: []int{7},
+		},
+		{
+			// Reject requiring the blocking spike to carry the milestone itself.
+			name:   "blocker outside the named milestone",
+			config: "[scope]\nmilestone = \"next\"\n",
+			open: []github.Issue{
+				{Number: 1, BlockedBy: blockedBy(2), Milestone: github.Milestone{Number: 10, Title: "next"}},
+				{Number: 2, Labels: spike},
+			},
+			wantAdmitted: []int{2},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := recordedStore(t, tc.config)
+			source := &fakeSource{open: tc.open}
+			pass(t, setupScope(store, source, &fakeAdmitter{cachedDenied: tc.cachedDenied}))
+			for _, issue := range tc.open {
+				item := workItem(t, store, issue.Number)
+				if slices.Contains(tc.wantAdmitted, issue.Number) {
+					if item.Phase != "admitted" {
+						t.Errorf("issue #%d phase = %q, want admitted", issue.Number, item.Phase)
+					}
+				} else if item.Revision != 0 {
+					t.Errorf("issue #%d unexpectedly has a WorkItem: %+v", issue.Number, item)
+				}
+			}
+		})
+	}
+}
+
 // Reject swallowing an indeterminate blocker read and admitting other work
 // from a pass that could not determine readiness.
 func TestScopeRetriesBlockerReadFailure(t *testing.T) {
