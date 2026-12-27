@@ -41,7 +41,57 @@ printf '%s\n' '{"Kind":"result","Result":` + result + `}' '{"Kind":"end","End":"
 `}}, nil
 }
 
+const vmtestRunScript = `set -eu
+test "$*" = '--flavour standard,lts -run ^TestInstall$ -count=1'
+test "$(<install-edit)" = 'install change'
+printf '%s\n' 'TestInstall PASS (standard,lts)'
+`
+
 func TestRequestClientInSandbox(t *testing.T) {
+	t.Run("vmtest script asserts", func(t *testing.T) {
+		bash, err := exec.LookPath("bash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(t.TempDir(), "vmtest-run")
+		if err := os.WriteFile(script, []byte(vmtestRunScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			edit    bool
+			flavour string
+			pass    bool
+		}{
+			{name: "valid", edit: true, flavour: "standard,lts", pass: true},
+			{name: "missing edit", flavour: "standard,lts"},
+			{name: "wrong arguments", edit: true, flavour: "standard"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				if tc.edit {
+					if err := os.WriteFile(filepath.Join(dir, "install-edit"), []byte("install change\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, bash, script, "--flavour", tc.flavour, "-run", "^TestInstall$", "-count=1")
+				cmd.Dir = dir
+				stdout, err := cmd.Output()
+				if tc.pass {
+					if err != nil || string(stdout) != "TestInstall PASS (standard,lts)\n" {
+						t.Fatalf("vmtest should pass, got stdout %q and error %v", stdout, err)
+					}
+					return
+				}
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() <= 0 || strings.Contains(string(stdout), "PASS") {
+					t.Fatalf("vmtest should exit nonzero without PASS, got stdout %q and error %v", stdout, err)
+				}
+			})
+		}
+	})
+
 	// The static binary must actually execute by its sandbox PATH name, reach
 	// the Unix listener, and read an evidence file it cannot overwrite.
 	if _, err := os.Stat("/dev/net/tun"); err != nil {
@@ -93,12 +143,7 @@ func runRequestInSandbox(t *testing.T, binary string, host bool) {
 	if err := os.Mkdir(filepath.Join(repo.source, "scripts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const vmtest = `
-test "$*" = '--flavour standard,lts -run ^TestInstall$ -count=1'
-test "$(<install-edit)" = 'install change'
-printf '%s\n' 'TestInstall PASS (standard,lts)'
-`
-	head := repo.commit(t, "main", map[string]string{"scripts/vmtest-run": vmtest})
+	head := repo.commit(t, "main", map[string]string{"scripts/vmtest-run": vmtestRunScript})
 
 	cfg := runnerConfig(t, &uploadClient{}, "a-token", sandboxRequestHarness{fake.New("", nil)})
 	cfg.Root = servicesRoot(t)
