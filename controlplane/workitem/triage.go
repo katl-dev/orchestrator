@@ -305,7 +305,8 @@ func (f Facts) reviewStop() workStop {
 	} else {
 		stop.reviewWhat = fmt.Sprintf("The plan cycle reached %d rejecting reviews (`work.review_rounds`).", f.ReviewRounds)
 	}
-	if !f.plannedSinceRelease(math.MaxInt64) {
+	// A spike is never planned, so its first review stop goes to triage.
+	if !f.Spike && !f.plannedSinceRelease(math.MaxInt64) {
 		stop.phase = ToPlan
 	}
 	return f.resolveStop(stop, stop.review.Generation)
