@@ -103,24 +103,39 @@ func TestJourneySpecSelection(t *testing.T) {
 	}
 }
 
-// Reject selecting only specs delivered under a plan or accepting a fenced result.
+// A delivery can supply a spec without a plan. A fenced writer that already
+// pushed cannot replace it.
 func TestJourneySpecWithoutPlan(t *testing.T) {
 	f := setup(t)
+	ctx := t.Context()
 	result := implementerResult(deliverySummary, deliveryRisk)
 	f.endDelivery(implementer, withJourney(result, plannedJourney), controlplane.PushMoved)
 	f.pass()
 	f.requireJourney(1, plannedJourney)
-	attempt, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-		Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: implementer,
-	})
+	id := f.pushDelivery(controlplane.Grant{Role: implementer}, controlplane.PushMoved)
+	if expired, err := f.store.ExpireAttempt(ctx, id); !expired || err != nil {
+		t.Fatalf("expire attempt = %t, %v", expired, err)
+	}
+	attempt, err := f.store.Attempt(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.ExpireAttempt(t.Context(), attempt.ID); err != nil {
+	f.sync(controlplane.AttemptReport{ID: id, Generation: attempt.Generation, Result: harnessResult(t, withJourney(result, deliveredJourney))})
+	f.pass()
+	attempt, err = f.store.Attempt(ctx, id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.sync(controlplane.AttemptReport{ID: attempt.ID, Generation: attempt.Generation, Result: harnessResult(t, withJourney(result, deliveredJourney))})
-	f.pass()
+	if attempt.State != measures.StateSettled || attempt.Settlement != measures.SettlementFenced {
+		t.Fatalf("attempt state and settlement = %s/%s, want settled/fenced", attempt.State, attempt.Settlement)
+	}
+	pushes, err := f.store.Pushes(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pushes) != 1 || pushes[0].Kind != controlplane.PushPassing || pushes[0].Outcome != controlplane.PushMoved || pushes[0].Commit != deliveryHead {
+		t.Fatalf("pushes = %+v, want one moved passing push at %s", pushes, deliveryHead)
+	}
 	f.requireJourney(1, plannedJourney)
 }
 
