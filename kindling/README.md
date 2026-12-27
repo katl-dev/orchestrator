@@ -1153,8 +1153,9 @@ source for a design and triage, the issue the pull request closes for
 follow-ups) when it has one, and is never compared with that issue.
 
 The designer's brief lists the open epics admitted at the last resync,
-with their parents and counts of open and closed direct children. It also
-names the design issue's parent if it has one. The designer normally places
+with their parents and counts of open and closed direct children. After a
+restart, the brief says the open epics are unknown until a resync reads them.
+It also names the design issue's parent if it has one. The designer normally places
 drafts under an existing, new or child epic and explains its choices in the
 result summary. An epic is optional for a batch, and drafts with neither
 parent field set use the default placement above.
