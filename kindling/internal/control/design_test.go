@@ -113,6 +113,37 @@ func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
 	briefHas(t, brief, []string{"## Open epics", "There are no open epics.", "This issue has no parent."}, nil)
 }
 
+// A failed first read must not look like a successful read of an empty list.
+func TestDesignerBriefWithUnknownEpics(t *testing.T) {
+	f := newFixture(t)
+	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(typeEpic), Body: withDoneWhen})
+	f.edit(func(st *ghState) { st.FailOn = "GET issues?state=open&per_page=100" })
+
+	ctx := context.Background()
+	if err := f.s.keepEpics(ctx, nil); err == nil {
+		t.Fatal("expected the first epic read to fail")
+	}
+	o := observed{author: config.RoleDesigner, issue: f.state().view(7)}
+	brief, err := f.s.implementBrief(ctx, o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, brief, []string{
+		"## Open epics",
+		"The open epics are unknown",
+		"Search the tracker for an open epic before drafting a new one.",
+		"This issue has no parent.",
+	}, []string{"There are no open epics."})
+
+	f.keepEpics(nil)
+	brief, err = f.s.implementBrief(ctx, o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, brief, []string{"- #20 Releases: top level, 0 direct children (open and closed)"},
+		[]string{"The open epics are unknown"})
+}
+
 // A ledger that counts designer attempts as the implementer's, or not at all,
 // leaves a design issue unlimited; counting only entries named designer
 // strands the issues whose designer attempts were recorded as implementer's.

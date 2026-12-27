@@ -138,10 +138,13 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 func (s *Kindling) writeOpenEpics(b *strings.Builder, issue github.Issue) {
 	s.mu.Lock()
 	epics := slices.Clone(s.epics)
+	epicsRead := s.epicsRead
 	s.mu.Unlock()
 
 	b.WriteString("\n## Open epics\n\n")
-	if len(epics) == 0 {
+	if !epicsRead {
+		b.WriteString("The open epics are unknown because Kindling has yet to complete its first epic read since startup. Open epics may already exist. Search the tracker for an open epic before drafting a new one.\n")
+	} else if len(epics) == 0 {
 		b.WriteString("There are no open epics.\n")
 	}
 	parent := s.gh.ParentOf(issue)

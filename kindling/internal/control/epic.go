@@ -111,6 +111,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 		}
 	}
 	s.epics, s.reports = epics, sorted
+	s.epicsRead = true
 	return nil
 }
 

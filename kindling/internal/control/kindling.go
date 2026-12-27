@@ -123,9 +123,13 @@ type Kindling struct {
 	synced   bool
 
 	// epicOf, epics and reports are what the last resync found about epics.
+	// mu guards them and epicsRead.
 	epicOf  map[int]int // an issue to its nearest open epic ancestor
 	epics   []EpicState
 	reports []Report
+	// epicsRead is true once keepEpics has read the open epics since startup.
+	// Before then, empty epics means unknown.
+	epicsRead bool
 
 	stalls        stallReport       // the last complete dependency report
 	loggedStalls  map[string]string // rendered warnings by issue or cycle identity
