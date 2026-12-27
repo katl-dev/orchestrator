@@ -26,9 +26,11 @@ type Report struct {
 
 // EpicState is one open epic.
 type EpicState struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	Empty  bool   `json:"empty"` // it has no sub-issues
+	Number   int    `json:"number"`
+	Title    string `json:"title"`
+	Empty    bool   `json:"empty"` // it has no sub-issues
+	Parent   int    `json:"parent"`
+	Children int    `json:"children"`
 }
 
 // keepEpics makes the type of each open issue kindling admits decide its epic
@@ -64,9 +66,13 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 	var epics []EpicState
 	for _, n := range slices.Sorted(maps.Keys(open)) {
 		i := open[n]
+		p := s.gh.ParentOf(i)
 		switch {
 		case isEpic(i):
-			epics = append(epics, EpicState{Number: n, Title: i.Title, Empty: i.SubIssues.Total == 0})
+			epics = append(epics, EpicState{
+				Number: n, Title: i.Title, Empty: i.SubIssues.Total == 0,
+				Parent: p, Children: i.SubIssues.Total,
+			})
 			if withPR[n] {
 				report(n, problemEpicPR)
 			}
@@ -75,7 +81,6 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 			}
 		}
 
-		p := s.gh.ParentOf(i)
 		if _, listed := open[p]; p == 0 || listed {
 			continue
 		}

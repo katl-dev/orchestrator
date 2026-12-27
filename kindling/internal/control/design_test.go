@@ -31,18 +31,25 @@ func designPR(ci ciState, ledger ...Attempt) observed {
 	}
 }
 
-func TestDesignerBriefShowsCurrentLinkedWork(t *testing.T) {
+// Listing only top-level or nonempty epics would hide possible placements.
+func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 	f := newFixture(t)
 	f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
 	f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
 	f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
+	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(typeEpic), Body: withDoneWhen})
+	f.add(github.Issue{Number: 21, Title: "Release controller", Type: typed(typeEpic), Body: withDoneWhen})
+	f.add(github.Issue{Number: 22, Title: "Runner", Type: typed(typeEpic), Body: withDoneWhen})
 	f.edit(func(st *ghState) {
 		st.Edges = map[int][]int{7: {8}, 9: {7}}
+		st.Parents = map[int]int{7: 21, 21: 20, 10: 20}
+		st.SubIssues = map[int][]github.Issue{20: {st.view(21), st.view(10)}, 21: {st.Issue}}
 		st.RenderedWork = map[string]any{
 			"author":   map[string]string{"login": "me"},
 			"bodyHTML": `<a href="https://github.com/o/r/issues/10">#10</a>`,
 		}
 	})
+	f.keepEpics(nil)
 
 	ctx := context.Background()
 	for _, tt := range []struct {
@@ -55,7 +62,7 @@ func TestDesignerBriefShowsCurrentLinkedWork(t *testing.T) {
 		{name: "replacement plan", replan: new(attemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{author: config.RoleDesigner, issue: f.state().Issue, replan: tt.replan}
+			o := observed{author: config.RoleDesigner, issue: f.state().view(7), replan: tt.replan}
 			if tt.fix != nil {
 				o.pr = openPR(tt.fix.head, false)
 			}
@@ -76,6 +83,13 @@ func TestDesignerBriefShowsCurrentLinkedWork(t *testing.T) {
 				"o/r#9 (issue, open; dependant)",
 				"o/r#10 (issue, closed; outbound reference) Closed predecessor",
 			}, nil)
+			briefHas(t, beforeTask, []string{
+				"## Open epics\n\n" +
+					"- #20 Releases: top level, 2 direct children (open and closed)\n" +
+					"- #21 Release controller: parent epic #20, 1 direct children (open and closed)\n" +
+					"- #22 Runner: top level, 0 direct children (open and closed)\n\n" +
+					"This issue's parent is #21 Release controller.",
+			}, nil)
 			briefHas(t, brief, nil, []string{"Withheld dependant"})
 		})
 	}
@@ -84,7 +98,19 @@ func TestDesignerBriefShowsCurrentLinkedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	briefHas(t, brief, nil, []string{"## Linked work"})
+	briefHas(t, brief, nil, []string{"## Linked work", "## Open epics"})
+}
+
+func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
+	f := newFixture(t)
+	f.keepEpics(nil)
+
+	o := observed{author: config.RoleDesigner, issue: f.state().view(7)}
+	brief, err := f.s.implementBrief(context.Background(), o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, brief, []string{"## Open epics", "There are no open epics.", "This issue has no parent."}, nil)
 }
 
 // A ledger that counts designer attempts as the implementer's, or not at all,
