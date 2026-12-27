@@ -87,7 +87,7 @@ type Facts struct {
 	Removal                                    Removal
 	DesignerDrafted, Risky                     bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
-	NitHead, OwnPaths, MaintainerApproved      bool
+	NitHead                                    bool
 	NitsSettled                                bool
 	CarriedReview                              *Review
 	ReviewRounds                               int
@@ -143,7 +143,7 @@ func Compute(f Facts) (Phase, int) {
 		return rs.phase, 14
 	case !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake):
 		return ToFix, fixRule
-	case verdict == review.Approve && f.ChecksPassed && (!f.OwnPaths || f.MaintainerApproved):
+	case verdict == review.Approve && f.ChecksPassed:
 		if f.NitsSettled {
 			return ReadyToMerge, 16
 		}
