@@ -1120,6 +1120,42 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 	}
 }
 
+// An unavailable head exposes both an unused size read and a skipped required read.
+func TestObserveArchitectureSizeGate(t *testing.T) {
+	f := newFixture(t)
+	f.repo.fetch()
+	const head = "1111111111111111111111111111111111111111"
+	const earlier = "2222222222222222222222222222222222222222"
+	pr := openPR(head, true)
+	for _, tt := range []struct {
+		name       string
+		rerunLines int
+		judgedPR   int
+		judgedHead string
+		wantErr    bool
+	}{
+		{"gate disabled", 0, pr.Number, earlier, false},
+		{"judged on this head", 700, pr.Number, head, false},
+		{"judged on another PR", 700, pr.Number + 1, earlier, false},
+		{"gate applies", 700, pr.Number, earlier, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f.configure(func(c *config.Config) {
+				c.Architecture = config.Architecture{RerunLines: tt.rerunLines}
+			})
+			judged := Attempt{Role: config.RoleArchitecture, PR: tt.judgedPR, Head: tt.judgedHead, Outcome: outcomeStructured}
+			o := observed{
+				issue: openIssue(), pr: pr,
+				ledger: Ledger{Attempts: []Attempt{judged}},
+			}
+			err := f.s.observeArchitecture(context.Background(), &o, pullRequestRecords{})
+			if (err != nil) != tt.wantErr {
+				t.Errorf("observeArchitecture error = %v, want error: %t", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 // A second report supplements the first after more, even when the wider search
 // finds nothing.
 func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {

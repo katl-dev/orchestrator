@@ -670,7 +670,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		}
 	}
 	base := s.defaultRef()
-	if o.latestJudged != nil {
+	if o.sizeGated(head) {
 		prLines, err := s.ws.changed(ctx, base, head)
 		if err != nil {
 			return err

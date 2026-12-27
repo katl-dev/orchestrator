@@ -94,13 +94,15 @@ type observed struct {
 	addedSince            int
 	minAdded              int
 	rerunLines            int // minimum PR size for reruns after an earlier judgment
-	prLines               int // additions and deletions against the default branch's merge base
-	spreadHead            spread.Head
-	spreadMerged          *spreadMerge
-	spreadBindings        []spreadBinding
-	spreadUnfiled         []string
-	archFollowUps         []draft
-	headFollowUps         []draft // author drafts that would file if this open head merged
+	// prLines counts additions and deletions against the default branch's merge
+	// base when the size gate applies. A skipped measurement leaves it zero.
+	prLines        int
+	spreadHead     spread.Head
+	spreadMerged   *spreadMerge
+	spreadBindings []spreadBinding
+	spreadUnfiled  []string
+	archFollowUps  []draft
+	headFollowUps  []draft // author drafts that would file if this open head merged
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR need the maintainer's approval before it merges.
 	own  []string
@@ -1074,14 +1076,18 @@ func (o observed) archFollowsScout() bool {
 	return o.arch.Started.After(o.scout.Started)
 }
 
+func (o observed) sizeGated(head string) bool {
+	return o.rerunLines > 0 && o.latestJudged != nil && o.latestJudged.PR == o.pr.Number &&
+		!o.ledger.keptChange(head, o.latestJudged.Head)
+}
+
 func architectureStep(o observed, head string) action {
 	// The carried approval also settles scouting for the nit edit, even
 	// when the approved head had too little code to trigger a scout.
 	if o.review != nil && o.review.Head == head && o.review.Nits.Status == nitMade && len(o.spreadHead.Candidates) == 0 {
 		return action{}
 	}
-	if o.latestJudged != nil && o.latestJudged.PR == o.pr.Number && !o.ledger.keptChange(head, o.latestJudged.Head) &&
-		o.prLines < o.rerunLines && !o.structureFinding() {
+	if o.sizeGated(head) && o.prLines < o.rerunLines && !o.structureFinding() {
 		return action{}
 	}
 	if o.ledger.incompleteArchitecture(head, o.planScope()) != nil {
