@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
@@ -163,7 +164,7 @@ func (r *Runner) openDevelopmentWorld(ctx context.Context, call *apitransport.Wo
 	if err != nil {
 		// The caller's timeout must not prevent cleanup. Persisted worlds
 		// whose clean fails retain their slots for the disk reconcile.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), millis(a.lease.GetJourneyTimeoutMillis())+3*hostManagerTimeout)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), developmentCleanupTimeout(a.lease))
 		defer cancel()
 		releaseErr := r.releaseWorld(cleanup, id)
 		if releaseErr == nil {
@@ -263,11 +264,19 @@ func (r *Runner) developmentCall(ctx context.Context, call *apitransport.WorldCa
 	}
 }
 
+// developmentCleanupTimeout bounds how long a failed open may spend releasing
+// its world. The journey timeout covers the clean command and the host-manager
+// timeouts cover the surrounding unit calls. developmentDeadline promises the
+// caller this same time so the cleanup and reply bounds stay in sync.
+func developmentCleanupTimeout(lease *apiv1.Lease) time.Duration {
+	return millis(lease.GetJourneyTimeoutMillis()) + 3*hostManagerTimeout
+}
+
 func (r *Runner) developmentDeadline(attempt string) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if a := r.attempts[attempt]; a != nil {
-		return 2*millis(a.lease.GetJourneyTimeoutMillis()) + 3*hostManagerTimeout
+		return millis(a.lease.GetJourneyTimeoutMillis()) + developmentCleanupTimeout(a.lease)
 	}
 	return 0
 }
