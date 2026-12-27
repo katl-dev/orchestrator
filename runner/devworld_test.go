@@ -62,6 +62,25 @@ func expectDevelopmentCall(t *testing.T, f requestFixture, status int, args ...s
 	return string(reply.Output)
 }
 
+func TestDevelopmentDeadline(t *testing.T) {
+	// Reject reply budgets that omit cleanup or allow less time than cleanup needs.
+	const journeyMillis = 1_250
+	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {
+		lease.JourneyTimeoutMillis = journeyMillis
+	})
+	cleanup := developmentCleanupTimeout(f.lease)
+	got := f.r.developmentDeadline(f.lease.GetAttemptId())
+	if got <= cleanup {
+		t.Errorf("development deadline = %s, want more than the cleanup budget %s", got, cleanup)
+	}
+	if want := millis(journeyMillis) + cleanup; got != want {
+		t.Errorf("development deadline = %s, want %s", got, want)
+	}
+	if got := f.r.developmentDeadline("unknown"); got != 0 {
+		t.Errorf("development deadline for unknown attempt = %s, want 0", got)
+	}
+}
+
 func TestDevelopmentWorldLifecycle(t *testing.T) {
 	// Reject a committed-only build, evidence-producing up, and deletion of
 	// live artifacts by a subsequent build. The turn's end must also clean up.
