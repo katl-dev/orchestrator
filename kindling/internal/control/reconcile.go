@@ -19,15 +19,7 @@ import (
 // job runs in its own goroutine and requeues the issue when it ends.
 func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	requestedSlot := false
-	defer func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !requestedSlot {
-			delete(s.waiting, n)
-		}
-		s.queue.done(n)
-		s.grantLocked()
-	}()
+	defer func() { s.endPass(n, requestedSlot) }()
 
 	s.mu.Lock()
 	selected := s.selected
@@ -402,8 +394,23 @@ func (s *Kindling) familyRelation(writer *string, profile string) (relation, aut
 	}
 }
 
-// start runs a job once it can take a slot. Until then the controller
-// requeues the issue when a slot frees and observes it again before admission.
+// endPass ends the pass over issue n. An issue that asked for no slot no longer
+// contends for one, and neither does one whose job had ended: what the pass
+// observed has replaced the guess. The slots they leave are offered again.
+func (s *Kindling) endPass(n int, requestedSlot bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !requestedSlot {
+		delete(s.waiting, n)
+	}
+	delete(s.returning, n)
+	s.queue.done(n)
+	s.grantLocked()
+}
+
+// start runs a job once it can take a slot. Until then the issue waits: when
+// a free slot is meant for it the queue hands it out next, and it is observed
+// again before admission.
 func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
 	return s.launch(ctx, o, act, kind, true, run)
 }
@@ -418,15 +425,17 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	n := o.issue.Number
 
 	// The slot is tried under mu, which a finishing job also holds while it frees
-	// its slot and takes the waiting issues, so an issue cannot record itself as
-	// waiting after the wake-up that would have requeued it.
+	// its slot and offers it, so an issue cannot record itself as waiting after
+	// the offer that would have queued it.
 	s.mu.Lock()
 	if s.draining || s.switching || ctx.Err() != nil || (s.selected != nil && !s.selected[n]) {
 		s.mu.Unlock()
 		return nil
 	}
 	if slot {
-		if s.held >= s.config().Slots || s.claimPrecedesLocked(n) {
+		// A free slot is left to the contenders that rank ahead of n. The queue
+		// hands them out next, and n is offered the slot if they leave it.
+		if !s.mayTakeSlotLocked(n, s.contendersLocked()) {
 			already := s.waiting[n]
 			s.waiting[n] = true
 			s.grantLocked()
@@ -434,15 +443,6 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 			if !already {
 				s.log.Debug("no free slot", "issue", n, "job", kind)
 			}
-			return nil
-		}
-		// Yield to a better-ranked queued issue, unless its last pass left it
-		// waiting: polls return those all the time, and the slot would stay idle.
-		if s.queue.any(func(other int) bool {
-			return other != n && s.before(other, n) && !s.status[other].idle()
-		}, false) {
-			s.queue.add(n)
-			s.mu.Unlock()
 			return nil
 		}
 		delete(s.waiting, n)
@@ -503,16 +503,20 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.running, n)
+		// A draining kindling takes no further step, so nothing is requeued;
+		// the next run reads the issue's state from GitHub and the store.
+		requeue := !s.draining && (err == nil || errors.Is(err, errSpendCap) || errors.Is(err, errCeilingReobserve))
+		if requeue {
+			// Until its next pass ends the issue contends for a free slot, the
+			// one it frees included, so that started work goes on to its next
+			// job unless a better-ranked issue waits.
+			s.returning[n] = true
+		}
 		if slot {
 			s.releaseLocked(n)
 		}
-		// A draining kindling takes no further step, so nothing is requeued;
-		// the next run reads the issue's state from GitHub and the store.
-		if s.draining {
-			return
-		}
-		if err == nil || errors.Is(err, errSpendCap) || errors.Is(err, errCeilingReobserve) {
-			s.queue.add(n)
+		if requeue {
+			s.queue.prefer(n)
 		}
 	}()
 	return nil
