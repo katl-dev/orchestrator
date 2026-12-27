@@ -29,7 +29,7 @@ func (r reconciler) stepRebaseRemoval(ctx context.Context, key controlplane.Key,
 		}
 		return nil
 	}
-	admitted, err := r.removalAdmitted(ctx, key, issue, pr, removal.Head)
+	admitted, err := r.prWorkAdmitted(ctx, key, issue, pr, removal.Head)
 	if err != nil || !admitted {
 		return err
 	}

@@ -75,7 +75,7 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr 
 	return nil
 }
 
-func (r reconciler) removalAdmitted(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, head string) (bool, error) {
+func (r reconciler) prWorkAdmitted(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, head string) (bool, error) {
 	app, err := r.repo.AppAccountID(ctx)
 	if err != nil || app != pr.AuthorID {
 		return false, err

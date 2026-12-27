@@ -11,8 +11,10 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
@@ -221,6 +223,55 @@ func (f *fixture) recordJourneyCall(grant controlplane.LeaseGrant, call apitrans
 	}
 	if _, err := f.leases.RecordWorldCall(f.t.Context(), "worker", grant.ID, grant.Generation, int64(call.Number), int64(len(data)), 0, data); err != nil {
 		f.t.Fatal(err)
+	}
+}
+
+// Reject granting a judge from stored journey evidence after head or issue
+// admission is withdrawn, even when demand was queued before the change.
+func TestJourneyJudgeRefreshesAdmissionBeforeDemand(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		trusted int64
+		restart bool
+	}{
+		{name: "head after restart", trusted: 7, restart: true},
+		{name: "issue with queued demand", trusted: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := journeyFixture(t, true)
+			ctx := t.Context()
+			client := materialClient(t)
+			cache := github.NewCache(client, nil, nil)
+			attribution := heads.New(f.store, client)
+			if err := f.store.RecordBranchActivity(ctx, []controlplane.ActivityEntry{{
+				ID: 1, ActorID: 8, Ref: "refs/heads/" + Branch(issueNumber), After: deliveryHead, Type: controlplane.ActivityPush,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			f.material = admission.New(cache, client, attribution, []int64{7, 8})
+			f.pass()
+			f.reportJourneyRun(f.journeyGrant(1), "fail", "blocking")
+
+			f.material = admission.New(cache, client, attribution, []int64{tc.trusted})
+			if tc.restart {
+				f.restartRemoval()
+			}
+			f.pass()
+			f.noGrant()
+			if tc.restart {
+				head, _, waiting, err := f.store.HeadWait(ctx, f.key)
+				if err != nil || !waiting || head != deliveryHead {
+					t.Fatalf("head wait = %q, %t, %v, want wait for %q", head, waiting, err, deliveryHead)
+				}
+			}
+
+			f.material = admission.New(cache, client, attribution, []int64{7, 8})
+			f.pass()
+			judge := f.grant(journeyJudge, 2)
+			if !strings.Contains(string(judge.Files[journeyRecordFile]), "--both") {
+				t.Fatalf("judge did not recover the recorded evidence: %s", judge.Files[journeyRecordFile])
+			}
+		})
 	}
 }
 

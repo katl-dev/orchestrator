@@ -343,6 +343,11 @@ func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.K
 		}
 		return nil
 	}
+	// A recorded run does not establish admission for a new attempt.
+	admitted, err := r.prWorkAdmitted(ctx, key, item.Issue, f.PR, run.Head)
+	if err != nil || !admitted {
+		return err
+	}
 	profile, ok := r.budget.Choose(journeyJudge, 0, nil)
 	if !ok {
 		return nil
