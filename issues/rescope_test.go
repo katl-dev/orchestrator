@@ -5,6 +5,30 @@ import (
 	"testing"
 )
 
+// Reject literal comparisons, whitespace-only normalization, and matches
+// that accept a substring or a change in wording.
+func TestSameOutcome(t *testing.T) {
+	const quote = "A user can export a report."
+	const wrapped = "A user can export\n  a report."
+	for _, tc := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"wrapped first", wrapped, quote, true},
+		{"wrapped second", quote, wrapped, true},
+		{"list marker", "- " + quote, quote, true},
+		{"empty", "", quote, false},
+		{"substring", quote, "A user can export a report. The export is logged.", false},
+		{"changed word", quote, "A user can print a report.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SameOutcome(tc.a, tc.b); got != tc.want {
+				t.Errorf("SameOutcome(%q, %q) = %t, want %t", tc.a, tc.b, got, tc.want)
+			}
+		})
+	}
+}
+
 // Reject a validator that accepts an unchanged scope, searches the whole body
 // for the quote, or permits either side of the split to lack its criteria.
 func TestValidateCeilingSplit(t *testing.T) {
