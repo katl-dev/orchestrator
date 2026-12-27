@@ -318,6 +318,44 @@ func TestReviewerSchemaReportsFactsAndLineEdits(t *testing.T) {
 	}
 }
 
+func TestReviewerCosmeticEditNullability(t *testing.T) {
+	role := loadRole(t, "reviewer")
+	editDescription := func() string {
+		_, root := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+		findings := readSchema(t, root["findings"])
+		_, finding := orderedProperties(t, readSchema(t, findings.Items).Properties)
+		return readSchema(t, finding["edit"]).Description
+	}
+	cosmetic := strings.Replace(defectFinding, `"wrong_result"`, `"cosmetic"`, 1)
+	result := []byte(reviewResult(cosmetic))
+	if doc := editDescription(); strings.Contains(doc, "may be null") {
+		t.Errorf("default edit description permits a null cosmetic edit: %q", doc)
+	}
+	err := role.Validate(result, Context{})
+	assertProblems(t, err, "findings[0].edit")
+	if !strings.Contains(err.Error(), "findings[0].edit: must be non-null") {
+		t.Errorf("default validation did not require a cosmetic edit: %v", err)
+	}
+
+	if err := role.AllowNull("finding", "edit"); err != nil {
+		t.Fatal(err)
+	}
+	if doc := editDescription(); !strings.Contains(doc, "It may be null when that holds too") {
+		t.Errorf("optional edit description omits the null case: %q", doc)
+	}
+	assertProblems(t, role.Validate(result, Context{}))
+}
+
+func TestAllowNullRejectsUnknownEntry(t *testing.T) {
+	role := loadRole(t, "reviewer")
+	if err := role.AllowNull("findings", "edit"); err == nil {
+		t.Error("AllowNull accepted an unknown group")
+	}
+	if err := role.AllowNull("finding", "edits"); err == nil {
+		t.Error("AllowNull accepted an unknown entry")
+	}
+}
+
 // A declaration's lower cap must reach both the description and validation.
 func TestEditLineTemplateMaximum(t *testing.T) {
 	const template = `+++

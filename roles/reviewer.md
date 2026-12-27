@@ -85,9 +85,8 @@ name = "edit"
 group = "line_edit"
 list = 20
 min = 1
-optional = true
 when = { consequence = ["cosmetic"] }
-doc = "The exact behaviour-preserving edit, listing every line it touches. Every cosmetic finding needs it unless later instructions allow null."
+doc = "The exact behaviour-preserving edit, listing every line it touches."
 
 [[group.finding]]
 name = "title"

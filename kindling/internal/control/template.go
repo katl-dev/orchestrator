@@ -179,7 +179,7 @@ type reviewerResult struct {
 }
 
 func reviewContext(earlier *Review) roles.Context {
-	c := roles.Context{LaterRound: earlier != nil, AllowCosmeticWithoutEdit: true}
+	c := roles.Context{LaterRound: earlier != nil}
 	if earlier != nil {
 		c.EarlierFindings = len(earlier.Findings)
 	}
@@ -188,10 +188,10 @@ func reviewContext(earlier *Review) roles.Context {
 
 var findingEditPath = regexp.MustCompile(`^(findings\[[0-9]+\]\.edit)(\[|\.|$)`)
 
-func reviewerValidationProblems(err error, c roles.Context) []string {
+func reviewerValidationProblems(err error) []string {
 	problems := validationProblems(err)
 	var invalid *roles.Invalid
-	if !c.AllowCosmeticWithoutEdit || !errors.As(err, &invalid) {
+	if !errors.As(err, &invalid) {
 		return problems
 	}
 	seen := make(map[string]bool)
@@ -209,7 +209,7 @@ func reviewerValidationProblems(err error, c roles.Context) []string {
 // decodeReviewer validates the result and reads the facts the finder reported.
 func decodeReviewer(t *roles.Template, raw json.RawMessage, c roles.Context) (reviewerResult, []string) {
 	if err := t.Validate(raw, c); err != nil {
-		return reviewerResult{}, reviewerValidationProblems(err, c)
+		return reviewerResult{}, reviewerValidationProblems(err)
 	}
 	var in templateReview
 	if err := json.Unmarshal(raw, &in); err != nil {

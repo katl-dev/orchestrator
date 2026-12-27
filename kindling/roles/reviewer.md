@@ -1,10 +1,11 @@
 ## Cosmetic edits
 
-This section overrides the template's Cosmetic edits section. For a cosmetic
-finding, state what is wrong and where. Use Consequence `cosmetic` with
-the complete line edits or with `edit: null` if you cannot write them in
-full. A change to a value, a condition or a test expectation is outside
-the definition of cosmetic. Use `edit: null` for other findings.
+This section overrides the template's Cosmetic edits section and the `edit`
+field's description. For a cosmetic finding, state what is wrong and where.
+Use Consequence `cosmetic` with the complete line edits. The `edit` field may
+be null for a cosmetic finding if you cannot write the edits in full. A change
+to a value, a condition or a test expectation is outside the definition of
+cosmetic. Use `edit: null` for other findings.
 
 List every line the edit touches. Each quote and replacement is an Edit line.
 Give the complete line with its own leading and trailing whitespace, omitting
