@@ -392,9 +392,18 @@ func (c *Cache) resync(ctx context.Context, full bool) error {
 	// never advance the watermarks or drop entries on a partial full scan.
 	c.mu.Lock()
 	c.version++
-	changed := merge(c.issues, issues, full, version, c.version)
-	merge(c.prs, prs, full, version, c.version)
-	c.issueWater, c.prWater = issueHigh, prHigh
+	changed := merge(c.issues, issues, full, version, c.version, nil)
+	// The full pass reads only open PRs, so it cannot account for closed
+	// or merged PRs. The incremental pass keeps those snapshots fresh.
+	merge(c.prs, prs, full, version, c.version, func(pr PR) bool {
+		return pr.State != "OPEN"
+	})
+	c.issueWater = issueHigh
+	// A full pass covers only open PRs and could skip unseen terminal updates
+	// if it advanced the watermark used by the next incremental pass.
+	if !full || prWater.IsZero() {
+		c.prWater = prHigh
+	}
 	c.mu.Unlock()
 	for _, n := range changed {
 		c.requeue(n)
@@ -438,7 +447,7 @@ func scan[T any](ctx context.Context, full bool, water time.Time,
 	}
 }
 
-func merge[T any](entries map[int]cached[T], snapshots map[int]T, full bool, start, version uint64) []int {
+func merge[T any](entries map[int]cached[T], snapshots map[int]T, full bool, start, version uint64, retain func(T) bool) []int {
 	var changed []int
 	for n, value := range snapshots {
 		old := entries[n]
@@ -453,6 +462,9 @@ func merge[T any](entries map[int]cached[T], snapshots map[int]T, full bool, sta
 	if full {
 		for n, old := range entries {
 			if _, seen := snapshots[n]; !seen && old.version <= start {
+				if retain != nil && old.present && retain(old.value) {
+					continue
+				}
 				delete(entries, n)
 				if old.present {
 					changed = append(changed, n)
