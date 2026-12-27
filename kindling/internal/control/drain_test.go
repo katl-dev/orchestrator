@@ -4,12 +4,83 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"path"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+type drainGitHub struct {
+	fakeGitHub
+	readIssue func(string)
+}
+
+func (g drainGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && path.Dir(r.URL.Path) == "/repos/o/r/issues" {
+		g.readIssue(path.Base(r.URL.Path))
+	}
+	return g.fakeGitHub.RoundTrip(r)
+}
+
+// Reject taking queued issues after a drain or cancelling a pass already in
+// hand when the drain begins.
+func TestDrainStopsTakingQueuedIssues(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		drainOnRead bool
+		wantReads   []string
+	}{
+		{name: "before the first pass"},
+		{name: "during the first pass", drainOnRead: true, wantReads: []string{"7"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			s := f.s
+			ctx := t.Context()
+			loop, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			var reads []string
+			transport := drainGitHub{
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				readIssue: func(n string) {
+					reads = append(reads, n)
+					s.Drain()
+				},
+			}
+			gh, err := github.New("o/r", testApp(t), transport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.gh = gh
+
+			const backlog = 100
+			for n := 7; n < 7+backlog; n++ {
+				s.queue.add(n)
+			}
+			s.selected = map[int]bool{}
+			s.listed = map[int]string{7: "first pass"}
+			if !tc.drainOnRead {
+				s.Drain()
+			}
+			s.reconcileQueue(loop, ctx)
+
+			if loop.Err() != nil {
+				t.Fatal("the reconcile loop waited for its deadline after the drain")
+			}
+			if !slices.Equal(reads, tc.wantReads) || s.queue.len() != backlog-len(tc.wantReads) {
+				t.Fatalf("read issues %v with %d still queued, want reads %v and %d queued",
+					reads, s.queue.len(), tc.wantReads, backlog-len(tc.wantReads))
+			}
+			if tc.drainOnRead && s.seen[7] != s.listed[7] {
+				t.Error("the first pass did not finish")
+			}
+		})
+	}
+}
 
 func drainFixture() *Kindling {
 	return New(&config.Config{Slots: 2}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))

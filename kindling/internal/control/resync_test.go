@@ -34,19 +34,17 @@ func (f *fixture) closeBeforeFiling() {
 
 func (f *fixture) reconcileRecovery() error {
 	f.t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx := f.t.Context()
 	f.s.resync(ctx)
-	cancel() // get returns already queued work even after cancellation.
-	for {
-		n, ok := f.s.queue.get(ctx)
-		if !ok {
-			f.t.Fatal("resync did not queue recovery of #7")
-		}
+	for f.s.queue.len() > 0 {
+		n := nextPriorityIssue(f.t, ctx, f.s)
 		if n == 7 {
 			return f.reconcile()
 		}
 		f.s.queue.done(n)
 	}
+	f.t.Fatal("resync did not queue recovery of #7")
+	return nil
 }
 
 // Reject recovery that depends on witnessing the merge in memory, repeats

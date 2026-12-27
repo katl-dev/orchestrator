@@ -132,6 +132,9 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 			if got := s.snapshot().Behind; (got != "") != tc.behind {
 				t.Fatalf("behind = %q, want warning = %v", got, tc.behind)
 			}
+			if s.behindSince.IsZero() == tc.behind {
+				t.Errorf("update clock started = %v, want %v", !s.behindSince.IsZero(), tc.behind)
+			}
 		}
 		if got := strings.Count(logs.String(), "holds changes under self.sources"); got != 1 {
 			t.Errorf("warned %d times for one head, want 1", got)

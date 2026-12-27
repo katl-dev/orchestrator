@@ -92,6 +92,10 @@ func (q *queue) done(n int) {
 func (q *queue) get(ctx context.Context) (int, bool) {
 	for {
 		q.mu.Lock()
+		if ctx.Err() != nil {
+			q.mu.Unlock()
+			return 0, false
+		}
 		if len(q.items) > 0 {
 			now := time.Now()
 			due := func(n int) bool { return q.first[n] || now.Sub(q.since[n]) >= maxQueueWait }

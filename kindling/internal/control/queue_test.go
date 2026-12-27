@@ -8,6 +8,22 @@ import (
 	"time"
 )
 
+func TestQueueKeepsItemsOnCancellation(t *testing.T) {
+	q := newQueue(func(a, b int) bool { return a < b })
+	for _, n := range []int{9, 8, 7} {
+		q.add(n)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if n, ok := q.get(ctx); n != 0 || ok {
+		t.Errorf("cancelled get handed out (%d, %v)", n, ok)
+	}
+	if got := q.len(); got != 3 {
+		t.Errorf("queued issues = %d, want 3", got)
+	}
+}
+
 // Better-ranked issues return on every poll and slot release. Reject handing
 // out by rank alone, which starves the rest whenever those return faster than
 // they are cleared, and arrival order, which ignores rank in a queue that

@@ -92,7 +92,7 @@ type Kindling struct {
 	behindLogged string     // default-branch head last warned about
 
 	// The switch to a newer build, guarded by mu.
-	started       time.Time
+	behindSince   time.Time    // first observation of source changes this build lacks
 	awaitingBuild map[int]bool // issues whose next step needs a newer build
 	updating      bool         // a build is in progress
 	updateFailed  time.Time
@@ -192,7 +192,6 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		holders:       map[int]*slotHolder{},
 		seen:          map[int]string{},
 		loggedStalls:  map[string]string{},
-		started:       time.Now(),
 		awaitingBuild: map[int]bool{},
 	}
 	s.buildUpdate = s.build
@@ -243,7 +242,11 @@ func (s *Kindling) Reload() error {
 
 	s.mu.Lock()
 	active := s.config().Self
-	if !slices.Equal(active.Sources, next.Self.Sources) || !slices.Equal(active.Rebuild, next.Self.Rebuild) || active.Update != next.Self.Update {
+	sourcesChanged := !slices.Equal(active.Sources, next.Self.Sources)
+	if sourcesChanged {
+		s.behindSince = time.Time{}
+	}
+	if sourcesChanged || !slices.Equal(active.Rebuild, next.Self.Rebuild) || active.Update != next.Self.Update {
 		s.behind = ""
 	}
 	s.cfg.Store(next)
@@ -312,7 +315,11 @@ func (s *Kindling) noteBuild(cfg *config.Config, differs bool, built, head strin
 	}
 	if !differs {
 		s.behind = ""
+		s.behindSince = time.Time{}
 		return false
+	}
+	if s.behindSince.IsZero() {
+		s.behindSince = time.Now()
 	}
 	s.behind = fmt.Sprintf("default branch %s holds changes under self.sources that this build (%s) lacks; ", shortSHA(head), shortSHA(built))
 	if cfg.Self.Update {
@@ -462,19 +469,32 @@ func (s *Kindling) Run(ctx context.Context) error {
 	}()
 
 	go s.resyncLoop(loop, ctx)
+	s.reconcileQueue(loop, ctx)
+
+	// Close admission under the same lock as the repository job's
+	// WaitGroup.Add, including when a hard stop bypasses Drain.
+	s.mu.Lock()
+	s.draining = true
+	s.mu.Unlock()
+	err = s.finish(ctx)
+	if err == nil && ctx.Err() == nil {
+		s.rebuildAfterDrain(ctx)
+	}
+	return err
+}
+
+func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
 	for {
+		// The drain may close while a pass is finishing, before the
+		// goroutine that cancels loop has run.
+		select {
+		case <-s.drained:
+			return
+		default:
+		}
 		n, ok := s.queue.get(loop)
 		if !ok {
-			// Close admission under the same lock as the repository job's
-			// WaitGroup.Add, including when a hard stop bypasses Drain.
-			s.mu.Lock()
-			s.draining = true
-			s.mu.Unlock()
-			err := s.finish(ctx)
-			if err == nil && ctx.Err() == nil {
-				s.rebuildAfterDrain(ctx)
-			}
-			return err
+			return
 		}
 		reconcileErr := s.reconcileListed(ctx, n)
 		if ctx.Err() != nil {
