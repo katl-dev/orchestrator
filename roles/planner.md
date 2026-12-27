@@ -30,6 +30,14 @@ when = { status = ["plan"] }
 doc = "The plan's steps, in order."
 
 [[result]]
+name = "paths"
+type = "Line"
+list = 50
+optional = true
+when = { status = ["plan"] }
+doc = "Required and non-null for status plan. Supply the whole plan's ordered list of literal repository-relative file paths, or [] when none can be named."
+
+[[result]]
 name = "risk"
 group = "risk"
 list = 5
@@ -84,7 +92,8 @@ issue names. Search the code for existing owners of each responsibility before
 deciding which code to call, extend or add.
 
 When the brief asks only for a missing journey spec, return status journey
-with the complete journey object, null steps, risk, need and workflow, and no plan file.
+with the complete journey object, null steps, paths, risk, need and workflow,
+and no plan file.
 Stop with a need if you cannot supply the spec.
 
 Check the intended operator route against the issue, public documentation and
@@ -109,6 +118,17 @@ Done-when as observable behavior, name the plausible wrong implementation a
 test must reject, and state what is out of scope. List the steps in order using
 their headings from the plan. Mark a step mechanical only when the edits are
 fully specified.
+
+For a plan, list up to 50 files you expect to edit, add or remove across all
+steps, including both names of a move. Omit files mentioned only as examples
+or code to consult. For a broad change, list representative files, covering the
+affected gates first. Return an empty array if you can name none.
+
+Give each name literally, relative to the repository root, with `/` between
+components. Each name is one nonblank Line. Exclude absolute paths, backslashes,
+glob characters (`*`, `?`, `[`, `]`), empty components, `.`, `..` and exact
+duplicates. A directory name has no subtree meaning. Include new files even if
+they are absent from the planning tree. The paths guide placement and reading.
 
 For a rare failure, a step the operator takes is a valid answer: if a volume
 is lost, the operator restores it from backup, and what changed since is lost.

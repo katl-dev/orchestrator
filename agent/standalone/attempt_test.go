@@ -293,6 +293,36 @@ func (h *repairRecordingHarness) Prepare(spec agent.Spec) (agent.Launch, error) 
 	return h.Harness.Prepare(spec)
 }
 
+// Skipping Planner rules would accept the glob without a repair turn. A lookup
+// would reject the proposed new file even after the spelling was corrected.
+func TestRunPlannerRepairsPaths(t *testing.T) {
+	bin := buildFakeHarness(t)
+	template, err := roles.Load("planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = agent.Session("planner-repair")
+	script := func(result string) []byte {
+		return fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":%q}\n", result, session)
+	}
+	invalid := rolestest.Planner(map[string]any{"paths": []string{"tests/new parser case.go", "tests/*.go"}})
+	valid := rolestest.Planner(map[string]any{"paths": []string{"tests/new parser case.go", "parser.go"}})
+	harness := &repairRecordingHarness{Harness: fake.New(bin, script(invalid)).WithResume(session, script(valid))}
+	dir := t.TempDir()
+	report, err := standalone.Run(t.Context(), standalone.Attempt{
+		Harness: harness, ModelID: "model", Template: template, Dir: dir, LaunchDir: dir, Runtime: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(harness.repair, "- paths[1]:") {
+		t.Errorf("repair brief = %q, want a problem at paths[1]", harness.repair)
+	}
+	if report.End != agent.EndDone || report.Turns != 2 || string(report.Result) != valid {
+		t.Errorf("report = %+v, want done with the corrected ordered paths in two turns", report)
+	}
+}
+
 // Dropping the attempt's context would reject valid record citations and miss
 // a draft count above the configured cap but within the template's limit.
 func TestRunWashupRepairsInvalidDrafts(t *testing.T) {

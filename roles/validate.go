@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"net/url"
@@ -429,6 +430,7 @@ func plannerProblems(doc document, c Context) []Problem {
 			problems = append(problems, Problem{"workflow", "must be non-null for status workflow"})
 		}
 	case "plan":
+		problems = append(problems, plannerPathProblems(doc)...)
 		if c.Marked && !c.HasWorkflow && present && workflow == nil {
 			problems = append(problems, Problem{"workflow", "marked work requires a workflow"})
 		}
@@ -442,6 +444,32 @@ func plannerProblems(doc document, c Context) []Problem {
 		if reason, ok := risk["reason"].(string); ok && strings.TrimSpace(reason) == "" {
 			problems = append(problems, Problem{fmt.Sprintf("risk[%d].reason", i), "must give a reason"})
 		}
+	}
+	return problems
+}
+
+func plannerPathProblems(doc document) []Problem {
+	value, present := doc["paths"]
+	if present && value == nil {
+		return []Problem{{"paths", "must be non-null for status plan"}}
+	}
+	// The template checks the property, list and Lines. Stored plans may omit
+	// the property, and new files need no lookup in the planning tree.
+	paths, _ := value.([]any)
+	seen := make(map[string]bool, len(paths))
+	var problems []Problem
+	for i, item := range paths {
+		path, ok := item.(string)
+		if !ok {
+			continue
+		}
+		switch {
+		case !fs.ValidPath(path) || path == "." || strings.TrimSpace(path) == "" || strings.ContainsAny(path, `\*?[]`):
+			problems = append(problems, Problem{fmt.Sprintf("paths[%d]", i), "must be a nonblank, clean repository-relative file path without backslashes or glob characters"})
+		case seen[path]:
+			problems = append(problems, Problem{fmt.Sprintf("paths[%d]", i), "must not repeat an earlier path"})
+		}
+		seen[path] = true
 	}
 	return problems
 }
