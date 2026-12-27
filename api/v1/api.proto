@@ -16,6 +16,9 @@ service API {
   // Upload records a replayable part of an attempt stream.
   rpc Upload(UploadRequest) returns (UploadResponse);
 
+  // ReadDiff returns admitted pull request material for a live runner lease.
+  rpc ReadDiff(ReadDiffRequest) returns (ReadDiffResponse);
+
   // The remaining methods require the maintainer token.
   rpc ListDecisions(ListDecisionsRequest) returns (ListDecisionsResponse);
   rpc GetDecision(GetDecisionRequest) returns (Decision);
@@ -33,6 +36,21 @@ message PingRequest {}
 message PingResponse {
   // The authenticated runner's name, or empty for the maintainer.
   string runner_name = 1;
+}
+
+message ReadDiffRequest {
+  string attempt_id = 1;
+  int64 generation = 2;
+  // The pull request from the attempt's brief is read at its recorded head.
+  int32 number = 3;
+  // Select up to 20 clean repository-relative paths.
+  repeated string paths = 4;
+  // Return file contents at the admitted head. Requires paths.
+  bool content = 5;
+}
+
+message ReadDiffResponse {
+  string text = 1;
 }
 
 message SyncRequest {

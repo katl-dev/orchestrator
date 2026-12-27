@@ -41,9 +41,9 @@ type Client struct {
 	auth                 *appTransport
 	appID                int64
 
-	accountMu   sync.Mutex
-	accountSlug string
-	accountID   int64 // The App's bot account, kept once a read succeeds.
+	accountLookup chan struct{}
+	accountSlug   string
+	accountID     int64 // The App's bot account, kept once a read succeeds.
 
 	idMu   sync.Mutex
 	nodeID string // The repository's GraphQL node ID, read once.
@@ -62,7 +62,8 @@ func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, e
 	}
 	return &Client{
 		baseURL: auth.baseURL, owner: owner, repo: repo, auth: auth, appID: id,
-		http: &http.Client{Timeout: requestTimeout, Transport: auth, CheckRedirect: noRedirect},
+		http:          &http.Client{Timeout: requestTimeout, Transport: auth, CheckRedirect: noRedirect},
+		accountLookup: make(chan struct{}, 1),
 	}, nil
 }
 

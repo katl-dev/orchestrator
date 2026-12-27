@@ -31,30 +31,34 @@ func New(store *controlplane.Store, client *github.Client) *Attributor {
 // caller's deadline still leaves the item waiting for this head; admission
 // clears it. A repeat leaves the same state.
 func (a *Attributor) Admit(ctx context.Context, workItem controlplane.Key, branch, head string, trusted func(accountID int64) bool) (bool, error) {
-	ref := "refs/heads/" + branch
-	admitted, err := a.store.HeadAdmitted(ctx, ref, head, trusted)
-	if err != nil {
+	admitted, err := a.admitted(ctx, branch, head, trusted, func() error {
+		return a.store.SetHeadWait(ctx, workItem, branch, head)
+	})
+	if err != nil || !admitted {
 		return false, err
 	}
-	if !admitted {
-		if err := a.store.SetHeadWait(ctx, workItem, branch, head); err != nil {
-			return false, err
-		}
-		admitted, err = a.read(ctx, ref, branch, head, trusted)
-		if err != nil {
-			return false, err
-		}
-	}
-	if admitted {
-		return true, a.store.ClearHeadWait(ctx, workItem)
-	}
-	return false, nil
+	return true, a.store.ClearHeadWait(ctx, workItem)
 }
 
-// read records the branch's activity and checks the head again. Entries of
-// other refs are dropped because GitHub's filter is not relied on to be exact,
-// and the store refuses types it does not record, so those are dropped here.
-func (a *Attributor) read(ctx context.Context, ref, branch, head string, trusted func(int64) bool) (bool, error) {
+// Readable applies head attribution without changing a WorkItem's wait.
+func (a *Attributor) Readable(ctx context.Context, branch, head string, trusted func(int64) bool) (bool, error) {
+	return a.admitted(ctx, branch, head, trusted, nil)
+}
+
+func (a *Attributor) admitted(ctx context.Context, branch, head string, trusted func(int64) bool, beforeRead func() error) (bool, error) {
+	ref := "refs/heads/" + branch
+	admitted, err := a.store.HeadAdmitted(ctx, ref, head, trusted)
+	if err != nil || admitted {
+		return admitted, err
+	}
+	if beforeRead != nil {
+		if err := beforeRead(); err != nil {
+			return false, err
+		}
+	}
+
+	// The activity filter is not relied on to be exact, and only actual
+	// pushes are recorded. GitHub's activity ID detects repeat observations.
 	activity, err := a.client.BranchActivity(ctx, branch)
 	if err != nil {
 		return false, err

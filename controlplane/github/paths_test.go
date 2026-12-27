@@ -8,7 +8,7 @@ import (
 )
 
 // Reject following commit pages, counting rename paths toward the file cap,
-// or returning an incomplete read as an empty diff.
+// losing the details of a rename, or returning an incomplete read as an empty diff.
 func TestChangedPaths(t *testing.T) {
 	const commit = "3333333333333333333333333333333333333333"
 	for _, test := range []struct {
@@ -26,15 +26,18 @@ func TestChangedPaths(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			api := fakeGitHub(t, false, nil)
-			files := make([]map[string]string, test.files)
+			files := make([]map[string]any, test.files)
 			var want []string
 			for i := range files {
 				name := fmt.Sprintf("new/%d", i)
-				files[i] = map[string]string{"filename": name}
+				files[i] = map[string]any{"filename": name}
 				want = append(want, name)
 				if i == 0 {
 					files[i]["status"] = "renamed"
 					files[i]["previous_filename"] = "old/file"
+					files[i]["additions"] = 12
+					files[i]["deletions"] = 3
+					files[i]["patch"] = "rename patch"
 					want = append(want, "old/file")
 				}
 			}
@@ -59,6 +62,19 @@ func TestChangedPaths(t *testing.T) {
 			if (err != nil) != test.wantError || got.Truncated != test.truncated || !slices.Equal(got.Paths, want) {
 				t.Fatalf("ChangedPaths = %d paths, truncated %t, error %v, want %d paths, truncated %t, error %t",
 					len(got.Paths), got.Truncated, err, len(want), test.truncated, test.wantError)
+			}
+			compared, err := api.CompareFiles(t.Context(), "release/1", commit)
+			if (err != nil) != test.wantError || compared.Truncated != test.truncated || len(compared.Files) != test.files {
+				t.Fatalf("CompareFiles = %d files, truncated %t, error %v", len(compared.Files), compared.Truncated, err)
+			}
+			if test.files != 0 {
+				want := ComparedFile{
+					Filename: "new/0", PreviousFilename: "old/file", Status: "renamed",
+					Additions: 12, Deletions: 3, Patch: "rename patch",
+				}
+				if compared.Files[0] != want {
+					t.Errorf("first compared file = %+v, want %+v", compared.Files[0], want)
+				}
 			}
 		})
 	}

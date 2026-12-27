@@ -10,13 +10,15 @@ import (
 	"strings"
 )
 
-type compareFile struct {
-	Filename, Patch  string
-	PreviousFilename string `json:"previous_filename"`
+// ComparedFile is a changed file on the first page of a comparison.
+type ComparedFile struct {
+	Filename, Patch, Status string
+	Additions, Deletions    int
+	PreviousFilename        string `json:"previous_filename"`
 }
 
 type comparison struct {
-	Files   []compareFile
+	Files   []ComparedFile
 	Commits []struct {
 		SHA    string
 		Commit struct{ Message string }
@@ -36,7 +38,7 @@ func (c *Client) compareFirst(ctx context.Context, base, head string) (compariso
 	return result, err
 }
 
-func (c *Client) compareFiles(ctx context.Context, base, head string) ([]compareFile, error) {
+func (c *Client) compareFiles(ctx context.Context, base, head string) ([]ComparedFile, error) {
 	result, err := c.compareFirst(ctx, base, head)
 	return result.Files, err
 }
@@ -81,6 +83,36 @@ func (c *Client) CompareCommits(ctx context.Context, base, head string) ([]Compa
 	return commits, err
 }
 
+// ComparisonBase uses the observed base commit when available.
+func ComparisonBase(ref, oid string) string {
+	if oid != "" {
+		return oid
+	}
+	return ref
+}
+
+// ComparedFiles holds the changed files GitHub reports for a comparison.
+type ComparedFiles struct {
+	Files     []ComparedFile
+	Truncated bool
+}
+
+// ComparisonFileLimit is the maximum number of files GitHub lists in a comparison.
+const ComparisonFileLimit = 300
+
+// CompareFiles reads the file list from the merge base of base and commit.
+func (c *Client) CompareFiles(ctx context.Context, base, commit string) (ComparedFiles, error) {
+	files, err := c.compareFiles(ctx, base, commit)
+	if err != nil {
+		return ComparedFiles{}, err
+	}
+	if files == nil {
+		return ComparedFiles{}, fmt.Errorf("comparison of %s against %s lacks a file list", commit, base)
+	}
+	// At the cap the response cannot tell us whether more files exist.
+	return ComparedFiles{Files: files, Truncated: len(files) >= ComparisonFileLimit}, nil
+}
+
 // ChangedPaths is the set of paths affected by a diff.
 // Truncated means the list may omit paths because it hit a GitHub limit.
 type ChangedPaths struct {
@@ -91,19 +123,15 @@ type ChangedPaths struct {
 // ChangedPaths reads the diff from the merge base of base and commit.
 // The commit is addressed by hash and need only exist on an attempt ref.
 func (c *Client) ChangedPaths(ctx context.Context, base, commit string) (ChangedPaths, error) {
-	files, err := c.compareFiles(ctx, base, commit)
+	compared, err := c.CompareFiles(ctx, base, commit)
 	if err != nil {
 		return ChangedPaths{}, fmt.Errorf("read changed paths for %s against %s: %w", commit, base, err)
 	}
-	if files == nil {
-		return ChangedPaths{}, fmt.Errorf("comparison of %s against %s lacks a file list", commit, base)
-	}
 	result := ChangedPaths{
-		Paths: make([]string, 0, len(files)),
-		// At the cap the response cannot tell us whether more files exist.
-		Truncated: len(files) >= 300,
+		Paths:     make([]string, 0, len(compared.Files)),
+		Truncated: compared.Truncated,
 	}
-	for _, file := range files {
+	for _, file := range compared.Files {
 		result.Paths = append(result.Paths, file.Filename)
 		if file.PreviousFilename != "" {
 			result.Paths = append(result.Paths, file.PreviousFilename)

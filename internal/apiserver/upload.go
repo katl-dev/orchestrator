@@ -15,16 +15,9 @@ import (
 )
 
 func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.UploadResponse, error) {
-	caller, _ := CallerFromContext(ctx)
-	if caller.RunnerName == "" {
-		return nil, status.Error(codes.PermissionDenied, "Upload requires a runner token")
-	}
-	var leases *controlplane.Leases
-	if s.leases != nil {
-		leases = s.leases()
-	}
-	if leases == nil {
-		return nil, status.Error(codes.Unavailable, "leases are not ready")
+	runner, leases, err := s.runnerLease(ctx, "Upload")
+	if err != nil {
+		return nil, err
 	}
 	id, generation := req.GetAttemptId(), req.GetGeneration()
 	if id == "" || generation < 1 {
@@ -32,7 +25,6 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 	}
 
 	response := &apiv1.UploadResponse{}
-	var err error
 	switch body := req.GetBody().(type) {
 	case *apiv1.UploadRequest_Events:
 		var events []controlplane.AttemptEvent
@@ -49,25 +41,25 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			}
 			events = append(events, controlplane.AttemptEvent{Sequence: event.GetSequence(), Kind: kind, Data: event.GetData()})
 		}
-		response.EventsEnd, err = leases.RecordEvents(ctx, caller.RunnerName, id, generation, events)
+		response.EventsEnd, err = leases.RecordEvents(ctx, runner, id, generation, events)
 	case *apiv1.UploadRequest_Log:
 		if body.Log == nil || body.Log.GetOffset() < 0 {
 			return nil, status.Error(codes.InvalidArgument, "log requires a nonnegative offset")
 		}
-		response.LogEnd, err = leases.RecordLog(ctx, caller.RunnerName, id, generation, body.Log.GetOffset(), body.Log.GetData())
+		response.LogEnd, err = leases.RecordLog(ctx, runner, id, generation, body.Log.GetOffset(), body.Log.GetData())
 	case *apiv1.UploadRequest_WorldCall:
 		chunk := body.WorldCall
 		if chunk.GetNumber() < 1 || chunk.GetSize() < 1 || chunk.GetOffset() < 0 {
 			return nil, status.Error(codes.InvalidArgument, "world call requires a positive number and size and a nonnegative offset")
 		}
-		response.WorldCallEnd, err = leases.RecordWorldCall(ctx, caller.RunnerName, id, generation,
+		response.WorldCallEnd, err = leases.RecordWorldCall(ctx, runner, id, generation,
 			chunk.GetNumber(), chunk.GetSize(), chunk.GetOffset(), chunk.GetData())
 	case *apiv1.UploadRequest_Usage:
 		snapshot, valid := decodeUsage(body.Usage)
 		if !valid {
 			return nil, status.Error(codes.InvalidArgument, "usage requires a positive sequence and nonnegative counts")
 		}
-		response.UsageSequence, err = leases.RecordUsage(ctx, caller.RunnerName, id, generation, snapshot)
+		response.UsageSequence, err = leases.RecordUsage(ctx, runner, id, generation, snapshot)
 	case *apiv1.UploadRequest_RoundFiles:
 		files := body.RoundFiles.GetFiles()
 		if body.RoundFiles.GetRound() < 1 || len(files) == 0 {
@@ -78,7 +70,7 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 				return nil, status.Error(codes.InvalidArgument, "round file names must be a single path component")
 			}
 		}
-		response.RoundFilesEnd, err = leases.RecordRoundFiles(ctx, caller.RunnerName, id, generation, body.RoundFiles.GetRound(), files)
+		response.RoundFilesEnd, err = leases.RecordRoundFiles(ctx, runner, id, generation, body.RoundFiles.GetRound(), files)
 	case *apiv1.UploadRequest_CommandResult:
 		result := body.CommandResult
 		if result.GetName() == "" || result.GetMachineDigest() == "" {
@@ -89,7 +81,7 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 		default:
 			return nil, status.Error(codes.InvalidArgument, "unknown command result outcome")
 		}
-		response.CommandResultsEnd, err = leases.RecordCommandResult(ctx, caller.RunnerName, id, generation, controlplane.CommandResult{
+		response.CommandResultsEnd, err = leases.RecordCommandResult(ctx, runner, id, generation, controlplane.CommandResult{
 			Number: result.GetNumber(), Name: result.GetName(), Outcome: result.GetOutcome(),
 			ExitStatus: result.GetExitStatus(), MachineDigest: result.GetMachineDigest(), Host: result.GetHost(),
 		})
@@ -98,7 +90,7 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 		if result == nil {
 			return nil, status.Error(codes.InvalidArgument, "result is not valid")
 		}
-		err = leases.RecordResult(ctx, caller.RunnerName, id, generation, *result)
+		err = leases.RecordResult(ctx, runner, id, generation, *result)
 	default:
 		return nil, status.Error(codes.InvalidArgument, "upload body is required")
 	}

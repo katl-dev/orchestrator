@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 )
@@ -55,10 +56,7 @@ type PRFact struct {
 }
 
 func (pr PRFact) comparisonBase() string {
-	if pr.BaseOID != "" {
-		return pr.BaseOID
-	}
-	return pr.Base
+	return github.ComparisonBase(pr.Base, pr.BaseOID)
 }
 
 type Replan struct {

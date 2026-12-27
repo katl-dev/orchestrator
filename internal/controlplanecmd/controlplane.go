@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/merge"
 	"github.com/katl-dev/orchestrator/controlplane/scope"
+	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
@@ -261,7 +262,10 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network, address string) (net.Listener, error)) (err error) {
 	ready := readiness{reason: errors.New("store not checked yet")}
 	var leases atomic.Pointer[controlplane.Leases]
-	var options []apiserver.Option
+	// The brief builders read the admitter once they exist (#32).
+	var admitter atomic.Pointer[admission.Admitter]
+	var trackerReader atomic.Pointer[tracker.Reader]
+	options := []apiserver.Option{apiserver.WithTracker(trackerReader.Load)}
 	if cfg.pushTokens != nil {
 		options = append(options, apiserver.WithPushTokens(cfg.pushTokens.Token))
 	}
@@ -297,8 +301,6 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	var cache *github.Cache
 	var settings *github.Settings
 	var measureLoop atomic.Pointer[controlplane.MeasuresLoop]
-	// The brief builders read the admitter once they exist (#32).
-	var admitter atomic.Pointer[admission.Admitter]
 	if cfg.githubClient == nil {
 		log.Warn("GitHub App credentials are unset")
 	} else {
@@ -394,6 +396,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 		if cache != nil {
 			issueAdmitter := admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts)
 			admitter.Store(issueAdmitter)
+			trackerReader.Store(tracker.New(cfg.githubClient, cache, issueAdmitter))
 			scopeController, err := scope.NewController(store, cache, issueAdmitter, cfg.githubClient)
 			if err != nil {
 				log.Error("start Scope controller", "error", err)
