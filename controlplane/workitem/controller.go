@@ -581,7 +581,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	// The attempt's state fences repeated settlement. The store's
 	// notification schedules the next decision from the settled result.
 	for _, attempt := range f.Attempts {
-		if attempt.State == measures.StateEnded {
+		if attempt.State == measures.StateEnded && !heldReviewResult(attempt) {
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
@@ -593,6 +593,16 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if phase == SettleRemoval {
 		return 0, r.decideRemoval(ctx, key, f.PR, item.Issue, f.Attempts)
 	}
+	runGates := !attemptBusy && (rule == fixRule+1 || rule == fixRule+2) && checks != nil && len(checks.runnerGates) != 0
+	requestJourney := !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
+		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged)
+	if (role != "" || runGates || requestJourney) && f.PR != nil && !f.PR.Closed && !f.PR.Merged {
+		owned, err := r.openedByApp(ctx, f.PR)
+		if err != nil || !owned {
+			r.leases.Withdraw(key.ID)
+			return 0, err
+		}
+	}
 	if role != "" {
 		var runs []github.MergeCheckRun
 		if checks != nil {
@@ -601,7 +611,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		oversized, err = r.dispatch(ctx, key, item, f, rule, role, nextGeneration(f.Attempts), cfg.Work.ReadyLabel, runs, nil)
 		return 0, err
 	}
-	if !attemptBusy && (rule == fixRule+1 || rule == fixRule+2) && checks != nil && len(checks.runnerGates) != 0 {
+	if runGates {
 		wait, done, err := r.runnerGates(ctx, key, item.Issue, *f.PR, f.Attempts, cfg.Gates, configCommit, checks)
 		if err != nil || !done {
 			return wait, err
@@ -617,11 +627,15 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		}
 		return wait, nil
 	}
-	if !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
-		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged) {
+	if requestJourney {
 		return r.requestJourneySpec(ctx, key, item, f, cfg.Work.ReadyLabel)
 	}
 	return 0, nil
+}
+
+func (r reconciler) openedByApp(ctx context.Context, pr *PRFact) (bool, error) {
+	app, err := r.repo.AppAccountID(ctx)
+	return err == nil && app > 0 && pr.AuthorID == app, err
 }
 
 func (r reconciler) writeItem(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, phase, cause string) error {
@@ -860,7 +874,7 @@ func nextRole(phase Phase, f Facts) string {
 	failures := 0
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
-		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge {
+		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge || isReviewRole(a.Role) {
 			continue
 		}
 		if !failed(a) {
@@ -881,7 +895,7 @@ func nextRole(phase Phase, f Facts) string {
 }
 
 func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun, request *journeyRequest) (bool, error) {
-	profile, ok := r.budget.Choose(role, 0, nil)
+	profile, ok := r.budget.Choose(role, 0, nil, "")
 	if !ok {
 		r.leases.Withdraw(key.ID)
 		return false, nil
@@ -908,13 +922,6 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	if role == implementer || role == debugger || role == investigator {
 		grant.WritesBranch, grant.Branch = true, Branch(item.Issue)
 		if f.PR != nil && !f.PR.Closed && !f.PR.Merged {
-			// Every PR on the branch contributes native facts. A delivery on
-			// an open PR requires one that the App opened.
-			app, err := r.repo.AppAccountID(ctx)
-			if err != nil || app != f.PR.AuthorID {
-				r.leases.Withdraw(key.ID)
-				return false, err
-			}
 			admitted, err := r.material.HeadAdmitted(ctx, key, grant.Branch, f.PR.Head)
 			if err != nil || !admitted {
 				r.leases.Withdraw(key.ID)

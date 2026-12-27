@@ -3,6 +3,7 @@ package controlplane
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -802,5 +803,84 @@ func TestSyncAnswerCarriesTheCurrentEnvironmentAndTimeout(t *testing.T) {
 	}
 	if empty := NewLeases(openStore(t, filepath.Join(t.TempDir(), "store.db")), LeaseConfig{}); syncRunner(t, empty, "a", report).Environment != nil {
 		t.Fatal("an answer carried an environment before any target was recorded")
+	}
+}
+
+// Replacing or withdrawing one owner's demand must leave the other grantable.
+func TestLeaseDemandHasAnOwner(t *testing.T) {
+	for _, withdrawReview := range []bool{false, true} {
+		t.Run(fmt.Sprintf("withdraw review %t", withdrawReview), func(t *testing.T) {
+			leases, _ := testLeases(t)
+			work := Job{Grant: Grant{WorkItem: "1", Role: "author"}}
+			review := Job{Owner: Review, Grant: Grant{WorkItem: "1", Role: "reviewer"}}
+			wantJob(t, leases, work)
+			wantJob(t, leases, review)
+			want := "reviewer"
+			if withdrawReview {
+				wantJob(t, leases, review)
+				wantJob(t, leases, work)
+				leases.WithdrawReview("1")
+				want = "author"
+			} else {
+				leases.Withdraw("1")
+			}
+			if got := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{})); got.Role != want {
+				t.Fatalf("granted %s, want %s", got.Role, want)
+			}
+		})
+	}
+}
+
+// The one exception to the busy item fence is the checker's own ended reviewer.
+// A re-report of that result must leave the checker demand in place.
+func TestLeaseCheckerWithHeldReview(t *testing.T) {
+	for _, tc := range []struct {
+		name                               string
+		linked, another, ending, wantGrant bool
+	}{
+		{name: "held reviewer", linked: true, ending: true, wantGrant: true},
+		{name: "missing reviewer link", ending: true},
+		{name: "another ended attempt", linked: true, another: true, ending: true},
+		{name: "reviewer still open", linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leases, _ := testLeases(t)
+			ctx := t.Context()
+			wantJob(t, leases, Job{Owner: Review, Grant: Grant{WorkItem: "1", Role: "reviewer"}})
+			reviewer := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{}))
+			body := &AttemptResult{Outcome: measures.OutcomeDone}
+			report := AttemptReport{ID: reviewer.ID, Generation: reviewer.Generation}
+			if tc.ending {
+				report.Result = body
+				syncRunner(t, leases, "worker", SyncReport{Attempts: []AttemptReport{report}})
+			}
+			job := Job{Owner: Review, Grant: Grant{WorkItem: "1", Role: "checker"}}
+			if tc.linked {
+				job.ReviewAttempt = reviewer.ID
+			}
+			wantJob(t, leases, job)
+			if tc.another {
+				other, err := leases.store.GrantAttempt(ctx, Grant{Runner: "other", WorkItem: "1", Role: "author"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := leases.store.EndAttempt(ctx, other.ID, *body); err != nil {
+					t.Fatal(err)
+				}
+				// Exercise the busy check at grant as well as at Want.
+				wantJob(t, leases, job)
+			}
+			grants := syncRunner(t, leases, "worker", SyncReport{Attempts: []AttemptReport{report}}).Granted
+			if tc.wantGrant {
+				if len(grants) != 1 || grants[0].Role != "checker" {
+					t.Fatalf("grants = %+v, want checker", grants)
+				}
+				if a := checkAttempt(t, leases, grants[0].ID, measures.StateOpen); a.ReviewAttempt != reviewer.ID {
+					t.Fatalf("checker link = %q, want %q", a.ReviewAttempt, reviewer.ID)
+				}
+			} else if len(grants) != 0 {
+				t.Fatalf("granted checker despite busy item: %+v", grants)
+			}
+		})
 	}
 }
