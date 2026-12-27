@@ -10,7 +10,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | --- | --- | --- |
 | Implementer | WorkItem, once a plan is in force, for an issue marked `no-plan` ([delivery.md](delivery.md#which-issues-are-planned)) or for [nits after approval](#the-implementer-after-approval) | A change with its summary, commit message, open risks, [decisions repeated at several sites](delivery.md#repeated-edits-on-a-head), follow-ups and optional [journey spec](#the-journey-spec), a newly discovered [operator workflow](#the-operator-workflow) or a stop with a need ([template](../../roles/implementer.md)) |
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
-| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) or to supply a missing [operator workflow](#the-operator-workflow) or [journey spec](#the-journey-spec) | A plan with files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope, [planned paths](#planned-paths), planned or mechanical steps, [risk categories](control-plane.md#risk-class) and any applicable workflow and journey spec. On a request for one alone, just that group ([template](../../roles/planner.md)) |
+| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) or to supply a missing [operator workflow](#the-operator-workflow) or [journey spec](#the-journey-spec) | A plan with files and approach, [decisions and owners](#decisions-and-owners), Done-when, the wrong implementation a test must reject, what is out of scope, [planned paths](#planned-paths), planned or mechanical steps, [risk categories](control-plane.md#risk-class) and any applicable workflow and journey spec. On a request for one alone, just that group ([template](../../roles/planner.md)) |
 | Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed, newly discovered [operator workflow](#the-operator-workflow) or hand-back ([template](../../roles/debugger.md)) |
 | Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Findings as facts with no severity, optional line edits for cosmetic findings ([delivery.md](delivery.md#nits)), and an optional open decision. The review's checker verifies the facts, and code decides each finding's disposition and the verdict ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Findings as facts, as the reviewer returns them ([template](../../roles/risky-change-reviewer.md)) |
@@ -135,6 +135,47 @@ List the files the change expects to edit, add or remove, including both names o
 Each entry names one file relative to the repository root, with `/` between components. The runner and control plane [check](#what-code-derives-from-it) each Line and reject blank names, absolute paths, backslashes, glob characters (`*`, `?`, `[`, `]`) and exact duplicates. No component may be empty, `.` or `..`. The runner reports the offending index, for example `paths[2]`, for the usual repair turn. Keep valid names as supplied.
 
 The checks validate spelling without looking up the planning tree. Requiring an existing file would lose the very path that places a new VM test on a capable runner. A directory name has no subtree meaning, even if supplied by mistake. Only [Prepare](target-repository.md#context-files) needs to know which names are regular files, and its checkout can differ from the Planner's.
+
+### Decisions and owners
+
+Status: proposal
+
+Give these exact fields and examples to both implementations of every writing role. Code renders the plan section and the repair task. Neither is parsed back from Markdown. Use the [delivery rules](delivery.md#before-writing-code) before editing.
+
+On a plan and on successful code changes (ordinary and mechanical implementers, fixers, debuggers and conflict resolvers), return `change` (Choice of `mechanical` or `behaviour`) and `owners` (array). Use null for both on other outcomes and jobs without a code change or plan. For a wholly mechanical change return `mechanical` and an empty array and omit the section. Otherwise return `behaviour` and one row per decision. Supply the whole current account on replacement, including fixes, with the previous account in the brief. Keep the planner's version alongside the author's for comparison. A purely mechanical rebase or nit edit carries the account without a model result. The existing repeated-edit `decisions` is independent.
+
+```json
+{"change":"behaviour","owners":[{"question":"Which disk receives the write?","owner":"storage/bind.go Bind","route":"install.Write -> Bind","agree":"resume.Write, retry.Write","varies":"device name, never bound identity"}]}
+```
+
+Each value is a nonblank Line. Name a real caller and the effect, file and symbol (mark a proposed owner as new), other triggers including recovery, and permitted differences. Use `none` for no other trigger or no variation. Render exactly this heading and one bullet per row, substituting the fields in order.
+
+```text
+## Decisions and owners
+- {question} Owner: {owner}. Route: {route}. Agree: {agree}. May vary: {varies}.
+```
+
+Code appends the section to the ordinary plan text once, counting it towards the plan limit. At most ten rows and 1,200 characters rendered, including heading and separators. Group callers sharing a question. If distinct decisions cannot fit, use the existing split or handover route. Never drop a decision to fit. Keep repair evidence outside this section and out of the Planner result. The Planner names the extraction, affected files and cases in the ordinary approach.
+
+On those same author successes return `repairs` (zero to ten, null on other outcomes). Include completed and deferred repairs. Give the architecture reviewer the identical object for each instance's `repair`, null for `leave`. Its `agreement` is a Location for `duplicate` with `leave`, null otherwise. Show the following shape to all producers.
+
+```json
+{"question":"Which disk receives the write?","owner_path":"storage/bind.go","definition":"func Bind(","retire":[{"path":"install/write.go","literal":"func resolveAgain("}],"callers":[{"path":"install/write.go","name":"Write"}],"preserve":"A retry after renaming writes to the original disk.","compatibility":"none"}
+```
+
+Use Lines, literal file names as in [Planned paths](#planned-paths), one to ten distinct retirements and one to fifty distinct caller pairs. Name a compatibility promise or `none`. Cite inline logic when there is no symbol. Check source files against the author job's starting tree or the reviewer's judged tree, retaining the original source for carried evidence. Callers are the ones requiring rewiring. Count the union of owner, retirement and caller paths under [the limit](delivery.md#before-writing-code). Only the owner path may be new. Use a distinctive nonblank literal for each retirement, different from the definition. Reject blank fields and a rendered task exceeding the filing body limit. For a larger repair give the ordinary split request with the owner and route groups. The runner checks source literals, code checks types, bounds and distinctness at both boundaries. For a claimed completion check the resulting tree too. When the count permits a local repair, a surviving old definition or missing owner at author completion is a result error for the normal repair turn. The author cannot choose priority, supply a search command or declare the check passed.
+
+Render a task titled `Unify {question}` (clip the title to a Line, retain the full question below). Substitute all callers and retirements in input order, with paths, and quote the search data as text. Use the target's required acceptance heading in place of Kindling's shown here. Include the ordinary workflow group when applicable.
+
+```text
+Decision: {question}
+Owner: {owner_path} — {definition}
+Callers: {callers}
+Retire: {retire}
+Compatibility: {compatibility}
+Keep other callers and feature changes out of scope.
+**Done when:** {callers} use {owner_path}. {preserve} Searching production text finds {definition} once in {owner_path} and zero occurrences of each of {retire}.
+```
 
 ### The operator workflow
 
@@ -430,7 +471,7 @@ A forced choice between the author's options would preserve a false dilemma. An 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
 | Scout | [Profiles](#profiles); the next after a miss on the same pull request | Review, for a head that adds code outside tests | Up to fifteen candidates: a part of the change, and the places that already do something like it, each with what it does, what it is used for, its callers and how it differs. No judgment |
-| Architecture reviewer on a head | [Profiles](#profiles), the first whose family differs from the author's when one can run | Review, before correctness review, on candidates from the scout or code | Up to ten instances from the scout with risk, cost and a decision of `leave`, `consolidate` or `issue`. For [repeated edits and decisions](delivery.md#repeated-edits-on-a-head), one answer each, `leave` or `issue` |
+| Architecture reviewer on a head | [Profiles](#profiles), the first whose family differs from the author's when one can run | Review, before correctness review, on candidates from the scout or code | Check the claimed owner against the routes, diff and scout sites. Up to ten instances with [repair or shared test evidence](#decisions-and-owners), risk, cost and a decision of `leave`, `consolidate` or `issue`. For [repeated edits and decisions](delivery.md#repeated-edits-on-a-head), one answer each, `leave` or `issue` |
 | Architecture reviewer over merged changes | The same list, first available as there is no single author | Review, on a [crossing](delivery.md#one-judgment-per-crossing), independently of delivery and washup | [One answer per measured candidate](delivery.md#what-the-reviewer-decides), `leave` or `issue` |
 
 The correctness reviewers stop weighing duplication and treat this result as settled.
