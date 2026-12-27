@@ -31,6 +31,7 @@ import (
 const interval = time.Minute
 
 type issueSource interface {
+	IssueFields() ([]issues.SingleSelectField, bool)
 	OpenIssues() []github.Issue
 	Issue(context.Context, int) (github.Issue, error)
 	KnownIssue(context.Context, int) (github.Issue, error)
@@ -70,6 +71,8 @@ type repository interface {
 	TreeDiff(ctx context.Context, from, to string) (github.ChangedPaths, error)
 	KeepCheck(context.Context, time.Time, *github.KeyedCreate, github.Check, func(context.Context) error) (github.Progress, error)
 	EnsureLabel(ctx context.Context, number int, label string) error
+	AddLabel(ctx context.Context, number int, label string) error
+	RemoveLabel(ctx context.Context, number int, label string) error
 	CloseIssue(context.Context, int) error
 	BranchHead(context.Context, string) (string, error)
 	UpdateBranch(context.Context, string, string, string) error
@@ -128,9 +131,14 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
+	var labelErr error
 	defer func() {
 		if err != nil {
 			r.leases.Withdraw(key.ID)
+		}
+		// A display write can retry independently of delivery and dispatch.
+		if labelErr != nil {
+			err = errors.Join(err, labelErr)
 		}
 	}()
 	branchWait, err := r.moveBranch(ctx, key)
@@ -165,6 +173,7 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if err != nil {
 		return 0, err
 	}
+	labelErr = r.writePriorityLabels(ctx, facts)
 	if err := r.recoverJourneySpec(ctx, key, &row, &item, facts.Attempts); err != nil {
 		return 0, err
 	}
@@ -275,8 +284,8 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	// The removal holds the item from the moment its statement is decided
 	// until release is recorded, even if the Decision or the PR is absent.
 	f.Hold = slices.ContainsFunc(merge.Removals, MergeRemoval.holdPending)
-	if len(prs) != 0 {
-		pr := latestPullRequest(prs)
+	pr := latestPullRequest(prs)
+	if pr.Number != 0 {
 		f.PR = &PRFact{
 			Number: pr.Number, Base: pr.BaseRef, BaseOID: pr.BaseOID, Head: pr.HeadOID, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
@@ -313,6 +322,9 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	if err != nil {
 		return Facts{}, fmt.Errorf("read WorkItem issue %s: %w", key.ID, err)
+	}
+	if !liveIssue && f.PR != nil && !f.PR.Merged && isOpenPullRequest(pr) {
+		f.priorityLabels = r.priorityLabels(item, pr, cfg.Priority, snapshot.FieldValues[cfg.Priority.Field])
 	}
 	f.IssueClosed = snapshot.State == "CLOSED"
 	if f.PR != nil && f.PR.Merged && !f.IssueClosed {
@@ -359,6 +371,47 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	f.Reviews, err = itemReviews(ctx, r.store, key)
 	return f, err
+}
+
+type priorityLabelChanges struct {
+	add    string
+	remove []string
+}
+
+func (r reconciler) priorityLabels(item itemRecord, pr github.PR, priority issues.Priority, option string) priorityLabelChanges {
+	if len(priority.PullRequestLabels) == 0 {
+		return priorityLabelChanges{}
+	}
+	if _, err := priority.CheckFields(r.issues.IssueFields()); err != nil {
+		return priorityLabelChanges{}
+	}
+	// A create can be visible before its gate labels are settled, even
+	// before its number is checkpointed. Publication owns the first writes.
+	marker, _ := issues.MarkerKey(pr.Body, issues.ToolPrefix, pullRequestKind)
+	for attempt, open := range item.Opens {
+		if !item.OpenLabelled[attempt] &&
+			(open.ObjectID == int64(pr.Number) || open.ObjectID == 0 && marker == attemptKey(item.Issue, attempt)) {
+			return priorityLabelChanges{}
+		}
+	}
+	add, remove := priority.PullRequestLabelChanges(option, pr.Labels)
+	return priorityLabelChanges{add: add, remove: remove}
+}
+
+func (r reconciler) writePriorityLabels(ctx context.Context, facts Facts) error {
+	// The next branch lookup reads membership again, including writes whose
+	// response was lost. Only the observed difference is sent to GitHub.
+	if label := facts.priorityLabels.add; label != "" {
+		if err := r.repo.AddLabel(ctx, facts.PR.Number, label); err != nil {
+			return fmt.Errorf("add priority label %q to pull request #%d: %w", label, facts.PR.Number, err)
+		}
+	}
+	for _, label := range facts.priorityLabels.remove {
+		if err := r.repo.RemoveLabel(ctx, facts.PR.Number, label); err != nil {
+			return fmt.Errorf("remove priority label %q from pull request #%d: %w", label, facts.PR.Number, err)
+		}
+	}
+	return nil
 }
 
 // observeLateJourneyMark lets the closed-item shortcut remain cheap while
