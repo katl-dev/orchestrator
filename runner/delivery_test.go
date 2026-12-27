@@ -25,6 +25,8 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/protobuf/proto"
 )
@@ -560,6 +562,446 @@ printf 'mutated by the check\n' > passed`
 	events, err := f.sys.store.AttemptEvents(t.Context(), id)
 	if err != nil || len(events) != 8 || events[4].Sequence != 5 || events[4].Kind != agent.EventUsage {
 		t.Errorf("event stream = %+v, %v, want both turns in one stream", events, err)
+	}
+}
+
+func environmentStopScript(commands []string, session string, edits map[string]string) []byte {
+	need := map[string]any{
+		"kind": "environment", "missing": "The shell needs development tools", "commands": commands,
+		"blocks": nil, "why": nil, "issue": nil, "tried": nil, "state": nil,
+		"concluded": nil, "suggest": nil, "category": nil, "steps": nil,
+	}
+	return deliveryStopScript(need, session, edits)
+}
+
+func deliveryStopScript(need map[string]any, session string, edits map[string]string) []byte {
+	var script bytes.Buffer
+	enc := json.NewEncoder(&script)
+	for path, contents := range edits {
+		_ = enc.Encode(map[string]any{"Kind": "file", "File": map[string]any{"Dir": 0, "Path": path, "Contents": contents}})
+	}
+	_ = enc.Encode(map[string]any{"Kind": "usage", "UsageDelta": map[string]int{"Input": 7}})
+	_ = enc.Encode(map[string]any{"Kind": "result", "Result": map[string]any{
+		"status": "stopped", "need": need, "summary": nil, "commit": nil, "risks": nil,
+		"decisions": nil, "follow_ups": nil, "met": nil, "workflow": nil, "journey": nil,
+	}})
+	end := map[string]any{"Kind": "end", "End": "done"}
+	if session != "" {
+		end["Resume"] = session
+	}
+	_ = enc.Encode(end)
+	return script.Bytes()
+}
+
+// A second round, a fresh session, or an intermediate check would change
+// either the observed operations or the result of this one-round delivery.
+func TestDeliveryResumesAfterShellReload(t *testing.T) {
+	before, after := newFakeNix(t), newFakeNix(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetGit, err := filepath.EvalSymlinks(git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.id = sandbox.StoreRoot(targetGit)
+	for _, root := range []string{sandbox.StoreRoot(git), after.id} {
+		if root == "" {
+			t.Fatal("git is outside the Nix store")
+		}
+		if !slices.Contains(after.closure, root) {
+			after.closure = append(after.closure, root)
+		}
+	}
+	after.vars["PATH"] += ":" + filepath.Dir(git)
+	after.vars["SHELL_VAR"] = "from the reloaded shell"
+	const editedFlake = "# The author added git to the shell.\n" + fixtureFlake
+	first := environmentStopScript([]string{"git", "bash"}, "with-tools", map[string]string{"flake.nix": editedFlake})
+	first = append([]byte(`{"Kind":"file","File":{"Dir":1,"Path":"lease.txt","Contents":"edited by first turn"}}`+"\n"), first...)
+	second := workerScript(deliveryBody, passingCheck, true, "", 11)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("with-tools", second), 1, checkEditedFile, "",
+		deliveryTestOptions{
+			files: map[string][]byte{"lease.txt": []byte("lease input")},
+			configureRunner: func(r *Runner) {
+				r.nix = func(ctx context.Context, args []string, log io.Writer) ([]byte, error) {
+					switch args[0] {
+					case "print-dev-env":
+						source, err := url.Parse(args[len(args)-1])
+						if err != nil {
+							return nil, err
+						}
+						flake, err := os.ReadFile(filepath.Join(source.Path, "flake.nix"))
+						if err != nil {
+							return nil, err
+						}
+						if string(flake) == editedFlake {
+							return after.run(ctx, args, log)
+						}
+					case "path-info":
+						if slices.Contains(args[2:], after.id) {
+							return after.run(ctx, args, log)
+						}
+					}
+					return before.run(ctx, args, log)
+				}
+			},
+		})
+	id := f.p.lease.GetAttemptId()
+	assertNoPush(t, f.p.r)
+	if result := onlyReport(t, f.p.r).GetResult(); result != nil {
+		t.Fatalf("reported a terminal result before the next turn: %v", result)
+	}
+	if head := strings.TrimSpace(fixtureGit(t, f.p.worktree, "rev-parse", "HEAD")); head != f.p.start {
+		t.Fatalf("worktree HEAD changed during reload: %s", head)
+	}
+	if got := readDeliveryFile(t, f.p.worktree, "ignored/order"); got != "prepare\ncontext\nrefresh\n" {
+		t.Fatalf("operations before resume = %q", got)
+	}
+	if n := f.p.r.units.(*processUnits).startCount(unitPrefix + id); n != 1 {
+		t.Fatalf("started %d turns before acknowledging the first turn's events", n)
+	}
+	f.round(t)
+	if !slices.Equal(f.harness.resumes, []agent.Session{"with-tools"}) ||
+		!slices.Equal(f.harness.decoded, []agent.Session{"with-tools"}) || len(f.harness.briefs) != 2 ||
+		!strings.Contains(f.harness.briefs[1], "git: provided") || !strings.Contains(f.harness.briefs[1], "bash: provided") {
+		t.Fatalf("resume = %v, decode = %v, briefs = %q", f.harness.resumes, f.harness.decoded, f.harness.briefs)
+	}
+	_, env := unwrapSandbox(f.p.r.units.(*processUnits).spec(unitPrefix + id).Argv)
+	if !slices.Contains(env, "SHELL_VAR=from the reloaded shell") {
+		t.Fatalf("resumed turn environment = %v", env)
+	}
+	if got := readDeliveryFile(t, f.p.r.layout.outDir("1", id), "lease.txt"); got != "edited by first turn" {
+		t.Fatalf("resumed turn overwrote a lease file: %q", got)
+	}
+	if got := readDeliveryFile(t, f.p.worktree, "ignored/order"); got != "prepare\ncontext\nrefresh\nrefresh\nfix\n" {
+		t.Fatalf("operations after resume = %q", got)
+	}
+	f.finishPush(t)
+	if got := fixtureGit(t, f.p.remote, "show", f.p.ref()+":flake.nix"); got != editedFlake {
+		t.Fatalf("committed declaration = %q", got)
+	}
+	if got := f.p.r.attempts[id].delivery.round; got != 1 {
+		t.Fatalf("delivery used round %d", got)
+	}
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "done" ||
+		!result.GetUsageFinal() || result.GetUsage()["model-a"].GetInput() != 18 {
+		t.Fatalf("result = %v, want done with both turns' usage counted once", result)
+	}
+}
+
+type reloadFallbackHarness struct {
+	*fake.Harness
+	reloaded  *fake.Harness
+	canResume bool
+}
+
+func (h reloadFallbackHarness) Capabilities() agent.Capabilities {
+	caps := h.Harness.Capabilities()
+	caps.Resume = h.canResume
+	return caps
+}
+
+func (h reloadFallbackHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	if strings.Contains(spec.Brief, "## Shell reload") {
+		return h.reloaded.Prepare(spec)
+	}
+	return h.Harness.Prepare(spec)
+}
+
+// A failed evaluation must give the fresh turn a bounded diagnostic and the
+// last usable shell. Its repair still gets the original delivery round.
+func TestDeliveryReloadFailedEvaluationStartsFresh(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	first := environmentStopScript([]string{"bash"}, "unused-reference", map[string]string{brokenFile: "broken\n"})
+	second := append([]byte(`{"Kind":"file","File":{"Dir":0,"Path":"BROKEN","Delete":true}}`+"\n"),
+		workerScript(deliveryBody, passingCheck, true, "", 11)...)
+	f := startDelivery(t, reloadFallbackHarness{Harness: fake.New(bin, first), reloaded: fake.New(bin, second)}, 1, checkEditedFile, "")
+	if got := readDeliveryFile(t, f.p.worktree, "ignored/order"); got != "prepare\ncontext\n" {
+		t.Fatalf("operations after failed evaluation = %q", got)
+	}
+	f.round(t)
+	if len(f.harness.resumes) != 0 || len(f.harness.briefs) != 2 {
+		t.Fatalf("fresh launch resumes = %v, briefs = %q", f.harness.resumes, f.harness.briefs)
+	}
+	brief := f.harness.briefs[1]
+	for _, want := range []string{deliveryBrief, "bash: missing", "kept the previous shell", "nix log line 100"} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("fresh brief lacks %q: %s", want, brief)
+		}
+	}
+	if strings.Contains(brief, "nix log line 1\n") {
+		t.Error("fresh brief contains the start of the unbounded diagnostic")
+	}
+	id := f.p.lease.GetAttemptId()
+	_, env := unwrapSandbox(f.p.r.units.(*processUnits).spec(unitPrefix + id).Argv)
+	if !slices.Contains(env, "SHELL_VAR=from the shell") {
+		t.Fatalf("repair turn environment = %v", env)
+	}
+	f.finishPush(t)
+}
+
+// Treating host PATH as part of the shell or spending a check round during
+// reload would prevent the second missing lookup from producing a prerequisite.
+func TestDeliveryReloadExhaustionReportsPrerequisite(t *testing.T) {
+	const command = "runner-host-only"
+	host := t.TempDir()
+	if err := os.WriteFile(filepath.Join(host, command), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", host+":"+os.Getenv("PATH"))
+	nix := newFakeNix(t)
+	// Even a non-store entry in the realised PATH cannot supply the command.
+	nix.vars["PATH"] += ":" + host
+	first := environmentStopScript([]string{command, "bash"}, "still-missing", nil)
+	harness := fake.New(buildHarnessExecutable(t), first).WithResume("still-missing", first)
+	f := startDelivery(t, harness, 1, "exit 2", "", deliveryTestOptions{
+		configureRunner: func(r *Runner) { r.nix = nix.run },
+	})
+	if result := onlyReport(t, f.p.r).GetResult(); result != nil {
+		t.Fatalf("first miss terminated delivery: %v", result)
+	}
+	f.round(t)
+	restarted := testRunner(t, f.p.r.cfg)
+	if err := restarted.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, restarted)
+	if !slices.Equal(f.harness.decoded, []agent.Session{"still-missing", "still-missing"}) {
+		t.Fatalf("resumed and replayed sessions = %v", f.harness.decoded)
+	}
+	uploadOnce(t, restarted)
+	assertNoPush(t, f.p.r)
+	id := f.p.lease.GetAttemptId()
+	result := onlyReport(t, restarted).GetResult()
+	if result.GetOutcome() != "stopped" || result.GetNeed() != "prerequisite" ||
+		result.GetUsage()["model-a"].GetInput() != 14 {
+		t.Fatalf("exhausted result = %v", result)
+	}
+	tmpl, err := roles.Load("implementer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tmpl.ValidateStored(result.GetBody()); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Need struct {
+			Blocks string
+			Issue  *int
+		}
+	}
+	if err := json.Unmarshal(result.GetBody(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Need.Issue != nil || !strings.Contains(body.Need.Blocks, "Shell reload 2 of 2") ||
+		!strings.Contains(body.Need.Blocks, command+": missing") || !strings.Contains(body.Need.Blocks, "bash: provided") {
+		t.Fatalf("prerequisite does not carry the last lookup: %s", result.GetBody())
+	}
+	if got := readDeliveryFile(t, f.p.worktree, "ignored/order"); got != "prepare\ncontext\nrefresh\nrefresh\n" {
+		t.Fatalf("operations = %q", got)
+	}
+	if n := f.p.r.units.(*processUnits).startCount(unitPrefix + id); n != 2 {
+		t.Fatalf("started %d turns, want two", n)
+	}
+}
+
+// After two successful reloads, a new request must produce a typed
+// prerequisite with the last report instead of failing or evaluating again.
+func TestDeliveryReloadStopsRepeatedRequestsForAvailableTool(t *testing.T) {
+	nix := newFakeNix(t)
+	first := environmentStopScript([]string{"bash"}, "first", map[string]string{"flake.nix": fixtureFlake + "\n# First reload\n"})
+	second := environmentStopScript([]string{"bash"}, "second", map[string]string{"flake.nix": fixtureFlake + "\n# Second reload\n"})
+	third := environmentStopScript([]string{"tool3"}, "", map[string]string{"flake.nix": fixtureFlake + "\n# Third request\n"})
+	harness := fake.New(buildHarnessExecutable(t), first).WithResume("first", second).WithResume("second", third)
+	f := startDelivery(t, harness, 1, "exit 2", "", deliveryTestOptions{
+		configureRunner: func(r *Runner) { r.nix = nix.run },
+	})
+	for range 2 {
+		if result := onlyReport(t, f.p.r).GetResult(); result != nil {
+			t.Fatalf("reported a terminal result before the allowance was spent: %v", result)
+		}
+		f.round(t)
+	}
+	f.round(t) // Acknowledge the last turn's events before reading its terminal result.
+	assertNoPush(t, f.p.r)
+	if got := nix.count("print-dev-env"); got != 3 {
+		t.Fatalf("Nix evaluated %d times, want one prepare and two reloads", got)
+	}
+	report := onlyReport(t, f.p.r)
+	result := report.GetResult()
+	if result.GetOutcome() != "stopped" || result.GetNeed() != "prerequisite" {
+		t.Fatalf("result after more requests than the allowance = %v", result)
+	}
+	attempt := f.p.r.attempts[report.GetAttemptId()]
+	resultContext, err := f.p.r.attemptResultContext(attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.prepared.role.Validate(result.GetBody(), resultContext); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Need struct {
+			Blocks string
+			Issue  *int
+		}
+	}
+	if err := json.Unmarshal(result.GetBody(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Need.Issue != nil || !strings.HasPrefix(body.Need.Blocks, "## Shell reload allowance spent\n") ||
+		!strings.Contains(body.Need.Blocks, "- tool3: not verified (reload allowance spent)") ||
+		!strings.Contains(body.Need.Blocks, "## Shell reload 2 of 2\n\n- bash: provided") {
+		t.Fatalf("prerequisite does not carry the unverified request and last report: %s", result.GetBody())
+	}
+	if got := readDeliveryFile(t, f.p.worktree, "ignored/order"); got != "prepare\ncontext\nrefresh\nrefresh\n" {
+		t.Fatalf("operations = %q", got)
+	}
+}
+
+// A fix turn that stops without a session must hand its check history to
+// the fresh turn after reload, along with the shell report.
+func TestDeliveryReloadFreshFixTurnReceivesMechanicalHandover(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	first := workerScript(deliveryBody, failureReport(0, "round-one-test"), false, "fix", 7)
+	fix := environmentStopScript([]string{"bash"}, "", nil)
+	after := workerScript(deliveryBody, passingCheck, true, "", 11)
+	harness := reloadFallbackHarness{
+		Harness: fake.New(bin, first).WithResume("fix", fix), reloaded: fake.New(bin, after), canResume: true,
+	}
+	nix := newFakeNix(t)
+	f := startDelivery(t, harness, 2, checkEditedFile, "", deliveryTestOptions{
+		configureRunner: func(r *Runner) { r.nix = nix.run },
+	})
+	f.round(t)
+	if len(f.harness.briefs) != 3 || !slices.Equal(f.harness.resumes, []agent.Session{"fix"}) {
+		t.Fatalf("briefs = %q, resumes = %v, want a fresh turn after the fix turn", f.harness.briefs, f.harness.resumes)
+	}
+	brief := f.harness.briefs[2]
+	for _, want := range []string{deliveryBrief, "## Mechanical handover\n\n### Round 1", "round-one-test", "## Shell reload 1 of 2\n\n- bash: provided"} {
+		if !strings.Contains(brief, want) {
+			t.Fatalf("fresh brief lacks %q: %s", want, brief)
+		}
+	}
+	f.round(t)
+	f.finishPush(t)
+}
+
+// Adoption of an interrupted delivery accounts for its last turn. A replayed
+// environment request must not look like a typed terminal need to WorkItem.
+func TestDeliveryAdoptsInterruptedShellReload(t *testing.T) {
+	first := environmentStopScript([]string{"bash"}, "", nil)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first), 1, "exit 2", "")
+	restarted := testRunner(t, f.p.r.cfg)
+	if err := restarted.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, restarted)
+	select {
+	case err := <-restarted.failures:
+		t.Fatal(err)
+	default:
+	}
+	uploadOnce(t, restarted)
+	result := onlyReport(t, restarted).GetResult()
+	if result.GetOutcome() != "stopped" || result.GetNeed() != "" || len(result.GetBody()) != 0 ||
+		result.GetUsage()["model-a"].GetInput() != 7 {
+		t.Fatalf("adopted result = %v", result)
+	}
+}
+
+// Reject every malformed name before evaluation, and leave the regular
+// handover path and its typed result intact.
+func TestDeliveryReloadRejectsInvalidNamesAndPreservesHandover(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	handover := map[string]any{
+		"kind": "handover", "missing": "The fixture needs another approach",
+		"tried": "Tried the shell change.", "state": "The edits are in the worktree.",
+		"concluded": "The scope needs splitting.", "suggest": "split",
+		"blocks": nil, "why": nil, "issue": nil, "commands": nil, "category": nil, "steps": nil,
+	}
+	for _, tc := range []struct {
+		name, outcome, need string
+		script              []byte
+	}{
+		{"relative path", "failed", "", environmentStopScript([]string{"bash", "bin/bash"}, "", nil)},
+		{"absolute path", "failed", "", environmentStopScript([]string{"/bin/bash"}, "", nil)},
+		{"parent path", "failed", "", environmentStopScript([]string{".."}, "", nil)},
+		{"whitespace", "failed", "", environmentStopScript([]string{"bash -c"}, "", nil)},
+		{"handover", "stopped", "handover", deliveryStopScript(handover, "", nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nix := newFakeNix(t)
+			f := startDelivery(t, fake.New(bin, tc.script), 1, "exit 2", "", deliveryTestOptions{
+				configureRunner: func(r *Runner) { r.nix = nix.run },
+			})
+			f.round(t)
+			result := onlyReport(t, f.p.r).GetResult()
+			if result.GetOutcome() != tc.outcome || result.GetNeed() != tc.need ||
+				tc.need == "handover" && !strings.Contains(string(result.GetBody()), `"suggest":"split"`) {
+				t.Fatalf("result = %v", result)
+			}
+			if nix.count("print-dev-env") != 1 || readDeliveryFile(t, f.p.worktree, "ignored/order") != "prepare\ncontext\n" {
+				t.Fatal("unexpected shell evaluation or target command after the turn")
+			}
+			assertNoPush(t, f.p.r)
+		})
+	}
+}
+
+// Cancellation needs to stop evaluation, release the build slot, and report
+// only the canceled attempt even when the turn left a valid environment need.
+func TestDeliveryCancelsShellReload(t *testing.T) {
+	nix := newFakeNix(t)
+	entered, stopped := make(chan struct{}), make(chan error, 1)
+	script := environmentStopScript([]string{"bash"}, "unused-reference", map[string]string{"shell-input": "changed"})
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 1, "exit 2", "", deliveryTestOptions{
+		configureRunner: func(r *Runner) {
+			r.nix = func(ctx context.Context, args []string, log io.Writer) ([]byte, error) {
+				if args[0] == "print-dev-env" {
+					source, err := url.Parse(args[len(args)-1])
+					if err != nil {
+						return nil, err
+					}
+					if _, err := os.Stat(filepath.Join(source.Path, "shell-input")); err == nil {
+						close(entered)
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+				}
+				return nix.run(ctx, args, log)
+			}
+		},
+		afterGrant: func(r *Runner, id string) {
+			go func() {
+				select {
+				case <-entered:
+				case <-t.Context().Done():
+					stopped <- t.Context().Err()
+					return
+				}
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				var slotErr error
+				if r.held["build"] != 1 || r.held["agent"] != 0 || r.attempts[id].result != nil {
+					slotErr = fmt.Errorf("slots during reload = %v, result = %v", r.held, r.attempts[id].result)
+				}
+				stopped <- errors.Join(slotErr, r.stop(t.Context(), id))
+			}()
+		},
+	})
+	if err := waitFor(t, stopped); err != nil {
+		t.Fatal(err)
+	}
+	f.round(t)
+	assertNoPush(t, f.p.r)
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "stopped" || result.GetNeed() != "" ||
+		len(result.GetBody()) != 0 || result.GetUsage()["model-a"].GetInput() != 7 {
+		t.Fatalf("canceled reload result = %v", result)
+	}
+	if f.p.r.held["build"] != 0 || len(f.harness.briefs) != 1 {
+		t.Fatalf("slots after cancellation = %v, prepared turns = %d", f.p.r.held, len(f.harness.briefs))
 	}
 }
 
