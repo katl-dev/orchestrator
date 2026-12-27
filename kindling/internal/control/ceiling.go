@@ -146,7 +146,7 @@ func ceilingHold(o observed, reason string) action {
 	}
 	if a := o.ledger.ceilingRemainder(); a != nil {
 		reason += fmt.Sprintf("\n\nPart #%d. Remainder grants used: %d of 1 planner, %d of 2 author. One normal review cycle.", a.Replan.SplitPart,
-			o.ledger.remainderRuns(config.RolePlanner), o.ledger.remainderRuns(config.RoleImplementer)+o.ledger.remainderRuns(config.RoleFixer))
+			o.ledger.remainderRuns(config.RolePlanner), o.ledger.remainderRuns(config.RoleImplementer))
 	}
 	return escalation(causeCeiling, reason, reason)
 }
@@ -541,7 +541,7 @@ func remainderAction(o observed, act action, completion *Attempt) action {
 			return ceilingHold(o, "The remainder planner grant is spent.")
 		}
 	case actImplement, actFix:
-		if o.ledger.remainderRuns(config.RoleImplementer)+o.ledger.remainderRuns(config.RoleFixer) >= 2 {
+		if o.ledger.remainderRuns(config.RoleImplementer) >= 2 {
 			return ceilingHold(o, "The two remainder author grants are spent.")
 		}
 	case actRebase:
