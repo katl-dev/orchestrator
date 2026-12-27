@@ -77,7 +77,10 @@ func (r *Runner) reserveDevelopmentWorld(ctx context.Context, attemptID string, 
 	if r.developVM[id] != nil {
 		return nil, nil, nil, nil, errors.New("the attempt already has a development world")
 	}
-	if a.activeRequest != nil || !r.fitsUnclaimed(map[string]int32{"build": 1, "vm": int32(setup.Nodes)}) {
+	if a.activeRequest != nil {
+		return nil, nil, nil, nil, fmt.Errorf("request %d is still in flight. Wait for it or cancel it before opening a world", a.activeRequest.number)
+	}
+	if !r.fitsUnclaimed(map[string]int32{"build": 1, "vm": int32(setup.Nodes)}) {
 		return nil, nil, nil, nil, errors.New("no build or vm slots are free for a development world")
 	}
 	hold := a.clock.pause()

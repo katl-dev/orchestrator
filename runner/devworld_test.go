@@ -143,6 +143,33 @@ func TestDevelopmentWorldRefusesClaimedSlots(t *testing.T) {
 	f.finish(t)
 }
 
+func TestDevelopmentWorldRefusesDuringRequest(t *testing.T) {
+	// The active request must take precedence even when capacity is tight.
+	f, _ := developmentFixture(t, 0, 10*time.Second, developmentBuild)
+	r := f.r
+	func() {
+		r.mu.Lock()
+		a := r.attempts[f.lease.AttemptId]
+		a.activeRequest = &requestRun{number: 3}
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			a.activeRequest = nil
+			r.mu.Unlock()
+		}()
+
+		for _, args := range [][]string{{"open"}, {"open", "--nodes", "2"}} {
+			if out := expectDevelopmentCall(t, f, 2, args...); !strings.Contains(out, "request 3") || strings.Contains(out, "slots") {
+				t.Fatalf("world %v refusal = %q, want request 3", args, out)
+			}
+		}
+	}()
+	if got := f.units.startCount(checkPrefix + f.lease.AttemptId); got != 0 {
+		t.Fatalf("refused opens started %d builds", got)
+	}
+	f.finish(t)
+}
+
 func TestDevelopmentWorldOpeningAndClock(t *testing.T) {
 	// Reject concurrent opens and a runtime limit that runs during the build.
 	f, _ := developmentFixture(t, 900*time.Millisecond, 4*time.Second, "sleep 1.2\n"+developmentBuild)
