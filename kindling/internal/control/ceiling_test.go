@@ -471,6 +471,24 @@ func TestCeilingDiagnosedBuildInstallationHold(t *testing.T) {
 	}
 }
 
+// Reject waiting for a self-update that can only build the default branch
+// when the diagnosed fix was merged to a maintenance branch.
+func TestCeilingDiagnosedFixOffDefaultBranch(t *testing.T) {
+	f := diagnosedBuildFixture(t)
+	mergeCeilingFix(f, "maintenance")
+
+	f.replanStep(actEscalate)
+	assertHeld(t, f)
+	statements := f.statements()
+	if len(statements) != 1 {
+		t.Fatalf("statements = %q, want one installation hold", statements)
+	}
+	briefHas(t, statements[0], []string{
+		"Installation: ", "the default branch does not contain the merge for #41",
+		"Bring the linked fix's merge commit into the default branch", "Then release the issue.",
+	}, nil)
+}
+
 // Reject using elapsed time since a lone failure or failed builds from
 // before the fix as evidence that the corrected build keeps failing.
 func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
@@ -705,10 +723,15 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 }
 
 func mergeCeilingFix(f *fixture, mode string) string {
-	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	base := "main"
+	if mode == "maintenance" {
+		base = "maintenance"
+	}
+	merged := f.repo.commit(base, map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
 	f.edit(func(st *ghState) {
 		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 		fix := openPR(merged, false)
+		fix.Base.Ref = base
 		fix.Head.Ref, fix.State = branchName(41), "closed"
 		fix.Merged, fix.MergeCommitSHA = true, merged
 		if mode == "handmade" || mode == "unlinked" {

@@ -864,6 +864,10 @@ the fix span four hours, Kindling raises Action needed with the latest update
 error. Correct the error and wait for Kindling to run a build containing the
 fix, or install such a build, then [release the issue](#action-needed).
 
+If the linked fix's merge commit is missing from the default branch, Kindling
+raises Action needed. Bring that commit into the default branch, wait for
+Kindling to run a build containing it, then [release the issue](#action-needed).
+
 The harness versions and role instructions come from the build, so kindling
 refuses `[harnesses.<name>].version` and `roles.<role>.instructions` in the
 configuration while `self.update` is on. A change that adds a role or removes a
