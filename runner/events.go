@@ -2,9 +2,7 @@ package runner
 
 import (
 	"encoding/json"
-	"fmt"
 
-	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 )
@@ -31,20 +29,10 @@ func (r *Runner) runnerEvent(db stateWriter, a *attempt, kind string, payload an
 	if err != nil {
 		return err
 	}
-	screened, _ := r.eventData(a, kind, data)
-	if report, ok := payload.(apitransport.TerminalReport); ok {
-		// The cause is runner-supplied even when the problems are withheld.
-		var omission apitransport.TerminalReport
-		if err := json.Unmarshal(screened, &omission); err != nil {
-			return err
-		}
-		if omission.Redacted != "" || omission.Truncated {
-			omission.Cause = report.Cause
-			screened, err = json.Marshal(omission)
-			if err != nil {
-				return err
-			}
-		}
+	report, _ := payload.(apitransport.TerminalReport)
+	screened, _, err := r.eventData(a, kind, data, report.Cause)
+	if err != nil {
+		return err
 	}
 	event := &apiv1.AttemptEvent{Kind: kind, Data: screened}
 	if a.replayingEvents {
@@ -71,12 +59,29 @@ func (a *attempt) appendEvent(event *apiv1.AttemptEvent) {
 	}
 }
 
-func (r *Runner) eventData(a *attempt, kind string, data []byte) ([]byte, bool) {
-	data, withheld := r.screenEvent(a, agent.EventKind(kind), data)
-	if len(data) > maxEventData {
-		return fmt.Appendf(nil, `{"Kind":%q,"Truncated":true}`, kind), false
+// eventData preserves the event slot when the payload cannot be uploaded.
+// Its boolean reports credential withholding, which must survive replay.
+func (r *Runner) eventData(a *attempt, kind string, data []byte, cause apitransport.TerminalCause) ([]byte, bool, error) {
+	var omission apitransport.EventOmission
+	switch {
+	case !r.screenEvent(a, kind, data):
+		omission.Redacted = apitransport.RedactedCredential
+	case len(data) > maxEventData:
+		omission.Truncated = true
+	default:
+		return data, false, nil
 	}
-	return data, withheld
+	marker := struct {
+		Kind  string                     `json:"Kind,omitempty"`
+		Cause apitransport.TerminalCause `json:"cause,omitempty"`
+		apitransport.EventOmission
+	}{Kind: kind, Cause: cause, EventOmission: omission}
+	if cause != "" {
+		// A terminal report keeps its trusted cause even when details are omitted.
+		marker.Kind = ""
+	}
+	encoded, err := json.Marshal(marker)
+	return encoded, omission.Redacted != "", err
 }
 
 func (r *Runner) storedRunnerEvents(id string, base int64) ([]*apiv1.AttemptEvent, error) {

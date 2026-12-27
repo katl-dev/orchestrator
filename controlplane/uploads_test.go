@@ -486,6 +486,10 @@ func TestRecordRoundFilesKeepsAnEmptyFile(t *testing.T) {
 func TestAttemptEvidenceBoundedSuffix(t *testing.T) {
 	leases, lease := uploadLease(t)
 	ctx := t.Context()
+	// Seed an older store so opening its schema must index existing events.
+	if _, err := leases.store.db.ExecContext(ctx, "DROP INDEX attempt_events_evidence"); err != nil {
+		t.Fatal(err)
+	}
 	events := []AttemptEvent{
 		{1, agent.EventSession, []byte(`{"Session":"private-session"}`)},
 		{2, agent.EventResult, []byte(`{"Result":"old"}`)},
@@ -509,6 +513,10 @@ func TestAttemptEvidenceBoundedSuffix(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := initialize(ctx, leases.store.db, nil); err != nil {
+		t.Fatal(err)
+	}
+	limitEvidenceRead(t, leases.store)
 	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
 	if err != nil || evidence.Cause != apitransport.CauseRefusal || !evidence.Truncated ||
 		evidence.Unavailable || evidence.LastSequence != 7 || len(evidence.Events) != 5 {
@@ -594,6 +602,7 @@ func TestAttemptEvidenceRetainsCauseWhenComplaintExceedsBound(t *testing.T) {
 	if _, err := leases.RecordEvents(ctx, "a", lease.ID, lease.Generation, events); err != nil {
 		t.Fatal(err)
 	}
+	limitEvidenceRead(t, leases.store)
 	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
 	if err != nil || evidence.Cause != apitransport.CauseRefusal || !evidence.Truncated ||
 		len(evidence.Events) != 3 || !bytes.Contains(evidence.Events[2].Data, []byte("Truncated")) {
@@ -608,18 +617,23 @@ func TestAttemptEvidenceOldFailedResultWithoutReport(t *testing.T) {
 	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, AttemptResult{Outcome: measures.OutcomeFailed, Body: body}); err != nil {
 		t.Fatal(err)
 	}
-	// The store uses one SQLite connection. A read that materializes the
-	// attempt blob, even inside SQLite for JSON extraction, must fail here.
-	conn, err := leases.store.db.Conn(ctx)
+	limitEvidenceRead(t, leases.store)
+	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
+	if err != nil || evidence.Cause != apitransport.CauseUnavailable || !evidence.Unavailable {
+		t.Fatalf("missing terminal report evidence = %+v, %v", evidence, err)
+	}
+}
+
+// The store uses one SQLite connection. Reading any oversized blob, including
+// within SQLite to evaluate a JSON function, must fail after this limit is set.
+func limitEvidenceRead(t *testing.T, store *Store) {
+	t.Helper()
+	conn, err := store.db.Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, limitErr := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_LENGTH, AttemptEvidenceLimit)
 	if err := errors.Join(limitErr, conn.Close()); err != nil {
 		t.Fatal(err)
-	}
-	evidence, err := leases.store.AttemptEvidence(ctx, lease.ID)
-	if err != nil || evidence.Cause != apitransport.CauseUnavailable || !evidence.Unavailable {
-		t.Fatalf("missing terminal report evidence = %+v, %v", evidence, err)
 	}
 }

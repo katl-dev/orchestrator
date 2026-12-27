@@ -262,7 +262,8 @@ func (r *Runner) refuseResult(a *attempt, result *apiv1.AttemptResult, invalid *
 
 func (r *Runner) refuseWithheldResult(a *attempt, result *apiv1.AttemptResult) error {
 	return r.saveEndedReport(a, result, apitransport.TerminalReport{
-		Cause: apitransport.CauseRefusal, Redacted: "credential",
+		Cause:         apitransport.CauseRefusal,
+		EventOmission: apitransport.EventOmission{Redacted: apitransport.RedactedCredential},
 	})
 }
 
@@ -603,7 +604,10 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		default:
 			var withheld bool
 			if sequence > a.eventsAcked {
-				data, withheld = r.eventData(a, string(event.Kind), data)
+				data, withheld, writeErr = r.eventData(a, string(event.Kind), data, "")
+				if writeErr != nil {
+					return writeErr
+				}
 			}
 			decoded := &apiv1.AttemptEvent{Sequence: sequence, Kind: string(event.Kind), Data: data}
 			if withheld {

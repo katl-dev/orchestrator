@@ -435,6 +435,9 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			data BLOB NOT NULL,
 			PRIMARY KEY (attempt_id, sequence)
 		);
+		CREATE INDEX IF NOT EXISTS attempt_events_evidence
+			ON attempt_events(attempt_id, sequence, kind, `+endEventEvidence+`, `+terminalEventCause+`)
+			WHERE `+evidenceEventKinds+`;
 		CREATE TABLE IF NOT EXISTS attempt_logs (
 			attempt_id TEXT NOT NULL,
 			offset INTEGER NOT NULL,

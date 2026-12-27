@@ -35,10 +35,17 @@ type ValidationProblem struct {
 	Message string `json:"message"`
 }
 
+const RedactedCredential = "credential"
+
+// EventOmission describes why an event does not carry its original payload.
+type EventOmission struct {
+	Redacted  string `json:"Redacted,omitempty"`
+	Truncated bool   `json:"Truncated,omitempty"`
+}
+
 // TerminalReport can retain the runner's cause when screening withholds details.
 type TerminalReport struct {
-	Cause     TerminalCause       `json:"cause"`
-	Problems  []ValidationProblem `json:"problems,omitempty"`
-	Redacted  string              `json:"Redacted,omitempty"`
-	Truncated bool                `json:"Truncated,omitempty"`
+	Cause    TerminalCause       `json:"cause"`
+	Problems []ValidationProblem `json:"problems,omitempty"`
+	EventOmission
 }

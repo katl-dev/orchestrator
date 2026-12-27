@@ -250,6 +250,19 @@ const attemptEvidenceColumns = `phase,
 const attemptEvidenceMetadata = `SELECT ` + attemptEvidenceColumns + `
 	FROM attempts INDEXED BY attempts_evidence WHERE id = ?`
 
+const (
+	evidenceEventKinds          = `kind IN ('` + string(agent.EventResult) + `', '` + string(agent.EventEnd) + `', '` + apitransport.EventTerminal + `')`
+	endEventWithoutContinuation = `CAST(json_remove(data, '$.Session', '$.Resume') AS BLOB)`
+	terminalEventCause          = `CASE WHEN kind = '` + apitransport.EventTerminal + `' AND json_valid(data)
+	THEN substr(json_extract(data, '$.cause'), 1, 64) END`
+)
+
+// Compute the JSON projections when indexing events, so reading the end
+// reason or terminal cause never loads the original continuation or complaint.
+var endEventEvidence = fmt.Sprintf(`CASE WHEN kind = '%s' AND json_valid(data)
+	AND length(%s) <= %d THEN %s END`,
+	agent.EventEnd, endEventWithoutContinuation, AttemptEvidenceLimit, endEventWithoutContinuation)
+
 // AttemptEvidence identifies a suffix of relevant events, in sequence order.
 // Sequence gaps identify excluded event kinds. Truncated marks evidence
 // omitted at the byte bound; Unavailable marks a missing event report.
@@ -287,16 +300,14 @@ func (s *Store) AttemptEvidence(ctx context.Context, id string) (AttemptEvidence
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence), 0) FROM attempt_events WHERE attempt_id = ?", id).Scan(&evidence.LastSequence); err != nil {
 		return evidence, err
 	}
-	const endEvidence = `json_remove(data, '$.Session', '$.Resume')`
 	rows, err := tx.QueryContext(ctx, `SELECT sequence, kind,
 		CASE
-			WHEN kind <> ? THEN CASE WHEN length(data) <= ? THEN data END
-			WHEN length(`+endEvidence+`) <= ? THEN `+endEvidence+`
-		END,
-		CASE WHEN kind = ? THEN json_extract(data, '$.cause') END
-		FROM attempt_events WHERE attempt_id = ? AND kind IN (?, ?, ?)
-		ORDER BY sequence DESC`, agent.EventEnd, AttemptEvidenceLimit, AttemptEvidenceLimit, apitransport.EventTerminal, id,
-		agent.EventResult, agent.EventEnd, apitransport.EventTerminal)
+			WHEN kind = ? THEN `+endEventEvidence+`
+			WHEN length(data) <= ? THEN data
+		END, `+terminalEventCause+`
+		FROM attempt_events INDEXED BY attempt_events_evidence
+		WHERE attempt_id = ? AND `+evidenceEventKinds+`
+		ORDER BY sequence DESC`, agent.EventEnd, AttemptEvidenceLimit, id)
 	if err != nil {
 		return evidence, err
 	}

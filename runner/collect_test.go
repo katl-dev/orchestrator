@@ -1009,3 +1009,37 @@ func TestRefusalEvidenceScreensCredential(t *testing.T) {
 		t.Fatal("missing withheld evidence markers")
 	}
 }
+
+// Both forms of omission must retain a valid cause for the upload endpoint.
+func TestTerminalEventOmissionRetainsCause(t *testing.T) {
+	r := &Runner{credentialMatches: make(map[string]int64)}
+	a := &attempt{signIn: attemptSignIn{values: map[string]struct{}{signInFixtureValue: {}}}}
+	for _, tc := range []struct {
+		name, complaint string
+		omission        apitransport.EventOmission
+	}{
+		{"credential", signInFixtureValue, apitransport.EventOmission{Redacted: apitransport.RedactedCredential}},
+		{"oversized", strings.Repeat("x", maxEventData), apitransport.EventOmission{Truncated: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(apitransport.TerminalReport{
+				Cause:    apitransport.CauseRefusal,
+				Problems: []apitransport.ValidationProblem{{Path: "status", Message: tc.complaint}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, withheld, err := r.eventData(a, apitransport.EventTerminal, data, apitransport.CauseRefusal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report apitransport.TerminalReport
+			err = json.Unmarshal(data, &report)
+			if err != nil || report.Cause != apitransport.CauseRefusal || report.EventOmission != tc.omission ||
+				len(report.Problems) != 0 || withheld != (tc.omission.Redacted != "") {
+				t.Fatalf("terminal omission has cause %q, marker %+v, %d problems, withheld %t, error %v",
+					report.Cause, report.EventOmission, len(report.Problems), withheld, err)
+			}
+		})
+	}
+}

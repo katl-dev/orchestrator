@@ -237,18 +237,15 @@ func (r *Runner) recordSignInMatches(a *attempt, where, location string, matches
 	}
 }
 
-// screenEvent preserves the sequence even when its payload cannot be sent.
-func (r *Runner) screenEvent(a *attempt, kind agent.EventKind, data []byte) ([]byte, bool) {
+// screenEvent reports whether credential screening admits the event payload.
+func (r *Runner) screenEvent(a *attempt, kind string, data []byte) bool {
 	patterns, err := a.signIn.patterns()
 	if err != nil {
-		return fmt.Appendf(nil, `{"Kind":%q,"Redacted":"credential"}`, kind), true
+		return false
 	}
 	matches := scanJSON(patterns, data)
-	if len(matches) == 0 {
-		return data, false
-	}
-	r.recordSignInMatches(a, credentialResult, "event "+string(kind), matches)
-	return fmt.Appendf(nil, `{"Kind":%q,"Redacted":"credential"}`, kind), true
+	r.recordSignInMatches(a, credentialResult, "event "+kind, matches)
+	return len(matches) == 0
 }
 
 // screenResult runs with the runner mutex held. A false return means the
