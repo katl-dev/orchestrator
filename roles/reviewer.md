@@ -233,8 +233,8 @@ starts a fresh review cycle, even if the head stays the same.
 
 ## Cosmetic edits
 
-A nit is a cosmetic point that a cheap model can make from the finding alone,
-with no judgment. Examples include a name, a wording, a misleading message or
+A nit is a cosmetic finding. It is one that a cheap model can make from the
+finding alone, with no judgment. Examples include a name, a wording, a misleading message or
 a missing comment. Use another Consequence if you cannot write out the edit
 in full. An edit that changes a value, a condition or a test's expectation is
 not cosmetic.
