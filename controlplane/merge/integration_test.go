@@ -616,12 +616,14 @@ func TestReleasedSettingsHoldStillRetiresStrayComments(t *testing.T) {
 }
 
 type removalFixture struct {
-	t      *testing.T
-	store  *controlplane.Store
-	client *github.Client
-	cache  *github.Cache
-	api    *mergeAPI
-	now    time.Time
+	t        *testing.T
+	store    *controlplane.Store
+	client   *github.Client
+	cache    *github.Cache
+	api      *mergeAPI
+	now      time.Time
+	pacing   *budget.Budget
+	admitter *admission.Admitter
 }
 
 func startRemovalFixture(t *testing.T) *removalFixture {
@@ -657,6 +659,39 @@ func (f *removalFixture) startItems(holds *decisions.Decisions) func() {
 		f.t.Fatal(err)
 	}
 	return runController(f.t, items)
+}
+
+func (f *removalFixture) equipJudging() {
+	f.t.Helper()
+	profile := agent.Profile{Harness: "fixture", Model: "judge", Effort: "low"}
+	pacing, err := budget.New(f.store, &agent.Config{
+		Roles: map[string][]agent.Profile{"journey-judge": {profile}},
+	}, nil, budget.Config{})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.store.RecordBranchActivity(f.t.Context(), []controlplane.ActivityEntry{{
+		ID: 1, ActorID: 42, Ref: "refs/heads/" + workitem.Branch(issue), After: headA, Type: controlplane.ActivityPush,
+	}}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.pacing = pacing
+	f.admitter = admission.New(f.cache, f.client, heads.New(f.store, f.client), nil)
+}
+
+func (f *removalFixture) startJudging() (*controlplane.Leases, func()) {
+	f.t.Helper()
+	holds := f.newDecisions(nil)
+	filer, err := filing.New(f.store, f.client, f.cache, f.admitter, holds, filing.Config{})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	leases := controlplane.NewLeases(f.store, controlplane.LeaseConfig{})
+	controller, err := workitem.NewController(f.store, leases, f.pacing, f.client, f.cache, f.admitter, holds, filer)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return leases, runController(f.t, controller)
 }
 
 func (f *removalFixture) mergePasses(holds *decisions.Decisions) {
@@ -923,7 +958,8 @@ func TestUnlistedRemovalRetriesPerHead(t *testing.T) {
 	f.enqueues(6)
 }
 
-// Rejects settling by head and retrying removals that need a judge or rebase.
+// Rejects settling by head, retrying, or requesting a hold for removals that
+// need a judge or rebase, after a completed and a restarted pass.
 func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 	for _, reason := range []string{"merge_conflict", "failed_checks", "checks_timed_out"} {
 		t.Run(reason, func(t *testing.T) {
@@ -932,12 +968,85 @@ func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 			f.run(workitem.WaitChecks)
 			f.removal("first-removal", "retry")
 			f.enqueues(2)
+			f.equipJudging()
 			f.remove(queue.RemovalEvent{ID: "second-removal", Reason: reason})
-			f.run(workitem.SettleRemoval)
-			f.run(workitem.SettleRemoval)
-			f.removal("second-removal", "")
+
+			ctx := t.Context()
+			key := controlplane.IssueKey(issue)
+			_, stop := f.startJudging()
+			waitFor(t, "generation 1 removal intent", func() bool {
+				record, _, err := workitem.LoadMerge(ctx, f.store, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.ContainsFunc(record.Removals, func(removal workitem.MergeRemoval) bool {
+					if removal.ID != "second-removal" {
+						return false
+					}
+					if reason == "merge_conflict" {
+						return removal.RebaseGeneration == 1
+					}
+					return removal.JudgeGeneration == 1
+				})
+			})
+			// Discard the first lease queue so only replay can grant the job.
+			stop()
+
+			leases, stop := f.startJudging()
+			report := controlplane.SyncReport{
+				Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1, "build": 1},
+			}
+			var grants []controlplane.LeaseGrant
+			waitFor(t, "replayed removal lease", func() bool {
+				answer, err := leases.Sync(ctx, "worker", report)
+				if err != nil {
+					t.Fatal(err)
+				}
+				grants = answer.Granted
+				return len(grants) != 0
+			})
+			stop()
+			if len(grants) != 1 {
+				t.Fatalf("replay granted %d leases, want 1", len(grants))
+			}
+			grant := grants[0]
+			if grant.Generation != 1 {
+				t.Fatalf("replayed grant generation = %d, want 1", grant.Generation)
+			}
+			if reason == "merge_conflict" {
+				if grant.Kind() != controlplane.KindRebase {
+					t.Fatalf("replayed grant kind = %q, want %q", grant.Kind(), controlplane.KindRebase)
+				}
+			} else if grant.Role != "journey-judge" {
+				t.Fatalf("replayed grant role = %q, want journey-judge", grant.Role)
+			}
+
+			if !itemPhase(t, f.store, workitem.SettleRemoval) {
+				t.Fatalf("work item left %s", workitem.SettleRemoval)
+			}
+			if removal := f.removal("second-removal", ""); removal.Hold != "" {
+				t.Fatalf("judged removal has pending hold %q", removal.Hold)
+			}
 			f.enqueues(2)
-			assertNoAttempts(t, f.store)
+			views, err := decisions.ListHolds(ctx, f.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, view := range views {
+				if view.Number == issue && view.Category == decisions.HoldQueueRemoval {
+					t.Fatalf("unexpected queue removal hold: %+v", view)
+				}
+			}
+			f.api.mu.Lock()
+			issueLabel, prLabel := f.api.labels[issue], f.api.labels[prNum]
+			f.api.mu.Unlock()
+			if issueLabel == issues.ActionNeededLabel || prLabel == issues.ActionNeededLabel {
+				t.Fatalf("unexpected action-needed label on issue or pull request: %q, %q", issueLabel, prLabel)
+			}
+			attempts, err := f.store.WorkItemAttempts(ctx, key.ID)
+			if err != nil || len(attempts) != 1 || attempts[0].ID != grant.ID || attempts[0].Generation != 1 {
+				t.Fatalf("attempts = %+v, want only the generation 1 grant %q, error = %v", attempts, grant.ID, err)
+			}
 		})
 	}
 }
@@ -946,38 +1055,13 @@ func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 // and enqueuing twice when the controllers restart after a settlement.
 func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 	f := startRemovalFixture(t)
+	f.equipJudging()
 	ctx := t.Context()
 	key := controlplane.IssueKey(issue)
-	profile := agent.Profile{Harness: "fixture", Model: "judge", Effort: "low"}
-	pacing, err := budget.New(f.store, &agent.Config{
-		Roles: map[string][]agent.Profile{"journey-judge": {profile}},
-	}, nil, budget.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.RecordBranchActivity(ctx, []controlplane.ActivityEntry{{
-		ID: 1, ActorID: 42, Ref: "refs/heads/" + workitem.Branch(issue), After: headA, Type: controlplane.ActivityPush,
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	admitter := admission.New(f.cache, f.client, heads.New(f.store, f.client), nil)
-	start := func() (*controlplane.Leases, func()) {
-		holds := f.newDecisions(nil)
-		filer, err := filing.New(f.store, f.client, f.cache, admitter, holds, filing.Config{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		leases := controlplane.NewLeases(f.store, controlplane.LeaseConfig{})
-		controller, err := workitem.NewController(f.store, leases, pacing, f.client, f.cache, admitter, holds, filer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return leases, runController(t, controller)
-	}
 	submit := func(id, reason, verdict string, generation int64) func() {
 		t.Helper()
 		f.remove(queue.RemovalEvent{ID: id, Reason: reason, Group: "group-commit"})
-		leases, stop := start()
+		leases, stop := f.startJudging()
 		report := controlplane.SyncReport{Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1}}
 		var grant controlplane.LeaseGrant
 		waitFor(t, "judge lease", func() bool {
@@ -1003,7 +1087,7 @@ func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 		if _, err := leases.Sync(ctx, "worker", report); err != nil {
 			t.Fatal(err)
 		}
-		_, stop = start()
+		_, stop = f.startJudging()
 		return stop
 	}
 
