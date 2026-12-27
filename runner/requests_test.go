@@ -361,6 +361,98 @@ func TestRequestGateRejectsNonUTF8ChangedPath(t *testing.T) {
 	f.finish(t)
 }
 
+func TestRequestGateRejectsNonUTF8Selector(t *testing.T) {
+	// Reject replacing an invalid byte before validation: ^Test would accept
+	// the replacement character and start the gate with a different selector.
+	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {
+		gate := requestGate("vm", fmt.Sprintf("printf '%%s\\n' '%s'", strings.TrimSpace(passingCheck)))
+		gate.Request.Select = "^Test"
+		lease.Gates = []*apiv1.Gate{gate}
+	})
+	const reason = `argument 3 is not valid UTF-8: "Test\xff"`
+	if out := f.call(t, 2, "gate", "vm", "Test\xff"); out != reason+"\n" {
+		t.Fatalf("refusal = %q, want %q", out, reason)
+	}
+	id := f.lease.GetAttemptId()
+	events, err := f.r.storedRunnerEvents(id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Kind != apitransport.EventRequest {
+		t.Fatalf("records = %v, want one request event", events)
+	}
+	var event requestEvent
+	if err := json.Unmarshal(events[0].Data, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Action != "refused" || event.Reason != reason || event.Selectors != nil || event.Operation != "" {
+		t.Fatalf("record = %+v, want a refusal with the original byte escaped", event)
+	}
+	if n := f.units.startCount(checkPrefix + id); n != 0 {
+		t.Fatalf("started %d units for the refused request", n)
+	}
+	if out := f.call(t, 0, "gate", "vm", "TestOK"); !strings.HasPrefix(out, "1\n") {
+		t.Fatalf("valid gate response = %q, want request 1 to start", out)
+	}
+	waitUntil(t, "valid gate unit to start", func() bool {
+		return f.units.startCount(checkPrefix+id) == 1
+	})
+	f.finish(t)
+}
+
+func TestRequestsFromAnOlderClient(t *testing.T) {
+	// Reject decoding an adopted turn's plain strings as base64, or letting
+	// its JSON encoder's replacement character reach a permissive gate.
+	const gate = `
+IFS= read -r input || :
+case "$input" in *'"select":["TestOK"]'*) ;; *) exit 6 ;; esac
+printf '%s\n' '{"status":"pass","summary":"legacy gate passed","failures":[]}'
+`
+	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {
+		vm := requestGate("vm", gate)
+		vm.Request.Select = "^Test"
+		lease.Gates = []*apiv1.Gate{vm}
+	})
+	call := func(want int, args ...string) string {
+		conn := dialService(t, f.socket)
+		defer func() { _ = conn.Close() }()
+		if _, err := fmt.Fprintln(conn, requestService); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(conn).Encode(args); err != nil {
+			t.Fatal(err)
+		}
+		decoder := json.NewDecoder(conn)
+		var out strings.Builder
+		for {
+			var reply requestReply
+			if err := decoder.Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+			out.WriteString(reply.Text)
+			if reply.Final {
+				if reply.Status != want {
+					t.Fatalf("legacy request %q = %d, want %d: %s", args, reply.Status, want, out.String())
+				}
+				return out.String()
+			}
+		}
+	}
+	if out := call(0, "list"); !strings.Contains(out, "gate vm") {
+		t.Fatalf("legacy list response = %q, want gate vm", out)
+	}
+	if out := call(2, "gate", "vm", "Test\xff"); !strings.Contains(out, "argument 3 may contain invalid UTF-8") {
+		t.Fatalf("legacy refusal = %q, want an invalid UTF-8 diagnostic", out)
+	}
+	if out := call(0, "gate", "vm", "TestOK"); !strings.HasPrefix(out, "1\n") {
+		t.Fatalf("legacy gate response = %q, want request 1 to start", out)
+	}
+	if out := call(0, "wait", "1"); !strings.Contains(out, "legacy gate passed") {
+		t.Fatalf("legacy wait response = %q, want the gate report", out)
+	}
+	f.finish(t)
+}
+
 func TestRequestReleasesBuildSlotToRunner(t *testing.T) {
 	// Reject starting other work under the request listener's context.
 	const waitScript = `
@@ -460,7 +552,7 @@ printf '%s\n' '{"status":"pass","summary":"gate finished","failures":[]}'
 	}
 	conn := dialService(t, f.socket)
 	_, _ = fmt.Fprintln(conn, requestService)
-	if err := json.NewEncoder(conn).Encode([]string{"gate", "vm", "TestInstall"}); err != nil {
+	if err := json.NewEncoder(conn).Encode(requestArguments{Args: [][]byte{[]byte("gate"), []byte("vm"), []byte("TestInstall")}}); err != nil {
 		t.Fatal(err)
 	}
 	var first requestReply
