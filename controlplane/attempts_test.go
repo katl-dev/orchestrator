@@ -72,6 +72,7 @@ func TestAttemptGenerationsSurviveReopen(t *testing.T) {
 		}
 
 		grant := Grant{
+			ControlPlaneBuild: "unknown", RunnerBuild: "unknown",
 			WorkItem: test.item, Role: "implementer", TemplateDigest: "template",
 			Inputs:  LeaseInputs{RoleInputs{}},
 			Profile: "harness/model/effort", WritesBranch: true, Branch: "wi-a",

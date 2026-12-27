@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent/standalone"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/runner"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc"
@@ -166,7 +166,7 @@ func configure(lookup func(string) (string, bool), harnesses func(func(string) s
 	}
 	return address, runner.Config{
 		Token:       token,
-		Build:       build(),
+		Build:       buildidentity.Running(),
 		Labels:      parseLabels(getenv("SETER_RUNNER_LABELS")),
 		Slots:       slots,
 		Harnesses:   found,
@@ -246,18 +246,4 @@ func sharedCacheRoot(getenv func(string) string) string {
 		return filepath.Join(home, ".cache", "seter-runner")
 	}
 	return ""
-}
-
-// build identifies the binary to the control plane.
-func build() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	for _, setting := range info.Settings {
-		if setting.Key == "vcs.revision" && setting.Value != "" {
-			return setting.Value
-		}
-	}
-	return info.Main.Version
 }
