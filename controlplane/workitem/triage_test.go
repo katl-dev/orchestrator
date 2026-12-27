@@ -140,6 +140,37 @@ func TestWorkItemRoutesStopsToTriage(t *testing.T) {
 	}
 }
 
+// An exhausted shell reload has a report but no known issue to link. The
+// controller must accept it and offer triage without granting another author.
+func TestWorkItemTriagesExhaustedShellReload(t *testing.T) {
+	f := setup(t)
+	f.planFirst()
+	author := f.grant(implementer, 2)
+	report := reportStop(t, author, "prerequisite", "")
+	var result map[string]any
+	if err := json.Unmarshal(report.Result.Body, &result); err != nil {
+		t.Fatal(err)
+	}
+	need := result["need"].(map[string]any)
+	need["issue"] = nil
+	need["blocks"] = "## Shell reload 2 of 2\n\n- fixture: missing"
+	var err error
+	report.Result.Body, err = json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sync(report)
+	f.pass()
+	f.noGrant()
+	f.pass()
+	f.phase(ToTriage)
+	triage := f.grant(triager, 3)
+	f.requireAttempts(3)
+	if !strings.Contains(triage.Brief, "fixture: missing") {
+		t.Fatalf("triage did not receive the reload report: %s", triage.Brief)
+	}
+}
+
 // The direct implementer gets one planning stage. Its planner cannot route
 // itself to planning with the same handover.
 func TestWorkItemPlansFirstHandover(t *testing.T) {

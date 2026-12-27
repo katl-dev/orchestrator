@@ -39,7 +39,7 @@ type = "Line"
 list = 10
 min = 1
 when = { kind = ["environment"] }
-doc = "Each command name the tool you added to the environment's declaration should provide."
+doc = "Each command name the tool you added to the environment's declaration should provide. Use bare executable names. Start with an ASCII letter, digit or underscore. The rest may also contain dots, plus signs and hyphens."
 
 [[group.need]]
 name = "tried"

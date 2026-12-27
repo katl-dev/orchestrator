@@ -36,8 +36,11 @@ const (
 	nextTurn deliveryStep = iota
 	runningTurn
 	nextCheck
+	nextReload
 	salvaging
 )
+
+func (s deliveryStep) usesBuild() bool { return s == nextCheck || s == nextReload }
 
 type deliveryJob struct {
 	round         int64
@@ -49,6 +52,8 @@ type deliveryJob struct {
 	commit        field.CommitMessage
 	usageFinal    bool
 	repaired      bool
+	reloads       int
+	reload        environmentRequest
 	cancelCommand context.CancelFunc
 }
 
@@ -112,7 +117,7 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 			result.Usage = a.usageLatest.GetUsage()
 		}
 		result.Outcome, result.UsageFinal = string(measures.OutcomeStopped), false
-		return r.endAttempt(a, result)
+		return r.endInterruptedDelivery(a, result)
 	}
 	job.session = session
 	// Capture the continuation on the turn result itself. The checked push
@@ -123,7 +128,7 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 	job.usageFinal = job.usageFinal && result.UsageFinal
 	result.UsageFinal = job.usageFinal
 	if result.Outcome != string(measures.OutcomeDone) {
-		return r.endAttempt(a, result)
+		return r.endInterruptedDelivery(a, result)
 	}
 	template := a.prepared.role
 	resultContext, err := r.attemptResultContext(a)
@@ -157,7 +162,10 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 	var worker struct {
 		Status string
 		Commit struct{ Subject, Body string }
-		Need   struct{ Kind string }
+		Need   struct {
+			Kind     string
+			Commands []string
+		}
 	}
 	if err := json.Unmarshal(result.Body, &worker); err != nil {
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
@@ -166,6 +174,16 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 	case "workflow":
 		return r.finishWorkflow(ctx, a, result)
 	case "stopped":
+		if worker.Need.Kind == "environment" {
+			if len(template.Files()) == 0 {
+				var valid bool
+				result, valid = r.screenResult(a, result)
+				if !valid {
+					return r.saveEndedAttempt(a, result)
+				}
+			}
+			return r.queueReload(a, result, usage, worker.Need.Commands)
+		}
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind))
 	case "met":
 		return r.endAttempt(a, result)
@@ -226,23 +244,39 @@ type checkOutcome struct {
 	unitErr   error
 }
 
-// startCheck holds one build slot until the mechanical round is recorded.
 func (r *Runner) startCheck(ctx context.Context, a *attempt) {
-	check, cancel := context.WithCancel(ctx)
+	job := a.delivery
+	r.startDeliveryBuild(ctx, a, "check", func(check context.Context) (func() error, error) {
+		outcome := r.checkRound(check, a, job.round, job.commit)
+		outcome = r.screenRoundReport(a, job.round, outcome)
+		if outcome.unitErr != nil {
+			return nil, outcome.unitErr
+		}
+		if check.Err() == nil {
+			if err := r.recordRoundFiles(a.lease.GetAttemptId(), job.round, map[string][]byte{apitransport.CheckReportName: []byte(outcome.report)}); err != nil {
+				return nil, err
+			}
+		}
+		return func() error { return r.finishCheck(check, a, outcome) }, nil
+	})
+}
+
+// startDeliveryBuild holds the build slot until the between-turn step ends.
+// A unit whose stop is uncertain keeps the slot and checkout until adoption
+// sweeps it. finish runs under mu only while the lease is still held.
+func (r *Runner) startDeliveryBuild(ctx context.Context, a *attempt, operation string, run func(context.Context) (finish func() error, err error)) {
+	step, cancel := context.WithCancel(ctx)
 	job := a.delivery
 	job.cancelCommand = cancel
 	r.held["build"]++
 	r.running.Go(func() {
 		defer cancel()
-		outcome := r.checkRound(check, a, job.round, job.commit)
-		outcome = r.screenRoundReport(a, job.round, outcome)
-		err := outcome.unitErr
-		if err == nil && check.Err() == nil {
-			err = r.recordRoundFiles(a.lease.GetAttemptId(), job.round, map[string][]byte{apitransport.CheckReportName: []byte(outcome.report)})
-		}
+		finish, err := run(step)
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if outcome.unitErr == nil {
+		var stopErr *commandStopError
+		uncertain := errors.As(err, &stopErr)
+		if !uncertain {
 			r.held["build"]--
 			job.cancelCommand = nil
 		}
@@ -250,10 +284,10 @@ func (r *Runner) startCheck(ctx context.Context, a *attempt) {
 			return
 		}
 		if r.attempts[a.lease.GetAttemptId()] == a {
-			if a.stopRequested && outcome.unitErr == nil {
+			if a.stopRequested && !uncertain {
 				err = r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, ""))
 			} else if err == nil {
-				err = r.finishCheck(check, a, outcome)
+				err = finish()
 			}
 		} else {
 			err = nil
@@ -263,7 +297,7 @@ func (r *Runner) startCheck(ctx context.Context, a *attempt) {
 		}
 		if err != nil {
 			select {
-			case r.failures <- fmt.Errorf("check delivery %s: %w", a.lease.GetAttemptId(), err):
+			case r.failures <- fmt.Errorf("%s delivery %s: %w", operation, a.lease.GetAttemptId(), err):
 			default:
 			}
 		}
@@ -349,35 +383,14 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 		return couldNotRun(operation, "command failed", err.Error())
 	}
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
-	seedCache := func(env sandbox.Env) error {
-		seed, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		return r.layout.seedCache(seed, lease.GetWorkItem(), env.ID)
-	}
-	reloadFailed := func(err error) checkOutcome {
-		var evaluation *envError
-		if errors.As(err, &evaluation) {
-			return couldNotRun("reload", "environment evaluation failed", evaluation.log)
-		}
-		return couldNotRun("reload", "environment setup failed", err.Error())
-	}
-	env, err := r.reload(ctx, lease, p.worktreeGit)
-	if err != nil {
-		return reloadFailed(err)
-	}
-	if err := seedCache(env); err != nil {
-		return couldNotRun("seed cache", "cache setup failed", err.Error())
-	}
-	outcome.env = env
 	suffix := "-" + strconv.FormatInt(round, 10)
-	if command := lease.GetRefresh(); len(command.GetArgs()) != 0 {
-		state, spec, err := r.targetCommand(ctx, lease, sandbox.Fetch, "refresh"+suffix, command, nil, env)
-		if err != nil {
-			return commandFailed("refresh", err)
-		}
-		if state.Failed || state.ExitStatus != 0 {
-			return couldNotRun("refresh", fmt.Sprint(state.ExitStatus), commandLogTail(spec.Stderr))
-		}
+	env, failure := r.reloadDeliveryEnvironment(ctx, a, "refresh"+suffix)
+	if env.ID != "" {
+		outcome.env = env
+	}
+	if failure != nil {
+		outcome.unitErr = failure.unitErr
+		return couldNotRun(failure.operation, failure.detail, failure.log)
 	}
 	for i, command := range lease.GetFix() {
 		if _, _, err := r.targetCommand(ctx, lease, sandbox.Check, fmt.Sprintf("fix-%d%s", i+1, suffix), command, nil, env); err != nil {
@@ -397,9 +410,10 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	// authoritative check will see.
 	env, err = r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
 	if err != nil {
-		return reloadFailed(err)
+		failure := realiseFailure(err)
+		return couldNotRun(failure.operation, failure.detail, failure.log)
 	}
-	if err := seedCache(env); err != nil {
+	if err := r.seedDeliveryCache(ctx, lease, env); err != nil {
 		return couldNotRun("seed cache", "cache setup failed", err.Error())
 	}
 	outcome.env = env

@@ -772,8 +772,12 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 		}
 		slots := a.waitingSlots()
 		if r.fits(slots) && !anyClaimed(claimed, slots) {
-			if a.phase == started && a.delivery.step == nextCheck {
-				r.startCheck(ctx, a)
+			if a.phase == started && a.delivery.step.usesBuild() {
+				if a.delivery.step == nextReload {
+					r.startReload(ctx, a)
+				} else {
+					r.startCheck(ctx, a)
+				}
 				busy[item] = a
 			} else if err := r.startAttempt(ctx, a); err != nil {
 				return err
@@ -813,7 +817,7 @@ func (a *attempt) waitingSlots() map[string]int32 {
 			return preparation
 		}
 	}
-	if a.phase == started && a.delivery.step == nextCheck {
+	if a.phase == started && a.delivery.step.usesBuild() {
 		return map[string]int32{"build": 1}
 	}
 	return slots

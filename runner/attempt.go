@@ -84,7 +84,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 			return r.finishAttempt(a, measures.OutcomeFailed)
 		}
 	}
-	if a.delivery == nil || a.delivery.round == 1 {
+	if a.phase == waiting {
 		inputs := make(map[string][]byte, len(lease.GetFiles())+len(p.inputs))
 		maps.Copy(inputs, lease.GetFiles())
 		maps.Copy(inputs, p.inputs)

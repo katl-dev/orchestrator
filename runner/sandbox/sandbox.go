@@ -425,6 +425,16 @@ func lookPath(env Env, name string) (string, error) {
 	return "", fmt.Errorf("the dev env provides no executable %s within its Nix closure", name)
 }
 
+// HasExecutable reports whether a command is executable within the shell's
+// closure. It reads the shell's PATH and does not run the command.
+func (e Env) HasExecutable(name string) bool {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return false
+	}
+	_, err := lookPath(e, name)
+	return err == nil
+}
+
 func storeRoot(path string) string {
 	rel, ok := strings.CutPrefix(path, storeDir+"/")
 	if !ok || !absolutePath(path) {
