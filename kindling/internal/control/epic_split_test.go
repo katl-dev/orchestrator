@@ -453,17 +453,8 @@ func TestFullEpicSplitHomeCloses(t *testing.T) {
 	for _, applying := range []bool{false, true} {
 		t.Run(fmt.Sprintf("applying-%t", applying), func(t *testing.T) {
 			ctx := context.Background()
-			f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
-			if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
-				t.Fatal(err)
-			}
-			if applying {
-				f.replanStep(actAssessEpicSplit)
-				f.edit(func(st *ghState) { st.FailOn = "POST issues/30/sub_issues" })
-				if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
-					t.Fatalf("expected interrupted attachment, got %v", err)
-				}
-			} else {
+			f, d := unfinishedEpicSplit(t, applying)
+			if !applying {
 				// A manual move opens a place that the abandoned reservation
 				// would otherwise keep unavailable.
 				f.edit(func(st *ghState) {
@@ -495,6 +486,52 @@ func TestFullEpicSplitHomeCloses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFullEpicSplitHomeReopensDuringResync(t *testing.T) {
+	for _, applying := range []bool{false, true} {
+		t.Run(fmt.Sprintf("applying-%t", applying), func(t *testing.T) {
+			f, _ := unfinishedEpicSplit(t, applying)
+			f.edit(func(st *ghState) {
+				st.ListGraph, st.TrackPR = true, false
+				st.Unlisted = map[int]bool{7: true}
+			})
+			f.s.resync(context.Background())
+
+			doc := f.document()
+			if len(doc.CompletedEpicSplits) != 0 {
+				t.Fatalf("resync archived %d splits for the reopened home", len(doc.CompletedEpicSplits))
+			}
+			if doc.EpicSplit == nil {
+				t.Fatal("reopened home lost its active split")
+			}
+			if doc.EpicSplit.Refused {
+				t.Fatalf("resync refused the reopened home's split: %s", doc.EpicSplit.LastRefusal)
+			}
+			if pending, err := f.s.store.pendingFiling(30); err != nil || !pending {
+				t.Fatalf("reopened home reservation = %t, %v", pending, err)
+			}
+			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+				t.Fatal("resync did not queue the reopened home")
+			}
+		})
+	}
+}
+
+func unfinishedEpicSplit(t *testing.T, applying bool) (*fixture, draft) {
+	t.Helper()
+	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
+	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
+		t.Fatal(err)
+	}
+	if applying {
+		f.replanStep(actAssessEpicSplit)
+		f.edit(func(st *ghState) { st.FailOn = "POST issues/30/sub_issues" })
+		if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
+			t.Fatalf("expected interrupted attachment, got %v", err)
+		}
+	}
+	return f, d
 }
 
 // Taking over a terminal split must finish the moves and verify attachment

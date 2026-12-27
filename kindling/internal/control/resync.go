@@ -183,7 +183,9 @@ func (s *Kindling) resync(ctx context.Context) {
 			s.log.Error("observe refused filing home", "issue", n, "err", err)
 			// An unreadable home may still be held. Keep its drafts this pass.
 			heldHomes[n] = true
-		case o.unfinishedFiling():
+		// The graph may predate this observation. A home that reopened
+		// in between is live and keeps its filing state.
+		case o.issue.State == "open" || o.unfinishedFiling():
 			protected[n] = true
 			pendingHomes[n] = true
 		}
@@ -301,8 +303,8 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 
-	// A closed home outside the sets above stays live while its own
-	// observation shows unfinished filing, even off the recent PR page.
+	// A home outside the sets above stays live while its own observation
+	// shows unfinished filing, even off the recent PR page.
 	for n := range membership.homes {
 		if live[n] {
 			continue
@@ -320,7 +322,9 @@ func (s *Kindling) resync(ctx context.Context) {
 			releaseComplete = false
 			continue
 		}
-		if o.unfinishedFiling() {
+		// The graph may predate this observation if the home reopened
+		// after the listing.
+		if o.issue.State == "open" || o.unfinishedFiling() {
 			pendingHomes[n] = true
 		}
 	}
