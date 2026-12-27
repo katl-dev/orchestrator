@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
@@ -25,7 +26,8 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		return err
 	}
 	rec := Attempt{Role: config.RolePlanner, Profile: profile, EnvID: env.ID, Started: started}
-	if o.ledger.ceilingRemainder() != nil {
+	ceilingRemainder := o.ledger.ceilingRemainder() != nil
+	if ceilingRemainder {
 		rec.Purpose = purposeCeilingRemainder
 	}
 	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
@@ -43,7 +45,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		switch err := json.Unmarshal(run.result, &result); {
 		case err != nil:
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		case o.ledger.ceilingRemainder() != nil && (result.Status != "plan" || result.ExcludedOutcome != o.replan.Triage.MovedOutcome):
+		case ceilingRemainder && (result.Status != "plan" || !issues.SameOutcome(result.ExcludedOutcome, o.replan.Triage.MovedOutcome)):
 			rec.Outcome, rec.Detail = outcomeFailed, "The replacement plan must exclude the recorded moved outcome."
 		case result.Status == outcomeStopped:
 			problems := validateNeed(rec.Role, result.Need)
@@ -76,6 +78,10 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		return nil
 	}
 	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, ExcludedOutcome: result.ExcludedOutcome}
+	if ceilingRemainder {
+		// Preserve the recorded quote for the scope check in remainderAction.
+		plan.ExcludedOutcome = o.replan.Triage.MovedOutcome
+	}
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
 		if rec.Purpose == purposeCeilingRecovery || rec.Purpose == purposeCeilingRemainder {
 			// A replacement is bounded even if publication is interrupted.

@@ -1074,13 +1074,16 @@ func TestCeilingActionOwnsPath(t *testing.T) {
 }
 
 // Reject re-planning the original scope, giving the source a split credit,
-// or launching the new planner before a successfully completed part.
+// or launching the new planner before a successfully completed part. Also
+// reject a comparison that only trims the planner's echo, or accepts it but
+// stores that echo instead of the recorded outcome.
 func TestCeilingRemainder(t *testing.T) {
 	// A verbatim quote must survive validation even when publication escapes it.
 	const moved = "The parser recognizes `<!--` and `@lease`."
+	const wrapped = "The parser recognizes\n  `<!--` and `@lease`."
 	const published = "The parser recognizes `&lt;!--` and `@\u200blease`."
 	decision := replanDecision(triageSplit, "")
-	decision.MovedOutcome = moved
+	decision.MovedOutcome = wrapped
 	decision.Body = formBody("Read lease files.", moved)
 	f, h := diagnosisFixture(t,
 		`{"action":"scope","reason":"Two independent outcomes","affected_attempts":[]}`,
@@ -1113,9 +1116,12 @@ func TestCeilingRemainder(t *testing.T) {
 		st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 	})
 	f.replanStep(actPlan)
-	briefHas(t, h.specs[2].Brief, []string{"excluded_outcome", moved, "the queue expires leases."}, []string{priorPlanText})
+	briefHas(t, h.specs[2].Brief, []string{"excluded_outcome", wrapped, "the queue expires leases."}, []string{priorPlanText})
 	if next := f.next(); next.kind != actImplement {
 		t.Fatalf("next = %+v, want implementation", next)
+	}
+	if plan := f.document().latestPlan(); plan == nil || plan.ExcludedOutcome != decision.MovedOutcome {
+		t.Fatalf("stored plan = %+v, want exclusion %q", plan, decision.MovedOutcome)
 	}
 	f.edit(func(st *ghState) { st.update(part, func(i *github.Issue) { i.State = "open" }) })
 	f.replanStep(actWait)

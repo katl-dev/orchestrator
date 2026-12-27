@@ -6,6 +6,12 @@ import (
 	"strings"
 )
 
+// SameOutcome compares two quotes using the same normalization that
+// ValidateCeilingSplit applies to the moved outcome.
+func SameOutcome(a, b string) bool {
+	return criterionText(a) == criterionText(b)
+}
+
 // ValidateCeilingSplit checks the transfer of an acceptance criterion from
 // the source body to the first part. Callers supply bodies with controller
 // metadata removed and check the source revision before writing. The triager
