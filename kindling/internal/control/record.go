@@ -49,6 +49,14 @@ const (
 // maxCommentBody is GitHub's limit on the length of a comment body.
 const maxCommentBody = 65536
 
+// spreadMerge pins checked author sites and correction cohorts to the squash
+// so a window can join them to its first-parent observations.
+type spreadMerge struct {
+	Revision  string                           `json:"revision"`
+	Decisions []spread.CheckedDecision         `json:"decisions,omitempty"`
+	Cohorts   map[string][]spread.HeadIdentity `json:"cohorts,omitempty"`
+}
+
 // Closing records moved work and decodes legacy closing markers.
 type Closing struct {
 	// Moved lists the issues that carry the closed issue's requirements. The

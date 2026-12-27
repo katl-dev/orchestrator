@@ -104,6 +104,30 @@ func MatchHead(previous, current Head, translation Translation) map[string]strin
 	return matches
 }
 
+// MatchDecisions pairs a measured account with its recheck. The account keeps
+// group order even when sites are discarded or two groups coalesce.
+func MatchDecisions(previous, current Head) map[string]string {
+	qualifying := func(h Head) map[string]bool {
+		ids := map[string]bool{}
+		for _, item := range h.Identities {
+			if item.Kind == AuthorDecision {
+				ids[item.ID] = true
+			}
+		}
+		return ids
+	}
+	before, after := qualifying(previous), qualifying(current)
+	matches := map[string]string{}
+	for i := range min(len(previous.Decisions), len(current.Decisions)) {
+		oldID := decisionIdentity(previous.Decisions[i].Sites)
+		newID := decisionIdentity(current.Decisions[i].Sites)
+		if before[oldID] && after[newID] {
+			matches[oldID] = newID
+		}
+	}
+	return matches
+}
+
 func (item HeadIdentity) translatedID(from string, translation Translation) string {
 	if item.Kind == AuthorDecision {
 		sites := slices.Clone(item.CheckedSites)
@@ -135,9 +159,10 @@ func MeasureHead(git func(...string) ([]byte, error), base, head string, classif
 }
 
 // SurvivingHead selects previously judged identities even if newer edits push
-// them below the display limit.
-func SurvivingHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool) (Head, error) {
-	return measureHead(git, base, head, classify, settings, selected, nil)
+// them below the display limit. A selected decision exposes all surviving
+// paths for replacing citations when the recheck discards a site.
+func SurvivingHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool, accounts ...DecisionAccount) (Head, error) {
+	return measureHead(git, base, head, classify, settings, selected, accounts)
 }
 
 func measureHead(git func(...string) ([]byte, error), base, head string, classify func(string) Class, settings Settings, selected map[string]bool, accounts []DecisionAccount) (Head, error) {
@@ -161,6 +186,7 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 	}
 	result := Head{Revision: head, Paths: change.paths, RemainingPaths: change.remaining, Structure: change.structure}
 	sitesByID := map[string]map[string]Site{}
+	selectedDecisions := map[string]bool{}
 	for _, account := range accounts {
 		checked, discarded, err := checkDecisions(git, head, classify, change, eligible, account)
 		if err != nil {
@@ -168,6 +194,13 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		}
 		result.Decisions = append(result.Decisions, checked...)
 		result.Discarded = append(result.Discarded, discarded...)
+		if selected != nil {
+			for i, group := range account.Groups {
+				if selected[decisionIdentity(group.Sites)] {
+					selectedDecisions[decisionIdentity(checked[i].Sites)] = true
+				}
+			}
+		}
 		ordered := slices.Clone(checked)
 		slices.SortStableFunc(ordered, func(a, b CheckedDecision) int { return cmp.Compare(a.Decision, b.Decision) })
 		for _, decision := range ordered {
@@ -187,10 +220,11 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 			paths := slices.Sorted(maps.Keys(sites))
 			result.Identities = append(result.Identities, HeadIdentity{ID: id, Kind: AuthorDecision, Decision: decision.Decision, CheckedSites: decision.Sites, Key: headKey(head, paths)})
 			sitesByID[id] = sites
-			if selected == nil || selected[id] {
-				result.Candidates = append(result.Candidates, Candidate{ID: id, Kind: AuthorDecision, Decision: decision.Decision, Paths: paths, FileCount: len(paths)})
-			}
+			result.Candidates = append(result.Candidates, Candidate{ID: id, Kind: AuthorDecision, Decision: decision.Decision, Paths: paths, FileCount: len(paths)})
 		}
+	}
+	if selected != nil {
+		result.Candidates = slices.DeleteFunc(result.Candidates, func(c Candidate) bool { return !selectedDecisions[c.ID] })
 	}
 	groups := map[Edit]map[string]Site{}
 	for _, hunk := range change.hunks {
@@ -244,6 +278,15 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 	admitted := result.Candidates[:0]
 	for _, candidate := range result.Candidates {
 		candidate.Number = len(admitted) + 1
+		if selected != nil && candidate.Kind == AuthorDecision {
+			// Filing chooses replacements for discarded citations from every
+			// surviving path and checks the bounds of the resulting draft.
+			for _, path := range candidate.Paths {
+				candidate.Sites = append(candidate.Sites, sitesByID[candidate.ID][path])
+			}
+			admitted = append(admitted, candidate)
+			continue
+		}
 		// Keep counts and identity first, then edit text, sites and path names.
 		allowance := evidenceAllowance(count)
 		fullEdit, fullPaths := candidate.Edit, candidate.Paths

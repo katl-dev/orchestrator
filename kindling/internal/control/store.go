@@ -25,7 +25,8 @@ const (
 	// Version 5 protects the bound issue ceiling and grant purpose.
 	// Version 6 protects membership registrations and close claims.
 	// Version 7 retires acceptance drafts from interrupted filing registrations.
-	storeVersion          = 7
+	// Version 8 protects the squash's checked decisions and correction cohorts.
+	storeVersion          = 8
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -66,7 +67,8 @@ type issueDocument struct {
 	Filed               map[int]map[string]int         `json:"filed,omitempty"`
 	// SpreadPaths records the original cohort of surviving candidates for
 	// each spread correction, indexed by the same source and key as Filed.
-	SpreadPaths map[int]map[string][]string `json:"spread_paths,omitempty"`
+	SpreadPaths  map[int]map[string][]string `json:"spread_paths,omitempty"`
+	SpreadMerges map[int]spreadMerge         `json:"spread_merges,omitempty"`
 }
 
 // The ledger is append-only. The pending push owns this half-open span and
@@ -272,8 +274,8 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return false, 0, fmt.Errorf("%s: read format: %w", s.path, err)
 	}
-	switch version {
-	case 0:
+	switch {
+	case version == 0:
 		err := s.transact(func(tx *sql.Tx) error {
 			if _, err := tx.Exec(`
 				CREATE TABLE store (id INTEGER PRIMARY KEY CHECK (id = 1), repository TEXT NOT NULL);
@@ -301,7 +303,7 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
-	case 1, 2, 3, 4, 5, 6:
+	case version >= 1 && version < storeVersion:
 		// The document schema needs no rewrite. A repeat sees the current
 		// version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
@@ -314,8 +316,10 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			if _, err := tx.Exec(membershipSchema); err != nil {
 				return err
 			}
-			if err := retireAcceptanceFilings(tx); err != nil {
-				return err
+			if version < 7 {
+				if err := retireAcceptanceFilings(tx); err != nil {
+					return err
+				}
 			}
 			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", storeVersion))
 			return err

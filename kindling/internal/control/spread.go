@@ -20,35 +20,35 @@ import (
 )
 
 func (s *Kindling) spreadBase(o observed) string {
+	if o.pr.Merged {
+		return o.pr.MergeCommitSHA + "^"
+	}
 	if o.pr.Base.Ref != "" {
 		return "origin/" + o.pr.Base.Ref
 	}
 	return s.defaultRef()
 }
 
-func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[string]bool) (spread.Head, error) {
+func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[string]bool, accounts ...spread.DecisionAccount) (spread.Head, error) {
+	head := o.pr.Head.SHA
+	if o.pr.Merged {
+		head = o.pr.MergeCommitSHA
+		if head == "" {
+			return spread.Head{}, fmt.Errorf("merged PR #%d has no merge commit SHA", o.pr.Number)
+		}
+	}
 	cfg := s.config()
 	if len(cfg.Architecture.Code) == 0 && len(cfg.Architecture.Tests) == 0 {
 		return spread.Head{}, nil
 	}
-	base, head := s.spreadBase(o), o.pr.Head.SHA
-	if o.pr.Merged && o.pr.MergeCommitSHA != "" {
-		// A squash's first parent excludes work already on the base.
-		head = o.pr.MergeCommitSHA
-		base = head + "^"
-	}
-	if o.pr.Merged && !s.ws.hasCommit(ctx, head) {
-		if err := s.ws.sync(ctx); err != nil {
-			return spread.Head{}, err
-		}
-	}
+	base := s.spreadBase(o)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	git := s.ws.literalMirrorGit(ctx)
 	if selected != nil {
-		return spread.SurvivingHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, selected)
+		return spread.SurvivingHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, selected, accounts...)
 	}
-	return spread.MeasureHead(git, base, head, cfg.Architecture.Classify, cfg.Spread)
+	return spread.MeasureHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, accounts...)
 }
 
 func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []spread.Evidence, error) {
@@ -260,6 +260,7 @@ type spreadBinding struct {
 	DuplicateKey string
 	Issue        int
 	Paths        []string
+	Cohort       []spread.HeadIdentity
 }
 
 func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplicates []draft) ([]draft, error) {
@@ -269,20 +270,22 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	}
 	byHead := map[string][]spreadJudgment{}
 	var first string
+	author, _ := o.ledger.authorship(o.pr.Head.SHA, config.RoleImplementer, false)
+	recordAccount := o.pr.Merged && author != nil && author.DecisionAccount != nil && len(author.DecisionAccount.Groups) > 0
+	accounts := recordAccount
 	for i, a := range o.ledger.Attempts {
 		if a.PR != o.pr.Number || !a.archJudgment() {
 			continue
 		}
-		// Author decisions are published with the judgment. Filing them
-		// requires a checked account on the squash (#1402).
-		repeated := map[string]bool{}
+		kinds := map[string]spread.CandidateKind{}
 		for _, c := range a.SpreadCandidates {
-			repeated[c.ID] = c.Kind != spread.AuthorDecision
+			kinds[c.ID] = c.Kind
 		}
 		for _, answer := range a.SpreadAnswers {
 			if answer.Decision == "issue" {
 				for _, c := range answer.Candidates {
-					if repeated[c.Candidate] {
+					if kind, known := kinds[c.Candidate]; known {
+						accounts = accounts || kind == spread.AuthorDecision
 						byHead[a.Head] = append(byHead[a.Head], spreadJudgment{i, c.Candidate})
 						if first == "" {
 							first = a.Head
@@ -292,30 +295,92 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 			}
 		}
 	}
-	if first == "" {
+	if first == "" && !recordAccount {
 		return nil, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	measurement := spreadMeasurement{s: s, o: *o, heads: map[string]spread.Head{}}
-	carried, err := measurement.carry(readCtx, byHead, first)
-	if err != nil {
-		return nil, err
+	if o.pr.Merged {
+		if o.pr.MergeCommitSHA == "" {
+			detail, err := s.gh.PR(readCtx, o.pr.Number)
+			if err != nil {
+				return nil, err
+			}
+			if !detail.Merged || detail.MergeCommitSHA == "" {
+				return nil, fmt.Errorf("merged PR #%d has no merge commit SHA", o.pr.Number)
+			}
+			pr := *o.pr
+			pr.MergeCommitSHA = detail.MergeCommitSHA
+			o.pr = &pr
+		}
+		// Fetch the squash before measuring source heads against its parent.
+		if !s.ws.hasCommit(readCtx, o.pr.MergeCommitSHA) {
+			if err := s.ws.sync(readCtx); err != nil {
+				return nil, err
+			}
+			if !s.ws.hasCommit(readCtx, o.pr.MergeCommitSHA) {
+				return nil, fmt.Errorf("merge commit %s for PR #%d is missing after fetch", o.pr.MergeCommitSHA, o.pr.Number)
+			}
+		}
+	}
+	measurement := spreadMeasurement{s: s, o: *o, accounts: accounts, heads: map[string]spread.Head{}}
+	if accounts && first != "" {
+		measurement.translations = map[string]spread.Translation{}
+	}
+	var carried map[spreadJudgment]string
+	if first != "" {
+		var err error
+		carried, err = measurement.carry(readCtx, byHead, first)
+		if err != nil {
+			return nil, err
+		}
 	}
 	selected := map[string]bool{}
-	for _, id := range carried {
-		selected[id] = true
+	for judgment, id := range carried {
+		if judgment.attempt >= 0 {
+			selected[id] = true
+		}
 	}
-	if len(selected) == 0 {
-		return nil, nil
+	var prHead spread.Head
+	var account []spread.DecisionAccount
+	if accounts {
+		var err error
+		prHead, err = measurement.measure(readCtx, o.pr.Head.SHA)
+		if err != nil {
+			return nil, err
+		}
+		account = append(account, spread.DecisionAccount{Revision: prHead.Revision, Groups: prHead.Decisions})
 	}
-	head, err := s.measureSpread(readCtx, *o, selected)
+	head, err := s.measureSpread(readCtx, *o, selected, account...)
 	if err != nil {
 		return nil, err
 	}
-	surviving := map[string]bool{}
+	if o.pr.Merged {
+		o.spreadMerged = &spreadMerge{Revision: head.Revision}
+		for _, group := range head.Decisions {
+			if len(group.Sites) > 0 {
+				o.spreadMerged.Decisions = append(o.spreadMerged.Decisions, group)
+			}
+		}
+		if len(head.Discarded) > 0 {
+			s.log.Info("discarded author decision sites at merge", "pr", o.pr.Number, "sites", head.Discarded)
+		}
+	}
+	evidence := spreadFilingEvidence{
+		atHead: spreadIdentitiesByID(prHead), surviving: spreadIdentitiesByID(head), sites: map[string][]spread.Site{},
+		decisions: spread.MatchDecisions(prHead, head), rewrites: measurement.translations,
+		carried: carried, from: prHead.Revision, to: head.Revision,
+	}
 	for _, c := range head.Candidates {
-		surviving[c.ID] = true
+		if c.Kind == spread.AuthorDecision {
+			evidence.sites[c.ID] = c.Sites
+		}
+	}
+	if len(evidence.decisions) > 0 && evidence.from != evidence.to {
+		evidence.squash, err = spread.ReadTreeTranslation(s.ws.literalMirrorGit(readCtx), evidence.from, evidence.to, cfg.Classify)
+		if err != nil {
+			return nil, err
+		}
 	}
 	corpus := map[int]issues.Text{}
 	for i, duplicate := range duplicates {
@@ -331,14 +396,12 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 				continue
 			}
 			key := spreadKey(answer, o.pr.Number)
-			answer.Candidates = slices.Clone(answer.Candidates)
-			answer.Candidates = slices.DeleteFunc(answer.Candidates, func(c roles.SpreadCitation) bool {
-				return !surviving[carried[spreadJudgment{i, c.Candidate}]]
-			})
-			if len(answer.Candidates) == 0 {
+			citations, candidates, cohort := evidence.correction(a, i, answer.Candidates)
+			if len(citations) == 0 {
 				continue
 			}
-			paths := spreadPaths(answer, a.SpreadCandidates)
+			answer.Candidates = citations
+			binding := spreadBinding{Key: key, Paths: spreadPaths(answer, candidates), Cohort: cohort}
 			if answer.CoveredBy != nil {
 				// Recheck coverage at merge. Closed coverage awaits fresh evidence.
 				issue, problem, err := s.openIssueByNumber(ctx, *answer.CoveredBy)
@@ -346,27 +409,138 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 					return nil, err
 				}
 				if problem == "" && s.trusts(issue.User.Login) && !isEpic(issue) {
-					o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, Issue: *answer.CoveredBy, Paths: paths})
+					binding.Issue = *answer.CoveredBy
+					o.spreadBindings = append(o.spreadBindings, binding)
 				} else if o.pr.Merged {
 					o.spreadUnfiled = append(o.spreadUnfiled, fmt.Sprintf("%s: coverage #%d is no longer admitted open work", key, *answer.CoveredBy))
 				}
 				continue
 			}
-			d, err := spreadDraft(answer, a.SpreadCandidates, o.pr.Number)
+			d, err := spreadDraft(answer, candidates, o.pr.Number)
 			if err != nil {
-				return nil, err
+				if o.pr.Merged {
+					o.spreadUnfiled = append(o.spreadUnfiled, key+": "+err.Error())
+				}
+				continue
 			}
 			// Keep the duplicate finding when its draft covers the same correction.
 			d.Key = key
 			if match, matched := issues.Duplicate(issues.Text{Title: d.Title, Body: d.Body}, corpus, func(int) bool { return true }); matched {
-				o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, DuplicateKey: duplicates[match.Number-1].Key, Paths: paths})
-				continue
+				binding.DuplicateKey = duplicates[match.Number-1].Key
+			} else {
+				drafts = append(drafts, d)
 			}
-			drafts = append(drafts, d)
-			o.spreadBindings = append(o.spreadBindings, spreadBinding{Key: key, Paths: paths})
+			o.spreadBindings = append(o.spreadBindings, binding)
 		}
 	}
 	return drafts, nil
+}
+
+type spreadFilingEvidence struct {
+	atHead, surviving map[string]spread.HeadIdentity
+	sites             map[string][]spread.Site
+	decisions         map[string]string
+	rewrites          map[string]spread.Translation
+	carried           map[spreadJudgment]string
+	squash            spread.Translation
+	from, to          string
+}
+
+func spreadIdentitiesByID(head spread.Head) map[string]spread.HeadIdentity {
+	identities := make(map[string]spread.HeadIdentity, len(head.Identities))
+	for _, identity := range head.Identities {
+		identities[identity.ID] = identity
+	}
+	return identities
+}
+
+func (e spreadFilingEvidence) correction(a Attempt, attempt int, cited []roles.SpreadCitation) ([]roles.SpreadCitation, []spread.Candidate, []spread.HeadIdentity) {
+	var citations []roles.SpreadCitation
+	var candidates []spread.Candidate
+	var cohort []spread.HeadIdentity
+	for _, citation := range cited {
+		id := e.carried[spreadJudgment{attempt, citation.Candidate}]
+		index := slices.IndexFunc(a.SpreadCandidates, func(c spread.Candidate) bool { return c.ID == citation.Candidate })
+		if id == "" || index < 0 {
+			continue
+		}
+		candidate := a.SpreadCandidates[index]
+		survivingID := id
+		if candidate.Kind == spread.AuthorDecision {
+			survivingID = e.decisions[id]
+		}
+		identity, ok := e.surviving[survivingID]
+		if !ok {
+			continue
+		}
+		if candidate.Kind == spread.AuthorDecision {
+			// Membership describes the complete judged cohort, including names
+			// retired at the squash. CheckedSites describes only surviving additions.
+			identity.ID, identity.Decision = candidate.ID, candidate.Decision
+			identity.Key = e.atHead[id].Key
+			if e.from != e.to {
+				identity.Key, _ = e.squash.TranslateKey(identity.Key, e.from)
+			}
+			candidate.Paths = nil
+			for _, name := range identity.Key.Names(e.to) {
+				candidate.Paths = append(candidate.Paths, name.Path)
+			}
+			candidate.Sites = e.decisionSites(a.Head, candidate.Sites, citation.Evidence, e.sites[survivingID])
+			citation.Evidence = nil
+			for i := range candidate.Sites {
+				citation.Evidence = append(citation.Evidence, strconv.Itoa(i+1))
+			}
+		}
+		citations = append(citations, citation)
+		candidates = append(candidates, candidate)
+		cohort = append(cohort, identity)
+	}
+	return citations, candidates, cohort
+}
+
+func (e spreadFilingEvidence) currentPath(revision, path string) string {
+	name := spread.Name{Revision: revision, Path: path}
+	for range len(e.rewrites) {
+		step, ok := e.rewrites[name.Revision]
+		if !ok || name.Revision == e.from || name.State != spread.Live {
+			break
+		}
+		name = step.Follow(name).Name
+	}
+	if e.from != e.to && name.State == spread.Live {
+		name.Revision = e.from
+		name = e.squash.Follow(name).Name
+	}
+	if name.State != spread.Live {
+		return ""
+	}
+	return name.Path
+}
+
+// Keep the cited paths where they still support the correction, then replace
+// lost citations in path order.
+func (e spreadFilingEvidence) decisionSites(revision string, judged []spread.Site, cited []string, checked []spread.Site) []spread.Site {
+	byPath := map[string]spread.Site{}
+	for _, site := range checked {
+		byPath[site.Path] = site
+	}
+	var sites []spread.Site
+	add := func(path string) {
+		if site, ok := byPath[path]; ok && len(sites) < len(cited) {
+			sites = append(sites, site)
+			delete(byPath, path)
+		}
+	}
+	for _, id := range cited {
+		i, err := strconv.Atoi(id)
+		if err == nil && i >= 1 && i <= len(judged) {
+			add(e.currentPath(revision, judged[i-1].Path))
+		}
+	}
+	for _, site := range checked {
+		add(site.Path)
+	}
+	return sites
 }
 
 // Read the author's location before running the configured fix commands.
@@ -398,13 +572,15 @@ func captureDecisionAccount(work string, groups []roles.DecisionGroup) spread.De
 }
 
 // spreadMeasurement keeps one measurement per revision during a judgment
-// walk. The account is needed for observation and omitted during filing.
+// walk. Author accounts are needed for review and when retaining or rechecking
+// author decisions at merge.
 type spreadMeasurement struct {
-	s        *Kindling
-	o        observed
-	accounts bool
-	synced   bool
-	heads    map[string]spread.Head
+	s            *Kindling
+	o            observed
+	accounts     bool
+	synced       bool
+	heads        map[string]spread.Head
+	translations map[string]spread.Translation // optional path continuity for citations
 }
 
 func (m *spreadMeasurement) measure(ctx context.Context, revision string) (spread.Head, error) {
@@ -550,6 +726,9 @@ func (m *spreadMeasurement) carry(ctx context.Context, byHead map[string][]sprea
 					return nil, err
 				}
 				matches = spread.MatchHead(previous, head, translation)
+				if m.translations != nil && previous.Revision != revision {
+					m.translations[previous.Revision] = translation
+				}
 			}
 			for judgment, id := range carried {
 				switch {

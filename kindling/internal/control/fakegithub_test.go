@@ -30,6 +30,7 @@ type ghState struct {
 	Issue            github.Issue
 	PR               *github.PR
 	OtherPRs         []github.PR
+	OmitListMergeSHA bool
 	// PRReviews are the GitHub reviews of the pull request.
 	PRReviews []github.Review
 	PREvents  map[int][]github.IssueEvent
@@ -821,6 +822,9 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			defaultPRHeadRepo(&prs[i])
 			if prs[i].Merged && prs[i].MergedAt == nil {
 				prs[i].MergedAt = new("2026-12-01T00:00:00Z")
+			}
+			if st.OmitListMergeSHA {
+				prs[i].MergeCommitSHA = ""
 			}
 		}
 		out(prs)

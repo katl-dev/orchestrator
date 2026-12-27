@@ -2,11 +2,14 @@ package control
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -78,7 +81,7 @@ func spreadIssue(c spread.Candidate) roles.SpreadAnswer {
 }
 
 // Unlike role additions must trigger a single judgment even with an empty
-// scout. Author corrections are published without filing at merge.
+// scout. Its supported correction files at merge.
 func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 	f, h, head, files := authorSpreadFixture(t, 1)
 	group := append(threeDecisionFiles(), roles.DecisionSite{Path: "d.go", Line: 3})
@@ -107,21 +110,28 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 		t.Fatalf("discarded site was not reported: %+v", last.SpreadDiscarded)
 	}
 	squashSpreadHead(t, f)
-	if len(f.created()) != 0 {
-		t.Fatalf("filed unchecked author decision: %+v", f.created())
+	if len(f.created()) != 1 {
+		t.Fatalf("expected one supported correction: %+v", f.created())
 	}
 }
 
 func squashSpreadHead(t *testing.T, f *fixture) {
 	t.Helper()
+	squashSpreadTree(t, f, func() {})
+	f.must()
+	f.must()
+}
+
+func squashSpreadTree(t *testing.T, f *fixture, editTree func()) string {
+	t.Helper()
 	f.repo.run(f.repo.origin, "merge", "--squash", decisionBranch)
+	editTree()
 	f.repo.run(f.repo.origin, "commit", "-m", "squash")
 	merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
 	f.edit(func(st *ghState) {
 		st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
 	})
-	f.must()
-	f.must()
+	return merged
 }
 
 // Five repeated edits and an equally wide author group share the same cap,
@@ -165,7 +175,8 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	f, h, a, files := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
 	c := o.spreadHead.Candidates[0]
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
+	answer := spreadIssue(c)
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
 	f.repo.commit("main", map[string]string{"unrelated.txt": "advance base\n"}, "new base")
 	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
 	f.repo.run(f.repo.origin, "rebase", "main")
@@ -196,10 +207,206 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	if err != nil || len(spread.MatchHead(o.spreadHead, got, translation)) != 0 {
 		t.Fatalf("fixture must defeat endpoint matching: %v", err)
 	}
+	squashSpreadHead(t, f)
+	key := spreadKey(answer, 70)
+	doc, created := f.document(), f.created()
+	if len(created) != 1 || doc.Filed[70][key] != created[0].Number || !strings.Contains(created[0].Body, `"renamed.go":4`) {
+		t.Fatalf("renamed correction under original key %s: filed %v, created %+v", key, doc.Filed, created)
+	}
+	merged := doc.SpreadMerges[70]
+	cohort := merged.Cohorts[key]
+	if len(cohort) != 1 || cohort[0].ID != c.ID || len(cohort[0].Key.Names(merged.Revision)) != 3 {
+		t.Fatalf("cohort under original key = %+v", cohort)
+	}
+}
+
+// Reject checking the PR head in place of the squash, requiring an unchanged
+// identity, or storing a correction's surviving sites as its whole cohort.
+func TestDecisionSpreadRechecksSquash(t *testing.T) {
+	for _, filesBefore := range []int{3, 4} {
+		t.Run(fmt.Sprint(filesBefore), func(t *testing.T) {
+			f, h, _, files := authorSpreadFixture(t, 100)
+			if filesBefore == 4 {
+				files["d.go"] += "func listNewRole() {}\n"
+				head := f.repo.commit(decisionBranch, files, "add a fourth decision site")
+				sites := append(threeDecisionFiles(), roles.DecisionSite{Path: "d.go", Line: 4})
+				recordSpreadHead(f, decisionDelivery(head, files, sites...))
+			}
+			o := spreadObserve(t, f)
+			c := o.spreadHead.Candidates[0]
+			answer := spreadIssue(c)
+			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
+			merge := squashSpreadTree(t, f, func() {
+				if filesBefore == 4 {
+					f.repo.run(f.repo.origin, "rm", "-f", "a.go")
+				} else {
+					f.repo.run(f.repo.origin, "restore", "--source=HEAD", "--staged", "--worktree", "a.go")
+				}
+			})
+			// The merge's parent must work even when the original base ref is gone.
+			f.edit(func(st *ghState) { st.PR.Base.Ref = "removed-base" })
+			if filesBefore == 4 {
+				// Lose the first closure attempt after recording the filing, so
+				// the reopened store must resume while the source is still open.
+				f.edit(func(st *ghState) { st.FailOn = "close issues/7" })
+				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" {
+					t.Fatalf("closing failure did not leave the issue open: %v", err)
+				}
+			} else {
+				f.must()
+			}
+			doc, created := f.document(), f.created()
+			record := doc.SpreadMerges[70]
+			if record.Revision != merge || len(record.Decisions) != 1 || len(record.Decisions[0].Sites) != filesBefore-1 ||
+				record.Decisions[0].Sites[0].Path != "b.go" {
+				t.Fatalf("squash record = %+v, want %d surviving sites", record, filesBefore-1)
+			}
+			key := spreadKey(answer, 70)
+			cohort := record.Cohorts[key]
+			if filesBefore == 3 {
+				if len(created) != 0 || len(record.Cohorts) != 0 || doc.Filed[70][key] != 0 {
+					t.Fatalf("below-floor correction filed: %v, created %+v", doc.Filed, created)
+				}
+				return
+			}
+			if len(created) != 1 || doc.Filed[70][key] != created[0].Number || len(cohort) != 1 {
+				t.Fatalf("supported correction at %s: %+v, created %+v", key, doc.Filed, created)
+			}
+			entry := cohort[0]
+			names := entry.Key.Names(merge)
+			if entry.ID != c.ID || entry.Kind != spread.AuthorDecision || entry.Decision != c.Decision ||
+				len(names) != 4 || names[0].Path != "a.go" || names[0].State != spread.Retired ||
+				!reflect.DeepEqual(entry.CheckedSites, record.Decisions[0].Sites) {
+				t.Fatalf("cohort = %+v, names = %+v", entry, names)
+			}
+			body := created[0].Body
+			if strings.Contains(body, `"a.go":`) || !strings.Contains(body, `"b.go":4`) ||
+				!strings.Contains(body, `"c.go":4`) || strings.Contains(body, `"d.go":`) {
+				t.Fatalf("expected surviving citation and one replacement, got %s", body)
+			}
+			f.reopenStore()
+			if got := f.document().SpreadMerges[70]; !reflect.DeepEqual(got, record) {
+				t.Fatalf("persisted record = %+v, want %+v", got, record)
+			}
+			f.must()
+			if got := f.document().SpreadMerges[70]; !reflect.DeepEqual(got, record) || len(f.created()) != 1 || f.state().Issue.State != "closed" {
+				t.Fatalf("after reopening: record %+v, created %+v", got, f.created())
+			}
+		})
+	}
+}
+
+// A missing list SHA needs a detail read. If neither has it, rechecking at
+// the source head would claim support before the squash can be inspected.
+func TestDecisionSpreadWaitsForSquashSHA(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		t.Run(fmt.Sprintf("detail available %t", available), func(t *testing.T) {
+			f, h, _, _ := authorSpreadFixture(t, 100)
+			o := spreadObserve(t, f)
+			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.spreadHead.Candidates[0])})
+			merge := squashSpreadTree(t, f, func() {})
+			f.edit(func(st *ghState) {
+				st.OmitListMergeSHA = true
+				if !available {
+					st.PR.MergeCommitSHA = ""
+				}
+			})
+			if !available {
+				if err := f.reconcile(); err == nil || !strings.Contains(err.Error(), "has no merge commit SHA") {
+					t.Fatalf("reconcile without merge SHA = %v", err)
+				}
+				if f.state().Issue.State != "open" || len(f.created()) != 0 || len(f.document().SpreadMerges) != 0 {
+					t.Fatal("missing merge SHA allowed filing, recording or closure")
+				}
+				f.edit(func(st *ghState) { st.PR.MergeCommitSHA = merge })
+			}
+			f.must()
+			f.must()
+			if got := f.document().SpreadMerges[70].Revision; got != merge || len(f.created()) != 1 || f.state().Issue.State != "closed" {
+				t.Fatalf("expected one filing using squash %s, got revision %s and %+v", merge, got, f.created())
+			}
+		})
+	}
+}
+
+// Ordinary author drafts have no squash evidence to read, even with spread
+// enabled and an unavailable PR detail.
+func TestFollowUpFilesWithoutSquashSHA(t *testing.T) {
+	f := mergedWithAuthorFollowUp(t)
+	f.configure(func(c *config.Config) { c.Architecture.Code = []string{"**/*.go"} })
+	f.edit(func(st *ghState) { st.FailOn = "GET pulls/70" })
+	f.must()
+	if f.state().FailOn == "" || len(f.created()) != 1 || len(f.document().SpreadMerges) != 0 {
+		t.Fatalf("ordinary follow-up used the squash read or failed to file: %+v", f.created())
+	}
+}
+
+// A valid judged correction can grow past its body cap after a rename. It
+// must be reported as unfiled without preventing the issue from closing.
+func TestDecisionSpreadOversizedSquashEvidence(t *testing.T) {
+	f, h, _, _ := authorSpreadFixture(t, 100)
+	o := spreadObserve(t, f)
+	answer := spreadIssue(o.spreadHead.Candidates[0])
+	d, err := spreadDraft(answer, o.spreadHead.Candidates, 70)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.NextEdit += strings.Repeat("x", field.ProseCap-len(d.Body)-100)
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
+	merge := squashSpreadTree(t, f, func() {
+		f.repo.run(f.repo.origin, "mv", "a.go", strings.Repeat("a", 200)+".go")
+	})
+	f.must()
+	doc := f.document()
+	key := spreadKey(answer, 70)
+	if f.state().Issue.State != "closed" || len(f.created()) != 0 || doc.Filed[70][key] != 0 ||
+		len(f.commentsOn(7, key+": rendered correction exceeds")) != 1 || doc.SpreadMerges[70].Revision != merge {
+		t.Fatalf("oversized correction blocked closure or was filed: %+v", f.created())
+	}
+}
+
+// A leave still supplies window context. Coverage binds the complete cohort
+// to the existing issue and creates no correction issue.
+func TestDecisionSpreadKeepsUnfiledSitesAndBindsCoverage(t *testing.T) {
+	for _, decision := range []string{"leave", "issue"} {
+		t.Run(decision, func(t *testing.T) {
+			f, h, _, _ := authorSpreadFixture(t, 100)
+			if decision == "issue" {
+				f.add(github.Issue{Number: 91, Title: "Extend role registration and dispatch", Body: "a.go b.go c.go\n\n**Done when:** Roles share one registry."})
+			}
+			o := spreadObserve(t, f)
+			c := o.spreadHead.Candidates[0]
+			answer := answerSpread(c, decision)
+			if decision == "issue" {
+				_, matches, err := f.s.spreadBrief(t.Context(), o)
+				if err != nil || !matches[0].Matches[91] {
+					t.Fatalf("missing offered coverage: %v, %v", matches, err)
+				}
+				answer.CoveredBy = new(91)
+			}
+			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
+			squashSpreadHead(t, f)
+			doc := f.document()
+			record := doc.SpreadMerges[70]
+			if len(f.created()) != 0 || len(record.Decisions) != 1 || len(record.Decisions[0].Sites) != 3 {
+				t.Fatalf("merge context %+v, created %+v", record, f.created())
+			}
+			key := spreadKey(answer, 70)
+			cohort := record.Cohorts[key]
+			if decision == "leave" && (len(cohort) != 0 || doc.Filed[70][key] != 0) {
+				t.Fatalf("leave recorded as correction: %+v", cohort)
+			}
+			if decision == "issue" && (doc.Filed[70][key] != 91 || len(cohort) != 1 ||
+				len(cohort[0].CheckedSites) != 3 || len(cohort[0].Key.Names(record.Revision)) != 3) {
+				t.Fatalf("coverage missing binding or cohort: %v, %+v", doc.Filed, cohort)
+			}
+		})
+	}
 }
 
 // A maintainer push has no delivery row. Rebasing it must still carry the
-// earlier judgment and file its surviving correction once at merge.
+// earlier judgment, file its surviving correction once and retain the
+// repeated edit's squash identity.
 func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, _, _ := spreadFixture(t, h, false, 100)
@@ -223,8 +430,16 @@ func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 		t.Errorf("rebasing an unrecorded push reopened its judgment: %+v", got.Candidates)
 	}
 	squashSpreadHead(t, f)
-	if len(f.created()) != 1 || f.document().Filed[70][spreadKey(a, 70)] != f.created()[0].Number {
+	doc, key := f.document(), spreadKey(a, 70)
+	if len(f.created()) != 1 || doc.Filed[70][key] != f.created()[0].Number {
 		t.Fatalf("expected one filing from the original judgment: %+v", f.created())
+	}
+	merged := doc.SpreadMerges[70]
+	cohort := merged.Cohorts[key]
+	if merged.Revision != f.state().PR.MergeCommitSHA || len(merged.Decisions) != 0 ||
+		len(cohort) != 1 || cohort[0].Kind != spread.RepeatedEdit || cohort[0].ID != c.ID ||
+		cohort[0].Edit != c.Edit || len(cohort[0].Key.Names(merged.Revision)) != c.FileCount {
+		t.Fatalf("expected the squash's repeated-edit identity: %+v", merged)
 	}
 }
 
@@ -384,5 +599,14 @@ func TestRepeatedSpreadFilesAfterRename(t *testing.T) {
 	key := spreadKey(a, 70)
 	if paths := f.document().SpreadPaths[70][key]; !slices.Contains(paths, "a.go") {
 		t.Fatalf("judged paths = %v", paths)
+	}
+	merge := f.document().SpreadMerges[70]
+	cohort := merge.Cohorts[key]
+	if len(cohort) != 1 || cohort[0].Kind != spread.RepeatedEdit {
+		t.Fatalf("repeated-edit cohort = %+v", cohort)
+	}
+	names := cohort[0].Key.Names(merge.Revision)
+	if len(names) != 4 || !slices.ContainsFunc(names, func(n spread.Name) bool { return n.Path == "renamed.go" }) {
+		t.Fatalf("squash membership = %+v", names)
 	}
 }

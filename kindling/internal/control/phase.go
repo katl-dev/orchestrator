@@ -96,6 +96,7 @@ type observed struct {
 	rerunLines            int // minimum PR size for reruns after an earlier judgment
 	prLines               int // additions and deletions against the default branch's merge base
 	spreadHead            spread.Head
+	spreadMerged          *spreadMerge
 	spreadBindings        []spreadBinding
 	spreadUnfiled         []string
 	archFollowUps         []draft
