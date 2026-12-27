@@ -159,3 +159,8 @@ Set `need.kind` to `split` and fill the fields below.
 - `issue` is `0`. Use `[]` for `tools` and `""` for `suggest`, `category` and `do`.
 
 Kindling closes the issue on verified evidence without a human reading it first. A result with unverifiable references or an open pull request goes to triage.
+
+For a ceiling remainder plan, return the exact moved outcome supplied in the
+brief in `excluded_outcome` and describe the completed part's work as out of
+scope in the plan. Plan the rewritten issue from the default branch. Set
+`excluded_outcome` to null for every other request.

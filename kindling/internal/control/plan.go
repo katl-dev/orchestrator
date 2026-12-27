@@ -25,6 +25,9 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		return err
 	}
 	rec := Attempt{Role: config.RolePlanner, Profile: profile, EnvID: env.ID, Started: started}
+	if o.ledger.ceilingRemainder() != nil {
+		rec.Purpose = purposeCeilingRemainder
+	}
 	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
 	if err != nil {
 		return err
@@ -40,6 +43,8 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		switch err := json.Unmarshal(run.result, &result); {
 		case err != nil:
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		case o.ledger.ceilingRemainder() != nil && (result.Status != "plan" || result.ExcludedOutcome != o.replan.Triage.MovedOutcome):
+			rec.Outcome, rec.Detail = outcomeFailed, "The replacement plan must exclude the recorded moved outcome."
 		case result.Status == outcomeStopped:
 			problems := validateNeed(rec.Role, result.Need)
 			if len(problems) == 0 {
@@ -62,7 +67,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err := s.repairResult(ctx, n, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
 		return s.recordRepairError(ctx, n, rec, err)
 	}
-	if rec.Outcome != outcomeDone || rec.Purpose != purposeCeilingRecovery {
+	if rec.Outcome != outcomeDone || rec.Purpose != purposeCeilingRecovery && rec.Purpose != purposeCeilingRemainder {
 		if err := s.appendAttempt(ctx, n, rec); err != nil {
 			return err
 		}
@@ -70,9 +75,9 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if rec.Outcome != outcomeDone {
 		return nil
 	}
-	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan}
+	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, ExcludedOutcome: result.ExcludedOutcome}
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
-		if rec.Purpose == purposeCeilingRecovery {
+		if rec.Purpose == purposeCeilingRecovery || rec.Purpose == purposeCeilingRemainder {
 			// A replacement is bounded even if publication is interrupted.
 			d.completeAttempt(n, rec)
 		}
