@@ -9,7 +9,10 @@ type DecisionGroup struct {
 
 // DecisionSite cites an added line, including a replacement. The result
 // validator checks its shape. Whether it survived delivery is checked separately.
-type DecisionSite struct {
+type DecisionSite = Location
+
+// Location is the wire form of a repository-relative, one-based citation.
+type Location struct {
 	Path string `json:"path"`
 	Line int    `json:"line"`
 }

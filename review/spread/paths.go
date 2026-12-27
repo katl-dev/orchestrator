@@ -9,16 +9,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
+	"github.com/katl-dev/orchestrator/review/pathclass"
 )
 
 // Class is a mutually exclusive path class.
-type Class string
+type Class = pathclass.Class
 
 const (
-	Other Class = "other"
-	Code  Class = "code"
-	Tests Class = "tests"
-	Docs  Class = "documentation"
+	Other = pathclass.Other
+	Code  = pathclass.Code
+	Tests = pathclass.Tests
+	Docs  = pathclass.Docs
 )
 
 // Classify resolves overlapping membership in the configured path groups.

@@ -402,7 +402,11 @@ func resultLocation(path string, number json.Number) (field.Location, error) {
 	if err != nil {
 		return field.Location{}, fmt.Errorf("line is out of range")
 	}
-	return field.NewLocation(path, n, func(string) (int, bool) { return math.MaxInt, true })
+	return uncheckedLocation(path, n)
+}
+
+func uncheckedLocation(path string, line int) (field.Location, error) {
+	return field.NewLocation(path, line, func(string) (int, bool) { return math.MaxInt, true })
 }
 
 func locationProblem(location field.Location, headLine func(string, int) (string, bool)) string {
@@ -462,15 +466,23 @@ func plannerPathProblems(doc document) []Problem {
 		if !ok {
 			continue
 		}
-		switch {
-		case !fs.ValidPath(path) || path == "." || strings.TrimSpace(path) == "" || strings.ContainsAny(path, `\*?[]`):
-			problems = append(problems, Problem{fmt.Sprintf("paths[%d]", i), "must be a nonblank, clean repository-relative file path without backslashes or glob characters"})
+		switch message := plannedPathProblem(path); {
+		case message != "":
+			problems = append(problems, Problem{fmt.Sprintf("paths[%d]", i), message})
 		case seen[path]:
 			problems = append(problems, Problem{fmt.Sprintf("paths[%d]", i), "must not repeat an earlier path"})
 		}
 		seen[path] = true
 	}
 	return problems
+}
+
+// plannedPathProblem checks the spelling of a file name already checked as a Line.
+func plannedPathProblem(path string) string {
+	if !fs.ValidPath(path) || path == "." || strings.TrimSpace(path) == "" || strings.ContainsAny(path, `\*?[]`) {
+		return "must be a nonblank, clean repository-relative file path without backslashes or glob characters"
+	}
+	return ""
 }
 
 // implementerProblems checks decisions, the journey and each follow-up's
