@@ -241,7 +241,7 @@ A reviewer's follow-ups have no cap ([delivery.md](delivery.md#review-convergenc
 
 Found work is filed through intake ([issues.md](issues.md#filing-an-issue)) and gets, without a model call of its own:
 
-- **a priority**, from a Choice in the result of the role that drafted it, over the configured priorities without the top one, or `priority.found_work` where the result has none ([target-repository.md](target-repository.md#intake-and-queue-data)). A consolidation takes its priority from its Risk ([delivery.md](delivery.md#what-code-does-with-it)). A [spread correction](delivery.md#what-the-reviewer-decides) takes `priority.found_work` and counts against the same filing and admission bounds. Only the maintainer gives the top priority, apart from what admission after a cut makes a release blocker.
+- **a priority**, from a Choice in the result of the role that drafted it, over the configured priorities without the top one, or `priority.found_work` where the result has none ([target-repository.md](target-repository.md#intake-and-queue-data)). Code assigns top priority to an outstanding ownership repair ([delivery.md](delivery.md#what-code-does-with-it)). A [spread correction](delivery.md#what-the-reviewer-decides) takes `priority.found_work` and counts against the same filing and admission bounds. Otherwise only the maintainer and admission as a release blocker after the cut give found work top priority.
 - **a lane**, copied from the issue or pull request it came from, as its area labels are ([issues.md](issues.md#labels)).
 
 The scheduled Groomer may later change the priority or lane of an issue the App filed, never to the top priority and never a priority the maintainer set ([issues.md](issues.md#priority)).
