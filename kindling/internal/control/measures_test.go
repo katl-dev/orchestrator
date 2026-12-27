@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // A resumed fix spends rounds and can pass its first check without starting
@@ -158,8 +159,9 @@ func TestSpreadHistoryWindow(t *testing.T) {
 
 // Reject process-local cost totals, attributing an older merge's attempts
 // again, letting a foreign or deleted head repository claim an issue's costs
-// or merge boundary, dropping its PR number, treating zero-priced usage as
-// missing, or treating unpriced work as zero.
+// or merge boundary, dropping its PR number, admitting a decision account for
+// another revision, treating zero-priced usage as missing, or treating unpriced
+// work as zero.
 func TestSpreadMergeCostsFromStore(t *testing.T) {
 	dir := t.TempDir()
 	store := newIssueStore(dir)
@@ -191,6 +193,17 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	zero.Usage = []modelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
 	if err := store.edit(7, func(d *issueDocument) {
 		d.Ledger.Attempts = []Attempt{old, prepare, author, failed, unknown, later, row(3, roleKindling, 0)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checked := []spread.CheckedDecision{{Decision: "Choose a route", Sites: []spread.CheckedSite{
+		{DecisionSite: roles.DecisionSite{Path: "route.go", Line: 5}, Digest: "checked"},
+	}}}
+	if err := store.edit(7, func(d *issueDocument) {
+		d.SpreadMerges = map[int]spreadMerge{
+			11: {Revision: "second", Decisions: checked},
+			13: {Revision: "stale", Decisions: checked},
+		}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +251,10 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	third := changes[2].Cost
 	if third.Dollars != nil || third.Attempts == nil || *third.Attempts != 1 || third.FixRounds != nil || third.InexactAttempts != 1 {
 		t.Fatalf("unknown spend or legacy rounds treated as observed: %+v", third)
+	}
+	if len(changes[0].Decisions) != 1 || len(changes[0].Decisions[0].Sites) != 1 ||
+		changes[0].Decisions[0].Sites[0] != checked[0].Sites[0] || len(changes[2].Decisions) != 0 {
+		t.Fatalf("merge decision accounts = %+v and %+v", changes[0].Decisions, changes[2].Decisions)
 	}
 	if changes[3].Cost.Dollars == nil || *changes[3].Cost.Dollars != 0 {
 		t.Fatalf("known zero lost: %+v", changes[3])

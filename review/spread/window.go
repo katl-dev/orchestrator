@@ -29,6 +29,7 @@ type Change struct {
 	Structure      Structure
 	TestEdits      []string
 	Gains          []string
+	Decisions      []CheckedDecision // verified at Commit, used only as evidence
 	// Endpoint inventories are populated on the first and last steps.
 	CodeBefore, CodeAfter map[string][]string
 	Cost                  Cost
@@ -117,6 +118,11 @@ func nonblankEdits(h *residualHunk) (added, deleted int) {
 	return
 }
 
+func gainingHunk(h *residualHunk) bool {
+	added, deleted := nonblankEdits(h)
+	return added > deleted
+}
+
 func gainingFiles(hunks []*residualHunk, classify func(string) Class) []string {
 	gains := map[string]bool{}
 	for _, h := range hunks {
@@ -124,8 +130,7 @@ func gainingFiles(hunks []*residualHunk, classify func(string) Class) []string {
 		if h.New.Path == "" || class != Code && class != Tests {
 			continue
 		}
-		added, deleted := nonblankEdits(h)
-		if added > deleted {
+		if gainingHunk(h) {
 			gains[h.New.Path] = true
 		}
 	}
@@ -473,22 +478,25 @@ func (w Window) evidencePaths(key Key, index int) []string {
 	paths := map[string]bool{}
 	names := key.Names(w.End)
 	for _, p := range change.remainingPaths() {
-		name := Name{Path: p.Path, Revision: w.End}
-		revision := change.Commit
-		if w.observations != nil {
-			observation := w.observations[index][p.Path]
-			name, revision = observation.name, observation.revision
-		}
+		observation := w.fileAt(index, p.Path)
+		name := observation.name
 		if key.Measure == Wide && (key.Class == Total || key.Class == p.Class) || slices.Contains(names, name) {
 			paths[p.Path] = true
 		} else if key.Unit && p.Class == Code {
 			// Earlier unit activity stays at the directory of the edit,
 			// except when the whole directory moved.
-			unit := w.unitName(p.Path, revision)
+			unit := w.unitName(p.Path, observation.revision)
 			if slices.Contains(names, unit) {
 				paths[p.Path] = true
 			}
 		}
 	}
 	return slices.Sorted(maps.Keys(paths))
+}
+
+func (w Window) fileAt(index int, path string) fileObservation {
+	if w.observations != nil {
+		return w.observations[index][path]
+	}
+	return fileObservation{Name{Path: path, Revision: w.End}, w.Changes[index].Commit}
 }

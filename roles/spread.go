@@ -19,6 +19,15 @@ type SpreadCitation struct {
 	Evidence  []string `json:"evidence"`
 }
 
+// SpreadEvidenceSite is the trusted context for a window path citation.
+// Path is the spelling at Commit. File is its identity at the window end.
+type SpreadEvidenceSite struct {
+	Commit string
+	Path   string
+	File   string
+	Side   string
+}
+
 type SpreadCorrection struct {
 	Title          string `json:"title"`
 	Kind           string `json:"kind"`

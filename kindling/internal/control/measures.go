@@ -104,7 +104,11 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo str
 		}
 	}
 	merges := measures.MergesByIssue(mergedPRs)
-	ledgers := map[int]Ledger{}
+	type historyAttribution struct {
+		ledger Ledger
+		merges map[int]spreadMerge
+	}
+	byIssue := map[int]historyAttribution{}
 	for i := range changes {
 		change := &changes[i]
 		m, ok := byCommit[change.Commit]
@@ -115,16 +119,19 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo str
 		if m.issue == 0 {
 			continue
 		}
-		ledger, ok := ledgers[m.issue]
+		attribution, ok := byIssue[m.issue]
 		if !ok {
 			doc, err := store.load(m.issue)
 			if err != nil {
 				return err
 			}
-			ledger = doc.Ledger
-			ledgers[m.issue] = ledger
+			attribution = historyAttribution{ledger: doc.Ledger, merges: doc.SpreadMerges}
+			byIssue[m.issue] = attribution
 		}
-		change.Cost = mergeCost(ledger, func(started time.Time) bool {
+		if record := attribution.merges[change.PR]; record.Revision == change.Commit {
+			change.Decisions = record.Decisions
+		}
+		change.Cost = mergeCost(attribution.ledger, func(started time.Time) bool {
 			pr, ok := measures.MergeFor(started, merges[m.issue])
 			return ok && pr.Number == m.pr.Number
 		})

@@ -8,12 +8,15 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-// Evidence maps citation IDs to distinct supporting paths (head) or commits
-// (window). Matches names the admitted open issues offered for this candidate.
+// Evidence maps citation IDs to paths on a head or commits in a window.
+// WindowSites holds the more specific path citations for a window. Matches
+// names the admitted open issues offered for this candidate.
 type Evidence struct {
-	ID      string
-	Sites   map[string]string
-	Matches map[int]bool
+	ID          string
+	Sites       map[string]string
+	Matches     map[int]bool
+	Measure     Measure                             `json:",omitempty"`
+	WindowSites map[string]roles.SpreadEvidenceSite `json:",omitempty"`
 }
 
 // ValidateAnswers checks the full judgment against the evidence actually
@@ -55,16 +58,24 @@ func ValidateAnswers(candidates []Evidence, answers []roles.SpreadAnswer, render
 				bad("cite one to five evidence identifiers per candidate")
 			}
 			ids, sites := map[string]bool{}, map[string]bool{}
+			var paths []roles.SpreadEvidenceSite
 			for _, id := range citation.Evidence {
 				site, ok := c.Sites[id]
-				if !ok || ids[id] {
+				path, pathOK := c.WindowSites[id]
+				if (!ok && !pathOK) || ids[id] {
 					bad("unknown or repeated evidence " + id)
 					continue
 				}
+				if pathOK {
+					site = path.Commit
+					paths = append(paths, path)
+				}
 				ids[id], sites[site] = true, true
 			}
-			if a.Decision == "issue" && len(sites) < 2 {
-				bad("issue requires evidence from two distinct sites per candidate")
+			if a.Decision == "issue" {
+				if problem := issueEvidence(c.Measure, len(sites), paths); problem != "" {
+					bad(problem)
+				}
 			}
 			if a.CoveredBy != nil && !c.Matches[*a.CoveredBy] {
 				bad("covered_by must be an offered open match for each candidate")
@@ -116,4 +127,40 @@ func ValidateAnswers(candidates []Evidence, answers []roles.SpreadAnswer, render
 		}
 	}
 	return problems
+}
+
+func issueEvidence(measure Measure, sites int, paths []roles.SpreadEvidenceSite) string {
+	files := map[string]bool{}
+	byCommit := map[string]map[string]bool{}
+	sides := map[string]bool{}
+	for _, p := range paths {
+		if byCommit[p.Commit] == nil {
+			byCommit[p.Commit] = map[string]bool{}
+		}
+		files[p.File], byCommit[p.Commit][p.File], sides[p.Side] = true, true, true
+	}
+	switch measure {
+	case GainSet:
+		complete := 0
+		for _, files := range byCommit {
+			if len(files) >= 2 {
+				complete++
+			}
+		}
+		if complete < 2 || complete != sites {
+			return "gain-set issue requires two cited files in each of at least two changes per candidate"
+		}
+	case UnitShare, UnitGrowth, SeparateGroups, CoupledUnits:
+		if len(byCommit) < 2 || len(files) < 2 {
+			return "unit issue requires path evidence from two distinct changes and two distinct files per candidate"
+		}
+		if (measure == SeparateGroups || measure == CoupledUnits) && (!sides[firstSide] || !sides[secondSide]) {
+			return "unit issue requires cited files from both sides per candidate"
+		}
+	default:
+		if sites < 2 {
+			return "issue requires evidence from two distinct sites per candidate"
+		}
+	}
+	return ""
 }
