@@ -126,8 +126,8 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 		return Config{}, err
 	}
 	worldHold, err := time.ParseDuration(rawWorldHold)
-	if err != nil || worldHold <= 0 {
-		return Config{}, fmt.Errorf("--world-hold (or SETER_WORLD_HOLD) must be a positive Go duration, got %q", rawWorldHold)
+	if err != nil || worldHold < time.Millisecond {
+		return Config{}, fmt.Errorf("--world-hold (or SETER_WORLD_HOLD) must be a Go duration of at least 1ms, got %q", rawWorldHold)
 	}
 	cfg.worldHold = worldHold
 	if raw, ok := lookup("SETER_FIXES"); ok {
