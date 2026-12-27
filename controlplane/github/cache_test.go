@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -149,6 +150,96 @@ func TestKnownIssueUsesInvalidationAndResync(t *testing.T) {
 	if issue, err := cache.KnownIssue(ctx, 7); err != nil || issue.State != "OPEN" || api.calls != 3 {
 		t.Fatalf("reopened lookup returned %q after %d requests, error %v", issue.State, api.calls, err)
 	}
+}
+
+// A full scan must neither evict a merged snapshot nor keep an absent OPEN one.
+func TestFullResyncRetainsMergedPR(t *testing.T) {
+	now := time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC)
+	prs := []graphPR{
+		{Number: 5, State: "MERGED", Merged: true, UpdatedAt: now},
+		{Number: 6, State: "OPEN", UpdatedAt: now.Add(-time.Minute)},
+	}
+	cache, individualReads := fakePRResync(t, &prs)
+	ctx := t.Context()
+	if err := cache.resync(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	prs[1].State, prs[1].UpdatedAt = "CLOSED", now.Add(time.Minute)
+	if err := cache.resync(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if pr, err := cache.PR(ctx, 5); err != nil || !pr.Merged || *individualReads != 0 {
+		t.Fatalf("merged PR = %+v after %d individual reads, want a cached merge, error = %v", pr, *individualReads, err)
+	}
+	if pr, err := cache.PR(ctx, 6); err != nil || pr.State != "CLOSED" || *individualReads != 1 {
+		t.Fatalf("closed PR = %+v after %d individual reads, want one read for closure, error = %v", pr, *individualReads, err)
+	}
+}
+
+// A full scan must not advance the watermark past a merged PR's unseen label.
+func TestFullResyncLeavesMergedPRUpdateForIncrementalPass(t *testing.T) {
+	now := time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC)
+	prs := []graphPR{{Number: 5, State: "MERGED", Merged: true, UpdatedAt: now}}
+	cache, individualReads := fakePRResync(t, &prs)
+	ctx := t.Context()
+	if err := cache.resync(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	prs = []graphPR{
+		{Number: 6, State: "OPEN", UpdatedAt: now.Add(2 * time.Minute)},
+		{
+			Number: 5, State: "MERGED", Merged: true, UpdatedAt: now.Add(time.Minute),
+			Labels: connection[graphLabel]{Nodes: []graphLabel{{Name: "user-facing"}}},
+		},
+	}
+	if err := cache.resync(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.resync(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if pr, err := cache.PR(ctx, 5); err != nil || !slices.Equal(pr.Labels, []string{"user-facing"}) || *individualReads != 0 {
+		t.Fatalf("merged PR labels = %v after %d individual reads, want a cached user-facing label, error = %v", pr.Labels, *individualReads, err)
+	}
+}
+
+func fakePRResync(t *testing.T, prs *[]graphPR) (*Cache, *int) {
+	t.Helper()
+	var individualReads int
+	transport := fakeGitHubTransport(func(w http.ResponseWriter, req *http.Request) {
+		var query fakeQuery
+		if err := json.NewDecoder(req.Body).Decode(&query); err != nil {
+			t.Fatalf("decode GraphQL request: %v", err)
+		}
+		switch {
+		case strings.HasPrefix(query.Query, "query Issues("):
+			repositoryReply(t, w, "issues", map[string]any{})
+		case strings.HasPrefix(query.Query, "query PRs("):
+			var nodes []graphPR
+			for _, pr := range *prs {
+				if slices.Contains(query.Variables.States, pr.State) {
+					nodes = append(nodes, pr)
+				}
+			}
+			repositoryReply(t, w, "pullRequests", map[string]any{"nodes": nodes})
+		case strings.HasPrefix(query.Query, "query PR("):
+			individualReads++
+			for _, pr := range *prs {
+				if pr.Number == query.Variables.Number {
+					repositoryReply(t, w, "pullRequest", pr)
+					return
+				}
+			}
+			repositoryReply(t, w, "pullRequest", nil)
+		default:
+			t.Fatalf("unexpected GraphQL query: %s", query.Query)
+		}
+	})
+	client := &Client{
+		baseURL: "https://github.test", owner: "o", repo: "r",
+		http: &http.Client{Transport: transport},
+	}
+	return NewCache(client, nil, nil), &individualReads
 }
 
 func fakeTargetResync(t *testing.T, targetResponse func(http.ResponseWriter)) *fakeAPI {
