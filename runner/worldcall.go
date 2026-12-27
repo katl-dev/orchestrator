@@ -201,6 +201,14 @@ func refuseWorldCall(c *apitransport.WorldCall, reason string) {
 	c.Refusal += reason
 }
 
+// Either the caller or the resolved world marks a call as development, keeping it out of journey evidence.
+func worldCallPurpose(caller Caller, w worldRecord) string {
+	if caller.worlds || w.develop {
+		return target.PurposeDevelop
+	}
+	return target.PurposeJourney
+}
+
 func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *apitransport.WorldCall) (worldRecord, []string) {
 	w, err := r.callerWorld(ctx, caller.Attempt)
 	if errors.Is(err, errNoCallerWorld) || errors.Is(err, errMultipleCallerWorlds) {
@@ -209,12 +217,9 @@ func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *apitran
 	}
 	if err != nil {
 		call.Error = err.Error()
-		return w, nil
+		return worldRecord{}, nil
 	}
 	call.World = w.id
-	if w.develop {
-		call.Purpose = target.PurposeDevelop
-	}
 	if w.holdPassed(time.Now()) {
 		refuseWorldCall(call, w.holdError().Error())
 		return w, nil
@@ -358,10 +363,6 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 		input = readWorldRequest(conn, &call)
 		readDone()
 	}
-	call.Purpose = target.PurposeJourney
-	if caller.worlds {
-		call.Purpose = target.PurposeDevelop
-	}
 	verb := caller.worlds && (call.Position == "open" || call.Position == "close")
 	var w worldRecord
 	var argv []string
@@ -370,6 +371,7 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 	} else {
 		w, argv = r.planWorldCall(ctx, caller, &call)
 	}
+	call.Purpose = worldCallPurpose(caller, w)
 	// Replies name files under the mount made when the attempt started.
 	// That directory still owns the calls after the world record goes away.
 	dir := caller.worldRecords
