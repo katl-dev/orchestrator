@@ -26,6 +26,15 @@ type fixture struct {
 
 func newFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
+	t.Parallel()
+	return newSerialFixture(t, labels...)
+}
+
+// newSerialFixture constructs a fixture without changing the test's
+// scheduling. Use it for tests that mutate process-wide state or already
+// called t.Parallel.
+func newSerialFixture(t *testing.T, labels ...string) *fixture {
+	t.Helper()
 	repo := newGitRepo(t)
 	f := &fixture{t: t, repo: repo, file: filepath.Join(t.TempDir(), "state.json")}
 	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)

@@ -23,7 +23,10 @@ import (
 
 func priorityFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
-	f := newFixture(t, labels...)
+	return setupPriorityFixture(newFixture(t, labels...))
+}
+
+func setupPriorityFixture(f *fixture) *fixture {
 	f.s.config().Slots = 1
 	f.s.config().Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
 	f.edit(func(st *ghState) {

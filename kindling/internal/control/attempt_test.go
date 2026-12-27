@@ -176,7 +176,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 	}
 	f.s.self = self.Login
 	f.s.publishInterruptedLedgers(ctx, pending)
-	_ = lock.Close()
+	releaseFixtureStoreLock(t, lock)
 	if d := f.readAttemptDocument(8); d.LedgerDisplay == nil || !d.LedgerDisplay.Pending {
 		t.Fatalf("failed publication lost its pending display: %+v", d.LedgerDisplay)
 	}

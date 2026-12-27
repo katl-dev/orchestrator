@@ -337,8 +337,9 @@ func TestMirrorLabelsChecksLatestAddAfterEventReadFailure(t *testing.T) {
 
 // Neither a hold on the issue nor one on the pull request permits mirroring.
 func TestMirrorLabelsHeld(t *testing.T) {
+	t.Parallel()
 	for _, onIssue := range []bool{false, true} {
-		f := newFixture(t, labelTask, "area/x")
+		f := newSerialFixture(t, labelTask, "area/x")
 		f.addOpenPR()
 		f.edit(func(st *ghState) {
 			st.PR.Labels = labelsNamed("area/old", "priority/p0")

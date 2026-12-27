@@ -394,23 +394,24 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 	f.s.config().Commands.Check = []string{"bash", "-ec", ":"}
 	f.repo.commit("main", map[string]string{"flake.lock": "{\"version\":7}\n"}, "fixture lock")
 
-	bin := f.t.TempDir()
-	f.s.CA = filepath.Join(bin, "fixture-ca")
+	f.s.CA = filepath.Join(f.t.TempDir(), "fixture-ca")
 	if err := os.WriteFile(f.s.CA, []byte("fixture trust roots\n"), 0o644); err != nil {
 		f.t.Fatal(err)
 	}
-	path := os.Getenv("PATH")
+}
+
+func writeDeliveryTools(bin, path string) error {
 	quotedPath, err := json.Marshal(path)
 	if err != nil {
-		f.t.Fatal(err)
+		return err
 	}
 	bash, err := exec.LookPath("bash")
 	if err != nil {
-		f.t.Fatal(err)
+		return err
 	}
 	env, err := exec.LookPath("env")
 	if err != nil {
-		f.t.Fatal(err)
+		return err
 	}
 	bashRoot := filepath.Dir(filepath.Dir(bash))
 	envRoot := filepath.Dir(filepath.Dir(env))
@@ -467,10 +468,10 @@ cd "$work" && exec "$@"
 `
 	for name, script := range map[string]string{"nix": nix, "bwrap": bwrap} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
-			f.t.Fatal(err)
+			return err
 		}
 	}
-	f.t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+	return nil
 }
 
 func TestRemovedAuthorAliasUsesTheFirstProfile(t *testing.T) {

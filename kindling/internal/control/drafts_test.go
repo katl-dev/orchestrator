@@ -116,10 +116,13 @@ func designResult(t *testing.T, drafts ...draft) string {
 // newDesign is a fixture for design issue 7 whose designer is the fake harness.
 func newDesign(t *testing.T, results ...string) (*fixture, *designerHarness) {
 	t.Helper()
-	f := newFiling(t, "kind/design")
+	return setupDesign(newFiling(t, "kind/design"), results...)
+}
+
+func setupDesign(f *fixture, results ...string) (*fixture, *designerHarness) {
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}}
-	h := &designerHarness{dir: t.TempDir(), results: results}
+	h := &designerHarness{dir: f.t.TempDir(), results: results}
 	f.fakeDelivery(h)
 	return f, h
 }
@@ -211,7 +214,7 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := leaseDraft()
-			f, h := newDesign(t, designResult(t, want))
+			f, h := setupDesign(newSerialFiling(t, "kind/design"), designResult(t, want))
 			f.initStore()
 			f.addEpic(40)
 			f.edit(func(st *ghState) { st.Parent, st.TrackPR = 40, true })

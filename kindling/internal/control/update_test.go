@@ -16,13 +16,16 @@ import (
 
 // updateFixture is a kindling one merge behind the default branch. Builds
 // report the commits asked for and run onBuild before returning the binary.
-func updateFixture(t *testing.T, onBuild func(context.Context, string) error) (f *fixture, head string, built *[]string) {
+func updateFixture(t *testing.T, onBuild func(context.Context, string) error) (*fixture, string, *[]string) {
 	t.Helper()
-	f = priorityFixture(t, labelTask)
+	return setupUpdateFixture(priorityFixture(t, labelTask), onBuild)
+}
+
+func setupUpdateFixture(f *fixture, onBuild func(context.Context, string) error) (*fixture, string, *[]string) {
 	f.s.config().Self.Sources, f.s.config().Self.Update = []string{"kindling/"}, true
 	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
-	head = f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
-	built = new([]string)
+	head := f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
+	built := new([]string)
 	f.s.buildUpdate = func(ctx context.Context, commit string) (string, error) {
 		*built = append(*built, commit)
 		if onBuild != nil {
@@ -266,34 +269,38 @@ func TestUpdateContext(t *testing.T) {
 // Reject a stop that comes back up on the newer build, before or during its
 // drain, and one that waits for a build to finish.
 func TestStopAbandonsUpdate(t *testing.T) {
-	f, _, _ := updateFixture(t, nil)
-	f.checkBuild()
-	f.s.jobs.Wait()
-	f.s.Stop()
-	if next := f.s.Next(); next != "" {
-		t.Errorf("a stop during the drain switches to %s", next)
-	}
+	t.Run("during drain", func(t *testing.T) {
+		f, _, _ := updateFixture(t, nil)
+		f.checkBuild()
+		f.s.jobs.Wait()
+		f.s.Stop()
+		if next := f.s.Next(); next != "" {
+			t.Errorf("a stop during the drain switches to %s", next)
+		}
+	})
 
-	f, _, _ = updateFixture(t, nil)
-	building := make(chan struct{})
-	f.s.buildUpdate = func(ctx context.Context, _ string) (string, error) {
-		close(building)
-		<-ctx.Done()
-		return "", ctx.Err()
-	}
-	f.checkBuild()
-	<-building
-	f.s.Stop()
-	done := make(chan struct{})
-	go func() { f.s.jobs.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the stop waited for the build")
-	}
-	if next := f.s.Next(); next != "" {
-		t.Errorf("a stop during the build switches to %s", next)
-	}
+	t.Run("during build", func(t *testing.T) {
+		f, _, _ := updateFixture(t, nil)
+		building := make(chan struct{})
+		f.s.buildUpdate = func(ctx context.Context, _ string) (string, error) {
+			close(building)
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		f.checkBuild()
+		<-building
+		f.s.Stop()
+		done := make(chan struct{})
+		go func() { f.s.jobs.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the stop waited for the build")
+		}
+		if next := f.s.Next(); next != "" {
+			t.Errorf("a stop during the build switches to %s", next)
+		}
+	})
 }
 
 // Reject an initial update that watches s.stop in place of s.drained.
@@ -368,7 +375,9 @@ func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
 // Reject an uncancellable mirror wait, including a context check followed by a
 // blocking lock acquisition.
 func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
-	f, head, built := updateFixture(t, nil)
+	// The process-wide stack must only contain this test's mirror refresh.
+	f := setupPriorityFixture(newSerialFixture(t, labelTask))
+	_, head, built := setupUpdateFixture(f, nil)
 	f.checkBuild()
 	f.s.jobs.Wait()
 	f.repo.commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
@@ -390,6 +399,11 @@ func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		n := runtime.Stack(stack, true)
+		if n == len(stack) {
+			// Parallel tests paused by testing also appear in the stack dump.
+			stack = make([]byte, 2*len(stack))
+			continue
+		}
 		waiting := false
 		for goroutine := range bytes.SplitSeq(stack[:n], []byte("\n\n")) {
 			state, _, _ := bytes.Cut(goroutine, []byte("\n"))

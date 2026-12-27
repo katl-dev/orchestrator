@@ -271,7 +271,7 @@ func newEnvironmentFixture(t *testing.T) *environmentFixture {
 		paths[name], roots[name] = path, root
 	}
 	f := &environmentFixture{
-		fixture: newFixture(t), bash: paths["bash"], git: paths["git"],
+		fixture: newSerialFixture(t), bash: paths["bash"], git: paths["git"],
 		bashRoot: roots["bash"], envRoot: roots["env"], harnessRoot: roots["git"],
 		shellPath: strings.Join([]string{filepath.Dir(paths["bash"]), filepath.Dir(paths["env"])}, string(os.PathListSeparator)),
 		bin:       t.TempDir(), nixLog: t.TempDir(), bwrapLog: filepath.Join(t.TempDir(), "args"),

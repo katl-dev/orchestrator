@@ -27,7 +27,15 @@ const note = "_Opened by a test._"
 // issues can be linked to it.
 func newFiling(t *testing.T, labels ...string) *fixture {
 	t.Helper()
-	f := newFixture(t, labels...)
+	return setupFiling(newFixture(t, labels...))
+}
+
+func newSerialFiling(t *testing.T, labels ...string) *fixture {
+	t.Helper()
+	return setupFiling(newSerialFixture(t, labels...))
+}
+
+func setupFiling(f *fixture) *fixture {
 	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
 	f.edit(func(st *ghState) { st.Issue.ID = 7000 })
@@ -621,6 +629,7 @@ func TestTaskIsNotMatchedToItsEpic(t *testing.T) {
 	for name, parent := range map[string]int{"under the epic": 21, "under another": 20, "with none": 0} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
+			d := d
 			f.addEpic(20)
 			f.add(github.Issue{Number: 21, Title: d.Title, Body: d.Body, Type: &github.IssueType{Name: typeEpic}})
 			d.Parent = parent

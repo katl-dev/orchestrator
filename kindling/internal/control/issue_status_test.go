@@ -189,8 +189,9 @@ func TestIssueStatusBlocked(t *testing.T) {
 // A hold must keep the display and labels as they are. A disabled mapping
 // must make no status calls at all.
 func TestIssueStatusHeldAndDisabled(t *testing.T) {
+	t.Parallel()
 	for _, configured := range []bool{false, true} {
-		f := newFixture(t, labelActionNeeded)
+		f := newSerialFixture(t, labelActionNeeded)
 		if configured {
 			f.issueStatus()
 		} else {
@@ -213,6 +214,7 @@ func TestIssueStatusHeldAndDisabled(t *testing.T) {
 
 // A mapping to a closed category could close the issue during a display write.
 func TestIssueStatusConfiguration(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, missing, want string }{
 		{"Done", "", "must have an open category"},
 		{"Not planned", "", "must have an open category"},
@@ -220,7 +222,7 @@ func TestIssueStatusConfiguration(t *testing.T) {
 		{"In Review", "In Review", "issue_status.in_review"},
 		{"In Review", "", ""},
 	} {
-		f := newFixture(t)
+		f := newSerialFixture(t)
 		f.issueStatus()
 		f.s.config().IssueStatus.InReview = tc.name
 		f.edit(func(st *ghState) { st.MissingIssueStatus = tc.missing })

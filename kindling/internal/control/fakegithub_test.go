@@ -271,9 +271,9 @@ var fakeAppKey = sync.OnceValues(func() ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
 })
 
-// Serialize fixture request transactions because status reads record calls
-// while jobs may also be publishing their results.
-var fakeGitHubMu sync.Mutex
+// Serialize requests against each state file. Status reads record calls while
+// jobs may also be publishing results through a copy of the same transport.
+var fakeGitHubLocks sync.Map // state file path -> *sync.Mutex
 
 func testApp(t *testing.T) github.App {
 	t.Helper()
@@ -298,8 +298,10 @@ func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
-	fakeGitHubMu.Lock()
-	defer fakeGitHubMu.Unlock()
+	lock, _ := fakeGitHubLocks.LoadOrStore(g.file, new(sync.Mutex))
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
 	st := loadState(g.file)
 	var body map[string]any
 	if r.Body != nil {
