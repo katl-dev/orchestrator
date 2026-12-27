@@ -24,11 +24,11 @@ fi
 go vet ./...
 golangci-lint run ./...
 go test -race ./...
-# Probe the current host's namespace support on every run.
+# Run the runnerhost tests uncached so they exercise the current binaries and host capabilities.
 go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sandbox | tee "$generated/sandbox-hides-host"
 grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/systemd/private" && -c /dev/kvm ]]; then
-  go test -tags runnerhost -run '^Test(WorldCommand|DevelopmentWorld)OnRunner$' ./runner
+  go test -count=1 -tags runnerhost -run '^Test(WorldCommand|DevelopmentWorld)OnRunner$' ./runner
 fi
 go test -count=1 -tags runnerhost -run '^TestRequestClientInSandbox$' ./runner
 
