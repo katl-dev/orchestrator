@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -66,8 +67,12 @@ func (r *Runner) serveRequest(ctx context.Context, caller Caller, conn net.Conn)
 		return
 	}
 	var args []string
-	if err := json.NewDecoder(io.LimitReader(conn, maxEventData)).Decode(&args); err != nil {
-		args = nil
+	var rawArgs [][]byte
+	if err := json.NewDecoder(io.LimitReader(conn, maxEventData)).Decode(&rawArgs); err == nil {
+		args = make([]string, len(rawArgs))
+		for i, arg := range rawArgs {
+			args[i] = string(arg)
+		}
 	}
 
 	r.mu.Lock()
@@ -124,6 +129,11 @@ func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string) (
 
 	if a == nil || a.clock == nil || a.stopRequested || ctx.Err() != nil {
 		return refuse("the turn is closed")
+	}
+	for i, arg := range args {
+		if !utf8.ValidString(arg) {
+			return refuse(fmt.Sprintf("argument %d is not valid UTF-8: %q", i+1, arg))
+		}
 	}
 	if len(args) == 1 && args[0] == "list" {
 		return answer(0, r.listRequests(a.lease))

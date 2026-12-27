@@ -47,7 +47,12 @@ func callRequest(ctx context.Context, socket string, args []string, output io.Wr
 	if _, err := fmt.Fprintln(conn, requestService); err != nil {
 		return 1, err
 	}
-	if err := json.NewEncoder(conn).Encode(args); err != nil {
+	// Encode the original bytes so the runner can refuse invalid UTF-8.
+	rawArgs := make([][]byte, len(args))
+	for i, arg := range args {
+		rawArgs[i] = []byte(arg)
+	}
+	if err := json.NewEncoder(conn).Encode(rawArgs); err != nil {
 		return 1, err
 	}
 	decoder := json.NewDecoder(conn)
