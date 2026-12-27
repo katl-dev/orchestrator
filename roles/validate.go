@@ -39,8 +39,6 @@ type Context struct {
 	// HeadLine returns the text without the newline at a one-based line of the
 	// reviewed head. It returns false when the file or line does not exist.
 	HeadLine func(path string, line int) (string, bool)
-	// AllowCosmeticWithoutEdit permits null for a cosmetic finding's edit.
-	AllowCosmeticWithoutEdit bool
 	// AllowMissingInactive lets stored results omit inactive or optional
 	// properties that may have been added after the result was written.
 	AllowMissingInactive bool
@@ -710,13 +708,8 @@ func reviewerProblems(doc document, c Context) []Problem {
 				problems = append(problems, Problem{fmt.Sprintf("findings[%d].%s", i, name), "must not be blank"})
 			}
 		}
-		if finding["consequence"] == "cosmetic" {
-			if finding["edit"] == nil && !c.AllowCosmeticWithoutEdit {
-				problems = append(problems, Problem{fmt.Sprintf("findings[%d].edit", i), "must be non-null"})
-			}
-			if c.HeadLine != nil {
-				problems = append(problems, cosmeticEditProblems(finding, i, c.HeadLine)...)
-			}
+		if finding["consequence"] == "cosmetic" && c.HeadLine != nil {
+			problems = append(problems, cosmeticEditProblems(finding, i, c.HeadLine)...)
 		}
 		carries, ok := finding["carries"].(string)
 		if !ok {

@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/review/spread"
+	roletemplates "github.com/katl-dev/orchestrator/roles"
 )
 
 var caps = map[string]agent.Capabilities{
@@ -90,6 +91,42 @@ func TestExampleLoads(t *testing.T) {
 	}
 	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
 		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
+	}
+}
+
+func TestReviewerTemplatesPermitNullCosmeticEdits(t *testing.T) {
+	c, err := Load("kindling.example.toml", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const result = `{
+		"summary": "The review found a misleading comment.",
+		"findings": [{
+			"question": "defect",
+			"at": {"path": "main.go", "line": 2},
+			"origin": "change",
+			"trigger": "ordinary",
+			"consequence": "cosmetic",
+			"effect": "The comment misstates the default.",
+			"on_main": "The comment describes the default.",
+			"elsewhere": [],
+			"evidence": "The comment names a different mode.",
+			"edit": null,
+			"title": "Clarify the default",
+			"done_when": "The comment names the default mode.",
+			"carries": null
+		}],
+		"open_decision": null
+	}`
+	for _, role := range []string{RoleReviewer, RoleRiskyReviewer} {
+		template := c.Templates[role]
+		if template == nil {
+			t.Errorf("no template for %s", role)
+			continue
+		}
+		if err := template.Validate([]byte(result), roletemplates.Context{}); err != nil {
+			t.Errorf("%s rejected a null cosmetic edit: %v", role, err)
+		}
 	}
 }
 
