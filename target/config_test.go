@@ -83,6 +83,28 @@ func TestParseJourneysTimeout(t *testing.T) {
 	if err != nil || cfg.Journeys.Timeout.Duration != 5*time.Minute {
 		t.Fatalf("journeys timeout = %s, %v, want 5m", cfg.Journeys.Timeout.Duration, err)
 	}
+
+	// Reject validation that checks build alone or leaves sub-millisecond
+	// timeouts to be rounded when the lease is encoded.
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"build without timeout", "build = [\"build\"]\n", "journeys.timeout is required"},
+		{"up without timeout", "up = [\"up\"]\n", "journeys.timeout is required"},
+		{"clean without timeout", "clean = [\"clean\"]\n", "journeys.timeout is required"},
+		{"sub-millisecond timeout", "build = [\"build\"]\ntimeout = \"500us\"\n", "journeys.timeout must be at least 1ms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(base + "[journeys]\n" + tc.input))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	cfg, err = Parse([]byte(base + "[journeys]\nbuild = [\"build\"]\ntimeout = \"1ms\"\n"))
+	if err != nil || cfg.Journeys.Timeout.Duration != time.Millisecond {
+		t.Fatalf("journeys timeout = %s, %v, want 1ms", cfg.Journeys.Timeout.Duration, err)
+	}
 }
 
 func TestParseCacheVariable(t *testing.T) {
@@ -299,7 +321,7 @@ func TestParseRejectsInvalidLabels(t *testing.T) {
 func TestParseWithoutHostKeysKeepsSandbox(t *testing.T) {
 	cfg, err := Parse([]byte("[commands]\ncheck = [\"c\"]\ntimeout = \"1m\"\n" +
 		"[gates.a]\ncommand = [\"a\"]\ntimeout = \"1m\"\n[gates.b]\ncommand = [\"b\"]\ntimeout = \"1m\"\n" +
-		"[journeys]\nbuild = [\"build\"]\n[labels]\n" + strings.Join(validLabels, "\n") + "\n" + validPriority))
+		"[journeys]\nbuild = [\"build\"]\ntimeout = \"1m\"\n[labels]\n" + strings.Join(validLabels, "\n") + "\n" + validPriority))
 	if err != nil {
 		t.Fatal(err)
 	}
