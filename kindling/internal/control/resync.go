@@ -503,16 +503,18 @@ func fingerprint(i github.Issue, blockers []github.Issue, pr *github.PR) string 
 	return fp + fmt.Sprintf(" %d %q %q", pr.Number, pr.Head.SHA, labels)
 }
 
-// reconcileListed reconciles issue n and, when that succeeds, records the
-// fingerprint the resync had listed before it began, so a later resync can
-// skip n until something changes. Unheld parents and unheld issues with an
-// open pull request get a pass each poll. The sweep also reconciles held
-// issues. A failed reconcile must be retried on the next resync.
+// reconcileListed reconciles issue n and, when that succeeds without finding
+// a running job, records the fingerprint the resync had listed before it
+// began, so a later resync can skip n until something changes. Unheld parents
+// and unheld issues with an open pull request get a pass each poll. The sweep
+// also reconciles held issues. A failed reconcile must be retried on the next
+// resync.
 func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 	s.mu.Lock()
 	fp, listed := s.listed[n]
-	// A display-only pass during a job does not settle its next step.
-	if s.config().IssueStatus.Enabled() && s.running[n] != nil {
+	// A pass that finds a running job can only repair the display. Leave the
+	// fingerprint unrecorded so a poll after the job ends can retry the issue.
+	if s.running[n] != nil {
 		listed = false
 	}
 	s.mu.Unlock()
