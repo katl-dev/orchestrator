@@ -103,6 +103,7 @@ func TestCheckDesign(t *testing.T) {
 		{"fenced block", "```md\n## Open questions\nStatus: draft, X built\n```\n", nil},
 		{"indented fence-like line", "    ```\n## Build order\n", []int{2}},
 		{"backtick in fence info", "```a`b\n## Open questions\n", []int{2}},
+		{"fence in a nested bullet", "- a\n  - b\n\n    ```md\n    ## Open questions\n    Status: draft, X built\n    ```\n## Build order\n", []int{8}},
 		{"tilde fence closed by a longer run", "~~~\n## Build order\n~~~~~\n## Build order\n", []int{4}},
 		{"line number of a failing status line", "# T\n\nintro\n\nStatus: draft, x\n", []int{5}},
 		{"no status line", "# T\n\ntext\n", nil},

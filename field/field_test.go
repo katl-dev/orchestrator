@@ -25,6 +25,7 @@ func TestOpenFence(t *testing.T) {
 		{name: "an inline run cannot open a fence", body: "text ```go\n"},
 		{name: "backticks in the info string invalidate an opener", body: "```a`b\n"},
 		{name: "four spaces invalidate an opener", body: "    ```\n"},
+		{name: "a deeper list fence needs no column-zero closer", body: "- a\n    ```sh\n    x\n"},
 		{name: "offset counts bytes and includes indentation", body: "é\r\n   ```go\r\ncode", start: len("é\r\n"), closing: "```"},
 		{name: "text after the run invalidates a closer", body: "```\n```x", closing: "```"},
 		{name: "four spaces invalidate a closer", body: "```\n    ```", closing: "```"},
@@ -40,7 +41,8 @@ func TestOpenFence(t *testing.T) {
 }
 
 // Reject scanners that mistake indented code or invalid info strings for
-// fences, lose line terminators, or report offsets in characters.
+// fences, lose line terminators, report offsets in characters, or ignore the
+// active list indentation when reading an opener or closer.
 func TestMarkdownLines(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -89,6 +91,67 @@ func TestMarkdownLines(t *testing.T) {
 				{Text: "```\n", Fence: "```", Opener: true},
 				{Text: "code", Start: 4, Fence: "```"},
 			},
+		},
+		{
+			name: "fence in a nested bullet",
+			body: "- a\n  - b\n    ```\n    x\n    ```\ny\n",
+			want: []field.MarkdownLine{
+				{Text: "- a\n"},
+				{Text: "  - b\n", Start: 4},
+				{Text: "    ```\n", Start: 10, Fence: "```", Opener: true},
+				{Text: "    x\n", Start: 18, Fence: "```"},
+				{Text: "    ```\n", Start: 24, Fence: "```", Closer: true},
+				{Text: "y\n", Start: 32},
+			},
+		},
+		{
+			name: "nested bullet under an ordered item",
+			body: "10. a\n    - b\n      ```\n      x\n      ```\ny\n",
+			want: []field.MarkdownLine{
+				{Text: "10. a\n"},
+				{Text: "    - b\n", Start: 6},
+				{Text: "      ```\n", Start: 14, Fence: "```", Opener: true},
+				{Text: "      x\n", Start: 24, Fence: "```"},
+				{Text: "      ```\n", Start: 32, Fence: "```", Closer: true},
+				{Text: "y\n", Start: 42},
+			},
+		},
+		{
+			name: "tab-indented fence in a bullet",
+			body: "- a\n\t```\n\tx\n\t```\ny\n",
+			want: []field.MarkdownLine{
+				{Text: "- a\n"},
+				{Text: "\t```\n", Start: 4, Fence: "```", Opener: true},
+				{Text: "\tx\n", Start: 9, Fence: "```"},
+				{Text: "\t```\n", Start: 12, Fence: "```", Closer: true},
+				{Text: "y\n", Start: 17},
+			},
+		},
+		{
+			name: "tab after marker advances from the marker end",
+			body: "-\ta\n\t\t```\nx\n",
+			want: []field.MarkdownLine{{Text: "-\ta\n"}, {Text: "\t\t```\n", Start: 4}, {Text: "x\n", Start: 10}},
+		},
+		{
+			name: "prose after a list restores the top-level limit",
+			body: "- a\n\ntext\n    ```\nx\n",
+			want: []field.MarkdownLine{
+				{Text: "- a\n"},
+				{Text: "\n", Start: 4},
+				{Text: "text\n", Start: 5},
+				{Text: "    ```\n", Start: 10},
+				{Text: "x\n", Start: 18},
+			},
+		},
+		{
+			name: "a marker in indented code does not start a list",
+			body: "    - a\n    ```\nx\n",
+			want: []field.MarkdownLine{{Text: "    - a\n"}, {Text: "    ```\n", Start: 8}, {Text: "x\n", Start: 16}},
+		},
+		{
+			name: "five or more columns after a marker start indented code",
+			body: "-      a\n      ```\nx\n",
+			want: []field.MarkdownLine{{Text: "-      a\n"}, {Text: "      ```\n", Start: 9}, {Text: "x\n", Start: 19}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
