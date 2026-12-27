@@ -727,7 +727,7 @@ func TestWorkItemTriageScope(t *testing.T) {
 }
 
 // Record a settled reviewer in the store, as the review controller would.
-func (f *fixture) recordReviewVerdict(verdict review.Verdict) int64 {
+func (f *fixture) recordReviewVerdict(verdict review.Verdict, risky bool) int64 {
 	f.t.Helper()
 	ctx := f.t.Context()
 	a, err := f.store.GrantAttempt(ctx, controlplane.Grant{WorkItem: f.key.ID, Role: "reviewer"})
@@ -741,7 +741,7 @@ func (f *fixture) recordReviewVerdict(verdict review.Verdict) int64 {
 	if ok, err := f.store.SettleApplied(ctx, a.ID); err != nil || !ok {
 		f.t.Fatalf("review settled = %v, error = %v", ok, err)
 	}
-	if err := RecordReview(ctx, f.store, issueNumber, a.Generation, "head", verdict); err != nil {
+	if err := RecordReview(ctx, f.store, issueNumber, Review{Generation: a.Generation, Head: "head", Verdict: verdict, Risky: risky}); err != nil {
 		f.t.Fatal(err)
 	}
 	return a.Generation
@@ -759,7 +759,7 @@ func (f *fixture) reviewStopFixture(planned bool, verdict review.Verdict) int64 
 		f.settleHistoricalStop(implementer, "handover", "retry", nil)
 	}
 	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
-	generation := f.recordReviewVerdict(verdict)
+	generation := f.recordReviewVerdict(verdict, planned)
 	if verdict == review.Changes {
 		for range 2 {
 			f.pass()
@@ -767,7 +767,7 @@ func (f *fixture) reviewStopFixture(planned bool, verdict review.Verdict) int64 
 			a := f.grant(implementer, generation+1)
 			f.sync(reportStop(f.t, a, "handover", "retry"))
 			f.pass()
-			generation = f.recordReviewVerdict(verdict)
+			generation = f.recordReviewVerdict(verdict, planned)
 		}
 	}
 	return generation
@@ -849,7 +849,7 @@ func TestWorkItemReviewStopIgnoresUncountedReview(t *testing.T) {
 	}
 	f.requireAttempts(int(g.Generation))
 
-	f.recordReviewVerdict(review.Changes)
+	f.recordReviewVerdict(review.Changes, true)
 	for i := range 3 {
 		if i == 1 {
 			f.restart()
@@ -865,7 +865,7 @@ func TestWorkItemReviewStopIgnoresUncountedReview(t *testing.T) {
 }
 
 // Reject replanning twice and skipping the first author on the kept PR,
-// including when the design verdict remains on the unchanged head.
+// including when the new plan makes the unchanged head risky after an ordinary design verdict.
 func TestWorkItemUnplannedReviewStopPlansFirst(t *testing.T) {
 	for _, verdict := range []review.Verdict{review.Changes, review.Design} {
 		t.Run(string(verdict), func(t *testing.T) {
@@ -883,7 +883,11 @@ func TestWorkItemUnplannedReviewStopPlansFirst(t *testing.T) {
 			f.pass()
 			f.restart()
 			f.pass()
-			f.phase(ToImplement)
+			_, item := f.phase(ToImplement)
+			facts := f.ciFacts(item)
+			if phase, rule := Compute(facts); !facts.risky() || phase != ToImplement || rule != 10 {
+				t.Fatalf("risky = %t, phase = %s at rule %d, want a risky head at %s by rule 10", facts.risky(), phase, rule, ToImplement)
+			}
 			a := f.grant(implementer, p.Generation+1)
 			if a.StartHead != "head" || !strings.Contains(a.Brief, planText) {
 				t.Fatalf("first author grant = %+v", a)
@@ -892,7 +896,7 @@ func TestWorkItemUnplannedReviewStopPlansFirst(t *testing.T) {
 			f.noGrant()
 			f.sync(reportStop(t, a, "handover", "retry"))
 			f.pass()
-			generation = f.recordReviewVerdict(review.Design)
+			generation = f.recordReviewVerdict(review.Design, true)
 			f.pass()
 			f.phase(ToTriage)
 			f.grant(triager, generation+1)
@@ -910,7 +914,7 @@ func TestWorkItemReviewStopPlansAfterRelease(t *testing.T) {
 	f.sync(reportStop(t, a, "handover", "retry"))
 	f.pass()
 	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
-	generation := f.recordReviewVerdict(review.Design)
+	generation := f.recordReviewVerdict(review.Design, true)
 	f.pass()
 	f.phase(ToPlan)
 	f.grant(planner, generation+1)
@@ -953,7 +957,7 @@ func TestWorkItemReviewStopRequiresAction(t *testing.T) {
 			}
 			var generation int64
 			if name == "oversized brief" {
-				generation = f.recordReviewVerdict(review.Design)
+				generation = f.recordReviewVerdict(review.Design, true)
 			} else {
 				generation = f.reviewStopFixture(name == "triager failure", review.Design)
 			}
@@ -1041,7 +1045,7 @@ func TestWorkItemTriageEvidenceAndDecision(t *testing.T) {
 	f.sync(reportStop(t, author, "handover", "retry"))
 	f.pass()
 
-	f.recordReviewVerdict(review.Changes)
+	f.recordReviewVerdict(review.Changes, true)
 	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: "head", Author: github.Actor{ID: botAccount}}}
 	f.pass()
 	g := f.grant(implementer, 4)

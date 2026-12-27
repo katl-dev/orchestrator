@@ -35,6 +35,7 @@ type Review struct {
 	Generation int64          `json:"generation"`
 	Head       string         `json:"head"`
 	Verdict    review.Verdict `json:"verdict"`
+	Risky      bool           `json:"risky"`
 }
 
 type triageDecision struct {
@@ -48,6 +49,7 @@ type itemRecord struct {
 	Plans           []Plan           `json:"plans,omitempty"`
 	TriageDecisions []triageDecision `json:"triage_decisions,omitempty"`
 	NextRole        string           `json:"next_role,omitempty"`
+	HeadRisk        *headRisk        `json:"head_risk,omitempty"`
 	ClosedObserved  bool             `json:"closed_observed,omitempty"`
 	// ClosedMergedPR is the merged PR observed at issue closure, or zero
 	// when none was observed. Nil means the observation has not been recorded.
@@ -356,18 +358,18 @@ func recordItemResult(ctx context.Context, store *controlplane.Store, issue int,
 }
 
 // RecordReview records one Review per reviewer generation and wakes its item.
-func RecordReview(ctx context.Context, store *controlplane.Store, issue int, generation int64, head string, verdict review.Verdict) error {
+func RecordReview(ctx context.Context, store *controlplane.Store, issue int, result Review) error {
 	item := controlplane.IssueKey(issue)
-	key := controlplane.Key{Kind: controlplane.Review, ID: fmt.Sprintf("%s/%d", item.ID, generation)}
+	key := controlplane.Key{Kind: controlplane.Review, ID: fmt.Sprintf("%s/%d", item.ID, result.Generation)}
 	data, err := json.Marshal(reviewRecord{
-		WorkItem: item.ID, Review: Review{Generation: generation, Head: head, Verdict: verdict},
+		WorkItem: item.ID, Review: result,
 	})
 	if err != nil {
 		return err
 	}
 	// The item and generation key and its checkpoint identify a repeated review.
 	written, err := store.Write(ctx, key, controlplane.Change{
-		Step: "record", Phase: string(verdict), Data: data, Cause: "review recorded",
+		Step: "record", Phase: string(result.Verdict), Data: data, Cause: "review recorded",
 	})
 	if written {
 		store.Requeue(item)

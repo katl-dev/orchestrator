@@ -82,11 +82,13 @@ func TestCompute(t *testing.T) {
 		{"waiting for review", Facts{PR: pr, ChecksPassed: true}, WaitChecks, 17},
 		{"foreign head", Facts{PR: pr, Reviews: []Review{{Head: "old", Generation: 5, Verdict: review.Approve}}, ChecksPassed: true}, WaitChecks, 17},
 		{"carried review", Facts{PR: pr, CarriedReview: &Review{Head: "old", Generation: 2, Verdict: review.Approve}, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
+		{"carried review at other class", Facts{PR: pr, risk: riskMarks{Paths: true}, CarriedReview: &approve[0], ChecksPassed: true}, WaitChecks, 17},
+		{"direct review at other class blocks carry", Facts{PR: pr, Reviews: []Review{{Head: pr.Head, Generation: 5, Verdict: review.Changes, Risky: true}}, CarriedReview: &approve[0], ChecksPassed: true}, WaitChecks, 17},
 		{"current review before carried", Facts{PR: pr, Reviews: changes, CarriedReview: &approve[0], ChecksPassed: true}, ToFix, 15},
 		{"highest review generation", Facts{PR: pr, Reviews: append(approve, Review{Head: "a", Generation: 2, Verdict: review.Design}), ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
 		{"current plan", Facts{Plans: plan}, ToImplement, 18},
 		{"designer drafted", Facts{DesignerDrafted: true}, Ready, 18},
-		{"risk outranks designer draft", Facts{DesignerDrafted: true, Risky: true}, ToPlan, 18},
+		{"risk outranks designer draft", Facts{DesignerDrafted: true, risk: riskMarks{Label: true}}, ToPlan, 18},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.facts.ReviewRounds == 0 {

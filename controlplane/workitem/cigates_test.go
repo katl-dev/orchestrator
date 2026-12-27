@@ -38,7 +38,7 @@ func (f *fixture) openCIHead() {
 
 func (f *fixture) approveCIHead() {
 	f.t.Helper()
-	if err := RecordReview(f.t.Context(), f.store, issueNumber, 1, f.repo.prs[0].HeadOID, review.Approve); err != nil {
+	if err := RecordReview(f.t.Context(), f.store, issueNumber, Review{Generation: 1, Head: f.repo.prs[0].HeadOID, Verdict: review.Approve}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -138,7 +138,7 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 	t.Run("readiness sees stored runner pass without admission", func(t *testing.T) {
 		f := setupRunnerGate(t, runnerGatePaths, "shell")
 		ctx := t.Context()
-		if err := RecordReview(ctx, f.store, issueNumber, 1, initialGateHead, review.Approve); err != nil {
+		if err := RecordReview(ctx, f.store, issueNumber, Review{Generation: 1, Head: initialGateHead, Verdict: review.Approve}); err != nil {
 			t.Fatal(err)
 		}
 		f.run(initialGateHead, "vm", "pass")

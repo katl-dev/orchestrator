@@ -8,7 +8,6 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
-	"github.com/katl-dev/orchestrator/issues"
 )
 
 // SpendCap resolves the configured cap for an open item's risk class.
@@ -33,18 +32,23 @@ func SpendCap(store *controlplane.Store, source issueSource) func(context.Contex
 		if err != nil {
 			return 0, false, err
 		}
-		if hasRiskLabel(snapshot, cfg.Risk.Label) || len(latestPlan(item.Plans).Risk) != 0 {
+		var prLabels []string
+		if cfg.Risk.Label != "" && item.HeadRisk != nil {
+			pr, err := source.PR(ctx, item.HeadRisk.PR)
+			if err != nil && !errors.Is(err, github.ErrNotFound) {
+				return 0, false, fmt.Errorf("read risk label on pull request #%d: %w", item.HeadRisk.PR, err)
+			}
+			if err == nil {
+				prLabels = pr.Labels
+			}
+		}
+		marks := riskMarks{
+			Paths: item.HeadRisk != nil && item.HeadRisk.Paths,
+			Label: hasRiskLabel(snapshot, prLabels, cfg.Risk.Label),
+		}
+		if marks.risky(item.Plans) {
 			return cfg.Work.SpendCap.Risky, true, nil
 		}
 		return cfg.Work.SpendCap.Ordinary, true, nil
 	}
-}
-
-func hasRiskLabel(snapshot github.Issue, riskLabel string) bool {
-	for label := range snapshot.Labels {
-		if riskLabel != "" && issues.SameLabel(riskLabel, label) {
-			return true
-		}
-	}
-	return false
 }
