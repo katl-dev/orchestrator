@@ -12,7 +12,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 | --- | --- | --- | --- |
 | Implement, fix round, debug | `agent` for the model's turns and `build` for prepare and checks, each held only by the step that uses it ([Slots and leases](#slots-and-leases)); `vm` per VM while a development world is open ([The world command](#the-world-command)) | The work item's, read and write | No |
 | Mechanical step | `agent` | The work item's | Steps of one plan as one job |
-| Review, re-check | `agent` | Shared read-only worktree per PR head | A stack's segments in one review |
+| Review, check, re-check | `agent` | Shared read-only worktree of the work item at the lease's start head | A stack's segments in one review |
 | Journey | `vm` per VM, plus `agent` | The work item's, or the gate's | Failures of one gate run, judged together |
 | Decision | `ask` | `trusted/main`, read-only | Yes, by kind |
 | Groom, triage | `ask` | `trusted/main`, read-only | Already batched |
@@ -43,7 +43,7 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 
 **Running an attempt.**
 
-1. Create or reuse the worktree for the WorkItem from the mirror; the runner owns its lifecycle ([Disk lifecycle](#disk-lifecycle)).
+1. Create or reuse the worktree for the WorkItem from the mirror. Review and check attempts use the clean, read-only checkout at their start head. The runner owns their lifecycle ([Disk lifecycle](#disk-lifecycle)).
 2. Launch the worker through the adapter for the Attempt's profile: the adapter turns the role, brief and folders into a command, and the runner executes it in the sandbox ([agent-layer.md](agent-layer.md#interface)).
 3. Send events, logs and usage to the orchestrator in batches; keep the session ID and transcript locally.
 4. Push each passing round to the attempt ref and report its commit, so the control plane moves the PR's branch to it and the PR always holds enough to continue elsewhere ([Pushes and fencing](#pushes-and-fencing)).
@@ -84,7 +84,7 @@ The 15 minutes come from what a resume saves and how long a slot takes to free. 
 │   ├── job.json                     # current lease and job spec
 │   ├── reports/                     # check results, failure reports, bundles
 │   └── context-pack.json            # files, dependencies, commands for the worker
-├── review/<pr>-<sha>/               # shared read-only worktree per PR head
+├── review/<n>-<sha>/                # shared read-only worktree per work item and head
 ├── vm/<id>/                         # a world's state, a journey's or a development world's: disks, sockets, keys; written only by its host units
 ├── env/<tree>                       # Nix profile per realised shell, a GC root for its environment output
 └── state/runner.db                  # leases, attempts, work items held, session index, worktree index
@@ -232,14 +232,14 @@ Status: proposal
 
 **Evidence.** On the agent team's host, 264 worktrees held 523G. 298G of that was gate builds, each worktree's starting from an empty mkosi cache. Another 40G was Go caches duplicated per worktree. Logs, scratch files and abandoned directories also collected under `~/.local/state/katl-dev`. Nothing owned removal, so removal happened only when someone noticed the disk filling.
 
-**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to the runner's row for that WorkItem ([Work items the runner holds](#work-items-the-runner-holds)), `review/<pr>-<sha>` to a PR head, `vm/<id>` to a world, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone through the one remover ([Removing a tree](#removing-a-tree)), so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through the target's `journeys.clean` from `trusted/main`, given the identifiers still live ([target-repository.md](target-repository.md#journeys)).
+**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to the runner's row for that WorkItem ([Work items the runner holds](#work-items-the-runner-holds)), `review/<n>-<sha>` to the same work item's row with the checked-out head in the name, `vm/<id>` to a world, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone through the one remover ([Removing a tree](#removing-a-tree)), so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through the target's `journeys.clean` from `trusted/main`, given the identifiers still live ([target-repository.md](target-repository.md#journeys)).
 
 **Release conditions.**
 
 | Owner | Released when | Kept until then |
 | --- | --- | --- |
 | Work item | It closes, which the runner learns from the sync answer, and the control plane has acknowledged every result of its attempts, which the runner learns from `runner.db` holding no attempt of it ([Work items the runner holds](#work-items-the-runner-holds)); a runner reports a commit only after pushing it to its attempt ref ([Pushes and fencing](#pushes-and-fencing)) | Worktree, reports, build outputs, its cache |
-| Review worktree | The PR's head moves or the PR closes | Everything |
+| Review worktree | The runner prepares a review of another head of the item and no live review or check lease names this head, or the item is released | Everything |
 | Attempt reports | They reach the orchestrator, and the work item closes | Raw stream and logs in `reports/` |
 | Attempt scratch | The attempt's unit stops | Nothing: the sandbox's `/tmp` is private to the unit |
 | World (`vm/<id>`, the unit `seter-vm-<id>`) | Its owner is gone: a journey has passed, or failed and its judge's attempt has ended or the world hold has passed; a development world's attempt has stopped or closed it. Then `journeys.clean` has run with the identifier no longer live, and the runner has stopped the unit ([Worlds on the host](#worlds-on-the-host)) | The VMs and their state |
@@ -292,7 +292,7 @@ Before step 3 the remover reads the host's mount table and refuses a tree that h
 | --- | --- | --- |
 | `work/wi-<n>/` with its worktree, `cache/`, `home/`, `reports/` and build outputs | The work item's row in `runner.db` ([Work items the runner holds](#work-items-the-runner-holds)) | The item is released; build outputs alone under disk pressure; a worktree that is not linked to the mirror is replaced, and the mirror's worktree registrations are pruned after it |
 | `work/wi-<n>/tmp/<attempt>/` | The attempt's unit | The unit stops |
-| `review/<pr>-<sha>/` | The PR head | The head moves or the PR closes, or disk pressure |
+| `review/<n>-<sha>/` | The work item's row in `runner.db` and the checkout's head | The runner prepares a review of another head of the item and no live review or check lease names this head, or the item is released, or disk pressure |
 | `vm/<id>/` with its `home/` | The world ([Worlds on the host](#worlds-on-the-host)) | `journeys.clean` has released the identifier and the unit has stopped |
 | A host unit's runtime directory | The unit | The unit stops |
 | `env/<tree>` and its profile links | The work items and caches of its environment, and the usage probe for the newest usable one | No work item or cache uses it and the probe has a newer usable environment or cannot use this one |
@@ -316,17 +316,17 @@ Before step 3 the remover reads the host's mount table and refuses a tree that h
 
 **The record.** `runner.db` keeps one row per work item the runner holds a directory for, keyed by the lease's `work_item`, with a released mark.
 
-- **Written** when the runner receives a lease that names a work item, in the transaction that records the attempt, and before it creates `work/wi-<n>`. A repeat for a recorded item is a no-op. Receiving a lease clears the released mark, so an item reopened after it closed is kept again.
+- **Written** when the runner receives a lease that names a work item, in the transaction that records the attempt, and before it creates `work/wi-<n>` or a review checkout. A repeat for a recorded item is a no-op. Receiving a lease clears the released mark, so an item reopened after it closed is kept again.
 - **Reported** in every sync: the request lists every work item `runner.db` records, and the answer names those that are released ([control-plane.md](control-plane.md#work-items-a-runner-holds)). The runner sets the released mark on each named row in the transaction that takes in the answer.
-- **Removed** by the reconcile pass after it has moved everything the item owns, `work/wi-<n>` and the item's cache within it, into the remover's trash ([Removing a tree](#removing-a-tree)). A crash in between leaves the row, and the next pass moves what is left and then removes the row. Once the row is gone the runner no longer reports the item.
+- **Removed** by the reconcile pass after it has removed `work/wi-<n>`, including the item's cache, and its review checkouts through the remover and pruned their mirror registrations ([Removing a tree](#removing-a-tree)). A crash in between leaves the row, and the next pass removes what is left and then removes the row. Once the row is gone the runner no longer reports the item.
 
 **The pass.** It reads `runner.db` and the directories, and nothing else:
 
 | Directory and record | Pass |
 | --- | --- |
-| `work/wi-<n>` with no row | An orphan: removed and counted with the orphans. Nothing creates the directory before writing its row |
-| A row with the released mark and no attempt row | Closed, and every result acknowledged: the directory, the item's cache and then the row are removed |
-| A row without the released mark, or with an attempt row | Open, idle or at work, or not yet answered for: kept |
+| `work/wi-<n>` or `review/<n>-<sha>` with no row | An orphan: removed and counted with the orphans. Nothing creates the directory before writing its row |
+| A row with the released mark and no attempt row | Closed, and every result acknowledged: the work directory, its cache, the review checkouts and then the row are removed |
+| A row without the released mark, or with an attempt row | Open, idle or at work, or not yet answered for: its work directory and review checkouts are kept |
 
 A row the control plane has not yet answered for, as before the first sync after the runner starts, has no released mark and is kept, so the runner removes nothing on a guess. An attempt row outranks the mark, so a result not yet acknowledged, or a lease granted after the answer, keeps the directory. A wrong release costs little: between attempts every commit an attempt made is on its attempt ref or the branch ([Pushes and fencing](#pushes-and-fencing)), and the next lease rebuilds the worktree from the pushed branch, so what it loses is the build outputs and the item's cache.
 

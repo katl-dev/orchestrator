@@ -698,6 +698,66 @@ func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
 	}
 }
 
+// Moving the shared checkout would either leave reviewers on the wrong
+// commit or discard the writer's edits and local commit.
+func TestPrepareReviewCheckoutAtLeaseHead(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	head := repo.commit(t, "delivery", map[string]string{"flake.lock": "{\"delivered\":true}\n"})
+	for _, role := range []string{"reviewer", "risky-change-reviewer", "checker", "rechecker"} {
+		for _, state := range []string{"dirty", "diverged", "older"} {
+			t.Run(role+"/"+state, func(t *testing.T) {
+				lease := testLease("attempt", head)
+				lease.Role = role
+				lease.WorkItem = role + "-" + state
+				writer, err := r.layout.ensureWorktree(t.Context(), lease.GetWorkItem(), repo.main)
+				if err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(writer, "flake.lock")
+				untracked := filepath.Join(writer, "untracked")
+				if state != "older" {
+					writeTestFile(t, file, "writer's edit\n")
+				}
+				if state == "dirty" {
+					writeTestFile(t, untracked, "writer's untracked file\n")
+				}
+				if state == "diverged" {
+					fixtureGit(t, writer, "commit", "-am", "local commit")
+				}
+				status := []string{"status", "--porcelain", "--untracked-files=all"}
+				writerHead := fixtureGit(t, writer, "rev-parse", "HEAD")
+				writerStatus := fixtureGit(t, writer, status...)
+				writerFile := readTestFile(t, file)
+
+				outcome := r.prepareAttempt(t.Context(), lease, "")
+				if outcome.err != nil {
+					t.Fatal(outcome.err)
+				}
+				checkout := outcome.step.(*prepared).worktree
+				if want := filepath.Join(r.layout.reviewRoot(), lease.GetWorkItem()+"-"+head); checkout != want {
+					t.Fatalf("prepared checkout = %s, want %s", checkout, want)
+				}
+				if got := strings.TrimSpace(fixtureGit(t, checkout, "rev-parse", "HEAD")); got != head {
+					t.Errorf("review HEAD = %s, want %s", got, head)
+				}
+				if got := readTestFile(t, filepath.Join(checkout, "flake.lock")); got != "{\"delivered\":true}\n" {
+					t.Errorf("review file = %q, want the lease head's content", got)
+				}
+				if got := fixtureGit(t, checkout, status...); got != "" {
+					t.Errorf("review checkout is dirty: %s", got)
+				}
+				if fixtureGit(t, writer, "rev-parse", "HEAD") != writerHead ||
+					fixtureGit(t, writer, status...) != writerStatus || readTestFile(t, file) != writerFile {
+					t.Error("preparation changed the writer's head, status or tracked file")
+				}
+				if state == "dirty" && readTestFile(t, untracked) != "writer's untracked file\n" {
+					t.Error("preparation changed the writer's untracked file")
+				}
+			})
+		}
+	}
+}
+
 // breakRemote moves the fixture's remote away and returns a function that
 // moves it back.
 func breakRemote(t *testing.T, repo repoFixture) (restore func()) {

@@ -241,7 +241,15 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 			}
 		}
 	}
-	if !usesWorld(p.role) {
+	review := usesReviewCheckout(lease.GetRole())
+	switch {
+	case review:
+		p.worktree = r.layout.leaseCheckout(lease)
+		if err := r.layout.ensureReviewCheckout(setup, p.worktree, commit); err != nil {
+			return prepareOutcome{err: err}
+		}
+		r.cleanupOlderReviews(setup, lease)
+	case !usesWorld(p.role):
 		p.worktree, err = r.layout.ensureWorktree(setup, lease.GetWorkItem(), commit)
 		if err != nil {
 			return prepareOutcome{err: err}
@@ -255,7 +263,7 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 			return prepareOutcome{err: err}
 		}
 	}
-	if !usesWorld(p.role) && p.role.Access != agent.Write {
+	if !review && !usesWorld(p.role) && p.role.Access != agent.Write {
 		worktreeGit, err := r.worktreeGitArgs(setup, p.worktree)
 		if err != nil {
 			return prepareOutcome{err: err}
@@ -309,6 +317,38 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 		}
 	}
 	return prepareOutcome{step: p}
+}
+
+func (d *diskLayout) leaseCheckout(lease *apiv1.Lease) string {
+	if usesReviewCheckout(lease.GetRole()) {
+		return d.reviewCheckout(lease.GetWorkItem(), lease.GetStartHead())
+	}
+	return d.worktree(lease.GetWorkItem())
+}
+
+func (r *Runner) cleanupOlderReviews(ctx context.Context, lease *apiv1.Lease) {
+	item := lease.GetWorkItem()
+	paths, err := r.layout.reviewCheckouts(item)
+	if err != nil {
+		slog.Warn("list review checkouts for work item", "work_item", item, "error", err)
+		return
+	}
+	r.mu.Lock()
+	keep := map[string]bool{r.layout.leaseCheckout(lease): true}
+	for _, a := range r.attempts {
+		if a.phase != ended && a.lease.GetWorkItem() == item && usesReviewCheckout(a.lease.GetRole()) {
+			keep[r.layout.leaseCheckout(a.lease)] = true
+		}
+	}
+	obsolete := slices.DeleteFunc(paths, func(path string) bool { return keep[path] })
+	r.mu.Unlock()
+	// startWaiting holds other preparations for this item until this one ends.
+	for _, path := range obsolete {
+		r.layout.cleanup(path)
+	}
+	if len(obsolete) != 0 {
+		r.layout.pruneReleasedWorktrees(ctx)
+	}
 }
 
 // prepareEnvironment realises the head's shell, classifies Nix failures by

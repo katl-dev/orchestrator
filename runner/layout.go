@@ -53,6 +53,32 @@ func (d *diskLayout) workRoot() string   { return filepath.Join(d.root, "work") 
 func (d *diskLayout) reviewRoot() string { return filepath.Join(d.root, "review") }
 func (d *diskLayout) worldRoot() string  { return filepath.Join(d.root, "vm") }
 
+func (d *diskLayout) reviewCheckout(item, commit string) string {
+	return filepath.Join(d.reviewRoot(), item+"-"+commit)
+}
+
+func parseReviewCheckout(name string) (item, commit string, ok bool) {
+	i := strings.LastIndexByte(name, '-')
+	if i < 0 || !pathname.ValidComponent(name[:i]) || !commitPattern.MatchString(name[i+1:]) {
+		return "", "", false
+	}
+	return name[:i], name[i+1:], true
+}
+
+func (d *diskLayout) reviewCheckouts(item string) ([]string, error) {
+	entries, err := readOwnerDirectory(d.reviewRoot())
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, entry := range entries {
+		if owner, commit, ok := parseReviewCheckout(entry.Name()); entry.IsDir() && ok && owner == item {
+			paths = append(paths, d.reviewCheckout(item, commit))
+		}
+	}
+	return paths, nil
+}
+
 func (d *diskLayout) worldDir(id string) string {
 	return filepath.Join(d.worldRoot(), id)
 }
@@ -204,10 +230,10 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 }
 
 // trustedSyncMarker names the file in the worktree's git directory, under the
-// mirror, that records the commit trusted/main was last fully synced to. It
-// lives outside the read-only tree, and is removed before any step that
-// rewrites the tree and written after the tree is read-only again, so an
-// interrupted sync leaves no marker.
+// mirror, that records the last fully synced commit of a read-only worktree.
+// It lives outside the tree. The runner removes it before rewriting the tree
+// and writes it after the tree is read-only again, so an interrupted sync
+// leaves no marker.
 const trustedSyncMarker = "seter-trusted-sync"
 
 // syncTrustedMain keeps trusted/main a read-only worktree at the commit the
@@ -223,7 +249,34 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	dir := d.trustedMain()
+	return d.syncReadOnlyCheckout(ctx, d.trustedMain(), commit)
+}
+
+// ensureReviewCheckout reuses a sealed checkout untouched. An incomplete
+// checkout can have a stale index.lock, so discard it before trying again.
+func (d *diskLayout) ensureReviewCheckout(ctx context.Context, dir, commit string) error {
+	unlock, err := d.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !d.removalPending(dir) && d.linkedToMirror(ctx, dir) {
+		if _, synced, err := readOnlyCheckoutSync(ctx, dir, commit); err == nil && synced {
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := d.remove(dir); err != nil {
+		return err
+	}
+	return d.syncReadOnlyCheckout(ctx, dir, commit)
+}
+
+// syncReadOnlyCheckout publishes the marker only after the checkout is
+// complete and read-only. The caller holds d.mu.
+func (d *diskLayout) syncReadOnlyCheckout(ctx context.Context, dir, commit string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
@@ -231,18 +284,12 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, makeReadOnly(dir))
 	}
-	gitDir, err := runGit(ctx, "-C", dir, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return errors.Join(err, makeReadOnly(dir))
-	}
-	marker := filepath.Join(gitDir, trustedSyncMarker)
-	synced, _ := os.ReadFile(marker)
-	head, err := runGit(ctx, "-C", dir, "rev-parse", "HEAD")
+	marker, synced, err := readOnlyCheckoutSync(ctx, dir, commit)
 	if err != nil {
 		return errors.Join(err, makeReadOnly(dir))
 	}
 	// A fresh worktree is complete when worktree add returns, and a synced one needs no work.
-	checkedOut := !created && (head != commit || string(synced) != commit)
+	checkedOut := !created && !synced
 	if checkedOut {
 		if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return errors.Join(err, makeReadOnly(dir))
@@ -268,6 +315,17 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 		return nil
 	}
 	return os.WriteFile(marker, []byte(commit), 0o600)
+}
+
+func readOnlyCheckoutSync(ctx context.Context, dir, commit string) (marker string, synced bool, err error) {
+	gitDir, err := runGit(ctx, "-C", dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", false, err
+	}
+	marker = filepath.Join(gitDir, trustedSyncMarker)
+	recorded, _ := os.ReadFile(marker)
+	head, err := runGit(ctx, "-C", dir, "rev-parse", "HEAD")
+	return marker, head == commit && string(recorded) == commit, err
 }
 
 // useTrustedMain pins the checkout while its shell and tooling are in use.

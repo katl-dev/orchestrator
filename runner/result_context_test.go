@@ -118,6 +118,44 @@ func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 	}
 }
 
+// Mounting the right checkout is insufficient if collection still validates
+// quotes against the writer's files.
+func TestRunnerValidatesReviewQuotesAgainstLeaseCheckout(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		quote   string
+		outcome measures.Outcome
+	}{
+		{"{}", measures.OutcomeDone},
+		{"writer edit", measures.OutcomeFailed},
+	} {
+		t.Run(tc.quote, func(t *testing.T) {
+			body := strings.Replace(reviewerBody("null"), `"wrong_result"`, `"cosmetic"`, 1)
+			edit := fmt.Sprintf(`"edit":[{"at":{"path":"flake.lock","line":1},"text":%q,"replace":["[]"]}]`, tc.quote)
+			body = strings.Replace(body, `"edit":null`, edit, 1)
+			r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", fake.New(bin, resultScript(t, body))))
+			repo := testRepo(t)
+			lease := testLease("review-attempt", repo.main)
+			if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := r.layout.ensureWorktree(t.Context(), lease.GetWorkItem(), repo.main)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(writer, "flake.lock"), "writer edit\n")
+			receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+			waitForAttempts(t, r)
+			uploadOnce(t, r)
+			result := onlyReport(t, r).GetResult()
+			if result.GetOutcome() != string(tc.outcome) ||
+				tc.outcome == measures.OutcomeDone && string(result.GetBody()) != body {
+				t.Fatalf("review quoting %q produced %v, want %s", tc.quote, result, tc.outcome)
+			}
+		})
+	}
+}
+
 // Keeping the context only in the prepared launch loses it when a new runner
 // process adopts an already running unit.
 func TestRunnerLeaseResultContextSurvivesAdoption(t *testing.T) {
