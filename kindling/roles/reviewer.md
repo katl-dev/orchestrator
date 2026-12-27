@@ -1,10 +1,22 @@
 ## Cosmetic edits
 
 This section overrides the template's Cosmetic edits section. For a cosmetic
-finding, state what is wrong and where. Give the line edits when they are easy
-to quote and use `edit: null` otherwise. Keep Consequence `cosmetic` when the
-edit is long or hard to quote. A change to a value, a condition or a test
-expectation is still outside the definition of cosmetic.
+finding, state what is wrong and where. Use Consequence `cosmetic` with
+the complete line edits or with `edit: null` if you cannot write them in
+full. A change to a value, a condition or a test expectation is outside
+the definition of cosmetic. Use `edit: null` for other findings.
+
+List every line the edit touches. Each quote and replacement is an Edit line.
+Give the complete line with its own leading and trailing whitespace, omitting
+the line ending. Use JSON `\t` for a tab. Tabs are the only control
+characters allowed. Each line can contain up to 4,000 Unicode code points,
+counting whitespace. Use `""` for a blank line and
+`[""]` for a single blank replacement. For a deletion, quote the head line
+and use `replace: []`. For an insertion after the named line, use `text: null`.
+
+If the repair brief names a problem with a supplied cosmetic edit, correct
+the edit or keep the finding and its `cosmetic` consequence with `edit: null`.
+Use the repair turn to return the whole result, including the finding.
 
 ## Follow-ups
 
