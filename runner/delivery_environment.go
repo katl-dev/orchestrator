@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
@@ -31,18 +32,30 @@ type environmentRequest struct {
 // A turn replayed by adoption, or stopped by a runner limit, cannot request
 // another step. Screen its result before discarding an environment request
 // so the terminal stop cannot be mistaken for a typed prerequisite.
-func (r *Runner) endInterruptedDelivery(a *attempt, result *apiv1.AttemptResult) error {
-	result, valid := r.screenResult(a, result)
-	if valid && result.GetOutcome() == string(measures.OutcomeStopped) {
-		var worker struct {
-			Status string
-			Need   struct{ Kind string }
-		}
-		if json.Unmarshal(result.GetBody(), &worker) == nil && worker.Status == "stopped" && worker.Need.Kind == "environment" {
-			result.Body = nil
-		}
+func (r *Runner) endInterruptedDelivery(a *attempt, result *apiv1.AttemptResult, cause apitransport.TerminalCause) error {
+	result, valid := r.screenEndedResult(a, result)
+	if valid {
+		dropEnvironmentRequest(result)
+	}
+	if cause != "" {
+		return r.saveEndedReport(a, result, apitransport.TerminalReport{Cause: cause})
 	}
 	return r.saveEndedAttempt(a, result)
+}
+
+// dropEnvironmentRequest removes the answer of a stopped result that asks for
+// an environment change, which no reload can now serve.
+func dropEnvironmentRequest(result *apiv1.AttemptResult) {
+	if result.GetOutcome() != string(measures.OutcomeStopped) {
+		return
+	}
+	var worker struct {
+		Status string
+		Need   struct{ Kind string }
+	}
+	if json.Unmarshal(result.GetBody(), &worker) == nil && worker.Status == "stopped" && worker.Need.Kind == "environment" {
+		result.Body = nil
+	}
 }
 
 func (r *Runner) queueReload(a *attempt, result *apiv1.AttemptResult, usage *agent.UsageReport, commands []string) error {
@@ -145,7 +158,7 @@ func (r *Runner) finishReload(a *attempt, env sandbox.Env, failure *deliveryEnvi
 	}
 	if err := r.prepareLaunch(p, brief, resume); err != nil {
 		slog.Warn("prepare delivery after shell reload", "attempt", a.lease.GetAttemptId(), "error", err)
-		return r.endAttempt(a, job.result)
+		return r.endWithCause(a, job.result, apitransport.CauseExecution)
 	}
 	job.reload = environmentRequest{}
 	job.step = nextTurn

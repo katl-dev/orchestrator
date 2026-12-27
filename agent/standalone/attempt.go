@@ -105,9 +105,11 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 		case end.End == agent.EndLimit || end.End == agent.EndTimeout || end.End == agent.EndFailed:
 			report.End = end.End
 			return report, nil
+		case end.End == agent.EndUnavailable:
+			return report, errors.New("harness finished without a result")
 		case end.End != agent.EndDone:
 			return report, errors.New("harness exited without an end event")
-		case len(result) == 0:
+		case !agent.HasResult(result):
 			return report, errors.New("harness finished without a result")
 		}
 

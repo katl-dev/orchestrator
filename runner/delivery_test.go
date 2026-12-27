@@ -719,6 +719,21 @@ func (h reloadFallbackHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	return h.Harness.Prepare(spec)
 }
 
+// A rejected launch after a reload is execution failure even though there
+// was no answer from the next turn.
+func TestDeliveryClassifiesLaunchFailureAfterShellReload(t *testing.T) {
+	script := environmentStopScript([]string{"bash"}, "no-resume-script", nil)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 1, "exit 2", "")
+	f.round(t)
+	f.round(t)
+	id := f.p.lease.GetAttemptId()
+	result := onlyReport(t, f.p.r).GetResult()
+	evidence, err := f.sys.store.AttemptEvidence(t.Context(), id)
+	if err != nil || evidence.Cause != apitransport.CauseExecution || result.GetOutcome() != "failed" {
+		t.Fatalf("reload launch result = %v, evidence = %+v, %v", result, evidence, err)
+	}
+}
+
 // A failed evaluation must give the fresh turn a bounded diagnostic and the
 // last usable shell. Its repair still gets the original delivery round.
 func TestDeliveryReloadFailedEvaluationStartsFresh(t *testing.T) {
@@ -1404,6 +1419,10 @@ func TestDeliveryStopsPrepareBeforeEnding(t *testing.T) {
 	if free := capacity.GetFreeSlots(); free["agent"] != 0 || free["build"] != 0 || capacity.GetBuildQueued() {
 		t.Fatalf("capacity during prepare = %v, want agent and build reserved with no queued build", capacity)
 	}
+	if result := onlyReport(t, r).GetResult(); result != nil {
+		t.Fatalf("result before terminal event acknowledgement = %v", result)
+	}
+	uploadOnce(t, r)
 	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != "stopped" {
 		t.Fatalf("result = %v, want stopped after cleanup", result)
 	}
@@ -1661,6 +1680,11 @@ func TestDeliveryRepairsPullRequestTextBeforePush(t *testing.T) {
 				t.Fatalf("result = %v with %d turns, want %s with both turns' usage", result, len(f.harness.briefs), want)
 			}
 			uploadOnce(t, f.p.r)
+			evidence, err := f.sys.store.AttemptEvidence(t.Context(), f.p.lease.GetAttemptId())
+			if err != nil || repairValid && evidence.Cause != "" ||
+				!repairValid && evidence.Cause != apitransport.CauseRefusal {
+				t.Fatalf("delivery repair evidence = %+v, %v", evidence, err)
+			}
 			reports, err := f.sys.store.AttemptRoundFiles(t.Context(), f.p.lease.GetAttemptId())
 			if err != nil || repairValid && (len(reports) != 1 || len(reports[1][apitransport.CheckReportName]) == 0) ||
 				!repairValid && len(reports) != 0 {
@@ -1971,5 +1995,97 @@ func TestDeliveryRepairsMissingWorkflowBeforeSalvage(t *testing.T) {
 	result := onlyReport(t, f.p.r).GetResult()
 	if result.GetOutcome() != "done" || string(result.GetBody()) != body || result.GetUsage()["model-a"].GetInput() != 20 || !result.GetUsageFinal() {
 		t.Fatalf("result = %v, want workflow with both turns' final usage", result)
+	}
+}
+
+// A stop while the repair waits for the first turn's events must retain the
+// original answer and usage without dereferencing an empty job result.
+func TestDeliveryLosesLeaseWhileRepairQueued(t *testing.T) {
+	first := workerScript(deliveryBody+"\n\nFixes: x", passingCheck, true, "repair", 7)
+	second := workerScript(deliveryBody, passingCheck, true, "", 11)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("repair", second), 1, checkEditedFile, "")
+	r, id := f.p.r, f.p.lease.GetAttemptId()
+	if len(f.harness.briefs) != 2 || !r.attempts[id].waitsForEvents() {
+		t.Fatal("repair did not wait for the first turn's events")
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Stop: []string{id}})
+	uploadOnce(t, r)
+	result := onlyReport(t, r).GetResult()
+	if result.GetOutcome() != "stopped" || result.GetUsage()["model-a"].GetInput() != 7 || len(result.GetBody()) == 0 {
+		t.Fatalf("stopped repair result = %v", result)
+	}
+	evidence, err := f.sys.store.AttemptEvidence(t.Context(), id)
+	if err != nil || evidence.Cause != apitransport.CauseLease {
+		t.Fatalf("stopped repair evidence = %+v, %v", evidence, err)
+	}
+}
+
+// Adoption preserves the stopped delivery outcome used by dispatch while
+// retaining the refusal from the completed turn as diagnosis evidence.
+func TestAdoptedDeliveryRetainsRefusalWithStoppedOutcome(t *testing.T) {
+	first := workerScript(deliveryBody+"\n\nFixes: x", passingCheck, true, "repair", 7)
+	second := workerScript(deliveryBody, passingCheck, true, "", 11)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("repair", second), 1, checkEditedFile, "")
+	id := f.p.lease.GetAttemptId()
+	if !f.p.r.attempts[id].waitsForEvents() {
+		t.Fatal("repair should still be queued when the runner restarts")
+	}
+	r := testRunner(t, f.p.r.cfg)
+	if err := r.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	select {
+	case err := <-r.failures:
+		t.Fatal(err)
+	default:
+	}
+	uploadOnce(t, r)
+	result := onlyReport(t, r).GetResult()
+	if result.GetOutcome() != "stopped" || result.GetUsageFinal() {
+		t.Fatalf("adopted delivery result = %v, want stopped with incomplete usage", result)
+	}
+	evidence, err := f.sys.store.AttemptEvidence(t.Context(), id)
+	if err != nil || evidence.Cause != apitransport.CauseRefusal {
+		t.Fatalf("adopted delivery evidence = %+v, %v", evidence, err)
+	}
+}
+
+// Adoption must preserve the failed outcome used by dispatch after screening
+// a credential from an otherwise valid delivery result.
+func TestAdoptedDeliveryPreservesCredentialFailure(t *testing.T) {
+	script := workerScript(deliveryBody+" "+signInFixtureValue, passingCheck, true, "", 7)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script).WithSignIn(signInFixturePath),
+		1, checkEditedFile, "", deliveryTestOptions{
+			configureRunner: func(r *Runner) {
+				writeSignInFixture(t, r.cfg.Root, signInFixtureValue)
+				// The completed stream survives a failure to save the ended row.
+				if _, err := r.db.Exec(`CREATE TRIGGER interrupt_ending BEFORE UPDATE ON attempts
+					WHEN NEW.phase = 'ended' BEGIN SELECT RAISE(ABORT, 'interrupted ending'); END`); err != nil {
+					t.Fatal(err)
+				}
+			},
+		})
+	select {
+	case err := <-f.p.r.failures:
+		if !strings.Contains(err.Error(), "interrupted ending") {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("expected interruption before settlement")
+	}
+	if _, err := f.p.r.db.Exec("DROP TRIGGER interrupt_ending"); err != nil {
+		t.Fatal(err)
+	}
+	r := testRunner(t, f.p.r.cfg)
+	if err := r.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	result := onlyReport(t, r).GetResult()
+	if result.GetOutcome() != "failed" || len(result.GetBody()) != 0 || result.GetUsageFinal() {
+		t.Fatalf("adopted result has outcome %q, %d body bytes and final usage %t",
+			result.GetOutcome(), len(result.GetBody()), result.GetUsageFinal())
 	}
 }

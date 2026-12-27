@@ -59,6 +59,7 @@ func TestRunFake(t *testing.T) {
 		spend   float64
 		runtime time.Duration
 		end     agent.EndReason
+		wantErr string
 	}{
 		{name: "valid", result: validReview, end: agent.EndDone},
 		{name: "planner journey only", role: "planner", result: rolestest.Planner(map[string]any{
@@ -69,6 +70,8 @@ func TestRunFake(t *testing.T) {
 		}), end: agent.EndDone},
 		{name: "implementer with no journey", role: "implementer", result: rolestest.Implementer(nil), end: agent.EndDone},
 		{name: "invalid without resume", result: `{}`, end: agent.EndFailed},
+		// A replay-compatible adapter can emit a result slot for JSON null.
+		{name: "null answer", result: `null`, wantErr: "harness finished without a result"},
 		{name: "spend during stream", result: validReview, pause: 1, spend: 1, end: agent.EndLimit},
 		{name: "runtime with blocked stream", result: validReview, pause: 1, runtime: 250 * time.Millisecond, end: agent.EndTimeout},
 	} {
@@ -95,6 +98,12 @@ func TestRunFake(t *testing.T) {
 				Prices: map[string]agent.Price{"model": {Input: 1}},
 				Spend:  tc.spend, Runtime: tc.runtime,
 			})
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr || report.Turns != 1 {
+					t.Fatalf("report = %+v, error = %v, want %q in one turn", report, err, tc.wantErr)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -285,3 +285,31 @@ func TestPrepareReadOnlyWritableDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletedTurnWithoutStructuredAnswer(t *testing.T) {
+	for _, message := range []string{"", `{"type":"item.completed","item":{"type":"agent_message","text":"plain text"}}` + "\n"} {
+		stream := []byte(`{"type":"thread.started","thread_id":"thread"}` + "\n" + message +
+			`{"type":"turn.completed","usage":{"input_tokens":1}}` + "\n")
+		conformance.Check(t, codex.New("/tools/codex", "/state/codex"), nil, stream, []agent.Event{
+			{Kind: agent.EventSession, Session: "thread"},
+			{Kind: agent.EventUsage, Usage: agent.Usage{Tokens: agent.Tokens{Input: 1}}},
+			{Kind: agent.EventEnd, End: agent.EndUnavailable},
+		})
+	}
+}
+
+// An upgrade must replay the same slots, including the result slot for
+// JSON null, before the runner's durable turn event.
+func TestCompletedTurnWithNullAnswerKeepsReplaySlots(t *testing.T) {
+	stream := []byte(`{"type":"thread.started","thread_id":"thread"}
+{"type":"item.completed","item":{"type":"agent_message","text":"null"}}
+{"type":"turn.completed","usage":{"input_tokens":1}}
+`)
+	resume := agent.Session(`{"thread_id":"thread","usage":{"input_tokens":1,"output_tokens":0,"cached_input_tokens":0,"cache_write_input_tokens":0}}`)
+	conformance.Check(t, codex.New("/tools/codex", "/state/codex"), nil, stream, []agent.Event{
+		{Kind: agent.EventSession, Session: "thread"},
+		{Kind: agent.EventUsage, Usage: agent.Usage{Tokens: agent.Tokens{Input: 1}}},
+		{Kind: agent.EventResult, Result: json.RawMessage("null")},
+		{Kind: agent.EventEnd, End: agent.EndDone, Resume: &resume},
+	})
+}

@@ -115,7 +115,7 @@ func validate(events []agent.Event, capabilities agent.Capabilities, resume *age
 				return fmt.Errorf("event %d: end must be the final event", i+1)
 			}
 			switch event.End {
-			case agent.EndDone, agent.EndFailed, agent.EndLimit, agent.EndTimeout:
+			case agent.EndDone, agent.EndFailed, agent.EndLimit, agent.EndTimeout, agent.EndUnavailable:
 				return nil
 			default:
 				return fmt.Errorf("event %d: invalid end reason %q", i+1, event.End)

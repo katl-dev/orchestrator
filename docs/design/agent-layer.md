@@ -114,7 +114,7 @@ After writing `Stdin`, the runner keeps stdin open for up to `StdinHold` or unti
 | Usage | Model ID, input, output, cache-read and cache-write tokens, cumulative within this attempt | Spend caps, budget, dollars per PR |
 | Compaction | Count, summary where the harness exposes it | Compaction limit, hand-back |
 | Result | JSON document | The attempt's structured result |
-| End | Reason: done, failed, limit, timeout, with an optional opaque resume reference | Exit classification and continuation |
+| End | Reason: done, failed, limit, timeout or unavailable (execution completed without a usable structured answer), with an optional opaque resume reference | Exit classification and continuation |
 
 The runner passes the `End` event's resume reference unchanged as `Spec.Resume` when continuing a session. If the preceding attempt yields no resume reference, the runner uses the fresh-attempt fallback. Each adapter accounts for any session-wide counters before emitting attempt usage.
 

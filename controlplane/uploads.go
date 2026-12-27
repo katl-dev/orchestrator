@@ -234,6 +234,168 @@ func (s *Store) AttemptEvents(ctx context.Context, id string) ([]AttemptEvent, e
 	return events, rows.Err()
 }
 
+// AttemptEvidenceLimit bounds the decoded evidence held for one attempt.
+const AttemptEvidenceLimit = 16 << 10
+
+// Keep the evidence metadata in the index so a read never visits the
+// attempt row containing the original answer and session.
+const attemptEvidenceColumns = `phase,
+	COALESCE(json_extract(data, '$.settlement'), ''),
+	COALESCE(json_extract(data, '$.outcome'), ''),
+	COALESCE(json_extract(data, '$.environment_error'), '') <> '',
+	COALESCE(json_extract(data, '$.need'), '') = '` + measures.NeedRoundLimit + `',
+	COALESCE(json_extract(data, '$.need'), '') <> ''`
+
+const attemptEvidenceMetadata = `SELECT ` + attemptEvidenceColumns + `
+	FROM attempts INDEXED BY attempts_evidence WHERE id = ?`
+
+const (
+	evidenceEventKinds          = `kind IN ('` + string(agent.EventResult) + `', '` + string(agent.EventEnd) + `', '` + apitransport.EventTerminal + `')`
+	endEventWithoutContinuation = `CAST(json_remove(data, '$.Session', '$.Resume') AS BLOB)`
+	terminalEventCause          = `CASE WHEN kind = '` + apitransport.EventTerminal + `' AND json_valid(data)
+	THEN substr(json_extract(data, '$.cause'), 1, 64) END`
+)
+
+// Compute the JSON projections when indexing events, so reading the end
+// reason or terminal cause never loads the original continuation or complaint.
+var endEventEvidence = fmt.Sprintf(`CASE WHEN kind = '%s' AND json_valid(data)
+	AND length(%s) <= %d THEN %s END`,
+	agent.EventEnd, endEventWithoutContinuation, AttemptEvidenceLimit, endEventWithoutContinuation)
+
+// AttemptEvidence identifies a suffix of relevant events, in sequence order.
+// Sequence gaps identify excluded event kinds. Truncated marks evidence
+// omitted at the byte bound; Unavailable marks a missing event report.
+type AttemptEvidence struct {
+	AttemptID    string
+	Cause        apitransport.TerminalCause
+	Events       []AttemptEvent
+	LastSequence int64
+	Truncated    bool
+	Unavailable  bool
+}
+
+// AttemptEvidence reads just the screened result, end and terminal reports.
+// Select backwards by the attempt/sequence key and never transfer an oversized
+// payload from SQLite. Preserve whole JSON events or an omission marker.
+func (s *Store) AttemptEvidence(ctx context.Context, id string) (AttemptEvidence, error) {
+	evidence := AttemptEvidence{AttemptID: id}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return evidence, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var state measures.State
+	var settlement measures.Settlement
+	var outcome measures.Outcome
+	var hasEnvironmentError, roundLimit, hasNeed bool
+	err = tx.QueryRowContext(ctx, attemptEvidenceMetadata, id).
+		Scan(&state, &settlement, &outcome, &hasEnvironmentError, &roundLimit, &hasNeed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return evidence, ErrUnknownAttempt
+	}
+	if err != nil {
+		return evidence, err
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence), 0) FROM attempt_events WHERE attempt_id = ?", id).Scan(&evidence.LastSequence); err != nil {
+		return evidence, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT sequence, kind,
+		CASE
+			WHEN kind = ? THEN `+endEventEvidence+`
+			WHEN length(data) <= ? THEN data
+		END, `+terminalEventCause+`
+		FROM attempt_events INDEXED BY attempt_events_evidence
+		WHERE attempt_id = ? AND `+evidenceEventKinds+`
+		ORDER BY sequence DESC`, agent.EventEnd, AttemptEvidenceLimit, id)
+	if err != nil {
+		return evidence, err
+	}
+	defer func() { _ = rows.Close() }()
+	remaining := AttemptEvidenceLimit
+	for rows.Next() {
+		var event AttemptEvent
+		var cause sql.NullString
+		if err := rows.Scan(&event.Sequence, &event.Kind, &event.Data, &cause); err != nil {
+			return evidence, err
+		}
+		if terminal := apitransport.TerminalCause(cause.String); evidence.Cause == "" && cause.Valid && terminal.Valid() {
+			evidence.Cause = terminal
+		}
+		// Only the payload of the relevant decoded kind is evidence. In
+		// particular, the End event's continuation is private.
+		var fields map[string]json.RawMessage
+		if len(event.Data) != 0 {
+			if err := json.Unmarshal(event.Data, &fields); err != nil {
+				return evidence, err
+			}
+		}
+		public := make(map[string]json.RawMessage)
+		for _, key := range []string{"Kind", "Redacted", "Truncated"} {
+			if value, ok := fields[key]; ok {
+				public[key] = value
+			}
+		}
+		switch event.Kind {
+		case agent.EventResult:
+			if value, ok := fields["Result"]; ok {
+				public["Result"] = value
+			}
+		case agent.EventEnd:
+			if value, ok := fields["End"]; ok {
+				public["End"] = value
+			}
+		case apitransport.EventTerminal:
+			for _, key := range []string{"cause", "problems"} {
+				if value, ok := fields[key]; ok {
+					public[key] = value
+				}
+			}
+		}
+		data, err := json.Marshal(public)
+		if err != nil {
+			return evidence, err
+		}
+		// Charge space for sequence, kind and framing as well as the JSON.
+		const overhead = 64
+		oversized := event.Data == nil || len(data)+overhead > AttemptEvidenceLimit
+		boundary := !oversized && len(data)+overhead > remaining
+		if oversized || boundary {
+			evidence.Truncated = true
+			event.Data = []byte(`{"Truncated":true}`)
+		} else {
+			event.Data = data
+		}
+		size := len(event.Data) + overhead
+		if size > remaining {
+			break
+		}
+		evidence.Events = append(evidence.Events, event)
+		remaining -= size
+		// A single event larger than the entire budget can only have a
+		// marker. Keep surrounding evidence if it fits. Otherwise this is
+		// the boundary of the suffix, so older events are omitted.
+		if boundary {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return evidence, err
+	}
+	slices.Reverse(evidence.Events)
+	evidence.Unavailable = len(evidence.Events) == 0
+	switch {
+	case state == measures.StateExpired || settlement == measures.SettlementFenced:
+		evidence.Cause = apitransport.CauseLease
+	case hasEnvironmentError:
+		evidence.Cause = apitransport.CauseEnvironment
+	case roundLimit:
+		evidence.Cause = apitransport.CauseLimit
+	case evidence.Cause == "" && (outcome == measures.OutcomeFailed || outcome == measures.OutcomeStopped && !hasNeed):
+		evidence.Cause = apitransport.CauseUnavailable
+	}
+	return evidence, nil
+}
+
 // AttemptLog reads the stored stderr bytes in stream order.
 func (s *Store) AttemptLog(ctx context.Context, id string) ([]byte, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT data FROM attempt_logs WHERE attempt_id = ? ORDER BY offset", id)

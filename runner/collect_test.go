@@ -517,7 +517,49 @@ func TestReviewerRepairsInvalidResult(t *testing.T) {
 			if starts := r.units.(*processUnits).startCount(unitPrefix + id); len(harness.specs) != 2 || starts != 2 {
 				t.Fatalf("prepared %d turns and started %d, want two of each", len(harness.specs), starts)
 			}
+			if tc.outcome == measures.OutcomeFailed {
+				// Restart after saving the refusal but before uploading it.
+				r = testRunner(t, r.cfg)
+				if err := r.adopt(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				waitForAttempts(t, r)
+			}
 			checkStoredReviewResult(t, sys, r, id, tc.repaired, tc.outcome)
+			evidence, err := sys.store.AttemptEvidence(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reports []apitransport.TerminalReport
+			var results, ends int
+			for _, event := range evidence.Events {
+				switch event.Kind {
+				case agent.EventResult:
+					results++
+				case agent.EventEnd:
+					ends++
+				case apitransport.EventTerminal:
+					var report apitransport.TerminalReport
+					if err := json.Unmarshal(event.Data, &report); err != nil {
+						t.Fatal(err)
+					}
+					reports = append(reports, report)
+				}
+				if bytes.Contains(event.Data, []byte("Resume")) || bytes.Contains(event.Data, []byte("scripted-session")) {
+					t.Fatalf("private session data in evidence: %s", event.Data)
+				}
+			}
+			if results != 2 || ends != 2 {
+				t.Fatalf("evidence has %d results and %d ends, want two of each", results, ends)
+			}
+			if tc.outcome == measures.OutcomeFailed {
+				if evidence.Cause != apitransport.CauseRefusal || len(reports) != 1 ||
+					len(reports[0].Problems) != 1 || reports[0].Problems[0].Path != tc.problem {
+					t.Fatalf("refusal evidence = %+v, reports = %+v", evidence, reports)
+				}
+			} else if len(reports) != 0 || evidence.Cause != "" {
+				t.Fatalf("successful repair left terminal evidence: %+v", reports)
+			}
 		})
 	}
 }
@@ -896,6 +938,117 @@ func TestDiagnoserFreshRepair(t *testing.T) {
 			if err != nil || len(pushes) != 0 || record.WritesBranch || record.Session != "" {
 				t.Fatalf("diagnosis acquired a branch write or session: pushes %v, error %v, writes branch %t, session %q",
 					pushes, err, record.WritesBranch, record.Session)
+			}
+		})
+	}
+}
+
+// A refused field name can itself contain a credential. The cause and
+// sequence survive withholding both the original answer and the complaint.
+func TestRefusalEvidenceScreensCredential(t *testing.T) {
+	body, err := json.Marshal(map[string]any{"status": "done", signInFixtureValue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := fake.New(buildHarnessExecutable(t), resultScript(t, string(body))).WithSignIn(signInFixturePath)
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", h)
+	writeSignInFixture(t, cfg.Root, signInFixtureValue)
+	r := testRunner(t, cfg)
+	if _, err := r.db.Exec(`CREATE TRIGGER interrupt_terminal BEFORE INSERT ON runner_events
+		WHEN NEW.kind = 'terminal' BEGIN SELECT RAISE(ABORT, 'interrupted before settlement'); END`); err != nil {
+		t.Fatal(err)
+	}
+	sys.wantRole(t, washupWork, "reviewer")
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	select {
+	case err := <-r.failures:
+		if !strings.Contains(err.Error(), "interrupted before settlement") {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("expected interruption before settlement")
+	}
+	if r.attempts[id].phase != started {
+		t.Fatal("attempt settled before restart")
+	}
+	if _, err := r.db.Exec("DROP TRIGGER interrupt_terminal"); err != nil {
+		t.Fatal(err)
+	}
+	// Rotate the credential after the omission marker is durable and
+	// before the restarted runner can validate the replayed answer.
+	writeSignInFixture(t, cfg.Root, "different-credential-after-restart")
+	r = testRunner(t, cfg)
+	if err := r.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	select {
+	case err := <-r.failures:
+		t.Fatal(err)
+	default:
+	}
+	uploadOnce(t, r)
+	syncOnce(t, r)
+	record := sys.check(t, id, measures.StateEnded)
+	if record.Outcome != measures.OutcomeFailed || len(record.Result) != 0 {
+		t.Fatalf("settled withheld answer has outcome %q and %d result bytes", record.Outcome, len(record.Result))
+	}
+	evidence, err := sys.store.AttemptEvidence(t.Context(), id)
+	if err != nil || evidence.Cause != apitransport.CauseRefusal {
+		t.Fatalf("refusal evidence = %+v, %v", evidence, err)
+	}
+	var redactedResult, redactedRefusal bool
+	for _, event := range evidence.Events {
+		if bytes.Contains(event.Data, []byte(signInFixtureValue)) {
+			t.Fatal("credential in diagnostic evidence")
+		}
+		if event.Kind == agent.EventResult {
+			redactedResult = bytes.Contains(event.Data, []byte("Redacted"))
+		}
+		if event.Kind == apitransport.EventTerminal {
+			redactedRefusal = bytes.Contains(event.Data, []byte("Redacted")) &&
+				!bytes.Contains(event.Data, []byte("problems"))
+		}
+	}
+	if !redactedResult || !redactedRefusal {
+		t.Fatal("missing withheld evidence markers")
+	}
+}
+
+// Both forms of omission must retain a valid cause for the upload endpoint.
+func TestTerminalEventOmissionRetainsCause(t *testing.T) {
+	r := &Runner{credentialMatches: make(map[string]int64)}
+	a := &attempt{signIn: attemptSignIn{values: map[string]struct{}{signInFixtureValue: {}}}}
+	for _, tc := range []struct {
+		name, complaint string
+		omission        apitransport.EventOmission
+	}{
+		{"credential", signInFixtureValue, apitransport.EventOmission{Redacted: apitransport.RedactedCredential}},
+		{"oversized", strings.Repeat("x", maxEventData), apitransport.EventOmission{Truncated: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(apitransport.TerminalReport{
+				Cause:    apitransport.CauseRefusal,
+				Problems: []apitransport.ValidationProblem{{Path: "status", Message: tc.complaint}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, withheld, err := r.eventData(a, apitransport.EventTerminal, data, apitransport.CauseRefusal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report apitransport.TerminalReport
+			err = json.Unmarshal(data, &report)
+			if err != nil || report.Cause != apitransport.CauseRefusal || report.EventOmission != tc.omission ||
+				len(report.Problems) != 0 || withheld != (tc.omission.Redacted != "") {
+				t.Fatalf("terminal omission has cause %q, marker %+v, %d problems, withheld %t, error %v",
+					report.Cause, report.EventOmission, len(report.Problems), withheld, err)
 			}
 		})
 	}

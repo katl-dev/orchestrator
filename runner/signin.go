@@ -237,25 +237,22 @@ func (r *Runner) recordSignInMatches(a *attempt, where, location string, matches
 	}
 }
 
-// screenEvent preserves the sequence even when its payload cannot be sent.
-func (r *Runner) screenEvent(a *attempt, kind agent.EventKind, data []byte) []byte {
+// screenEvent reports whether credential screening admits the event payload.
+func (r *Runner) screenEvent(a *attempt, kind string, data []byte) bool {
 	patterns, err := a.signIn.patterns()
 	if err != nil {
-		return fmt.Appendf(nil, `{"Kind":%q,"Redacted":"credential"}`, kind)
+		return false
 	}
 	matches := scanJSON(patterns, data)
-	if len(matches) == 0 {
-		return data
-	}
-	r.recordSignInMatches(a, credentialResult, "event "+string(kind), matches)
-	return fmt.Appendf(nil, `{"Kind":%q,"Redacted":"credential"}`, kind)
+	r.recordSignInMatches(a, credentialResult, "event "+kind, matches)
+	return len(matches) == 0
 }
 
 // screenResult runs with the runner mutex held. A false return means the
 // sanitized failure may be sent, but the attempt has no publishable result.
 func (r *Runner) screenResult(a *attempt, result *apiv1.AttemptResult) (*apiv1.AttemptResult, bool) {
 	patterns, err := a.signIn.patterns()
-	valid := err == nil
+	valid := err == nil && (!a.resultWithheld || len(result.GetBody()) == 0)
 	if err != nil {
 		slog.Warn("scan result for model sign-in", "attempt", a.lease.GetAttemptId(), "error", err)
 	} else {

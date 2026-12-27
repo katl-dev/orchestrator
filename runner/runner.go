@@ -165,12 +165,15 @@ type attempt struct {
 
 	// Preparation is kept in memory. After a restart, a waiting attempt
 	// prepares again using the evaluation cache.
-	cancelPrepare context.CancelFunc
-	prepared      *prepared
-	rebased       string
-	delivery      *deliveryJob  // Present only in the process driving the loop.
-	turn          *deliveryTurn // Durable inputs for decoding the latest turn.
-	clock         *turnClock    // In-memory timing for the current turn.
+	cancelPrepare   context.CancelFunc
+	prepared        *prepared
+	rebased         string
+	delivery        *deliveryJob  // Present only in the process driving the loop.
+	turn            *deliveryTurn // Durable inputs for decoding the latest turn.
+	clock           *turnClock    // In-memory timing for the current turn.
+	adoptedDelivery bool          // The restarted runner can report evidence but cannot continue delivery.
+	launchFailed    bool          // The unit manager refused or could not confirm the start.
+	resultWithheld  bool          // The turn's decoded body may be validated locally but never reported.
 
 	requests        map[int]*requestRun
 	activeRequest   *requestRun

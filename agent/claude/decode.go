@@ -182,7 +182,11 @@ func (r outputRecord) finish(session agent.Session, totals map[string]requestTot
 	switch {
 	case r.Subtype == "error_max_turns" || r.Subtype == "error_max_budget_usd":
 		end = agent.EndLimit
-	case r.Subtype == "success" && !r.IsError && len(r.StructuredOutput) > 0 && string(r.StructuredOutput) != "null":
+	case r.Subtype == "success" && !r.IsError:
+		end = agent.EndUnavailable
+		if len(r.StructuredOutput) == 0 || string(r.StructuredOutput) == "null" {
+			break
+		}
 		if err := emit(agent.Event{Kind: agent.EventResult, Result: r.StructuredOutput}); err != nil {
 			return err
 		}
