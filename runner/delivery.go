@@ -475,32 +475,13 @@ func (r *Runner) checkDeliveryPaths(ctx context.Context, lease *apiv1.Lease, rol
 	}
 	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
 	defer cancel()
-	commit := lease.GetConfigCommit()
-	if !commitPattern.MatchString(commit) {
-		return fmt.Errorf("invalid configuration commit %q", commit)
-	}
-	git := []string{"--git-dir", r.layout.mirror()}
-	data, err := runGitRawInput(call, nil, nil, append(slices.Clone(git), "show", commit+":"+target.ConfigPath)...)
+	allowed, err := r.rolePathGlobs(call, lease, role)
 	if err != nil {
-		return fmt.Errorf("read role path configuration: %w", err)
+		return err
 	}
-	cfg, err := target.Parse(data)
+	changes, err := r.candidateChanges(call, lease.GetStartHead(), tree)
 	if err != nil {
-		return fmt.Errorf("parse role path configuration: %w", err)
-	}
-	var allowed []string
-	for _, class := range role.Paths {
-		globs, ok := cfg.Paths[class]
-		if !ok {
-			return fmt.Errorf("role %s requires undefined path class %q", role.Role, class)
-		}
-		allowed = append(allowed, globs...)
-	}
-	changes, err := gitdiff.Changes(func(args ...string) ([]byte, error) {
-		return runGitRawInput(call, nil, nil, append(slices.Clone(git), args...)...)
-	}, lease.GetStartHead(), tree)
-	if err != nil {
-		return fmt.Errorf("read candidate paths: %w", err)
+		return err
 	}
 	for _, change := range changes {
 		if !target.MatchPath(allowed, change.Path) {
@@ -508,6 +489,41 @@ func (r *Runner) checkDeliveryPaths(ctx context.Context, lease *apiv1.Lease, rol
 		}
 	}
 	return nil
+}
+
+// rolePathGlobs resolves classes from the lease's pinned configuration.
+func (r *Runner) rolePathGlobs(ctx context.Context, lease *apiv1.Lease, role *roles.Template) ([]string, error) {
+	commit := lease.GetConfigCommit()
+	if !commitPattern.MatchString(commit) {
+		return nil, fmt.Errorf("invalid configuration commit %q", commit)
+	}
+	data, err := runGitRawInput(ctx, nil, nil, "--git-dir", r.layout.mirror(), "show", commit+":"+target.ConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("read role path configuration: %w", err)
+	}
+	cfg, err := target.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse role path configuration: %w", err)
+	}
+	var allowed []string
+	for _, class := range role.Paths {
+		globs, ok := cfg.Paths[class]
+		if !ok {
+			return nil, fmt.Errorf("role %s requires undefined path class %q", role.Role, class)
+		}
+		allowed = append(allowed, globs...)
+	}
+	return allowed, nil
+}
+
+func (r *Runner) candidateChanges(ctx context.Context, head, tree string) ([]gitdiff.Change, error) {
+	changes, err := gitdiff.Changes(func(args ...string) ([]byte, error) {
+		return runGitRawInput(ctx, nil, nil, append([]string{"--git-dir", r.layout.mirror()}, args...)...)
+	}, head, tree)
+	if err != nil {
+		return nil, fmt.Errorf("read candidate paths: %w", err)
+	}
+	return changes, nil
 }
 
 // checkCandidate runs the authoritative check and a targeted rerun for known flakes.
