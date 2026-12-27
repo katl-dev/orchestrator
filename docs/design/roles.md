@@ -10,7 +10,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | --- | --- | --- |
 | Implementer | WorkItem, once a plan is in force, for an issue marked `no-plan` ([delivery.md](delivery.md#which-issues-are-planned)) or for [nits after approval](#the-implementer-after-approval) | A change with its summary, commit message, open risks, [decisions repeated at several sites](delivery.md#repeated-edits-on-a-head), follow-ups and optional [journey spec](#the-journey-spec), a newly discovered [operator workflow](#the-operator-workflow) or a stop with a need ([template](../../roles/implementer.md)) |
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
-| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) or to supply a missing [operator workflow](#the-operator-workflow) or [journey spec](#the-journey-spec) | A plan with files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope, planned or mechanical steps, [risk categories](control-plane.md#risk-class) and any applicable workflow and journey spec. On a request for one alone, just that group ([template](../../roles/planner.md)) |
+| Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) or to supply a missing [operator workflow](#the-operator-workflow) or [journey spec](#the-journey-spec) | A plan with files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope, [planned paths](#planned-paths), planned or mechanical steps, [risk categories](control-plane.md#risk-class) and any applicable workflow and journey spec. On a request for one alone, just that group ([template](../../roles/planner.md)) |
 | Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed, newly discovered [operator workflow](#the-operator-workflow) or hand-back ([template](../../roles/debugger.md)) |
 | Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Findings as facts with no severity, optional line edits for cosmetic findings ([delivery.md](delivery.md#nits)), and an optional open decision. The review's checker verifies the facts, and code decides each finding's disposition and the verdict ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Findings as facts, as the reviewer returns them |
@@ -122,7 +122,19 @@ values = ["planned", "mechanical"]
 doc = "mechanical: renames, moves, wording or configuration, for the mechanical implementer."
 ```
 
-Loading a template fails at start on an unknown key; a type or group that does not exist; `values` on anything but a Choice, or a Choice without them; `file` on anything but a File, or a File without it; a list of File; a `max` above the type's cap; a `when` that names anything but a Choice beside it, or a value that Choice lacks; `paths` on a read role; and `web` on a role that differs from the author.
+Loading a template fails at start on an unknown key; a type or group that does not exist; `values` on anything but a Choice, or a Choice without them; `file` on anything but a File, or a File without it; a list of File; a `max` above the type's cap; a `when` that names anything but a Choice beside it, or a value that Choice lacks; a top-level `paths` access restriction on a read role; and `web` on a role that differs from the author.
+
+### Planned paths
+
+Status: proposal
+
+The Planner returns a required `paths` property for the whole plan. On `status = "plan"` it is an ordered list of up to 50 [Lines](delivery.md#what-a-result-may-cause), `[]` when the Planner can name no file within those bounds. On `journey`, `workflow` or `stopped` it is null. This result field grants no access.
+
+List the files the change expects to edit, add or remove, including both names of a move. Leave out files mentioned only as examples or code to consult. For a broad change, give representative files within the bounds, covering the affected gates first. The list guides placement and reading. It neither limits the edits nor replaces the plan's scope. Extracting names from `plan.md` would let an example steer placement and would make the result depend on how the Planner formats prose.
+
+Each entry names one file relative to the repository root, with `/` between components. The runner and control plane [check](#what-code-derives-from-it) each Line and reject blank names, absolute paths, backslashes, glob characters (`*`, `?`, `[`, `]`) and exact duplicates. No component may be empty, `.` or `..`. The runner reports the offending index, for example `paths[2]`, for the usual repair turn. Keep valid names as supplied.
+
+The checks validate spelling without looking up the planning tree. Requiring an existing file would lose the very path that places a new VM test on a capable runner. A directory name has no subtree meaning, even if supplied by mistake. Only [Prepare](target-repository.md#context-files) needs to know which names are regular files, and its checkout can differ from the Planner's.
 
 ### The operator workflow
 
@@ -156,7 +168,7 @@ The lease supplies the request kind, whether a mark is configured, whether the c
 
 ### The journey spec
 
-The Planner and both implementers return a required, nullable property `journey` of the shared group of that name. A planner's `plan` and an implementer's `done` may carry a spec. A `stopped` or `met` result carries null. When asked [only for a missing spec](journeys.md#the-journey-spec), the Planner returns `status = "journey"` with a non-null spec, null `steps`, `risk` and `need`, and no plan file, or stops with a need. The controller accepts that success only for that request and requires `plan` for ordinary planning.
+The Planner and both implementers return a required, nullable property `journey` of the shared group of that name. A planner's `plan` and an implementer's `done` may carry a spec. A `stopped` or `met` result carries null. When asked [only for a missing spec](journeys.md#the-journey-spec), the Planner returns `status = "journey"` with a non-null spec, null `paths`, `steps`, `risk`, `workflow` and `need`, and no plan file, or stops with a need. The controller accepts that success only for that request and requires `plan` for ordinary planning.
 
 Every key below is present. Only `before` may be null. Text, including each list entry, must contain a non-whitespace character. The shared declaration gives both roles the same field descriptions, bounds and choices.
 

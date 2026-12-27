@@ -143,6 +143,10 @@ A target that configures no release has no release path and no release in work, 
 
 **The measure.** The slot wait of the steps of the release in work's items ([runner.md](runner.md#slots-and-leases)) while a release is in flight against while none is, and the release in work's merged pull requests per day over the same two states. A wait above one turn's runtime limit through whole in-flight periods says the release path holds more than its blockers need. The response is then a cap on concurrent work for a selector over priority and milestone, set in configuration, never a label the maintainer sets.
 
+**Delivery placement.** The WorkItem controller takes the [planned paths](roles.md#planned-paths) from the same stored plan it puts in the delivery brief. It copies that list into the job and the lease's `plan_paths` for [Prepare](target-repository.md#context-files). A replacement plan replaces the whole list, even when empty. Use an empty list if there is no plan or if the stored plan or previously accepted result predates the field. No path is inferred from issue text or a comment.
+
+For a nonempty list, use the [gate matcher](target-repository.md#gates) on each literal name, including planned additions. Add the union of `requires` from all matching requestable runner gates to the job's runner labels. A requestable gate with no path filter matches any name. An empty list adds no labels, even for such a gate. The actual change still determines which gates the head must pass.
+
 **Where the teams' settings went.**
 
 | Setting a lane held | Now |
@@ -150,7 +154,7 @@ A target that configures no release has no release path and no release in work, 
 | Selector: `lane/a`, `lane/b`, release blockers | The order above, from priority and milestone, with the release path from a cut |
 | Concurrent WorkItems | One cap over all work, `work.concurrent` |
 | Required gates | Every gate whose `paths` match the change ([target-repository.md](target-repository.md#gates)); katl's VM tests on node paths are a gate's `paths`. A user-facing change needs its journey whatever its issue ([journeys.md](journeys.md)) |
-| Runner labels | The `requires` of the gate or the journeys that need them, which bound where that step is leased ([target-repository.md](target-repository.md#gates)), and for a delivery lease the `requires` of each requestable gate whose `paths` match a path the plan names, so that the attempt can request it ([runner.md](runner.md#the-request-command)). A harness is a runner label derived from the adapters a runner has signed in |
+| Runner labels | The `requires` of the gate or the journeys that need them, which bound where that step is leased ([target-repository.md](target-repository.md#gates)), and for delivery the labels above so the attempt can [request a gate](runner.md#the-request-command). A harness is a runner label derived from the adapters a runner has signed in |
 | Whether the Release controller may claim work | Its attempts and the backports and admitted findings of a cut release are the release path, first in the order |
 | Default implementer role | The planned implementer for every issue, and the mechanical implementer for steps the plan marks mechanical ([delivery.md](delivery.md#delivery-loop)). The profiles behind each role are set once ([roles.md](roles.md#profiles)) |
 | Spend cap by risk class, the limit of review rounds, the grace period and the session wait | The `[work]` table of the target configuration, the grace period and the session wait by priority ([runner.md](runner.md#slots-and-leases)) |
@@ -317,7 +321,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Pending membership changes and close claims | Store | [Filing and closing](issues.md#sub-issues) are ordered per affected issue. The saved split maps existing children to new epic keys and their confirmed numbers |
 | Phase | Store | The function above |
 | Brief | Rendered at each dispatch | From admitted text, the plan and the hand-back; never read back as state |
-| Plan | Store | The Planner attempt's plan, with the head it was made from. No role reviews a plan ([roles.md](roles.md)). The plan comment on the issue is written for people ([Reviews and plans](#reviews-and-plans)) |
+| Plan | Store | The Planner attempt's plan text and validated `paths`, recorded together once per generation with the head the plan covers. No role reviews a plan ([roles.md](roles.md)). The plan comment on the issue is written for people ([Reviews and plans](#reviews-and-plans)) |
 | Operator workflow | Store | The WorkItem's [current route and source revision](delivery.md#from-filing-to-delivery), seeded from the original filing or supplied by a Planner or author. The journey requirement comes from observing the configured label on the issue or pull request |
 | Pull request, head and stack position | GitHub | The pull request whose head branch is the WorkItem's branch name; its base branch gives the stack position |
 | Review in force, reviewer's profile | Store | As defined above; the Review names the reviewer attempt, and that attempt names its profile. The review and the review check on GitHub are written for people and for the target's branch rules ([Reviews and plans](#reviews-and-plans)) |
