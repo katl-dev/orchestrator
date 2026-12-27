@@ -103,6 +103,27 @@ func (f requestFixture) call(t *testing.T, want int, args ...string) string {
 	return out.String()
 }
 
+// callFirstUntilDone starts request 1 and follows it across the fixture's
+// per-call wait limit. The caller bounds the whole operation with ctx.
+func (f requestFixture) callFirstUntilDone(t *testing.T, ctx context.Context, want int, args ...string) string {
+	t.Helper()
+	for {
+		var out bytes.Buffer
+		status, err := callRequest(ctx, f.socket, args, &out)
+		if err != nil {
+			t.Fatalf("request %v: %v", args, err)
+		}
+		if status == 0 && strings.HasSuffix(out.String(), "request 1 is still running\n") {
+			args = []string{"wait", "1"}
+			continue
+		}
+		if status != want {
+			t.Fatalf("request %v = %d, want %d: %s", args, status, want, &out)
+		}
+		return out.String()
+	}
+}
+
 func (f requestFixture) finish(t *testing.T) {
 	t.Helper()
 	writeTestFile(t, f.release, "")
@@ -206,24 +227,9 @@ func TestRequestGateRejectsNonUTF8ChangedPath(t *testing.T) {
 	writeTestFile(t, filepath.Join(f.worktree, path), "uncommitted\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	var out bytes.Buffer
-	args := []string{"gate", "vm"}
-	for {
-		out.Reset()
-		status, err := callRequest(ctx, f.socket, args, &out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status == 1 {
-			break
-		}
-		if status != 0 || !strings.Contains(out.String(), "still running") {
-			t.Fatalf("gate response = %d, %s", status, &out)
-		}
-		args = []string{"wait", "1"}
-	}
-	if !strings.Contains(out.String(), fmt.Sprintf("%q is not UTF-8", path)) {
-		t.Errorf("gate response = %s", &out)
+	out := f.callFirstUntilDone(t, ctx, 1, "gate", "vm")
+	if !strings.Contains(out, fmt.Sprintf("%q is not UTF-8", path)) {
+		t.Errorf("gate response = %s", out)
 	}
 	if got := f.units.startCount(checkPrefix + f.lease.GetAttemptId()); got != 0 {
 		t.Errorf("started %d gates with an unrepresentable path", got)
@@ -283,7 +289,9 @@ exit 1
 		lease.Gates = []*apiv1.Gate{gate}
 	})
 	writeTestFile(t, filepath.Join(f.worktree, "local-edit"), "first\nsecond")
-	out := f.call(t, 1, "gate", "vm")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	out := f.callFirstUntilDone(t, ctx, 1, "gate", "vm")
 	if !strings.Contains(out, "local-edit:2") || strings.Contains(out, "generated.txt:1") {
 		t.Errorf("gate response = %s", out)
 	}
