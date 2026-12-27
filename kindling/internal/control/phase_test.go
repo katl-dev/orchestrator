@@ -84,6 +84,13 @@ func TestMergeQueueDecision(t *testing.T) {
 		{"own paths", func(o *observed) { o.own = []string{"kindling/README.md"} }, actAskMerge},
 		{"maintainer already asked", func(o *observed) { o.own, o.ready = []string{"kindling/README.md"}, true }, actWait},
 		{"queued with a change request", func(o *observed) { o.mergeQueue.Queued, o.asked = true, true }, actWait},
+		// Below the ceiling, queue membership does not take precedence over head CI repair.
+		{"queued with failed CI", func(o *observed) {
+			o.mergeQueue.Queued, o.ci = true, ciFailure
+		}, actImplement},
+		{"queued and behind with failed CI", func(o *observed) {
+			o.mergeQueue.Queued, o.behind, o.ci = true, true, ciFailure
+		}, actRebase},
 		{"maintainer approved", func(o *observed) { o.own, o.ready, o.maintainerApproved = []string{"kindling/README.md"}, true, true }, actQueue},
 		{"maintainer approved, queue off", func(o *observed) {
 			o.own, o.ready, o.maintainerApproved = []string{"kindling/README.md"}, true, true

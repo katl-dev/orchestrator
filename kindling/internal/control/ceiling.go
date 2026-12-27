@@ -189,7 +189,12 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 	if o.issue.State != "open" || o.held() || o.pr != nil && o.pr.Merged {
 		return act
 	}
-	if o.pr != nil && o.mergeQueue.Queued && act.kind != actRelease && act.kind != actRecordHold && act.kind != actEscalate {
+	// Existing closure decisions, explicit maintainer needs and a broken
+	// harness have their own paths.
+	if act.kind == actEscalate && (ownsPath(act.statement.Cause) || act.statement.Cause == causeHarness) {
+		return act
+	}
+	if o.pr != nil && o.mergeQueue.Queued && act.kind != actRelease && act.kind != actRecordHold {
 		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	}
 	switch act.kind {
@@ -199,11 +204,6 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		if o.ledger.ceilingRemainder() == nil {
 			return act
 		}
-	}
-	// Existing closure decisions, explicit maintainer needs and a broken
-	// harness have their own paths.
-	if act.kind == actEscalate && (ownsPath(act.statement.Cause) || act.statement.Cause == causeHarness) {
-		return act
 	}
 	if closure != nil {
 		if assessment != nil && assessment.Outcome == closureStands && act.kind == actTriage {

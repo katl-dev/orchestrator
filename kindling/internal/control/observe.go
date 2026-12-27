@@ -397,14 +397,14 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		return o, err
 	}
 	o.ci, o.ciFailed = summariseCI(runs)
-	if pr.State == "open" && o.ci == ciSuccess && !o.conflict && (o.queueConfigured || !o.behind) {
+	if pr.State == "open" {
 		mq, err := s.gh.MergeQueue(ctx, s.defaultBranch, pr.Number)
 		if err != nil {
 			return o, err
 		}
 		o.mergeQueue = mq
 		o.overlap.Queued = mq.Queued
-		if o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
+		if o.ci == ciSuccess && !o.conflict && o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
 			jobs, groupSHA, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr.Number, mq.Added)
 			if err != nil {
 				return o, err

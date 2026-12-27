@@ -300,6 +300,8 @@ first uses the issue's diagnosis allowance. A scope diagnosis grants one
 restricted triage. It may split off an independently testable outcome while
 ordinary filing allowance remains, seek independently assessed closure, or
 raise Action needed. The open PR stays intact during diagnosis and triage.
+While GitHub reports the PR in its merge queue, Kindling waits for it to merge
+or leave the queue before diagnosing, triaging or disposing of it.
 Kindling closes the recorded PR when applying a split. A ready PR can finish
 without another model.
 
