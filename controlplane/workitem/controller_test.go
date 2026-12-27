@@ -39,6 +39,7 @@ const (
 type fakeRepository struct {
 	state, cachedState              string
 	liveLabels                      map[string]github.Attribution
+	cachedLabels                    map[string]github.Attribution
 	fieldValues                     map[string]string
 	openIssues                      []github.Issue
 	milestone                       github.Milestone
@@ -113,7 +114,11 @@ func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 	if g.cachedState != "" {
 		return github.Issue{Number: n, State: g.cachedState, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 	}
-	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
+	labels := g.liveLabels
+	if g.cachedLabels != nil {
+		labels = g.cachedLabels
+	}
+	return github.Issue{Number: n, State: g.state, Labels: labels, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 }
 
 func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, error) {
@@ -134,6 +139,7 @@ func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, e
 func (g *fakeRepository) InvalidateIssue(int) {
 	g.invalidations++
 	g.cachedState = ""
+	g.cachedLabels = nil
 }
 
 func (g *fakeRepository) BranchActivity(context.Context, string) ([]github.Activity, error) {
@@ -296,7 +302,26 @@ func (g *fakeRepository) EnsureLabel(_ context.Context, number int, label string
 		}
 		return g.labelErr
 	}
-	return errors.New("labelled unknown pull request")
+	if number == issueNumber {
+		if slices.ContainsFunc(slices.Collect(maps.Keys(g.liveLabels)), func(current string) bool {
+			return issues.SameLabel(current, label)
+		}) {
+			return nil
+		}
+		if g.labelErr != nil && !g.landLabelOnError && (g.labelErrFor == "" || g.labelErrFor == label) {
+			return g.labelErr
+		}
+		if g.liveLabels == nil {
+			g.liveLabels = make(map[string]github.Attribution)
+		}
+		g.liveLabels[label] = github.Attribution{}
+		g.writes = append(g.writes, "label:"+label)
+		if g.labelErrFor == "" || g.labelErrFor == label {
+			return g.labelErr
+		}
+		return nil
+	}
+	return errors.New("labelled unknown issue or pull request")
 }
 
 func (g *fakeRepository) AppAccountID(context.Context) (int64, error) {
@@ -902,7 +927,9 @@ func TestWorkItemDoesNotRecordFailedPlanner(t *testing.T) {
 // Retrying the implementer a second time would skip the debugger. Dispatching
 // it without the plan would lose the constraints on the fix.
 func TestWorkItemDebuggerReceivesPlan(t *testing.T) {
-	f := setup(t)
+	f := setup(t, journeyLabels)
+	f.seedRecordedWorkflow()
+	f.repo.liveLabels = map[string]github.Attribution{"interface": {}}
 	f.pass()
 	planned := f.grant(planner, 1)
 	f.uploadPlan(planned, planText)
@@ -918,8 +945,9 @@ func TestWorkItemDebuggerReceivesPlan(t *testing.T) {
 		f.pass()
 	}
 	grant := f.grant(debugger, 4)
-	if !strings.Contains(grant.Brief, "## Plan\n\n"+planText) {
-		t.Fatalf("debugger brief has no recorded plan: %q", grant.Brief)
+	if !strings.Contains(grant.Brief, "## Plan\n\n"+planText) || !strings.Contains(grant.Brief, "fixture parse") ||
+		!grant.ResultContext.Marked || !grant.ResultContext.HasWorkflow {
+		t.Fatalf("debugger did not receive the plan and marked workflow: %+v", grant)
 	}
 }
 

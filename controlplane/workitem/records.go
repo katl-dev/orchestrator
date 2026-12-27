@@ -17,13 +17,16 @@ import (
 )
 
 type Plan struct {
-	Generation int64              `json:"generation"`
-	Attempt    string             `json:"attempt,omitempty"`
-	Head       string             `json:"head"`
-	Text       string             `json:"text"`
-	Risk       []PlanRisk         `json:"risk"`
-	Journey    *roles.JourneySpec `json:"journey,omitempty"`
-	Post       github.KeyedCreate `json:"post"`
+	Generation       int64                   `json:"generation"`
+	Attempt          string                  `json:"attempt,omitempty"`
+	Head             string                  `json:"head"`
+	Text             string                  `json:"text"`
+	Risk             []PlanRisk              `json:"risk"`
+	Journey          *roles.JourneySpec      `json:"journey,omitempty"`
+	Post             github.KeyedCreate      `json:"post"`
+	Workflow         *roles.OperatorWorkflow `json:"-"`
+	WorkflowRevision string                  `json:"workflow_revision,omitempty"`
+	WorkflowBase     string                  `json:"workflow_base,omitempty"`
 }
 
 type PlanRisk struct {
@@ -62,32 +65,49 @@ type itemRecord struct {
 	OpenLabelled     map[string]bool             `json:"open_labelled,omitempty"`
 	OpenLabels       map[string][]string         `json:"open_labels,omitempty"`
 	// JourneyRequired is a change-wide requirement, independent of the head or current labels.
-	JourneyRequired bool              `json:"journey_required,omitempty"`
-	Journey         *journeySelection `json:"journey,omitempty"`
-	JourneyRequest  *journeyRequest   `json:"journey_request,omitempty"`
+	JourneyRequired bool               `json:"journey_required,omitempty"`
+	Journey         *journeySelection  `json:"journey,omitempty"`
+	JourneyRequest  *materialRequest   `json:"journey_request,omitempty"`
+	WorkflowSeeded  bool               `json:"workflow_seeded,omitempty"`
+	Workflows       []workflowRevision `json:"workflows,omitempty"`
+	WorkflowUse     workflowUse        `json:"workflow_use,omitzero"`
+	WorkflowRequest *materialRequest   `json:"workflow_request,omitempty"`
 }
 
 // journeySelection identifies the entire spec and the attempt that supplied it.
 // SourceHead is the head that supplied the spec, when there was one. A later
 // journey binds the selection's generation to the head it actually exercises.
 type journeySelection struct {
-	Generation int64             `json:"generation"`
-	SourceHead string            `json:"source_head,omitempty"`
-	Spec       roles.JourneySpec `json:"spec"`
+	Generation       int64             `json:"generation"`
+	SourceHead       string            `json:"source_head,omitempty"`
+	WorkflowRevision string            `json:"workflow_revision,omitempty"`
+	Spec             roles.JourneySpec `json:"spec"`
 }
 
-// journeyRequest binds a spec-only Planner to the change and plan cycle.
-type journeyRequest struct {
-	Generation     int64  `json:"generation"`
-	PlanGeneration int64  `json:"plan_generation"`
-	PR             int    `json:"pr"`
-	Head           string `json:"head"`
+// materialRequest binds a read-only Planner request to the change and plan cycle.
+type materialRequest struct {
+	Workflow         bool   `json:"workflow,omitempty"`
+	Generation       int64  `json:"generation"`
+	PlanGeneration   int64  `json:"plan_generation"`
+	WorkflowRevision string `json:"workflow_revision,omitempty"`
+	PR               int    `json:"pr"`
+	Head             string `json:"head"`
+}
+
+func (item *itemRecord) journeyGenerationFloor() int64 {
+	cycle := latestPlan(item.Plans).Generation
+	if rev := item.currentWorkflow(); rev != nil {
+		return max(cycle, rev.Generation)
+	}
+	return cycle
 }
 
 func (item *itemRecord) selectJourney(generation int64, head string, spec *roles.JourneySpec) {
-	if spec != nil && generation >= latestPlan(item.Plans).Generation &&
+	if spec != nil && generation >= item.journeyGenerationFloor() &&
 		(item.Journey == nil || generation > item.Journey.Generation) {
-		item.Journey = &journeySelection{Generation: generation, SourceHead: head, Spec: *spec}
+		item.Journey = &journeySelection{
+			Generation: generation, SourceHead: head, WorkflowRevision: item.WorkflowUse.Revision, Spec: *spec,
+		}
 		item.JourneyRequest = nil
 	}
 }
@@ -100,7 +120,8 @@ func (item itemRecord) needsJourneySpec(pr *PRFact) bool {
 func (item itemRecord) requestedJourney(pr *PRFact) bool {
 	req := item.JourneyRequest
 	return req != nil && item.needsJourneySpec(pr) && req.PR == pr.Number &&
-		req.Head == pr.Head && req.PlanGeneration == latestPlan(item.Plans).Generation
+		req.Head == pr.Head && req.PlanGeneration == latestPlan(item.Plans).Generation &&
+		req.WorkflowRevision == item.WorkflowUse.Revision
 }
 
 // textEdit holds the earliest time another edit of an attempt's text on its PR
@@ -122,13 +143,17 @@ func attemptKey(issue int, attempt string) string {
 }
 
 func (r reconciler) saveItemProgress(ctx context.Context, key controlplane.Key, row *controlplane.Resource, item itemRecord) error {
+	return r.saveItemStep(ctx, key, row, item, "")
+}
+
+func (r reconciler) saveItemStep(ctx context.Context, key controlplane.Key, row *controlplane.Resource, item itemRecord, step string) error {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return err
 	}
 	// The revision fences replay against changes since this snapshot.
 	written, err := r.store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
+		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data, Step: step,
 	})
 	if written {
 		row.Revision++
@@ -307,8 +332,14 @@ func writeMerge(ctx context.Context, store *controlplane.Store, item controlplan
 
 // RecordPlan records one plan per Planner generation.
 func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, plan Plan) error {
+	if plan.Workflow != nil && plan.Attempt == "" {
+		return fmt.Errorf("a workflow revision needs its source attempt")
+	}
 	return recordItemResult(ctx, store, issue, fmt.Sprintf("plan:%d", plan.Generation), func(item *itemRecord) {
 		if plan.Generation > latestPlan(item.Plans).Generation {
+			item.acceptWorkflow(plan.Attempt, plan.Generation, plan.Generation, plan.WorkflowBase, plan.Workflow)
+			plan.WorkflowRevision = item.WorkflowUse.Revision
+			item.WorkflowRequest = nil
 			// A new plan starts a new cycle, even if it supplies no spec.
 			if item.Journey == nil || item.Journey.Generation < plan.Generation {
 				item.Journey = nil

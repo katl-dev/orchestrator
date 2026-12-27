@@ -47,14 +47,14 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 		}
 	}
 
-	plans := make(map[string]*Plan)
+	now := r.now()
+	scope := newCommentScope(r, key, item.Issue, planCommentKind, now)
 	for i := range item.Plans {
 		if plan := &item.Plans[i]; plan.Attempt != "" {
-			plans[attemptKey(item.Issue, plan.Attempt)] = plan
+			scope.posts[attemptKey(item.Issue, plan.Attempt)] = &plan.Post
 		}
 	}
 
-	now := r.now()
 	var after time.Duration
 	var postErr error
 	for i := range item.Plans {
@@ -63,40 +63,8 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 			continue
 		}
 		markerKey := attemptKey(item.Issue, plan.Attempt)
-		post := plan.Post
-		progress, err := post.Step(ctx, now, planCommentKind, markerKey, github.Scope{
-			Lookup: func(ctx context.Context) ([]github.Keyed, error) {
-				return github.MarkedComments(ctx, r.repo, item.Issue, issues.ToolPrefix, planCommentKind)
-			},
-			Create: func(ctx context.Context) (int64, error) {
-				// An unresolved intent finds this App-authored footer before creating again.
-				return r.repo.CreateComment(ctx, item.Issue, renderPlanComment(*plan, markerKey))
-			},
-			Delete: r.repo.DeleteComment,
-			Repeat: true,
-			Checkpointed: func(_ context.Context, _, markerKey string) (int64, time.Time, bool, error) {
-				if other := plans[markerKey]; other != nil && other.Post.ObjectID != 0 {
-					return other.Post.ObjectID, other.Post.IntentAt, true, nil
-				}
-				return 0, time.Time{}, false, nil
-			},
-			Retired: func(ctx context.Context, _, _ string, id int64, delay time.Duration) error {
-				return r.store.RecordEvent(ctx, key, fmt.Sprintf("stray plan comment %d retired %s after intent", id, delay))
-			},
-			Save: func(ctx context.Context) error {
-				previous := plan.Post
-				if post.Refused {
-					// The intent write wakes the controller. Delay another
-					// create even if that wakeup arrives before error backoff.
-					post.NextAt = now.Add(interval)
-				}
-				plan.Post = post
-				err := r.saveItemProgress(ctx, key, &row, item)
-				if err != nil {
-					plan.Post = previous
-				}
-				return err
-			},
+		wait, err := scope.step(ctx, markerKey, &plan.Post, renderPlanComment(*plan, markerKey), func(ctx context.Context) error {
+			return r.saveItemProgress(ctx, key, &row, item)
 		})
 		if errors.Is(err, controlplane.ErrConflict) {
 			r.store.Requeue(key)
@@ -105,9 +73,60 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 		if err != nil {
 			postErr = errors.Join(postErr, fmt.Errorf("post plan from attempt %s: %w", plan.Attempt, err))
 		}
-		after = controlplane.Sooner(after, progress.After)
+		after = controlplane.Sooner(after, wait)
 	}
 	return after, postErr
+}
+
+type commentScope struct {
+	r      reconciler
+	key    controlplane.Key
+	number int
+	kind   string
+	now    time.Time
+	posts  map[string]*github.KeyedCreate
+}
+
+func newCommentScope(r reconciler, key controlplane.Key, number int, kind string, now time.Time) commentScope {
+	return commentScope{r, key, number, kind, now, make(map[string]*github.KeyedCreate)}
+}
+
+func (s commentScope) step(ctx context.Context, marker string, record *github.KeyedCreate, body string, save func(context.Context) error) (time.Duration, error) {
+	post := *record
+	progress, err := post.Step(ctx, s.now, s.kind, marker, github.Scope{
+		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
+			return github.MarkedComments(ctx, s.r.repo, s.number, issues.ToolPrefix, s.kind)
+		},
+		Create: func(ctx context.Context) (int64, error) {
+			// An unresolved intent finds this App-authored footer before creating again.
+			return s.r.repo.CreateComment(ctx, s.number, body)
+		},
+		Delete: s.r.repo.DeleteComment,
+		Repeat: true,
+		Checkpointed: func(_ context.Context, _, marker string) (int64, time.Time, bool, error) {
+			if other := s.posts[marker]; other != nil && other.ObjectID != 0 {
+				return other.ObjectID, other.IntentAt, true, nil
+			}
+			return 0, time.Time{}, false, nil
+		},
+		Retired: func(ctx context.Context, _, _ string, id int64, delay time.Duration) error {
+			return s.r.store.RecordEvent(ctx, s.key, fmt.Sprintf("stray %s comment %d retired %s after intent", s.kind, id, delay))
+		},
+		Save: func(ctx context.Context) error {
+			if post.Refused {
+				// The intent write wakes the controller before error backoff.
+				post.NextAt = s.now.Add(interval)
+			}
+			previous := *record
+			*record = post
+			if err := save(ctx); err != nil {
+				*record = previous
+				return err
+			}
+			return nil
+		},
+	})
+	return progress.After, err
 }
 
 func renderPlanComment(plan Plan, key string) string {

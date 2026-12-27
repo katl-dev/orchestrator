@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 )
@@ -38,9 +39,18 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		return brief.String(), true, nil
 	}
 	if role == planner || role == implementer || role == debugger {
+		filed, err := r.filedWorkflows(ctx, item.Issue)
+		if err != nil {
+			return "", false, err
+		}
+		appendWorkflowContext(&brief, item, f.marked(), filed.Proposals)
 		if err := appendJourneyContext(&brief, item); err != nil {
 			return "", false, err
 		}
+	}
+	if grant.WorkflowRequestGeneration != 0 && role == planner {
+		fmt.Fprintf(&brief, "\nSupply only the missing operator workflow for pull request #%d at head %s. Return status workflow, without a plan or journey spec.\n", grant.BriefPR, grant.BriefPRHead)
+		appendPlan(&brief, latestPlan(item.Plans))
 	}
 	if grant.JourneyRequestGeneration != 0 && role == planner {
 		fmt.Fprintf(&brief, "\nSupply only the missing journey spec for pull request #%d at head %s. Return status journey, without a plan.\n", grant.BriefPR, grant.BriefPRHead)
@@ -78,6 +88,21 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		appendMaterial(&brief, material)
 	}
 	return brief.String(), true, nil
+}
+
+func appendWorkflowContext(brief *strings.Builder, item itemRecord, marked bool, proposals []filing.WorkflowDraft) {
+	fmt.Fprintf(brief, "\nObserved user-facing mark: %t.\n", marked)
+	if current := item.currentWorkflow(); current != nil {
+		fmt.Fprintf(brief, "\n## Workflow in force\n\nRevision %s\n\n%s", current.ID, current.Route.Markdown())
+	} else {
+		brief.WriteString("No operator workflow is in force.\n")
+	}
+	if len(proposals) != 0 {
+		brief.WriteString("\n## Matched workflow proposals\n\nCheck each suggestion against the admitted issue and code. Adopt it only if it applies.\n")
+		for _, proposal := range proposals {
+			fmt.Fprintf(brief, "\nProposal from filing on #%d\n\n%s", proposal.Source, proposal.Workflow.Markdown())
+		}
+	}
 }
 
 func appendJourneyContext(brief *strings.Builder, item itemRecord) error {
@@ -172,7 +197,7 @@ func appendNeed(brief *strings.Builder, need typedNeed) {
 func appendHandovers(brief *strings.Builder, f Facts) {
 	releasedThrough := f.releasedThrough()
 	for _, a := range f.Attempts {
-		if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Generation <= releasedThrough || a.Need != "handover" || !authorStop(a) ||
+		if !f.requestAttempt(a) || a.Generation <= releasedThrough || a.Need != "handover" || !authorStop(a) ||
 			a.State != measures.StateSettled || a.Settlement != measures.SettlementApplied {
 			continue
 		}

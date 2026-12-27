@@ -263,6 +263,8 @@ message Lease {
   string resume_brief = 37;
   // role, gate or rebase. Any other value, including empty, names no kind.
   string kind = 38;
+  // A held discovery commit whose changes the author continues from start_head.
+  string workflow_salvage = 39;
 }
 
 message JourneySetup {

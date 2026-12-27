@@ -118,7 +118,7 @@ func appliedAuthor(a controlplane.AttemptRecord) bool {
 
 func (f Facts) latestAuthor() (latest controlplane.AttemptRecord) {
 	for _, a := range f.Attempts {
-		if a.JourneyRequestGeneration == f.journeyRequestGeneration && appliedAuthor(a) && a.Generation > latest.Generation {
+		if f.requestAttempt(a) && appliedAuthor(a) && !workflowDiscovery(a) && a.Generation > latest.Generation {
 			latest = a
 		}
 	}
@@ -185,13 +185,13 @@ func (f Facts) plannerFirstStop(before int64) workStop {
 		if a.Generation >= before {
 			continue
 		}
-		if a.JourneyRequestGeneration != f.journeyRequestGeneration {
+		if !f.requestAttempt(a) {
 			continue
 		}
 		if a.Role == triager && a.EnvironmentError == "" {
 			break
 		}
-		if !appliedAuthor(a) {
+		if !appliedAuthor(a) || workflowDiscovery(a) {
 			continue
 		}
 		stop := f.stopRoute(a)
@@ -226,7 +226,7 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 	}
 	if stop.phase == ToTriage || stop.phase == ToPlan {
 		for _, a := range f.Attempts {
-			if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Role != triager || a.Generation <= generation || a.EnvironmentError != "" {
+			if !f.requestAttempt(a) || a.Role != triager || a.Generation <= generation || a.EnvironmentError != "" {
 				continue
 			}
 			stop.phase = ToTriage
@@ -246,7 +246,7 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 			if a.Generation <= plannerAfter {
 				break
 			}
-			if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Role != planner || a.EnvironmentError != "" {
+			if !f.requestAttempt(a) || a.Role != planner || a.EnvironmentError != "" {
 				continue
 			}
 			if !failed(a) {
@@ -348,7 +348,8 @@ func (f Facts) needsFirstAuthor(latest controlplane.AttemptRecord) bool {
 		plan.Generation == latest.Generation &&
 		(f.plannerFirstStop(latest.Generation).phase == ToPlan || f.before(plan.Generation).reviewStop().phase == ToPlan) &&
 		!slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
-			return a.Generation > plan.Generation && (a.Role == implementer || a.Role == debugger) && a.EnvironmentError == ""
+			return a.Generation > plan.Generation && (a.Role == implementer || a.Role == debugger) &&
+				a.EnvironmentError == "" && (!appliedAuthor(a) || !workflowDiscovery(a))
 		})
 }
 

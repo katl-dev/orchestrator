@@ -1435,9 +1435,11 @@ type Lease struct {
 	// Present only on a delivery lease continuing the holder's session.
 	ResumeBrief string `protobuf:"bytes,37,opt,name=resume_brief,json=resumeBrief,proto3" json:"resume_brief,omitempty"`
 	// role, gate or rebase. Any other value, including empty, names no kind.
-	Kind          string `protobuf:"bytes,38,opt,name=kind,proto3" json:"kind,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Kind string `protobuf:"bytes,38,opt,name=kind,proto3" json:"kind,omitempty"`
+	// A held discovery commit whose changes the author continues from start_head.
+	WorkflowSalvage string `protobuf:"bytes,39,opt,name=workflow_salvage,json=workflowSalvage,proto3" json:"workflow_salvage,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Lease) Reset() {
@@ -1732,6 +1734,13 @@ func (x *Lease) GetResumeBrief() string {
 func (x *Lease) GetKind() string {
 	if x != nil {
 		return x.Kind
+	}
+	return ""
+}
+
+func (x *Lease) GetWorkflowSalvage() string {
+	if x != nil {
+		return x.WorkflowSalvage
 	}
 	return ""
 }
@@ -4367,7 +4376,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05moved\x18\x03 \x01(\bR\x05moved\"K\n" +
 	"\tPushToken\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xe4\r\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\x8f\x0e\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -4415,7 +4424,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"rebaseOnto\x12%\n" +
 	"\x0eresume_session\x18$ \x01(\tR\rresumeSession\x12!\n" +
 	"\fresume_brief\x18% \x01(\tR\vresumeBrief\x12\x12\n" +
-	"\x04kind\x18& \x01(\tR\x04kind\x1a8\n" +
+	"\x04kind\x18& \x01(\tR\x04kind\x12)\n" +
+	"\x10workflow_salvage\x18' \x01(\tR\x0fworkflowSalvage\x1a8\n" +
 	"\n" +
 	"SlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +

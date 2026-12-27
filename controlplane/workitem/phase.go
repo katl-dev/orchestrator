@@ -69,23 +69,24 @@ type Facts struct {
 	P0                              bool
 	IssueUserFacing                 bool
 	// Spike reports that the issue's configured kind labels make it a spike.
-	Spike                    bool
-	PR                       *PRFact
-	Hold, Unanswered         bool
-	Attempts                 []controlplane.AttemptRecord
-	Plans                    []Plan
-	Reviews                  []Review
-	triageDecisions          []triageDecision
-	releasedStops            []string
-	activeStopHolds          []string
-	lastRelease              time.Time
-	journeyRequestGeneration int64
+	Spike                     bool
+	PR                        *PRFact
+	Hold, Unanswered          bool
+	Attempts                  []controlplane.AttemptRecord
+	Plans                     []Plan
+	Reviews                   []Review
+	triageDecisions           []triageDecision
+	releasedStops             []string
+	activeStopHolds           []string
+	lastRelease               time.Time
+	journeyRequestGeneration  int64
+	workflowRequestGeneration int64
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	Replan                                     Replan
 	Queued                                     bool
 	Removal                                    Removal
-	DesignerDrafted, Risky                     bool
+	NoPlan, Risky                              bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
 	NitHead, OwnPaths, MaintainerApproved      bool
 	NitsSettled                                bool
@@ -110,7 +111,7 @@ func Compute(f Facts) (Phase, int) {
 	case f.PR != nil && f.PR.Closed && stop.phase == "":
 		return Ready, 4
 	case f.UnackedResult || slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
-		return a.JourneyRequestGeneration == 0 && busy(a)
+		return a.JourneyRequestGeneration == 0 && a.WorkflowRequestGeneration == 0 && busy(a)
 	}):
 		return AtWork, 5
 	case f.Unanswered:
@@ -137,7 +138,7 @@ func Compute(f Facts) (Phase, int) {
 	rs := f.reviewStop()
 	verdict := f.verdict()
 	switch {
-	case f.PR == nil && !currentPlan && !f.DesignerDrafted:
+	case f.PR == nil && !currentPlan && !f.NoPlan:
 		return ToPlan, 13
 	case rs.phase != "":
 		return rs.phase, 14

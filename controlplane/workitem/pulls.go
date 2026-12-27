@@ -129,9 +129,15 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return false, 0, err
 	}
-	if result.Journey != nil {
+	if result.Journey != nil || attempt.WorkflowRevision != "" {
 		err = recordItemResult(ctx, r.store, issue, fmt.Sprintf("delivery-journey:%d", attempt.Generation), func(item *itemRecord) {
-			item.selectJourney(attempt.Generation, commit, result.Journey)
+			if attempt.WorkflowContext == nil || attempt.WorkflowRevision == item.WorkflowUse.Revision {
+				item.selectJourney(attempt.Generation, commit, result.Journey)
+			}
+			if attempt.WorkflowRevision != "" && attempt.WorkflowRevision == item.WorkflowUse.Revision &&
+				attempt.WorkflowPlanGeneration == latestPlan(item.Plans).Generation {
+				item.acceptWorkflow(attempt.ID, attempt.Generation, attempt.WorkflowPlanGeneration, commit, nil)
+			}
 		})
 	}
 	return err == nil, 0, err
@@ -197,6 +203,12 @@ func (r reconciler) deliveryMessage(attempt controlplane.AttemptRecord) (field.C
 // resultContext holds the facts the attempt's grant fixed for validating its
 // result. The runner and settlement both check the result under it.
 func resultContext(grant controlplane.Grant, requiredSection string) roles.Context {
+	if facts := grant.WorkflowContext; facts != nil {
+		return roles.Context{
+			MarkConfigured: facts.MarkConfigured, Marked: facts.Marked, HasWorkflow: facts.HasWorkflow,
+			RequestKind: plannerRequest(grant),
+		}
+	}
 	if grant.Role != investigator {
 		return roles.Context{}
 	}

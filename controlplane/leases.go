@@ -192,8 +192,9 @@ type LeaseGrant struct {
 	WorldHold    time.Duration
 	Files        map[string][]byte
 
-	TrimFileTails bool
-	ResultContext *ResultContext
+	WorkflowSalvage string
+	TrimFileTails   bool
+	ResultContext   *ResultContext
 }
 
 // LeaseGate is a gate resolved from the target configuration.

@@ -1751,7 +1751,8 @@ func (f deliveryFixture) repeatUploads(t *testing.T) {
 func TestDeliveryWorkflowDiscovery(t *testing.T) {
 	const workflow = `{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry an unavailable system","end":"Status is visible"}`
 	const body = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":` + workflow + `}`
-	script := append(fileEvent(t, 0, "partial", "unfinished\n"), resultScript(t, body)...)
+	script := append(fileEvent(t, 0, "partial", "unfinished\n"), fileEvent(t, 0, "second", "saved\n")...)
+	script = append(script, resultScript(t, body)...)
 	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 3, checkEditedFile, "", deliveryTestOptions{
 		resultContext: &controlplane.ResultContext{Marked: true, MarkConfigured: true},
 	})
@@ -1783,6 +1784,65 @@ func TestDeliveryWorkflowDiscovery(t *testing.T) {
 	result := onlyReport(t, f.p.r).GetResult()
 	if result.GetOutcome() != "done" || string(result.GetBody()) != body {
 		t.Fatalf("workflow result = %v", result)
+	}
+
+	// Simulate an interrupted restore on a different runner. Restoring
+	// the remainder must preserve both HEAD and the index.
+	pushes, err := f.sys.store.Pushes(t.Context(), id)
+	if err != nil || len(pushes) != 1 {
+		t.Fatalf("recorded salvage = %v, %v", pushes, err)
+	}
+	other := &Runner{layout: diskLayout{root: t.TempDir()}}
+	if err := other.layout.ensureMirror(t.Context(), f.p.remote); err != nil {
+		t.Fatal(err)
+	}
+	lease := &apiv1.Lease{WorkItem: "7", AttemptId: "continuation", StartHead: f.p.start, WorkflowSalvage: pushes[0].Commit}
+	worktree, err := other.layout.ensureWorktree(t.Context(), "7", f.p.start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitArgs, err := other.worktreeGitArgs(t.Context(), worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "partial"), []byte("unfinished\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := other.restoreWorkflowSalvage(t.Context(), lease, gitArgs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A persisted restore can also recover a write interrupted within a file.
+	base, err := other.commitTree(t.Context(), f.p.start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	salvaged, err := other.commitTree(t.Context(), pushes[0].Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := filepath.Join(other.layout.reportsDir("7", "continuation"), "workflow-restore")
+	if err := os.WriteFile(intent, fmt.Appendln(nil, base, salvaged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "partial"), []byte("unfi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.restoreWorkflowSalvage(t.Context(), lease, gitArgs); err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(worktree, "partial")); err != nil || string(contents) != "unfinished\n" {
+		t.Fatalf("restored partial edit = %q, %v", contents, err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(worktree, "second")); err != nil || string(contents) != "saved\n" {
+		t.Fatalf("restored second edit = %q, %v", contents, err)
+	}
+	if head := fixtureGit(t, worktree, "rev-parse", "HEAD"); strings.TrimSpace(head) != f.p.start {
+		t.Fatalf("continuation changed delivery base to %s", head)
+	}
+	if staged := fixtureGit(t, worktree, "diff", "--cached", "--name-only"); staged != "" {
+		t.Fatalf("continued work staged changes: %q", staged)
 	}
 }
 

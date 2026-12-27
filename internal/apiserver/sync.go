@@ -227,6 +227,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	wire.Profile, wire.Brief = lease.Profile, lease.Brief
 	wire.ResumeSession, wire.ResumeBrief = lease.Resume, lease.ResumeBrief
 	wire.ReviewedHead = lease.ReviewedHead
+	wire.WorkflowSalvage = lease.WorkflowSalvage
 	for _, args := range lease.Fix {
 		wire.Fix = append(wire.Fix, encodeCommand(args, false))
 	}

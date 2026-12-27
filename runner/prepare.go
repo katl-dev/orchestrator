@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -246,6 +248,11 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 		if err := r.checkoutDeliveryHead(setup, lease, p.worktreeGit); err != nil {
 			return prepareOutcome{err: err}
 		}
+		if lease.GetWorkflowSalvage() != "" {
+			if err := r.restoreWorkflowSalvage(setup, lease, p.worktreeGit); err != nil {
+				return prepareOutcome{err: err}
+			}
+		}
 	}
 	tree, err := r.commitTree(setup, commit)
 	if err != nil {
@@ -487,6 +494,103 @@ func (r *Runner) checkoutDeliveryHead(ctx context.Context, lease *apiv1.Lease, w
 	}
 	_, err = runGit(ctx, append(slices.Clone(worktreeGit), "checkout", "--detach", "--no-overwrite-ignore", commit)...)
 	return err
+}
+
+// restoreWorkflowSalvage applies the discovery's recorded tree as local
+// edits. The lease head remains the parent and branch compare for delivery.
+func (r *Runner) restoreWorkflowSalvage(ctx context.Context, lease *apiv1.Lease, worktreeGit []string) error {
+	const intentName = "workflow-restore"
+	dir := r.layout.reportsDir(lease.GetWorkItem(), lease.GetAttemptId())
+	intent := filepath.Join(dir, intentName)
+	saved, err := os.ReadFile(intent)
+	if err == nil {
+		trees := strings.Fields(string(saved))
+		if len(trees) != 2 || !commitPattern.MatchString(trees[0]) || !commitPattern.MatchString(trees[1]) {
+			return errors.New("invalid workflow restore intent")
+		}
+		return r.restoreWorkflowTree(ctx, worktreeGit, intent, trees[0], trees[1])
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	salvage := lease.GetWorkflowSalvage()
+	if !commitPattern.MatchString(salvage) {
+		return errors.New("workflow salvage must name a commit")
+	}
+	gitDir := r.layout.mirror()
+	tree, err := r.commitTree(ctx, salvage)
+	if err != nil {
+		// The hash identifies the copy even if the attempt ref has changed.
+		if err := r.layout.retryFetch(ctx, func() error {
+			_, err := runGit(ctx, "--git-dir", gitDir, "fetch", "--no-tags", "--no-write-fetch-head", "origin", salvage)
+			return err
+		}); err != nil {
+			return fmt.Errorf("fetch workflow salvage: %w", err)
+		}
+		tree, err = r.commitTree(ctx, salvage)
+		if err != nil {
+			return err
+		}
+	}
+	parent, err := runGit(ctx, "--git-dir", gitDir, "rev-parse", "--verify", salvage+"^")
+	if err != nil {
+		return err
+	}
+	if parent != lease.GetStartHead() {
+		return errors.New("workflow salvage belongs to a different delivery base")
+	}
+	current, err := r.worktreeTree(ctx, worktreeGit)
+	if err != nil || current == tree {
+		// An interrupted preparation or the previous run on this holder
+		// may already have the exact edits. Leave the files and index alone.
+		return err
+	}
+	// Merge from the recorded base so a restart preserves files already
+	// restored, combines compatible local edits, and detects conflicts.
+	merged, err := runGit(ctx, "--git-dir", gitDir, "merge-tree", "--write-tree", "--no-messages",
+		"--merge-base="+parent, current, salvage)
+	if err != nil || merged == current {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// Record the source and target trees before changing any path. A restart
+	// rewrites the same paths from the target, including an interrupted file.
+	if err := publishOutputFile(dir, intentName, func(w io.Writer) error {
+		_, err := fmt.Fprintln(w, current, merged)
+		return err
+	}); err != nil {
+		return err
+	}
+	return r.restoreWorkflowTree(ctx, worktreeGit, intent, current, merged)
+}
+
+func (r *Runner) restoreWorkflowTree(ctx context.Context, worktreeGit []string, intent, before, after string) error {
+	paths, err := runGitRawInput(ctx, nil, nil, "--git-dir", r.layout.mirror(),
+		"diff", "--name-only", "--no-renames", "-z", before, after, "--")
+	if err != nil {
+		return err
+	}
+	if len(paths) != 0 {
+		// The temporary index detects deletions from the original tree.
+		// The author's index and checkout head stay at the delivery base.
+		env, cleanup, err := r.layout.temporaryGitIndex()
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		if _, err := runGitEnv(ctx, env, append(slices.Clone(worktreeGit), "read-tree", before)...); err != nil {
+			return err
+		}
+		args := append(slices.Clone(worktreeGit), "--literal-pathspecs", "restore",
+			"--source="+after, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul")
+		if _, err := runGitInput(ctx, env, bytes.NewReader(paths), args...); err != nil {
+			return err
+		}
+	}
+	return os.Remove(intent)
 }
 
 // reload realises the shell of the tree that the worktree would commit, for the

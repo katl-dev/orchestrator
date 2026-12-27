@@ -318,6 +318,7 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 		lease.Resume, lease.ResumeBrief = job.Resume, job.ResumeBrief
 	}
 	lease.ReviewedHead = job.ReviewedHead
+	lease.WorkflowSalvage = job.WorkflowSalvage
 	lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
 	lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 	lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys

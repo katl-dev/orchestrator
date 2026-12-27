@@ -15,6 +15,7 @@ import (
 // writes after restart, and merging a head whose check or review is stale.
 func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 	f := setup(t, journeyLabels, ciConfig, "\n[scope]\nmilestone = \"release\"\n")
+	f.seedRecordedWorkflow()
 	f.repo.liveLabels = map[string]github.Attribution{"workflow": {}}
 	f.repo.milestone = github.Milestone{Number: 1, Title: "release"}
 	ctx := t.Context()

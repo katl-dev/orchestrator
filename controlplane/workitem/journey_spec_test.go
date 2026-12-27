@@ -52,6 +52,7 @@ func (f *fixture) requireJourney(generation int64, spec string) {
 // delivery result, and retaining a spec from a superseded plan cycle.
 func TestJourneySpecSelection(t *testing.T) {
 	f := setup(t, journeyLabels)
+	f.seedRecordedWorkflow()
 	f.repo.liveLabels = map[string]github.Attribution{"workflow": {}}
 	f.pass()
 	plan := f.grant(planner, 1)
@@ -124,6 +125,7 @@ func TestJourneySpecWithoutPlan(t *testing.T) {
 	f.requireJourney(1, plannedJourney)
 }
 
+// markedHead sets GitHub facts only. Spec tests supply the workflow independently.
 func (f *fixture) markedHead(merged bool) {
 	state := "OPEN"
 	if merged {
@@ -257,6 +259,7 @@ func TestJourneySpecRequestAfterLateMergedPRMark(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := setup(t, journeyLabels)
+			f.seedRecordedWorkflow()
 			f.markedHead(true)
 			f.repo.prs[0].Labels = nil
 			f.pass()
@@ -312,8 +315,8 @@ func TestMergedJourneySpecWaitDoesNotRepeatIssueInvalidation(t *testing.T) {
 	f.repo.cachedState = "OPEN"
 	f.pass()
 	_, item = f.phase(Done)
-	if !item.ClosedObserved || !item.JourneyRequired || item.Journey != nil || item.JourneyRequest == nil {
-		t.Fatalf("expected a closed item awaiting a journey spec, got %+v", item)
+	if !item.ClosedObserved || !item.JourneyRequired || item.Journey != nil || item.WorkflowRequest == nil {
+		t.Fatalf("expected a closed item awaiting a workflow, got %+v", item)
 	}
 	if f.repo.cachedState != "" {
 		t.Fatalf("close checkpoint left cached issue state %q", f.repo.cachedState)
@@ -342,6 +345,7 @@ func TestJourneySpecRequest(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := setup(t, journeyLabels)
+			f.seedRecordedWorkflow()
 			f.markedHead(merged)
 			f.pass()
 			before, item := f.phase(phase)
@@ -392,6 +396,7 @@ func TestJourneySpecRequestRejectsOtherResults(t *testing.T) {
 	for _, name := range []string{"plan", "stale", "fenced", "stop"} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t, journeyLabels)
+			f.seedRecordedWorkflow()
 			f.markedHead(true)
 			f.pass()
 			grant := f.grant(planner, 1)
@@ -441,6 +446,7 @@ func TestJourneySpecRequestRejectsOtherResults(t *testing.T) {
 // readiness alone, including while its agent turn is outstanding.
 func TestJourneySpecRequestPreservesDelivery(t *testing.T) {
 	f := setup(t, journeyLabels)
+	f.seedRecordedWorkflow()
 	f.pass()
 	plan := f.grant(planner, 1)
 	reportPlan(f, plan, planText)
@@ -474,6 +480,7 @@ func TestJourneySpecRequestPreservesDelivery(t *testing.T) {
 // when normal observation of the now-closed change has stopped.
 func TestJourneySpecRequestReplaysSelection(t *testing.T) {
 	f := setup(t, journeyLabels)
+	f.seedRecordedWorkflow()
 	f.markedHead(true)
 	f.pass()
 	grant := f.grant(planner, 1)
@@ -496,6 +503,7 @@ func TestJourneySpecRequestReplaysSelection(t *testing.T) {
 
 func TestJourneySpecRequestMaintainerStop(t *testing.T) {
 	f := setup(t, journeyLabels)
+	f.seedRecordedWorkflow()
 	gh := f.setupStopHolds()
 	f.markedHead(true)
 	f.pass()

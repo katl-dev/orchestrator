@@ -34,7 +34,14 @@ type Grant struct {
 	// starts from the default branch. An empty value expects an absent ref.
 	InitialBranchHead *string `json:"initial_branch_head,omitempty"`
 	// JourneyRequestGeneration identifies work on a missing spec, separate from delivery.
-	JourneyRequestGeneration int64 `json:"journey_request_generation,omitempty"`
+	JourneyRequestGeneration  int64 `json:"journey_request_generation,omitempty"`
+	WorkflowRequestGeneration int64 `json:"workflow_request_generation,omitempty"`
+	// Authoring facts fixed at dispatch, including the delivery step a discovery interrupted.
+	WorkflowSalvage        string           `json:"workflow_salvage,omitempty"`
+	WorkflowRevision       string           `json:"workflow_revision,omitempty"`
+	WorkflowPlanGeneration int64            `json:"workflow_plan_generation,omitempty"`
+	WorkflowStep           int              `json:"workflow_step,omitempty"`
+	WorkflowContext        *WorkflowContext `json:"workflow_context,omitempty"`
 	// BriefPR and BriefPRHead identify the pull request shown in the brief.
 	// They are fixed with the grant even when the pull request changes later.
 	BriefPR      int                    `json:"brief_pr,omitempty"`
@@ -49,6 +56,13 @@ type Grant struct {
 	// spike. They are fixed with the grant, which settlement validates against.
 	SpikeDependants  []SpikeDependant `json:"spike_dependants,omitempty"`
 	SpikeFiledByLoop bool             `json:"spike_filed_by_loop,omitempty"`
+}
+
+// WorkflowContext records the facts used to validate a role's workflow judgment.
+type WorkflowContext struct {
+	MarkConfigured bool `json:"mark_configured"`
+	Marked         bool `json:"marked"`
+	HasWorkflow    bool `json:"has_workflow"`
 }
 
 // SpikeDependant is an open issue blocked by a spike. Title is empty when

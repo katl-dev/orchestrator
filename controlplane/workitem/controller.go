@@ -165,6 +165,19 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if err != nil {
 		return 0, err
 	}
+	if !item.WorkflowSeeded && !facts.Hold && (!facts.IssueClosed || facts.PR != nil && facts.PR.Merged) {
+		filed, err := r.filedWorkflows(ctx, item.Issue)
+		if err != nil {
+			return 0, err
+		}
+		item.seedWorkflow(filed.Original)
+		if current := item.currentWorkflow(); current != nil && current.Original {
+			current.MarkReady = len(cfg.Labels.UserFacing) == 0 || facts.IssueUserFacing
+		}
+		if err := r.saveItemProgress(ctx, key, &row, item); err != nil {
+			return 0, err
+		}
+	}
 	if err := r.recoverJourneySpec(ctx, key, &row, &item, facts.Attempts); err != nil {
 		return 0, err
 	}
@@ -243,7 +256,8 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	f.Attempts = attempts
 
-	if item.ClosedObserved && !liveIssue && (!item.JourneyRequired || item.Journey != nil) {
+	if item.ClosedObserved && !liveIssue && !item.workflowPublicationNeeded(r.now()) &&
+		(!item.JourneyRequired || item.Journey != nil) {
 		// After confirming closure, rely on the repository resync or an issue
 		// webhook to surface a reopen. A cold cache or an evicted closed issue
 		// needs no individual lookup. Attempts still need settlement.
@@ -252,6 +266,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			f.IssueClosed = true
 			f.IssueUserFacing = cfg.Labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type).UserFacing
 			lateMark, markErr := r.observeLateJourneyMark(ctx, item, cfg.Labels)
+			lateMark = lateMark || !item.JourneyRequired && f.IssueUserFacing && item.ClosedMergedPR != nil && *item.ClosedMergedPR != 0
 			if markErr != nil || !lateMark {
 				return f, markErr
 			}
@@ -327,6 +342,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.Spike = labelFacts.Kind == "spike"
+	f.NoPlan = labelFacts.Kind == "task" && labelFacts.NoPlan
 	f.Risky = hasRiskLabel(snapshot, cfg.Risk.Label)
 	if f.IssueClosed {
 		if f.PR != nil && f.PR.Merged {
@@ -364,7 +380,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 // observeLateJourneyMark lets the closed-item shortcut remain cheap while
 // a PR label can still establish a journey requirement after merge.
 func (r reconciler) observeLateJourneyMark(ctx context.Context, item itemRecord, labels issues.Labels) (bool, error) {
-	if item.JourneyRequired || len(labels.UserFacing) == 0 {
+	if len(labels.UserFacing) == 0 || item.JourneyRequired && (item.currentWorkflow() != nil || item.legacyJourney()) {
 		return false, nil
 	}
 	if item.ClosedMergedPR == nil {
@@ -466,8 +482,17 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	attemptBusy := slices.ContainsFunc(f.Attempts, busy)
 	if !attemptBusy {
 		role = nextRole(phase, f)
+		if a, ok := workflowResume(f, item); ok && matchesBriefPR(f.PR, a.Grant) {
+			if phase == ToPlan {
+				// A newly required plan takes precedence over the continuation.
+				role = planner
+			} else if !f.Hold && !f.IssueClosed && !f.Unanswered && !f.ReplanPending && !f.SplitBlocked &&
+				phase != Done && phase != ToTriage && phase != WaitMaintainer && phase != Queued {
+				role, rule = a.Role, a.WorkflowStep
+			}
+		}
 	}
-	if role == "" {
+	if role == "" || item.workflowPending() {
 		r.leases.Withdraw(key.ID)
 	}
 	if rule != fixRule || role == "" {
@@ -524,6 +549,16 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
+	if item.workflowPending() {
+		return r.publishWorkflows(ctx, key, item, f, cfg)
+	}
+	defer func() {
+		if err == nil {
+			var wait time.Duration
+			wait, err = r.publishWorkflows(ctx, key, item, f, cfg)
+			after = controlplane.Sooner(after, wait)
+		}
+	}()
 	// A spike's merged report leaves the spike open, with its dependants
 	// still blocked, for grooming (docs/design/issues.md#grooming).
 	if merged && !f.IssueClosed && !f.Spike {
@@ -547,6 +582,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		}
 		// The gates have evidence already. The missing spec can now use
 		// the agent slot, even while the PR is waiting to merge.
+		if item.needsWorkflow(f) {
+			return r.requestMissingMaterial(ctx, key, item, f, cfg.Work.ReadyLabel, true)
+		}
 		if item.needsJourneySpec(f.PR) {
 			specWait, err := r.requestJourneySpec(ctx, key, item, f, cfg.Work.ReadyLabel)
 			if specWait > 0 {
@@ -556,9 +594,13 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		}
 		return wait, nil
 	}
-	if !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
-		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged) {
-		return r.requestJourneySpec(ctx, key, item, f, cfg.Work.ReadyLabel)
+	if !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers {
+		if item.needsWorkflow(f) && (!f.IssueClosed || f.PR.Merged) {
+			return r.requestMissingMaterial(ctx, key, item, f, cfg.Work.ReadyLabel, true)
+		}
+		if item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged) {
+			return r.requestJourneySpec(ctx, key, item, f, cfg.Work.ReadyLabel)
+		}
 	}
 	return 0, nil
 }
@@ -622,7 +664,9 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 	ready := true
 	switch {
 	case authorStop(attempt):
-		if attempt.JourneyRequestGeneration != 0 {
+		if attempt.WorkflowRequestGeneration != 0 {
+			err = r.checkWorkflowRequest(ctx, key, f, attempt)
+		} else if attempt.JourneyRequestGeneration != 0 {
 			err = r.checkJourneyRequest(ctx, key, f.PR, attempt)
 		}
 		if err == nil {
@@ -631,17 +675,33 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 	case attempt.EnvironmentError == "" && attempt.Outcome == measures.OutcomeDone:
 		switch attempt.Role {
 		case planner:
-			if attempt.JourneyRequestGeneration != 0 {
+			if attempt.WorkflowRequestGeneration != 0 {
+				ready, err = r.recordWorkflowAnswer(ctx, key, issue, f, attempt)
+			} else if attempt.JourneyRequestGeneration != 0 {
 				err = r.settleJourneySpec(ctx, key, f.PR, attempt)
 			} else {
 				var plan Plan
 				plan, err = r.readPlan(ctx, attempt)
+				if err == nil && plan.Workflow != nil && attempt.WorkflowContext != nil &&
+					latestPlan(f.Plans).Generation != attempt.Generation {
+					if attempt.WorkflowPlanGeneration != latestPlan(f.Plans).Generation ||
+						attempt.Generation < nextGeneration(f.Attempts)-1 ||
+						!matchesBriefPR(f.PR, attempt.Grant) || f.IssueClosed {
+						err = invalidStop("plan", "planning request was superseded")
+					} else {
+						err = r.checkWorkflowAdmission(ctx, key, issue, f, "")
+					}
+				}
 				if err == nil {
 					err = RecordPlan(ctx, r.store, issue, plan)
 				}
 			}
 		case implementer, debugger:
-			ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
+			if workflowDiscovery(attempt) {
+				ready, err = r.recordWorkflowAnswer(ctx, key, issue, f, attempt)
+			} else {
+				ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
+			}
 		case investigator:
 			// Grooming reads the kept result, so validate it under the
 			// grant's snapshot even when no push published a report.
@@ -657,7 +717,12 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 				ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
 			}
 		case triager:
-			if attempt.JourneyRequestGeneration != 0 {
+			if attempt.WorkflowRequestGeneration != 0 {
+				err = r.checkWorkflowRequest(ctx, key, f, attempt)
+				if err != nil {
+					break
+				}
+			} else if attempt.JourneyRequestGeneration != 0 {
 				err = r.checkJourneyRequest(ctx, key, f.PR, attempt)
 				if err != nil {
 					break
@@ -727,9 +792,10 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 		return Plan{}, err
 	}
 	var result struct {
-		Status  string             `json:"status"`
-		Risk    []PlanRisk         `json:"risk"`
-		Journey *roles.JourneySpec `json:"journey"`
+		Status   string                  `json:"status"`
+		Risk     []PlanRisk              `json:"risk"`
+		Journey  *roles.JourneySpec      `json:"journey"`
+		Workflow *roles.OperatorWorkflow `json:"workflow"`
 	}
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return Plan{}, err
@@ -739,7 +805,7 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 	}
 	// The planner runs before a pull request exists. Head names the PR head
 	// a plan covers, so the default branch checkout does not belong here.
-	return Plan{Generation: attempt.Generation, Attempt: attempt.ID, Text: string(files["plan.md"]), Risk: result.Risk, Journey: result.Journey}, nil
+	return Plan{Generation: attempt.Generation, Attempt: attempt.ID, Text: string(files["plan.md"]), Risk: result.Risk, Journey: result.Journey, Workflow: result.Workflow, WorkflowBase: attempt.StartHead}, nil
 }
 
 func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.AttemptRecord) (map[string][]byte, error) {
@@ -747,7 +813,11 @@ func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.At
 	if err != nil {
 		return nil, err
 	}
-	if err := template.ValidateStored(attempt.Result); err != nil {
+	if attempt.WorkflowContext != nil {
+		if err := template.ValidateStoredUnder(attempt.Result, resultContext(attempt.Grant, "")); err != nil {
+			return nil, err
+		}
+	} else if err := template.ValidateStored(attempt.Result); err != nil {
 		return nil, err
 	}
 	rounds, err := r.store.AttemptRoundFiles(ctx, attempt.ID)
@@ -799,7 +869,10 @@ func nextRole(phase Phase, f Facts) string {
 	failures := 0
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
-		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge {
+		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.WorkflowRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge {
+			continue
+		}
+		if appliedAuthor(a) && workflowDiscovery(a) {
 			continue
 		}
 		if !failed(a) {
@@ -819,7 +892,7 @@ func nextRole(phase Phase, f Facts) string {
 	return role
 }
 
-func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun, request *journeyRequest) (bool, error) {
+func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun, request *materialRequest) (bool, error) {
 	profile, ok := r.budget.Choose(role, 0, nil)
 	if !ok {
 		r.leases.Withdraw(key.ID)
@@ -834,7 +907,11 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		grant.BriefPR, grant.BriefPRHead = f.PR.Number, f.PR.Head
 	}
 	if request != nil {
-		grant.JourneyRequestGeneration = request.Generation
+		if request.Workflow {
+			grant.WorkflowRequestGeneration = request.Generation
+		} else {
+			grant.JourneyRequestGeneration = request.Generation
+		}
 		if role == planner {
 			admitted, err := r.material.HeadAdmitted(ctx, key, Branch(item.Issue), request.Head)
 			if err != nil || !admitted {
@@ -842,6 +919,17 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				return false, err
 			}
 			grant.BriefPR, grant.BriefPRHead, grant.StartHead = request.PR, request.Head, request.Head
+		}
+	}
+	if role == planner || role == implementer || role == debugger {
+		grant.WorkflowContext = &controlplane.WorkflowContext{
+			MarkConfigured: len(cfg.Labels.UserFacing) != 0, Marked: f.marked(), HasWorkflow: item.currentWorkflow() != nil,
+		}
+		grant.WorkflowRevision = item.WorkflowUse.Revision
+		grant.WorkflowPlanGeneration = latestPlan(item.Plans).Generation
+		grant.WorkflowStep = rule
+		if request == nil && f.PR != nil && !f.PR.Closed && !f.PR.Merged {
+			grant.BriefPR, grant.BriefPRHead = f.PR.Number, f.PR.Head
 		}
 	}
 	if role == implementer || role == debugger || role == investigator {
@@ -867,6 +955,12 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			}
 			grant.InitialBranchHead = &head
 		}
+		if a, ok := workflowResume(f, item); ok && matchesBriefPR(f.PR, a.Grant) && item.WorkflowUse.Salvage != "" {
+			// The held commit is relative to the discovery's checkout.
+			// The branch compare still uses the head observed at this grant.
+			grant.StartHead = item.WorkflowUse.Head
+			grant.WorkflowSalvage = item.WorkflowUse.Salvage
+		}
 	}
 	if role == investigator {
 		if err := r.spikeSnapshot(ctx, item.Issue, readyLabel, &grant); err != nil {
@@ -881,6 +975,12 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	job := controlplane.Job{
 		Grant: grant, Slots: map[string]int{"agent": 1},
 		Brief: brief, Generation: generation, P0: f.P0,
+	}
+	if facts := grant.WorkflowContext; facts != nil {
+		job.ResultContext = &controlplane.ResultContext{
+			RequestKind: plannerRequest(grant), MarkConfigured: facts.MarkConfigured,
+			Marked: facts.Marked, HasWorkflow: facts.HasWorkflow,
+		}
 	}
 	if role == investigator {
 		c := resultContext(grant, cfg.Intake.RequiredSection)
@@ -930,6 +1030,11 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 					if err := appendJourneyContext(&resume, item); err != nil {
 						return false, err
 					}
+					filed, err := r.filedWorkflows(ctx, item.Issue)
+					if err != nil {
+						return false, err
+					}
+					appendWorkflowContext(&resume, item, f.marked(), filed.Proposals)
 					resume.WriteString("\n## Failed checks\n\n" + report.text)
 					job.ResumeBrief = resume.String()
 				}
