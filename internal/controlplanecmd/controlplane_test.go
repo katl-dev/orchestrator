@@ -68,11 +68,12 @@ func TestReadConfigRejectsEmptyValues(t *testing.T) {
 }
 
 func TestReadConfigRejectsInvalidWorldHold(t *testing.T) {
-	for _, value := range []string{"0", "-1h", "two hours"} {
+	const want = "--world-hold (or SETER_WORLD_HOLD) must be a Go duration of at least 1ms"
+	for _, value := range []string{"0", "-1h", "two hours", "500us", "999us"} {
 		lookup := env(map[string]string{"SETER_REPOSITORY": "o/r", "SETER_WORLD_HOLD": value})
 		_, err := ReadConfig(nil, lookup, "")
-		if err == nil || !strings.Contains(err.Error(), "--world-hold (or SETER_WORLD_HOLD)") {
-			t.Errorf("SETER_WORLD_HOLD=%q gave error %v, want world-hold error", value, err)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("SETER_WORLD_HOLD=%q gave error %v, want %q", value, err, want)
 		}
 	}
 }
@@ -86,6 +87,7 @@ func TestReadConfigWorldHold(t *testing.T) {
 	}{
 		{name: "default", want: 2 * time.Hour},
 		{name: "environment", value: "90m", want: 90 * time.Minute},
+		{name: "minimum", value: "1ms", want: time.Millisecond},
 		{name: "flag overrides environment", value: "two hours", args: []string{"--world-hold", "30m"}, want: 30 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
