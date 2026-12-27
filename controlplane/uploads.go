@@ -16,7 +16,6 @@ import (
 )
 
 var (
-	ErrNotHolder         = errors.New("runner does not hold the attempt generation")
 	ErrUploadGap         = errors.New("upload is not contiguous")
 	ErrResultPushPending = errors.New("the attempt has a passing push waiting for its outcome")
 )
@@ -65,7 +64,7 @@ func (l *Leases) recordUpload(ctx context.Context, runner, id string, generation
 	if err != nil {
 		return 0, err
 	}
-	if record.Runner != runner || record.Generation != generation {
+	if !record.heldBy(runner, generation) {
 		return 0, ErrNotHolder
 	}
 	end, err := recordUpload(tx, record)
@@ -382,7 +381,7 @@ func (l *Leases) RecordResult(ctx context.Context, runner, id string, generation
 	if err != nil {
 		return err
 	}
-	if record.Runner != runner || record.Generation != generation {
+	if !record.heldBy(runner, generation) {
 		return ErrNotHolder
 	}
 	_, err = l.endAttempt(ctx, record, result, l.cfg.Now())

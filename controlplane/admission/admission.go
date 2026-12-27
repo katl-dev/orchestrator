@@ -244,6 +244,19 @@ func (a *Admitter) PRMaterial(ctx context.Context, n int, recordedTitle, recorde
 // admitted for that reason returns the lookup's error, so the caller tries
 // again and the item is not shown as waiting on attribution.
 func (a *Admitter) HeadAdmitted(ctx context.Context, workItem controlplane.Key, branch, head string) (bool, error) {
+	return a.withHeadTrust(ctx, func(trusted func(int64) bool) (bool, error) {
+		return a.heads.Admit(ctx, workItem, branch, head, trusted)
+	})
+}
+
+// HeadReadable applies the same head attribution to tracker reads without a WorkItem wait.
+func (a *Admitter) HeadReadable(ctx context.Context, branch, head string) (bool, error) {
+	return a.withHeadTrust(ctx, func(trusted func(int64) bool) (bool, error) {
+		return a.heads.Readable(ctx, branch, head, trusted)
+	})
+}
+
+func (a *Admitter) withHeadTrust(ctx context.Context, decide func(func(int64) bool) (bool, error)) (bool, error) {
 	var app int64
 	var lookupErr error
 	trusted := func(id int64) bool {
@@ -252,7 +265,7 @@ func (a *Admitter) HeadAdmitted(ctx context.Context, workItem controlplane.Key, 
 		}
 		return trust{app: app, maintainers: a.maintainers}.account(id)
 	}
-	admitted, err := a.heads.Admit(ctx, workItem, branch, head, trusted)
+	admitted, err := decide(trusted)
 	if err == nil && !admitted && lookupErr != nil {
 		return false, fmt.Errorf("establish the App's account: %w", lookupErr)
 	}

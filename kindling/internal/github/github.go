@@ -582,6 +582,10 @@ func (c *Client) PRFiles(ctx context.Context, n int) ([]PRFile, error) {
 }
 
 // FileAt reads a file in the target repository at ref.
+//
+// Deliberate duplication: FileAt in controlplane/github/contents.go reads the
+// same material with GraphQL. Share it when Kindling can use that GitHub
+// client and read the blob without following symlinks.
 func (c *Client) FileAt(ctx context.Context, path, ref string) (string, error) {
 	parts := strings.Split(path, "/")
 	for i, part := range parts {

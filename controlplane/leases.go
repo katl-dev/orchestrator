@@ -511,6 +511,31 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 	return nil
 }
 
+var (
+	ErrNotHolder    = errors.New("runner does not hold the attempt generation")
+	ErrLeaseNotLive = errors.New("attempt lease is no longer live")
+)
+
+func (record AttemptRecord) heldBy(runner string, generation int64) bool {
+	return record.Runner == runner && record.Generation == generation
+}
+
+// Live reads a lease the calling runner still holds, without renewing it or
+// closing an overdue lease.
+func (l *Leases) Live(ctx context.Context, runner, id string, generation int64) (AttemptRecord, error) {
+	record, err := l.store.Attempt(ctx, id)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	if runner == "" || !record.heldBy(runner, generation) {
+		return AttemptRecord{}, ErrNotHolder
+	}
+	if record.State != measures.StateOpen || !l.cfg.Now().Before(l.deadline(record)) {
+		return AttemptRecord{}, ErrLeaseNotLive
+	}
+	return record, nil
+}
+
 // expireDue closes the lease when its deadline has passed. A sync or upload
 // may arrive before the controller processes its deadline wakeup, so it uses
 // the same clock and deadline as reconciliation. Expiring an already closed

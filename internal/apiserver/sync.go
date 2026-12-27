@@ -20,16 +20,9 @@ import (
 )
 
 func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
-	caller, _ := CallerFromContext(ctx)
-	if caller.RunnerName == "" {
-		return nil, status.Error(codes.PermissionDenied, "Sync requires a runner token")
-	}
-	var leases *controlplane.Leases
-	if s.leases != nil {
-		leases = s.leases()
-	}
-	if leases == nil {
-		return nil, status.Error(codes.Unavailable, "leases are not ready")
+	runner, leases, err := s.runnerLease(ctx, "Sync")
+	if err != nil {
+		return nil, err
 	}
 
 	report := controlplane.SyncReport{
@@ -111,7 +104,7 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 		remaining -= size
 		return true
 	}
-	answer, err := leases.Sync(ctx, caller.RunnerName, report)
+	answer, err := leases.Sync(ctx, runner, report)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, status.FromContextError(ctx.Err()).Err()
@@ -121,10 +114,10 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 
 	response := encodeAnswer(answer)
 	if req.GetPushWanted() && s.pushTokens == nil {
-		slog.Warn("runner asked for a push token but no runner App is configured", "runner", caller.RunnerName)
+		slog.Warn("runner asked for a push token but no runner App is configured", "runner", runner)
 	}
 	if req.GetPushWanted() && s.pushTokens != nil {
-		response.PushToken = s.mintPushToken(ctx, caller.RunnerName)
+		response.PushToken = s.mintPushToken(ctx, runner)
 	}
 	return response, nil
 }

@@ -352,6 +352,9 @@ type diffArgs struct {
 	Content bool     `json:"content,omitempty" jsonschema:"return full file contents at the head, requires paths"`
 }
 
+// Deliberate duplication: controlplane/tracker implements read_diff validation
+// and bounded rendering too. Share them when Kindling can use the control
+// plane reader and its head admission and comparison API.
 func (s *Server) readDiff(ctx context.Context, _ *mcp.CallToolRequest, a diffArgs) (*mcp.CallToolResult, any, error) {
 	i, err := s.item(ctx, a.Number)
 	if err != nil {

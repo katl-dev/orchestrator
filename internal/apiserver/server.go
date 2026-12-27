@@ -11,6 +11,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -20,8 +21,8 @@ import (
 
 // NewServer registers the API on a plaintext server for a Unix socket or
 // a TCP listener behind the internal gateway. current is consulted on
-// every call that passes authentication: while it reports an error, the call
-// fails with Unavailable naming that error. leases returns the runner lease
+// every call that passes authentication. If it reports an error, the call
+// fails with Unavailable. leases returns the runner lease
 // table once the controller has started.
 func NewServer(maintainerToken string, runnerTokens map[string]string, current func() (*controlplane.Store, error), leases func() *controlplane.Leases, options ...Option) (*grpc.Server, error) {
 	callers := make(map[[sha256.Size]byte]Caller, len(runnerTokens)+1)
@@ -50,9 +51,12 @@ func NewServer(maintainerToken string, runnerTokens map[string]string, current f
 		grpc.ChainUnaryInterceptor(
 			authenticator(callers).authenticate,
 			authorize,
-			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 				store, err := current()
 				if err != nil {
+					if info.FullMethod == apiv1.API_ReadDiff_FullMethodName {
+						return nil, readDiffError(ctx, err)
+					}
 					return nil, status.Errorf(codes.Unavailable, "store not in use: %v", err)
 				}
 				return handler(context.WithValue(ctx, storeKey{}, store), req)
@@ -104,9 +108,10 @@ func (a authenticator) authenticate(ctx context.Context, req any, _ *grpc.UnaryS
 // runnerMethods are the only methods a runner token may call. Every other
 // method is maintainer-only.
 var runnerMethods = map[string]struct{}{
-	apiv1.API_Ping_FullMethodName:   {},
-	apiv1.API_Sync_FullMethodName:   {},
-	apiv1.API_Upload_FullMethodName: {},
+	apiv1.API_Ping_FullMethodName:     {},
+	apiv1.API_Sync_FullMethodName:     {},
+	apiv1.API_Upload_FullMethodName:   {},
+	apiv1.API_ReadDiff_FullMethodName: {},
 }
 
 func authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -129,6 +134,20 @@ type service struct {
 	apiv1.UnimplementedAPIServer
 	leases     func() *controlplane.Leases
 	pushTokens func(context.Context) (string, time.Time, error)
+	tracker    func() *tracker.Reader
+}
+
+func (s service) runnerLease(ctx context.Context, method string) (string, *controlplane.Leases, error) {
+	caller, _ := CallerFromContext(ctx)
+	if caller.RunnerName == "" {
+		return "", nil, status.Errorf(codes.PermissionDenied, "%s requires a runner token", method)
+	}
+	if s.leases != nil {
+		if leases := s.leases(); leases != nil {
+			return caller.RunnerName, leases, nil
+		}
+	}
+	return "", nil, status.Error(codes.Unavailable, "leases are not ready")
 }
 
 func (service) Ping(ctx context.Context, _ *apiv1.PingRequest) (*apiv1.PingResponse, error) {

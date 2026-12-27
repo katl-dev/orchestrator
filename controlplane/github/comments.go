@@ -280,8 +280,12 @@ func (c *Client) AppAccountID(ctx context.Context) (int64, error) {
 }
 
 func (c *Client) appAccount(ctx context.Context) (int64, string, error) {
-	c.accountMu.Lock()
-	defer c.accountMu.Unlock()
+	select {
+	case c.accountLookup <- struct{}{}:
+		defer func() { <-c.accountLookup }()
+	case <-ctx.Done():
+		return 0, "", ctx.Err()
+	}
 	if c.accountID != 0 {
 		return c.accountID, c.accountSlug, nil
 	}

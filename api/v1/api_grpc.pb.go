@@ -22,6 +22,7 @@ const (
 	API_Ping_FullMethodName           = "/orchestrator.v1.API/Ping"
 	API_Sync_FullMethodName           = "/orchestrator.v1.API/Sync"
 	API_Upload_FullMethodName         = "/orchestrator.v1.API/Upload"
+	API_ReadDiff_FullMethodName       = "/orchestrator.v1.API/ReadDiff"
 	API_ListDecisions_FullMethodName  = "/orchestrator.v1.API/ListDecisions"
 	API_GetDecision_FullMethodName    = "/orchestrator.v1.API/GetDecision"
 	API_AnswerDecision_FullMethodName = "/orchestrator.v1.API/AnswerDecision"
@@ -43,6 +44,8 @@ type APIClient interface {
 	Sync(ctx context.Context, in *SyncRequest, opts ...grpc.CallOption) (*SyncResponse, error)
 	// Upload records a replayable part of an attempt stream.
 	Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (*UploadResponse, error)
+	// ReadDiff returns admitted pull request material for a live runner lease.
+	ReadDiff(ctx context.Context, in *ReadDiffRequest, opts ...grpc.CallOption) (*ReadDiffResponse, error)
 	// The remaining methods require the maintainer token.
 	ListDecisions(ctx context.Context, in *ListDecisionsRequest, opts ...grpc.CallOption) (*ListDecisionsResponse, error)
 	GetDecision(ctx context.Context, in *GetDecisionRequest, opts ...grpc.CallOption) (*Decision, error)
@@ -87,6 +90,16 @@ func (c *aPIClient) Upload(ctx context.Context, in *UploadRequest, opts ...grpc.
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UploadResponse)
 	err := c.cc.Invoke(ctx, API_Upload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *aPIClient) ReadDiff(ctx context.Context, in *ReadDiffRequest, opts ...grpc.CallOption) (*ReadDiffResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadDiffResponse)
+	err := c.cc.Invoke(ctx, API_ReadDiff_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +206,8 @@ type APIServer interface {
 	Sync(context.Context, *SyncRequest) (*SyncResponse, error)
 	// Upload records a replayable part of an attempt stream.
 	Upload(context.Context, *UploadRequest) (*UploadResponse, error)
+	// ReadDiff returns admitted pull request material for a live runner lease.
+	ReadDiff(context.Context, *ReadDiffRequest) (*ReadDiffResponse, error)
 	// The remaining methods require the maintainer token.
 	ListDecisions(context.Context, *ListDecisionsRequest) (*ListDecisionsResponse, error)
 	GetDecision(context.Context, *GetDecisionRequest) (*Decision, error)
@@ -221,6 +236,9 @@ func (UnimplementedAPIServer) Sync(context.Context, *SyncRequest) (*SyncResponse
 }
 func (UnimplementedAPIServer) Upload(context.Context, *UploadRequest) (*UploadResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Upload not implemented")
+}
+func (UnimplementedAPIServer) ReadDiff(context.Context, *ReadDiffRequest) (*ReadDiffResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadDiff not implemented")
 }
 func (UnimplementedAPIServer) ListDecisions(context.Context, *ListDecisionsRequest) (*ListDecisionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListDecisions not implemented")
@@ -320,6 +338,24 @@ func _API_Upload_Handler(srv interface{}, ctx context.Context, dec func(interfac
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(APIServer).Upload(ctx, req.(*UploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _API_ReadDiff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadDiffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).ReadDiff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_ReadDiff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).ReadDiff(ctx, req.(*ReadDiffRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -504,6 +540,10 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Upload",
 			Handler:    _API_Upload_Handler,
+		},
+		{
+			MethodName: "ReadDiff",
+			Handler:    _API_ReadDiff_Handler,
 		},
 		{
 			MethodName: "ListDecisions",
