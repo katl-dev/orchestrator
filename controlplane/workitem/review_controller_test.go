@@ -13,7 +13,6 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/measures"
-	"github.com/katl-dev/orchestrator/review"
 )
 
 type reviewFixture struct {
@@ -58,27 +57,15 @@ func (f *reviewFixture) requireState(g controlplane.LeaseGrant, state measures.S
 	return attempt
 }
 
-func (f *reviewFixture) recordRound(g, verification controlplane.LeaseGrant) {
-	f.t.Helper()
-	ctx := f.t.Context()
-	for _, lease := range []controlplane.LeaseGrant{g, verification} {
-		if _, err := f.store.SettleApplied(ctx, lease.ID); err != nil {
-			f.t.Fatal(err)
-		}
-	}
-	if err := RecordReview(ctx, f.store, issueNumber, Review{
-		Generation: g.Generation, Head: g.StartHead, Verdict: review.Changes,
-		Dispositions: []review.Disposition{review.Block},
-	}); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
 const (
 	noReviewFindings = `{"summary":"Approved.","findings":[],"open_decision":null}`
 	foundDefect      = `{"summary":"Found an error.","findings":[{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"operator","consequence":"wrong_result","effect":"The input fails.","on_main":"The input succeeds.","elsewhere":[{"path":"main.go","line":3},{"path":"runner.go","line":1}],"evidence":"The changed parser rejects <empty> input.","edit":null,"title":"Handle empty input","done_when":"Empty input succeeds.","carries":null}],"open_decision":null}`
 	confirmedDefect  = `{"checks":[{"finding":"1","holds":"yes","reason":"The parser rejects empty input.","origin":"change","trigger":"ordinary","consequence":"wrong_result","confirmed":[{"path":"main.go","line":3}],"duplicate":null,"group":null}]}`
 )
+
+func confirmedBlock() string {
+	return strings.Replace(confirmedDefect, `[{"path":"main.go","line":3}]`, "[]", 1)
+}
 
 // Review selection must use the current risk class, carry top priority and
 // brief the reviewer on the admitted comparison and the plan in force.
@@ -143,11 +130,13 @@ func TestReviewHoldsResults(t *testing.T) {
 			}
 			f.endReview(c, confirmedDefect)
 			f.pass()
-			f.reviewPass()
-			f.noGrant()
 			f.requireState(g, measures.StateEnded)
 			f.requireState(c, measures.StateEnded)
 			f.phase(AtWork)
+			f.reviewPass()
+			f.noGrant()
+			f.requireState(g, measures.StateSettled)
+			f.requireState(c, measures.StateSettled)
 		})
 	}
 
@@ -159,7 +148,7 @@ func TestReviewHoldsResults(t *testing.T) {
 		f.pass()
 		f.reviewPass()
 		f.noGrant()
-		f.requireState(g, measures.StateEnded)
+		f.requireState(g, measures.StateSettled)
 	})
 }
 
@@ -286,8 +275,8 @@ func TestReviewRechecksEarlierHeadAdmission(t *testing.T) {
 	f.endReview(g, foundDefect)
 	f.reviewPass()
 	c := f.grant(checker, 2)
-	f.endReview(c, confirmedDefect)
-	f.recordRound(g, c)
+	f.endReview(c, confirmedBlock())
+	f.reviewPass()
 	f.repo.prs[0].HeadOID = "next"
 	f.reviews.material = reviewAdmission{fakeMaterial: true, revoked: g.StartHead}
 	f.reviewPass()
@@ -377,8 +366,8 @@ func TestReviewKeepsIndependentProfiles(t *testing.T) {
 	f.reviewPass()
 	c := f.grant(checker, 3)
 	f.requireProfile(c, "alternate/plan/low", "fallback-model", agent.Price{Input: 4})
-	f.endReview(c, confirmedDefect)
-	f.recordRound(g, c)
+	f.endReview(c, confirmedBlock())
+	f.reviewPass()
 
 	f.now = reset
 	if _, err := f.budget.Pass(ctx); err != nil {

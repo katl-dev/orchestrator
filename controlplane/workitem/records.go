@@ -33,10 +33,16 @@ type PlanRisk struct {
 
 type Review struct {
 	Generation   int64                `json:"generation"`
+	PR           int                  `json:"pr,omitempty"`
 	Head         string               `json:"head"`
+	Reviewer     string               `json:"reviewer,omitempty"`
+	Checker      string               `json:"checker,omitempty"`
 	Verdict      review.Verdict       `json:"verdict"`
 	Risky        bool                 `json:"risky"`
 	Dispositions []review.Disposition `json:"dispositions,omitempty"`
+	Capped       []int                `json:"capped,omitempty"`
+	Post         github.ReviewRecord  `json:"post"`
+	Concluded    bool                 `json:"concluded,omitempty"`
 }
 
 type triageDecision struct {
@@ -361,7 +367,7 @@ func recordItemResult(ctx context.Context, store *controlplane.Store, issue int,
 // RecordReview records one Review per reviewer generation and wakes its item.
 func RecordReview(ctx context.Context, store *controlplane.Store, issue int, result Review) error {
 	item := controlplane.IssueKey(issue)
-	key := controlplane.Key{Kind: controlplane.Review, ID: fmt.Sprintf("%s/%d", item.ID, result.Generation)}
+	key := reviewKey(item, result.Generation)
 	data, err := json.Marshal(reviewRecord{
 		WorkItem: item.ID, Review: result,
 	})
@@ -376,6 +382,10 @@ func RecordReview(ctx context.Context, store *controlplane.Store, issue int, res
 		store.Requeue(item)
 	}
 	return err
+}
+
+func reviewKey(item controlplane.Key, generation int64) controlplane.Key {
+	return controlplane.Key{Kind: controlplane.Review, ID: fmt.Sprintf("%s/%d", item.ID, generation)}
 }
 
 func itemReviews(ctx context.Context, store *controlplane.Store, item controlplane.Key) ([]Review, error) {

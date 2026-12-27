@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
@@ -68,6 +70,12 @@ type fakeRepository struct {
 	patchReads                      int
 	patchBases                      []string
 	checkWrites                     int
+	reviewPosts                     []github.ReviewOutput
+	reviewChecks                    []github.Check
+	reviewCheckIDs                  []int64
+	reviewPostErr, reviewCheckErr   error
+	reviewLineAdded                 review.Added
+	reviewLineReads                 int
 	checkRuns                       []github.MergeCheckRun
 	checkErr                        error
 	annotations                     map[int64]*github.CheckAnnotation
@@ -284,9 +292,36 @@ func (*fakeRepository) TreeDiff(context.Context, string, string) (github.Changed
 	return github.ChangedPaths{}, errors.New("unexpected tree diff")
 }
 
-func (g *fakeRepository) KeepCheck(context.Context, time.Time, *github.KeyedCreate, github.Check, func(context.Context) error) (github.Progress, error) {
+func (g *fakeRepository) KeepReview(ctx context.Context, _ time.Time, _ string, _ int, _ string, output github.ReviewOutput, post *github.ReviewRecord, scope github.Scope) (github.Progress, error) {
+	g.reviewPosts = append(g.reviewPosts, output)
+	if g.reviewPostErr != nil {
+		return github.Progress{}, g.reviewPostErr
+	}
+	post.Submitted, post.Create.ObjectID = true, int64(len(g.reviewPosts))
+	return github.Progress{Done: true}, scope.Save(ctx)
+}
+
+func (*fakeRepository) ReviewHTMLURL(pr int, id int64) string {
+	return fmt.Sprintf("https://github.com/o/r/pull/%d#pullrequestreview-%d", pr, id)
+}
+
+func (g *fakeRepository) LineAdded(context.Context, string, string, field.Location) (review.Added, error) {
+	g.reviewLineReads++
+	return g.reviewLineAdded, nil
+}
+
+func (g *fakeRepository) KeepCheck(ctx context.Context, _ time.Time, intent *github.KeyedCreate, check github.Check, save func(context.Context) error) (github.Progress, error) {
 	g.checkWrites++
-	return github.Progress{}, errors.New("unexpected check write")
+	if check.Name != issues.ReviewCheckName(issues.ToolPrefix) {
+		return github.Progress{}, errors.New("unexpected check write")
+	}
+	g.reviewChecks = append(g.reviewChecks, check)
+	g.reviewCheckIDs = append(g.reviewCheckIDs, intent.ObjectID)
+	if g.reviewCheckErr != nil {
+		return github.Progress{}, g.reviewCheckErr
+	}
+	intent.ObjectID = 1
+	return github.Progress{Done: true}, save(ctx)
 }
 
 func (g *fakeRepository) EnsureLabel(ctx context.Context, number int, label string) error {

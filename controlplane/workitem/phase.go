@@ -212,7 +212,11 @@ func (f Facts) verdictReview() Review {
 		return Review{}
 	}
 	var current Review
+	plan := latestPlan(f.Plans).Generation
 	for _, r := range f.Reviews {
+		if r.PR != 0 && (r.PR != f.PR.Number || r.Generation <= plan) {
+			continue
+		}
 		if r.Head == f.PR.Head && r.Generation > current.Generation {
 			current = r
 		}

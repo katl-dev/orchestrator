@@ -58,7 +58,7 @@ func (row *gateCheckRow) write(ctx context.Context, store *controlplane.Store, p
 	}
 	// The revision fences concurrent writes and an identical snapshot is a no-op.
 	changed, err := store.Write(ctx, row.key, controlplane.Change{
-		ExpectedRevision: row.revision, Phase: phase, Data: data, Cause: "track gate check publication",
+		ExpectedRevision: row.revision, Phase: phase, Data: data, Cause: "track publication",
 	})
 	if changed {
 		row.revision++
