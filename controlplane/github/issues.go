@@ -70,6 +70,22 @@ func (c *Client) IssuesForIntake(ctx context.Context, since time.Time) ([]Issue,
 	return result, err
 }
 
+// ChangedIssues reads issues of every state updated strictly after since.
+func (c *Client) ChangedIssues(ctx context.Context, since time.Time) ([]Issue, time.Time, error) {
+	var result []Issue
+	high, err := c.scanIssues(ctx, since.IsZero(), since, []string{"OPEN", "CLOSED"}, func(node graphIssue) error {
+		issue, err := c.issueSnapshot(ctx, node)
+		if err == nil {
+			result = append(result, issue)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, since, err
+	}
+	return result, high, nil
+}
+
 func (c *Client) scanIssues(ctx context.Context, full bool, water time.Time, states []string, visit func(graphIssue) error) (time.Time, error) {
 	return scan(ctx, full, water, func(after *string) (connection[graphIssue], error) {
 		data, err := graphQuery[struct{ Issues connection[graphIssue] }](ctx, c, issuesQuery,

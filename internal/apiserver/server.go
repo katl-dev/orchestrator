@@ -54,8 +54,9 @@ func NewServer(maintainerToken string, runnerTokens map[string]string, current f
 			func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 				store, err := current()
 				if err != nil {
-					if info.FullMethod == apiv1.API_ReadDiff_FullMethodName {
-						return nil, readDiffError(ctx, err)
+					switch info.FullMethod {
+					case apiv1.API_ReadDiff_FullMethodName, apiv1.API_SearchIssues_FullMethodName, apiv1.API_ReadIssue_FullMethodName:
+						return nil, trackerError(ctx, err)
 					}
 					return nil, status.Errorf(codes.Unavailable, "store not in use: %v", err)
 				}
@@ -108,10 +109,12 @@ func (a authenticator) authenticate(ctx context.Context, req any, _ *grpc.UnaryS
 // runnerMethods are the only methods a runner token may call. Every other
 // method is maintainer-only.
 var runnerMethods = map[string]struct{}{
-	apiv1.API_Ping_FullMethodName:     {},
-	apiv1.API_Sync_FullMethodName:     {},
-	apiv1.API_Upload_FullMethodName:   {},
-	apiv1.API_ReadDiff_FullMethodName: {},
+	apiv1.API_Ping_FullMethodName:         {},
+	apiv1.API_Sync_FullMethodName:         {},
+	apiv1.API_Upload_FullMethodName:       {},
+	apiv1.API_ReadDiff_FullMethodName:     {},
+	apiv1.API_SearchIssues_FullMethodName: {},
+	apiv1.API_ReadIssue_FullMethodName:    {},
 }
 
 func authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {

@@ -84,3 +84,26 @@ func (c *Client) MergeHistory(ctx context.Context, base string, commits []string
 			(pr.IsCrossRepository || !branches[pr.HeadRef])
 	}), nil
 }
+
+// ChangedPRs reads pull requests of every state updated strictly after since.
+func (c *Client) ChangedPRs(ctx context.Context, since time.Time) ([]PR, time.Time, error) {
+	var result []PR
+	high, err := c.scanPRs(ctx, since.IsZero(), since, []string{"OPEN", "CLOSED", "MERGED"}, func(pr PR) {
+		result = append(result, pr)
+	})
+	if err != nil {
+		return nil, since, err
+	}
+	return result, high, nil
+}
+
+func (c *Client) scanPRs(ctx context.Context, full bool, water time.Time, states []string, visit func(PR)) (time.Time, error) {
+	return scan(ctx, full, water, func(after *string) (connection[graphPR], error) {
+		data, err := graphQuery[struct{ PullRequests connection[graphPR] }](ctx, c, prsQuery,
+			map[string]any{"after": after, "states": states})
+		return data.PullRequests, err
+	}, func(node graphPR) time.Time { return node.UpdatedAt }, func(node graphPR) error {
+		visit(node.snapshot())
+		return nil
+	})
+}

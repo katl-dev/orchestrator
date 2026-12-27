@@ -19,10 +19,9 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
-	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
-	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/tracker"
+	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
@@ -54,6 +53,7 @@ type fakeGitHub struct {
 	compare      func(head string) []github.ComparedFile
 	object       func(ctx context.Context, head, name string) any
 	dropActivity bool
+	threads      *trackerThreads
 }
 
 func (f *fakeGitHub) reply(w http.ResponseWriter, body any) {
@@ -139,15 +139,18 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (f *fakeGitHub) graph(w http.ResponseWriter, req *http.Request) {
 	var call struct {
 		Query     string
-		Variables struct {
-			Number     int
-			Expression string
-		}
+		Variables graphVariables
 	}
 	if err := json.NewDecoder(req.Body).Decode(&call); err != nil {
 		f.t.Errorf("decode GraphQL request: %v", err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	if f.threads != nil {
+		operation, _, _ := strings.Cut(strings.TrimPrefix(call.Query, "query "), "(")
+		if f.threads.graph(f, w, req, operation, call.Variables) {
+			return
+		}
 	}
 	switch {
 	case strings.HasPrefix(call.Query, "query PR("):
@@ -185,13 +188,16 @@ func (f *fakeGitHub) graph(w http.ResponseWriter, req *http.Request) {
 }
 
 type fixture struct {
-	api   apiv1.APIClient
-	store *controlplane.Store
-	cache *github.Cache
-	now   atomic.Int64
+	api    apiv1.APIClient
+	store  *controlplane.Store
+	cache  *github.Cache
+	github *github.Client
+	reader *tracker.Reader
+	policy *trackerPolicy
+	now    atomic.Int64
 }
 
-func setup(t *testing.T, fake *fakeGitHub) *fixture {
+func setup(t *testing.T, fake *fakeGitHub, maintainers ...int64) *fixture {
 	t.Helper()
 	fake.t = t
 	server := httptest.NewServer(fake)
@@ -215,17 +221,19 @@ func setup(t *testing.T, fake *fakeGitHub) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	f := &fixture{store: store, cache: github.NewCache(client, nil, nil)}
+	f := &fixture{store: store, cache: github.NewCache(client, nil, nil), github: client}
 	f.now.Store(time.Now().UnixNano())
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Now: func() time.Time {
 		return time.Unix(0, f.now.Load())
 	}})
-	reader := tracker.New(client, f.cache, admission.New(f.cache, client, heads.New(store, client), nil))
+	f.policy = &trackerPolicy{Admitter: f.admitter(maintainers...)}
+	f.policy.listed.Store(f.policy.Admitter)
+	f.reader = tracker.New(client, f.cache, f.policy, store, workitem.NewTrackerRecords(store))
 	grpcServer, err := apiserver.NewServer("maintainer-token", map[string]string{
 		"holder": "holder-token",
 		"other":  "other-token",
 	}, func() (*controlplane.Store, error) { return store, nil }, func() *controlplane.Leases { return leases },
-		apiserver.WithTracker(func() *tracker.Reader { return reader }))
+		apiserver.WithTracker(func() *tracker.Reader { return f.reader }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,32 +377,53 @@ func TestReadDiffRequiresLiveHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := f.grant(t)
-	stale := request(open, 7, false)
-	stale.Generation = ended.Generation
-	unknown := request(open, 7, false)
-	unknown.AttemptId = "unrecorded"
-	for _, test := range []struct {
-		name, token string
-		request     *apiv1.ReadDiffRequest
-		code        codes.Code
+	old := open
+	old.Generation = ended.Generation
+	unknown := open
+	unknown.ID = "unrecorded"
+	methods := []struct {
+		name string
+		call func(context.Context, controlplane.AttemptRecord) error
 	}{
-		{"other runner", "other-token", request(open, 7, false), codes.PermissionDenied},
-		{"maintainer", "maintainer-token", request(open, 7, false), codes.PermissionDenied},
-		{"old generation", "holder-token", stale, codes.PermissionDenied},
-		{"ended", "holder-token", request(ended, 7, false), codes.FailedPrecondition},
-		{"unknown", "holder-token", unknown, codes.NotFound},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := f.api.ReadDiff(as(t.Context(), test.token), test.request)
-			if status.Code(err) != test.code {
-				t.Errorf("ReadDiff = %v, want %v", err, test.code)
-			}
-		})
+		{"ReadDiff", func(ctx context.Context, record controlplane.AttemptRecord) error {
+			_, err := f.api.ReadDiff(ctx, request(record, 7, false))
+			return err
+		}},
+		{"SearchIssues", func(ctx context.Context, record controlplane.AttemptRecord) error {
+			_, err := f.api.SearchIssues(ctx, searchRequest(record, "tracker", "all"))
+			return err
+		}},
+		{"ReadIssue", func(ctx context.Context, record controlplane.AttemptRecord) error {
+			_, err := f.api.ReadIssue(ctx, issueRequest(record, 3, false, false))
+			return err
+		}},
+	}
+	for _, method := range methods {
+		for _, test := range []struct {
+			name, token string
+			record      controlplane.AttemptRecord
+			code        codes.Code
+		}{
+			{"other runner", "other-token", open, codes.PermissionDenied},
+			{"maintainer", "maintainer-token", open, codes.PermissionDenied},
+			{"old generation", "holder-token", old, codes.PermissionDenied},
+			{"ended", "holder-token", ended, codes.FailedPrecondition},
+			{"unknown", "holder-token", unknown, codes.NotFound},
+		} {
+			t.Run(method.name+"/"+test.name, func(t *testing.T) {
+				err := method.call(as(t.Context(), test.token), test.record)
+				if status.Code(err) != test.code {
+					t.Errorf("%s = %v, want %v", method.name, err, test.code)
+				}
+			})
+		}
 	}
 	f.now.Store(open.Granted.Add(open.Grace).UnixNano())
-	_, err := f.api.ReadDiff(as(t.Context(), "holder-token"), request(open, 7, false))
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Errorf("overdue lease = %v, want FailedPrecondition", err)
+	for _, method := range methods {
+		err := method.call(as(t.Context(), "holder-token"), open)
+		if status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("%s overdue lease = %v, want FailedPrecondition", method.name, err)
+		}
 	}
 	if record, err := f.store.Attempt(t.Context(), open.ID); err != nil || record.State != measures.StateOpen {
 		t.Errorf("overdue lookup changed state: (%s, %v)", record.State, err)
@@ -444,7 +473,7 @@ func TestReadDiffHidesActivityError(t *testing.T) {
 	f := setup(t, &fakeGitHub{dropActivity: true})
 	_, err := f.api.ReadDiff(as(t.Context(), "holder-token"), request(f.grant(t), 7, false))
 	got := status.Convert(err)
-	if got.Code() != codes.Unavailable || got.Message() != "pull request material is unavailable" {
+	if got.Code() != codes.Unavailable || got.Message() != "tracker material is unavailable" {
 		t.Errorf("ReadDiff status = %v, want a fixed Unavailable message", got)
 	}
 }

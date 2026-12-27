@@ -23,6 +23,8 @@ const (
 	API_Sync_FullMethodName           = "/orchestrator.v1.API/Sync"
 	API_Upload_FullMethodName         = "/orchestrator.v1.API/Upload"
 	API_ReadDiff_FullMethodName       = "/orchestrator.v1.API/ReadDiff"
+	API_SearchIssues_FullMethodName   = "/orchestrator.v1.API/SearchIssues"
+	API_ReadIssue_FullMethodName      = "/orchestrator.v1.API/ReadIssue"
 	API_ListDecisions_FullMethodName  = "/orchestrator.v1.API/ListDecisions"
 	API_GetDecision_FullMethodName    = "/orchestrator.v1.API/GetDecision"
 	API_AnswerDecision_FullMethodName = "/orchestrator.v1.API/AnswerDecision"
@@ -46,6 +48,10 @@ type APIClient interface {
 	Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (*UploadResponse, error)
 	// ReadDiff returns admitted pull request material for a live runner lease.
 	ReadDiff(ctx context.Context, in *ReadDiffRequest, opts ...grpc.CallOption) (*ReadDiffResponse, error)
+	// SearchIssues ranks admitted issues and pull requests for a live runner lease.
+	SearchIssues(ctx context.Context, in *SearchIssuesRequest, opts ...grpc.CallOption) (*SearchIssuesResponse, error)
+	// ReadIssue returns an admitted tracker thread for a live runner lease.
+	ReadIssue(ctx context.Context, in *ReadIssueRequest, opts ...grpc.CallOption) (*ReadIssueResponse, error)
 	// The remaining methods require the maintainer token.
 	ListDecisions(ctx context.Context, in *ListDecisionsRequest, opts ...grpc.CallOption) (*ListDecisionsResponse, error)
 	GetDecision(ctx context.Context, in *GetDecisionRequest, opts ...grpc.CallOption) (*Decision, error)
@@ -100,6 +106,26 @@ func (c *aPIClient) ReadDiff(ctx context.Context, in *ReadDiffRequest, opts ...g
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReadDiffResponse)
 	err := c.cc.Invoke(ctx, API_ReadDiff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *aPIClient) SearchIssues(ctx context.Context, in *SearchIssuesRequest, opts ...grpc.CallOption) (*SearchIssuesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SearchIssuesResponse)
+	err := c.cc.Invoke(ctx, API_SearchIssues_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *aPIClient) ReadIssue(ctx context.Context, in *ReadIssueRequest, opts ...grpc.CallOption) (*ReadIssueResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadIssueResponse)
+	err := c.cc.Invoke(ctx, API_ReadIssue_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +234,10 @@ type APIServer interface {
 	Upload(context.Context, *UploadRequest) (*UploadResponse, error)
 	// ReadDiff returns admitted pull request material for a live runner lease.
 	ReadDiff(context.Context, *ReadDiffRequest) (*ReadDiffResponse, error)
+	// SearchIssues ranks admitted issues and pull requests for a live runner lease.
+	SearchIssues(context.Context, *SearchIssuesRequest) (*SearchIssuesResponse, error)
+	// ReadIssue returns an admitted tracker thread for a live runner lease.
+	ReadIssue(context.Context, *ReadIssueRequest) (*ReadIssueResponse, error)
 	// The remaining methods require the maintainer token.
 	ListDecisions(context.Context, *ListDecisionsRequest) (*ListDecisionsResponse, error)
 	GetDecision(context.Context, *GetDecisionRequest) (*Decision, error)
@@ -239,6 +269,12 @@ func (UnimplementedAPIServer) Upload(context.Context, *UploadRequest) (*UploadRe
 }
 func (UnimplementedAPIServer) ReadDiff(context.Context, *ReadDiffRequest) (*ReadDiffResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReadDiff not implemented")
+}
+func (UnimplementedAPIServer) SearchIssues(context.Context, *SearchIssuesRequest) (*SearchIssuesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SearchIssues not implemented")
+}
+func (UnimplementedAPIServer) ReadIssue(context.Context, *ReadIssueRequest) (*ReadIssueResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadIssue not implemented")
 }
 func (UnimplementedAPIServer) ListDecisions(context.Context, *ListDecisionsRequest) (*ListDecisionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListDecisions not implemented")
@@ -356,6 +392,42 @@ func _API_ReadDiff_Handler(srv interface{}, ctx context.Context, dec func(interf
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(APIServer).ReadDiff(ctx, req.(*ReadDiffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _API_SearchIssues_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchIssuesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).SearchIssues(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_SearchIssues_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).SearchIssues(ctx, req.(*SearchIssuesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _API_ReadIssue_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadIssueRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).ReadIssue(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_ReadIssue_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).ReadIssue(ctx, req.(*ReadIssueRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -544,6 +616,14 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReadDiff",
 			Handler:    _API_ReadDiff_Handler,
+		},
+		{
+			MethodName: "SearchIssues",
+			Handler:    _API_SearchIssues_Handler,
+		},
+		{
+			MethodName: "ReadIssue",
+			Handler:    _API_ReadIssue_Handler,
 		},
 		{
 			MethodName: "ListDecisions",

@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/queue"
 )
 
 const (
@@ -25,18 +26,39 @@ const (
 )
 
 var (
-	ErrBadRequest = errors.New("invalid diff request")
-	ErrUnknownPR  = errors.New("pull request not found")
+	ErrBadRequest  = errors.New("invalid tracker request")
+	ErrUnknownItem = errors.New("tracker item not found")
+	ErrNotReady    = errors.New("tracker is not ready")
 )
+
+// Records supplies the WorkItem text that tracker replies can use.
+type Records interface {
+	Plan(context.Context, int) (string, int64, error)
+	PullRequest(context.Context, string, int) (int, queue.Text, error)
+}
+
+type materialAdmission interface {
+	IssueMaterial(context.Context, int, string) (admission.Material, error)
+	PRMaterial(context.Context, int, string, string) (admission.Material, error)
+	ListedMaterial(context.Context, map[int]github.Issue, string, []admission.ListedPR) (map[int]admission.Material, error)
+	HeadReadable(context.Context, string, string) (bool, error)
+}
 
 type Reader struct {
 	client   *github.Client
 	cache    *github.Cache
-	admitter *admission.Admitter
+	admitter materialAdmission
+	store    *controlplane.Store
+	records  Records
+	access   chan struct{}
+	corpus   corpus
 }
 
-func New(client *github.Client, cache *github.Cache, admitter *admission.Admitter) *Reader {
-	return &Reader{client: client, cache: cache, admitter: admitter}
+func New(client *github.Client, cache *github.Cache, admitter materialAdmission, store *controlplane.Store, records Records) *Reader {
+	return &Reader{
+		client: client, cache: cache, admitter: admitter, store: store, records: records,
+		access: make(chan struct{}, 1),
+	}
 }
 
 type DiffRequest struct {
@@ -48,19 +70,16 @@ type DiffRequest struct {
 // ReadDiff returns admitted material for an attempt whose lease was checked by
 // the caller. The caller's deadline bounds the GitHub reads.
 //
-// Deliberate duplication: readDiff, formatDiff and readFiles in
-// kindling/internal/tracker/tracker.go also validate and bound diff reads.
+// Deliberate duplication: search, read, readDiff, formatDiff and readFiles in
+// kindling/internal/tracker/tracker.go also rank tracker items and bound item and diff reads.
 // Share them when Kindling can use this reader and its admission and comparison API.
 func (r *Reader) ReadDiff(ctx context.Context, attempt controlplane.AttemptRecord, req DiffRequest) (string, error) {
 	if err := validate(req); err != nil {
 		return "", err
 	}
 	pr, err := r.cache.RefreshPR(ctx, req.Number)
-	if errors.Is(err, github.ErrNotFound) {
-		return "", ErrUnknownPR
-	}
 	if err != nil {
-		return "", err
+		return "", itemError(err)
 	}
 	head := pr.HeadOID
 	if req.Number == attempt.BriefPR {
@@ -196,17 +215,22 @@ func (b *boundedBody) write(header, payload string) (written, cut bool) {
 	}
 	first := b.text.Len() == 0
 	if first {
-		count := 0
-		for offset := range block {
-			if count == b.remaining {
-				b.text.WriteString(block[:offset])
-				break
-			}
-			count++
-		}
+		prefix, _ := cutRunes(block, b.remaining)
+		b.text.WriteString(prefix)
 	}
 	b.remaining = 0
 	return first, first
+}
+
+func cutRunes(text string, limit int) (prefix string, cut bool) {
+	count := 0
+	for offset := range text {
+		if count == limit {
+			return text[:offset], true
+		}
+		count++
+	}
+	return text, false
 }
 
 func (r *Reader) readFiles(ctx context.Context, number int, head string, paths []string) (string, error) {

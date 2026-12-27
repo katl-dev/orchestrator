@@ -19,6 +19,12 @@ service API {
   // ReadDiff returns admitted pull request material for a live runner lease.
   rpc ReadDiff(ReadDiffRequest) returns (ReadDiffResponse);
 
+  // SearchIssues ranks admitted issues and pull requests for a live runner lease.
+  rpc SearchIssues(SearchIssuesRequest) returns (SearchIssuesResponse);
+
+  // ReadIssue returns an admitted tracker thread for a live runner lease.
+  rpc ReadIssue(ReadIssueRequest) returns (ReadIssueResponse);
+
   // The remaining methods require the maintainer token.
   rpc ListDecisions(ListDecisionsRequest) returns (ListDecisionsResponse);
   rpc GetDecision(GetDecisionRequest) returns (Decision);
@@ -50,6 +56,33 @@ message ReadDiffRequest {
 }
 
 message ReadDiffResponse {
+  string text = 1;
+}
+
+message SearchIssuesRequest {
+  string attempt_id = 1;
+  int64 generation = 2;
+  string query = 3;
+  // Open, closed (including merged), or all. Defaults to all.
+  string state = 4;
+  // Defaults to 10 and is capped at 25.
+  int32 limit = 5;
+}
+
+message SearchIssuesResponse {
+  string text = 1;
+}
+
+message ReadIssueRequest {
+  string attempt_id = 1;
+  int64 generation = 2;
+  // The issue or pull request number.
+  int32 number = 3;
+  bool all_comments = 4;
+  bool reviews = 5;
+}
+
+message ReadIssueResponse {
   string text = 1;
 }
 
