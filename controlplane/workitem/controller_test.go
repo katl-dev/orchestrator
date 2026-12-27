@@ -860,16 +860,25 @@ func TestWorkItemRecordsHistoricalPlan(t *testing.T) {
 
 // A historical plan can omit workflow even though it is active for a plan.
 func TestWorkItemRecordsPlanWithoutWorkflow(t *testing.T) {
-	const laterProperties = `,"need":null,"workflow":null`
-	body := strings.Replace(planResult, laterProperties, "", 1)
-	if body == planResult {
-		t.Fatalf("plan fixture is missing %s", laterProperties)
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(planResult), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, property := range []string{"need", "workflow"} {
+		if _, ok := result[property]; !ok {
+			t.Fatalf("plan fixture is missing %q", property)
+		}
+		delete(result, property)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
 	}
 	f := setup(t)
 	f.pass()
 	grant := f.grant(planner, 1)
 	f.uploadPlan(grant, planText)
-	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(t, body)})
+	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(t, string(body))})
 	f.pass()
 	f.deliveryState(grant.ID, measures.StateSettled, measures.OutcomeDone)
 	f.pass()
