@@ -15,7 +15,7 @@ The requirement is stated independently of the current code.
 3. Exactly one state means "work on this issue has stopped until the maintainer acts". It is an explicit label, it is terminal, and only the maintainer leaves it.
 4. When the maintainer is needed they read one complete statement of what blocks the issue, why, and exactly what to do.
 5. No agent labels, links, files or closes anything. An agent returns a decision, and the control loop validates it and carries it out.
-6. A design issue that blocks work is worked without asking. The maintainer is needed only for a choice that changes the north star or a stated requirement.
+6. A design issue that blocks work is worked without asking. A reversible requirement conflict gets an independent decision within the authority the maintainer delegated.
 7. Filing an issue never creates a duplicate and never repeats without bound.
 8. What `katl-queue` does to run the development workflow, its issue intake, issue graph and merge queue, is the orchestrator's own work, in packages of this repository that any caller can import.
 9. An investigation that blocks work is worked too. It ends in a report that lasts and in the issues its answer calls for, and closing it never releases work that its answer says must wait.
@@ -131,6 +131,7 @@ An issue's state is derived on every pass from GitHub and the issue's history in
 | Unselected | It carries an excluded label or `kindling/skip`, it is a design issue or spike that no route selects ([Design issues](#design-issues), [Spikes](#spikes)), or its text is not admitted | Maintains only mirrored labels on its open pull request if its text is admitted, it carries no excluded label or `kindling/skip`, and neither it nor the pull request is held |
 | Action needed | It or its open pull request carries `kindling/action-needed` | Waits for the maintainer: no attempt, no rebase, no merge, no label, link or comment. The writes allowed are finishing the escalation the control loop recorded, up to the history entry that records the hold, and clearing the temporary marker of a refused split |
 | Escalating | A hold is due under [Diagnosis](#diagnosis) or a direct hold rule, and the hold is not yet recorded | Posts the statement, adds the label, records the hold |
+| Judging a requirement | A delegated conflict awaits its answer or disposition | Obtains and applies [one judgment](#the-maintainer-need) |
 | Diagnosing | An eligible stop has no disposition yet | Obtains and applies [one diagnosis](#diagnosis) |
 | Waiting on a fix | A diagnosis deferred a step, including filing after merge | Checks the recorded blockers or the [running build](#waiting-for-a-fix-to-seter) before resuming the step |
 | Assessing closure | Triage recommends closing a stopped issue | Runs a read-only designer and records its assessment before applying any transfers |
@@ -169,7 +170,11 @@ stateDiagram-v2
   WaitingOnFix --> Working: fix available
   WaitingOnFix --> Filing: resume original batch
   Diagnosing --> ActionNeeded: no safe continuation
-  Working --> ActionNeeded: maintainer need
+  Working --> JudgingRequirement: delegated requirement need
+  JudgingRequirement --> Working: decided
+  JudgingRequirement --> Triage: design needed
+  JudgingRequirement --> ActionNeeded: refused or unavailable
+  Working --> ActionNeeded: reserved need
   ActionNeeded --> Working: label removed
   Working --> Filing: a task or design pull request merged
   Filing --> Done: drafts filed and read back
@@ -192,6 +197,7 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 | Triage to Assessing closure | The control loop, when triage recommends closure | The triage decision and the source scope and pull request it saw |
 | Assessing closure to Triage or Transferring work | The control loop, according to the designer's assessment | The assessment and its history entry |
 | Transferring work to Done | The control loop, after verifying the transfers and pull request disposal | The record of moved requirements, the closing comment and the issue closed as not planned |
+| Into and out of Judging a requirement | WorkItem, for a delegated stop and then its disposition | The stop, grant, answer and application keyed by the stopped attempt |
 | Into Diagnosing | WorkItem, before raising an eligible hold | The stop and proposed statement, then the grant and its result in the store |
 | Diagnosing to Waiting on a fix | WorkItem, on a checked deferral | A `deferred` entry with the standing issues or the seter fault and its fix reference when known |
 | Diagnosing or Waiting on a fix to Working or Filing | WorkItem, when the recorded remedy applies | The replacement grant or batch revalidation keyed by the diagnosis |
@@ -289,7 +295,7 @@ Every role that can fail to finish returns `stopped` with a need in place of `bl
 | `handover` | Its own build, test and fix loop is not converging, or the task is more than one attempt can finish | Prose for what it tried, the state of the worktree and what it concluded, and a Choice of what it suggests ([delivery.md](delivery.md#handing-over)) | By rule: a fresh session, the next profile, or triage. The worktree is kept for whichever follows | None, unless it reaches triage |
 | `prerequisite` | Another change must land first | The open issue in `issue` if known. For several, put the first in `issue` and list them all in a summary beginning `Blocked by #N, #M:` | Link open prerequisites and wait. Use triage when code cannot link them | None when linked. Triager on the triage path |
 | `design` | A decision the designs leave open must be made first | | Triage | Triager |
-| `maintainer` | Only the maintainer can provide it | A Choice of category and Prose for the steps | Action needed, directly | None |
+| `maintainer` | A choice or action beyond this attempt | Category, steps and scope for a requirement | [The maintainer need](#the-maintainer-need) | Requirement judge for a delegated conflict only |
 
 A Planner or implementer that finds the Done-when already met on the default branch returns `met` as a completion outcome, with an account and references to commits on that branch or paths in its tree. The control loop checks each reference and closes the issue with the account and references in a comment, without a further model call. A result the control loop cannot check, or one returned while a pull request is open, goes to triage.
 
@@ -329,7 +335,35 @@ The reload still runs after every finished turn, before the checks, together wit
 
 ### The maintainer need
 
-This need goes straight to Action needed and no model may overrule it. The two possible errors are unequal: an escalation that was not needed costs the maintainer one read and one label removal, while a model that overrules a real one spends attempts on work that cannot succeed, or proceeds on a choice that was the maintainer's. Three things keep it narrow. The result must name a category from a fixed set: access or a credential, spend, a change to the north star or to a stated requirement, something outside the repository, or the orchestrator's own installation. It must carry the three parts of the statement below, and a result without them is invalid. And how often the maintainer's answer to a category was simply to remove the label is measured, so that a category agents misuse gets a rule.
+A stopping attempt names one category and supplies the full [statement](#action-needed), including concrete steps. For a choice, cite the conflicting texts and their sources, the evidence, the options with their costs and a recommendation. Distinguish changing a requirement from choosing a mechanism where the designs leave one open. The latter is a `design` need.
+
+| Category | Who can settle it |
+| --- | --- |
+| `access` | The maintainer controls credentials, permissions and admission of otherwise untrusted text. |
+| `spend` | Only the maintainer can extend the authorised budget. |
+| `outside` | The necessary action lies outside the repository and the authority delegated to the controller. |
+| `installation` | The operator controls the running installation. Changing a checkout cannot supply it. |
+| `requirement` | The [Requirement judge](roles.md#the-requirement-judge) can settle a conflict in an issue, including its acceptance criteria, or a design, even where the maintainer stated the requirement. The maintainer retains the north star, explicit reservations and the other [limits on authority](releases.md#the-escalation-set). |
+
+**Routing.** For `requirement`, the need also carries a Choice `scope`. Use `local` for a reversible choice within those bounds and `reserved` for everything else, including mixed or uncertain authority. Only a validated `maintainer` need with category `requirement` and scope `local` from an ordinary WorkItem author stop goes to the judge. This includes planning, implementation, debugging, design and investigation. All other maintainer needs, malformed stops, and final `maintainer` answers from triage or diagnosis go straight to Action needed. No routing by words in the statement. A missing scope grants nothing. When the maintainer releases an older hold for an unscoped requirement need, include that saved need in the fresh author brief. If still blocked, the author must restate it with scope under the current rules. Never infer delegation from label removal. Special paths such as closure, mechanical repairs, Approvals and existing holds keep their own rules.
+
+For example, deciding how to preserve admission across a controller rewrite can change a design. The answer cannot itself admit a body, make an account trusted or waive an admission check. A proposed mechanism takes effect only through the ordinary change process. Equally, a decision about a katl installation requirement supplies no evidence for an image build, either kernel's VM tests, a hands-on journey, risky review, queue entry or release.
+
+**Bound.** Keep the issue and any open pull request out of further delivery and merge while deciding. Record the grant against the stopped attempt before dispatch. Allow one judgment per stop and at most one per issue between maintainer releases, including failed grants. This bounds a repeated conflict even when a fresh author describes it differently. Charge the attempt to that issue and profile like other work, with its own count, no triage or diagnosis debit and no credit for the stopped attempt. Start only below the [issue ceiling](budget.md#the-issue-ceiling) with an ordinary attempt left for the interrupted job. If unavailable, keep the original hold path with the limit stated. Check spend again before the next grant. No answer renews attempts, bypasses a cap or releases a hold.
+
+**Applying the answer.** Record the outcome before acting. Key both answer and disposition by the stop, so a restart can finish applying a recorded answer once and a late result cannot replace it. Recheck admission, issue body revision, admitted human comments and open pull request identity and head against the brief before application. Bind the judgment to the checkout revision. If the base advanced, the author checks that the cited requirements still hold before using the answer and stops again if they changed. Discard a superseded stop. For changed inputs to a still live stop, withhold the answer and raise the original hold with the difference when admitted. Respect a manual hold first.
+
+- `decide` settles the stop and resumes the interrupted job in a fresh attempt with the existing plan, work, findings and pull request. The recorded replacement governs the cited clause in subsequent briefs for this work, including planning, checks of scope and review. Keep the original issue visible alongside it. Do not rewrite the issue to convey the decision, since that could itself withdraw admission. The author updates any contradicted design in the same change and covers the revised behaviour in its evidence. If the job cannot carry the change within its allowed paths, use `design` instead.
+- `design` routes the same stop as a design need with the question and evidence through ordinary [triage](#triage), including its limits. It cannot file work or change a requirement on its own.
+- `refuse` raises Action needed with the original conflict, the reason no authorised choice was possible and the precise remaining action. Failure, timeout or an unusable answer leaves the original need in force with that failure stated. No second judge or diagnosis of that hold.
+
+**Record and reversal.** WorkItem history (the ledger in Kindling) keeps the need, input revisions, attempt, profile, answer, alternatives and disposition. Post one neutralised issue comment per decision using the stop marker and [repeat rules](control-plane.md#repeated-github-writes). Include the old and new words, sources, reason and rejected options for a choice. Link it from the pull request and give the same account from history to the author and reviewers. Review checks the revised criterion and corresponding design diff under the ordinary review rules. A design-only change keeps its usual publication path. The comment gives subscribers notice without an approval request. Never derive the decision from that display.
+
+Before merge the maintainer can hold the issue or pull request, give replacement direction in an admitted issue comment and release the hold. On release treat a new or edited admitted issue comment by a trusted human during the hold as superseding the choice. Keep the old decision as history, put the comment ahead of it in the next brief and require fresh delivery and the usual checks before merge. Code need not interpret the comment. Without such a comment the choice stands. After merge a correcting issue and change supersede it through normal delivery. Keeping superseded reasoning follows [Nygard's decision records](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions).
+
+For each category report released controller holds with no new or edited admitted human issue comment or issue body change over all released controller holds in that category. Count the issue and pull request together once. This measures apparent label-only answers, since an external fix may be invisible. Show pending holds separately and judge grants by outcome, cost and subsequent reversals alongside them. A decision without a hold enters neither side of the release fraction.
+
+**Alternatives.** Escalating every conflict leaves a worked choice waiting for the maintainer. Letting the author waive a requirement rewards the easiest fix. Letting a general triager revisit any escalation risks repeated attempts at missing access or unauthorised spend. A separate design pull request for every answer separates a changed contract from the code that must honour it. Reserve that route for work requiring design of its own.
 
 ## Triage
 
@@ -402,7 +436,7 @@ Use a separate [Diagnoser](roles.md#designs-spikes-and-triage). The Triager deci
 
 **Which stops.** Settle work already in flight before starting diagnosis. Use one ordered set of rules both when choosing a job and when considering a recorded diagnosis. As in [Kubernetes Job failure handling](https://github.com/kubernetes/kubernetes/blob/master/pkg/controller/job/pod_failure_policy.go), the first match decides. This prevents a later recovery rule from overriding a direct hold.
 
-1. Respect an existing hold and finish any escalation already raised. An explicit `maintainer` need or decision goes straight to [Action needed](#action-needed). No model may overrule it, for the reasons in [The maintainer need](#the-maintainer-need). An invalid stored need could conceal such a request and also goes straight there. Keep the outer spend cap, Approvals and protected changes on their own paths.
+1. Respect an existing hold and finish any escalation already raised. Route a `maintainer` need under [The maintainer need](#the-maintainer-need) before considering diagnosis. A final maintainer decision or invalid stored need goes straight to [Action needed](#action-needed). Keep the outer spend cap, Approvals and protected changes on their own paths.
 2. Two consecutive failures to launch or run a harness for the same step go directly to an installation hold, even at the ceiling. Another model call depends on the failing service. Use the runner's typed outcome. A result returned but rejected by validation after repair is a **refusal**, even on the second occurrence. Record the rule and the offending field. Do not count a refusal, lease loss, vendor limit or timeout as a failed launch. An unexplained failure is no evidence of a broken sign-in.
 3. Apply [rescoping](#rescoping-at-the-ceiling) when due. It uses this same diagnosis allowance, with its own answers and recovery. A spent recovery or a hold that rule requires is final. If diagnosis itself crosses the ceiling, retain its charge and reuse a supported `seter` finding for this stop. No other ordinary answer permits further model work at the ceiling. Never rescope a merged change to solve a filing refusal.
 4. Below the ceiling, finish mechanical prerequisite handling, planner-first recovery and ordinary and final triage where they apply. Diagnose an `unresolved` answer, triage ending without a usable decision, a terminal refusal of a triage action **before writes**, or a result refusal that would otherwise end delivery or review in a hold. Two consecutive refusals for the same step after the normal repair opportunity end retries there, including for a scout. Neither threshold grants a retry. Also diagnose a validation refusal before any write of a merged task's or design's recorded draft batch. The author and batch must be known. A hard batch or relation limit keeps its own rule. Transient read or write failures use the controller's backoff.
@@ -450,7 +484,7 @@ An operator record may give a deadline for an expected rollout. Until then reque
 
 ### Rescoping at the ceiling
 
-The [Budget controller](budget.md#the-issue-ceiling) compares all recorded charges since the last maintainer release or reset with the fixed `work.rescope_at` for the issue. This rule applies when an open item needs **another model attempt**, even its first plan after a stop, an ordinary or final triage, a review or a fix. It takes precedence over the extra attempts those rules allow. The outer `work.spend_cap`, an existing hold and an explicit maintainer need take precedence over it.
+The [Budget controller](budget.md#the-issue-ceiling) compares all recorded charges since the last maintainer release or reset with the fixed `work.rescope_at` for the issue. This rule applies when an open item needs **another model attempt**, even its first plan after a stop, an ordinary or final triage, a review or a fix. It takes precedence over the extra attempts those rules allow. The outer `work.spend_cap`, an existing hold and a direct maintainer hold take precedence over it. A requirement judgment unavailable at the ceiling leaves the need for the maintainer.
 
 **Finish what is in flight.** Settle outstanding attempts, including a push and publication of its PR, and finish applying recorded decisions before choosing another job. A hold pauses external effects under the [usual rules](#action-needed). A split already decided below the ceiling may finish its writes. It earns no exemption for the next attempt. Wait for blockers and observe a queue entry or merge already in flight. If checks, approvals and review suffice to merge without another attempt, let that happen. Finish filing and grooming a merged change. Its outstanding journeys keep their own retry limits and the applicable cap. There is no benefit to splitting delivered work. While resolving the stop keep an open PR and its branch intact and out of new merge, enqueue, rebase and delivery work. A merge observed before the decision takes effect ends the stop. Never dispose of a changed target.
 
@@ -603,7 +637,7 @@ The Planner, which plans an issue before its first implementer attempt, does not
 
 **A design issue with nothing to change.** The designer may return `settled` with Prose naming where the designs already decide the question. The control loop posts the answer on the issue under its own marker and closes it; both are found before they are repeated.
 
-**When the maintainer is needed.** The designer returns a `maintainer` need when the best choice changes a goal, a non-goal or a principle of the north star or a requirement the issue states. The designer still writes its recommendation and the options, which become the statement. One mechanical guard backs the judgment: configuration lists protected sections, initially the north star's Goals, Non-goals and Principles, and a pull request whose diff changes one is never merged by the control loop. Once it is green the issue becomes Action needed with the changed text quoted, which puts the label and a pointer on the pull request too ([On the pull request](#on-the-pull-request)), and removing the label from both approves that head; a later head that changes a protected section asks again. Protecting the whole file was rejected because every new design adds a row to the north star's tables.
+**When the maintainer is needed.** The designer returns a `maintainer` need when the best choice changes a goal, a non-goal or a principle of the north star or a requirement the issue or a design states, unless a recorded decision already covers the change. Include the recommendation and options for [routing by scope](#the-maintainer-need). One mechanical guard backs the judgment: configuration lists protected sections, initially the north star's Goals, Non-goals and Principles, and a pull request whose diff changes one is never merged by the control loop. Once it is green the issue becomes Action needed with the changed text quoted, which puts the label and a pointer on the pull request too ([On the pull request](#on-the-pull-request)), and removing the label from both approves that head; a later head that changes a protected section asks again. Protecting the whole file was rejected because every new design adds a row to the north star's tables.
 
 ## Spikes
 
@@ -683,7 +717,7 @@ The Investigator still stops with a `maintainer` need when the answer needs some
 | --- | --- | --- |
 | To write to GitHub, and no scratch repository is set up, or the experiment needs an account that has no token | Access or a credential | The one-time setup, with the configuration lines to add |
 | Access to something that is the maintainer's alone: a paid account, a private document, a device | Access or a credential | Exactly what to obtain and paste into a comment |
-| A judgment that is the maintainer's: an acceptable cost, a change to a requirement | Spend, or a change to the north star or a stated requirement | The options, the Investigator's recommendation, and the decision to write in a comment |
+| A cost decision or a requirement conflict | Spend or requirement | Options and recommendation for [the applicable decision](#the-maintainer-need) |
 
 The maintainer's comments are admitted text, and removing `kindling/action-needed` starts a fresh attempt with them in its brief. The report cites every source by address with the date it was read, quotes the passage it relies on, and gives each experiment as the commands run and the output observed, so a reader can tell what was read, what was observed and what the maintainer supplied.
 
@@ -732,7 +766,7 @@ A step that cannot be carried out, a draft intake refuses or a link that would c
 | `answered`, with none: nothing to do | Is closed with the closing comment. Its dependants start, which is right, since the answer says nothing must come first. The report is still written and merged; a spike never closes without one, because "the designs already answer this" is itself a finding with evidence |
 | `inconclusive`, with follow-ups | Is groomed and closed like an answered one, and its closing comment says the question stayed open. The follow-ups carry the dependants; the usual one is a `design` issue that decides how to proceed without the answer |
 | `inconclusive`, with none | Stays open and becomes Action needed once the report has merged, with the report's account of what would settle the question. Closing it would start the dependants with neither an answer nor anything else to wait for |
-| Stopped with a `maintainer` need | Becomes Action needed. Nothing is merged |
+| Stopped with a `maintainer` need | Follow [The maintainer need](#the-maintainer-need). Nothing is merged on the stop |
 | Out of attempts, or stopped with another need | Goes to triage like any issue |
 
 From Action needed the maintainer either supplies what was missing and removes the label, which starts another investigation that amends the same report, or closes the spike themselves, which is their decision that its dependants may start. After a release, the merged pull request of the earlier investigation no longer puts the spike in Grooming: only the report written since the release does.
@@ -774,7 +808,7 @@ The Investigator is a role ([roles.md](roles.md#designs-spikes-and-triage)), a s
 
 ## Filing an issue
 
-For a change to seter, the issue describes the behaviour seter must deliver or the decision it must make. When that behaviour depends on the deployment, the issue states the capability required and how to observe seter’s behaviour with that capability available. The operator qualifies the deployment tooling. If an existing issue explicitly requires seter to qualify that tooling, the maintainer decides whether to drop the requirement or bring it into scope.
+For a change to seter, the issue describes the behaviour seter must deliver or the decision it must make. When that behaviour depends on the deployment, the issue states the capability required and how to observe seter’s behaviour with that capability available. The operator qualifies the deployment tooling. If an existing issue explicitly requires seter to qualify that tooling, the choice touches north star principle 12 and stays with the maintainer.
 
 Every issue the orchestrator files goes through one intake path, which is `katl-queue`'s issue intake moved here ([Moving katl-queue](#moving-katl-queue)).
 

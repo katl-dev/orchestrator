@@ -29,7 +29,7 @@ The requirement is stated independently of the earlier designs.
 An action needs the maintainer's authority when, and only when, one of these holds.
 
 1. **It cannot be undone from the repository.** Once it is taken, no later change, release or edit removes its effect, so the orchestrator could not correct its own mistake.
-2. **It exceeds a limit the maintainer set.** The limits are spend, attempts, the release limits of [Bounds](#bounds), and the direction that the north star's protected sections and the designs' stated requirements fix.
+2. **It exceeds a limit the maintainer set.** The limits are spend, attempts, the release limits of [Bounds](#bounds), and the direction fixed by the north star and explicit reservations. The maintainer delegates [bounded requirement choices](issues.md#the-maintainer-need) within that direction.
 3. **It needs authority or access the orchestrator was not given.** A credential, something outside the repository, the orchestrator's own installation, and trust in text that an account not on the maintainer's list wrote.
 
 Reaching a limit escalates only where the work cannot go on within it. Where a rule can stop, defer or abandon the work instead, as it does for most of the limits in [Bounds](#bounds), the rule does, and nothing escalates.
@@ -48,7 +48,7 @@ Nothing else escalates, however consequential. Consequence is bounded by evidenc
 | --- | --- | --- | --- |
 | Publishing a security advisory | 1 | Once a final is published and verified, a notification names it and links each draft advisory of the repository ([Advisories](#advisories)). The maintainer updates and publishes the advisory from its page, or closes it. The App never writes or publishes one | That advisory. The release has shipped and the next cycle runs |
 | Merging a change to a protected section of the north star | 2, direction | Action needed on its issue and the pull request with the changed text quoted; removing the label from both approves that head ([issues.md](issues.md#design-issues), [On the pull request](issues.md#on-the-pull-request)) | That pull request and what waits on its issue |
-| A choice that changes the north star or a stated requirement | 2, direction | A `maintainer` need: Action needed with the options and a recommendation ([issues.md](issues.md#the-maintainer-need)) | That issue and what waits on it |
+| A change to the north star or a requirement choice outside the delegation or left unsettled by the judge | 2, direction | A `maintainer` need: Action needed with the options and a recommendation ([issues.md](issues.md#the-maintainer-need)) | That issue and what waits on it |
 | A WorkItem at its spend cap | 2, spend | Action needed in the spend category. Removing the label releases the item, and its spend counts afresh from the release | That item |
 | Spent attempts and triages, or a mechanical cause | 2, attempts | Action needed when [diagnosis](issues.md#diagnosis) leaves no permitted continuation or a direct hold rule applies. Include the cause when known | That item |
 | Two releases abandoned in a row | 2, releases | Action needed on the next release's issue ([Abandoning a version](#abandoning-a-version)) | That release's cut. Work on its issues continues |

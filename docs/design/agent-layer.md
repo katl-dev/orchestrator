@@ -144,7 +144,7 @@ The runtime limit and the spend cap apply to each turn as well as to the attempt
 
 ### Asks
 
-An ask is the runner's `ask` task kind: a Decision, the Triager, the Diagnoser or the Groomer ([runner.md](runner.md)). It must return one answer from a fixed set with its reason, on a profile of the role's list, priced and limited like any other model work, and it must be able to check what it is asked about: the triager checks the claimed obstacle against the repository ([issues.md](issues.md#triage)), and a Decision gets links, not pasted context ([roles.md](roles.md)). katl's Coordinator, which Decisions replace, decides scope, blockers and queue ejections from GitHub state and the queue's own explanation of an ejection, which no brief can carry in full.
+An ask is the runner's `ask` task kind: a Decision, the Triager, the Requirement judge, the Diagnoser or the Groomer ([runner.md](runner.md)). It must return one answer from a fixed set with its reason, on a profile of the role's list, priced and limited like any other model work, and it must be able to check what it is asked about: the triager checks the claimed obstacle against the repository ([issues.md](issues.md#triage)), and a Decision gets links, not pasted context ([roles.md](roles.md)). katl's Coordinator, which Decisions replace, decides scope, blockers and queue ejections from GitHub state and the queue's own explanation of an ejection, which no brief can carry in full.
 
 | Family | Verdict |
 | --- | --- |
