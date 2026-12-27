@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -146,7 +147,13 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 		r.mu.Unlock()
 		if send {
 			if a.reportable() {
-				if err := r.uploadWorldCalls(ctx, request, r.layout.worldReportsDir(a.lease.GetWorkItem(), id)); err != nil {
+				r.mu.Lock()
+				err := r.stageWorldCalls(a)
+				r.mu.Unlock()
+				if err != nil {
+					return err
+				}
+				if err := r.uploadWorldCalls(ctx, request, r.layout.worldUploadDir(a.lease.GetWorkItem(), id)); err != nil {
 					return err
 				}
 			}
@@ -158,19 +165,65 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 	return r.uploadResult(ctx, a, request)
 }
 
-// uploadWorldCalls sends the ended journey's records whole, including refusals.
-func (r *Runner) uploadWorldCalls(ctx context.Context, request *apiv1.UploadRequest, dir string) error {
-	calls, err := readWorldCalls(dir)
+// stageWorldCalls runs with the mutex held. The published directory freezes
+// screened bytes before the first upload, so chunk replay survives a restart
+// or credential refresh. The local record remains available to its world.
+func (r *Runner) stageWorldCalls(a *attempt) error {
+	item, id := a.lease.GetWorkItem(), a.lease.GetAttemptId()
+	dest := r.layout.worldUploadDir(item, id)
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Older ended attempts may lack a screened copy and need their
+	// sign-in declaration restored before screening.
+	if a.phase == ended && a.signIn.harness == nil {
+		profile, harness, _, err := r.attemptHarness(a.lease)
+		if err != nil {
+			a.signIn.err = errors.New("could not recover the sign-in adapter")
+		} else {
+			r.restoreSignIn(a, profile, harness)
+		}
+	}
+	calls, err := readWorldCalls(r.layout.worldReportsDir(item, id))
 	if err != nil {
 		// Collection has already failed the result for this unreadable record.
-		// Partial evidence must not stand in for the record, but the result can settle.
-		slog.Warn("world call record unreadable", "attempt", request.GetAttemptId(), "err", err)
-		return nil
+		slog.Warn("world call record unreadable", "attempt", id, "err", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(dest), ".world-upload-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	patterns, scanErr := a.signIn.patterns()
+	if scanErr != nil {
+		slog.Warn("scan world calls for model sign-in", "attempt", id, "err", scanErr)
 	}
 	for _, record := range calls {
 		if record.call.Purpose == target.PurposeDevelop {
 			continue
 		}
+		data, err := r.screenWorldCall(a, record, patterns, scanErr)
+		if err != nil {
+			return err
+		}
+		name := fmt.Sprintf("%d.json", record.call.Number)
+		if err := os.WriteFile(filepath.Join(stage, name), data, 0o600); err != nil {
+			return err
+		}
+	}
+	return os.Rename(stage, dest)
+}
+
+// uploadWorldCalls sends the screened records, including refusals.
+func (r *Runner) uploadWorldCalls(ctx context.Context, request *apiv1.UploadRequest, dir string) error {
+	calls, err := readWorldCalls(dir)
+	if err != nil {
+		return err
+	}
+	for _, record := range calls {
 		size := int64(len(record.data))
 		for offset := int64(0); offset < size; {
 			end := min(offset+maxLogChunk, size)

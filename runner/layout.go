@@ -75,6 +75,10 @@ func (d *diskLayout) worldReportsDir(item, attempt string) string {
 	return filepath.Join(d.reportsDir(item, attempt), "world")
 }
 
+func (d *diskLayout) worldUploadDir(item, attempt string) string {
+	return filepath.Join(d.reportsDir(item, attempt), "world-upload")
+}
+
 func (d *diskLayout) mirror() string      { return filepath.Join(d.root, "mirror", "target.git") }
 func (d *diskLayout) trustedMain() string { return filepath.Join(d.root, "trusted", "main") }
 func (d *diskLayout) trustedHome() string { return filepath.Join(d.root, "trusted", "home") }

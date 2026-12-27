@@ -19,6 +19,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
@@ -249,6 +250,23 @@ func (r *Runner) screenEvent(a *attempt, kind agent.EventKind, data []byte) []by
 	}
 	r.recordSignInMatches(a, credentialResult, "event "+string(kind), matches)
 	return fmt.Appendf(nil, `{"Kind":%q,"Redacted":"credential"}`, kind)
+}
+
+func (r *Runner) screenWorldCall(a *attempt, record recordedWorldCall, patterns []signInPattern, scanErr error) ([]byte, error) {
+	call := record.call
+	matches := scanJSON(patterns, record.data)
+	// RawRequest is arbitrary bytes which the JSON encoder base64-encodes.
+	matches = append(matches, scanJSON(patterns, call.RawRequest)...)
+	if scanErr == nil && len(matches) == 0 {
+		return record.data, nil
+	}
+	r.recordSignInMatches(a, credentialResult, fmt.Sprintf("world call %d", call.Number), matches)
+	// Preserve only trusted call identity and kind so result citations still
+	// resolve. The kind comes from the world's validated allowlist.
+	return json.Marshal(apitransport.WorldCall{
+		Number: call.Number, Attempt: a.lease.GetAttemptId(), Purpose: target.PurposeJourney,
+		Kind: call.Kind, Refusal: "Call details withheld by the model sign-in check.",
+	})
 }
 
 // screenResult runs with the runner mutex held. A false return means the

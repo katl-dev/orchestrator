@@ -65,6 +65,10 @@ message SyncRequest {
   map<string, int64> disk_orphans = 15;
   // The runner uses the leased PR base commit to compute a gate's changed paths.
   bool supports_gate_base = 16;
+  // Configured slot capacity, including occupied slots.
+  map<string, int32> total_slots = 17;
+  // The runner screens the journey's world call record before upload.
+  bool supports_screened_world_calls = 18;
 }
 
 message MachineRecord {

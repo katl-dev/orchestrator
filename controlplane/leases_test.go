@@ -804,3 +804,47 @@ func TestSyncAnswerCarriesTheCurrentEnvironmentAndTimeout(t *testing.T) {
 		t.Fatal("an answer carried an environment before any target was recorded")
 	}
 }
+
+// Reject dispatching to an avoided runner when an alternative has all labels,
+// or starving a retry when the alternative is lost or has the wrong labels.
+func TestLeaseAvoidRunners(t *testing.T) {
+	for _, alternative := range []string{"eligible", "busy", "too-small", "wrong-label", "lost", "absent"} {
+		t.Run(alternative, func(t *testing.T) {
+			leases, offset := testLeases(t)
+			labels := []string{"images"}
+			if alternative != "absent" {
+				if alternative == "wrong-label" {
+					labels = nil
+				}
+				report := SyncReport{Labels: labels, FreeSlots: map[string]int{"vm": 2}, TotalSlots: map[string]int{"vm": 2}}
+				if alternative == "busy" {
+					report.FreeSlots["vm"] = 0
+				}
+				if alternative == "too-small" {
+					report.FreeSlots["vm"], report.TotalSlots["vm"] = 0, 1
+				}
+				syncRunner(t, leases, "r2", report)
+				if alternative == "lost" {
+					*offset += 24 * time.Hour
+					if _, err := leases.ReconcileRunner(t.Context(), Key{Kind: Runner, ID: "r2"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			wantJob(t, leases, Job{
+				Grant:  Grant{WorkItem: "1", Role: "journey-runner"},
+				Labels: []string{"images"}, Slots: map[string]int{"vm": 2}, AvoidRunners: []string{"r1"},
+			})
+			report := SyncReport{Labels: []string{"images"}, FreeSlots: map[string]int{"vm": 2}}
+			result := syncRunner(t, leases, "r1", report)
+			if alternative == "eligible" || alternative == "busy" {
+				if len(result.Granted) != 0 {
+					t.Fatalf("avoided runner got %+v", result.Granted)
+				}
+				oneGrant(t, syncRunner(t, leases, "r2", report))
+			} else {
+				oneGrant(t, result)
+			}
+		})
+	}
+}

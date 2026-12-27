@@ -257,6 +257,9 @@ func wantGate(l *Leases, job *Job) (bool, error) {
 
 // boundConfigCommit reads the config constraint from demand before resolution.
 func boundConfigCommit(job Job) string {
+	if job.Kind() == KindRole {
+		return job.JourneyConfigCommit
+	}
 	want, _ := job.Inputs.KindInputs.(GateWant)
 	return want.ConfigCommit
 }
@@ -279,12 +282,8 @@ func leaseGate(name string, gate target.Gate) LeaseGate {
 	}
 }
 
-func resolveGateJob(l *Leases, job *Job, cfg target.Config, commit string, report SyncReport) (bool, bool) {
+func resolveGateJob(_ *Leases, job *Job, cfg target.Config, commit string, report SyncReport) (bool, bool) {
 	want := job.Inputs.KindInputs.(GateWant)
-	if want.ConfigCommit != "" && want.ConfigCommit != commit {
-		l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
-		return true, true
-	}
 	if want.Base != "" && !report.SupportsGateBase {
 		return true, false
 	}
@@ -322,6 +321,7 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 	lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 	lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
 	lease.WorldHold = l.cfg.WorldHold
+	lease.JourneySetup = job.JourneySetup
 	// Reply admission can shorten tails on this candidate without
 	// changing the files in queued demand.
 	lease.Files = maps.Clone(job.Files)
@@ -339,6 +339,7 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 		lease.ResultContext = &facts
 	}
 	lease.TrimFileTails = job.TrimFileTails
+	lease.WholeFiles = job.WholeFiles
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 		gate := cfg.Gates[name]
 		if len(gate.Command) != 0 {

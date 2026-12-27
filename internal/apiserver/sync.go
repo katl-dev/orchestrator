@@ -34,9 +34,11 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 
 	report := controlplane.SyncReport{
 		Build: req.GetBuild(), Labels: req.GetLabels(), BuildQueued: req.GetBuildQueued(),
-		SupportsGateBase: req.GetSupportsGateBase(),
-		FreeSlots:        make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
-		DiskBytes: req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(), DiskOrphans: req.GetDiskOrphans(),
+		SupportsGateBase:           req.GetSupportsGateBase(),
+		SupportsScreenedWorldCalls: req.GetSupportsScreenedWorldCalls(),
+		FreeSlots:                  make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
+		TotalSlots: make(map[string]int, len(req.GetTotalSlots())),
+		DiskBytes:  req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(), DiskOrphans: req.GetDiskOrphans(),
 		WorkItems: req.GetWorkItems(),
 	}
 	for _, failure := range req.GetRemovalFailures() {
@@ -46,6 +48,9 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 	}
 	for name, count := range req.GetFreeSlots() {
 		report.FreeSlots[name] = int(count)
+	}
+	for name, count := range req.GetTotalSlots() {
+		report.TotalSlots[name] = int(count)
 	}
 	for _, attempt := range req.GetAttempts() {
 		report.Attempts = append(report.Attempts, controlplane.AttemptReport{
@@ -91,7 +96,7 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 			if !apitransport.FitLeaseFiles(grant.Files, func(files map[string][]byte) bool {
 				encoded.Files = files
 				return proto.Size(reply) <= alone
-			}) {
+			}, grant.WholeFiles...) {
 				return false
 			}
 			encoded.Files = grant.Files

@@ -222,6 +222,11 @@ func (r *Runner) endAttempt(a *attempt, result *apiv1.AttemptResult) error {
 }
 
 func (r *Runner) saveEndedAttempt(a *attempt, result *apiv1.AttemptResult) error {
+	if a.lease.GetRole() == "journey-runner" && a.reportable() {
+		if err := r.stageWorldCalls(a); err != nil {
+			return err
+		}
+	}
 	updated := *a
 	updated.phase, updated.result = ended, result
 	if err := r.saveAttempt(&updated); err != nil {

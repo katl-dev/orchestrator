@@ -1185,7 +1185,11 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 			}
 			lease := granted.GetGranted()[0]
 			id := lease.GetAttemptId()
-			a := &attempt{lease: lease, phase: started}
+			secret := signInFixtureValue
+			a := &attempt{
+				lease: lease, phase: started,
+				signIn: attemptSignIn{values: map[string]struct{}{secret: {}}},
+			}
 			if err := r.saveAttempt(a); err != nil {
 				t.Fatal(err)
 			}
@@ -1195,6 +1199,8 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 				{Number: 1, Purpose: target.PurposeJourney, Kind: "user", Arguments: []string{"status"}},
 				{Number: 2, Purpose: target.PurposeDevelop, Kind: "setup"},
 				{Number: 3, Purpose: target.PurposeJourney, Refusal: "unknown position"},
+				{Number: 5, Purpose: target.PurposeJourney, Kind: "user", Arguments: []string{secret}},
+				{Number: 6, Purpose: target.PurposeJourney, RawRequest: []byte(secret)},
 				{Number: 10, Purpose: target.PurposeJourney, RawRequest: bytes.Repeat([]byte("x"), apitransport.MaxMessageSize)},
 			}
 			raw := make(map[int64][]byte)
@@ -1215,17 +1221,30 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 				t.Fatal("uploaded a world call record while the attempt was running")
 			}
 			// Exercise the upload of an ended attempt from its durable reports.
-			a.phase, a.result = ended, &apiv1.AttemptResult{
+			result := &apiv1.AttemptResult{
 				Kind: apitransport.KindRole, Outcome: "done", Body: []byte("{}"),
 			}
-			if err := r.saveAttempt(a); err != nil {
+			if err := r.saveEndedAttempt(a, result); err != nil {
 				t.Fatal(err)
 			}
 			if role == "journey-runner" {
+				expected := []apitransport.WorldCall{calls[0], calls[2]}
+				for _, call := range calls[3:5] {
+					clean := apitransport.WorldCall{
+						Number: call.Number, Attempt: id, Purpose: target.PurposeJourney,
+						Kind: call.Kind, Refusal: "Call details withheld by the model sign-in check.",
+					}
+					expected = append(expected, clean)
+					raw[int64(call.Number)], err = json.Marshal(clean)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				expected = append(expected, calls[5])
 				assertCalls := func() {
 					t.Helper()
-					if got, err := sys.store.AttemptWorldCalls(t.Context(), id); err != nil || !reflect.DeepEqual(got, []apitransport.WorldCall{calls[0], calls[2], calls[3]}) {
-						t.Fatalf("stored %d calls, want 1, 3 and 10 whole (error %v)", len(got), err)
+					if got, err := sys.store.AttemptWorldCalls(t.Context(), id); err != nil || !reflect.DeepEqual(got, expected) {
+						t.Fatalf("stored calls differ from the screened record (error %v)", err)
 					}
 				}
 				client.beforeResult = assertCalls
@@ -1240,6 +1259,9 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 				if onlyReport(t, r).GetResult() != nil {
 					t.Fatal("result ready after an unacknowledged upload")
 				}
+				// An upload resumed after sign-in state is lost must still send
+				// the screened bytes frozen before the attempt ended.
+				a.signIn.values = nil
 				// Exercise the deferred result path as well as sync eligibility.
 				uploadOnce(t, r)
 				sys.check(t, id, measures.StateEnded)
@@ -1256,8 +1278,8 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 						t.Fatalf("chunk for call %d at %d differs from its file", chunk.GetNumber(), offset)
 					}
 				}
-				if !slices.Equal(numbers, []int64{1, 1, 3, 10}) {
-					t.Fatalf("uploaded calls = %v, want 1 repeated, then 3 and 10", numbers)
+				if !slices.Equal(numbers, []int64{1, 1, 3, 5, 6, 10}) {
+					t.Fatalf("uploaded calls = %v, want 1 repeated, then 3, 5, 6 and 10", numbers)
 				}
 			} else {
 				if onlyReport(t, r).GetResult() == nil {

@@ -18,12 +18,14 @@ const (
 )
 
 type runnerRecord struct {
-	Name        string         `json:"name"`
-	Build       string         `json:"build"`
-	Labels      []string       `json:"labels"`
-	FreeSlots   map[string]int `json:"free_slots"`
-	BuildQueued bool           `json:"build_queued"`
-	LastSync    time.Time      `json:"last_sync"`
+	Name                       string         `json:"name"`
+	Build                      string         `json:"build"`
+	Labels                     []string       `json:"labels"`
+	FreeSlots                  map[string]int `json:"free_slots"`
+	TotalSlots                 map[string]int `json:"total_slots,omitempty"`
+	BuildQueued                bool           `json:"build_queued"`
+	LastSync                   time.Time      `json:"last_sync"`
+	SupportsScreenedWorldCalls bool           `json:"supports_screened_world_calls,omitempty"`
 	// EnvironmentError is the runner's report that its default-branch shell
 	// does not realise. While it is set, no runner of the same system is leased work.
 	EnvironmentError string `json:"environment_error,omitempty"`
@@ -202,6 +204,53 @@ func (l *Leases) environmentHeld(ctx context.Context, labels []string) (bool, er
 		if record.EnvironmentError != "" && slices.ContainsFunc(record.Labels, func(label string) bool {
 			return slices.Contains(systems, label)
 		}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasAlternativeRunner prefers a healthy, capable runner even when it is busy.
+func (l *Leases) hasAlternativeRunner(ctx context.Context, job Job) (bool, error) {
+	keys, err := l.store.List(ctx, Runner)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if slices.Contains(job.AvoidRunners, key.ID) {
+			continue
+		}
+		resource, err := l.store.Get(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if resource.Phase != runnerHealthy {
+			continue
+		}
+		var record runnerRecord
+		if err := json.Unmarshal(resource.Data, &record); err != nil {
+			return false, fmt.Errorf("decode runner %q: %w", key.ID, err)
+		}
+		if record.EnvironmentError != "" {
+			continue
+		}
+		held, err := l.environmentHeld(ctx, record.Labels)
+		if err != nil {
+			return false, err
+		}
+		if held {
+			continue
+		}
+		labels := make(map[string]bool, len(record.Labels))
+		for _, label := range record.Labels {
+			labels[label] = true
+		}
+		slots := record.TotalSlots
+		if len(slots) == 0 {
+			// Older runners can prove capacity only with their advertised free slots.
+			slots = record.FreeSlots
+		}
+		if job.fits(labels, slots, record.SupportsScreenedWorldCalls) {
 			return true, nil
 		}
 	}

@@ -119,7 +119,7 @@ The agent's own sandbox has the Agent profile's network ([runner.md](runner.md#w
 1. `real`, and it blocks the change: a fix round on the same work item, with the record and the judge's reason in the brief.
 2. `real`, and it does not block: a follow-up issue holding the recorded calls.
 3. `flake`, on a surprise that blocks: the journey runs once more in a fresh world from the same spec, with the surprise among its things to try. A second surprise at the same step is `real` whatever the judge said. A `flake` on a surprise that does not block files a flake issue and the journey passes on its other outcomes.
-4. `environment`: the journey runs again, on another runner where one has the labels, and the machine's fault is filed as an issue.
+4. `environment`: file the machine's fault as an issue, then run the journey again. Prefer another healthy runner with the required labels and configured slot capacity, even while its slots are occupied.
 5. A `real` surprise that a VM test could catch becomes an issue for that VM test, with the recorded calls, written by a later job.
 
 **No replay by the runner.** The runner does not replay recorded calls in a second world. For a stateful journey that cuts power and wipes disks, a replay is a second world whose outcome turns on timing, and comparing its output with the first needs judgement that a mechanical diff does not have. Repeating the step in the kept world, and running the journey again after a judge's `flake` on a blocking surprise, cost one world where it decides something.
@@ -131,6 +131,8 @@ The agent's own sandbox has the Agent profile's network ([runner.md](runner.md#w
 | Keep a failed world for the judge, repeat in place, and run the journey again only after a `flake` on a blocking surprise | Chosen. |
 
 ## The record
+
+The judge's and fixer's lease files preserve the record as valid JSON. When it exceeds the lease's evidence budget, cited calls take priority. Oversized cited calls retain a numbered summary, and the brief says when the file has been limited.
 
 The runner keeps the evidence record whole: each call's number, position and kind, tool, arguments, standard input, output, exit status and time, the setup, the tested head and the machine record's digest. The control plane posts it on the pull request through the App, rendered by code: the verdict, the tested head, the starting state, each call with its position marked as the user's, the world's or a setup, and each outcome with the calls it cites. A long record is posted as a summary with the full record attached to the journey's check run. The control plane's own record of the journey is what its controllers read ([control-plane.md](control-plane.md#resources-and-data-model)).
 

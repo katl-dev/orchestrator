@@ -90,6 +90,7 @@ type Facts struct {
 	journeyRequestGeneration int64
 	risk                     riskMarks
 	headRisk                 *headRisk
+	journeyRuns              []journeyRun
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	Replan                                     Replan
@@ -97,6 +98,7 @@ type Facts struct {
 	Removal                                    Removal
 	DesignerDrafted                            bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
+	JourneyFix                                 bool
 	NitHead                                    bool
 	NitsSettled                                bool
 	CarriedReview                              *Review
@@ -120,7 +122,7 @@ func Compute(f Facts) (Phase, int) {
 	case f.PR != nil && f.PR.Closed && stop.phase == "":
 		return Ready, 4
 	case f.UnackedResult || slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
-		return a.JourneyRequestGeneration == 0 && busy(a)
+		return a.JourneyRequestGeneration == 0 && !f.journeyAttempt(a) && busy(a)
 	}):
 		return AtWork, 5
 	case f.Unanswered:
@@ -151,7 +153,7 @@ func Compute(f Facts) (Phase, int) {
 		return ToPlan, 13
 	case rs.phase != "":
 		return rs.phase, 14
-	case !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake):
+	case !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake || f.JourneyFix):
 		return ToFix, fixRule
 	case verdict == review.Approve && f.ChecksPassed:
 		if f.NitsSettled {
