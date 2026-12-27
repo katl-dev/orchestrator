@@ -15,6 +15,36 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+// Rejects trusting either App authorship or a marker alone, and treating a
+// marker in the middle of the body or a malformed footer as valid.
+func TestLoopOrigin(t *testing.T) {
+	const app = 42
+	const key = "90/gateway"
+	const body = "Issue body."
+	footer := body + "\n\n" + issues.Marker(issues.ToolPrefix, OriginKind, key)
+	malformed := body + "\n\n<!-- " + issues.ToolPrefix + ":" + OriginKind + " !!! -->"
+	for _, tc := range []struct {
+		name   string
+		author int64
+		body   string
+		key    string
+		ok     bool
+	}{
+		{"App footer", app, footer, key, true},
+		{"other author", 7, footer, "", false},
+		{"marker before more text", app, footer + "\n\nMore text.", "", false},
+		{"no marker", app, body, "", false},
+		{"malformed payload", app, malformed, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := github.Issue{Author: github.Actor{ID: tc.author}, Body: tc.body}
+			if key, ok := LoopOrigin(issue, app); key != tc.key || ok != tc.ok {
+				t.Errorf("LoopOrigin = (%q, %t), want (%q, %t)", key, ok, tc.key, tc.ok)
+			}
+		})
+	}
+}
+
 // Rejects a writer and parser that disagree and a parser that accepts
 // malformed sources or draft keys.
 func TestOriginMarkerKeyRoundTrip(t *testing.T) {

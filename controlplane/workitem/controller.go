@@ -996,8 +996,6 @@ func (r reconciler) spikeSnapshot(ctx context.Context, spike int, readyLabel str
 	if err != nil {
 		return err
 	}
-	// Only an App-authored body's footer marker is authoritative.
-	_, marked := issues.MarkerKey(snapshot.Body, issues.ToolPrefix, filing.OriginKind)
-	grant.SpikeFiledByLoop = snapshot.Author.ID == app && marked
+	_, grant.SpikeFiledByLoop = filing.LoopOrigin(snapshot, app)
 	return nil
 }

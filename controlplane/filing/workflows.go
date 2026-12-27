@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -84,7 +83,7 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 	if err != nil {
 		return IssueWorkflows{}, err
 	}
-	marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, OriginKind)
+	marker, ok := originMarker(issue.Body)
 	intent, found := pending[marker]
 	if !ok || !found {
 		return result, nil
@@ -93,7 +92,7 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 	if err != nil {
 		return IssueWorkflows{}, err
 	}
-	if issue.Author.ID != app {
+	if key, ok := LoopOrigin(issue, app); !ok || key != marker {
 		return result, nil
 	}
 	p := intent.pass
