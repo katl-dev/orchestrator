@@ -841,11 +841,15 @@ func (l Ledger) heldBlockers() []int {
 	return grant.unreleasedBlockers()
 }
 
-// recordedPrerequisites retains prerequisite evidence across later grants,
-// including a diagnosis retry with no blockers of its own.
+// recordedPrerequisites keeps evidence across releases because a release does
+// not change what the kept head contains. The latest record of a blocker
+// decides whether it counts.
 func (l Ledger) recordedPrerequisites() []int {
 	var prerequisites []int
-	for _, a := range l.sinceRelease() {
+	for _, a := range l.Attempts {
+		prerequisites = slices.DeleteFunc(prerequisites, func(n int) bool {
+			return slices.Contains(a.ReleasedBlockers, n)
+		})
 		if a.Outcome != outcomeDeferred && a.Outcome != outcomeLinked {
 			continue
 		}
