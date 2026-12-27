@@ -527,6 +527,108 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	}
 }
 
+// Reject polling unchanged holds, and skipping work after the input to a hold
+// changes, a pull request disappears, or a sweep fails.
+func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
+	f := priorityFixture(t, labelTask, labelActionNeeded)
+	f.s.config().Slots = 0
+	f.addOpenPR()
+	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
+	f.add(github.Issue{Number: 12, Labels: labelsNamed(labelTask), UpdatedAt: base})
+	f.edit(func(st *ghState) {
+		st.Issue.UpdatedAt = base
+		pr := *openPR("h1", true)
+		pr.Number = 71
+		pr.Head.Ref = branchName(12)
+		st.OtherPRs = []github.PR{pr}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resync := func(step string, want ...int) error {
+		t.Helper()
+		f.s.resync(ctx)
+		var queued []int
+		for f.s.queue.len() > 0 {
+			n := nextPriorityIssue(t, ctx, f.s)
+			f.s.queue.done(n)
+			queued = append(queued, n)
+		}
+		slices.Sort(queued)
+		want = append(want, 12) // Observe the unheld PR in the queue without reconciling it.
+		if !slices.Equal(queued, want) {
+			t.Fatalf("%s: resync queued %v, want %v", step, queued, want)
+		}
+		if !slices.Contains(queued, 7) {
+			return nil
+		}
+		err := f.s.reconcileListed(ctx, 7)
+		// A release queues its own follow-up. Isolate the next poll from it.
+		if f.s.queue.len() > 0 {
+			n := nextPriorityIssue(t, ctx, f.s)
+			f.s.queue.done(n)
+			if n != 7 {
+				t.Fatalf("%s: reconcile unexpectedly queued #%d", step, n)
+			}
+		}
+		return err
+	}
+	check := func(step string, want ...int) {
+		t.Helper()
+		if err := resync(step, want...); err != nil {
+			t.Fatalf("%s: reconcile #7: %v", step, err)
+		}
+	}
+
+	check("initial hold on issue", 7)
+	check("hold display settles", 7)
+	check("unchanged issue hold")
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = labelsNamed(labelTask, labelActionNeeded, "area/runner")
+		st.Issue.UpdatedAt = base.Add(time.Minute)
+	})
+	check("issue labels changed during hold", 7)
+	check("unchanged issue after label change")
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = labelsNamed(labelTask, "area/runner")
+		st.Issue.UpdatedAt = base.Add(2 * time.Minute)
+	})
+	check("issue hold removed", 7)
+	if !f.state().PR.HasLabel("area/runner") {
+		t.Fatal("issue label was not mirrored to the pull request on release")
+	}
+
+	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(labelActionNeeded) })
+	check("hold on pull request only", 7)
+	check("unchanged pull request hold")
+	f.removePRLabel(labelActionNeeded)
+	check("pull request hold removed", 7)
+	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(labelActionNeeded) })
+	check("hold on pull request reapplied", 7)
+	check("unchanged reapplied pull request hold")
+	f.edit(func(st *ghState) { st.PR = nil })
+	check("held pull request disappeared from the listing", 7)
+
+	f.s.config().Issues.Labels = nil
+	f.edit(func(st *ghState) {
+		st.Issue.Type = typed(typeEpic)
+		st.Issue.SubIssues.Total = 1
+		st.Issue.Labels = labelsNamed(labelEpic, labelActionNeeded)
+		st.Issue.UpdatedAt = base.Add(3 * time.Minute)
+	})
+	check("initial hold on parent", 7)
+	check("unchanged parent hold")
+	f.s.swept = time.Now().Add(-sweepInterval)
+	check("sweep of unchanged hold", 7)
+
+	f.s.swept = time.Now().Add(-sweepInterval)
+	f.edit(func(st *ghState) { st.FailOn = "GET issues/7" })
+	if err := resync("failed sweep of unchanged hold", 7); err == nil || !strings.Contains(err.Error(), "GET repos/o/r/issues/7: HTTP 500") {
+		t.Fatalf("reconcile #7: %v, want HTTP 500 on issue read", err)
+	}
+	check("retry of failed held pass", 7)
+	check("unchanged after retry")
+}
+
 // Better-ranked issues can return to the queue faster than a pass clears them,
 // since every poll queues each pull request again. Reject handing out by rank
 // alone, which then never reaches the rest: the first sync never ends, so

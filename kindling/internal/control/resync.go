@@ -434,8 +434,10 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.listed = map[int]string{}
 	for n := range ready {
 		i := lineages[n].issue
-		s.listed[n] = fingerprint(i, blockersOf[n])
-		if sweep || withPR[n] || landed[n] || membership.homes[n] || (s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
+		pr := openPR[n]
+		s.listed[n] = fingerprint(i, blockersOf[n], pr)
+		if sweep || ((withPR[n] || isParent(i)) && !held(i, pr)) || landed[n] || membership.homes[n] ||
+			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
 	}
@@ -482,20 +484,30 @@ const sweepInterval = 15 * time.Minute
 // fingerprint is what the resync reads of an issue that its next step can
 // depend on: GitHub's update time, which moves on any change to the issue,
 // a comment included, and its open blockers, whose closing does not move it.
-func fingerprint(i github.Issue, blockers []github.Issue) string {
+// For a held issue the next step can also depend on its open pull request.
+func fingerprint(i github.Issue, blockers []github.Issue, pr *github.PR) string {
 	ids := make([]int64, 0, len(blockers))
 	for _, b := range blockers {
 		ids = append(ids, b.ID)
 	}
 	slices.Sort(ids)
-	return fmt.Sprint(i.UpdatedAt.UnixNano(), ids)
+	fp := fmt.Sprint(i.UpdatedAt.UnixNano(), ids)
+	if pr == nil {
+		return fp
+	}
+	labels := make([]string, 0, len(pr.Labels))
+	for _, label := range pr.Labels {
+		labels = append(labels, label.Name)
+	}
+	slices.Sort(labels)
+	return fp + fmt.Sprintf(" %d %q %q", pr.Number, pr.Head.SHA, labels)
 }
 
 // reconcileListed reconciles issue n and, when that succeeds, records the
 // fingerprint the resync had listed before it began, so a later resync can
-// skip n until something changes. A pull request, sub-issues, a job and the
-// sweep reconcile it regardless. A failed reconcile records nothing, so the
-// next resync retries it.
+// skip n until something changes. Unheld parents and unheld issues with an
+// open pull request get a pass each poll. The sweep also reconciles held
+// issues. A failed reconcile must be retried on the next resync.
 func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 	s.mu.Lock()
 	fp, listed := s.listed[n]
@@ -505,6 +517,10 @@ func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 	}
 	s.mu.Unlock()
 	if err := s.reconcile(ctx, n); err != nil {
+		// A sweep may have queued a fingerprint that already succeeded.
+		s.mu.Lock()
+		delete(s.seen, n)
+		s.mu.Unlock()
 		return err
 	}
 	if listed {
