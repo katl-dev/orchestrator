@@ -1760,7 +1760,15 @@ func (f deliveryFixture) repeatUploads(t *testing.T) {
 // is recorded for the next attempt.
 func TestDeliveryWorkflowDiscovery(t *testing.T) {
 	const workflow = `{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry an unavailable system","end":"Status is visible"}`
-	const body = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":` + workflow + `}`
+	body := rolestest.Implementer(map[string]any{
+		"status":     "workflow",
+		"summary":    nil,
+		"commit":     nil,
+		"risks":      nil,
+		"decisions":  nil,
+		"follow_ups": nil,
+		"workflow":   json.RawMessage(workflow),
+	})
 	script := append(fileEvent(t, 0, "partial", "unfinished\n"), resultScript(t, body)...)
 	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 3, checkEditedFile, "", deliveryTestOptions{
 		resultContext: &controlplane.ResultContext{Marked: true, MarkConfigured: true},
@@ -1800,7 +1808,16 @@ func TestDeliveryWorkflowDiscovery(t *testing.T) {
 // to be forgotten while its worktree is in use. Stop must cancel the Git call
 // before any push or successful result is recorded.
 func TestWorkflowSalvageAllowsSyncAndStop(t *testing.T) {
-	const body = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry","end":"Status visible"}}`
+	const workflow = `{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry","end":"Status visible"}`
+	body := rolestest.Implementer(map[string]any{
+		"status":     "workflow",
+		"summary":    nil,
+		"commit":     nil,
+		"risks":      nil,
+		"decisions":  nil,
+		"follow_ups": nil,
+		"workflow":   json.RawMessage(workflow),
+	})
 	first := workerScript(deliveryBody, passingCheck, true, "repair", 7)
 	second := append(fileEvent(t, 0, "partial", "unfinished\n"), resultScript(t, body)...)
 	dir := t.TempDir()
@@ -1892,7 +1909,16 @@ func TestDeliveryRequiresMarkedWorkflow(t *testing.T) {
 }
 
 func TestDeliveryRepairsMissingWorkflowBeforeSalvage(t *testing.T) {
-	const body = `{"status":"workflow","summary":null,"commit":null,"risks":null,"decisions":null,"follow_ups":null,"need":null,"met":null,"journey":null,"workflow":{"start":"A system","commands":"tool status","progress":"Status appears","errors":"Retry","end":"Status visible"}}`
+	const workflow = `{"start":"A system","commands":"tool status","progress":"Status appears","errors":"Retry","end":"Status visible"}`
+	body := rolestest.Implementer(map[string]any{
+		"status":     "workflow",
+		"summary":    nil,
+		"commit":     nil,
+		"risks":      nil,
+		"decisions":  nil,
+		"follow_ups": nil,
+		"workflow":   json.RawMessage(workflow),
+	})
 	first := workerScript(deliveryBody, passingCheck, true, "repair", 7)
 	second := resultScript(t, body)
 	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("repair", second), 1, checkEditedFile, "",

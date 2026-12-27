@@ -732,7 +732,12 @@ func TestPlannerWorkflowLeaseRequests(t *testing.T) {
 		"workflow": json.RawMessage(workflow),
 		"journey":  json.RawMessage(journey),
 	})
-	const workflowOnly = `{"status":"workflow","steps":null,"risk":null,"need":null,"workflow":` + workflow + `,"journey":null}`
+	workflowOnly := rolestest.Planner(map[string]any{
+		"status":   "workflow",
+		"steps":    nil,
+		"risk":     nil,
+		"workflow": json.RawMessage(workflow),
+	})
 	journeyOnly := rolestest.Planner(map[string]any{
 		"status":  "journey",
 		"steps":   nil,
