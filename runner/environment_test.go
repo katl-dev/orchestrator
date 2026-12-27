@@ -586,6 +586,118 @@ func TestPrepareLaunchUsesTheRoleTemplate(t *testing.T) {
 	}
 }
 
+func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
+	// Check both HEAD and files: moving only HEAD leaves stale source, while
+	// a forced checkout or clean can erase local work and ignored files.
+	for _, tc := range []struct {
+		name                        string
+		older, dirty, local, repeat bool
+	}{
+		{name: "older clean checkout", older: true},
+		{name: "writer's dirty work on another head", older: true, dirty: true},
+		{name: "unpushed local commit", older: true, local: true},
+		{name: "repeat on aligned checkout", repeat: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake, repo := prepareFixture(t)
+			const deliveredLock = "{\"delivered\":true}\n"
+			deliveryFiles := map[string]string{"flake.lock": deliveredLock}
+			if tc.dirty {
+				// Keep the writer's edits compatible with a non-forced checkout.
+				deliveryFiles = map[string]string{"delivery.txt": "delivered\n"}
+			}
+			head := repo.commit(t, "delivery", deliveryFiles)
+			lease := testLease("attempt", head)
+			lease.Role = "planner"
+			if err := r.layout.ensureMirror(ctx, repo.remote); err != nil {
+				t.Fatal(err)
+			}
+			held := head
+			if tc.older {
+				held = repo.main
+			}
+			worktree, err := r.layout.ensureWorktree(ctx, lease.GetWorkItem(), held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(worktree, "flake.lock")
+			untracked := filepath.Join(worktree, "untracked")
+			wantHead, wantLock := head, deliveredLock
+			writeFile := func(path, contents string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const untrackedContents = "writer's untracked file\n"
+			switch {
+			case tc.dirty:
+				wantHead, wantLock = held, "writer's tracked edit\n"
+				writeFile(lock, wantLock)
+				writeFile(untracked, untrackedContents)
+			case tc.local:
+				wantLock = "unpushed local edit\n"
+				writeFile(lock, wantLock)
+				fixtureGit(t, worktree, "commit", "-am", "local edit")
+				wantHead = strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "HEAD"))
+			}
+			ignored := filepath.Join(worktree, "ignored", "cache")
+			if err := os.MkdirAll(filepath.Dir(ignored), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(ignored, "cached")
+			checkFile := func(path, want string) {
+				t.Helper()
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("%s = %q, %v, want %q", path, got, err, want)
+				}
+			}
+			prepare := func() {
+				t.Helper()
+				outcome := r.prepareAttempt(ctx, lease, "")
+				if outcome.err != nil {
+					t.Fatal(outcome.err)
+				}
+				if got := outcome.step.(*prepared).worktree; got != worktree {
+					t.Fatalf("prepared worktree = %s, want %s", got, worktree)
+				}
+				if got := strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "HEAD")); got != wantHead {
+					t.Errorf("worktree head = %s, want %s", got, wantHead)
+				}
+				checkFile(lock, wantLock)
+				checkFile(ignored, "cached")
+				if tc.dirty {
+					checkFile(untracked, untrackedContents)
+				}
+			}
+			prepare()
+			if tc.repeat {
+				headFile := strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "--path-format=absolute", "--git-path", "HEAD"))
+				unchanged := time.Unix(1_000_000, 0)
+				for _, path := range []string{headFile, ignored} {
+					if err := os.Chtimes(path, unchanged, unchanged); err != nil {
+						t.Fatal(err)
+					}
+				}
+				prepare()
+				for _, path := range []string{headFile, ignored} {
+					if info, err := os.Stat(path); err != nil {
+						t.Error(err)
+					} else if !info.ModTime().Equal(unchanged) {
+						t.Errorf("repeat changed the modification time of %s", path)
+					}
+				}
+			}
+			tree := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", head+"^{tree}"))
+			calls := fake.devEnvCalls()
+			if len(calls) != 1 || !slices.Contains(calls[0], r.layout.envProfile(tree)) {
+				t.Fatalf("environment calls = %v, want the requested tree %s", calls, tree)
+			}
+		})
+	}
+}
+
 // breakRemote moves the fixture's remote away and returns a function that
 // moves it back.
 func breakRemote(t *testing.T, repo repoFixture) (restore func()) {
