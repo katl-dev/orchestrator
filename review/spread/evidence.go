@@ -327,7 +327,10 @@ func (p pathExample) evidence(gain bool) (PathEvidence, excerptText, excerptText
 		}
 		p.hunks = gaining
 	}
-	e := PathEvidence{Path: p.path, Side: p.side, Class: p.class, Unavailable: len(p.hunks) == 0, AuthorLine: p.author.Line}
+	e := PathEvidence{
+		Path: p.path, Side: p.side, Class: p.class, Unavailable: len(p.hunks) == 0,
+		AuthorLine: p.author.Line, OmittedHunks: totalHunks,
+	}
 	if p.file.Path != p.path {
 		e.WindowFile = p.file.Path
 	}
@@ -336,7 +339,10 @@ func (p pathExample) evidence(gain bool) (PathEvidence, excerptText, excerptText
 		return e, excerptText{}, excerptText{}
 	}
 	first := p.hunks[0]
-	if p.author.Line != 0 {
+	e.OmittedHunks--
+	authorLine := 0
+	if gain && p.author.Line != 0 {
+		authorLine = p.author.Line
 		for _, h := range p.hunks {
 			if matchesAuthorSite(h, p.author) {
 				first = h
@@ -346,16 +352,13 @@ func (p pathExample) evidence(gain bool) (PathEvidence, excerptText, excerptText
 	}
 	limit := maxEvidenceLines
 	var last excerptText
-	if gain {
-		e.OmittedHunks = totalHunks - 1
-		if len(p.hunks) > 1 && p.author.Line == 0 {
-			limit /= 2
-			last = excerpt(p.hunks[len(p.hunks)-1], limit, 0)
-			e.LastHunk = &last.hunk
-			e.OmittedHunks--
-		}
+	if gain && len(p.hunks) > 1 && authorLine == 0 {
+		limit /= 2
+		last = excerpt(p.hunks[len(p.hunks)-1], limit, 0)
+		e.LastHunk = &last.hunk
+		e.OmittedHunks--
 	}
-	leading := excerpt(first, limit, p.author.Line)
+	leading := excerpt(first, limit, authorLine)
 	e.HunkEvidence = leading.hunk
 	return e, leading, last
 }
@@ -479,7 +482,7 @@ func (w Window) signalEvidence(git func(...string) ([]byte, error), signal Signa
 	// hunk, before surrounding lines compete for the remaining budget.
 	for i := range excerpts {
 		x := &excerpts[i]
-		if e.Changes[x.change].Paths[x.path].AuthorLine != 0 {
+		if gain && e.Changes[x.change].Paths[x.path].AuthorLine != 0 {
 			x.first.admit(&budget, x.first.priority)
 		}
 		x.last.admit(&budget, x.last.priority)

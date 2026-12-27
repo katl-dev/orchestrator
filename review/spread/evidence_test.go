@@ -88,7 +88,8 @@ func changedPathRows(paths []ChangedPath) []byte {
 }
 
 // Reject recency-only group evidence, coupling examples all drawn from the
-// lexically first unit, and unit examples that repeat a file when alternatives exist.
+// lexically first unit, repeated files when alternatives exist, and a later
+// hunk that goes unmarked or replaces the first hunk in a unit excerpt.
 func TestUnitWindowEvidence(t *testing.T) {
 	first := []string{"unit/a.go", "unit/b.go", "unit/c.go", "unit/d.go", "unit/e.go"}
 	second := []string{"unit/f.go", "unit/g.go"}
@@ -113,6 +114,12 @@ func TestUnitWindowEvidence(t *testing.T) {
 		}
 		changes = append(changes, change)
 	}
+	changes[8].Decisions = []CheckedDecision{{
+		Decision: "Register dispatch",
+		Sites: []CheckedSite{{
+			DecisionSite: roles.DecisionSite{Path: first[0], Line: 100}, Digest: digest("dispatch route"),
+		}},
+	}}
 	changes[8].CodeAfter = map[string][]string{"unit": append(slices.Clone(first), second...)}
 	settings := Defaults()
 	settings.Window, settings.Stride, settings.TogetherCount = len(changes), 1, 2
@@ -131,8 +138,11 @@ func TestUnitWindowEvidence(t *testing.T) {
 		signals = append(signals, w.Observation(key))
 	}
 	git := func(args ...string) ([]byte, error) {
-		// Mode-only changes still need a path citation and an unavailable marker.
 		if args[0] == "diff" {
+			if slices.Contains(args, changes[8].Commit) {
+				return []byte(filePatch(first[0], "@@ -1,0 +2 @@\n+import new dependency\n@@ -98,0 +100 @@\n+dispatch route\n")), nil
+			}
+			// Mode-only changes still need a path citation and an unavailable marker.
 			return nil, nil
 		}
 		for _, c := range changes {
@@ -156,6 +166,13 @@ func TestUnitWindowEvidence(t *testing.T) {
 		g.Changes[0].Commit != "c9" || g.Changes[0].Side != firstSide || g.Changes[0].Paths[0].Side != firstSide ||
 		g.Changes[1].Commit != "c2" || g.Changes[1].Side != secondSide || g.Changes[1].Paths[0].Side != secondSide {
 		t.Fatalf("group examples = %+v", g.Changes)
+	}
+	for _, e := range []WindowEvidence{g, got[1]} {
+		p := e.Changes[0].Paths[0]
+		if p.Path != first[0] || p.NewLine != 2 || !slices.Equal(p.Lines, []string{"+import new dependency"}) ||
+			p.OmittedLines != 0 || p.OmittedHunks != 1 || p.LastHunk != nil {
+			t.Fatalf("unit example must show the first hunk and mark the omitted dispatch hunk: %+v", p)
+		}
 	}
 	for _, c := range got[1].Changes {
 		if len(c.Paths) != 5 || c.Paths[0].Side != firstSide || c.Paths[1].Side != secondSide ||
