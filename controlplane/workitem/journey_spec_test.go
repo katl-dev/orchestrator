@@ -294,6 +294,44 @@ func TestJourneySpecRequestAfterLateMergedPRMark(t *testing.T) {
 	}
 }
 
+// Reject invalidating on every merged pass, or only on the first close
+// observation when the merge becomes visible after that observation.
+func TestMergedJourneySpecWaitDoesNotRepeatIssueInvalidation(t *testing.T) {
+	f := setup(t, journeyLabels)
+	f.repo.liveLabels = map[string]github.Attribution{"workflow": {}}
+	f.repo.state = "CLOSED"
+	f.pass()
+	_, item := f.phase(Done)
+	if !item.ClosedObserved || f.repo.invalidations == 0 {
+		t.Fatalf("first close observation = %v with %d invalidations", item.ClosedObserved, f.repo.invalidations)
+	}
+
+	// Discover the merge after observing the close, with a stale OPEN in
+	// the cache. Recording the merge's close checkpoint must clear it.
+	f.markedHead(true)
+	f.repo.cachedState = "OPEN"
+	f.pass()
+	_, item = f.phase(Done)
+	if !item.ClosedObserved || !item.JourneyRequired || item.Journey != nil || item.JourneyRequest == nil {
+		t.Fatalf("expected a closed item awaiting a journey spec, got %+v", item)
+	}
+	if f.repo.cachedState != "" {
+		t.Fatalf("close checkpoint left cached issue state %q", f.repo.cachedState)
+	}
+
+	invalidations := f.repo.invalidations
+	for range 2 {
+		f.pass()
+	}
+	f.grant(planner, 1)
+	for range 2 {
+		f.pass()
+	}
+	if f.repo.invalidations != invalidations {
+		t.Fatalf("issue invalidations increased from %d to %d while awaiting a spec", invalidations, f.repo.invalidations)
+	}
+}
+
 // Reject requesting another implementation plan or losing the outstanding
 // request at closure or restart. A read-only request cannot change PR text.
 func TestJourneySpecRequest(t *testing.T) {
