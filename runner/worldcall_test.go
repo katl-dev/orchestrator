@@ -414,7 +414,7 @@ func TestWorldCommandRetainsNumberAndFinishesAfterHangup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = restarted.db.Close() })
+	t.Cleanup(func() { closeRunnerState(restarted) })
 	path = worldSocket(t, restarted, lease)
 	number, _ := callWorld(t, path, "", "missing", "ping")
 	if number != "5" {

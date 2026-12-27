@@ -49,7 +49,7 @@ func worldFixture(t *testing.T, u units) (*Runner, repoFixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = r.db.Close() })
+	t.Cleanup(func() { closeRunnerState(r) })
 	r.units, r.poll = u, 10*time.Millisecond
 	if _, fake := u.(*processUnits); fake {
 		r.currentUser = func() (*user.User, error) { return &user.User{Username: "runner"}, nil }
@@ -143,6 +143,15 @@ func closeWorldRunner(t *testing.T, r *Runner) {
 		if err := r.runtimeLock.Close(); err != nil {
 			t.Fatal(err)
 		}
+		r.runtimeLock = nil
+	}
+}
+
+func closeRunnerState(r *Runner) {
+	_ = r.db.Close()
+	if r.runtimeLock != nil {
+		_ = r.runtimeLock.Close()
+		r.runtimeLock = nil
 	}
 }
 
@@ -152,7 +161,7 @@ func reopenWorldRunner(t *testing.T, r *Runner) *Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = restarted.db.Close() })
+	t.Cleanup(func() { closeRunnerState(restarted) })
 	restarted.units, restarted.nix, restarted.poll, restarted.currentUser = r.units, r.nix, r.poll, r.currentUser
 	restarted.checkNix(t.Context())
 	if err := restarted.adopt(t.Context()); err != nil {
