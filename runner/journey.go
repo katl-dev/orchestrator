@@ -47,9 +47,7 @@ func (r *Runner) prepareJourneyWorld(ctx context.Context, lease *apiv1.Lease, en
 func (r *Runner) buildJourney(ctx context.Context, lease *apiv1.Lease, env sandbox.Env) (_ []string, err error) {
 	// The build and dependency setup mount the work item's cache, although
 	// the journey agent itself has no cache.
-	seed, cancel := context.WithTimeout(ctx, millis(lease.GetCommandTimeoutMillis()))
-	err = r.layout.seedCache(seed, lease.GetWorkItem(), env.ID)
-	cancel()
+	err = r.seedItemCache(ctx, lease, env)
 	if err != nil {
 		return nil, err
 	}

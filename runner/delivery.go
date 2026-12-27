@@ -418,7 +418,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 		failure := realiseFailure(err)
 		return couldNotRun(failure.operation, failure.detail, failure.log)
 	}
-	if err := r.seedDeliveryCache(ctx, lease, env); err != nil {
+	if err := r.seedItemCache(ctx, lease, env); err != nil {
 		return couldNotRun("seed cache", "cache setup failed", err.Error())
 	}
 	outcome.env = env
