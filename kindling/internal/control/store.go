@@ -960,11 +960,12 @@ func refuseBatches(tx *sql.Tx, where string, args ...any) error {
 	return err
 }
 
-// releaseFilings refuses batches whose homes have closed without recovery
-// work. Repeating the release finds no active registrations for those homes.
-// A retry registers the batch again.
+// releaseFilings refuses batches and settles split reservations whose homes
+// have closed without recovery work. Unsettled splits remain candidates even
+// if the filing rows were already refused.
 func (s *issueStore) releaseFilings(live map[int]bool) error {
-	return s.transact(func(tx *sql.Tx) error {
+	var closed []int
+	if err := s.transact(func(tx *sql.Tx) error {
 		homes, err := activeFilingHomes(tx)
 		if err != nil {
 			return err
@@ -974,14 +975,41 @@ func (s *issueStore) releaseFilings(live map[int]bool) error {
 				if err := refuseBatches(tx, "home = ?", home); err != nil {
 					return err
 				}
+				closed = append(closed, home)
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	for _, home := range closed {
+		// After the transaction, take the issue lock to update its document.
+		// A repeat skips a split that was archived or marked refused.
+		if _, err := s.update(home, func(d *issueDocument) bool {
+			p := d.EpicSplit
+			if p == nil || p.Refused {
+				return false
+			}
+			if p.Applying {
+				p.Refused = true
+				p.LastRefusal = fmt.Sprintf("Its home #%d closed before the split finished.", home)
+			} else {
+				d.archiveEpicSplit(true)
+			}
+			return true
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func activeFilingHomes(tx *sql.Tx) (map[int]bool, error) {
-	rows, err := tx.Query("SELECT DISTINCT home FROM filings WHERE home > 0 AND NOT refused")
+	rows, err := tx.Query(`
+		SELECT home FROM filings WHERE home > 0 AND NOT refused
+		UNION
+		SELECT number FROM issues WHERE json_type(document, '$.epic_split') = 'object'
+			AND json_extract(document, '$.epic_split.refused') IS NOT TRUE`)
 	if err != nil {
 		return nil, err
 	}

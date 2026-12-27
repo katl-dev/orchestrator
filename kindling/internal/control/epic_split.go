@@ -49,6 +49,17 @@ type epicSplit struct {
 	Attached    []int                `json:"attached,omitempty"`
 }
 
+func (p *epicSplit) belongsTo(batch filingBatch) bool {
+	return p != nil && p.Source == batch.source && p.Batch == batch.key
+}
+
+// archiveEpicSplit clears the reservation and preserves the split's bindings.
+func (d *issueDocument) archiveEpicSplit(refused bool) {
+	d.EpicSplit.Refused = refused
+	d.CompletedEpicSplits = append(d.CompletedEpicSplits, *d.EpicSplit)
+	d.EpicSplit = nil
+}
+
 func (s *issueStore) epicSplits() (map[int]*epicSplit, error) {
 	splits := map[int]*epicSplit{}
 	err := s.transact(func(tx *sql.Tx) error {
@@ -282,16 +293,56 @@ func (s *Kindling) assessEpicSplit(ctx context.Context, o observed) error {
 	rec.Detail = oneLine(rec.Detail, 800)
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
 		d.completeAttempt(n, rec)
+		// The home may have closed and resync archived the request while
+		// the Designer ran.
+		active := d.EpicSplit
+		if !active.belongsTo(filingBatch{source: p.Source, key: p.Batch}) || active.Key != p.Key {
+			return
+		}
 		if rec.Outcome == outcomeDone && len(groups) > 0 {
-			d.EpicSplit.Groups, d.EpicSplit.Plan = groups, plan
+			active.Groups, active.Plan = groups, plan
 		} else {
-			d.EpicSplit.Failure = "Epic grouping refused: " + rec.Detail
+			active.Failure = "Epic grouping refused: " + rec.Detail
 		}
 	})
 }
 
 func (p *epicSplit) groupKey(group string) string {
 	return fmt.Sprintf("epic-split:%d:%s:%s", p.Epic, p.Key, group)
+}
+
+// finishAbandonedSplit verifies the saved hierarchy without placing the old
+// batch's pending child. The caller holds placementMu.
+func (s *Kindling) finishAbandonedSplit(ctx context.Context, home int, p *epicSplit) error {
+	batch := filingBatch{source: p.Source, home: home, key: p.Batch}
+	applyErr := s.applyEpicSplit(ctx, batch, p)
+	// Applying the split reactivates the old batch to bind its groups.
+	// Restore its refusal on every exit so resync can retire its drafts
+	// under the usual hold rules. A repeat can register the groups again.
+	if err := s.store.refuseFiling(batch); err != nil {
+		return err
+	}
+	if applyErr != nil {
+		var rejected refusal
+		if errors.As(applyErr, &rejected) {
+			return refusal(fmt.Sprintf("The partly applied epic split of #%d at epic #%d could not be finished: %s", home, p.Epic, rejected))
+		}
+		return applyErr
+	}
+	// Verified groups need reconciliation even with only closed children.
+	// Joining again is a no-op. Until archival, the split excludes closure.
+	if err := s.store.joinEpics(p.Attached); err != nil {
+		return err
+	}
+	// A repeat finds no active split for this batch after archival.
+	_, err := s.store.update(home, func(d *issueDocument) bool {
+		if !d.EpicSplit.belongsTo(batch) {
+			return false
+		}
+		d.archiveEpicSplit(false)
+		return true
+	})
+	return err
 }
 
 func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epicSplit) error {
