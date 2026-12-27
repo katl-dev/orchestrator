@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -210,7 +211,26 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 }
 
 func (p *pass) markerKey(key string) string {
-	return p.key.ID + "/" + key
+	return originMarkerKey(p.key.ID, key)
+}
+
+// originMarkerKey encodes a canonical positive source ID and a valid draft key.
+// Its inverse is parseOriginMarkerKey, and the two must change together.
+func originMarkerKey(source, key string) string {
+	return source + "/" + key
+}
+
+// parseOriginMarkerKey is the inverse of originMarkerKey and must change with it.
+func parseOriginMarkerKey(marker string) (source, key string, ok bool) {
+	source, key, ok = strings.Cut(marker, "/")
+	if !ok || !issues.ValidDraftKey(key) {
+		return "", "", false
+	}
+	number, err := strconv.Atoi(source)
+	if err != nil || number <= 0 || strconv.Itoa(number) != source {
+		return "", "", false
+	}
+	return source, key, true
 }
 
 func (p *pass) activeState() State {
