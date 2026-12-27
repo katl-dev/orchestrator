@@ -82,7 +82,8 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 	waiting := func(s *Kindling) { s.awaitingBuild[9] = true }
 	admit := func(s *Kindling) { s.running[8] = &job{Kind: "implement"} }
 	admitWhileWaiting := func(s *Kindling) { admit(s); waiting(s) }
-	intervalPassed := func(s *Kindling) { s.started = time.Now().Add(-updateInterval) }
+	recentlyBehind := func(s *Kindling) { s.behindSince = time.Now().Add(-updateDelay / 2) }
+	delayPassed := func(s *Kindling) { s.behindSince = time.Now().Add(-updateDelay) }
 	for _, tc := range []struct {
 		name      string
 		before    func(*Kindling)
@@ -91,13 +92,14 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 		wantDrain bool
 	}{
 		{"jobs run and nothing waits", nil, nil, false, false},
+		{"behind for less than the delay with jobs running", recentlyBehind, nil, false, false},
 		{"an issue waits for the build", waiting, nil, true, true},
 		{"no job runs", idle, nil, true, true},
 		{"a job starts during the build", idle, admit, true, false},
 		{"a job starts while an issue waits", func(s *Kindling) { idle(s); waiting(s) }, admit, true, true},
 		{"a job starts and an issue begins waiting", idle, admitWhileWaiting, true, true},
-		{"the interval has passed", intervalPassed, nil, true, true},
-		{"a job starts and the interval passes", idle, func(s *Kindling) { admit(s); intervalPassed(s) }, true, true},
+		{"the delay has passed", delayPassed, nil, true, true},
+		{"a job starts and the delay passes", idle, func(s *Kindling) { admit(s); delayPassed(s) }, true, true},
 		{"updates are off", func(s *Kindling) { s.config().Self.Update = false; idle(s) }, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +134,74 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 				t.Errorf("update recorded a failure: %s", f.s.updateError)
 			}
 		})
+	}
+}
+
+// Reject building for each merge or restarting the update clock on every
+// merge, which could defer a switch indefinitely while slots stay full.
+func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
+	f, _, built := updateFixture(t, nil)
+	s := f.s
+	s.running[8] = &job{Kind: "implement"}
+	s.holdLocked(8) // the fixture has one slot
+	var logs bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	checkBeforeDue := func() {
+		t.Helper()
+		f.checkBuild()
+		s.jobs.Wait()
+		if len(*built) != 0 || s.snapshot().Draining {
+			t.Fatalf("built %q or started draining before the delay", *built)
+		}
+	}
+	checkBeforeDue()
+	if s.behindSince.IsZero() {
+		t.Fatal("first source change did not start the update clock")
+	}
+
+	var head string
+	for _, file := range []string{"kindling/y.go", "kindling/z.go"} {
+		// Age the observation without waiting for a real merge window.
+		first := s.behindSince.Add(-updateDelay / 4)
+		s.behindSince = first
+		head = f.repo.commit("main", map[string]string{file: "package main\n"}, "update kindling")
+		checkBeforeDue()
+		if !s.behindSince.Equal(first) {
+			t.Fatalf("a later merge moved the first observation from %v to %v", first, s.behindSince)
+		}
+	}
+
+	s.behindSince = time.Now().Add(-30 * time.Minute)
+	f.checkBuild()
+	s.jobs.Wait()
+	s.rebuildAfterDrain(t.Context())
+	if !slices.Equal(*built, []string{head}) || s.Next() != updateBinary(head) || !s.snapshot().Draining {
+		t.Fatalf("built %q and selected %q, want one switch to %s", *built, s.Next(), head)
+	}
+	if got := strings.Count(logs.String(), "kindling draining;"); got != 1 {
+		t.Errorf("drained %d times, want once", got)
+	}
+}
+
+// Reject using the deadline of a reverted source change for a later change.
+func TestUpdateClearsDelayWhenSourcesMatch(t *testing.T) {
+	f, head, built := updateFixture(t, nil)
+	f.s.running[8] = &job{Kind: "implement"}
+	f.checkBuild()
+	f.s.jobs.Wait()
+	f.s.behindSince = time.Now().Add(-updateDelay)
+	f.repo.run(f.repo.origin, "revert", "--no-edit", head)
+	f.checkBuild()
+	if !f.s.behindSince.IsZero() {
+		t.Fatal("matching sources kept the old update deadline")
+	}
+
+	f.repo.commit("main", map[string]string{"kindling/y.go": "package main\n"}, "update kindling again")
+	f.checkBuild()
+	f.s.jobs.Wait()
+	if len(*built) != 0 || f.s.snapshot().Draining {
+		t.Fatal("new source change used the previous update deadline")
 	}
 }
 

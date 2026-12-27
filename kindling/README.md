@@ -822,10 +822,13 @@ rejected, are in [github-app.md](github-app.md#approval-and-merging).
 
 With `self.update` on, kindling builds the default branch and switches to it
 without you. An update is due when its build lacks changes under `self.sources`
-and an issue waits for one of them, no job is running, or kindling has run for
-four hours. It is not made for every merge, because the switch drains every slot.
-Kindling checks again when the build is ready. If jobs are running and no
-other condition makes the update due, kindling defers the switch.
+and an issue waits for one of them, no job is running, or 30 minutes have passed
+since kindling first saw a change it lacks. The 30-minute window matches the
+build retry delay and lets a burst of merges share one switch while slots are
+busy. Kindling starts the build when it next checks that an update is due and
+checks again when the build is ready. The drain finishes the issue pass in hand
+and stops taking issues from the queue. Interrupted writing rounds resume in
+their retained worktrees.
 
 1. Kindling writes the default branch's head from its own mirror to
    `<state_dir>/update/source` and builds the flake's `kindling` package from it.

@@ -13,11 +13,11 @@ import (
 )
 
 const (
-	// updateInterval bounds how long kindling runs without changes that no
-	// issue waits for. A switch drains every slot, so it is not made per merge.
-	updateInterval = 4 * time.Hour
-	updateTimeout  = 30 * time.Minute
-	updateRetry    = 30 * time.Minute
+	// updateDelay starts with the first observed source change and batches
+	// later merges into the same switch while jobs are running.
+	updateDelay   = 30 * time.Minute
+	updateTimeout = 30 * time.Minute
+	updateRetry   = 30 * time.Minute
 )
 
 var errSwitching = errors.New("kindling is switching to a newer build")
@@ -38,8 +38,8 @@ func updateContext(ctx context.Context, done <-chan struct{}) (context.Context, 
 
 // considerUpdate builds commit in the background and drains kindling for the
 // switch to it, when an issue waits for a newer build, when no job is running
-// or when updateInterval has passed. The caller has found the running build
-// behind commit.
+// or when updateDelay has passed since missing source changes were first
+// observed. The caller has found the running build behind commit.
 func (s *Kindling) considerUpdate(ctx context.Context, commit string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -53,7 +53,8 @@ func (s *Kindling) considerUpdate(ctx context.Context, commit string) {
 
 // updateDueLocked reports whether an update is due. The caller holds mu.
 func (s *Kindling) updateDueLocked() bool {
-	return len(s.awaitingBuild) > 0 || len(s.running) == 0 || time.Since(s.started) >= updateInterval
+	return len(s.awaitingBuild) > 0 || len(s.running) == 0 ||
+		(!s.behindSince.IsZero() && time.Since(s.behindSince) >= updateDelay)
 }
 
 func (s *Kindling) update(ctx context.Context, commit string) {
@@ -78,7 +79,7 @@ func (s *Kindling) update(ctx context.Context, commit string) {
 	}
 	if !s.updateDueLocked() {
 		s.mu.Unlock()
-		s.log.Info("the kindling switch waits for an idle moment", "commit", shortSHA(commit))
+		s.log.Info("the kindling switch waits until the update is due", "commit", shortSHA(commit))
 		return
 	}
 	s.next, s.nextCommit = binary, commit

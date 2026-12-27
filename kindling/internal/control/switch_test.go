@@ -214,6 +214,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	}
 	before := f.document().Ledger
 	work := f.s.ws.issueWorktree(7)
+	_, updateHead, _ := setupUpdateFixture(f, nil)
 	start()
 	t.Cleanup(f.s.jobs.Wait)
 	waitSwitchMarker(t, work, "ready")
@@ -221,13 +222,22 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	if len(live) != 1 {
 		t.Fatalf("expected one running author: %+v", live)
 	}
-	f.s.drainForSwitch()
+	if held := f.s.heldSlots(); held != f.s.config().Slots {
+		t.Fatalf("held slots = %d, want all slots held", held)
+	}
+	f.s.mu.Lock()
+	f.s.behindSince = time.Now().Add(-updateDelay)
+	f.s.mu.Unlock()
+	f.checkBuild()
 	done := make(chan struct{})
 	go func() { f.s.jobs.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("switch waited for the unfinished author")
+	}
+	if next := f.s.Next(); next != updateBinary(updateHead) || !f.s.snapshot().Draining {
+		t.Fatalf("forced update selected %q, want drain and switch to %s", next, updateHead)
 	}
 	doc := f.document()
 	if len(doc.Running) != 0 || len(doc.Ledger.Attempts) != len(before.Attempts) ||
