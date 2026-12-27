@@ -25,7 +25,16 @@ func splitResult(t *testing.T, members ...int) string {
 func fullEpicFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer, draft) {
 	t.Helper()
 	f, h := replanFixture(t, results, "test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind", "test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind")
-	f.addEpic(30)
+	f.fillEpic(30)
+	d := leaseDraft()
+	d.Parent = 30
+	d.Distinct = true
+	return f, h, d
+}
+
+func (f *fixture) fillEpic(epic int) {
+	f.t.Helper()
+	f.addEpic(epic)
 	children := []github.Issue{f.state().Issue}
 	for n := 1000; n < 1099; n++ {
 		i := github.Issue{Number: n, ID: int64(n) * 1000, Title: fmt.Sprintf("Completed task %d", n), State: "closed", User: github.User{Login: "me"}}
@@ -33,17 +42,13 @@ func fullEpicFixture(t *testing.T, results ...string) (*fixture, *scriptedReview
 		children = append(children, i)
 	}
 	f.edit(func(st *ghState) {
-		st.SubIssues = map[int][]github.Issue{30: children}
+		st.SubIssues = map[int][]github.Issue{epic: children}
 		st.Parents = map[int]int{}
 		for _, child := range children {
-			st.Parents[child.Number] = 30
+			st.Parents[child.Number] = epic
 		}
-		st.Parent = 30
+		st.Parent = epic
 	})
-	d := leaseDraft()
-	d.Parent = 30
-	d.Distinct = true
-	return f, h, d
 }
 
 func (f *fixture) splitPlan() *epicSplit {
@@ -642,6 +647,69 @@ func TestFullEpicSplitCanAdvanceToAnotherChild(t *testing.T) {
 	if len(doc.CompletedEpicSplits) != 2 || doc.CompletedEpicSplits[1].Key != first.originKey() ||
 		doc.CompletedEpicSplits[1].Epic != 30 || doc.CompletedEpicSplits[1].Refused {
 		t.Fatalf("expected the first child's split to be completed: %+v", doc.CompletedEpicSplits)
+	}
+}
+
+// Reject a closure stop that depends on a pull request or split bookkeeping.
+func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
+	const epic = 50
+	result := moveQueueRequirements()
+	result.Drafts[0].Parent = epic
+	f, h := closureFixture(t, result, false, splitResult(t, 1000, 1001))
+	f.fillEpic(epic)
+	f.replanStep(actTriage)
+	f.replanStep(actAssessClosure)
+	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
+		t.Fatalf("first closure filing: %v", err)
+	}
+	f.replanStep(actAssessEpicSplit)
+	f.edit(func(st *ghState) { st.RefuseParent = 101 })
+	f.replanStep(actApplyClosure)
+	assertHeld(t, f)
+	f.removeLabel(labelActionNeeded)
+	f.replanStep(actRelease)
+	f.replanStep(actApplyClosure)
+	ledger := f.document().Ledger
+	if last := ledger.last(); last == nil || last.Outcome != outcomeFilingRefused || last.Head != "" {
+		t.Fatalf("expected a terminal closure refusal, got %+v", last)
+	}
+	assertNotHeld(t, f)
+	if next := f.next(); next.kind != actNone {
+		t.Fatalf("second refusal did not stop closure: %+v", next)
+	}
+
+	f.edit(func(st *ghState) { st.RefuseParent = 0 })
+	f.add(github.Issue{Number: 8, Title: "Another home"})
+	d := tableDraft()
+	d.Parent, d.Distinct = epic, true
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{d}); err != nil {
+		t.Fatal(err)
+	}
+	if split := f.splitPlan(); split != nil {
+		t.Fatalf("recovered split was not archived: %+v", split)
+	}
+	if next := f.next(); next.kind != actNone || !strings.Contains(next.reason, "filing refused") {
+		t.Fatalf("recovery cleared the closure refusal: %+v", next)
+	}
+
+	attempts := len(h.specs)
+	f.replanStep(actNone)
+	if len(h.specs) != attempts {
+		t.Fatalf("reconciliation started another attempt: %s", f.outcomes())
+	}
+	// The ledger alone must also suffice when no archived split is available.
+	f.seed(func(doc *issueDocument) { doc.CompletedEpicSplits = nil })
+	if next := f.next(); next.kind != actNone || !strings.Contains(next.reason, "filing refused") {
+		t.Fatalf("closure refusal depended on archived splits: %+v", next)
+	}
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+	})
+	f.replanStep(actRecordHold)
+	f.removeLabel(labelActionNeeded)
+	f.replanStep(actRelease)
+	if next := f.next(); next.kind == actNone {
+		t.Fatalf("maintainer release did not resume the issue: %+v", next)
 	}
 }
 
