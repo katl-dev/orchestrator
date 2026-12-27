@@ -643,11 +643,13 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 		case investigator:
 			// Grooming reads the kept result, so validate it under the
 			// grant's snapshot even when no push published a report.
+			// Stored results may omit conditional properties added since
+			// they were written when those properties are inactive.
 			var template *roles.Template
 			template, err = roles.Load(investigator)
 			if err == nil {
 				cfg, _, _ := r.store.Target()
-				err = template.Validate(attempt.Result, resultContext(attempt.Grant, cfg.Intake.RequiredSection))
+				err = template.ValidateStoredUnder(attempt.Result, resultContext(attempt.Grant, cfg.Intake.RequiredSection))
 			}
 			if err == nil {
 				ready, after, err = r.publishDelivery(ctx, key, issue, attempt)

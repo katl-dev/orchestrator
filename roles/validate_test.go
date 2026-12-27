@@ -76,6 +76,14 @@ func TestValidateInvestigator(t *testing.T) {
 		followup := strings.Replace(first, "**Done when:**", "**Acceptance:**", 1)
 		assertProblems(t, template.Validate(fmt.Appendf(nil, result, "answered", followup), c))
 	})
+	t.Run("stored result uses the grant snapshot", func(t *testing.T) {
+		historical := strings.Replace(result, `,"need":null`, "", 1)
+		body := fmt.Appendf(nil, historical, "answered", first)
+		assertProblems(t, template.ValidateStoredUnder(body, context))
+		c := context
+		c.SpikeDependants = []int{14}
+		assertProblems(t, template.ValidateStoredUnder(body, c), "followups[0].blocks[0]")
+	})
 }
 
 func reviewResult(findings ...string) string {
@@ -198,12 +206,14 @@ func TestPlannerJourneyOnly(t *testing.T) {
 	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"journey":null`, `"journey":`+fullJourney, 1)), Context{}), "journey")
 }
 
-// Missing fields are tolerated only when requested and their conditions fail.
-// Reject both unconditional tolerance and tolerance of active properties.
+// Fresh validation requires inactive fields. Stored validation permits their
+// omission regardless of the grant context and still requires active fields.
 func TestValidateMissingInactive(t *testing.T) {
 	template := loadRole(t, "planner")
 	const stopped = `{"status":"stopped","steps":null,"risk":null,"workflow":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
 	assertProblems(t, template.Validate([]byte(stopped), Context{}), "journey")
+	assertProblems(t, template.ValidateStored([]byte(stopped)))
+	c := Context{RequestKind: "plan"}
 	for _, tc := range []struct {
 		name, body string
 		problem    string
@@ -214,7 +224,7 @@ func TestValidateMissingInactive(t *testing.T) {
 		{"missing journey", `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"workflow":null}`, "journey"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := template.ValidateStored([]byte(tc.body))
+			err := template.ValidateStoredUnder([]byte(tc.body), c)
 			if tc.problem == "" {
 				assertProblems(t, err)
 				return
