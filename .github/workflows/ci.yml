@@ -42,6 +42,16 @@ jobs:
           restore-keys: go-${{ runner.os }}-
       # TestSandboxHidesHost needs unprivileged user namespaces for Nix's bwrap.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Runner-host tests need a systemd user manager and access to KVM.
+      - name: Prepare the runner-host test environment
+        run: |
+          runner_uid=$(id -u)
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$runner_uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$runner_uid"
+          printf 'XDG_RUNTIME_DIR=%s\n' "$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          sudo chmod 0666 /dev/kvm
+          systemctl --user --version
       # path:. because Nix cannot open a Git repository in the SHA-256 object format.
       - run: nix develop path:. -c scripts/check
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gocache.outputs.cache-hit != 'true' }}
