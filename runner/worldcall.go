@@ -41,6 +41,15 @@ func usesWorld(role *roles.Template) bool {
 	return role.Role == "journey-runner" || role.Role == journeyJudge
 }
 
+func usesReviewCheckout(role string) bool {
+	switch role {
+	case "reviewer", "risky-change-reviewer", "checker", "rechecker":
+		return true
+	default:
+		return false
+	}
+}
+
 func servesWorld(role *roles.Template) bool {
 	return usesWorld(role) || role.AllowsWorlds()
 }

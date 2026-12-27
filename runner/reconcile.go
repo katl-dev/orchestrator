@@ -96,61 +96,76 @@ func (r *Runner) reconcileWorkItems(ctx context.Context) {
 
 func (r *Runner) reconcileWorkItem(ctx context.Context, path, item string) error {
 	r.mu.Lock()
-	claimed, err := r.claimWorkRelease(ctx, path, item)
+	reviews, claimed, err := r.claimWorkRelease(ctx, path, item)
 	r.mu.Unlock()
 	if err != nil || !claimed {
 		return err
 	}
 
 	err = r.layout.remove(path)
+	for _, checkout := range reviews {
+		err = errors.Join(err, r.layout.remove(checkout))
+	}
+	err = errors.Join(err, r.layout.pruneWorktreesAfterRemoval(ctx))
 	if item != "" {
 		r.mu.Lock()
-		delete(r.releasing, item)
 		// A lease may have arrived while we removed the directory, and a
 		// later answer may already have marked its work item released again.
 		if err == nil && !r.hasWorkAttempt(item) {
 			err = r.forgetWorkItemLocked(item)
 		}
-		if startErr := r.startWaiting(ctx); startErr != nil {
-			select {
-			case r.failures <- fmt.Errorf("resume waiting attempts after work item %s release: %w", item, startErr):
-			default:
-			}
-		}
+		r.finishWorkRelease(ctx, item)
 		r.mu.Unlock()
 	}
-	r.layout.pruneReleasedWorktrees(ctx)
 	return err
+}
+
+// finishWorkRelease runs with mu held, after the remover has finished with
+// the paths a newly arrived lease could recreate.
+func (r *Runner) finishWorkRelease(ctx context.Context, item string) {
+	delete(r.releasing, item)
+	if err := r.startWaiting(ctx); err != nil {
+		select {
+		case r.failures <- fmt.Errorf("resume waiting attempts after work item %s release: %w", item, err):
+		default:
+		}
+	}
 }
 
 // claimWorkRelease checks ownership with mu held. The mark queues a new lease
 // until the remover is done, without holding mu across the disk operation.
-func (r *Runner) claimWorkRelease(ctx context.Context, path, item string) (bool, error) {
+func (r *Runner) claimWorkRelease(ctx context.Context, path, item string) ([]string, bool, error) {
 	if r.layout.removalPending(path) {
-		return false, nil
+		return nil, false, nil
 	}
 	if item != "" {
 		if r.releasing[item] || r.hasWorkAttempt(item) {
-			return false, nil
+			return nil, false, nil
 		}
 		var released bool
 		err := r.db.QueryRowContext(ctx, "SELECT released FROM work_items WHERE work_item = ?", item).Scan(&released)
 		switch {
 		case err == nil:
 			if !released {
-				return false, nil
+				return nil, false, nil
+			}
+			reviews, err := r.layout.reviewCheckouts(item)
+			if err != nil {
+				return nil, false, err
+			}
+			for _, checkout := range reviews {
+				if r.layout.removalPending(checkout) {
+					return nil, false, nil
+				}
 			}
 			r.releasing[item] = true
-			return true, nil
+			return reviews, true, nil
 		case !errors.Is(err, sql.ErrNoRows):
-			return false, err
+			return nil, false, err
 		}
 	}
-	claimed, err := r.claimDiskOrphan(path, workItemOwner)
-	if claimed && item != "" {
-		r.releasing[item] = true
-	}
-	return claimed, err
+	claimed, err := r.claimItemOrphan(path, workItemOwner, item)
+	return nil, claimed, err
 }
 
 // hasWorkAttempt includes ended attempts still held for acknowledgement. It
@@ -179,18 +194,48 @@ func (r *Runner) reconcileReviews(ctx context.Context) {
 		if !entry.IsDir() {
 			continue
 		}
-		// The writer of review directories must also record which PR heads own them.
+		item, _, _ := parseReviewCheckout(entry.Name())
 		r.mu.Lock()
-		claimed, err := r.claimDiskOrphan(path, reviewOwner)
+		claimed, err := r.claimReviewOrphan(ctx, path, item)
 		r.mu.Unlock()
 		if claimed {
 			err = r.layout.remove(path)
 			r.layout.pruneReleasedWorktrees(ctx)
+			if item != "" {
+				r.mu.Lock()
+				r.finishWorkRelease(ctx, item)
+				r.mu.Unlock()
+			}
 		}
 		if err != nil {
 			slog.Warn("reconcile review directory", "path", path, "error", err)
 		}
 	}
+}
+
+// claimReviewOrphan checks the work item's row and fences a new lease with mu held.
+func (r *Runner) claimReviewOrphan(ctx context.Context, path, item string) (bool, error) {
+	if item != "" {
+		if r.releasing[item] {
+			return false, nil
+		}
+		var exists int
+		err := r.db.QueryRowContext(ctx, "SELECT 1 FROM work_items WHERE work_item = ?", item).Scan(&exists)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+	return r.claimItemOrphan(path, reviewOwner, item)
+}
+
+// claimItemOrphan fences a new lease for an identifiable item while its
+// orphaned directory is removed. The caller holds mu.
+func (r *Runner) claimItemOrphan(path, owner, item string) (bool, error) {
+	claimed, err := r.claimDiskOrphan(path, owner)
+	if claimed && item != "" {
+		r.releasing[item] = true
+	}
+	return claimed, err
 }
 
 // claimDiskOrphan runs with mu held. A pending in-place removal belongs to the

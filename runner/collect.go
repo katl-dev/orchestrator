@@ -90,7 +90,7 @@ func (r *Runner) attemptResultContext(a *attempt) (roles.Context, error) {
 	if err != nil {
 		return roles.Context{}, err
 	}
-	resultContext.HeadLine = checkoutHeadLine(r.layout.worktree(a.lease.GetWorkItem()))
+	resultContext.HeadLine = checkoutHeadLine(r.layout.leaseCheckout(a.lease))
 	if a.lease.GetRole() == "journey-runner" {
 		resultContext.CallKinds, err = worldCallKinds(r.layout.worldReportsDir(a.lease.GetWorkItem(), a.lease.GetAttemptId()))
 		if err != nil {

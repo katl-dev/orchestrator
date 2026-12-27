@@ -626,21 +626,27 @@ func (d *diskLayout) removeAbandonedChecks(ctx context.Context) {
 }
 
 func (d *diskLayout) pruneReleasedWorktrees(ctx context.Context) {
+	if err := d.pruneWorktreesAfterRemoval(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("prune released runner worktrees", "error", err)
+	}
+}
+
+// pruneWorktreesAfterRemoval reports failure to callers that still hold the
+// owner record and need to retry before forgetting it.
+func (d *diskLayout) pruneWorktreesAfterRemoval(ctx context.Context) error {
 	call, cancel := context.WithTimeout(ctx, worktreePruneTimeout)
 	defer cancel()
 	unlock, err := d.lock(call)
 	if err == nil {
 		defer unlock()
 		if _, err = os.Stat(d.mirror()); errors.Is(err, fs.ErrNotExist) {
-			return
+			return nil
 		}
 		if err == nil {
 			err = d.pruneWorktrees(call)
 		}
 	}
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("prune released runner worktrees", "error", err)
-	}
+	return err
 }
 
 func (d *diskLayout) cleanup(path string) {

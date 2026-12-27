@@ -12,6 +12,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 // A release mark and a result acknowledgement each leave the tree held on
@@ -32,7 +33,11 @@ func TestDiskReconcileRequiresReleaseAndAcknowledgement(t *testing.T) {
 			t.Fatalf("attempt %s result = %v, want done", id, result)
 		}
 
-		uncommitted := filepath.Join(r.layout.worktree(item), "uncommitted")
+		writer, err := r.layout.ensureWorktree(t.Context(), item, lease.GetStartHead())
+		if err != nil {
+			t.Fatal(err)
+		}
+		uncommitted := filepath.Join(writer, "uncommitted")
 		writeTestFile(t, uncommitted, "keep me")
 		release := &apiv1.SyncResponse{Released: []string{item}}
 		ack := &apiv1.SyncResponse{Acknowledged: []string{id}}
@@ -56,7 +61,7 @@ func TestDiskReconcileRequiresReleaseAndAcknowledgement(t *testing.T) {
 			t.Fatalf("work items after release and acknowledgement = %v", items)
 		}
 		list, err := runGit(t.Context(), "--git-dir", r.layout.mirror(), "worktree", "list", "--porcelain")
-		if err != nil || strings.Contains(list, r.layout.worktree(item)) {
+		if err != nil || strings.Contains(list, writer) || strings.Contains(list, r.layout.leaseCheckout(lease)) {
 			t.Fatalf("mirror worktree registrations = %q, %v", list, err)
 		}
 	}
@@ -178,8 +183,8 @@ func assertReopenedWorktree(t *testing.T, r *Runner, work, oldFile, attempt stri
 	if released, held := releasedMark(t, r, "1"); released || !held {
 		t.Fatalf("reopened item: released=%v, held=%v", released, held)
 	}
-	if !r.layout.linkedToMirror(t.Context(), r.layout.worktree("1")) {
-		t.Fatal("reopened item's worktree is missing or detached from the mirror")
+	if !r.layout.linkedToMirror(t.Context(), r.layout.reviewCheckout("1", testRepo(t).main)) {
+		t.Fatal("reopened item's review checkout is missing or detached from the mirror")
 	}
 }
 
@@ -190,6 +195,7 @@ func TestDiskReconcileCountsOrphansOnce(t *testing.T) {
 		r.layout.workDir("9"),
 		filepath.Join(r.layout.workRoot(), "unknown"),
 		filepath.Join(r.layout.reviewRoot(), "3-deadbeef"),
+		r.layout.reviewCheckout("item-3", testRepo(t).main),
 	}
 	for _, path := range paths {
 		writeTestFile(t, filepath.Join(path, "file"), "orphan")
@@ -200,8 +206,8 @@ func TestDiskReconcileCountsOrphansOnce(t *testing.T) {
 			assertRemovalAbsent(t, path)
 		}
 		req := requestOnce(t, r)
-		if got := req.GetDiskOrphans(); got[workItemOwner] != 2 || got[reviewOwner] != 1 {
-			t.Fatalf("disk orphans = %v, want two work items and one review", got)
+		if got := req.GetDiskOrphans(); got[workItemOwner] != 2 || got[reviewOwner] != 2 {
+			t.Fatalf("disk orphans = %v, want two work items and two reviews", got)
 		}
 		if items := req.GetWorkItems(); len(items) != 0 {
 			t.Fatalf("orphans acquired work items: %v", items)
@@ -217,15 +223,128 @@ func TestDiskReconcileKeepsWorkIfRecordsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(work, "file"), "leave me")
+	review := r.layout.reviewCheckout("9", testRepo(t).main)
+	writeTestFile(t, filepath.Join(review, "file"), "leave me")
 	if _, err := r.db.Exec("ALTER TABLE work_items RENAME TO unavailable"); err != nil {
 		t.Fatal(err)
 	}
 	r.reconcileDisk(t.Context())
-	if _, err := os.Stat(work); err != nil {
+	for _, path := range []string{work, review} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := r.diskOrphans; got[workItemOwner] != 0 || got[reviewOwner] != 0 {
+		t.Fatalf("disk orphans after a failed query = %v, want zero", got)
+	}
+}
+
+// A review directory belongs to the item even between attempts. Releasing
+// the item while its checkout still needs a removal retry would lose that owner.
+func TestDiskReconcileHoldsReviewThroughCheckerAndRelease(t *testing.T) {
+	ctx := t.Context()
+	release := filepath.Join(t.TempDir(), "finish-review")
+	harness := buildHarness(t).WithPause(1, release)
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", harness))
+	lease := testLease("review", testRepo(t).main)
+	lease.WorkItem = "item-1"
+	checkout := r.layout.reviewCheckout(lease.GetWorkItem(), lease.GetStartHead())
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	units := r.units.(*processUnits)
+	waitUntil(t, "review launch", func() bool { return units.startCount(unitPrefix+lease.GetAttemptId()) == 1 })
+	spec := units.spec(unitPrefix + lease.GetAttemptId())
+	if indexOfRun(spec.Argv, []string{"--ro-bind", checkout, sandboxlayout.WorkDir}) == -1 {
+		t.Fatal("review launch does not mount the checkout read-only")
+	}
+	checkHeld := func() os.FileInfo {
+		t.Helper()
+		r.reconcileDisk(ctx)
+		info, err := os.Stat(checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRemovalAbsent(t, r.layout.worktree(lease.GetWorkItem()))
+		return info
+	}
+	duringReview := checkHeld()
+	writeTestFile(t, release, "")
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{lease.GetAttemptId()}})
+	betweenAttempts := checkHeld()
+
+	checker := testLease("check", lease.GetStartHead())
+	checker.Role, checker.WorkItem = "checker", lease.GetWorkItem()
+	outcome := r.prepareAttempt(ctx, checker, "")
+	if outcome.err != nil {
+		t.Fatal(outcome.err)
+	}
+	if got := outcome.step.(*prepared).worktree; got != checkout {
+		t.Fatalf("checker checkout = %s, want %s", got, checkout)
+	}
+	if afterChecker := checkHeld(); !os.SameFile(duringReview, betweenAttempts) || !os.SameFile(betweenAttempts, afterChecker) {
+		t.Error("the review and checker did not share the same checkout")
+	}
+
+	table := fmt.Sprintf("1 0 0:1 / %s rw\n", checkout)
+	r.layout.mountinfo = func() (string, error) { return table, nil }
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{lease.GetWorkItem()}})
+	for range 2 {
+		r.reconcileDisk(ctx)
+		if marked, held := releasedMark(t, r, lease.GetWorkItem()); !held || !marked || !r.layout.removalPending(checkout) {
+			t.Fatalf("failed review removal: held=%v, released=%v, pending=%v", held, marked, r.layout.removalPending(checkout))
+		}
+	}
+	makeRemovalDue(&r.layout, checkout)
+	table = ""
+	r.layout.drain(ctx)
+	r.reconcileDisk(ctx)
+	assertRemovalAbsent(t, checkout)
+	if _, held := releasedMark(t, r, lease.GetWorkItem()); held {
+		t.Error("work item survived successful removal")
+	}
+	list := fixtureGit(t, r.layout.mirror(), "worktree", "list", "--porcelain")
+	if strings.Contains(list, checkout) {
+		t.Errorf("mirror still registers the released checkout: %s", list)
+	}
+}
+
+// Preparing a new head drops idle old checkouts but leaves an old head that
+// a started review can still read.
+func TestPrepareReviewReleasesOlderUnusedCheckouts(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	ctx := t.Context()
+	middle := repo.commit(t, "first-review", map[string]string{"file": "middle\n"})
+	latest := repo.commit(t, "next-review", map[string]string{"file": "latest\n"})
+	if err := r.layout.ensureMirror(ctx, repo.remote); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.diskOrphans[workItemOwner]; got != 0 {
-		t.Fatalf("disk orphans after a failed query = %d, want zero", got)
+	active := testLease("active", repo.main)
+	older := r.layout.leaseCheckout(active)
+	obsolete := r.layout.reviewCheckout(active.GetWorkItem(), middle)
+	for path, head := range map[string]string{older: repo.main, obsolete: middle} {
+		if err := r.layout.ensureReviewCheckout(ctx, path, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.attempts[active.GetAttemptId()] = &attempt{lease: active, phase: started}
+	newLease := testLease("new", latest)
+	outcome := r.prepareAttempt(ctx, newLease, "")
+	if outcome.err != nil {
+		t.Fatal(outcome.err)
+	}
+	assertRemovalAbsent(t, obsolete)
+	if !r.layout.linkedToMirror(ctx, older) {
+		t.Fatal("preparing another head removed the checkout of a started review")
+	}
+	r.attempts[active.GetAttemptId()].phase = ended
+	if outcome := r.prepareAttempt(ctx, newLease, ""); outcome.err != nil {
+		t.Fatal(outcome.err)
+	}
+	assertRemovalAbsent(t, older)
+	list := fixtureGit(t, r.layout.mirror(), "worktree", "list", "--porcelain")
+	if strings.Contains(list, obsolete) || strings.Contains(list, older) {
+		t.Errorf("mirror still registers obsolete checkouts: %s", list)
 	}
 }
 

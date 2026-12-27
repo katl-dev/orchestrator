@@ -573,7 +573,7 @@ func (r *Runner) heldWorkItems() ([]string, error) {
 }
 
 // forgetWorkItem removes the row of a released item once the disk reconcile pass
-// has removed its directory and cache. It deletes only a row that is still
+// has removed its directories and cache. It deletes only a row that is still
 // released, so a lease that arrived after the pass read the mark keeps its row.
 // Repeating it deletes nothing more.
 func (r *Runner) forgetWorkItem(item string) error {

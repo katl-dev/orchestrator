@@ -287,6 +287,65 @@ func TestTrustedMain(t *testing.T) {
 	}
 }
 
+// Trying to finish an interrupted checkout in place gets stuck on the
+// leftover index lock. Recreating a complete checkout would disturb its readers.
+func TestReviewCheckoutRecoversInterruptedCreation(t *testing.T) {
+	f := newTrustedFixture(t)
+	f.write("a.txt", "one\n")
+	commit := f.push("first")
+	f.mustSync()
+	dir := f.layout.reviewCheckout("item-1", commit)
+	ctx := t.Context()
+	if err := f.layout.ensureReviewCheckout(ctx, dir, commit); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "a.txt")
+	gitDir := strings.TrimSpace(fixtureGit(t, dir, "rev-parse", "--absolute-git-dir"))
+	if err := makeDirsWritable(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, filepath.Join(gitDir, trustedSyncMarker)} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestFile(t, filepath.Join(gitDir, "index.lock"), "")
+	if err := f.layout.ensureReviewCheckout(ctx, dir, commit); err != nil {
+		t.Fatal(err)
+	}
+	gitDir = strings.TrimSpace(fixtureGit(t, dir, "rev-parse", "--absolute-git-dir"))
+	assertRemovalAbsent(t, filepath.Join(gitDir, "index.lock"))
+	marker := filepath.Join(gitDir, trustedSyncMarker)
+	if readTestFile(t, file) != "one\n" || readTestFile(t, marker) != commit {
+		t.Fatal("recreated checkout lacks the file or completion marker")
+	}
+	if got := fixtureGit(t, dir, "status", "--porcelain", "--untracked-files=all"); got != "" {
+		t.Fatalf("recreated checkout is dirty: %s", got)
+	}
+	sentinel := time.Unix(1_000_000, 0)
+	paths := []string{file, filepath.Join(dir, ".git"), dir, marker, filepath.Join(gitDir, "HEAD")}
+	for _, path := range paths {
+		if err := os.Chtimes(path, sentinel, sentinel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.layout.ensureReviewCheckout(ctx, dir, commit); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(sentinel) {
+			t.Errorf("repeat changed the modification time of %s", path)
+		}
+		if (path == file || path == dir) && info.Mode().Perm()&0o222 != 0 {
+			t.Errorf("review checkout path is writable: %s", path)
+		}
+	}
+}
+
 // An invalid trusted/main, read-only like the real one, is replaced.
 func TestTrustedMainReplacesReadOnlyDirectory(t *testing.T) {
 	f := newTrustedFixture(t)

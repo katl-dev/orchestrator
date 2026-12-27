@@ -488,7 +488,17 @@ func TestReviewerRepairsInvalidResult(t *testing.T) {
 			}
 			waitFor(t, gate.started)
 			if tc.name == "FIFO" {
-				if err := unix.Mkfifo(filepath.Join(r.layout.worktree(washupWork.ID), "pipe"), 0o600); err != nil {
+				checkout := r.layout.reviewCheckout(washupWork.ID, testRepo(t).main)
+				info, err := os.Stat(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mode := info.Mode().Perm()
+				if err := os.Chmod(checkout, mode|0o200); err != nil {
+					t.Fatal(err)
+				}
+				fifoErr := unix.Mkfifo(filepath.Join(checkout, "pipe"), 0o600)
+				if err := errors.Join(fifoErr, os.Chmod(checkout, mode)); err != nil {
 					t.Fatal(err)
 				}
 			}
