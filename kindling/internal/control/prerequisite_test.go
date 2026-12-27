@@ -16,20 +16,66 @@ import (
 
 const prerequisiteFinding = "The design decision is needed to settle this behaviour."
 
-// Recover the union of links and deferrals in the current release window,
-// including when a later diagnosis granted a retry without blockers.
+// Reject dropping prerequisite evidence at a hold boundary or retaining an
+// older record after a later entry releases the blocker.
 func TestRecordedPrerequisites(t *testing.T) {
-	l := Ledger{Attempts: []Attempt{
-		{Outcome: outcomeDeferred, Blocker: 30},
-		{Outcome: outcomeReleased},
-		{Outcome: outcomeLinked, Blockers: []int{31, 32}, ReleasedBlockers: []int{32}},
-		{Outcome: outcomeDeferred, Blocker: 31, Blockers: []int{33}},
-		{Outcome: outcomeReplanned, Blockers: []int{34}},
-		{Outcome: outcomeLinked, Blockers: []int{35}},
-		{Outcome: outcomeDeferred},
-	}}
-	if got := l.recordedPrerequisites(); !slices.Equal(got, []int{31, 33, 35}) {
-		t.Fatalf("recorded prerequisites = %v, want [31 33 35]", got)
+	for _, tc := range []struct {
+		name     string
+		attempts []Attempt
+		want     []int
+	}{
+		{
+			name: "links and deferrals across release",
+			attempts: []Attempt{
+				{Outcome: outcomeDeferred, Blocker: 30},
+				{Outcome: outcomeReleased},
+				{Outcome: outcomeLinked, Blockers: []int{31, 32}, ReleasedBlockers: []int{32}},
+				{Outcome: outcomeDeferred, Blocker: 31, Blockers: []int{33}},
+				{Outcome: outcomeReplanned, Blockers: []int{34}},
+				{Outcome: outcomeLinked, Blockers: []int{35}},
+				{Outcome: outcomeDeferred},
+			},
+			want: []int{30, 31, 33, 35},
+		},
+		{
+			name: "recorded again after blocker release",
+			attempts: []Attempt{
+				{Outcome: outcomeDeferred, Blocker: 30},
+				{Outcome: outcomeReplanned, Blockers: []int{30}, ReleasedBlockers: []int{30}},
+				{Outcome: outcomeLinked, Blockers: []int{30}},
+			},
+			want: []int{30},
+		},
+		{
+			name: "later deferral releases earlier blocker",
+			attempts: []Attempt{
+				{Outcome: outcomeDeferred, Blocker: 30},
+				{Outcome: outcomeReleased},
+				{Outcome: outcomeDeferred, Blocker: 30, ReleasedBlockers: []int{30}},
+			},
+		},
+		{
+			name: "replan releases earlier blocker",
+			attempts: []Attempt{
+				{Outcome: outcomeDeferred, Blocker: 30},
+				{Outcome: outcomeReplanned, Blockers: []int{30}, ReleasedBlockers: []int{30}},
+			},
+		},
+		{
+			name: "legacy stuck hold",
+			attempts: []Attempt{
+				{Outcome: outcomeDeferred, Blocker: 30},
+				{Outcome: outcomeStuck},
+			},
+			want: []int{30},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Ledger{Attempts: tc.attempts}
+			if got := l.recordedPrerequisites(); !slices.Equal(got, tc.want) {
+				t.Fatalf("recorded prerequisites = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -105,6 +151,51 @@ func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
 	f.repo.run(f.repo.origin, "show", final+":answer.txt")
 	assertNotHeld(t, f)
 	assertNoStatements(t, f)
+}
+
+// Reject resuming on the old head after a hold or carrying spent allowances
+// into the renewed attempt window to preserve prerequisite evidence.
+func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) {
+			f, h, head := rejectedPrerequisite(t, []string{designDeferralResult(t), replanDelivery},
+				"", "test -f old-pr.txt; test -f design.md; touch answer.txt")
+			deferOnDesign(t, f, head)
+			merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
+			f.edit(func(st *ghState) {
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+			})
+			f.replanStep(actRecordHold)
+			f.removeLabel(labelActionNeeded)
+			f.replanStep(actRelease)
+
+			o, err := f.s.observe(context.Background(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const role = config.RoleImplementer
+			limit := f.s.config().Limits.Attempts
+			spent := o.ledger.spentAttempts(role)
+			allowance := o.ledger.attemptAllowance(role, limit, o.blockedBy)
+			rejections, _ := o.ledger.rejections(o.planScope(), role)
+			if spent != 0 || allowance != limit || rejections != 0 {
+				t.Fatalf("after release: spent %d, allowance %d, rejections %d, want 0, %d, 0", spent, allowance, rejections, limit)
+			}
+
+			if restart {
+				f.restartReplan()
+			}
+			f.replanStep(actRebase)
+			f.replanStep(actImplement)
+			if len(h.specs) != 2 || f.document().Ledger.spentAttempts(role) != 1 {
+				t.Fatalf("unexpected attempts: %q, %d launches", f.outcomes(), len(h.specs))
+			}
+			briefHas(t, h.specs[1].Brief, []string{prerequisiteFinding, "## Review findings", "#41 closed", merged}, nil)
+			final := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			f.repo.run(f.repo.origin, "merge-base", "--is-ancestor", merged, final)
+			f.repo.run(f.repo.origin, "show", final+":answer.txt")
+		})
+	}
 }
 
 // Reject handing a stale failed repair to the author after its recorded
@@ -338,12 +429,22 @@ func TestRejectedSpikeWithMergedPrerequisite(t *testing.T) {
 }
 
 // Only a missing recorded merge warrants rebasing a rejected head first.
+// Reject rebasing on an unrelated merge, on an already incorporated
+// prerequisite, or on a blocker the issue was released from.
 func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
-	for _, recorded := range []bool{false, true} {
-		t.Run(fmt.Sprint(recorded), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		inHead, released, blockerGone bool
+	}{
+		{name: "no recorded prerequisite"},
+		{name: "prerequisite already incorporated", inHead: true},
+		{name: "prerequisite already incorporated before release", inHead: true, released: true},
+		{name: "blocker removed before release", released: true, blockerGone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f, _, head := rejectedPrerequisite(t, nil)
 			merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
-			if recorded {
+			if tc.inHead {
 				// Move the branch onto the design merge and review that head.
 				f.repo.run(f.repo.origin, "checkout", branchName(7))
 				f.repo.run(f.repo.origin, "rebase", "main")
@@ -351,11 +452,36 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 				f.repo.run(f.repo.origin, "checkout", "main")
 				f.clearReviews()
 				f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "two/d/low"})
-				f.record(append(f.ledger(), kindlingRow(outcomeDeferred, func(a *Attempt) { a.Blockers = []int{41} }),
-					reviewRow(config.RoleReviewer, outcomeChanges, head))...)
+			}
+			if tc.inHead || tc.blockerGone {
+				deferral := kindlingRow(outcomeDeferred, func(a *Attempt) {
+					a.Blockers = []int{41}
+					if tc.blockerGone {
+						a.ReleasedBlockers = []int{41}
+					}
+				})
+				ledger := append(f.ledger(), deferral)
+				if tc.inHead {
+					ledger = append(ledger, reviewRow(config.RoleReviewer, outcomeChanges, head))
+				}
+				if tc.released {
+					ledger = append(ledger, kindlingRow(outcomeEscalated), kindlingRow(outcomeReleased))
+				}
+				f.record(ledger...)
 			}
 			f.repo.commit("main", map[string]string{"unrelated.txt": "later\n"}, "unrelated merge")
-			next := f.next()
+			o, err := f.s.observe(context.Background(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []mergedPrerequisite
+			if tc.inHead {
+				want = []mergedPrerequisite{{issue: 41, commit: merged, inHead: true}}
+			}
+			if !slices.Equal(o.prerequisites, want) {
+				t.Errorf("observed prerequisites = %+v, want %+v", o.prerequisites, want)
+			}
+			next := derive(o, f.s.config().Limits)
 			if next.kind != actImplement || next.fix == nil || next.fix.head != head {
 				t.Fatalf("after %s, next = %+v, want implementation on %s", merged, next, head)
 			}
