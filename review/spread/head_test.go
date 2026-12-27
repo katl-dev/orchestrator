@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func testClass(path string) Class {
@@ -60,6 +62,147 @@ func measure(t *testing.T, paths []string, patch string) Head {
 		t.Fatal(err)
 	}
 	return got
+}
+
+// A cited location must be the exact text of a nonblank remaining code or
+// test addition. Valid sites below the configured distinct-path floor stay
+// checked without starting a judgment.
+func TestCheckedDecisionHead(t *testing.T) {
+	write, _, commit, git := movementRepo(t)
+	for _, path := range []string{"a.go", "b.go", "c_test.go", "docs/c.go"} {
+		write(path, "same context\nold line\n")
+	}
+	base := commit()
+	write("a.go", "same context\nregistered()\n \t\n")
+	write("b.go", "same context\ncase dispatch:\n")
+	write("c_test.go", "same context\nassertRole(t)\n")
+	write("docs/c.go", "same context\nnew documentation\n")
+	head := commit()
+	for _, tc := range []struct {
+		name            string
+		site            roles.DecisionSite
+		text            string
+		files           int
+		want, discarded int
+	}{
+		{"test addition", roles.DecisionSite{Path: "c_test.go", Line: 2}, "assertRole(t)", 3, 1, 0},
+		{"unchanged", roles.DecisionSite{Path: "c_test.go", Line: 1}, "same context", 3, 0, 1},
+		{"blank", roles.DecisionSite{Path: "a.go", Line: 3}, " \t", 3, 0, 1},
+		{"documentation", roles.DecisionSite{Path: "docs/c.go", Line: 2}, "new documentation", 3, 0, 1},
+		{"formatter", roles.DecisionSite{Path: "c_test.go", Line: 2}, "assertOtherRole(t)", 3, 0, 1},
+		{"missing digest", roles.DecisionSite{Path: "c_test.go", Line: 2}, "", 3, 0, 1},
+		{"higher floor", roles.DecisionSite{Path: "c_test.go", Line: 2}, "assertRole(t)", 4, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := roles.DecisionGroup{Decision: "Register one role", Sites: []roles.DecisionSite{
+				{Path: "a.go", Line: 2}, {Path: "b.go", Line: 2}, tc.site,
+			}}
+			account := CaptureAuthorAccount([]roles.DecisionGroup{group}, func(site roles.DecisionSite) string {
+				switch site {
+				case group.Sites[0]:
+					return "registered()"
+				case group.Sites[1]:
+					return "case dispatch:"
+				default:
+					return tc.text
+				}
+			})
+			if tc.name == "missing digest" {
+				// Simulate a persisted site with no digest.
+				account.Groups[0].Sites = append(account.Groups[0].Sites, CheckedSite{DecisionSite: tc.site})
+				account.Discarded = nil
+			}
+			account.Revision = head
+			settings := Defaults()
+			settings.DecisionFiles = tc.files
+			got, err := MeasureHead(git, base, head, testClass, settings, account)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Candidates) != tc.want || len(got.Discarded) != tc.discarded {
+				t.Fatalf("candidates = %+v, discarded = %+v", got.Candidates, got.Discarded)
+			}
+		})
+	}
+}
+
+// A rewrite can shift a citation or turn it into a unique textual move.
+// Ambiguous relocated text is discarded and stays discarded on the next head.
+func TestCheckedDecisionHeadRewrites(t *testing.T) {
+	write, _, commit, git := movementRepo(t)
+	paths := []string{"a.go", "b.go", "c_test.go"}
+	var group roles.DecisionGroup
+	group.Decision = "Extend role support"
+	for _, path := range paths {
+		write(path, "header\nfooter\n")
+		group.Sites = append(group.Sites, roles.DecisionSite{Path: path, Line: 2})
+	}
+	base := commit()
+	for _, path := range paths {
+		write(path, "header\naddRole()\none\ntwo\nthree\nfooter\n")
+	}
+	first := commit()
+	account := CaptureAuthorAccount([]roles.DecisionGroup{group}, func(roles.DecisionSite) string { return "addRole()" })
+	account.Revision = first
+	check := func(head string, account DecisionAccount) Head {
+		t.Helper()
+		got, err := MeasureHead(git, base, head, testClass, Defaults(), account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	a := check(first, account)
+	if len(a.Candidates) != 1 {
+		t.Fatalf("initial author candidates = %+v", a.Candidates)
+	}
+	write("a.go", "extra\nheader\naddRole()\none\ntwo\nthree\nfooter\n")
+	write("b.go", "header\none\ntwo\nthree\naddRole()\nfooter\n")
+	write("c_test.go", "header\none\ntwo\naddRole()\nthree\naddRole()\nfooter\n")
+	next := commit()
+	b := check(next, DecisionAccount{Revision: first, Groups: a.Decisions, Discarded: a.Discarded})
+	if len(b.Candidates) != 0 || len(b.Discarded) != 1 || b.Discarded[0].Path != "c_test.go" {
+		t.Fatalf("rewritten account: %+v, discarded %+v", b.Decisions, b.Discarded)
+	}
+	checked := b.Decisions[0].Sites
+	if len(checked) != 2 || checked[0].Line != 3 || checked[1].Line != 5 {
+		t.Fatalf("translated sites = %+v", checked)
+	}
+	write("c_test.go", "header\naddRole()\none\ntwo\nthree\nfooter\n")
+	c := check(commit(), DecisionAccount{Revision: next, Groups: b.Decisions, Discarded: b.Discarded})
+	if len(c.Candidates) != 0 || len(c.Discarded) != 1 {
+		t.Fatalf("discarded site returned: %+v", c)
+	}
+}
+
+// An unrenderable path must not hide shorter paths. A candidate with fewer
+// than two renderable paths is omitted without losing its complete identity.
+func TestDecisionEvidenceSkipsOversizedPaths(t *testing.T) {
+	for _, longPaths := range []int{1, 2} {
+		paths := []string{"a.go", "b.go", "c.go"}
+		for i := range longPaths {
+			paths[i] = paths[i][:1] + strings.Repeat("x", evidenceBytes/2) + ".go"
+		}
+		var patch strings.Builder
+		group := roles.DecisionGroup{Decision: "Extend one role"}
+		for _, path := range paths {
+			patch.WriteString(filePatch(path, "@@ -1,0 +2 @@\n+addRole()\n"))
+			group.Sites = append(group.Sites, roles.DecisionSite{Path: path, Line: 2})
+		}
+		account := CaptureAuthorAccount([]roles.DecisionGroup{group}, func(roles.DecisionSite) string { return "addRole()" })
+		account.Revision = "head"
+		got, err := MeasureHead(fakeGit(t, paths, patch.String()), "base", "head", testClass, Defaults(), account)
+		if err != nil || len(got.Identities) != 1 || len(got.Candidates) != 2-longPaths || got.OmittedCandidates != longPaths-1 {
+			t.Fatalf("%d oversized paths: candidates %d, omitted %d, identities %d, error %v",
+				longPaths, len(got.Candidates), got.OmittedCandidates, len(got.Identities), err)
+		}
+		if longPaths == 1 {
+			sites := got.Candidates[0].Sites
+			if len(sites) != 2 || sites[0].Path != "b.go" || sites[1].Path != "c.go" {
+				t.Fatal("short paths were skipped")
+			}
+		}
+	}
 }
 
 // Reject line-occurrence counts, pairing across hunks or context, treating
@@ -136,7 +279,7 @@ func TestRepeatedEdits(t *testing.T) {
 			}) {
 				t.Fatalf("changed paths = %+v", got.Paths)
 			}
-			if tt.name == "multibyte" && candidate.Sites[0] != (Site{"a.go", 7, 9, "前é後", "前ê後"}) {
+			if tt.name == "multibyte" && candidate.Sites[0] != (Site{Path: "a.go", OldLine: 7, NewLine: 9, Before: "前é後", After: "前ê後"}) {
 				t.Fatalf("site = %+v", candidate.Sites[0])
 			}
 		})
@@ -155,7 +298,7 @@ func TestOrderedPairs(t *testing.T) {
 	if len(got.Candidates) != 1 || got.Candidates[0].Edit != (Edit{"old", "new"}) {
 		t.Fatalf("candidates = %+v", got.Candidates)
 	}
-	if got.Candidates[0].Sites[0] != (Site{"a.go", 1, 1, "a-old", "a-new"}) {
+	if got.Candidates[0].Sites[0] != (Site{Path: "a.go", OldLine: 1, NewLine: 1, Before: "a-old", After: "a-new"}) {
 		t.Fatalf("first site = %+v", got.Candidates[0].Sites[0])
 	}
 }
@@ -255,8 +398,14 @@ func TestLongEditEvidence(t *testing.T) {
 				t.Fatalf("candidate %d: prefix size %d, extended size %d, limit %d", i, len(kept), len(longer), limit)
 			}
 		}
-		if c.FileCount != len(paths) || len(c.Sites) != 0 || c.OmittedSites != c.FileCount-len(c.Sites) {
+		if c.FileCount != len(paths) || len(c.Sites) != len(paths) || c.OmittedSites != 0 {
 			t.Fatalf("candidate %d: file count %d, sites %d, omitted sites %d", i, c.FileCount, len(c.Sites), c.OmittedSites)
+		}
+		for _, site := range c.Sites {
+			if site.Before == "" || site.After == "" || site.OmittedBeforeBytes != len(edits[i].Before)-len(site.Before) ||
+				site.OmittedAfterBytes != len(edits[i].After)-len(site.After) || !utf8.ValidString(site.Before+site.After) {
+				t.Fatalf("candidate %d: invalid clipped site at %s", i, site.Path)
+			}
 		}
 		if ids[c.ID] {
 			t.Fatalf("candidate %d has a duplicate identity", i)

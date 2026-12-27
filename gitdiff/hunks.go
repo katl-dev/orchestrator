@@ -103,3 +103,26 @@ func HeaderPath(header, prefix string) string {
 	}
 	return ""
 }
+
+// TranslateRange maps an old nonempty line range through ordered zero-context
+// hunks. Replaced or removed old lines have no translated location.
+func TranslateRange(line, count int, hunks []Hunk) (int, int, bool) {
+	start, end := line, line+count
+	for _, h := range hunks {
+		at, after := h.Old.Line, h.Old.Line+h.Old.Lines
+		if h.Old.Lines == 0 {
+			at, after = at+1, after+1
+		}
+		switch {
+		case after <= start:
+			line += h.New.Lines - h.Old.Lines
+		case at >= end:
+			return line, count, true
+		case h.Old.Lines == 0:
+			count += h.New.Lines
+		default:
+			return 0, 0, false
+		}
+	}
+	return line, count, true
+}

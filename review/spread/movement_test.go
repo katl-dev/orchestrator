@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Use the same pinned objects as the mirror readers, without a working tree.
@@ -166,6 +167,16 @@ func TestDirectoryMovementSpread(t *testing.T) {
 	if len(got.Paths) != 16 || len(got.RemainingPaths) != 0 || len(got.Candidates) != 0 || len(got.Structure.NameEdits) != 12 || !reflect.DeepEqual(got.Structure.Directories, []DirectoryMove{{"old", "new"}}) {
 		t.Fatalf("pure move = %+v", got)
 	}
+	group := roles.DecisionGroup{Decision: "Update moved imports"}
+	for _, path := range callers[:3] {
+		group.Sites = append(group.Sites, roles.DecisionSite{Path: path, Line: 1})
+	}
+	account := CaptureAuthorAccount([]roles.DecisionGroup{group}, func(roles.DecisionSite) string { return `import "module/new"` })
+	account.Revision = pure
+	checked, err := MeasureHead(git, base, pure, testClass, settings, account)
+	if err != nil || len(checked.Candidates) != 0 || len(checked.Discarded) != len(group.Sites) {
+		t.Fatalf("cited name substitutions = %+v, %v", checked, err)
+	}
 	write(callers[0], "import \"module/new\"\ntimeout(new)\n")
 	mixed := commit()
 	got = measure(mixed)
@@ -196,6 +207,11 @@ func TestDirectoryMovementSpread(t *testing.T) {
 		if site.OldLine != 2 || site.NewLine != 2 {
 			t.Fatalf("site = %+v", site)
 		}
+	}
+	account.Revision = repeated
+	checked, err = MeasureHead(git, base, repeated, testClass, settings, account)
+	if err != nil || len(checked.Candidates) != 1 || checked.Candidates[0].Kind == AuthorDecision || len(checked.Discarded) != len(group.Sites) {
+		t.Fatalf("cited name substitutions in paths with real edits = %+v, %v", checked, err)
 	}
 	surviving, err := SurvivingHead(git, base, repeated, testClass, settings, map[string]bool{got.Candidates[0].ID: true})
 	if err != nil || !reflect.DeepEqual(got, surviving) {

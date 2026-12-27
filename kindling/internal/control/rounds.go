@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // rounds is the inner loop of one author attempt: the agent works, the
@@ -22,10 +23,11 @@ type rounds struct {
 	attempt  func(*Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
-	validate  func(implementerResult, json.RawMessage) (string, error)
-	check     func() (bool, string, error)
-	halt      func() error
-	canResume func(profile string) bool
+	validate     func(implementerResult, json.RawMessage) (string, error)
+	check        func() (bool, string, error)
+	decisionWork string // worktree to capture author locations before checks
+	halt         func() error
+	canResume    func(profile string) bool
 	// giveUp, when set, is asked after a failed check; a non-empty answer ends
 	// the attempt as checks_failed with it as the detail, so the agent is not
 	// given the failure to fix.
@@ -40,15 +42,16 @@ type rounds struct {
 }
 
 type roundProgress struct {
-	PreviousReport     string  `json:"previous_report,omitempty"`
-	LastReload         string  `json:"last_reload,omitempty"`
-	UsedReloads        int     `json:"used_reloads,omitempty"`
-	RepairedLegacyNeed bool    `json:"repaired_legacy_need,omitempty"`
-	PreviousRefused    bool    `json:"previous_refused,omitempty"`
-	Max                int     `json:"max"`
-	RefusalRound       bool    `json:"refusal_round,omitempty"`
-	ReloadLimit        int     `json:"reload_limit,omitempty"`
-	ReloadedResult     *string `json:"reloaded_result,omitempty"`
+	PreviousReport     string                  `json:"previous_report,omitempty"`
+	LastReload         string                  `json:"last_reload,omitempty"`
+	UsedReloads        int                     `json:"used_reloads,omitempty"`
+	RepairedLegacyNeed bool                    `json:"repaired_legacy_need,omitempty"`
+	PreviousRefused    bool                    `json:"previous_refused,omitempty"`
+	Max                int                     `json:"max"`
+	RefusalRound       bool                    `json:"refusal_round,omitempty"`
+	ReloadLimit        int                     `json:"reload_limit,omitempty"`
+	ReloadedResult     *string                 `json:"reloaded_result,omitempty"`
+	DecisionAccount    *spread.DecisionAccount `json:"decision_account,omitempty"`
 }
 
 type roundsResult struct {
@@ -109,6 +112,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			checkpoint = run.progress
 			progress = *checkpoint
 			progress.ReloadedResult = nil
+			progress.DecisionAccount = nil
 		}
 		if run.outcome != "" {
 			res.record.Outcome, res.record.Detail = run.outcome, run.detail
@@ -185,6 +189,12 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		switch {
 		case len(refusal) > 0:
 		case res.result.Status == outcomeDone:
+			// The checkpoint accompanies this result through a switch.
+			// A replay must use the text from before validation and checks.
+			if r.decisionWork != "" && checkpoint.DecisionAccount == nil {
+				account := captureDecisionAccount(r.decisionWork, res.result.Decisions)
+				checkpoint.DecisionAccount = &account
+			}
 		case res.result.Status == outcomeMet:
 			if res.record.Role == config.RoleImplementer {
 				res.record.Outcome = outcomeMet
@@ -229,6 +239,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		res.report = report
 		switch {
 		case passed:
+			res.record.DecisionAccount = checkpoint.DecisionAccount
 			res.record.Outcome = outcomeDone
 			return res, nil
 		case r.giveUp != nil && r.giveUp() != "":
