@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,16 @@ const (
 	updateDelay   = 30 * time.Minute
 	updateTimeout = 30 * time.Minute
 	updateRetry   = 30 * time.Minute
+
+	// updateHoldAfter is how long consecutive failed builds on commits that
+	// contain a diagnosed fix must span before the maintainer is asked to act.
+	updateHoldAfter = 4 * time.Hour
 )
+
+type updateFailure struct {
+	at     time.Time
+	commit string
+}
 
 var errSwitching = errors.New("kindling is switching to a newer build")
 
@@ -51,6 +61,33 @@ func (s *Kindling) considerUpdate(ctx context.Context, commit string) {
 	s.jobs.Go(func() { s.update(ctx, commit) })
 }
 
+// recoveryUpdateError reports a run of failed builds that included merged
+// and spanned the hold bound. A later default-branch head contains the earlier
+// heads, so only the newest failure old enough to start that span is checked.
+func (s *Kindling) recoveryUpdateError(ctx context.Context, merged string) (string, error) {
+	s.mu.Lock()
+	var commit string
+	if n := len(s.updateFailures); n > 0 {
+		cutoff := s.updateFailures[n-1].at.Add(-updateHoldAfter)
+		for _, failure := range slices.Backward(s.updateFailures) {
+			if !failure.at.After(cutoff) {
+				commit = failure.commit
+				break
+			}
+		}
+	}
+	message := s.updateError
+	s.mu.Unlock()
+	if commit == "" {
+		return "", nil
+	}
+	contains, err := s.ws.contains(ctx, s.ws.mirror(), commit, merged)
+	if err != nil || !contains {
+		return "", err
+	}
+	return message, nil
+}
+
 // updateDueLocked reports whether an update is due. The caller holds mu.
 func (s *Kindling) updateDueLocked() bool {
 	return len(s.awaitingBuild) > 0 || len(s.running) == 0 ||
@@ -73,10 +110,12 @@ func (s *Kindling) update(ctx context.Context, commit string) {
 	if err != nil {
 		s.updateFailed = time.Now()
 		s.updateError = fmt.Sprintf("the update to %s failed and is retried after %s: %v", shortSHA(commit), updateRetry, err)
+		s.updateFailures = append(s.updateFailures, updateFailure{at: s.updateFailed, commit: commit})
 		s.log.Error(s.updateError)
 		s.mu.Unlock()
 		return
 	}
+	s.updateFailures = nil
 	if !s.updateDueLocked() {
 		s.mu.Unlock()
 		s.log.Info("the kindling switch waits until the update is due", "commit", shortSHA(commit))
