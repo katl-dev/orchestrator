@@ -338,6 +338,33 @@ func TestAttemptWithoutServices(t *testing.T) {
 	}
 }
 
+// Shutdown must not wait on a service handler blocked reading an idle client.
+func TestRunnerStopsWithIdleServiceCall(t *testing.T) {
+	_, cfg, client, _ := pausedAttempt(t, "checker")
+	cfg.Root = servicesRoot(t)
+	callers := make(chan Caller, 1)
+	cfg.Services = map[string]Service{"echo": echoService(callers)}
+	r := testRunner(t, cfg)
+	units := r.units.(*processUnits)
+	stop := runInBackground(t, r)
+	waitUntil(t, "first event batch", func() bool { return client.events.Load() == 1 })
+	id := onlyReport(t, r).GetAttemptId()
+	conn := dialService(t, boundSocket(t, units, id))
+	if _, err := io.WriteString(conn, "echo\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, callers)
+
+	stop()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1]byte
+	if _, err := conn.Read(buf[:]); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read after runner shutdown = %v, want peer closure", err)
+	}
+}
+
 // Adoption must preserve the inode behind the sandbox's directory bind.
 func TestAttemptServicesAfterRestart(t *testing.T) {
 	_, cfg, client, _ := pausedAttempt(t, "checker")
