@@ -472,7 +472,7 @@ func (r *Runner) executeRequest(ctx context.Context, lease *apiv1.Lease, run *re
 	if state.Failed && state.ExitStatus == 0 {
 		return "", fmt.Errorf("%s did not exit normally", op.name)
 	}
-	report, err := r.readCheckReport(ctx, lease, state, stdout, event.Tree, 0)
+	report, err := r.readCheckReport(ctx, lease, state, stdout, event.Tree, target.MaxCommandDocumentBytes)
 	if err != nil {
 		return "", err
 	}
@@ -562,14 +562,9 @@ func readBuildOutput(state unitState, stdout, artifacts string, artifactDir os.F
 	if state.ExitStatus != 0 {
 		return nil, fmt.Errorf("%s exited with status %d", buildOperation, state.ExitStatus)
 	}
-	file, err := openRegularFile(stdout)
+	data, err := readRegularFileLimit(stdout, target.MaxCommandDocumentBytes)
 	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s output: %w", buildOperation, err)
 	}
 	// A host operation can rename the directory that the Check profile
 	// holds in place with a bind mount.

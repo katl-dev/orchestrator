@@ -331,6 +331,22 @@ func readResultFile(path string, maxChars int) ([]byte, error) {
 
 var errNotRegular = errors.New("not a regular file")
 
+func readRegularFileLimit(path string, limit int) ([]byte, error) {
+	file, err := openRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s exceeds %d bytes", path, limit)
+	}
+	return data, nil
+}
+
 // openRegularFile rejects special files left by a command without waiting
 // for another process to open a pipe.
 func openRegularFile(path string) (*os.File, error) {

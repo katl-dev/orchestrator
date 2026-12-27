@@ -17,6 +17,10 @@ import (
 // MaxGateReportBytes bounds gate documents sent as structured results.
 const MaxGateReportBytes = 512 << 10
 
+// MaxCommandDocumentBytes bounds the raw stdout document the runner reads
+// from a build, check or requested gate.
+const MaxCommandDocumentBytes = 8 << 20
+
 // MaxCheckFailures is the number of failures a check report keeps.
 const MaxCheckFailures = 50
 

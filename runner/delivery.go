@@ -579,7 +579,7 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 	if err != nil {
 		return target.CheckReport{}, spec, err
 	}
-	report, err := r.readCheckReport(ctx, lease, state, spec.Stdout, candidate, 0)
+	report, err := r.readCheckReport(ctx, lease, state, spec.Stdout, candidate, target.MaxCommandDocumentBytes)
 	return report, spec, err
 }
 
@@ -590,21 +590,12 @@ func (r *Runner) readCheckReport(ctx context.Context, lease *apiv1.Lease, state 
 	if state.Failed && state.ExitStatus == 0 {
 		return target.CheckReport{}, errors.New("check did not exit normally")
 	}
-	file, err := openRegularFile(stdout)
+	if maxBytes <= 0 {
+		return target.CheckReport{}, errors.New("check report requires a positive byte limit")
+	}
+	output, err := readRegularFileLimit(stdout, maxBytes)
 	if err != nil {
-		return target.CheckReport{}, err
-	}
-	defer func() { _ = file.Close() }()
-	var reader io.Reader = file
-	if maxBytes > 0 {
-		reader = io.LimitReader(file, int64(maxBytes)+1)
-	}
-	output, err := io.ReadAll(reader)
-	if err != nil {
-		return target.CheckReport{}, err
-	}
-	if maxBytes > 0 && len(output) > maxBytes {
-		return target.CheckReport{}, fmt.Errorf("check report exceeds %d bytes", maxBytes)
+		return target.CheckReport{}, fmt.Errorf("check report: %w", err)
 	}
 	inspect, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
 	defer cancel()
