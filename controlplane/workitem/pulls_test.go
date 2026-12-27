@@ -38,6 +38,17 @@ func (f *fixture) endDelivery(role, result string, outcome controlplane.PushOutc
 // endGrantedDelivery ends a delivery granted with grant's role and facts.
 func (f *fixture) endGrantedDelivery(grant controlplane.Grant, result string, outcome controlplane.PushOutcome) string {
 	f.t.Helper()
+	id := f.pushDelivery(grant, outcome)
+	// Use the store directly so the controller can see a pending push even
+	// though the lease API normally defers accepting its result.
+	if _, apply, err := f.store.EndAttempt(f.t.Context(), id, *harnessResult(f.t, result)); !apply || err != nil {
+		f.t.Fatalf("end attempt = %t, %v", apply, err)
+	}
+	return id
+}
+
+func (f *fixture) pushDelivery(grant controlplane.Grant, outcome controlplane.PushOutcome) string {
+	f.t.Helper()
 	ctx := f.t.Context()
 	grant.Runner, grant.Grace, grant.WorkItem = "worker", time.Hour, f.key.ID
 	grant.WritesBranch, grant.Branch = true, Branch(issueNumber)
@@ -56,11 +67,6 @@ func (f *fixture) endGrantedDelivery(grant controlplane.Grant, result string, ou
 	}
 	if outcome == controlplane.PushMoved {
 		f.repo.branch = push.Commit
-	}
-	// Use the store directly so the controller can see a pending push even
-	// though the lease API normally defers accepting its result.
-	if _, apply, err := f.store.EndAttempt(ctx, attempt.ID, *harnessResult(f.t, result)); !apply || err != nil {
-		f.t.Fatalf("end attempt = %t, %v", apply, err)
 	}
 	return attempt.ID
 }
