@@ -63,7 +63,7 @@ func TestHostUnitOnRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = r.db.Close() })
+	t.Cleanup(func() { closeRunnerState(r) })
 	canary := "SETER_HOST_TEST_CANARY_" + rand.Text()
 	t.Setenv(canary, "test process")
 	t.Cleanup(func() {
