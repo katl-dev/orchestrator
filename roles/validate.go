@@ -40,8 +40,8 @@ type Context struct {
 	HeadLine func(path string, line int) (string, bool)
 	// AllowCosmeticWithoutEdit permits null for a cosmetic finding's edit.
 	AllowCosmeticWithoutEdit bool
-	// AllowMissingInactive permits a stored result written before a conditional
-	// property existed to omit that property when its condition does not hold.
+	// AllowMissingInactive lets stored results omit inactive or optional
+	// properties that may have been added after the result was written.
 	AllowMissingInactive bool
 	// Record lists the issue and pull request numbers in a washup's record.
 	Record []int
@@ -125,14 +125,14 @@ func (t *Template) Validate(result []byte, c Context) error {
 }
 
 // ValidateStored checks a result the control plane stored earlier. The result
-// may predate conditional properties added to the template since then, so
-// missing properties are allowed when their conditions do not hold.
+// may predate properties added to the template since then, so inactive or
+// optional properties may be absent. Role rules can still require a value.
 func (t *Template) ValidateStored(result []byte) error {
 	return t.ValidateStoredUnder(result, Context{})
 }
 
 // ValidateStoredUnder checks a stored result under the caller's grant context.
-// It always permits missing inactive conditional properties regardless of
+// It always permits missing inactive or optional properties regardless of
 // c.AllowMissingInactive. The caller supplies only the grant facts.
 func (t *Template) ValidateStoredUnder(result []byte, c Context) error {
 	_, err := t.validateStored(result, c)
@@ -273,7 +273,7 @@ func (t *Template) validateObject(entries []Entry, doc document, parent string, 
 		value, exists := doc[entry.Name]
 		active := entry.active(doc)
 		if !exists {
-			if c.AllowMissingInactive && !active {
+			if c.AllowMissingInactive && (!active || entry.Optional) {
 				continue
 			}
 			invalid.Problems = append(invalid.Problems, Problem{path, "required property is missing"})
@@ -425,7 +425,7 @@ func plannerProblems(doc document, c Context) []Problem {
 	}
 	switch status {
 	case "workflow":
-		if present && workflow == nil {
+		if workflow == nil {
 			problems = append(problems, Problem{"workflow", "must be non-null for status workflow"})
 		}
 	case "plan":
@@ -507,8 +507,8 @@ func decisionProblems(doc document) []Problem {
 
 // journeyProblems checks the shared journey's rules beyond its declaration.
 func journeyProblems(doc document, _ Context) []Problem {
-	value, present := doc["journey"]
-	if present && value == nil && doc["status"] == "journey" {
+	value := doc["journey"]
+	if value == nil && doc["status"] == "journey" {
 		return []Problem{{"journey", "must be non-null for status journey"}}
 	}
 	journey, ok := value.(document)
@@ -683,7 +683,7 @@ func reviewerProblems(doc document, c Context) []Problem {
 			}
 		}
 		if finding["consequence"] == "cosmetic" {
-			if edit, present := finding["edit"]; present && edit == nil && !c.AllowCosmeticWithoutEdit {
+			if finding["edit"] == nil && !c.AllowCosmeticWithoutEdit {
 				problems = append(problems, Problem{fmt.Sprintf("findings[%d].edit", i), "must be non-null"})
 			}
 			if c.HeadLine != nil {
