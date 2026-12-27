@@ -413,7 +413,8 @@ func TestStoreRefusesNewerFormat(t *testing.T) {
 
 // A per-issue commit would leave issue 7 settled when decoding issue 8 fails.
 func TestStartupSettlementIsAllOrNothing(t *testing.T) {
-	f := newFixture(t)
+	// The failed openStore releases the lock only by Close, so keep the reopen clear of forks that can hold the descriptor until exec.
+	f := newSerialFixture(t)
 	f.seed(func(d *issueDocument) {
 		d.Running = []Attempt{attemptRow(config.RoleImplementer, withStarted(planStarted))}
 	})
