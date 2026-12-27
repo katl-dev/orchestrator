@@ -436,7 +436,11 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 			}
 			return nil
 		}
-		if s.queue.any(func(other int) bool { return other != n && s.before(other, n) }, false) {
+		// Yield to a better-ranked queued issue, unless its last pass left it
+		// waiting: polls return those all the time, and the slot would stay idle.
+		if s.queue.any(func(other int) bool {
+			return other != n && s.before(other, n) && !s.status[other].idle()
+		}, false) {
 			s.queue.add(n)
 			s.mu.Unlock()
 			return nil
