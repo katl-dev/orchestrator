@@ -28,10 +28,16 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
+)
+
+const (
+	ciLogMarker = "CI marker 501"
+	vmLogMarker = "VM marker 502"
 )
 
 type mergeAPI struct {
@@ -45,6 +51,7 @@ type mergeAPI struct {
 	closed                      bool
 	removal                     queue.RemovalEvent
 	enqueues                    int
+	jobLogReads                 map[string]int
 	labels                      map[int]string
 	comments                    map[int][]map[string]any
 	nextComment                 int
@@ -60,8 +67,10 @@ func fakeClient(t *testing.T) (*github.Client, *mergeAPI) {
 	t.Helper()
 	fake := &mergeAPI{
 		t: t, head: headA, method: "SQUASH", title: "PR_TITLE", body: "PR_BODY",
-		removal: queue.RemovalEvent{ID: "earlier", Reason: "failed_checks", ActorLogin: "operator", ActorID: 50, Group: "group-commit"},
-		labels:  make(map[int]string), comments: make(map[int][]map[string]any),
+		removal:     queue.RemovalEvent{ID: "earlier", Reason: "failed_checks", ActorLogin: "operator", ActorID: 50, Group: "group-commit"},
+		labels:      make(map[int]string),
+		comments:    make(map[int][]map[string]any),
+		jobLogReads: make(map[string]int),
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -178,16 +187,28 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.t.Error("check runs must include all conclusions")
 		}
 		if r.URL.Query().Get("page") == "2" {
-			g.reply(w, map[string]any{"check_runs": []map[string]string{
-				{"name": "VM", "details_url": "https://example.com/vm", "conclusion": "timed_out"},
+			g.reply(w, map[string]any{"check_runs": []map[string]any{
+				{"id": 502, "name": "VM", "details_url": "https://example.com/vm", "conclusion": "timed_out"},
 			}})
 		} else {
 			w.Header().Set("Link", "<"+g.url+r.URL.RequestURI()+"&page=2>; rel=\"next\"")
-			g.reply(w, map[string]any{"check_runs": []map[string]string{
-				{"name": "CI", "html_url": "https://example.com/ci", "conclusion": "failure"},
+			g.reply(w, map[string]any{"check_runs": []map[string]any{
+				{"id": 501, "name": "CI", "html_url": "https://example.com/ci", "conclusion": "failure"},
 				{"name": "Build", "conclusion": "success"},
 			}})
 		}
+	case "/repos/o/r/actions/jobs/501/logs", "/repos/o/r/actions/jobs/502/logs":
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/o/r/actions/jobs/"), "/logs")
+		g.jobLogReads[id]++
+		w.Header().Set("Location", g.url+"/job-logs/"+id)
+		w.WriteHeader(http.StatusFound)
+	case "/job-logs/501", "/job-logs/502":
+		marker := ciLogMarker
+		if r.URL.Path == "/job-logs/502" {
+			marker = vmLogMarker
+		}
+		// Keep the marker on line 2, outside the ten-line fallback tail.
+		_, _ = io.WriteString(w, "setup\n"+marker+"\n"+strings.Repeat("cleanup\n", 12))
 	default:
 		if id, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/issues/comments/"); ok && r.Method == http.MethodDelete {
 			for number, comments := range g.comments {
@@ -474,7 +495,8 @@ func TestControllersShareMergeState(t *testing.T) {
 				record := mergeRecord(t, store, workitem.MergeRemoved)
 				if len(record.Removals) != 1 || record.Removals[0].ID != "new-event" || record.Removals[0].Base != "group-base" ||
 					record.Removals[0].Reason != "failed_checks" || record.Removals[0].ActorLogin != "operator" || record.Removals[0].ActorID != 50 ||
-					len(record.Removals[0].Checks) != 2 || record.Removals[0].Checks[1].URL != "https://example.com/vm" {
+					len(record.Removals[0].Checks) != 2 || record.Removals[0].Checks[0].ID != 501 ||
+					record.Removals[0].Checks[1].ID != 502 || record.Removals[0].Checks[1].URL != "https://example.com/vm" {
 					t.Fatalf("paged removal evidence: %+v", record.Removals)
 				}
 				fake.mu.Lock()
@@ -665,7 +687,7 @@ func (f *removalFixture) equipJudging() {
 	f.t.Helper()
 	profile := agent.Profile{Harness: "fixture", Model: "judge", Effort: "low"}
 	pacing, err := budget.New(f.store, &agent.Config{
-		Roles: map[string][]agent.Profile{"journey-judge": {profile}},
+		Roles: map[string][]agent.Profile{"journey-judge": {profile}, logread.Role: {profile}},
 	}, nil, budget.Config{})
 	if err != nil {
 		f.t.Fatal(err)
@@ -1051,47 +1073,83 @@ func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 	}
 }
 
-// Rejects bypassing intake, retrying while a real GitHub dependency is open,
-// and enqueuing twice when the controllers restart after a settlement.
+// Rejects dropping check IDs, sharing readers across jobs, briefing the judge
+// with log tails, and retrying while a real GitHub dependency is open.
+// Restarts also exercise intake and enqueue deduplication.
 func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 	f := startRemovalFixture(t)
 	f.equipJudging()
 	ctx := t.Context()
 	key := controlplane.IssueKey(issue)
-	submit := func(id, reason, verdict string, generation int64) func() {
+	submit := func(id, reason, verdict string) func() {
 		t.Helper()
 		f.remove(queue.RemovalEvent{ID: id, Reason: reason, Group: "group-commit"})
 		leases, stop := f.startJudging()
 		report := controlplane.SyncReport{Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1}}
-		var grant controlplane.LeaseGrant
-		waitFor(t, "judge lease", func() bool {
-			answer, err := leases.Sync(ctx, "worker", report)
-			if err != nil {
+		readerJobs := make(map[int]bool)
+		for {
+			var grant controlplane.LeaseGrant
+			waitFor(t, "removal evidence lease", func() bool {
+				answer, err := leases.Sync(ctx, "worker", report)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(answer.Granted) == 0 {
+					return false
+				}
+				if len(answer.Granted) != 1 {
+					t.Fatalf("granted %d leases, want 1", len(answer.Granted))
+				}
+				grant = answer.Granted[0]
+				return true
+			})
+			var body string
+			switch grant.Role {
+			case logread.Role:
+				log := string(grant.Files["log.txt"])
+				ci := strings.Contains(log, "\n2: "+ciLogMarker+"\n")
+				vm := strings.Contains(log, "\n2: "+vmLogMarker+"\n")
+				if ci == vm {
+					t.Fatalf("reader log must contain exactly one job marker on line 2: %q", log)
+				}
+				job := 501
+				if vm {
+					job = 502
+				}
+				if readerJobs[job] {
+					t.Fatalf("second reader for job %d", job)
+				}
+				readerJobs[job] = true
+				body = `{"lines":["2"]}`
+			case "journey-judge":
+				if !readerJobs[501] || !readerJobs[502] {
+					t.Fatalf("reader jobs before judge = %v, want 501 and 502", readerJobs)
+				}
+				if !strings.Contains(grant.Brief, ciLogMarker) || !strings.Contains(grant.Brief, vmLogMarker) ||
+					strings.Contains(grant.Brief, "Job log unavailable.") {
+					t.Fatalf("judge brief must include both reader excerpts: %s", grant.Brief)
+				}
+				body = fmt.Sprintf(`{"judgements":[{"surprise":"1","answer":%q,"reason":"Runner stopped accepting jobs.","calls":[]},{"surprise":"2","answer":%q,"reason":"Same runner outage.","calls":[]}],"cause":{"title":"Restore the CI runner","body":"The CI runner stopped accepting jobs.\n\n**Done when:** The CI runner accepts jobs again."}}`, verdict, verdict)
+			default:
+				t.Fatalf("unexpected grant: %+v", grant)
+			}
+			stop()
+			report.Attempts = []controlplane.AttemptReport{{
+				ID: grant.ID, Generation: grant.Generation,
+				Result: &controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: json.RawMessage(body)},
+			}}
+			if _, err := leases.Sync(ctx, "worker", report); err != nil {
 				t.Fatal(err)
 			}
-			if len(answer.Granted) == 0 {
-				return false
+			report.Attempts = nil
+			leases, stop = f.startJudging()
+			if grant.Role == "journey-judge" {
+				return stop
 			}
-			grant = answer.Granted[0]
-			return true
-		})
-		if grant.Role != "journey-judge" || grant.Generation != generation {
-			t.Fatalf("unexpected grant: %+v", grant)
 		}
-		body := fmt.Sprintf(`{"judgements":[{"surprise":"1","answer":%q,"reason":"Runner stopped accepting jobs.","calls":[]},{"surprise":"2","answer":%q,"reason":"Same runner outage.","calls":[]}],"cause":{"title":"Restore the CI runner","body":"The CI runner stopped accepting jobs.\n\n**Done when:** The CI runner accepts jobs again."}}`, verdict, verdict)
-		stop()
-		report.Attempts = []controlplane.AttemptReport{{
-			ID: grant.ID, Generation: grant.Generation,
-			Result: &controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: json.RawMessage(body)},
-		}}
-		if _, err := leases.Sync(ctx, "worker", report); err != nil {
-			t.Fatal(err)
-		}
-		_, stop = f.startJudging()
-		return stop
 	}
 
-	stop := submit("first-check-failure", "failed_checks", "flake", 1)
+	stop := submit("first-check-failure", "failed_checks", "flake")
 	waitFor(t, "first settlement", func() bool { return itemPhase(t, f.store, workitem.WaitChecks) })
 	stop()
 	if got := f.removal("first-check-failure", "retry"); got.Cause != 81 {
@@ -1101,7 +1159,7 @@ func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 	f.run(workitem.Queued)
 	f.enqueues(2)
 
-	stop = submit("second-check-failure", "checks_timed_out", "environment", 2)
+	stop = submit("second-check-failure", "checks_timed_out", "environment")
 	waitFor(t, "recorded cause link", func() bool {
 		record, _, err := workitem.LoadMerge(ctx, f.store, key)
 		if err != nil {
@@ -1128,12 +1186,23 @@ func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 	f.run(workitem.Queued)
 	f.enqueues(3)
 	attempts, err := f.store.WorkItemAttempts(ctx, key.ID)
-	if err != nil || len(attempts) != 2 {
-		t.Fatalf("attempts = %+v, error = %v", attempts, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := make(map[string]int)
+	for _, attempt := range attempts {
+		roles[attempt.Role]++
+	}
+	if len(attempts) != 6 || roles[logread.Role] != 4 || roles["journey-judge"] != 2 {
+		t.Fatalf("attempt counts by role = %v, want 4 log readers and 2 judges", roles)
 	}
 	f.api.mu.Lock()
+	ciReads, vmReads := f.api.jobLogReads["501"], f.api.jobLogReads["502"]
 	f.api.queued, f.api.merged = false, true
 	f.api.mu.Unlock()
+	if ciReads == 0 || vmReads == 0 {
+		t.Fatalf("job log requests = 501:%d, 502:%d, want both jobs read", ciReads, vmReads)
+	}
 	f.mergePasses(f.newDecisions(nil))
 	heads, err := workitem.MergeMeasures(f.store)(ctx)
 	if err != nil || len(heads) != 1 {
