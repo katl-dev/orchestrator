@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -611,7 +612,10 @@ func TestWorkItemTriageRequiresDispositionForBriefedPR(t *testing.T) {
 // A limit stop has no agent need. Neither old applied records nor new
 // settlements should be turned into holds or counted as failed authors.
 func TestWorkItemMechanicalStops(t *testing.T) {
-	const deliveryResult = `{"status":"done","summary":"Updated the fixture.","commit":{"subject":"Update the fixture","body":"Exercise the fix."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"journey":null,"workflow":null}`
+	deliveryResult := rolestest.Implementer(map[string]any{
+		"summary": "Updated the fixture.",
+		"commit":  map[string]string{"subject": "Update the fixture", "body": "Exercise the fix."},
+	})
 	for _, need := range []string{"", measures.NeedNoProgress, measures.NeedRoundLimit} {
 		t.Run("need="+need, func(t *testing.T) {
 			f := setup(t)

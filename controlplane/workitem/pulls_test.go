@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
 
 const (
@@ -26,8 +27,11 @@ const (
 )
 
 func implementerResult(summary, risk string) string {
-	return fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":"Explain the parser fix."},"summary":%q,"risks":[%q],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}`,
-		deliveryTitle, summary, risk)
+	return rolestest.Implementer(map[string]any{
+		"summary": summary,
+		"commit":  map[string]string{"subject": deliveryTitle, "body": "Explain the parser fix."},
+		"risks":   []string{risk},
+	})
 }
 
 func (f *fixture) endDelivery(role, result string, outcome controlplane.PushOutcome) string {
@@ -506,7 +510,11 @@ func TestWorkItemEditsDeliveryInPlace(t *testing.T) {
 	f.pass()
 	original := f.publishedPR()
 
-	const result = `{"status":"done","commit":{"subject":"Handle empty input","body":"Skip empty input in the parser."},"cause":"The parser read an empty input.","workflow":null,"ruled_out":"The registry was available.","need":null}`
+	result := rolestest.Debugger(map[string]any{
+		"commit":    map[string]string{"subject": "Handle empty input", "body": "Skip empty input in the parser."},
+		"cause":     "The parser read an empty input.",
+		"ruled_out": "The registry was available.",
+	})
 	second := f.endDelivery(debugger, result, controlplane.PushMoved)
 	f.repo.editPullRequestErr = context.DeadlineExceeded
 	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, context.DeadlineExceeded) {

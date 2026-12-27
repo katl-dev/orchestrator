@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
@@ -156,6 +157,10 @@ func buildWorldHostClients(t *testing.T, ctx context.Context) (probe, client str
 type developmentWorldHarness struct{ agent.Harness }
 
 func (developmentWorldHarness) Prepare(agent.Spec) (agent.Launch, error) {
+	result := rolestest.Implementer(map[string]any{
+		"summary": "Explore a development world.",
+		"commit":  map[string]string{"subject": "Explore development world", "body": "Test the setup position."},
+	})
 	return agent.Launch{Argv: []string{"/bin/sh", "-ec", `
 printf 'edited in sandbox\n' > local-edit
 opened=$(world open --setup 'development fixture' </dev/null)
@@ -165,7 +170,7 @@ answer=$(world setup step </dev/null)
 printf '%s\n' "$answer" >&2
 case "$answer" in *$'\n1\nstatus 0, record /world/2.json'*) ;; *) exit 4 ;; esac
 printf '%s\n' 'DEVELOPMENT VM REACHED' >&2
-printf '%s\n' '{"Kind":"result","Result":{"status":"done","summary":"Explore a development world.","commit":{"subject":"Explore development world","body":"Test the setup position."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}}' '{"Kind":"end","End":"done"}'
+printf '%s\n' '{"Kind":"result","Result":` + result + `}' '{"Kind":"end","End":"done"}'
 `}}, nil
 }
 

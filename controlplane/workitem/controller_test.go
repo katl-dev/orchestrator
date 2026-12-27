@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"github.com/katl-dev/orchestrator/target"
 	_ "modernc.org/sqlite"
 )
@@ -33,8 +34,15 @@ const (
 	defaultHead = "1111111111111111111111111111111111111111"
 	botAccount  = 99
 	planText    = "## Fix the parser\n\nReuse the existing registry parser.\n"
-	planResult  = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`
 )
+
+var planResult = rolestest.Planner(map[string]any{
+	"steps": []map[string]string{{"title": "Fix the parser", "kind": "planned"}},
+	"risk": []map[string]string{
+		{"category": "security", "reason": "Parses registry input"},
+		{"category": "trust", "reason": "Verifies bundle signatures"},
+	},
+})
 
 type fakeRepository struct {
 	state, cachedState              string
@@ -784,7 +792,7 @@ func TestWorkItemRejectsUnusablePlans(t *testing.T) {
 	}{
 		{"missing file and invalid result", [2]report{
 			{planResult, nil},
-			{strings.Replace(planResult, "security", "unknown", 1), new(planText)},
+			{`{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[{"category":"unknown","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`, new(planText)},
 		}},
 		{"empty and whitespace-only files", [2]report{
 			{planResult, new("")},
@@ -846,7 +854,7 @@ func TestWorkItemRecordsHistoricalPlan(t *testing.T) {
 	f.pass()
 	grant := f.grant(planner, 1)
 	f.uploadPlan(grant, planText)
-	body := strings.Replace(planResult, `,"need":null`, "", 1)
+	const body = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"workflow":null,"journey":null}`
 	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(t, body)})
 	f.pass()
 	f.deliveryState(grant.ID, measures.StateSettled, measures.OutcomeDone)
@@ -865,7 +873,7 @@ func TestWorkItemRejectsDuplicatePlannerRisk(t *testing.T) {
 	f.pass()
 	grant := f.grant(planner, 1)
 	f.uploadPlan(grant, planText)
-	body := strings.Replace(planResult, `"risk":[`, `"risk":true,"risk":[`, 1)
+	const body = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":true,"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`
 	result := harnessResult(t, body)
 	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result})
 	f.pass()
