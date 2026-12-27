@@ -49,7 +49,7 @@ func TestExampleLoads(t *testing.T) {
 	if len(c.Self.Sources) == 0 || len(c.Self.Rebuild) == 0 {
 		t.Errorf("example lacks rebuild settings: %+v", c.Self)
 	}
-	if c.Architecture.MinAdded != 1 || c.Architecture.Marker != "Deliberate duplication:" {
+	if c.Architecture.MinAdded != 1 || c.Architecture.RerunLines != 700 || c.Architecture.Marker != "Deliberate duplication:" {
 		t.Errorf("architectural review defaults = %+v", c.Architecture)
 	}
 	if c.Spread != spread.Defaults() {
@@ -459,6 +459,41 @@ func TestInvalidModelPrice(t *testing.T) {
 	}
 }
 
+// Reject treating an omitted threshold as zero or replacing an explicit zero
+// with the default.
+func TestArchitectureRerunLines(t *testing.T) {
+	example, err := os.ReadFile("kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name    string
+		setting string
+		want    int
+	}{
+		{"omitted", "", 700},
+		{"zero", "rerun_lines = 0", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "kindling.toml")
+			if err := os.WriteFile(path, []byte(strings.Replace(string(example), "rerun_lines = 700", tt.setting, 1)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(path, caps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Architecture.RerunLines; got != tt.want {
+				t.Errorf("rerun_lines = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestValidateSettings(t *testing.T) {
 	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
@@ -492,6 +527,7 @@ func TestValidateSettings(t *testing.T) {
 		{"architecture web", "[roles.architecture]", "[roles.architecture]\nweb = true", "roles.architecture.web: a role that judges a change has no web tools"},
 		{"one architecture family", "independently of the author.\nprofiles = [\"claude/opus/medium\", \"codex/sol/medium\"]", "independently of the author.\nprofiles = [\"claude/opus/medium\"]", `role "architecture"`},
 		{"no code paths", `code = ["**/*.go"]`, "code = []", "architecture requires code patterns"},
+		{"negative rerun size", "rerun_lines = 700", "rerun_lines = -1", "architecture.rerun_lines"},
 		{"malformed docs glob", `docs = ["docs/**", "**/*.md"]`, `docs = ["docs/["]`, "architecture.docs"},
 		{"omitted comment prefixes", `comments = ["//"]`, "", ""},
 		{"blank comment prefix", `comments = ["//"]`, `comments = ["//", " \t"]`, "architecture requires nonblank comment prefixes"},

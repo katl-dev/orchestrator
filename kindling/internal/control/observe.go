@@ -595,6 +595,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		o.spreadHead = pendingSpread(measured, o.ledger.Attempts, o.pr.Number)
 	}
 	o.minAdded = cfg.MinAdded
+	o.rerunLines = cfg.RerunLines
 	scope := o.planScope()
 	pending := map[string]*Attempt{}
 	for i := range o.ledger.Attempts {
@@ -632,6 +633,13 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		}
 	}
 	base := s.defaultRef()
+	if o.latestJudged != nil {
+		prLines, err := s.ws.changed(ctx, base, head)
+		if err != nil {
+			return err
+		}
+		o.prLines = prLines
+	}
 	kept := false
 	if o.scout != nil {
 		kept = o.ledger.keptChange(head, o.scout.Head)

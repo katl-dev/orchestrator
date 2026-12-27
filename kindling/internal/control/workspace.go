@@ -639,16 +639,23 @@ func addedLines(diff string) map[string]map[int]bool {
 // Deliberate duplication: addedLines (called by workspace.changeAdded) also
 // reads added lines from a patch. countAdded uses the text to filter lines
 // for the scout threshold. Parse locations and text together if a caller needs
-// both results from the same patch.
-func countAdded(diff string, paths, comments []string) int {
+// both results from the same patch. With allChanges it instead counts every
+// added and deleted line on every path, which is the pull request's size.
+func countAdded(diff string, paths, comments []string, allChanges bool) int {
 	total := 0
 	for hunk := range gitdiff.Hunks(diff) {
 		// Even literal pathspecs include descendants if a file becomes a
 		// directory. Count only the paths selected by the architecture globs.
-		if !slices.Contains(paths, hunk.New.Path) {
+		if !allChanges && !slices.Contains(paths, hunk.New.Path) {
 			continue
 		}
 		for _, line := range hunk.Lines {
+			if allChanges {
+				if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") {
+					total++
+				}
+				continue
+			}
 			if !strings.HasPrefix(line, "+") {
 				continue
 			}
@@ -742,26 +749,44 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests, c
 	if len(code) == 0 {
 		return 0, nil
 	}
+	diff, paths, err := w.branchPatch(ctx, base, head, func(path string) bool {
+		return target.MatchPath(code, path) && !target.MatchPath(tests, path)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return countAdded(diff, paths, comments, false), nil
+}
+
+// changed counts textual additions and deletions since the merge base.
+func (w *workspace) changed(ctx context.Context, base, head string) (int, error) {
+	diff, _, err := w.branchPatch(ctx, base, head, nil)
+	if err != nil {
+		return 0, err
+	}
+	return countAdded(diff, nil, nil, true), nil
+}
+
+// branchPatch restricts the merge-base diff to paths selected by include.
+// A nil predicate requests the whole diff.
+func (w *workspace) branchPatch(ctx context.Context, base, head string, include func(string) bool) (string, []string, error) {
 	common, err := w.git(ctx, w.mirror(), nil, "merge-base", base, head)
 	if err != nil {
-		return 0, err
+		return "", nil, err
 	}
-	paths, err := w.changes(ctx, common, head, nil)
-	if err != nil {
-		return 0, err
-	}
-	paths = slices.DeleteFunc(paths, func(path string) bool {
-		return !target.MatchPath(code, path) || target.MatchPath(tests, path)
-	})
-	if len(paths) == 0 {
-		return 0, nil
+	var paths []string
+	if include != nil {
+		paths, err = w.changes(ctx, common, head, nil)
+		if err != nil {
+			return "", nil, err
+		}
+		paths = slices.DeleteFunc(paths, func(path string) bool { return !include(path) })
+		if len(paths) == 0 {
+			return "", nil, nil
+		}
 	}
 	diff, err := gitdiff.Patch(w.literalMirrorGit(ctx), common, head, paths...)
-	if err != nil {
-		return 0, err
-	}
-
-	return countAdded(diff, paths, comments), nil
+	return diff, paths, err
 }
 
 func (w *workspace) changeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error) {

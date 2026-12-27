@@ -153,14 +153,16 @@ type Risk struct {
 }
 
 // Architecture configures the architectural review: which paths and added
-// lines trigger the scout, where designs live, and the duplication marker.
+// lines trigger the scout, when later heads are judged, where designs live,
+// and the duplication marker.
 type Architecture struct {
-	Code     []string `toml:"code"`
-	Tests    []string `toml:"tests"`
-	Comments []string `toml:"comments"`
-	Docs     []string `toml:"docs"`
-	MinAdded int      `toml:"min_added"`
-	Marker   string   `toml:"marker"`
+	Code       []string `toml:"code"`
+	Tests      []string `toml:"tests"`
+	Comments   []string `toml:"comments"`
+	Docs       []string `toml:"docs"`
+	MinAdded   int      `toml:"min_added"`
+	RerunLines int      `toml:"rerun_lines"`
+	Marker     string   `toml:"marker"`
 }
 
 // Classify supplies the configured path classes for spread measurement.
@@ -251,7 +253,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
 		Limits:       Limits{RescopeAt: issueLimits.RescopeAt, SpendCap: issueLimits.SpendCap, Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3},
-		Architecture: Architecture{MinAdded: 1, Marker: "Deliberate duplication:"},
+		Architecture: Architecture{MinAdded: 1, RerunLines: 700, Marker: "Deliberate duplication:"},
 		Spread:       spread.Defaults(),
 		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		Self:         Self{MaintainerMerges: true},
@@ -490,6 +492,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if len(c.Architecture.Code) == 0 || c.Architecture.MinAdded < 1 || strings.TrimSpace(c.Architecture.Marker) == "" {
 		return fmt.Errorf("architecture requires code patterns, a positive min_added and a marker")
+	}
+	if c.Architecture.RerunLines < 0 {
+		return fmt.Errorf("architecture.rerun_lines must not be negative")
 	}
 	if err := c.Spread.Validate(); err != nil {
 		return err

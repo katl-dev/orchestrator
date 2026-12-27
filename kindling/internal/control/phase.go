@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -91,6 +92,8 @@ type observed struct {
 	architectureStats     ArchitectureStats
 	addedSince            int
 	minAdded              int
+	rerunLines            int // minimum PR size for reruns after an earlier judgment
+	prLines               int // additions and deletions against the default branch's merge base
 	spreadHead            spread.Head
 	spreadBindings        []spreadBinding
 	spreadUnfiled         []string
@@ -1064,6 +1067,10 @@ func architectureStep(o observed, head string) action {
 	if o.review != nil && o.review.Head == head && o.review.Nits.Status == nitMade && len(o.spreadHead.Candidates) == 0 {
 		return action{}
 	}
+	if o.latestJudged != nil && !o.ledger.keptChange(head, o.latestJudged.Head) &&
+		o.prLines < o.rerunLines && !o.structureFinding() {
+		return action{}
+	}
 	if o.ledger.incompleteArchitecture(head, o.planScope()) != nil {
 		// Exhausting the scout's repair budget does not settle independent
 		// repeated-edit evidence.
@@ -1096,6 +1103,12 @@ func architectureStep(o observed, head string) action {
 		return action{kind: actArchReview, reason: "judge repeated edits on " + shortSHA(head)}
 	}
 	return action{}
+}
+
+func (o observed) structureFinding() bool {
+	return o.review != nil && slices.ContainsFunc(o.review.Findings, func(f Finding) bool {
+		return f.Verified != nil && f.Verified.Question == reviewpolicy.QuestionStructure
+	})
 }
 
 func (s *Kindling) scoutProfile(o observed) string {

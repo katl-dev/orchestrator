@@ -11,6 +11,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 func duplicateCandidate() Candidate {
@@ -848,6 +850,44 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 	}
 }
 
+// Reject using the scout's incremental count as PR size, suppressing the
+// first run, or letting pending spread candidates bypass the size check.
+func TestArchitectureRerunSize(t *testing.T) {
+	earlier := &Attempt{Head: "earlier"}
+	structure := &Review{Findings: []Finding{{Verified: &verifiedFinding{Question: reviewpolicy.QuestionStructure}}}}
+	unverified := &Review{Findings: []Finding{{Severity: "structure"}}}
+	for _, tt := range []struct {
+		name       string
+		latest     *Attempt
+		review     *Review
+		addedSince int
+		prLines    int
+		rerunLines int
+		want       actionKind
+	}{
+		{"small later head", earlier, nil, 80, 100, 700, actNone},
+		{"small later head with spread alone", earlier, nil, 0, 100, 700, actNone},
+		{"verified structure finding", earlier, structure, 80, 100, 700, actScout},
+		{"unverified structure finding", earlier, unverified, 80, 100, 700, actNone},
+		{"at threshold", earlier, nil, 2, 700, 700, actScout},
+		{"above threshold with spread alone", earlier, nil, 0, 701, 700, actArchReview},
+		{"first head", nil, nil, 2, 0, 700, actScout},
+		{"size check disabled", earlier, nil, 2, 2, 0, actScout},
+		{"judgment on current head", &Attempt{Head: "current"}, nil, 0, 100, 700, actArchReview},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := observed{
+				arch: tt.latest, latestJudged: tt.latest, review: tt.review,
+				addedSince: tt.addedSince, minAdded: 1, prLines: tt.prLines, rerunLines: tt.rerunLines,
+				spreadHead: spread.Head{Candidates: []spread.Candidate{{ID: "edit"}}},
+			}
+			if got := architectureStep(o, "current").kind; got != tt.want {
+				t.Errorf("architecture step = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 // A repeated scout candidate needs no new judgment. An empty judgment lets
 // the later head proceed to correctness review with or without records.
 func TestArchitecturalReviewOnLaterHead(t *testing.T) {
@@ -876,7 +916,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			f := newFixture(t)
 			f.fakeDelivery(h)
 			f.configure(func(c *config.Config) {
-				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: marker}
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, RerunLines: 6, Marker: marker}
 				c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}}
 			})
 			const branch = "kindling/issue-7"
@@ -906,6 +946,9 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			o, err := f.s.observe(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if o.prLines < 6 || o.addedSince != 0 {
+				t.Fatalf("PR size = %d, added since scout = %d, want at least 6 and 0", o.prLines, o.addedSince)
 			}
 			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("next action = %s, want architecture review", act.kind)
