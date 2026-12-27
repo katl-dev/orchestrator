@@ -2,9 +2,11 @@ package decisions
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 )
 
@@ -126,6 +128,11 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 	case HoldStop:
 		heading, reason, steps = r.Heading, r.Why, r.Steps
 		release = "to resume work after addressing the stop"
+	case HoldDependencyCycle:
+		heading = "open dependency cycle"
+		reason = "The issues wait on one another. Only the maintainer can judge which requirements still hold."
+		steps = "Check the [blocked-by links on GitHub](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-issue-dependencies). Correct mistaken dependencies or close completed issues until no cycle remains in the component. Breaking one loop can leave others."
+		release = "to check the dependency graph again"
 	case HoldQueueRemoval:
 		heading = "pull request was removed from the merge queue"
 		reason = "The removal gives no cause the orchestrator can act on."
@@ -138,6 +145,77 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 		"**What to do.** %s\n\n"+
 		"%s",
 		heading, r.What, reason, steps, d.thenRemove(pr, release))
+}
+
+// cycleWhat chooses the evidence before the raising entry records it.
+func (d *Decisions) cycleWhat(r HoldRequest, pr int, key string) (string, error) {
+	fits := func(what string) bool {
+		r.What = what
+		return len(d.markedComment(d.renderHold(r, pr), holdPost, key)) <= github.TextLimit
+	}
+	all := r.Cycle.Edges
+	if what := renderCycleLinks(all); fits(what) {
+		return what, nil
+	}
+	cycle := shortestCycle(r.Number, all)
+	if len(cycle) == 0 {
+		return "", fmt.Errorf("issue #%d has no cycle through it", r.Number)
+	}
+	short := func(links string, shown int) string {
+		return fmt.Sprintf("%s\n\nThe component had %d issues when this hold was raised. This statement omits %d internal links. "+
+			"From the target checkout, run %s and find #%d in %s. The component's %s lists every %s pair. "+
+			"The report shows the current links, so a cycle already broken will be absent.",
+			links, len(r.Cycle.Members), len(all)-shown,
+			field.CodeSpan("seter issue graph --repo "+d.store.Identity().Repository), r.Number,
+			field.CodeSpan("cycles[].members"), field.CodeSpan("edges"), field.CodeSpan("[issue, blocker]"))
+	}
+	if what := short(renderCycleLinks(cycle), len(cycle)); fits(what) {
+		return what, nil
+	}
+	first := fmt.Sprintf("#%d is blocked by #%d, which leads back to #%d through other open dependencies.", cycle[0][0], cycle[0][1], r.Number)
+	if what := short(first, 1); fits(what) {
+		return what, nil
+	}
+	return "", fmt.Errorf("dependency cycle statement for issue #%d exceeds %d bytes", r.Number, github.TextLimit)
+}
+
+func renderCycleLinks(edges [][2]int) string {
+	var text strings.Builder
+	text.WriteString("Open dependency links form a cycle.\n")
+	for _, edge := range edges {
+		fmt.Fprintf(&text, "\n- #%d is blocked by #%d.", edge[0], edge[1])
+	}
+	return text.String()
+}
+
+// The sorted links visit equal-length paths in lexical order. The first
+// return edge found by breadth-first search therefore closes the chosen cycle.
+func shortestCycle(root int, edges [][2]int) [][2]int {
+	blockers := make(map[int][]int)
+	for _, edge := range edges {
+		blockers[edge[0]] = append(blockers[edge[0]], edge[1])
+	}
+	parent := map[int]int{root: root}
+	queue := []int{root}
+	for i := 0; i < len(queue); i++ {
+		n := queue[i]
+		for _, b := range blockers[n] {
+			if b == root {
+				path := [][2]int{{n, root}}
+				for n != root {
+					path = append(path, [2]int{parent[n], n})
+					n = parent[n]
+				}
+				slices.Reverse(path)
+				return path
+			}
+			if _, visited := parent[b]; !visited {
+				parent[b] = n
+				queue = append(queue, b)
+			}
+		}
+	}
+	return nil
 }
 
 func authorises(r ApprovalRequest) string {

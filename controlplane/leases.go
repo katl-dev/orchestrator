@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -599,6 +600,15 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	})
 
 	for _, job := range jobs {
+		// Scope can publish a blocker after the WorkItem advertised this
+		// demand, before the WorkItem worker has withdrawn it.
+		number, issueErr := strconv.Atoi(job.WorkItem)
+		key := Key{Kind: WorkItem, ID: job.WorkItem}
+		if issueErr == nil && l.store.DependencyWaiting(number) {
+			delete(l.demand, job.demandKey())
+			l.store.Requeue(key)
+			continue
+		}
 		def := leaseKinds[job.Kind()]
 		boundCommit := boundConfigCommit(job)
 		skip, drop := def.resolve(l, &job, cfg, commit, report)
@@ -637,28 +647,28 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			continue
 		}
 		lease := l.assembleLease(job, cfg, commit, runner == job.Holder && (waiting || wait == 0))
-		var stale bool
+		var stale, changed bool
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			stale = job.Generation != 0 && job.Generation != candidate.Generation
-			if boundCommit != "" {
-				// Resync can change the target while Sync prepares this grant.
-				l.store.mu.Lock()
-				stale = stale || l.store.targetCommit != boundCommit
-				l.store.mu.Unlock()
-			}
 			if stale {
 				return false
 			}
 			lease.ID, lease.Generation = candidate.ID, candidate.Generation
 			return report.AdmitGrant == nil || report.AdmitGrant(*answer, &lease)
+		}, func() bool {
+			// A resync can change dependencies or the target as Sync prepares
+			// this grant. Test both against the same state the grant commits in.
+			changed = boundCommit != "" && l.store.targetCommit != boundCommit ||
+				issueErr == nil && l.store.dependencyWaitingLocked(number)
+			return !changed
 		})
 		if err != nil {
 			return err
 		}
-		if stale {
+		if stale || changed {
 			delete(l.demand, job.demandKey())
-			if boundCommit != "" {
-				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
+			if changed || boundCommit != "" {
+				l.store.Requeue(key)
 			}
 			continue
 		}

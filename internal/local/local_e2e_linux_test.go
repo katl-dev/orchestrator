@@ -398,6 +398,10 @@ func localGitHub(t *testing.T, head string) *httptest.Server {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/repos/o/r/installation":
 			response = map[string]int{"id": 123}
+		case r.Method == "GET" && r.URL.Path == "/app":
+			response = map[string]any{"id": 42, "slug": "seter"}
+		case r.Method == "GET" && r.URL.Path == "/users/seter[bot]":
+			response = map[string]int{"id": 99}
 		case r.Method == "POST" && r.URL.Path == "/app/installations/123/access_tokens":
 			response = map[string]any{"token": "local-test-token", "expires_at": time.Now().Add(time.Hour)}
 		case r.Method == "POST" && r.URL.Path == "/repos/o/r/issues":

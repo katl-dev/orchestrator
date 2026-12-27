@@ -46,6 +46,7 @@ type fakeSource struct {
 }
 
 func (f *fakeSource) OpenIssues() []github.Issue { return f.open }
+func (f *fakeSource) HasResynced() bool          { return true }
 
 func (f *fakeSource) IssueFields() ([]issues.SingleSelectField, bool) {
 	return f.fields, f.fieldsRead
@@ -398,10 +399,13 @@ func TestScopeAdmitsTopPriorityFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writes := make(chan controlplane.Key, len(source.open))
+	writes := make(chan struct{}, 1)
 	unsubscribe := store.Subscribe(func(key controlplane.Key) {
 		if key.Kind == controlplane.WorkItem {
-			writes <- key
+			select {
+			case writes <- struct{}{}:
+			default:
+			}
 		}
 	})
 	defer unsubscribe()
@@ -415,14 +419,16 @@ func TestScopeAdmitsTopPriorityFirst(t *testing.T) {
 		cancel()
 		<-done
 	}()
-	for range source.open {
+	got := events(t, store)
+	for len(got) < len(source.open) {
 		select {
 		case <-writes:
+			got = events(t, store)
 		case <-ctx.Done():
 			t.Fatal("Scope did not admit both issues during startup resync")
 		}
 	}
-	if got := events(t, store); len(got) != 2 || got[0].ResourceID != "9" || got[0].Cause != "admitted at place 1" ||
+	if len(got) != 2 || got[0].ResourceID != "9" || got[0].Cause != "admitted at place 1" ||
 		got[1].ResourceID != "3" || got[1].Cause != "admitted at place 2" {
 		t.Fatalf("admission events = %+v, want #9 at place 1 then #3 at place 2", got)
 	}

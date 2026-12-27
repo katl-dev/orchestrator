@@ -389,6 +389,56 @@ func TestLeaseAdmission(t *testing.T) {
 	}
 }
 
+// Reject checking dependencies only before preparing a grant. The runner has
+// room for the candidate when Scope publishes a blocker or starts a resync.
+func TestLeaseChecksDependenciesAtGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending bool
+	}{{"open blocker", false}, {"pending graph", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			leases, _ := testLeases(t)
+			store := leases.store
+			const number = 17
+			key := IssueKey(number)
+			job := Job{Grant: Grant{WorkItem: key.ID, Role: "author"}}
+			wantJob(t, leases, job)
+			prepared, requeued := false, false
+			unsubscribe := store.Subscribe(func(changed Key) {
+				if changed == key {
+					requeued = true
+				}
+			})
+			defer unsubscribe()
+			answer := syncRunner(t, leases, "worker", SyncReport{
+				AdmitGrant: func(_ SyncAnswer, _ *LeaseGrant) bool {
+					prepared = true
+					if tc.pending {
+						store.AwaitDependencyGraph()
+					} else {
+						store.ReplaceDependencies(store.DependencyGraphGeneration(), map[int]DependencyFact{number: {Waiting: true}})
+					}
+					// Observe the grant's own notification after this point.
+					requeued = false
+					return true
+				},
+			})
+			if !prepared || !requeued || len(answer.Granted) != 0 {
+				t.Fatalf("prepared = %t, requeued = %t, grants = %v", prepared, requeued, answer.Granted)
+			}
+			if attempts, err := store.WorkItemAttempts(t.Context(), key.ID); err != nil || len(attempts) != 0 {
+				t.Fatalf("attempts = %v, error = %v", attempts, err)
+			}
+			store.ReplaceDependencies(store.DependencyGraphGeneration(), nil)
+			if grants := syncRunner(t, leases, "worker", SyncReport{}).Granted; len(grants) != 0 {
+				t.Fatalf("stale demand granted after graph cleared: %v", grants)
+			}
+			wantJob(t, leases, job)
+			oneGrant(t, syncRunner(t, leases, "worker", SyncReport{}))
+		})
+	}
+}
+
 func TestRepostedDemandWaitsForExpiry(t *testing.T) {
 	leases, offset := testLeases(t)
 	job := Job{Grant: Grant{WorkItem: "1", Role: "author"}, P0: true}

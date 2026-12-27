@@ -78,9 +78,11 @@ type cached[T any] struct {
 
 // Cache keeps snapshots for one repository. Returned snapshots are read-only.
 type Cache struct {
-	client       *Client
-	requeue      func(int)
-	recordTarget func(data []byte, commit string) error
+	client              *Client
+	requeue             func(int)
+	beforeResyncPublish func()
+	resynced            func()
+	recordTarget        func(data []byte, commit string) error
 
 	mu                  sync.RWMutex
 	version             uint64
@@ -88,6 +90,7 @@ type Cache struct {
 	prs                 map[int]cached[PR]
 	issueWater, prWater time.Time
 	issueFields         []issues.SingleSelectField
+	resyncedOnce        bool
 
 	resyncMu sync.Mutex
 }
@@ -100,6 +103,15 @@ func NewCache(client *Client, requeue func(int), recordTarget func(data []byte, 
 		client: client, requeue: requeue, recordTarget: recordTarget,
 		issues: make(map[int]cached[Issue]), prs: make(map[int]cached[PR]),
 	}
+}
+
+// OnResync registers callbacks for successful resyncs. beforePublish runs
+// under the cache lock and must not call back into the cache. notify runs
+// after the complete snapshot becomes readable.
+func (c *Cache) OnResync(beforePublish, notify func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.beforeResyncPublish, c.resynced = beforePublish, notify
 }
 
 func (c *Cache) invalidateIssues(numbers []int) {
@@ -222,6 +234,13 @@ func (c *Cache) OpenIssues() []Issue {
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
 	return result
+}
+
+// HasResynced reports whether a complete repository scan has been published.
+func (c *Cache) HasResynced() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.resyncedOnce
 }
 
 // IssueFields returns the last complete list of single-select fields and
@@ -391,6 +410,9 @@ func (c *Cache) resync(ctx context.Context, full bool) error {
 	// Publish a pass only once both collections have finished. Failed pages
 	// never advance the watermarks or drop entries on a partial full scan.
 	c.mu.Lock()
+	if c.beforeResyncPublish != nil {
+		c.beforeResyncPublish()
+	}
 	c.version++
 	changed := merge(c.issues, issues, full, version, c.version, nil)
 	// The full pass reads only open PRs, so it cannot account for closed
@@ -404,9 +426,14 @@ func (c *Cache) resync(ctx context.Context, full bool) error {
 	if !full || prWater.IsZero() {
 		c.prWater = prHigh
 	}
+	c.resyncedOnce = true
+	notify := c.resynced
 	c.mu.Unlock()
 	for _, n := range changed {
 		c.requeue(n)
+	}
+	if notify != nil {
+		notify()
 	}
 	return nil
 }

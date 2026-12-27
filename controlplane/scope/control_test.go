@@ -209,7 +209,7 @@ func TestScopeRetiresStrayFoundDuringWatch(t *testing.T) {
 	}
 }
 
-// Reject relying on the watch, closing a retired issue again, or reading its hold.
+// Reject relying on the watch, closing a retired issue again, or admitting it.
 func TestScopeRetiresResyncedStrayAndLeavesReopenAlone(t *testing.T) {
 	now := testNow
 	r, api := freshScope(t, &now)
@@ -226,7 +226,7 @@ func TestScopeRetiresResyncedStrayAndLeavesReopenAlone(t *testing.T) {
 	api.source.open = append(api.source.open, github.Issue{Number: 2})
 	api.source.reads, api.source.refreshed = nil, nil
 	pass(t, r)
-	if len(api.closes) != 1 || slices.Contains(api.source.reads, stray.Number) || len(api.source.refreshed) != 0 ||
+	if len(api.closes) != 1 || !slices.Contains(api.source.reads, stray.Number) || len(api.source.refreshed) != 0 ||
 		workItem(t, r.store, 2).Revision == 0 || workItem(t, r.store, stray.Number).Revision != 0 {
 		t.Fatalf("after stray reopen: closes=%v, reads=%v, refreshes=%v", api.closes, api.source.reads, api.source.refreshed)
 	}
