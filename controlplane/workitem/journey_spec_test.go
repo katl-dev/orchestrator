@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -511,6 +512,55 @@ func TestJourneySpecRequestMaintainerStop(t *testing.T) {
 	f.requireAttempts(1)
 	if f.journeyItem().Journey != nil {
 		t.Fatal("maintainer stop supplied a journey")
+	}
+}
+
+func TestJourneySpecRequestMaintainerStopRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		labelsErr error
+	}{
+		{name: "Released"},
+		{name: "LabelReadError", labelsErr: errors.New("cannot read hold labels")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, journeyLabels)
+			gh := f.setupStopHolds()
+			f.markedHead(true)
+			f.pass()
+			grant := f.grant(planner, 1)
+			f.sync(reportStop(t, grant, "maintainer", ""))
+			for range 7 {
+				f.pass()
+			}
+			f.requireStopHold(gh, stopMissing, "Grant the fixture access.")
+
+			item := f.journeyItem()
+			cfg, _, _ := f.store.Target()
+			before := f.repo.invalidations
+			gh.labels = nil
+			gh.labelsErr = tc.labelsErr
+			f.now = f.now.Add(2 * time.Minute)
+			facts, err := f.observe(t.Context(), f.key, item, cfg, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Ordinary reconciliation also polls recorded stop holds. Step the
+			// journey request alone to verify its own release handling.
+			_, err = f.requestJourneySpec(t.Context(), f.key, item, facts, cfg.Work.ReadyLabel)
+			if !errors.Is(err, tc.labelsErr) {
+				t.Fatalf("hold poll error = %v, want %v", err, tc.labelsErr)
+			}
+			if tc.labelsErr == nil {
+				if f.repo.invalidations <= before {
+					t.Fatalf("issue invalidations = %d, want more than %d after release", f.repo.invalidations, before)
+				}
+				return
+			}
+			if f.repo.invalidations != before {
+				t.Fatalf("issue invalidations = %d, want %d after a label read error", f.repo.invalidations, before)
+			}
+		})
 	}
 }
 

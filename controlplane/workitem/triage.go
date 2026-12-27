@@ -361,10 +361,7 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 	}
 	polled := func(state decisions.HoldState, next time.Duration, err error) {
 		wait = controlplane.Sooner(wait, next)
-		if err == nil && state == decisions.Released {
-			r.issues.InvalidateIssue(issue)
-			r.store.Requeue(key)
-		}
+		r.stopHoldOutcome(key, issue, state, err)
 		stepErr = errors.Join(stepErr, err)
 	}
 
@@ -388,17 +385,22 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 	return wait, stepErr
 }
 
-// keepStopHold holds a stop that a journey request answers to, without
-// polling other holds. A repeat call with the same stop finds the same hold
-// record, so it is safe across requeues and restarts.
-func (r reconciler) keepStopHold(ctx context.Context, key controlplane.Key, issue int, stop workStop, wait time.Duration, watchErr error) (time.Duration, error) {
-	state, next, err := r.decisions.Hold(ctx, stop.holdRequest(issue))
-	wait = controlplane.Sooner(wait, next)
+// A released stop hold must reach a fresh issue read on the next pass,
+// whichever path held it.
+func (r reconciler) stopHoldOutcome(key controlplane.Key, issue int, state decisions.HoldState, err error) {
 	if err == nil && state == decisions.Released {
 		r.issues.InvalidateIssue(issue)
 		r.store.Requeue(key)
 	}
-	return wait, errors.Join(watchErr, err)
+}
+
+// keepStopHold holds a stop that a journey request answers to, without
+// polling other holds. A repeat call with the same stop finds the same hold
+// record, so it is safe across requeues and restarts.
+func (r reconciler) keepStopHold(ctx context.Context, key controlplane.Key, issue int, stop workStop) (time.Duration, error) {
+	state, next, err := r.decisions.Hold(ctx, stop.holdRequest(issue))
+	r.stopHoldOutcome(key, issue, state, err)
+	return next, err
 }
 
 var maintainerReasons = map[string]string{
