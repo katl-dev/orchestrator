@@ -1027,11 +1027,7 @@ func (s *Kindling) parentCapacity(ctx context.Context, child github.Issue, paren
 	if err != nil {
 		return nil, err
 	}
-	var refs []issues.IssueRef
-	for _, member := range members {
-		refs = append(refs, s.issueRef(member))
-	}
-	settled, fits := issues.RelationCapacity(refs, s.issueRef(child))
+	settled, fits := issues.RelationCapacity(s.issueRefs(members), s.issueRef(child))
 	if settled {
 		return nil, fmt.Errorf("#%d is listed under #%d but its parent is not yet visible", child.Number, parent)
 	}
@@ -1174,6 +1170,14 @@ func (s *Kindling) checkLink(ctx context.Context, l link, prior map[int64][]gith
 
 func (s *Kindling) issueRef(i github.Issue) issues.IssueRef {
 	return issues.IssueRef{Number: i.Number, Repository: s.gh.RepositoryOf(i)}
+}
+
+func (s *Kindling) issueRefs(members []github.Issue) []issues.IssueRef {
+	refs := make([]issues.IssueRef, len(members))
+	for i, member := range members {
+		refs[i] = s.issueRef(member)
+	}
+	return refs
 }
 
 // linkCapacity counts the full relation, including closed blockers and earlier

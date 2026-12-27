@@ -327,7 +327,11 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(map[string]string{"message": message})
 	}
 	// The escaped path keeps a label's slash inside its segment.
-	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
+	route := strings.TrimPrefix(r.URL.EscapedPath(), "/")
+	const homePrefix = "repos/o/r/"
+	if len(route) >= len(homePrefix) && strings.EqualFold(route[:len(homePrefix)], homePrefix) {
+		route = route[len(homePrefix):]
+	}
 	parts := strings.Split(route, "/")
 
 	switch route {
