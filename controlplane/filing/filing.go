@@ -83,6 +83,7 @@ type Result struct {
 	Issues []int // The standing issue for each draft in order, or zero if pending.
 }
 
+// The store indexes the standing, match and create.intent_at JSON fields of a draftRecord.
 type draftRecord struct {
 	Match         int                     `json:"match,omitempty"`
 	Resembles     int                     `json:"resembles,omitempty"`

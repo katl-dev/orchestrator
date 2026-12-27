@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -32,10 +31,7 @@ type IssueWorkflows struct {
 // reconciles the App origin against the saved intent before returning the
 // original. It never posts an issue or comment.
 func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, error) {
-	if number <= 0 {
-		return IssueWorkflows{}, fmt.Errorf("invalid standing issue number %d", number)
-	}
-	keys, err := f.store.List(ctx, controlplane.Filing)
+	keys, err := f.store.FilingKeys(ctx, number)
 	if err != nil {
 		return IssueWorkflows{}, err
 	}
@@ -62,6 +58,8 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 			return IssueWorkflows{}, err
 		}
 		for draftKey, rec := range p.Drafts {
+			// Deliberate duplication: controlplane/store.go indexes this pending predicate in SQL.
+			// Share it if pending creation gains another condition.
 			if rec.Match == 0 && rec.Standing == 0 && !rec.Create.IntentAt.IsZero() {
 				pending[p.markerKey(draftKey)] = origin{pass: p, key: draftKey}
 			}
