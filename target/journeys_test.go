@@ -131,3 +131,51 @@ func TestParseBuildOutputRequiresAnExistingArtifactUnderOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestJourneyOutputsShareFraming(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "image"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user := position("u", "user", `"a"`)
+	for _, parser := range []struct {
+		name   string
+		valid  string
+		decode func([]byte) error
+	}{
+		{"build", `{"artifacts":["image"]}`, func(data []byte) error {
+			_, err := ParseBuildOutput(data, folder)
+			return err
+		}},
+		{"up", doc(user), func(data []byte) error {
+			_, err := ParseUpOutput(data)
+			return err
+		}},
+	} {
+		t.Run(parser.name, func(t *testing.T) {
+			prefix := "journeys." + parser.name + " output:"
+			for _, tt := range []struct{ name, input, want string }{
+				{"unknown field", strings.TrimSuffix(parser.valid, "}") + `,"extra":1}`, "extra"},
+				{"second document", parser.valid + " {}", "after the document"},
+				{"stray bracket", parser.valid + " ]", "after the document"},
+				{"stray brace", parser.valid + " }", "after the document"},
+				{"trailing boolean", parser.valid + " false", "after the document"},
+				{"empty input", "", "EOF"},
+				{"trailing whitespace", parser.valid + " \n\t", ""},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					err := parser.decode([]byte(tt.input))
+					if tt.want == "" {
+						if err != nil {
+							t.Fatalf("trailing whitespace rejected: %v", err)
+						}
+						return
+					}
+					if err == nil || !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), tt.want) {
+						t.Fatalf("error = %v, want prefix %q and text %q", err, prefix, tt.want)
+					}
+				})
+			}
+		})
+	}
+}
