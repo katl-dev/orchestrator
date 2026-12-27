@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
 
 var implementerTmpl = func() *roles.Template {
@@ -272,10 +273,7 @@ func followUpJSON(key, kind string, extra map[string]any) map[string]any {
 func doneJSON(t *testing.T, followUps ...map[string]any) string {
 	t.Helper()
 	followUps = append([]map[string]any{}, followUps...)
-	return marshal(t, map[string]any{
-		"status": "done", "summary": "Did it.", "commit": map[string]any{"subject": "Change the scheduler", "body": ""},
-		"risks": []string{}, "decisions": []roles.DecisionGroup{}, "follow_ups": followUps, "need": nil, "met": nil, "journey": nil, "workflow": nil,
-	})
+	return rolestest.Implementer(map[string]any{"follow_ups": followUps})
 }
 
 // An implementer result in the template's shape reaches the derived schema's
