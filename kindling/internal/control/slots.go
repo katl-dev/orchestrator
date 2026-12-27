@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 )
 
@@ -87,11 +88,6 @@ func (s *Kindling) freeSlotLocked(h *slotHolder) {
 	}
 	h.held, h.yielding, h.cancel, h.switchable = false, false, nil, false
 	s.held--
-	if !s.draining {
-		for w := range s.waiting {
-			s.queue.add(w)
-		}
-	}
 	s.grantLocked()
 }
 
@@ -147,10 +143,51 @@ func (s *Kindling) claimPrecedesLocked(n int) bool {
 	})
 }
 
-// grantLocked arbitrates admitted claims and fresh work. A queued p0 gets
-// time to reconcile before a worse claim can take its slot. Only a p0 that
-// has actually requested a slot can interrupt a holder. The queue's rank
-// comparisons acquire rankMu, so the lock order is mu, queue, rankMu.
+// contendersLocked returns the issues a free slot may be meant for: those that
+// asked for one and wait, and those whose job has just ended, whose next step
+// usually needs one.
+func (s *Kindling) contendersLocked() map[int]bool {
+	contenders := maps.Clone(s.waiting)
+	maps.Copy(contenders, s.returning)
+	return contenders
+}
+
+// mayTakeSlotLocked reports whether a free slot is meant for n: no admitted
+// claim precedes it, and fewer contenders rank ahead of it than slots are free.
+func (s *Kindling) mayTakeSlotLocked(n int, contenders map[int]bool) bool {
+	if s.claimPrecedesLocked(n) {
+		return false
+	}
+	free := s.config().Slots - s.held
+	for c := range contenders {
+		if c != n && s.before(c, n) {
+			free--
+		}
+	}
+	return free > 0
+}
+
+// offerLocked has the queue hand out next the contenders that may take a free
+// slot. Only the pass that observes an issue starts its job, so an offer is a
+// pass: a contender that still wants the slot takes it, and one that does not
+// stops contending when its pass ends, which offers the slot to the next.
+func (s *Kindling) offerLocked() {
+	if s.draining || s.switching {
+		return
+	}
+	contenders := s.contendersLocked()
+	for n := range contenders {
+		if s.mayTakeSlotLocked(n, contenders) {
+			s.queue.prefer(n)
+		}
+	}
+}
+
+// grantLocked arbitrates admitted claims and fresh work. A p0 that is queued
+// or waits for a slot gets time to reconcile before a worse claim can take
+// its slot. Only a p0 that has actually requested a slot can interrupt a
+// holder. The queue's rank comparisons acquire rankMu, so the lock order is
+// mu, queue, rankMu.
 func (s *Kindling) grantLocked() {
 	for s.held < s.config().Slots {
 		best := -1
@@ -163,10 +200,11 @@ func (s *Kindling) grantLocked() {
 			break
 		}
 		c := s.claims[best]
-		if !s.draining && s.queue.any(func(n int) bool {
+		p0Ahead := func(n int) bool {
 			return s.running[n] == nil && (s.selected == nil || s.selected[n]) &&
 				s.rank(n).priority == p0 && s.before(n, c.n)
-		}, true) {
+		}
+		if !s.draining && (s.queue.any(p0Ahead, true) || slices.ContainsFunc(slices.Collect(maps.Keys(s.waiting)), p0Ahead)) {
 			break
 		}
 		s.claims = slices.Delete(s.claims, best, best+1)
@@ -176,6 +214,7 @@ func (s *Kindling) grantLocked() {
 			s.queue.add(c.n)
 		}
 	}
+	s.offerLocked()
 
 	// Waiting jobs can collect a slot and stop at beginTurn. During a
 	// switch they must never interrupt a running child to get that slot.

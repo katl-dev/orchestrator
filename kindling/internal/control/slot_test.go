@@ -381,47 +381,266 @@ func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
 	}
 }
 
-// The queue hands an overdue issue out ahead of better-ranked ones, and polls
-// keep returning those that only wait. Reject yielding a free slot to every
-// better-ranked queued issue, which leaves slots idle beside ready work, and
-// yielding to none, which gives the slot to the worse of two that want it.
-func TestFreeSlotYieldsOnlyToBetterQueuedWorkThatMayTakeIt(t *testing.T) {
+// ask stands in for a pass over issue n that finds a job to start: it asks for
+// a slot and ends the pass. It reports whether the job started; the job holds
+// its slot until finish is closed.
+func ask(t *testing.T, s *Kindling, n int, finish <-chan struct{}) bool {
+	t.Helper()
+	o := observed{issue: github.Issue{Number: n}}
+	err := s.start(context.Background(), o, action{kind: actPlan}, "plan", func(context.Context) error {
+		<-finish
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.endPass(n, true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running[n] != nil
+}
+
+// handedOut returns the issue the queue hands out next.
+func handedOut(t *testing.T, s *Kindling) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	n, ok := s.queue.get(ctx)
+	if !ok {
+		t.Fatal("the queue handed out no issue")
+	}
+	return n
+}
+
+func (s *Kindling) queued(n int) bool {
+	return s.queue.any(func(o int) bool { return o == n }, false)
+}
+
+func (s *Kindling) jobRunning(n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running[n] != nil
+}
+
+// The queue falls behind when better-ranked issues return on every poll, and
+// a freed slot must not wait for it to reach an issue that can use the slot.
+// Reject requeuing the waiting issues by rank, which leaves the slot empty
+// until one of them is overdue; offering the slot by arrival; and waking
+// every waiting issue for a slot that one of them takes.
+func TestFreedSlotIsOfferedToTheBestWaitingIssue(t *testing.T) {
+	s := slotFixture(1)
+	// 1 and 2 only wait on their pull requests. 8 is the better of the two
+	// that wait for the slot and asks last. The holder ranks last.
+	s.setRanksLocked(map[int]rankKey{
+		1: {number: 1, started: true},
+		2: {number: 2, started: true},
+		7: {number: 7},
+		8: {number: 8, priority: p1},
+		9: {number: 9},
+	})
+	finishHolder := holdSlot(t, s, 9)
+	finish := make(chan struct{})
+	defer close(finish)
+	for _, n := range []int{7, 8} {
+		if ask(t, s, n, finish) {
+			t.Fatalf("#%d started with the only slot held", n)
+		}
+	}
+	s.queue.add(1) // as a poll does
+	s.queue.add(2)
+
+	finishHolder()
+	eventually(t, "the holder to free its slot", func() bool { return s.heldSlots() == 0 })
+
+	if n := handedOut(t, s); n != 8 {
+		t.Fatalf("the queue handed out #%d after the slot freed, want the best waiting issue #8", n)
+	}
+	if !ask(t, s, 8, finish) {
+		t.Fatal("#8 did not take the slot it was offered")
+	}
+	if s.queued(7) {
+		t.Error("#7 was queued for a slot that #8 has taken")
+	}
+}
+
+// Reject starting whichever issue is observed while a slot is free, which
+// passes over a better-ranked issue known to want the slot, and leaving the
+// passed-over issue to the queue's order afterwards, where it would wait for
+// its turn beside a free slot.
+func TestFreeSlotIsLeftToBetterRankedWaitingIssue(t *testing.T) {
+	s := slotFixture(1)
+	s.setRanksLocked(map[int]rankKey{5: {number: 5}, 6: {number: 6}, 9: {number: 9}})
+	finishHolder := holdSlot(t, s, 9)
+	finish5, finish6 := make(chan struct{}), make(chan struct{})
+	defer close(finish6)
+	if ask(t, s, 5, finish5) {
+		t.Fatal("#5 started with the only slot held")
+	}
+	finishHolder()
+	eventually(t, "the holder to free its slot", func() bool { return s.heldSlots() == 0 })
+
+	// 6 is observed before the queue hands out 5.
+	if ask(t, s, 6, finish6) {
+		t.Fatal("#6 took the slot ahead of better-ranked #5, which waits for it")
+	}
+	if n := handedOut(t, s); n != 5 {
+		t.Fatalf("the queue handed out #%d, want #5", n)
+	}
+	if !ask(t, s, 5, finish5) {
+		t.Fatal("#5 did not take the slot left to it")
+	}
+
+	// 5 gives the slot back and has no further job: the slot is 6's, without
+	// 6 having to wait for a poll or for its turn by age.
+	close(finish5)
+	eventually(t, "#5 to free its slot", func() bool { return s.heldSlots() == 0 })
+	for passes := 0; !s.jobRunning(6); passes++ {
+		if passes == 4 {
+			t.Fatal("#6 was not given the slot that #5 left")
+		}
+		if n := handedOut(t, s); n == 6 {
+			ask(t, s, 6, finish6)
+		} else {
+			s.endPass(n, false)
+		}
+	}
+}
+
+// Started work goes on to its next job in the slot it frees. Reject giving
+// the slot to an issue that is observed between the job's end and the pass
+// that finds its next step, and holding the slot for the finished issue once
+// that pass has found no job for it.
+func TestFinishedJobKeepsItsSlotUntilItsNextStepIsKnown(t *testing.T) {
 	for _, tc := range []struct {
-		last   actionKind
-		starts bool
+		name    string
+		nextJob bool
 	}{
-		{actWait, true},
-		{actNone, true},
-		{actImplement, false},
+		{"its next step is a job", true},
+		{"its next step is not a job", false},
 	} {
-		t.Run(tc.last.String(), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			s := slotFixture(1)
-			s.setRanksLocked(map[int]rankKey{1: {number: 1, started: true}, 2: {number: 2}})
-			s.setStatus(observed{issue: github.Issue{Number: 1}}, action{kind: tc.last}, nil)
-			s.queue.add(1)
+			s.setRanksLocked(map[int]rankKey{5: {number: 5, started: true}, 6: {number: 6}})
+			finishFirst := holdSlot(t, s, 5)
+			finish := make(chan struct{})
+			defer close(finish)
 
-			ran := make(chan struct{})
-			err := s.start(context.Background(), observed{issue: github.Issue{Number: 2}}, action{kind: actPlan}, "plan", func(context.Context) error {
-				close(ran)
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
+			finishFirst()
+			eventually(t, "#5 to free its slot", func() bool { return s.heldSlots() == 0 })
+			if ask(t, s, 6, finish) {
+				t.Fatal("#6 took the slot before #5's next step was known")
 			}
-			s.jobs.Wait()
+			if n := handedOut(t, s); n != 5 {
+				t.Fatalf("the queue handed out #%d, want #5", n)
+			}
 
-			started := false
-			select {
-			case <-ran:
-				started = true
-			default:
+			want := 6
+			if tc.nextJob {
+				want = 5
+				if !ask(t, s, 5, finish) {
+					t.Fatal("#5 did not get its slot back")
+				}
+			} else {
+				s.endPass(5, false)
+				if n := handedOut(t, s); n != 6 {
+					t.Fatalf("the queue handed out #%d, want #6", n)
+				}
+				ask(t, s, 6, finish)
 			}
-			if started != tc.starts {
-				t.Errorf("started = %t with better-ranked #1 queued and last at %q, want %t", started, tc.last, tc.starts)
-			}
-			if !tc.starts && !s.queue.any(func(n int) bool { return n == 2 }, false) {
-				t.Error("#2 yielded the slot and was not queued again")
+			if !s.jobRunning(want) || s.heldSlots() != 1 {
+				t.Errorf("#%d does not hold the slot", want)
 			}
 		})
+	}
+}
+
+// Polls queue better-ranked issues all the time: pull requests that wait, that
+// took a step needing no slot, or whose job is running or failed. None of
+// them has asked for a slot. Reject leaving a free slot to an issue because of
+// its rank and the last action recorded for it, which keeps slots empty beside
+// ready work for as long as such issues are queued.
+func TestQueuedIssueThatHasNotAskedHoldsNoSlotBack(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		last    actionKind
+		running bool
+	}{
+		{"waits", actWait, false},
+		{"nothing to do", actNone, false},
+		{"took a step without a slot", actQueue, false},
+		{"its job failed", actImplement, false},
+		{"its job is running", actImplement, true},
+		{"never observed", -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := slotFixture(2)
+			s.setRanksLocked(map[int]rankKey{1: {number: 1, started: true}, 2: {number: 2}})
+			switch {
+			case tc.running:
+				defer holdSlot(t, s, 1)()
+			case tc.last >= 0:
+				s.setStatus(observed{issue: github.Issue{Number: 1}}, action{kind: tc.last}, nil)
+			}
+			s.queue.add(1)
+
+			finish := make(chan struct{})
+			defer close(finish)
+			if !ask(t, s, 2, finish) {
+				t.Errorf("#2 left a free slot to queued #1, which has not asked for one")
+			}
+		})
+	}
+}
+
+// An offer is one pass. Reject offering a freed slot once, to the best waiting
+// issue alone: when that issue no longer wants it, the slot would stay empty
+// until the queue reached the next one.
+func TestDeclinedOfferPassesToTheNextWaitingIssue(t *testing.T) {
+	s := slotFixture(1)
+	s.setRanksLocked(map[int]rankKey{5: {number: 5}, 6: {number: 6}, 9: {number: 9}})
+	finishHolder := holdSlot(t, s, 9)
+	finish := make(chan struct{})
+	defer close(finish)
+	for _, n := range []int{6, 5} {
+		if ask(t, s, n, finish) {
+			t.Fatalf("#%d started with the only slot held", n)
+		}
+	}
+	s.queue.add(1) // better-ranked, and not after the slot
+	finishHolder()
+	eventually(t, "the holder to free its slot", func() bool { return s.heldSlots() == 0 })
+
+	if n := handedOut(t, s); n != 5 {
+		t.Fatalf("the queue handed out #%d, want #5", n)
+	}
+	s.endPass(5, false) // its pass found no job to start
+	if n := handedOut(t, s); n != 6 {
+		t.Fatalf("the queue handed out #%d after #5 declined the slot, want #6", n)
+	}
+	if !ask(t, s, 6, finish) {
+		t.Error("#6 did not take the slot")
+	}
+}
+
+// A draining kindling starts no job, so an issue offered a slot would stay
+// waiting and be offered it again at the end of every pass. Reject offering
+// while draining, which would keep the loop from ever running out of issues.
+func TestDrainOffersNoSlot(t *testing.T) {
+	s := slotFixture(1)
+	s.setRanksLocked(map[int]rankKey{5: {number: 5}, 9: {number: 9}})
+	finishHolder := holdSlot(t, s, 9)
+	finish := make(chan struct{})
+	defer close(finish)
+	if ask(t, s, 5, finish) {
+		t.Fatal("#5 started with the only slot held")
+	}
+
+	s.Drain()
+	finishHolder()
+	eventually(t, "the holder to free its slot", func() bool { return s.heldSlots() == 0 })
+	s.endPass(5, true) // a pass that ends during the drain
+
+	if got := s.queue.len(); got != 0 {
+		t.Errorf("%d issues queued during a drain, want none", got)
 	}
 }

@@ -55,7 +55,7 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 	}
 	close(gate)
 
-	// The main loop: take the best queued issue and ask for its job.
+	// The main loop: take the best queued issue, ask for its job and end the pass.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for {
@@ -75,6 +75,7 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 		if !skip {
 			ask(n, jobFor(n))
 		}
+		s.endPass(n, !skip)
 	}
 	return order
 }

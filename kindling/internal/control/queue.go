@@ -10,7 +10,7 @@ import (
 
 // queue is a set of issue numbers handed out best first by before: adding a
 // queued issue again does nothing. Better-ranked issues can return faster than
-// they are cleared, so rank alone would starve the rest. An issue in unseen,
+// they are cleared, so rank alone would starve the rest. An issue in first,
 // until it has been handed out once, and one queued for maxQueueWait therefore
 // go ahead of the others, best first among themselves.
 type queue struct {
@@ -18,7 +18,7 @@ type queue struct {
 	items   []int
 	current int               // dequeued issue until reconciliation finishes
 	since   map[int]time.Time // when each queued issue was added
-	unseen  map[int]bool
+	first   map[int]bool
 	ready   chan struct{}
 	before  func(a, b int) bool
 }
@@ -29,12 +29,27 @@ type queue struct {
 const maxQueueWait = 5 * time.Minute
 
 func newQueue(before func(a, b int) bool) *queue {
-	return &queue{since: map[int]time.Time{}, ready: make(chan struct{}, 1), before: before}
+	return &queue{since: map[int]time.Time{}, first: map[int]bool{}, ready: make(chan struct{}, 1), before: before}
 }
 
 func (q *queue) add(n int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.addLocked(n)
+}
+
+// prefer queues n ahead of the issues that add queued, also when n is queued
+// already. It is for an issue that a free slot may be meant for: behind a
+// queue that is falling behind, the slot would stay empty until the issue's
+// turn came.
+func (q *queue) prefer(n int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.first[n] = true
+	q.addLocked(n)
+}
+
+func (q *queue) addLocked(n int) {
 	if _, queued := q.since[n]; queued {
 		return
 	}
@@ -51,7 +66,7 @@ func (q *queue) add(n int) {
 func (q *queue) seeOnce(issues map[int]bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.unseen = maps.Clone(issues)
+	maps.Copy(q.first, issues)
 }
 
 func (q *queue) len() int {
@@ -79,7 +94,7 @@ func (q *queue) get(ctx context.Context) (int, bool) {
 		q.mu.Lock()
 		if len(q.items) > 0 {
 			now := time.Now()
-			due := func(n int) bool { return q.unseen[n] || now.Sub(q.since[n]) >= maxQueueWait }
+			due := func(n int) bool { return q.first[n] || now.Sub(q.since[n]) >= maxQueueWait }
 			best := 0
 			for i := range q.items {
 				a, b := q.items[i], q.items[best]
@@ -90,7 +105,7 @@ func (q *queue) get(ctx context.Context) (int, bool) {
 			n := q.items[best]
 			q.items = slices.Delete(q.items, best, best+1)
 			delete(q.since, n)
-			delete(q.unseen, n)
+			delete(q.first, n)
 			q.current = n
 			q.mu.Unlock()
 			return n, true

@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -44,4 +45,34 @@ func TestQueueKeepsRankWithoutStarvingTheRest(t *testing.T) {
 			t.Errorf("#9 waited %v, want little more than %v", handedOut[9], maxQueueWait)
 		}
 	})
+}
+
+// A free slot is offered through prefer. Reject a prefer that only adds, which
+// leaves the issue behind every better-ranked one; one that leaves a queued
+// issue where it was; one that hands preferred issues out by arrival; and one
+// whose preference outlives the hand-out, which would starve the rest.
+func TestPreferredIssuesGoFirstOnceAndByRank(t *testing.T) {
+	q := newQueue(func(a, b int) bool { return a < b })
+	for _, n := range []int{1, 2, 8} {
+		q.add(n)
+	}
+	q.prefer(9)
+	q.prefer(8) // queued already
+	q.prefer(8)
+
+	var order []int
+	for q.len() > 0 {
+		n, _ := q.get(context.Background())
+		order = append(order, n)
+		q.done(n)
+	}
+	if want := []int{8, 9, 1, 2}; !slices.Equal(order, want) {
+		t.Fatalf("handed out %v, want the preferred issues first and by rank: %v", order, want)
+	}
+
+	q.add(8)
+	q.add(1)
+	if n, _ := q.get(context.Background()); n != 1 {
+		t.Errorf("handed out #%d ahead of #1 after its preference was used", n)
+	}
 }

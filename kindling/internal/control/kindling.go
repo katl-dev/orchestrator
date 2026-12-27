@@ -77,6 +77,7 @@ type Kindling struct {
 	status    map[int]IssueState // the last decision per issue, for the API
 	merged    map[int]Ledger     // issues observed merged during this process
 	waiting   map[int]bool       // fresh jobs that requested a slot and are waiting
+	returning map[int]bool       // issues whose job has ended, until their next pass ends
 	selected  map[int]bool       // the last successful resync
 	holders   map[int]*slotHolder
 	held      int      // slots held by agent attempts, at most cfg.Slots
@@ -187,6 +188,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		running:       map[int]*job{},
 		status:        map[int]IssueState{},
 		waiting:       map[int]bool{},
+		returning:     map[int]bool{},
 		holders:       map[int]*slotHolder{},
 		seen:          map[int]string{},
 		loggedStalls:  map[string]string{},
