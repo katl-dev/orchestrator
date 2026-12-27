@@ -126,7 +126,14 @@ func (t *Template) Validate(result []byte, c Context) error {
 // may predate conditional properties added to the template since then, so
 // missing properties are allowed when their conditions do not hold.
 func (t *Template) ValidateStored(result []byte) error {
-	_, err := t.validateStored(result, Context{})
+	return t.ValidateStoredUnder(result, Context{})
+}
+
+// ValidateStoredUnder checks a stored result under the caller's grant context.
+// It always permits missing inactive conditional properties regardless of
+// c.AllowMissingInactive. The caller supplies only the grant facts.
+func (t *Template) ValidateStoredUnder(result []byte, c Context) error {
+	_, err := t.validateStored(result, c)
 	return err
 }
 

@@ -156,26 +156,33 @@ func TestWorkItemValidatesInvestigatorResultAgainstGrant(t *testing.T) {
 		f.pass()
 		f.deliveryState(id, measures.StateSettled, measures.OutcomeFailed)
 	})
-	t.Run("valid", func(t *testing.T) {
-		f := setupSpike(t)
-		result := spikeResult(spikeFollowUp)
-		id := f.endGrantedDelivery(controlplane.Grant{
-			Role: investigator, SpikeDependants: []controlplane.SpikeDependant{{Number: 12, Title: "Waits"}}, SpikeFiledByLoop: true,
-		}, result, controlplane.PushMoved)
-		f.pass()
-		f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
-		attempt, err := f.store.Attempt(t.Context(), id)
-		if err != nil || attempt.Settlement != measures.SettlementApplied || string(attempt.Result) != result {
-			t.Fatalf("settled attempt = %s with result %s, error %v", attempt.Settlement, attempt.Result, err)
-		}
-		if len(f.repo.prs) != 1 {
-			t.Fatalf("pull requests = %+v", f.repo.prs)
-		}
-		body := fmt.Sprintf("%s\n\nRefs #%d\n\n%s", spikeSummary, issueNumber, issues.Marker(issues.ToolPrefix, pullRequestKind, attemptKey(issueNumber, id)))
-		if pr := f.repo.prs[0]; pr.Title != spikeTitle || pr.Body != body {
-			t.Fatalf("published PR = %q / %q, want %q / %q", pr.Title, pr.Body, spikeTitle, body)
-		}
-	})
+	valid := spikeResult(spikeFollowUp)
+	for _, tc := range []struct {
+		name, result string
+	}{
+		{"valid", valid},
+		{"stored before need", strings.Replace(valid, `,"need":null`, "", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupSpike(t)
+			id := f.endGrantedDelivery(controlplane.Grant{
+				Role: investigator, SpikeDependants: []controlplane.SpikeDependant{{Number: 12, Title: "Waits"}}, SpikeFiledByLoop: true,
+			}, tc.result, controlplane.PushMoved)
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+			attempt, err := f.store.Attempt(t.Context(), id)
+			if err != nil || attempt.Settlement != measures.SettlementApplied || string(attempt.Result) != tc.result {
+				t.Fatalf("settled attempt = %s with result %s, error %v", attempt.Settlement, attempt.Result, err)
+			}
+			if f.repo.prCreates != 1 || len(f.repo.prs) != 1 {
+				t.Fatalf("pull requests = %+v after %d creates", f.repo.prs, f.repo.prCreates)
+			}
+			body := fmt.Sprintf("%s\n\nRefs #%d\n\n%s", spikeSummary, issueNumber, issues.Marker(issues.ToolPrefix, pullRequestKind, attemptKey(issueNumber, id)))
+			if pr := f.repo.prs[0]; pr.Title != spikeTitle || pr.Body != body {
+				t.Fatalf("published PR = %q / %q, want %q / %q", pr.Title, pr.Body, spikeTitle, body)
+			}
+		})
+	}
 }
 
 func TestNextRoleKeepsInvestigatorAfterFailures(t *testing.T) {
