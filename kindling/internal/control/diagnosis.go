@@ -91,9 +91,10 @@ func (l Ledger) diagnosed() bool {
 	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == outcomeDone && last.Triage != nil && last.Statement != nil && last.Triage.Action != diagnosisScope
 }
 
-// withoutSpentDiagnosis drops a final diagnosis that decided nothing or that
-// kindling could not carry out. The steps before it then derive the original
-// stop again, which is held because the diagnosis still counts as run.
+// withoutSpentDiagnosis drops a final diagnosis that reached a scope conclusion,
+// decided nothing or could not be carried out. This exposes the original stop.
+// The full ledger still counts the diagnosis and gives restricted triage the
+// scope conclusion through scopeDiagnosis.
 func (l Ledger) withoutSpentDiagnosis() Ledger {
 	end := l.lastIndex()
 	if end >= 0 && l.Attempts[end].Outcome == outcomeRefused {

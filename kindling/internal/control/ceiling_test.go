@@ -1135,6 +1135,56 @@ func TestCeilingRemainder(t *testing.T) {
 	}
 }
 
+// Reject losing the typed need to a diagnosis or earlier refusal, repeating the
+// need, and hiding the diagnosis from History while looking up the stop.
+func TestCeilingTriageBriefKeepsOriginalNeed(t *testing.T) {
+	const reason = "Two independent outcomes"
+	need := plannerSplitNeed()
+	for _, tc := range []struct {
+		name    string
+		refused bool
+	}{
+		{name: "planner stop"},
+		{name: "refused ordinary triage", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := diagnosisFixture(t,
+				`{"action":"scope","reason":"`+reason+`","affected_attempts":[]}`,
+				marshal(t, Triage{Action: triageMaintainer}),
+			)
+			f.s.config().Limits = spendLimits()
+			f.s.config().Limits.FiledDrafts = 20
+			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+			started := time.Now().Add(-3 * time.Minute)
+			attempts := []Attempt{stoppedRow(config.RolePlanner, need, withCost(6), withStarted(started))}
+			if tc.refused {
+				attempts = append(attempts,
+					triageRow(Triage{Action: triageExisting, Issue: 9}, withStarted(started.Add(time.Minute))),
+					kindlingRow(outcomeRefused, withDetail("#9 is not an open issue"), withStarted(started.Add(2*time.Minute))),
+				)
+			}
+			f.record(attempts...)
+
+			f.replanStep(actDiagnose)
+			f.replanStep(actTriage)
+			if len(h.specs) != 2 {
+				t.Fatalf("got %d model calls, want diagnosis and restricted triage", len(h.specs))
+			}
+			brief := h.specs[1].Brief
+			briefHas(t, brief, []string{"One ceiling decision", need.Summary, need.What, need.Why, "**Remains.** " + need.State}, nil)
+			if count := strings.Count(brief, "**Need.** split"); count != 1 {
+				t.Errorf("got %d split needs in the brief, want one", count)
+			}
+			_, history, found := strings.Cut(brief, "\n## History\n\n")
+			if !found {
+				t.Fatalf("restricted triage brief has no History section:\n%s", brief)
+			}
+			history, _, _ = strings.Cut(history, "\n\n")
+			briefHas(t, history, []string{"scope: " + reason}, nil)
+		})
+	}
+}
+
 // These decisions all let the source continue on its original scope or
 // abandon a PR without a validated scope transfer.
 func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
