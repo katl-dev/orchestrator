@@ -38,6 +38,23 @@ func checkOriginal(t *testing.T, f *fixture, number, from int, d Draft) {
 	}
 }
 
+// Rejects decoding a filing for an unrelated standing issue.
+func TestFilingWorkflowSkipsUnrelatedRecords(t *testing.T) {
+	f := setup(t, 0)
+	for _, row := range []struct {
+		id, data string
+	}{
+		{"1", `{"drafts":{"original":{"standing":7}}}`},
+		{"2", `{"drafts":{"unrelated":{"standing":9,"labels":"x"}}}`},
+	} {
+		key := controlplane.Key{Kind: controlplane.Filing, ID: row.id}
+		if _, err := f.store.Write(t.Context(), key, controlplane.Change{Data: []byte(row.data)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkOriginal(t, f, 7, 1, Draft{Key: "original"})
+}
+
 // Rejects marking every task, dropping area or defect labels, tying the
 // workflow to planning mode, or losing an unmarked workflow at filing.
 func TestFilingWorkflowCreatesWithConfiguredLabels(t *testing.T) {

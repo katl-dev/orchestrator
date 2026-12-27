@@ -421,6 +421,12 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 		CREATE INDEX IF NOT EXISTS events_by_resource ON events(kind, resource_id, sequence);
 		CREATE UNIQUE INDEX IF NOT EXISTS attempts_generation
 			ON attempts(json_extract(data, '$.work_item'), json_extract(data, '$.generation'));
+		CREATE TABLE IF NOT EXISTS filing_standing (
+			filing_id TEXT NOT NULL,
+			standing INTEGER NOT NULL,
+			PRIMARY KEY (standing, filing_id)
+		);
+		CREATE INDEX IF NOT EXISTS filing_standing_by_filing ON filing_standing(filing_id);
 		CREATE TABLE IF NOT EXISTS attempt_events (
 			attempt_id TEXT NOT NULL,
 			sequence INTEGER NOT NULL,
@@ -504,6 +510,14 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 	`); err != nil {
 		return err
 	}
+	// Rebuild from the current snapshots on every open, including stores
+	// whose filings were written by a binary that did not maintain the index.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM filing_standing"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, insertFilingStanding); err != nil {
+		return err
+	}
 	if identity != nil {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO store_init (id, store_id, repository, created_at) VALUES (1, ?, ?, ?)",
 			identity.StoreID, identity.Repository, identity.CreatedAt.UnixNano()); err != nil {
@@ -511,6 +525,38 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// Standing zero indexes a filing with a pending creation.
+// Deliberate duplication: filing/workflows.go tests the pending predicate in Go.
+// Share it if pending creation gains another condition.
+const insertFilingStanding = `
+	INSERT INTO filing_standing (filing_id, standing)
+	SELECT DISTINCT filing_id, standing
+	FROM (
+		SELECT filings.id AS filing_id,
+			CASE
+				WHEN draft.type <> 'object' THEN NULL
+				WHEN CAST(json_extract(draft.value, '$.standing') AS INTEGER) > 0
+					THEN CAST(json_extract(draft.value, '$.standing') AS INTEGER)
+				WHEN COALESCE(json_extract(draft.value, '$.match'), 0) = 0
+					AND COALESCE(json_extract(draft.value, '$.standing'), 0) = 0
+					AND json_extract(draft.value, '$.create.intent_at') <> '0001-01-01T00:00:00Z'
+					THEN 0
+			END AS standing
+		FROM filings
+		CROSS JOIN json_each(NULLIF(CAST(filings.data AS TEXT), ''), '$.drafts') AS draft
+	)
+	WHERE standing IS NOT NULL
+`
+
+func indexFiling(ctx context.Context, tx *sql.Tx, id string) error {
+	// Replace all entries for this snapshot so repeated indexing gives the same result.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM filing_standing WHERE filing_id = ?", id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, insertFilingStanding+" AND filing_id = ?", id)
+	return err
 }
 
 // Close releases the database after its users have stopped.
@@ -652,6 +698,11 @@ func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Ch
 			return false, err
 		}
 	}
+	if key.Kind == Filing {
+		if err := indexFiling(ctx, tx, key.ID); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
@@ -750,7 +801,11 @@ func (s *Store) notify(keys ...Key) {
 }
 
 func (s *Store) keys(ctx context.Context, kind Kind) ([]Key, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM "+string(kind))
+	return s.queryKeys(ctx, kind, "SELECT id FROM "+string(kind))
+}
+
+func (s *Store) queryKeys(ctx context.Context, kind Kind, query string, args ...any) ([]Key, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -773,6 +828,20 @@ func (s *Store) List(ctx context.Context, kind Kind) ([]Key, error) {
 		return nil, fmt.Errorf("invalid resource kind %q", kind)
 	}
 	return s.keys(ctx, kind)
+}
+
+// FilingKeys returns the keys of filings that name the standing issue or hold
+// a pending creation.
+func (s *Store) FilingKeys(ctx context.Context, standing int) ([]Key, error) {
+	if standing <= 0 {
+		return nil, fmt.Errorf("invalid standing issue number %d", standing)
+	}
+	return s.queryKeys(ctx, Filing, `
+		SELECT DISTINCT filing_id
+		FROM filing_standing
+		WHERE standing IN (0, ?)
+		ORDER BY filing_id
+	`, standing)
 }
 
 // Event records a resource phase change or an observation within a phase.

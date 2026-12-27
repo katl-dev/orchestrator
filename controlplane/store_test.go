@@ -411,6 +411,57 @@ func TestListKeysOfOneKind(t *testing.T) {
 	}
 }
 
+// Rejects treating unstarted drafts as pending, duplicating keys, retaining
+// stale entries after a rewrite, or backfilling only when the table is created.
+func TestFilingKeysTracksStandingIssuesAndPendingCreations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seter.db")
+	store := openStore(t, path)
+	ctx := t.Context()
+	a := Key{Kind: Filing, ID: "a"}
+	b := Key{Kind: Filing, ID: "b"}
+	c := Key{Kind: Filing, ID: "c"}
+	d := Key{Kind: Filing, ID: "d"}
+	for _, row := range []struct {
+		key  Key
+		data string
+	}{
+		{a, `{"drafts":{"a":{"standing":7}}}`},
+		{b, `{"drafts":{"a":{"standing":9},"b":{"create":{"intent_at":"2026-10-01T12:00:00Z"}}}}`},
+		{c, `{"drafts":{"a":{"standing":9},"b":{"create":{"intent_at":"0001-01-01T00:00:00Z"}}}}`},
+		{d, `{"drafts":{"a":{"standing":9}}}`},
+	} {
+		writeChange(t, store, row.key, Change{Data: []byte(row.data)})
+	}
+	checkKeys := func(number int, want ...Key) {
+		t.Helper()
+		got, err := store.FilingKeys(ctx, number)
+		slices.SortFunc(got, func(a, b Key) int { return strings.Compare(a.ID, b.ID) })
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("FilingKeys(%d) = %v, %v, want %v", number, got, err, want)
+		}
+	}
+	checkKeys(7, a, b)
+	checkKeys(9, b, c, d)
+	writeChange(t, store, a, Change{
+		ExpectedRevision: 1,
+		Data:             []byte(`{"drafts":{"a":{"standing":8}}}`),
+	})
+	checkKeys(7, b)
+	checkKeys(8, a, b)
+	if _, err := store.db.ExecContext(ctx, "DELETE FROM filing_standing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store = reopenStore(t, path, "o/r")
+	checkKeys(7, b)
+	checkKeys(8, a, b)
+	if _, err := store.FilingKeys(ctx, 0); err == nil {
+		t.Fatal("FilingKeys(0) succeeded")
+	}
+}
+
 // A snapshot reader or an ID-only event query cannot recover this history.
 func TestEventsReadsOnlyOneResourceInOrder(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "seter.db"))
