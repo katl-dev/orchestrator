@@ -151,14 +151,15 @@ func TestRemovalJudgesFailedAndTimedOutGroups(t *testing.T) {
 	}
 }
 
-// Rejects trusting a non-real verdict without an ordered answer and a cause,
-// retrying an expired judge, or treating a stopped judge as a queue retry.
+// Rejects accepting an otherwise valid non-real judgement for the wrong surprise,
+// accepting a non-real judgement without a cause, retrying an expired judge,
+// or treating a stopped judge as a queue retry.
 func TestRemovalJudgeDefaultsToReal(t *testing.T) {
 	for _, tc := range []struct {
 		name, result string
 		outcome      measures.Outcome
 	}{
-		{"wrong surprise", `{"judgements":[{"surprise":"2","answer":"real","reason":"regression","calls":[]}],"cause":null}`, measures.OutcomeDone},
+		{"wrong surprise", `{"judgements":[{"surprise":"2","answer":"flake","reason":"Runner outage","calls":[]}],"cause":{"title":"Restore the CI runner","body":"**Done when:** The runner accepts work."}}`, measures.OutcomeDone},
 		{"missing cause", `{"judgements":[{"surprise":"1","answer":"flake","reason":"timing","calls":[]}],"cause":null}`, measures.OutcomeDone},
 		{"stopped", `{}`, measures.OutcomeStopped},
 		{"expired", `{}`, ""},
