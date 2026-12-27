@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -289,7 +290,8 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 }
 
 // Reject repeated replacement grants, counting a replacement against the
-// ordinary allowance, or losing a successful planner's grant on restart.
+// ordinary allowance, losing a successful planner's grant on restart, or
+// holding a recovery whose fix can be installed by self-update.
 func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 	// An invalid author result earns a schema repair within the same
 	// attempt. Use a valid handover to end the replacement in one turn.
@@ -300,10 +302,12 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, role, result string
 		grant, after       actionKind
+		update             bool
 	}{
-		{"planner failed", config.RolePlanner, "{}", actPlan, actEscalate},
-		{"planner done", config.RolePlanner, planResult(t), actPlan, actImplement},
-		{"author failed", config.RoleImplementer, handover, actImplement, actEscalate},
+		{"planner failed", config.RolePlanner, "{}", actPlan, actEscalate, false},
+		{"planner done", config.RolePlanner, planResult(t), actPlan, actImplement, false},
+		{"author failed", config.RoleImplementer, handover, actImplement, actEscalate, false},
+		{"self-update", config.RolePlanner, planResult(t), actPlan, actImplement, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := diagnosisFixture(t, tc.result)
@@ -311,7 +315,10 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			f.s.config().Limits.FiledDrafts = 20
 			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 			f.s.config().Self.Sources = []string{"kindling/"}
-			f.s.config().Self.Rebuild = []string{"rebuild"}
+			f.s.config().Self.Update = tc.update
+			if !tc.update {
+				f.s.config().Self.Rebuild = []string{"rebuild"}
+			}
 			limit := f.s.config().Limits.Attempts
 			at := time.Now().Add(-time.Hour)
 			var attempts []Attempt
@@ -349,6 +356,23 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			merged := mergeCeilingFix(f, "legacy")
 			if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
 				t.Fatalf("next = %+v", next)
+			}
+			if tc.update {
+				f.replanStep(actWait)
+				assertNotHeld(t, f)
+				assertNoStatements(t, f)
+				if !f.s.awaitingBuild[7] {
+					t.Fatal("the recovery wait did not make the update due")
+				}
+				f.s.running[8] = &job{Kind: "implement"}
+				f.s.buildUpdate = func(_ context.Context, commit string) (string, error) {
+					return updateBinary(commit), nil
+				}
+				f.checkBuild()
+				f.s.jobs.Wait()
+				if got := f.s.Next(); got != updateBinary(merged) {
+					t.Fatalf("next binary = %q, want the build containing the fix while another job runs", got)
+				}
 			}
 			f.restartReplan()
 			f.s.setBuildCommit(merged)
@@ -394,6 +418,142 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			if (observed{ledger: d.Ledger}).replacesRole(tc.role) {
 				t.Fatal("replacement bypass is still available")
 			}
+		})
+	}
+}
+
+func diagnosedBuildFixture(t *testing.T) *fixture {
+	t.Helper()
+	f, _ := diagnosisFixture(t)
+	f.s.config().Limits = spendLimits()
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.config().Self.Update = true
+	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
+	at := time.Now().Add(-time.Hour)
+	f.record(
+		failedRow(config.RolePlanner, "Orchestrator fault", withStarted(at), withCost(8)),
+		Attempt{
+			Role: roleKindling, Outcome: outcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41},
+			CeilingDiagnosis: &ceilingDiagnosis{Role: config.RolePlanner, Stop: at, Affected: []time.Time{at}, Cause: "Orchestrator fault"},
+		},
+	)
+	f.add(github.Issue{Number: 41, Title: "Correct orchestrator fault"})
+	return f
+}
+
+// Reject waiting for a build when the source paths, the running build's
+// identity, or a way to obtain a corrected build is missing.
+func TestCeilingDiagnosedBuildInstallationHold(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		disable func(*Kindling)
+	}{
+		{"no sources", func(s *Kindling) { s.config().Self.Sources = nil }},
+		{"no build identity", func(s *Kindling) { s.setBuildCommit("") }},
+		{"no update or rebuild", func(s *Kindling) { s.config().Self.Update = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := diagnosedBuildFixture(t)
+			mergeCeilingFix(f, "legacy")
+			tc.disable(f.s)
+
+			f.replanStep(actEscalate)
+			assertHeld(t, f)
+			statements := f.statements()
+			if len(statements) != 1 {
+				t.Fatalf("statements = %q, want one installation hold", statements)
+			}
+			briefHas(t, statements[0], []string{
+				"Installation: ", "no running build or rebuild procedure can be identified",
+				"Install a build with an identifiable commit containing the linked fix, then release the issue.",
+			}, nil)
+		})
+	}
+}
+
+// Reject waiting for a self-update that can only build the default branch
+// when the diagnosed fix was merged to a maintenance branch.
+func TestCeilingDiagnosedFixOffDefaultBranch(t *testing.T) {
+	f := diagnosedBuildFixture(t)
+	mergeCeilingFix(f, "maintenance")
+
+	f.replanStep(actEscalate)
+	assertHeld(t, f)
+	statements := f.statements()
+	if len(statements) != 1 {
+		t.Fatalf("statements = %q, want one installation hold", statements)
+	}
+	briefHas(t, statements[0], []string{
+		"Installation: ", "the default branch does not contain the merge for #41",
+		"Bring the linked fix's merge commit into the default branch", "Then release the issue.",
+	}, nil)
+}
+
+// Reject using elapsed time since a lone failure or failed builds from
+// before the fix as evidence that the corrected build keeps failing.
+func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after []time.Duration
+		hold          bool
+	}{
+		{name: "one failure", after: []time.Duration{5 * time.Hour}},
+		{name: "failures short of the bound", after: []time.Duration{3*time.Hour + 59*time.Minute, 0}},
+		{name: "failures containing the fix", before: []time.Duration{6 * time.Hour}, after: []time.Duration{4 * time.Hour, 0}, hold: true},
+		{name: "failures before the fix", before: []time.Duration{6 * time.Hour, 5 * time.Hour}, after: []time.Duration{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := diagnosedBuildFixture(t)
+			// Self-update governs the hold even when manual steps are configured.
+			f.s.config().Self.Rebuild = []string{"rebuild"}
+			builds := 0
+			f.s.buildUpdate = func(context.Context, string) (string, error) {
+				builds++
+				return "", fmt.Errorf("start-up check %d: unknown settings", builds)
+			}
+			now := time.Now()
+			fail := func(age time.Duration) {
+				t.Helper()
+				before := len(f.s.updateFailures)
+				f.checkBuild()
+				f.s.jobs.Wait()
+				if len(f.s.updateFailures) != before+1 {
+					t.Fatal("checkBuild did not record the failed update")
+				}
+				f.s.updateFailures[before].at = now.Add(-age)
+				f.s.updateFailed = time.Now().Add(-updateRetry)
+			}
+			if len(tc.before) > 0 {
+				f.repo.commit("main", map[string]string{"kindling/before.go": "package main\n"}, "change kindling before the fix")
+				for _, age := range tc.before {
+					fail(age)
+				}
+			}
+			mergeCeilingFix(f, "legacy")
+			f.repo.commit("main", map[string]string{"kindling/later.go": "package main\n"}, "change kindling after the fix")
+			for _, age := range tc.after {
+				fail(age)
+			}
+
+			if !tc.hold {
+				if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+					t.Fatalf("next = %+v, want to wait for the build", next)
+				}
+				f.replanStep(actWait)
+				assertNotHeld(t, f)
+				assertNoStatements(t, f)
+				return
+			}
+			f.replanStep(actEscalate)
+			assertHeld(t, f)
+			statements := f.statements()
+			if len(statements) != 1 {
+				t.Fatalf("statements = %q, want one installation hold", statements)
+			}
+			briefHas(t, statements[0], []string{
+				"Installation: ", "Kindling's own update keeps failing", "start-up check 3: unknown settings",
+				"Correct the cause of the update error", "Then release the issue.",
+			}, []string{"no running build or rebuild procedure can be identified"})
 		})
 	}
 }
@@ -563,10 +723,15 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 }
 
 func mergeCeilingFix(f *fixture, mode string) string {
-	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	base := "main"
+	if mode == "maintenance" {
+		base = "maintenance"
+	}
+	merged := f.repo.commit(base, map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
 	f.edit(func(st *ghState) {
 		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 		fix := openPR(merged, false)
+		fix.Base.Ref = base
 		fix.Head.Ref, fix.State = branchName(41), "closed"
 		fix.Merged, fix.MergeCommitSHA = true, merged
 		if mode == "handmade" || mode == "unlinked" {

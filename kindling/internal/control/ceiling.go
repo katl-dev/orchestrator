@@ -220,7 +220,14 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		}
 		if o.recoveryProblem != nil {
 			hold := ceilingHold(o, o.recoveryProblem.Error())
-			if errors.Is(o.recoveryProblem, errRecoveryInstallation) {
+			switch {
+			case errors.Is(o.recoveryProblem, errRecoveryOffDefault):
+				hold.statement.Category = categoryInstallation
+				hold.statement.Do = "Bring the linked fix's merge commit into the default branch and wait until Kindling runs a build containing it. Then release the issue."
+			case errors.Is(o.recoveryProblem, errRecoveryUpdateFailed):
+				hold.statement.Category = categoryInstallation
+				hold.statement.Do = "Correct the cause of the update error and wait until Kindling runs a build containing the linked fix, or install such a build. Then release the issue."
+			case errors.Is(o.recoveryProblem, errRecoveryInstallation):
 				hold.statement.Category = categoryInstallation
 				hold.statement.Do = "Install a build with an identifiable commit containing the linked fix, then release the issue."
 			}

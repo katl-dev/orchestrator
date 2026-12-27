@@ -874,6 +874,17 @@ When the initial build or its check fails, kindling keeps running, gives the
 reason in the log and in `kindling status`, and tries again after 30 minutes.
 Stopping kindling abandons the update, including a build after the drain.
 
+An issue recovering from a diagnosed Kindling fault waits for the update.
+`kindling status` shows the wait reason, and an open pull request shows
+`Waiting for build`. Once consecutive build failures on commits containing
+the fix span four hours, Kindling raises Action needed with the latest update
+error. Correct the error and wait for Kindling to run a build containing the
+fix, or install such a build, then [release the issue](#action-needed).
+
+If the linked fix's merge commit is missing from the default branch, Kindling
+raises Action needed. Bring that commit into the default branch, wait for
+Kindling to run a build containing it, then [release the issue](#action-needed).
+
 The harness versions and role instructions come from the build, so kindling
 refuses `[harnesses.<name>].version` and `roles.<role>.instructions` in the
 configuration while `self.update` is on. A change that adds a role or removes a
@@ -909,10 +920,13 @@ and holds only the issues that need the newer build:
   a commit that changes those paths and that the build does not contain, with
   no attempt recorded on the issue since, waits before any attempt the blocker
   grants is spent. `kindling status` gives the blocker and both commits as the
-  reason. The wait writes no statement and no label, so the issue continues by
-  itself once a build that contains the commit runs. If kindling cannot
+  reason. An ordinary build wait raises no Action needed statement or hold
+  label, so the issue continues by itself once a build that contains the
+  commit runs. A diagnosed recovery can raise Action needed if Kindling has
+  no way to get the fix or its self-update keeps failing. If kindling cannot
   establish its build commit, it logs a warning once and shows it in
-  `kindling status`. The rebuild rule is off while the identity is unresolved.
+  `kindling status`. The ordinary rebuild rule is off while the identity is
+  unresolved.
 
 The paths the binary is built from are `kindling/` and shared packages it
 imports (`agent/`, `issues/`, `internal/filelock/`), with `go.mod`, `go.sum` and

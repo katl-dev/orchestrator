@@ -233,6 +233,39 @@ func TestFailedUpdateKeepsRunning(t *testing.T) {
 	}
 }
 
+// Reject keeping a run of failures after a successful build whose switch
+// was deferred because a job started during the build.
+func TestSuccessfulUpdateClearsFailuresBeforeSwitch(t *testing.T) {
+	var f *fixture
+	fail := true
+	f, _, built := updateFixture(t, func(context.Context, string) error {
+		if fail {
+			return errors.New("start-up check: unknown settings")
+		}
+		f.s.mu.Lock()
+		f.s.running[8] = &job{Kind: "implement"}
+		f.s.mu.Unlock()
+		return nil
+	})
+
+	f.checkBuild()
+	f.s.jobs.Wait()
+	if got := len(f.s.updateFailures); got != 1 {
+		t.Fatalf("failures = %d, want one", got)
+	}
+
+	fail = false
+	f.s.updateFailed = time.Now().Add(-updateRetry)
+	f.checkBuild()
+	f.s.jobs.Wait()
+	if len(*built) != 2 || f.s.Next() != "" || f.s.snapshot().Draining {
+		t.Fatal("the successful build should defer the switch")
+	}
+	if got := len(f.s.updateFailures); got != 0 {
+		t.Errorf("failures = %d after a successful build, want none", got)
+	}
+}
+
 // Reject rebuilding for an unrelated merge, switching to a failed build,
 // and building repeatedly when another merge lands during the second build.
 func TestRebuildAfterDrain(t *testing.T) {

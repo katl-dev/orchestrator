@@ -92,15 +92,16 @@ type Kindling struct {
 	behindLogged string     // default-branch head last warned about
 
 	// The switch to a newer build, guarded by mu.
-	behindSince   time.Time    // first observation of source changes this build lacks
-	awaitingBuild map[int]bool // issues whose next step needs a newer build
-	updating      bool         // a build is in progress
-	updateFailed  time.Time
-	updateError   string
-	next          string // the binary to run after the drain
-	nextCommit    string // the commit that produced next
-	stopped       bool   // the operator asked kindling to exit
-	buildUpdate   func(ctx context.Context, commit string) (string, error)
+	behindSince    time.Time    // first observation of source changes this build lacks
+	awaitingBuild  map[int]bool // issues whose next step needs a newer build
+	updating       bool         // a build is in progress
+	updateFailed   time.Time
+	updateError    string
+	updateFailures []updateFailure // failed builds since the last success
+	next           string          // the binary to run after the drain
+	nextCommit     string          // the commit that produced next
+	stopped        bool            // the operator asked kindling to exit
+	buildUpdate    func(ctx context.Context, commit string) (string, error)
 
 	// listed is each ready issue's fingerprint as the last resync read it, and
 	// seen its fingerprint when it was last reconciled without error. swept is

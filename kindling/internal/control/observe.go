@@ -455,6 +455,8 @@ func (o *observed) selectReview() {
 var (
 	errUnverifiedFix        = errors.New("cannot verify the diagnosed Kindling fix in the running build")
 	errRecoveryInstallation = fmt.Errorf("%w: no running build or rebuild procedure can be identified", errUnverifiedFix)
+	errRecoveryOffDefault   = fmt.Errorf("%w: the default branch does not contain the merge", errUnverifiedFix)
+	errRecoveryUpdateFailed = fmt.Errorf("%w: Kindling's own update keeps failing", errUnverifiedFix)
 )
 
 func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed, error) {
@@ -538,8 +540,26 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 				return nil, err
 			}
 			if !contains {
-				if strict && len(self.Rebuild) == 0 {
-					return nil, errRecoveryInstallation
+				if strict {
+					switch {
+					case self.Update:
+						onDefault, err := s.ws.contains(ctx, s.ws.mirror(), s.defaultRef(), merged)
+						if err != nil {
+							return nil, err
+						}
+						if !onDefault {
+							return nil, fmt.Errorf("%w for #%d", errRecoveryOffDefault, blocker)
+						}
+						message, err := s.recoveryUpdateError(ctx, merged)
+						if err != nil {
+							return nil, err
+						}
+						if message != "" {
+							return nil, fmt.Errorf("%w: %s", errRecoveryUpdateFailed, message)
+						}
+					case len(self.Rebuild) == 0:
+						return nil, errRecoveryInstallation
+					}
 				}
 				return &rebuildNeed{blocker: blocker, merged: merged, built: built}, nil
 			}
