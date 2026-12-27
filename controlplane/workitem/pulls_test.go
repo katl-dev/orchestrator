@@ -158,8 +158,8 @@ func TestWorkItemSettlesDeliveryWithHeldPush(t *testing.T) {
 // of publishing its checked push.
 func TestWorkItemPublishesHistoricalDelivery(t *testing.T) {
 	f := setup(t)
-	result := strings.Replace(implementerResult(deliverySummary, deliveryRisk), `,"met":null`, "", 1)
-	id := f.endDelivery(implementer, result, controlplane.PushMoved)
+	const body = `{"status":"done","summary":"Reuse the registry parser.","commit":{"subject":"Fix the parser","body":"Explain the parser fix."},"risks":["Registry inputs may differ."],"decisions":[],"follow_ups":[],"need":null,"workflow":null,"journey":null}`
+	id := f.endDelivery(implementer, body, controlplane.PushMoved)
 	f.pass()
 	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
 	if f.repo.prCreates != 1 || len(f.repo.prs) != 1 {
