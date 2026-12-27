@@ -397,12 +397,18 @@ func TestLeaseChecksDependenciesAtGrant(t *testing.T) {
 		pending bool
 	}{{"open blocker", false}, {"pending graph", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			leases, _ := testLeases(t)
+			leases, offset := testLeases(t)
 			store := leases.store
 			const number = 17
 			key := IssueKey(number)
-			job := Job{Grant: Grant{WorkItem: key.ID, Role: "author"}}
+			job := Job{
+				Grant:  Grant{WorkItem: key.ID, Role: "author", WritesBranch: true, Branch: "wi-17"},
+				Resume: "session", Holder: "offline", ResumeBrief: "resume",
+			}
 			wantJob(t, leases, job)
+			cfg, _, _ := store.Target()
+			sessionWait := cfg.Work.SessionWait.Other.Duration
+			*offset = sessionWait
 			prepared, requeued := false, false
 			unsubscribe := store.Subscribe(func(changed Key) {
 				if changed == key {
@@ -434,7 +440,15 @@ func TestLeaseChecksDependenciesAtGrant(t *testing.T) {
 				t.Fatalf("stale demand granted after graph cleared: %v", grants)
 			}
 			wantJob(t, leases, job)
-			oneGrant(t, syncRunner(t, leases, "worker", SyncReport{}))
+			if !tc.pending {
+				if grants := syncRunner(t, leases, "worker", SyncReport{}).Granted; len(grants) != 0 {
+					t.Fatalf("confirmed blocker did not clear the old session wait: %v", grants)
+				}
+				*offset += sessionWait
+			}
+			if grant := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{})); grant.Resume != "" {
+				t.Fatalf("fallback grant resumed the offline runner's session: %+v", grant)
+			}
 		})
 	}
 }

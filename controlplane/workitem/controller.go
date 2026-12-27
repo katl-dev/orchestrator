@@ -250,8 +250,8 @@ func readyHead(f Facts) (int, string) {
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
 	f := Facts{
 		Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds, headRisk: item.HeadRisk,
-		DependencyWaiting: r.store.DependencyWaiting(item.Issue),
 	}
+	f.DependencyWaiting, f.dependencyPendingOnly = r.store.DependencyWait(item.Issue)
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err
@@ -533,7 +533,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if !attemptBusy {
 		role = nextRole(phase, f)
 	}
-	if role == "" {
+	if phase == WaitBlockers && f.dependencyPendingOnly && !f.SplitBlocked {
+		r.leases.PauseDemand(key.ID)
+	} else if role == "" {
 		r.leases.Withdraw(key.ID)
 	}
 	if rule != fixRule || role == "" {

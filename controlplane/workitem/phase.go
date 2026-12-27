@@ -93,6 +93,7 @@ type Facts struct {
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	DependencyWaiting                          bool
+	dependencyPendingOnly                      bool
 	Replan                                     Replan
 	Queued                                     bool
 	Removal                                    Removal

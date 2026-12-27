@@ -46,13 +46,21 @@ func (s *Store) DependencyGraphPending() bool {
 
 // DependencyWaiting reads the pending flag and blocker fact together.
 func (s *Store) DependencyWaiting(number int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.dependencyWaitingLocked(number)
+	waiting, _ := s.DependencyWait(number)
+	return waiting
 }
 
-func (s *Store) dependencyWaitingLocked(number int) bool {
-	return s.dependencyPending || s.dependencies[number].Waiting
+// DependencyWait also reports whether the wait comes solely from the pending
+// resync, with no blocker in the last complete graph.
+func (s *Store) DependencyWait(number int) (waiting, pendingOnly bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dependencyWaitLocked(number)
+}
+
+func (s *Store) dependencyWaitLocked(number int) (waiting, pendingOnly bool) {
+	blocked := s.dependencies[number].Waiting
+	return blocked || s.dependencyPending, !blocked && s.dependencyPending
 }
 
 // ReplaceDependencies publishes a complete read-only graph if its resync is

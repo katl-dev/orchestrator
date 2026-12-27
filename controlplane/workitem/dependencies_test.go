@@ -468,3 +468,51 @@ func TestDependencyWaitAfterTerminalPR(t *testing.T) {
 		})
 	}
 }
+
+// Reject resetting a fix's session deadline when either controller encounters
+// pending resyncs that complete without finding a blocker.
+func TestDependencyResyncPreservesFixSessionWait(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	ctx := t.Context()
+	author, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		WorkItem: f.key.ID, Role: implementer, Profile: "fixture/write/medium", Runner: "offline",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, applied, err := f.store.EndAttempt(ctx, author.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Session: "old-session"}); err != nil || !applied {
+		t.Fatalf("end author: %t, %v", applied, err)
+	}
+	if _, err := f.store.SettleApplied(ctx, author.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "failure"}}
+	f.pass()
+	f.phase(ToFix)
+	f.noGrant()
+
+	cfg, _, _ := f.store.Target()
+	deadline := f.now.Add(cfg.Work.SessionWait.Other.Duration)
+	for pass := 0; f.now.Before(deadline); pass++ {
+		f.now = f.now.Add(time.Minute)
+		f.store.AwaitDependencyGraph()
+		if pass%2 == 0 {
+			f.pass()
+			f.phase(WaitBlockers)
+		} else {
+			f.noGrant()
+		}
+		f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), nil)
+		// Even after the deadline, the suspended job needs a fresh Want.
+		f.noGrant()
+		f.pass()
+		f.phase(ToFix)
+		if f.now.Before(deadline) {
+			f.noGrant()
+		}
+	}
+	if grant := f.grant(implementer, 2); grant.Resume != "" {
+		t.Fatalf("fallback grant included the offline runner's session: %+v", grant)
+	}
+}
