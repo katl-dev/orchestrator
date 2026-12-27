@@ -3,6 +3,7 @@ package target
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,13 +35,8 @@ func ParseBuildOutput(data []byte, folder string) ([]string, error) {
 	var wire struct {
 		Artifacts []*string `json:"artifacts"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&wire); err != nil {
+	if err := decodeDocument(data, &wire); err != nil {
 		return nil, fmt.Errorf("journeys.build output: %w", err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, fmt.Errorf("journeys.build output: unexpected data after the document")
 	}
 	if wire.Artifacts == nil {
 		return nil, fmt.Errorf("journeys.build output: artifacts must be an array")
@@ -119,13 +115,8 @@ func (in UpInput) Validate() error {
 // ParseUpOutput decodes and validates the document journeys.up prints.
 func ParseUpOutput(data []byte) (UpOutput, error) {
 	var wire upOutputWire
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&wire); err != nil {
+	if err := decodeDocument(data, &wire); err != nil {
 		return UpOutput{}, fmt.Errorf("journeys.up output: %w", err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return UpOutput{}, fmt.Errorf("journeys.up output: unexpected data after the document")
 	}
 	out, err := wire.convert()
 	if err != nil {
@@ -135,6 +126,18 @@ func ParseUpOutput(data []byte) (UpOutput, error) {
 		return UpOutput{}, fmt.Errorf("journeys.up output: %w", err)
 	}
 	return out, nil
+}
+
+func decodeDocument(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after the document")
+	}
+	return nil
 }
 
 // The wire types decode strings as pointers so that a null element is told
