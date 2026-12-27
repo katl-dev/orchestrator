@@ -116,14 +116,19 @@ func TestRunFake(t *testing.T) {
 			}
 		})
 	}
-	t.Run("cosmetic edit repair", func(t *testing.T) {
-		testCosmeticEditRepair(t, bin)
-	})
+	for _, role := range []string{"reviewer", "risky-change-reviewer"} {
+		t.Run(role+" cosmetic edit repair", func(t *testing.T) {
+			testCosmeticEditRepair(t, bin, role)
+		})
+	}
 }
 
-// A reviewer result must go through repair if its quote differs from the
-// head, its location escapes the checkout or its insertion has no anchor.
-func testCosmeticEditRepair(t *testing.T, bin string) {
+// Without head validation, a bad location or quote would pass on the first turn.
+func testCosmeticEditRepair(t *testing.T, bin, role string) {
+	tmpl, err := roles.Load(role)
+	if err != nil {
+		t.Fatal(err)
+	}
 	parent := t.TempDir()
 	head := filepath.Join(parent, "head")
 	if err := os.Mkdir(head, 0o700); err != nil {
@@ -140,20 +145,22 @@ func testCosmeticEditRepair(t *testing.T, bin string) {
 	const validEdit = `"edit":[{"at":{"path":"main.go","line":2},"text":"return n"`
 	const resume = agent.Session("repair")
 	for _, tc := range []struct {
-		name, badEdit string
+		name, original, replacement string
 	}{
-		{"wrong quote", strings.Replace(validEdit, `"return n"`, `"return m"`, 1)},
-		{"traversal", strings.Replace(validEdit, "main.go", "../outside.go", 1)},
-		{"escaping symlink", strings.Replace(validEdit, "main.go", "escape.go", 1)},
-		{"insertion past trailing newline", `"edit":[{"at":{"path":"main.go","line":3},"text":null`},
+		{"wrong quote", validEdit, strings.Replace(validEdit, `"return n"`, `"return m"`, 1)},
+		{"traversal", validEdit, strings.Replace(validEdit, "main.go", "../outside.go", 1)},
+		{"escaping symlink", validEdit, strings.Replace(validEdit, "main.go", "escape.go", 1)},
+		{"insertion past trailing newline", validEdit, `"edit":[{"at":{"path":"main.go","line":3},"text":null`},
+		{"missing finding file", `"path":"main.go"`, `"path":"missing.go"`},
+		{"finding line past the end", `"line":2`, `"line":3`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			invalid := strings.Replace(valid, validEdit, tc.badEdit, 1)
+			invalid := strings.Replace(valid, tc.original, tc.replacement, 1)
 			fresh := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":%q}\n", invalid, resume)
 			repaired := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\"}\n", valid)
 			report, err := standalone.Run(t.Context(), standalone.Attempt{
 				Harness: fake.New(bin, fresh).WithResume(resume, repaired), ModelID: "model",
-				Template: reviewer(t), Dir: head, LaunchDir: t.TempDir(), Runtime: 5 * time.Second,
+				Template: tmpl, Dir: head, LaunchDir: t.TempDir(), Runtime: 5 * time.Second,
 			})
 			if err != nil {
 				t.Fatal(err)
