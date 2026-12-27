@@ -176,15 +176,22 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 	return kind.prepare(r, ctx, lease, rebased)
 }
 
+func validateEnvironmentPaths(lease *apiv1.Lease) error {
+	for _, path := range lease.GetEnvironment().GetPaths() {
+		if _, err := sandbox.DevicePresent(path); err != nil {
+			return fmt.Errorf("configuration error: environment.paths: %w", err)
+		}
+	}
+	return nil
+}
+
 func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ string) prepareOutcome {
 	p, err := r.prepareRole(lease)
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
-	for _, path := range lease.GetEnvironment().GetPaths() {
-		if _, err := sandbox.DevicePresent(path); err != nil {
-			return prepareOutcome{err: fmt.Errorf("configuration error: environment.paths: %w", err)}
-		}
+	if err := validateEnvironmentPaths(lease); err != nil {
+		return prepareOutcome{err: err}
 	}
 	if err := apitransport.ValidateLeaseFiles(lease.GetFiles()); err != nil {
 		return prepareOutcome{err: err}

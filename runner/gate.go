@@ -29,6 +29,9 @@ func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease, _ string) 
 	if timeout <= 0 {
 		return prepareOutcome{err: errors.New("the lease carries no command timeout")}
 	}
+	if err := validateEnvironmentPaths(lease); err != nil {
+		return prepareOutcome{err: err}
+	}
 	setup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := r.layout.ensureMirror(setup, r.cfg.Remote); err != nil {

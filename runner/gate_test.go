@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -386,6 +387,62 @@ func TestHeadGateClassifiesErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Reject accepting unused device paths or reporting the refusal as a gate result.
+func TestHeadGateRefusesInvalidDeviceObjects(t *testing.T) {
+	dir, err := os.MkdirTemp("/dev/shm", "seter-device-")
+	if err != nil {
+		t.Skipf("no writable /dev/shm: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "socket")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	file := filepath.Join(dir, "file")
+	writeTestFile(t, file, "")
+
+	for _, device := range []struct{ name, path string }{
+		{"socket", socket},
+		{"directory", dir},
+		{"file", file},
+	} {
+		for _, host := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/host=%t", device.name, host), func(t *testing.T) {
+				sys := startLeaseSystem(t)
+				head := testRepo(t).main
+				script := gateEvidenceScript + `printf '{"status":"pass","summary":"ran"}'`
+				cfg := strings.Replace(string(gateTarget(script, host, `[]`, "5s")),
+					`paths = ["/dev/null"]`, fmt.Sprintf("paths = [%q]", device.path), 1)
+				if err := sys.store.RecordTarget([]byte(cfg), head); err != nil {
+					t.Fatal(err)
+				}
+				wantGate(t, sys, head)
+				r := testRunner(t, gateRunnerConfig(t, sys))
+				syncOnce(t, r)
+				id := onlyReport(t, r).GetAttemptId()
+				waitForAttempts(t, r)
+				uploadOnce(t, r)
+				syncOnce(t, r)
+				record := sys.check(t, id, measures.StateEnded)
+				results := gateResults(t, sys)
+				if record.Outcome != measures.OutcomeFailed || len(results) != 0 || r.hold != nil {
+					t.Errorf("invalid device ended as %q, gate results = %+v, hold = %v", record.Outcome, results, r.hold)
+				}
+				log, err := os.ReadFile(r.layout.reports("1", id).log)
+				if err != nil || !strings.Contains(string(log), "configuration error: environment.paths") {
+					t.Errorf("invalid device diagnostic = %q (%v)", log, err)
+				}
+				marker := filepath.Join(r.layout.reportsDir("1", id), "evidence", "input")
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Errorf("gate evidence marker should be absent, stat error = %v", err)
+				}
+			})
+		}
 	}
 }
 
