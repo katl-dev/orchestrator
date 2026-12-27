@@ -28,8 +28,8 @@ func (r reconciler) recoverJourneySpec(ctx context.Context, key controlplane.Key
 			continue
 		}
 		var result struct {
-			Status  string             `json:"status"`
-			Journey *roles.JourneySpec `json:"journey"`
+			Status string `json:"status"`
+			roles.JourneyResult
 		}
 		if err := json.Unmarshal(attempt.Result, &result); err != nil || result.Journey == nil {
 			continue
@@ -171,8 +171,8 @@ func (r reconciler) settleJourneySpec(ctx context.Context, key controlplane.Key,
 		return err
 	}
 	var result struct {
-		Status  string             `json:"status"`
-		Journey *roles.JourneySpec `json:"journey"`
+		Status string `json:"status"`
+		roles.JourneyResult
 	}
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return err

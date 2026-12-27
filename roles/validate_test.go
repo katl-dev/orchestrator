@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -118,12 +119,17 @@ func TestValidatePlannerRisk(t *testing.T) {
 
 const fullJourney = `{"goal":"Recover a worker","nodes":"2","config":"A running cluster","before":"A worker is ready","steps":["Power off a worker","Start it again"],"expect":["The worker returns to Ready"],"try":["Repeat the status check","Reboot the worker"],"mode":"full"}`
 
+const (
+	plannerJourneyResult     = `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":%s}`
+	implementerJourneyResult = `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":%s}`
+)
+
 // Shape checks alone accept decimal Lines outside the lease's range, blank
 // text and a full spec with no actions. Both roles must reject those results.
 func TestValidateSharedJourney(t *testing.T) {
 	for _, role := range []struct{ name, result string }{
-		{"planner", `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":%s}`},
-		{"implementer", `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":%s}`},
+		{"planner", plannerJourneyResult},
+		{"implementer", implementerJourneyResult},
 	} {
 		t.Run(role.name, func(t *testing.T) {
 			template := loadRole(t, role.name)
@@ -187,6 +193,33 @@ func TestValidateSharedJourney(t *testing.T) {
 				incomplete := maps.Clone(spec)
 				delete(incomplete, name)
 				assertProblems(t, template.Validate(result(string(schemaJSON(incomplete))), Context{}), "journey."+name)
+			}
+		})
+	}
+}
+
+// A projection with the wrong JSON key silently drops a validated journey.
+func TestJourneyResultDecodesValidatedResults(t *testing.T) {
+	for _, tc := range []struct{ name, role, result, journey string }{
+		{"planner", "planner", plannerJourneyResult, fullJourney},
+		{"implementer", "implementer", implementerJourneyResult, fullJourney},
+		{"null journey", "planner", plannerJourneyResult, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, tc.result, tc.journey)
+			if err := loadRole(t, tc.role).Validate(body, Context{}); err != nil {
+				t.Fatal(err)
+			}
+			var result JourneyResult
+			if err := json.Unmarshal(body, &result); err != nil {
+				t.Fatal(err)
+			}
+			var want *JourneySpec
+			if err := json.Unmarshal([]byte(tc.journey), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(result.Journey, want) {
+				t.Errorf("decoded journey = %+v, want %+v", result.Journey, want)
 			}
 		})
 	}

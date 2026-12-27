@@ -121,9 +121,7 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 	if err != nil {
 		return false, 0, err
 	}
-	var result struct {
-		Journey *roles.JourneySpec `json:"journey"`
-	}
+	var result roles.JourneyResult
 	// deliveryMessage has validated the result and the passing push has
 	// been published. The generation checkpoint makes a replay harmless.
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {

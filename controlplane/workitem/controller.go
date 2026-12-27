@@ -727,9 +727,9 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 		return Plan{}, err
 	}
 	var result struct {
-		Status  string             `json:"status"`
-		Risk    []PlanRisk         `json:"risk"`
-		Journey *roles.JourneySpec `json:"journey"`
+		Status string     `json:"status"`
+		Risk   []PlanRisk `json:"risk"`
+		roles.JourneyResult
 	}
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return Plan{}, err
