@@ -262,6 +262,54 @@ func TestJourneySpecRecoversAcceptedDeliveries(t *testing.T) {
 	}
 }
 
+// Reject repeated PR reads after closure without a merge, including when an
+// older closed record needs one live pass to record that no merge exists.
+func TestClosedMarkedItemStopsPollingWithoutMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing bool
+		legacy  bool
+	}{
+		{name: "closed PR"},
+		{name: "missing PR", missing: true},
+		{name: "legacy without configured labels", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, journeyLabels)
+			f.markedHead(false)
+			f.repo.prs[0].State = "CLOSED"
+			f.repo.state = "CLOSED"
+			f.repo.liveLabels = map[string]github.Attribution{"workflow": {}}
+			f.repo.hideBranchPRs = tc.missing
+			f.pass()
+			row, item := f.phase(Done)
+			if !item.ClosedObserved || !item.JourneyRequired || item.Journey != nil {
+				t.Fatalf("expected a closed marked item without a spec, got %+v", item)
+			}
+			wantReads := 0
+			if tc.legacy {
+				item.ClosedMergedPR = nil
+				if err := f.saveItemProgress(t.Context(), f.key, &row, item); err != nil {
+					t.Fatal(err)
+				}
+				// The recorded mark survives removing the label configuration.
+				if err := f.store.RecordTarget([]byte(fixtureTarget), deliveryHead); err != nil {
+					t.Fatal(err)
+				}
+				f.repo.hideBranchPRs = true
+				wantReads = 1
+			}
+			f.repo.prReads = 0
+			f.pass()
+			f.pass()
+			if f.repo.prReads != wantReads {
+				t.Fatalf("live PR reads after closure = %d, want %d", f.repo.prReads, wantReads)
+			}
+			f.noGrant()
+		})
+	}
+}
+
 // A PR can establish a new requirement after closure has already been
 // checkpointed, even if the closed issue's cached snapshot was evicted.
 func TestJourneySpecRequestAfterLateMergedPRMark(t *testing.T) {
@@ -296,8 +344,12 @@ func TestJourneySpecRequestAfterLateMergedPRMark(t *testing.T) {
 			if grant.StartHead != deliveryHead {
 				t.Fatalf("late mark request head = %q", grant.StartHead)
 			}
+			prReads := f.repo.prReads
 			reportJourney(f, grant)
 			f.pass()
+			if f.repo.prReads <= prReads {
+				t.Fatal("stopped reading the merged PR while its spec was outstanding")
+			}
 			f.requireJourney(1, deliveredJourney)
 			if f.repo.state != "CLOSED" || f.repo.closes != 0 {
 				t.Fatalf("late mark changed issue closure: %s, %d closes", f.repo.state, f.repo.closes)
@@ -364,7 +416,11 @@ func TestJourneySpecRequest(t *testing.T) {
 				t.Fatalf("missing request: %+v", item.JourneyRequest)
 			}
 			restartPlanController(f)
+			prReads := f.repo.prReads
 			f.pass()
+			if merged && f.repo.prReads <= prReads {
+				t.Fatal("stopped reading the merged PR while its spec was outstanding")
+			}
 			after, _ := f.phase(phase)
 			if before.Revision != after.Revision {
 				t.Fatal("repeat created a new request")

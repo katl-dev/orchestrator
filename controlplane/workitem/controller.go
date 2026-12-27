@@ -243,7 +243,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	f.Attempts = attempts
 
-	if item.ClosedObserved && !liveIssue && (!item.JourneyRequired || item.Journey != nil) {
+	if item.ClosedObserved && !liveIssue && !item.journeyOutstandingAtClose() {
 		// After confirming closure, rely on the repository resync or an issue
 		// webhook to surface a reopen. A cold cache or an evicted closed issue
 		// needs no individual lookup. Attempts still need settlement.
@@ -489,7 +489,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	newlyClosed := closedObserved && !item.ClosedObserved
 	if !closedObserved {
 		item.ClosedMergedPR = nil
-	} else if newlyClosed || f.PR != nil || item.ClosedMergedPR == nil && len(cfg.Labels.UserFacing) != 0 {
+	} else if newlyClosed || f.PR != nil || item.ClosedMergedPR == nil && (item.JourneyRequired || len(cfg.Labels.UserFacing) != 0) {
 		number := 0
 		if f.PR != nil && f.PR.Merged {
 			number = f.PR.Number
