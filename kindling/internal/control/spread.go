@@ -474,14 +474,18 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 	return h, nil
 }
 
-// spreadRevisions walks the deliveries back in ledger order. A checked
-// implementer delivery has no From, so its predecessor is the previous
-// delivery. A restore returns to the head's original delivery record.
+// spreadRevisions walks the deliveries back in ledger order. A rewrite
+// names its source head. An unrecorded head or a delivery without From
+// follows the previous delivery.
 func spreadRevisions(attempts []Attempt, from, head string) []string {
 	revisions := []string{head}
-	previousDelivery := !slices.ContainsFunc(attempts, func(a Attempt) bool {
-		return a.Head == head && spreadDelivery(a)
-	})
+	deliveries := map[string]int{}
+	for _, a := range attempts {
+		if spreadDelivery(a) {
+			deliveries[a.Head]++
+		}
+	}
+	seekDelivery := deliveries[head] == 0
 	for _, a := range slices.Backward(attempts) {
 		if head == from {
 			break
@@ -489,17 +493,19 @@ func spreadRevisions(attempts []Attempt, from, head string) []string {
 		if !spreadDelivery(a) {
 			continue
 		}
-		if previousDelivery && a.Head != head {
+		deliveries[a.Head]--
+		if seekDelivery && a.Head != head {
 			head = a.Head
 			revisions = append(revisions, head)
 		}
 		if a.Head != head || head == from {
 			continue
 		}
-		previousDelivery = !a.rewrote() || a.From == a.Head
-		if !previousDelivery {
+		seekDelivery = !a.rewrote() || a.From == a.Head
+		if !seekDelivery {
 			head = a.From
 			revisions = append(revisions, head)
+			seekDelivery = deliveries[head] == 0
 		}
 	}
 	slices.Reverse(revisions)
@@ -530,7 +536,7 @@ func (m *spreadMeasurement) carry(ctx context.Context, byHead map[string][]sprea
 		return carried, nil
 	}
 	var previous spread.Head
-	for _, revision := range spreadRevisions(m.o.ledger.Attempts, first, current) {
+	for step, revision := range spreadRevisions(m.o.ledger.Attempts, first, current) {
 		head, err := m.measure(ctx, revision)
 		if err != nil {
 			return nil, err
@@ -560,6 +566,11 @@ func (m *spreadMeasurement) carry(ctx context.Context, byHead map[string][]sprea
 		for _, judgment := range byHead[revision] {
 			carried[judgment] = judgment.id
 		}
+		for _, id := range m.nitSettled(head) {
+			// Negative indexes distinguish implicit nit exclusions from
+			// recorded judgments, whose keys can select a filing.
+			carried[spreadJudgment{-1 - step, id}] = id
+		}
 		previous = head
 	}
 	return carried, nil
@@ -569,6 +580,21 @@ func spreadIDs(head spread.Head) map[string]bool {
 	ids := make(map[string]bool, len(head.Identities))
 	for _, identity := range head.Identities {
 		ids[identity.ID] = true
+	}
+	return ids
+}
+
+// A nit delivery settles the author identities it leaves on its head
+// without creating a judgment or a filing.
+func (m *spreadMeasurement) nitSettled(head spread.Head) []string {
+	if !m.accounts || m.o.ledger.nitDelivery(head.Revision) == nil {
+		return nil
+	}
+	var ids []string
+	for _, identity := range head.Identities {
+		if identity.Kind == spread.AuthorDecision {
+			ids = append(ids, identity.ID)
+		}
 	}
 	return ids
 }
@@ -592,10 +618,10 @@ func (m *spreadMeasurement) pending(ctx context.Context, head spread.Head) (spre
 			}
 		}
 	}
-	nits := m.o.ledger.nitDelivery(head.Revision) != nil
-	head.Candidates = slices.DeleteFunc(slices.Clone(head.Candidates), func(c spread.Candidate) bool {
-		return settled[c.ID] || nits && c.Kind == spread.AuthorDecision
-	})
+	for _, id := range m.nitSettled(head) {
+		settled[id] = true
+	}
+	head.Candidates = slices.DeleteFunc(slices.Clone(head.Candidates), func(c spread.Candidate) bool { return settled[c.ID] })
 	if len(head.Candidates) == 0 || first == "" {
 		return head, nil
 	}

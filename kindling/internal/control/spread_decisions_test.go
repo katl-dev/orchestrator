@@ -198,6 +198,73 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	}
 }
 
+// A maintainer push has no delivery row. Rebasing it must still carry the
+// earlier judgment and file its surviving correction once at merge.
+func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
+	h := &scriptedReviewer{}
+	f, _, _ := spreadFixture(t, h, false, 100)
+	o := spreadObserve(t, f)
+	c := o.spreadHead.Candidates[0]
+	a := spreadIssue(c)
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{a})
+
+	pushed := f.repo.commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
+	f.repo.commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
+	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
+	f.repo.run(f.repo.origin, "rebase", "main")
+	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	recordSpreadHead(f, rebasedRow(pushed, rebased))
+	got := spreadObserve(t, f).spreadHead
+	if len(got.Identities) != 1 || got.Identities[0].ID != c.ID {
+		t.Fatalf("the repeated edit must still be measured: %+v", got)
+	}
+	if len(got.Candidates) != 0 {
+		t.Errorf("rebasing an unrecorded push reopened its judgment: %+v", got.Candidates)
+	}
+	squashSpreadHead(t, f)
+	if len(f.created()) != 1 || f.document().Filed[70][spreadKey(a, 70)] != f.created()[0].Number {
+		t.Fatalf("expected one filing from the original judgment: %+v", f.created())
+	}
+}
+
+// A nit can invalidate one site and leave an otherwise qualifying decision.
+// A clean rebase must carry the nit exclusion with the surviving identity.
+func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
+	f, h, _, files := authorSpreadFixture(t, 100)
+	files["d.go"] += "func documentRole() {}\n"
+	a := f.repo.commit(decisionBranch, files, "extend a fourth role list")
+	sites := append(threeDecisionFiles(), roles.DecisionSite{Path: "d.go", Line: 4})
+	recordSpreadHead(f, decisionDelivery(a, files, sites...))
+	o := spreadObserve(t, f)
+	c := o.spreadHead.Candidates[0]
+	if c.Kind != spread.AuthorDecision || c.FileCount != 4 {
+		t.Fatalf("expected a four-file decision before the nit: %+v", c)
+	}
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
+
+	fixed := strings.Replace(files["d.go"], "documentRole()", "documentNewRole()", 1)
+	nit := implemented(f.repo.commit(decisionBranch, map[string]string{"d.go": fixed}, "make the role name explicit"), 0)
+	nit.From, nit.Nit = a, true
+	recordSpreadHead(f, nit)
+	got := spreadObserve(t, f).spreadHead
+	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID == c.ID || len(got.Discarded) != 1 {
+		t.Fatalf("expected a qualifying but excluded decision after the nit: %+v", got)
+	}
+	nitID := got.Identities[0].ID
+
+	f.repo.commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
+	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
+	f.repo.run(f.repo.origin, "rebase", "main")
+	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	recordSpreadHead(f, rebasedRow(nit.Head, rebased))
+	got = spreadObserve(t, f).spreadHead
+	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID != nitID {
+		t.Fatalf("rebasing the nit reopened the author decision: %+v", got)
+	}
+}
+
 // A measured head without the additions retires a judgment. Restoring the
 // exact same additions under the same identity needs a fresh judgment.
 func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
