@@ -27,10 +27,52 @@ go test -race ./...
 # Run the runnerhost tests uncached so they exercise the current binaries and host capabilities.
 go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sandbox | tee "$generated/sandbox-hides-host"
 grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
-if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/systemd/private" && -c /dev/kvm ]]; then
-  go test -count=1 -tags runnerhost -run '^Test(WorldCommand|DevelopmentWorld)OnRunner$' ./runner
+
+run_runner_host_tests() {
+  local pattern log="$generated/$1" name
+  pattern=$(IFS='|'; printf '%s' "$*")
+  go test -count=1 -tags runnerhost -run "^($pattern)$" -v ./runner | tee "$log"
+  # Go can exit successfully when tests skip or the pattern matches nothing.
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    if grep -q '^[[:blank:]]*--- SKIP:' "$log"; then
+      printf 'Runner-host tests skipped in CI (%s). See the test output.\n' "$*" >&2
+      exit 1
+    fi
+    for name in "$@"; do
+      if ! grep -Eq "^--- PASS: $name([[:blank:]]|$)" "$log"; then
+        printf 'Missing PASS for %s\n' "$name" >&2
+        exit 1
+      fi
+    done
+  fi
+}
+
+runner_host_unavailable() {
+  local reason=$1
+  shift
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    printf 'Cannot run %s: %s\n' "$*" "$reason" >&2
+    exit 1
+  fi
+  printf 'Skipping %s: %s\n' "$*" "$reason"
+}
+
+# The request fixture builds the static runner and warms the cache for the world tests.
+run_runner_host_tests TestRequestClientInSandbox
+host_unit_tests=(TestHostUnitOnRunner TestWorldLifecycleOnRunner)
+world_tests=(TestWorldCommandOnRunner TestDevelopmentWorldOnRunner)
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/systemd/private" ]]; then
+  run_runner_host_tests "${host_unit_tests[@]}"
+  if [[ -c /dev/kvm ]]; then
+    run_runner_host_tests "${world_tests[@]}"
+  else
+    runner_host_unavailable '/dev/kvm is missing or is not a character device' "${world_tests[@]}"
+  fi
+else
+  missing_user_manager='systemd user manager required (set XDG_RUNTIME_DIR to its runtime directory)'
+  runner_host_unavailable "$missing_user_manager" "${host_unit_tests[@]}"
+  runner_host_unavailable "$missing_user_manager" "${world_tests[@]}"
 fi
-go test -count=1 -tags runnerhost -run '^TestRequestClientInSandbox$' ./runner
 
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$generated/seter" ./cmd/seter
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$generated/seter-runner" ./cmd/seter-runner
