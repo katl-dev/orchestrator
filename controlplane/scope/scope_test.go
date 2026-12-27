@@ -303,6 +303,55 @@ func TestScopeAdmitsBlockingSpikes(t *testing.T) {
 	}
 }
 
+// Reject walking through an ineligible spike even if the walk leaves it unselected.
+func TestScopeStopsAtIneligibleSpikeBlockers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		skipped bool
+		denied  bool
+		named   bool
+	}{
+		{name: "skipped", skipped: true},
+		{name: "unadmitted", denied: true},
+		{name: "skipped with named milestone", skipped: true, named: true},
+		{name: "unadmitted with named milestone", denied: true, named: true},
+		{name: "eligible"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var config string
+			task := github.Issue{Number: 1, BlockedBy: []github.IssueRef{{Number: 2, Repository: repository}}}
+			if tc.named {
+				config = "[scope]\nmilestone = \"next\"\n"
+				task.Milestone = github.Milestone{Number: 10, Title: "next"}
+			}
+			labels := map[string]github.Attribution{"spike": {}}
+			if tc.skipped {
+				labels[skipLabel] = github.Attribution{}
+			}
+			store := recordedStore(t, config)
+			source := &fakeSource{open: []github.Issue{
+				task,
+				{Number: 2, Labels: labels, BlockedBy: []github.IssueRef{{Number: 3, Repository: repository}}},
+				{Number: 3, Labels: map[string]github.Attribution{"spike": {}}},
+			}}
+			admitter := &fakeAdmitter{cachedDenied: map[int]bool{2: tc.denied}}
+			pass(t, setupScope(store, source, admitter))
+
+			if item := workItem(t, store, 2); item.Revision != 0 {
+				t.Errorf("issue #2 unexpectedly has a WorkItem: %+v", item)
+			}
+			item := workItem(t, store, 3)
+			if !tc.skipped && !tc.denied {
+				if item.Phase != "admitted" || string(item.Data) != `{"issue":3}` {
+					t.Errorf("issue #3 WorkItem = %+v, want admitted with issue data", item)
+				}
+			} else if item.Revision != 0 {
+				t.Errorf("issue #3 unexpectedly has a WorkItem: %+v", item)
+			}
+		})
+	}
+}
+
 // Reject swallowing an indeterminate blocker read and admitting other work
 // from a pass that could not determine readiness.
 func TestScopeRetriesBlockerReadFailure(t *testing.T) {

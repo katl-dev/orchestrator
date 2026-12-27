@@ -190,7 +190,7 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.
 	return nil
 }
 
-// selectBlockingSpikes extends selection through open design and spike blockers.
+// selectBlockingSpikes extends selection through eligible open design and spike blockers.
 // Scope and the readiness checks still decide which selected issues can start.
 func selectBlockingSpikes(scopeIssues []issues.ScopeIssue, orderIssues []controlplane.OrderIssue, issueKinds map[int]scopeIssueKind) {
 	var walk []int
@@ -209,9 +209,13 @@ func selectBlockingSpikes(scopeIssues []issues.ScopeIssue, orderIssues []control
 			if !open || seen[n] || blocker.excluded || (blocker.kind != "spike" && blocker.kind != "design") {
 				continue
 			}
+			issue := &scopeIssues[blocker.index]
+			if !issue.Admitted || issue.Skipped {
+				continue
+			}
 			seen[n] = true
 			if blocker.kind == "spike" {
-				scopeIssues[blocker.index].Selected = true
+				issue.Selected = true
 				orderIssues[blocker.index].Selected = true
 			}
 			walk = append(walk, blocker.index)
