@@ -165,7 +165,7 @@ kindling reload -config kindling/kindling.toml   # read the configuration and ro
 
 Each poll lists the open issues, and reconciles a ready issue only when it has a pull request or is a parent (an epic with a sub-issue), or when GitHub's record of it or its open blockers changed since kindling last reconciled it without error. Every 15 minutes, and on `kindling resync`, it reconciles every ready issue, since a wait can end with time alone. Repeated reads are sent conditionally, which GitHub does not count against the rate limit, and when a rate limit is spent kindling sends nothing against it until it resets and logs that once.
 
-`status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
+`status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. Until then, issues it has not yet looked at go ahead of those it has, so work that keeps returning to the queue cannot hold up the first sync. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 
 Both status modes report the issues kindling has seen merge since it started.
 They show cost per merged pull request, the share of implementer attempts that
@@ -569,7 +569,9 @@ by whether it has a pull request or ledger entry, effective priority, how many
 selected issues wait on it, and finally the lower issue number. A job already
 under way and waiting for a slot goes ahead of fresh work below p0. Kindling
 uses the same issue rank for its queue and status. Holds and blockers still
-gate admission.
+gate admission. An issue queued for five minutes is looked at ahead of
+better-ranked ones, so a busy queue delays it but never starves it. Rank still
+decides which of the queued issues takes a free slot.
 
 When ready p0 work needs an occupied slot, kindling interrupts the lowest-ranked
 eligible lower-priority harness and gives up its slot after the child exits

@@ -192,7 +192,7 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 // Reject rebasing whichever pull request reconciles first after a start, before
 // kindling has seen the better-ranked ones.
 func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
-	s := &Kindling{}
+	s := &Kindling{queue: newQueue(nil)}
 	s.awaitFirstSync([]github.Issue{{Number: 3}, {Number: 5}})
 
 	o := lanePR(5)
