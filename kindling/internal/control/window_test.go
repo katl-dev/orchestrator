@@ -750,3 +750,95 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 		})
 	}
 }
+
+// Reject briefs that lose the commit, path, or side behind a path ID, and
+// validation that counts commit-only, invented, or one-sided citations.
+func TestWindowBoundaryCitations(t *testing.T) {
+	f := windowFixture(t, &scriptedReviewer{})
+	f.configure(func(c *config.Config) {
+		c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
+		c.Spread.HotPercent = 75
+		c.Spread.TogetherCount = 2
+	})
+	files := func(text string) map[string]string {
+		return map[string]string{"unit/a.go": "dispatch " + text + "\n", "unit/b.go": "register " + text + "\n", "zunit/z.go": "select " + text + "\n"}
+	}
+	first := f.repo.commit("main", files("first"), "add a choice")
+	secondChanges := files("first")
+	for path, content := range files("second") {
+		secondChanges[path] += content
+	}
+	second := f.repo.commit("main", secondChanges, "add another choice")
+	f.windowStep("unclassified", 3)
+	end := f.windowStep("unclassified", 4)
+	if err := f.s.ws.sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.s.config()
+	ctx := context.Background()
+	w, err := f.s.measurePinnedHistory(ctx, end, cfg.Spread, cfg.Architecture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coupled := spread.Key{Measure: spread.CoupledUnits, Path: "unit", Companion: "zunit", Unit: true}
+	gain := (spread.Key{Measure: spread.GainSet}).WithMembers([]spread.Name{
+		{Path: "unit/a.go", Revision: end}, {Path: "unit/b.go", Revision: end}, {Path: "zunit/z.go", Revision: end},
+	})
+	for _, key := range []spread.Key{coupled, gain} {
+		t.Run(string(key.Measure), func(t *testing.T) {
+			p := &windowReview{End: end, Selected: []spread.Signal{w.Observation(key)}}
+			brief, evidence, err := f.s.windowBrief(ctx, spreadDocument{Settings: cfg.Spread, Paths: cfg.Architecture, Pending: p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(brief, `"ID":"1.2"`) ||
+				evidence[0].WindowSites["1.1"].Commit != second || evidence[0].WindowSites["2.1"].Commit != first ||
+				strings.ContainsRune(brief, '\x00') {
+				t.Fatalf("numbered brief or citation context missing: %s, %+v", brief, evidence)
+			}
+			// The same validation is available after restoring a saved review.
+			var saved []spread.Evidence
+			if err := json.Unmarshal([]byte(mustJSON(evidence)), &saved); err != nil {
+				t.Fatal(err)
+			}
+			p.Evidence = saved
+			check := func(decision string, ids []string, want string) []draft {
+				t.Helper()
+				a := windowAnswer(key, decision)
+				a.Candidates[0].Evidence = ids
+				a.Reason = "The same route choice appears in the cited files."
+				if decision == "leave" {
+					a.Reason = "The first addition alone cannot establish a shared choice."
+				} else {
+					a.Obligation = "Dispatcher and registrar choose the same route."
+					a.NextEdit = "One registration interface removes the separate dispatch entries. The callers still choose distinct handlers."
+					a.Cost = "Migrate both callers and pass handlers through the registration boundary."
+					a.Correction = &roles.SpreadCorrection{
+						Title: "Design a route registration interface", Kind: "design",
+						Change:     "Design one route owner while preserving the caller-specific handlers.",
+						Acceptance: "Before, new routes require matching edits in both files. After, the design shows one registration and preserves distinct handlers.",
+					}
+				}
+				raw := json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{a}}))
+				_, drafts, problems := validateWindow(p, raw)
+				if want == "" && len(problems) != 0 || want != "" && !strings.Contains(strings.Join(problems, "\n"), want) {
+					t.Fatalf("validation for %v = %v, want %q", ids, problems, want)
+				}
+				return drafts
+			}
+			check("leave", []string{"1"}, "")
+			check("leave", []string{"1.9"}, "unknown or repeated evidence")
+			if key.Measure == spread.CoupledUnits {
+				check("issue", []string{"1.1", "2.1", "2.3"}, "both sides")
+				check("issue", []string{"1.1", "1.2", "2"}, "two distinct changes")
+			} else {
+				check("issue", []string{"1.1", "2.2"}, "two cited files in each")
+			}
+			drafts := check("issue", []string{"1.1", "1.2", "2.1", "2.2"}, "")
+			if len(drafts) != 1 || drafts[0].Kind != "design" || !strings.Contains(drafts[0].Body, first) ||
+				!strings.Contains(drafts[0].Body, second) || !strings.Contains(drafts[0].Body, "unit/a.go") {
+				t.Fatalf("draft did not carry the accepted citations: %+v", drafts)
+			}
+		})
+	}
+}

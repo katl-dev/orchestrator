@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -240,9 +239,7 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	})
 }
 
-// Keep unit and gain-set keys out of selection until the brief carries their
-// two-sided evidence and validation refuses one-sided unit issues (#1123).
-// Admitting these keys to selection belongs to #1124.
+// Admitting unit and gain-set keys to selection belongs to #1124.
 func windowSignals(signals []spread.Signal) []spread.Signal {
 	var eligible []spread.Signal
 	for _, signal := range signals {
@@ -266,8 +263,12 @@ func windowPaths(paths config.Architecture) config.Architecture {
 	return config.Architecture{Code: ordered(paths.Code), Tests: ordered(paths.Tests), Docs: ordered(paths.Docs)}
 }
 
+// Deliberate duplication: kindling/roles/architecture.md also describes how to
+// propose a narrower interface and request a design for a move or split. Share
+// that text when both briefs use the same instructions source.
 const windowInstructions = `You are the read-only architecture reviewer for a window of first-parent changes.
 Code has selected the candidates. Read the numbered evidence and open only cited files and definitions.
+Treat checked author choices as context and cite only supplied evidence IDs.
 Change nothing. Do not build, test, execute project code, search the web or ask for wider search.
 Name the next likely edit, what each caller must decide, and the smallest correction that would remove extra work while preserving the least similar caller's behaviour.
 Return status "done" with spread_answers answering every supplied candidate exactly once, and an empty need object (empty strings, zero issue, empty tools).
@@ -277,9 +278,15 @@ Use issue for a known prerequisite number, otherwise zero. For maintainer give c
 Each answer groups one to five candidates resolved by the same correction. Each candidate gives its supplied identifier and one to five distinct evidence identifiers.
 Use decision "leave" or "issue", one-line reason and obligation, and prose next_edit and cost.
 A one-time migration, rename or necessary variation can warrant leave. Expense and co-occurrence alone never establish an obligation.
+If the supplied evidence and cited definitions cannot establish the obligation, use leave and say what evidence is missing.
 For leave, covered_by and correction are null. For issue cite two distinct changes per candidate, and give either covered_by (an offered open match for every candidate) or correction.
+For a unit issue, cite path IDs spanning at least two files and two changes. For separate groups and coupled units cite files on both the first and second sides.
+For a gain-set issue, cite path IDs for two distinct files per cited change and cite at least two changes. Trace the same choice through unlike additions in the cited changes.
+Use obligation to name the responsibilities and current interface. In next_edit describe the proposed interface, the specific cited edits it removes, and the callers and files that would still change to preserve required variation.
+In cost include migration, new dependencies and what would cross the boundary.
 A correction gives title, kind ("task" or "design"), change (scope and behaviour to preserve), acceptance (observable criterion), planning ("plan" or "direct" for a task, empty for design) and planning_reason (one line for direct, otherwise empty).
 Use design for a changed requirement or mechanism, and direct only for work already at the plan's standard or needing no plan.
+For a move or split request a design and give before and after examples in acceptance. The design decides ownership and the narrower interface. Its implementation separates the behaviour-preserving rearrangement from feature changes and names affected callers, observable contracts and regression cases.
 If the correction touches ` + kindlingPathMention + `, name that path in its title or change so it receives Kindling's ordinary priority.
 Keep the rendered draft within 4000 characters including evidence. There is no scout or consolidation decision.`
 
@@ -316,13 +323,19 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 	var evidence []spread.Evidence
 	for i, c := range selected {
 		id := windowKey(c.Key)
-		e := spread.Evidence{ID: id, Sites: map[string]string{}, Matches: map[int]bool{}}
+		e := spread.Evidence{
+			ID: id, Measure: c.Key.Measure, Sites: map[string]string{}, Matches: map[int]bool{},
+			WindowSites: map[string]roles.SpreadEvidenceSite{},
+		}
 		previous := doc.Dispositions[id].Disposition
 		fmt.Fprintf(&b, "\nCandidate %d %s: %+v\nPrevious: {Judged:%+v Next:%+v EligibleSince:%d RetryAfter:%d Issue:%d Reason:%s}\n",
-			i+1, id, c.Key, previous.Judged, previous.Next, previous.EligibleSince, previous.RetryAfter, previous.Issue, windowReason(previous.Reason))
-		for j, change := range excerpts[i].Changes {
-			e.Sites[strconv.Itoa(j+1)] = change.Commit
-			fmt.Fprintf(&b, "Evidence %d: %s\n", j+1, change.Commit)
+			i+1, id, windowDisplayKey(c.Key), previous.Judged, previous.Next, previous.EligibleSince, previous.RetryAfter, previous.Issue, windowReason(previous.Reason))
+		for _, change := range excerpts[i].Changes {
+			e.Sites[change.ID] = change.Commit
+			fmt.Fprintf(&b, "Evidence %s: %s\n", change.ID, change.Commit)
+			for _, path := range change.Paths {
+				e.WindowSites[path.ID] = path.Citation(change.Commit)
+			}
 		}
 		data, _ := json.Marshal(excerpts[i])
 		b.Write(data)
@@ -334,6 +347,13 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 	return b.String(), evidence, nil
 }
 
+func windowDisplayKey(key spread.Key) spread.Key {
+	// Gain membership is displayed as paths in the evidence, not in the
+	// storage key's encoding of member identities.
+	key.Members = ""
+	return key
+}
+
 func windowDraft(p *windowReview, a roles.SpreadAnswer) (draft, error) {
 	var evidence strings.Builder
 	fmt.Fprintf(&evidence, "Default-branch spread evidence at %s:", p.End)
@@ -342,9 +362,16 @@ func windowDraft(p *windowReview, a roles.SpreadAnswer) (draft, error) {
 			if windowKey(c.Key) != citation.Candidate {
 				continue
 			}
-			fmt.Fprintf(&evidence, "\n- %+v: %d (denominator %d, thresholds %d/%d)", c.Key, c.Count, c.Denominator, c.Threshold, c.CountThreshold)
+			fmt.Fprintf(&evidence, "\n- %+v: %d (denominator %d, thresholds %d/%d)", windowDisplayKey(c.Key), c.Count, c.Denominator, c.Threshold, c.CountThreshold)
 			for _, id := range citation.Evidence {
-				fmt.Fprintf(&evidence, "\n  - commit %s", p.Evidence[i].Sites[id])
+				if site, ok := p.Evidence[i].WindowSites[id]; ok {
+					fmt.Fprintf(&evidence, "\n  - commit %s, file %s", site.Commit, quoteSpread(site.Path))
+					if site.Side != "" {
+						fmt.Fprintf(&evidence, " (%s side)", site.Side)
+					}
+				} else {
+					fmt.Fprintf(&evidence, "\n  - commit %s", p.Evidence[i].Sites[id])
+				}
 			}
 		}
 	}

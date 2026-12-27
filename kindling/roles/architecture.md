@@ -108,6 +108,19 @@ Group candidates resolved by one correction. Each answer has:
 For leave, both covered_by and correction are null. For issue, cite two
 distinct paths per candidate and supply exactly one of covered_by or
 correction. Use a design for a changed requirement or design mechanism.
+
+<!--
+Deliberate duplication: windowInstructions in kindling/internal/control/window.go
+also describes how to propose a narrower interface and request a design for a
+move or split. Share that text when both briefs use the same instructions source.
+-->
+
+Name the responsibilities and their current interface in obligation. In
+next_edit describe the proposed interface, which specific cited edits it
+would remove, and which callers and files would still change to preserve
+required variation. In cost weigh migration, new dependencies and what
+would cross the boundary. If the supplied evidence and cited definitions
+cannot establish an obligation, use leave and say what evidence is missing.
 For a move or split request a design and give before and after examples in
 the acceptance criteria. The design decides ownership and the narrower
 interface. Its implementation separates the behaviour-preserving rearrangement
