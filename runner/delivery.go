@@ -43,18 +43,19 @@ const (
 func (s deliveryStep) usesBuild() bool { return s == nextCheck || s == nextReload }
 
 type deliveryJob struct {
-	round         int64
-	step          deliveryStep
-	lastFailure   roundFailure
-	reports       []string
-	session       *agent.Session
-	result        *apiv1.AttemptResult
-	commit        field.CommitMessage
-	usageFinal    bool
-	repaired      bool
-	reloads       int
-	reload        environmentRequest
-	cancelCommand context.CancelFunc
+	round            int64
+	step             deliveryStep
+	lastFailure      roundFailure
+	reports          []string
+	session          *agent.Session
+	result           *apiv1.AttemptResult
+	commit           field.CommitMessage
+	usageFinal       bool
+	repaired         bool
+	reloads          int
+	lastReloadReport string
+	reload           environmentRequest
+	cancelCommand    context.CancelFunc
 }
 
 type deliveryTurn struct {
@@ -337,14 +338,8 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 	p := a.prepared
 	p.env = outcome.env
 	brief, resume := outcome.report, job.session
-	if resume == nil || !p.harness.Capabilities().Resume {
-		var handover strings.Builder
-		handover.WriteString(p.brief)
-		handover.WriteString("\n\n## Mechanical handover\n")
-		for i, report := range job.reports {
-			fmt.Fprintf(&handover, "\n### Round %d\n\n%s", i+1, report)
-		}
-		brief, resume = handover.String(), nil
+	if resume == nil || *resume == "" || !p.harness.Capabilities().Resume {
+		brief, resume = deliveryHandover(p.brief, job.reports), nil
 	}
 	if err := r.prepareLaunch(p, brief, resume); err != nil {
 		slog.Warn("prepare delivery fix turn", "attempt", a.lease.GetAttemptId(), "error", err)
@@ -355,6 +350,16 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 	job.step = nextTurn
 	r.enqueue(a)
 	return nil
+}
+
+func deliveryHandover(brief string, reports []string) string {
+	var handover strings.Builder
+	handover.WriteString(brief)
+	handover.WriteString("\n\n## Mechanical handover\n")
+	for i, report := range reports {
+		fmt.Fprintf(&handover, "\n### Round %d\n\n%s", i+1, report)
+	}
+	return handover.String()
 }
 
 func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, message field.CommitMessage) checkOutcome {

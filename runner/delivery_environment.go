@@ -65,13 +65,18 @@ func (r *Runner) queueReload(a *attempt, result *apiv1.AttemptResult, usage *age
 	// a role-valid prerequisite if a reload exhausts the allowance.
 	job.result = deliveryResult(result, measures.OutcomeFailed, "")
 	job.result.Body = nil
-	if job.reloads >= deliveryReloadLimit {
-		// The last reload verified its requested commands. A further request
-		// cannot be verified within this attempt's allowance.
-		slog.Warn("delivery requested another shell reload after the limit", "attempt", a.lease.GetAttemptId())
-		return r.endAttempt(a, job.result)
-	}
 	job.reload = environmentRequest{commands: commands, body: result.GetBody()}
+	if job.reloads >= deliveryReloadLimit {
+		var report strings.Builder
+		report.WriteString("## Shell reload allowance spent\n\n")
+		for _, name := range commands {
+			fmt.Fprintf(&report, "- %s: not verified (reload allowance spent)\n", name)
+		}
+		report.WriteByte('\n')
+		report.WriteString(job.lastReloadReport)
+		runes := []rune(report.String())
+		return r.finishReloadPrerequisite(a, string(runes[:min(len(runes), field.ProseCap)]))
+	}
 	job.step = nextReload
 	a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
 	if err := r.saveAttempt(a); err != nil {
@@ -128,15 +133,16 @@ func (r *Runner) finishReload(a *attempt, env sandbox.Env, failure *deliveryEnvi
 		runes := []rune(diagnostic)
 		report.WriteString(string(runes[max(0, len(runes)-room):]))
 	}
+	job.lastReloadReport = report.String()
 	if missing && job.reloads == deliveryReloadLimit {
-		return r.finishReloadPrerequisite(a, report.String())
+		return r.finishReloadPrerequisite(a, job.lastReloadReport)
 	}
 	if env.ID != "" {
 		p.env = env
 	}
-	brief, resume := report.String(), job.session
+	brief, resume := job.lastReloadReport, job.session
 	if resume == nil || *resume == "" || !p.harness.Capabilities().Resume {
-		brief, resume = p.brief+"\n\n"+brief, nil
+		brief, resume = deliveryHandover(p.brief, job.reports)+"\n\n"+brief, nil
 	}
 	if err := r.prepareLaunch(p, brief, resume); err != nil {
 		slog.Warn("prepare delivery after shell reload", "attempt", a.lease.GetAttemptId(), "error", err)
@@ -160,7 +166,7 @@ func (r *Runner) finishReloadPrerequisite(a *attempt, report string) error {
 	need["kind"] = "prerequisite"
 	need["missing"] = "The development shell is missing requested tools"
 	need["blocks"] = report
-	need["why"] = "The delivery attempt spent its shell reload allowance."
+	need["why"] = "The delivery attempt spent its shell reload allowance with requested commands unavailable."
 	need["issue"], need["commands"] = nil, nil
 	result := deliveryResult(job.result, measures.OutcomeStopped, "prerequisite")
 	encoded, err := json.Marshal(body)

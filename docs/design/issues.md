@@ -301,7 +301,7 @@ An exhausted attempt or review limit, including reviews that do not converge, is
 
 The turn adds the package to `flake.nix`, lists the command names it expects, and ends with the need. The [runner](runner.md#adding-a-tool-or-a-dependency) still holds the worktree and session, so it handles the need between turns of the same attempt. It evaluates the shell the worktree now declares, validates each command name before looking it up on that shell's `PATH`, and resumes the session with a report that names each command as provided or missing. Where the harness cannot resume, the same worktree goes to a fresh session with the report. No check runs, nothing is committed and no round is spent.
 
-An attempt gets a small number of reloads (two by default). When they are spent and a name is still missing, the runner ends the attempt as `stopped` with a `prerequisite` need composed from the list and the last report. The WorkItem controller routes that stop to [triage](#triage).
+An attempt gets a small number of reloads (two by default). When they are spent and a name is still missing, the runner ends the attempt as `stopped` with a `prerequisite` need composed from the list and the last report. A further `environment` need after the reloads are spent ends the attempt the same way, with the requested names reported as unverified. The WorkItem controller routes that stop to [triage](#triage).
 
 A tool the agent wants only for an experiment it will not commit needs none of this: it downloads and runs it in `/tmp`.
 
