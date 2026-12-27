@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -103,25 +104,38 @@ func (f requestFixture) call(t *testing.T, want int, args ...string) string {
 	return out.String()
 }
 
-// callFirstUntilDone starts request 1 and follows it across the fixture's
-// per-call wait limit. The caller bounds the whole operation with ctx.
+var runningRequestLine = regexp.MustCompile(`(?m)^request ([1-9][0-9]*) is still running\n\z`)
+
+// callFirstUntilDone starts request args and follows it across the fixture's
+// per-call wait limit, waiting on whichever request number is still running.
+// The caller bounds the whole operation with ctx.
 func (f requestFixture) callFirstUntilDone(t *testing.T, ctx context.Context, want int, args ...string) string {
 	t.Helper()
+	var out bytes.Buffer
+	command := args
 	for {
-		var out bytes.Buffer
-		status, err := callRequest(ctx, f.socket, args, &out)
-		if err != nil {
-			t.Fatalf("request %v: %v", args, err)
+		got, err := callRequest(ctx, f.socket, command, &out)
+		if err == nil && got == 0 {
+			if match := runningRequestLine.FindSubmatchIndex(out.Bytes()); match != nil {
+				command = []string{"wait", string(out.Bytes()[match[2]:match[3]])}
+				// Keep the request number printed by the initial gate or build.
+				out.Truncate(match[0])
+				continue
+			}
 		}
-		if status == 0 && strings.HasSuffix(out.String(), "request 1 is still running\n") {
-			args = []string{"wait", "1"}
-			continue
-		}
-		if status != want {
-			t.Fatalf("request %v = %d, want %d: %s", args, status, want, &out)
+		if err != nil || got != want {
+			t.Fatalf("request %v = %d, %v: %s", args, got, err, out.String())
 		}
 		return out.String()
 	}
+}
+
+// complete follows a request to its final status within a 10-second deadline.
+func (f requestFixture) complete(t *testing.T, want int, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	return f.callFirstUntilDone(t, ctx, want, args...)
 }
 
 func (f requestFixture) finish(t *testing.T) {
@@ -133,6 +147,7 @@ func (f requestFixture) finish(t *testing.T) {
 func TestRequestsUseTheLiveWorktreeAndKeepReports(t *testing.T) {
 	// Reject a fresh checkout, a diff against HEAD alone, and artifact cleanup
 	// that either runs too early or leaks artifacts across builds.
+	// Delay the gate report so the client must follow the running request.
 	const gate = `
 IFS= read -r input || :
 case "$input" in *'"changed":['*'"branch-file"'*'"local-edit"'*']'*) ;; *) exit 5 ;; esac
@@ -141,6 +156,7 @@ evidence=${input#*'"evidence":"'}
 evidence=${evidence%%'"'*}
 test -d "$evidence"
 IFS= read -r edit < local-edit
+sleep 0.5
 printf 'TestInstall PASS: %s\n' "$edit" > "$evidence/test-summary.txt"
 printf '%s\n' '{"status":"pass","summary":"targeted gate passed","failures":[]}'
 `
@@ -165,7 +181,7 @@ printf '%s\n' '{"artifacts":["image"]}'
 			t.Errorf("request list omitted %q: %s", want, list)
 		}
 	}
-	if out := f.call(t, 0, "gate", "vm-targeted", "TestInstall"); !strings.HasPrefix(out, "1\n") ||
+	if out := f.complete(t, 0, "gate", "vm-targeted", "TestInstall"); !strings.HasPrefix(out, "1\n") ||
 		!strings.Contains(out, "targeted gate passed") || !strings.Contains(out, "\nTree ") ||
 		!strings.HasSuffix(out, "/requests/1\n") {
 		t.Fatalf("gate response = %s", out)
@@ -175,7 +191,7 @@ printf '%s\n' '{"artifacts":["image"]}'
 	}
 	f.checkOutputMount(t, "1", "evidence")
 	for _, n := range []string{"2", "3"} {
-		if out := f.call(t, 0, "build"); !strings.HasPrefix(out, n+"\n") || !strings.Contains(out, "Build passed") {
+		if out := f.complete(t, 0, "build"); !strings.HasPrefix(out, n+"\n") || !strings.Contains(out, "Build passed") {
 			t.Fatalf("build response = %s", out)
 		}
 		if got := readTestFile(t, filepath.Join(f.reports, n, "artifacts/image")); got != "working copy\n" {
@@ -356,7 +372,7 @@ printf '%s\n' '{"status":"pass","summary":"gate finished","failures":[]}'
 		t.Fatalf("wait after %s: %s", time.Since(at), out)
 	}
 	writeTestFile(t, filepath.Join(f.worktree, "ignored/gate-release"), "")
-	if out := f.call(t, 0, "wait", "1"); !strings.Contains(out, "gate finished") {
+	if out := f.complete(t, 0, "wait", "1"); !strings.Contains(out, "gate finished") {
 		t.Fatalf("wait after disconnect = %s", out)
 	}
 	f.finish(t)
@@ -438,21 +454,8 @@ func TestRequestPausesTurnAndStopsAtItsOwnBudget(t *testing.T) {
 	if err != nil || !state.Active {
 		t.Fatalf("turn expired while the request was running: %+v, %v", state, err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	for {
-		var out bytes.Buffer
-		status, err := callRequest(ctx, f.socket, []string{"wait", "1"}, &out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status == 0 && strings.Contains(out.String(), "still running") {
-			continue
-		}
-		if status != 1 || !strings.Contains(out.String(), "request runtime spent") {
-			t.Fatalf("request ended with %d: %s", status, out.String())
-		}
-		break
+	if out := f.complete(t, 1, "wait", "1"); !strings.Contains(out, "request runtime spent") {
+		t.Fatal(out)
 	}
 	if out := f.call(t, 2, "gate", "slow"); !strings.Contains(out, "no request time") {
 		t.Fatal(out)
@@ -513,7 +516,7 @@ func TestRequestReplayPreservesItsSequenceBeforeAndAfterTurnEnd(t *testing.T) {
 		return f.r.attempts[id].eventSequence == 1
 	})
 	uploadOnce(t, f.r)
-	f.call(t, 0, "gate", "vm")
+	f.complete(t, 0, "gate", "vm")
 	f.r.mu.Lock()
 	a := f.r.attempts[id]
 	original := slices.Clone(a.pending)
@@ -590,7 +593,7 @@ func TestRequestRefusesChangedEnvironmentWithoutReseeding(t *testing.T) {
 	file := filepath.Join(f.r.layout.cacheDir(f.lease.GetWorkItem()), "keep")
 	writeTestFile(t, file, "cache remains")
 	writeTestFile(t, filepath.Join(f.worktree, "flake.nix"), "{ outputs = _: { edited = true; }; }")
-	if out := f.call(t, 1, "gate", "vm"); !strings.Contains(out, "declares another environment") {
+	if out := f.complete(t, 1, "gate", "vm"); !strings.Contains(out, "declares another environment") {
 		t.Fatal(out)
 	}
 	if got := readTestFile(t, file); got != "cache remains" {
@@ -629,7 +632,7 @@ func TestRequestCancelAndAttemptUnitStop(t *testing.T) {
 	id := f.lease.GetAttemptId()
 	f.call(t, 0, "gate", "slow")
 	f.call(t, 0, "cancel", "1")
-	if out := f.call(t, 1, "wait", "1"); !strings.Contains(out, "cancelled by the agent") {
+	if out := f.complete(t, 1, "wait", "1"); !strings.Contains(out, "cancelled by the agent") {
 		t.Fatal(out)
 	}
 
