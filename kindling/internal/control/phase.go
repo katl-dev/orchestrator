@@ -616,18 +616,6 @@ type mergedPrerequisite struct {
 	inHead bool
 }
 
-// ceilingRecoveryPending reports an applied ceiling diagnosis whose
-// replacement step has not finished; it runs on the interrupted head, so the
-// prerequisite is incorporated after it.
-func (o observed) ceilingRecoveryPending() bool {
-	fault, grants := o.ledger.ceilingFault()
-	if fault == nil {
-		return false
-	}
-	_, finished, _ := recoveryResult(grants)
-	return !finished
-}
-
 func (o observed) missingPrerequisite() *mergedPrerequisite {
 	for i := range o.prerequisites {
 		if !o.prerequisites[i].inHead {
@@ -759,7 +747,7 @@ func step(o observed, limits config.Limits) action {
 	switch {
 	case o.ci == ciFailure && o.ledger.nitDelivery(head) != nil:
 		return action{kind: actRestoreNits, reason: "CI failed on nit head " + shortSHA(head)}
-	case (rejected || o.rereview || failedRepair) && !o.spike() && missing != nil && !o.ceilingRecoveryPending():
+	case (rejected || o.rereview || failedRepair) && !o.spike() && missing != nil:
 		return rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before continuing repair", missing.issue, missing.commit))
 	case o.conflict && !rejected && !o.rereview:
 		// A pending recovery review or the author's answer to a rejection

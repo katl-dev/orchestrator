@@ -644,7 +644,7 @@ a pull request exists.
 
 The merge lane governs rebases of green pull requests while `merge.queue` is off.
 
-A rejected pull request normally goes back to its author on the reviewed head. When a recorded prerequisite has closed after merging through its kindling branch into the default branch and the reviewed head lacks that merge, kindling rebases first, carries or rechecks the findings, and names the prerequisite in the author's brief, except that rejected spike pull requests keep the ordinary ordering. Kindling retains recorded prerequisites when the maintainer releases an Action needed hold. A pending ceiling-recovery step runs on the interrupted head, with prerequisite incorporation after it finishes, while a non-ceiling diagnosis that grants a fresh review gets that review on the rebased head.
+A rejected pull request normally goes back to its author on the reviewed head. When a recorded prerequisite has closed after merging through its kindling branch into the default branch and the reviewed head lacks that merge, kindling rebases first, carries or rechecks the findings, and names the prerequisite in the author's brief, except that rejected spike pull requests keep the ordinary ordering. Kindling retains recorded prerequisites when the maintainer releases an Action needed hold. A diagnosis that grants a fresh review gets that review on the rebased head, including during ceiling recovery.
 
 After a merge every other pull request is behind the default branch, and each rebase runs the check and CI again; whichever finishes first merges and invalidates the rest. So only one pull request rebases for being behind at a time. The merge lane is the open pull requests that kindling would merge itself (not one that changes kindling and awaits your approval, which `self.maintainer_merges` requires, and not one whose issue is held by `kindling/action-needed`), that hold an approving review of their head or are design changes, that do not conflict, and whose CI has not failed, pending included. A head that a rebase made from an approved one keeps its place while it awaits its recheck. The lane's head is an up-to-date pull request before one that is behind, then a p0 issue's, then the oldest pull request by number. A pull request that has been rebased and awaits CI is therefore not overtaken by one that still has to rebase, and no pull request is overtaken by one opened after it, a p0 aside: it waits only for those already ahead of it. Priority otherwise decides who takes a slot, not who merges first. Kindling derives the head from each pull request's state at its last reconcile and stores no head. After a start it rebases none for being behind until it has seen every issue once, so the order does not depend on which pull request it reads first. A pull request that drops out of the lane, by a failed CI, a rejected review or a conflict, stops being the head, so it never holds the others back. A pull request outside the lane is rebased as before, and a conflict is rebased whatever the lane holds. After kindling merges a pull request it reconsiders the other issues with open pull requests at once instead of at the next `poll_interval`.
 
@@ -1101,7 +1101,11 @@ you, as does a diagnosis that fails or that kindling cannot carry out. An issue
 at the end of a chain of triage or diagnosis filings gets none. Nor do an
 attempt's `maintainer` need, drafts with no recorded author and a closure under way. When the fix
 changes kindling, the issue waits for a build that contains it once it
-merges.
+merges. When ceiling recovery is due, Kindling first rebases a kept pull
+request if the ordinary rebase rule calls for it. It uses the recorded rebase
+to continue recovery on the new head. If recovery still stops, the Action
+needed statement names the installed fix and the reason for the stop. Remove
+the Action needed labels as described above to continue work.
 
 `[roles.diagnoser]` turns this on.
 
