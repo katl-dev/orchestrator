@@ -266,8 +266,8 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 // rendering from the store is removed, preserving the issue's current text,
 // including any maintainer edits to it.
 func (f *Filer) withoutFiledWorkflow(ctx context.Context, origin, body string) (string, error) {
-	source, key, ok := strings.Cut(origin, "/")
-	if !ok || source == "" || !issues.ValidDraftKey(key) {
+	source, key, ok := parseOriginMarkerKey(origin)
+	if !ok {
 		return body, nil
 	}
 	row, err := f.store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: source})

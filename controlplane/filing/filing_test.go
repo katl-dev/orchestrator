@@ -15,6 +15,32 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+// Rejects a writer and parser that disagree and a parser that accepts
+// malformed sources or draft keys.
+func TestOriginMarkerKeyRoundTrip(t *testing.T) {
+	for _, pair := range []struct{ source, key string }{
+		{"90", "gateway"},
+		{"1", "draft-2"},
+		{"12345", strings.Repeat("a", 64)},
+	} {
+		marker := originMarkerKey(pair.source, pair.key)
+		source, key, ok := parseOriginMarkerKey(marker)
+		if !ok || source != pair.source || key != pair.key {
+			t.Errorf("parseOriginMarkerKey(%q) = (%q, %q, %t), want (%q, %q, true)",
+				marker, source, key, ok, pair.source, pair.key)
+		}
+	}
+	for _, marker := range []string{
+		"", "gateway", "/gateway", "90/", "x/gateway", "090/gateway",
+		"0/gateway", "-90/gateway", "+90/gateway", "90/Bad Key", "90/a/b",
+		"90/" + strings.Repeat("a", 65),
+	} {
+		if _, _, ok := parseOriginMarkerKey(marker); ok {
+			t.Errorf("parseOriginMarkerKey(%q) accepted a malformed marker", marker)
+		}
+	}
+}
+
 // Rejects filing without labels on the create, using the home as parent,
 // accepting an unseen link, and restoring a parent removed after settlement.
 func TestFilesOrderedBatchAndSettlesParents(t *testing.T) {
