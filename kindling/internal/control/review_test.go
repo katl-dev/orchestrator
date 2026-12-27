@@ -380,6 +380,13 @@ while :; do sleep 0.05; done`, repairStarted)},
 	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
 		t.Fatal(err)
 	}
+	// Let the reviewer claim while issue 8 is still queued. The claim offers
+	// the free slot to the waiting p0. After dequeueing, that offer would add
+	// another entry, and this fixture has no reconcile loop to clear it so
+	// the reviewer can get the slot.
+	eventually(t, "interrupted reviewer to request its slot", func() bool {
+		return s.claimCount() == 1
+	})
 	if n := nextPriorityIssue(t, ctx, s); n != 8 {
 		t.Fatalf("next issue = %d, want 8", n)
 	}
@@ -387,11 +394,6 @@ while :; do sleep 0.05; done`, repairStarted)},
 		t.Fatal(err)
 	}
 	s.queue.done(8)
-	// Let the reviewer claim its next slot while p0 owns it. The single-step
-	// fixture does not reconcile the p0 issue again after the job requeues it.
-	eventually(t, "interrupted reviewer to request its slot", func() bool {
-		return s.claimCount() == 1
-	})
 	close(releaseP0)
 	s.jobs.Wait()
 
