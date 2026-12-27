@@ -356,16 +356,23 @@ func (r *Runner) beginWorldCommand(ctx context.Context, name string) (context.Co
 	}
 }
 
-func (r *Runner) runWorldCommand(ctx context.Context, id, owner, call string, argv []string, input []byte, streams string, timeout time.Duration) (unitState, unitSpec, error) {
+var errWorldsBusy = errors.New("other worlds' cleanup held the runner past the call's reply wait. The command did not run and can be retried")
+
+func (r *Runner) runWorldCommand(ctx context.Context, id, owner, call string, argv []string, input []byte, streams string, timeout time.Duration, gateBy time.Time) (unitState, unitSpec, error) {
 	if r.units == nil {
 		return unitState{}, unitSpec{}, errors.New("cannot run a world command without a supervisor")
 	}
 	if !attemptIDPattern.MatchString(id) || !attemptIDPattern.MatchString(call) || call == worldClean || timeout <= 0 {
 		return unitState{}, unitSpec{}, fmt.Errorf("invalid world command %q for %q or its timeout", call, id)
 	}
-	unlock, err := r.lockWorlds(ctx)
+	gateCtx, cancel := context.WithDeadline(ctx, gateBy)
+	unlock, err := r.lockWorlds(gateCtx)
+	cancel()
 	if err != nil {
-		return unitState{}, unitSpec{}, err
+		if err := ctx.Err(); err != nil {
+			return unitState{}, unitSpec{}, err
+		}
+		return unitState{}, unitSpec{}, errWorldsBusy
 	}
 	w, err := r.loadWorld(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {

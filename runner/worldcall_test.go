@@ -67,7 +67,7 @@ func worldOutput(t *testing.T, docs []string, positions ...target.Position) stri
 func vectorWorld(t *testing.T, r *Runner, lease *apiv1.Lease, id, identity string, docs []string) {
 	t.Helper()
 	lease.JourneyUp.Args = testWorldArgv(worldUpScript, worldOutput(t, docs, target.Position{
-		Name: "operator", Kind: target.KindUser, Tools: []string{"ping", "lines", "hold", "fail"},
+		Name: "operator", Kind: target.KindUser, Tools: []string{"ping", "lines", "hold", "fail", "sleep"},
 		Exec: testWorldArgv(`
 case $2 in
 	ping) printf '%s\0' "$@"; cat ;;
@@ -76,6 +76,7 @@ case $2 in
 	hold) while [[ ! -e "$HOME/release" ]]; do sleep .02; done
 	      printf 'completed\n' ;;
 	fail) printf 'exited\n'; exit 3 ;;
+	sleep) sleep "$3" && printf 'completed\n' ;;
 esac
 `, identity),
 	}, target.Position{
@@ -103,6 +104,13 @@ func worldSocket(t *testing.T, r *Runner, lease *apiv1.Lease) string {
 
 func sendWorldRequest(t *testing.T, path, input string, args ...string) (*net.UnixConn, *bufio.Reader, string) {
 	t.Helper()
+	conn, reader := uploadWorldRequest(t, path, input, args...)
+	number, _ := readWorldCallHeader(t, reader)
+	return conn, reader, number
+}
+
+func uploadWorldRequest(t *testing.T, path, input string, args ...string) (*net.UnixConn, *bufio.Reader) {
+	t.Helper()
 	conn := dialService(t, path)
 	raw := make([][]byte, len(args))
 	for i, arg := range args {
@@ -124,21 +132,20 @@ func sendWorldRequest(t *testing.T, path, input string, args ...string) (*net.Un
 	if err := conn.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	reader := bufio.NewReader(conn)
-	return conn, reader, readWorldCallHeader(t, reader)
+	return conn, bufio.NewReader(conn)
 }
 
-func readWorldCallHeader(t *testing.T, reader *bufio.Reader) string {
+func readWorldCallHeader(t *testing.T, reader *bufio.Reader) (string, time.Time) {
 	t.Helper()
 	line, err := reader.ReadString('\n')
 	header, deadline, hasDeadline := strings.Cut(strings.TrimSpace(line), " deadline ")
 	number, ok := strings.CutPrefix(header, "call ")
 	_, parseNumber := strconv.ParseUint(number, 10, 64)
-	_, parseDeadline := time.Parse(time.RFC3339Nano, deadline)
+	replyBy, parseDeadline := time.Parse(time.RFC3339Nano, deadline)
 	if err != nil || !ok || !hasDeadline || parseNumber != nil || parseDeadline != nil {
 		t.Fatalf("call header %q: %v", line, err)
 	}
-	return number
+	return number, replyBy
 }
 
 func callWorld(t *testing.T, path, input string, args ...string) (string, runnerclient.WorldReply) {
@@ -202,7 +209,7 @@ func TestWorldCommand(t *testing.T) {
 	// The selected identifier may be reused between the lookup and unit start.
 	// The command boundary must still reject an identifier owned by a sibling.
 	if _, _, err := r.runWorldCommand(t.Context(), "second-vm", one.AttemptId, "stale",
-		[]string{"false"}, nil, dir, millis(one.GetJourneyTimeoutMillis())); err == nil ||
+		[]string{"false"}, nil, dir, millis(one.GetJourneyTimeoutMillis()), time.Now().Add(time.Minute)); err == nil ||
 		u.startCount(vmPrefix+"second-vm.stale") != 0 {
 		t.Fatalf("stale caller started a sibling world command: %v", err)
 	}
@@ -283,7 +290,7 @@ func TestWorldCommandRefusesIncompleteUploads(t *testing.T) {
 	vectorWorld(t, r, lease, "held", "active", []string{})
 	service := r.cfg.Services[sandboxlayout.WorldCommand]
 	service.Serve = func(ctx context.Context, caller Caller, conn net.Conn) {
-		r.serveWorldWithin(ctx, caller, conn, 500*time.Millisecond)
+		r.serveWorldWithin(ctx, caller, conn, 500*time.Millisecond, worldGateWait)
 	}
 	r.cfg.Services[sandboxlayout.WorldCommand] = service
 	path := worldSocket(t, r, lease)
@@ -310,7 +317,7 @@ func TestWorldCommandRefusesIncompleteUploads(t *testing.T) {
 				}
 			}
 			reader := bufio.NewReader(conn)
-			number := readWorldCallHeader(t, reader)
+			number, _ := readWorldCallHeader(t, reader)
 			var reply runnerclient.WorldReply
 			if err := json.NewDecoder(reader).Decode(&reply); err != nil || reply.Status != 2 {
 				t.Fatalf("refusal = %q, status %d, error %v", reply.Output, reply.Status, err)
@@ -325,6 +332,72 @@ func TestWorldCommandRefusesIncompleteUploads(t *testing.T) {
 	if got := len(u.startOrder()); got != starts {
 		t.Errorf("incomplete requests started %d host units", got-starts)
 	}
+}
+
+func TestWorldCommandWaitsForCleanup(t *testing.T) {
+	const gateWait = 500 * time.Millisecond
+	u := newProcessUnits(t)
+	r, _ := worldFixture(t, u)
+	lease := worldLease(t, r, "owner", filepath.Join(t.TempDir(), "clean"))
+	vectorWorld(t, r, lease, "held", "active", []string{})
+	service := r.cfg.Services[sandboxlayout.WorldCommand]
+	service.Serve = func(ctx context.Context, caller Caller, conn net.Conn) {
+		r.serveWorldWithin(ctx, caller, conn, serviceHeaderTimeout, gateWait)
+	}
+	r.cfg.Services[sandboxlayout.WorldCommand] = service
+	path := worldSocket(t, r, lease)
+	reports := r.layout.worldReportsDir(lease.WorkItem, lease.AttemptId)
+
+	callWhileHeld := func(t *testing.T, args ...string) (*bufio.Reader, string, func()) {
+		t.Helper()
+		r.worldGate <- struct{}{}
+		release := sync.OnceFunc(func() { <-r.worldGate })
+		t.Cleanup(release)
+		conn, reader := uploadWorldRequest(t, path, "", args...)
+		number, replyBy := readWorldCallHeader(t, reader)
+		// Cap the test's wait so an unbounded acquisition fails promptly.
+		testBy := time.Now().Add(5 * time.Second)
+		if replyBy.Before(testBy) {
+			testBy = replyBy
+		}
+		if err := conn.SetReadDeadline(testBy); err != nil {
+			t.Fatal(err)
+		}
+		return reader, number, release
+	}
+
+	t.Run("gate stays held", func(t *testing.T) {
+		// Reject waiting indefinitely or starting the unit after reporting failure.
+		starts := len(u.startOrder())
+		reader, number, release := callWhileHeld(t, "operator", "ping")
+		var reply runnerclient.WorldReply
+		if err := json.NewDecoder(reader).Decode(&reply); err != nil || reply.Status != 1 ||
+			!strings.Contains(string(reply.Output), errWorldsBusy.Error()) ||
+			!strings.Contains(string(reply.Output), "status unavailable") {
+			t.Fatalf("busy reply = %q, status %d, error %v", reply.Output, reply.Status, err)
+		}
+		record := readWorldCall(t, reports, number)
+		if record.End == nil || record.Error != errWorldsBusy.Error() || record.Refusal != "" || record.ExitStatus != nil {
+			t.Fatalf("busy record = %+v", record)
+		}
+		release()
+		time.Sleep(100 * time.Millisecond)
+		if got := len(u.startOrder()); got != starts {
+			t.Errorf("busy call started %d host units", got-starts)
+		}
+	})
+
+	t.Run("gate releases during wait", func(t *testing.T) {
+		// Reject using the gate deadline for the command's execution.
+		reader, _, release := callWhileHeld(t, "operator", "sleep", "0.5")
+		time.Sleep(gateWait / 2)
+		release()
+		var reply runnerclient.WorldReply
+		if err := json.NewDecoder(reader).Decode(&reply); err != nil || reply.Status != 0 ||
+			!strings.HasPrefix(string(reply.Output), "completed\n") {
+			t.Fatalf("completed reply = %q, status %d, error %v", reply.Output, reply.Status, err)
+		}
+	})
 }
 
 func TestWorldCommandRetainsNumberAndFinishesAfterHangup(t *testing.T) {
@@ -500,7 +573,7 @@ func testJourneyWorldMounts(t *testing.T, role string, withWorld, expires bool) 
 		}
 		r.removeServices(sibling.AttemptId)
 		if _, _, err := r.runWorldCommand(t.Context(), "journey", recordAttempt, "stale",
-			[]string{"false"}, nil, "", time.Second); err == nil {
+			[]string{"false"}, nil, "", time.Second, time.Now().Add(time.Minute)); err == nil {
 			t.Fatal("starting attempt retained command access after handoff")
 		}
 	}

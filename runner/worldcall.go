@@ -34,6 +34,9 @@ const (
 	journeyJudge   = "journey-judge"
 )
 
+// worldGateWait is the most an allowed call waits for other worlds' cleanup to release the world gate.
+const worldGateWait = time.Minute
+
 func usesWorld(role *roles.Template) bool {
 	return role.Role == "journey-runner" || role.Role == journeyJudge
 }
@@ -331,10 +334,10 @@ func worldCallKinds(dir string) (map[int]string, error) {
 }
 
 func (r *Runner) serveWorld(ctx context.Context, caller Caller, conn net.Conn) {
-	r.serveWorldWithin(ctx, caller, conn, serviceHeaderTimeout)
+	r.serveWorldWithin(ctx, caller, conn, serviceHeaderTimeout, worldGateWait)
 }
 
-func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.Conn, uploadTimeout time.Duration) {
+func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.Conn, uploadTimeout, gateWait time.Duration) {
 	defer func() { _ = conn.Close() }()
 	call := apitransport.WorldCall{Attempt: caller.Attempt, Start: time.Now().UTC(), Arguments: []string{}}
 	var input []byte
@@ -374,12 +377,14 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 
 	_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
 	replyBy := time.Now().Add(serviceHeaderTimeout)
+	var gateBy time.Time
 	if verb {
 		replyBy = replyBy.Add(r.developmentDeadline(caller.Attempt))
 	} else if argv != nil {
-		// Allow for shell preparation, the host unit's configured runtime,
+		// Allow for the gate wait, shell preparation, the host unit's runtime,
 		// and the supervisor's start, observation and cleanup calls.
-		replyBy = replyBy.Add(millis(w.commandMillis)).Add(millis(w.cleanMillis)).Add(3 * hostManagerTimeout)
+		gateBy = time.Now().Add(gateWait)
+		replyBy = gateBy.Add(serviceHeaderTimeout).Add(millis(w.commandMillis)).Add(millis(w.cleanMillis)).Add(3 * hostManagerTimeout)
 	}
 	_, _ = fmt.Fprintf(conn, "call %s deadline %s\n", op, replyBy.Format(time.RFC3339Nano))
 	// The attempt's service context bounds the call, independent of the socket.
@@ -392,7 +397,7 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 		}
 	} else if argv != nil {
 		var state unitState
-		state, spec, err = r.runWorldCommand(ctx, w.id, caller.Attempt, op, argv, input, dir, millis(w.cleanMillis))
+		state, spec, err = r.runWorldCommand(ctx, w.id, caller.Attempt, op, argv, input, dir, millis(w.cleanMillis), gateBy)
 		call.TimedOut = state.TimedOut
 		if err == nil || state.ExitStatus > 0 || state.Exited && !state.Failed {
 			call.ExitStatus = &state.ExitStatus
