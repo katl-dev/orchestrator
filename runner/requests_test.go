@@ -270,6 +270,59 @@ func TestRequestGateRejectsNonUTF8Selector(t *testing.T) {
 	f.finish(t)
 }
 
+func TestRequestsFromAnOlderClient(t *testing.T) {
+	// Reject decoding an adopted turn's plain strings as base64, or letting
+	// its JSON encoder's replacement character reach a permissive gate.
+	const gate = `
+IFS= read -r input || :
+case "$input" in *'"select":["TestOK"]'*) ;; *) exit 6 ;; esac
+printf '%s\n' '{"status":"pass","summary":"legacy gate passed","failures":[]}'
+`
+	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {
+		vm := requestGate("vm", gate)
+		vm.Request.Select = "^Test"
+		lease.Gates = []*apiv1.Gate{vm}
+	})
+	call := func(want int, args ...string) string {
+		conn := dialService(t, f.socket)
+		defer func() { _ = conn.Close() }()
+		if _, err := fmt.Fprintln(conn, requestService); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(conn).Encode(args); err != nil {
+			t.Fatal(err)
+		}
+		decoder := json.NewDecoder(conn)
+		var out strings.Builder
+		for {
+			var reply requestReply
+			if err := decoder.Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+			out.WriteString(reply.Text)
+			if reply.Final {
+				if reply.Status != want {
+					t.Fatalf("legacy request %q = %d, want %d: %s", args, reply.Status, want, out.String())
+				}
+				return out.String()
+			}
+		}
+	}
+	if out := call(0, "list"); !strings.Contains(out, "gate vm") {
+		t.Fatalf("legacy list response = %q, want gate vm", out)
+	}
+	if out := call(2, "gate", "vm", "Test\xff"); !strings.Contains(out, "argument 3 may contain invalid UTF-8") {
+		t.Fatalf("legacy refusal = %q, want an invalid UTF-8 diagnostic", out)
+	}
+	if out := call(0, "gate", "vm", "TestOK"); !strings.HasPrefix(out, "1\n") {
+		t.Fatalf("legacy gate response = %q, want request 1 to start", out)
+	}
+	if out := call(0, "wait", "1"); !strings.Contains(out, "legacy gate passed") {
+		t.Fatalf("legacy wait response = %q, want the gate report", out)
+	}
+	f.finish(t)
+}
+
 func TestRequestReleasesBuildSlotToRunner(t *testing.T) {
 	// Reject starting other work under the request listener's context.
 	const waitScript = `
@@ -367,7 +420,7 @@ printf '%s\n' '{"status":"pass","summary":"gate finished","failures":[]}'
 	}
 	conn := dialService(t, f.socket)
 	_, _ = fmt.Fprintln(conn, requestService)
-	if err := json.NewEncoder(conn).Encode([][]byte{[]byte("gate"), []byte("vm"), []byte("TestInstall")}); err != nil {
+	if err := json.NewEncoder(conn).Encode(requestArguments{Args: [][]byte{[]byte("gate"), []byte("vm"), []byte("TestInstall")}}); err != nil {
 		t.Fatal(err)
 	}
 	var first requestReply

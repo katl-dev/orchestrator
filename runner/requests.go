@@ -58,6 +58,30 @@ type requestEvent struct {
 	MachineDigest string   `json:"machine_digest,omitempty"`
 }
 
+func decodeRequestArguments(reader io.Reader) ([]string, bool) {
+	var payload json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(reader, maxEventData)).Decode(&payload); err != nil {
+		return nil, false
+	}
+	if payload[0] == '[' {
+		// A turn adopted after an upgrade may still run the old bound client.
+		var args []string
+		if err := json.Unmarshal(payload, &args); err != nil {
+			return nil, false
+		}
+		return args, true
+	}
+	var request requestArguments
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, false
+	}
+	args := make([]string, len(request.Args))
+	for i, arg := range request.Args {
+		args[i] = string(arg)
+	}
+	return args, false
+}
+
 func (r *Runner) serveRequest(ctx context.Context, caller Caller, conn net.Conn) {
 	received := time.Now()
 	defer func() { _ = conn.Close() }()
@@ -66,14 +90,7 @@ func (r *Runner) serveRequest(ctx context.Context, caller Caller, conn net.Conn)
 	if err := conn.SetReadDeadline(received.Add(serviceHeaderTimeout)); err != nil {
 		return
 	}
-	var args []string
-	var rawArgs [][]byte
-	if err := json.NewDecoder(io.LimitReader(conn, maxEventData)).Decode(&rawArgs); err == nil {
-		args = make([]string, len(rawArgs))
-		for i, arg := range rawArgs {
-			args[i] = string(arg)
-		}
-	}
+	args, legacy := decodeRequestArguments(conn)
 
 	r.mu.Lock()
 	a := r.attempts[caller.Attempt]
@@ -88,7 +105,7 @@ func (r *Runner) serveRequest(ctx context.Context, caller Caller, conn net.Conn)
 		r.mu.Unlock()
 		return
 	}
-	reply, run, started := r.handleRequest(ctx, a, args)
+	reply, run, started := r.handleRequest(ctx, a, args, legacy)
 	r.mu.Unlock()
 	enc := json.NewEncoder(conn)
 	if run == nil {
@@ -114,7 +131,7 @@ func (r *Runner) serveRequest(ctx context.Context, caller Caller, conn net.Conn)
 }
 
 // handleRequest checks and reserves everything in the same critical section.
-func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string) (requestReply, *requestRun, bool) {
+func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string, legacy bool) (requestReply, *requestRun, bool) {
 	event := requestEvent{Action: "refused", MachineDigest: r.machineDigest}
 	answer := func(status int, text string) (requestReply, *requestRun, bool) {
 		return requestReply{Text: text, Status: status, Final: true}, nil, false
@@ -133,6 +150,9 @@ func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string) (
 	for i, arg := range args {
 		if !utf8.ValidString(arg) {
 			return refuse(fmt.Sprintf("argument %d is not valid UTF-8: %q", i+1, arg))
+		}
+		if legacy && strings.ContainsRune(arg, utf8.RuneError) {
+			return refuse(fmt.Sprintf("argument %d may contain invalid UTF-8. The older request client cannot distinguish replacement characters from invalid bytes", i+1))
 		}
 	}
 	if len(args) == 1 && args[0] == "list" {

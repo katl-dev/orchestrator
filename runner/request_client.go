@@ -14,6 +14,11 @@ import (
 
 const requestService = "request"
 
+// An object distinguishes byte arguments from the string arrays sent by older clients.
+type requestArguments struct {
+	Args [][]byte `json:"args"`
+}
+
 type requestReply struct {
 	Text   string
 	Final  bool
@@ -52,7 +57,7 @@ func callRequest(ctx context.Context, socket string, args []string, output io.Wr
 	for i, arg := range args {
 		rawArgs[i] = []byte(arg)
 	}
-	if err := json.NewEncoder(conn).Encode(rawArgs); err != nil {
+	if err := json.NewEncoder(conn).Encode(requestArguments{Args: rawArgs}); err != nil {
 		return 1, err
 	}
 	decoder := json.NewDecoder(conn)
