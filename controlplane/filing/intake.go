@@ -230,15 +230,13 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 		}
 		body := issue.Body
 		var origin string
-		if issue.Author.ID == app {
-			if key, ok := issues.MarkerKey(body, issues.ToolPrefix, OriginKind); ok {
-				if batchKeys[key] {
-					continue
-				}
-				body = strings.TrimRight(body, "\r\n \t")
-				body = body[:strings.LastIndexByte(body, '\n')+1]
-				origin = key
+		if key, ok := LoopOrigin(issue, app); ok {
+			if batchKeys[key] {
+				continue
 			}
+			body = strings.TrimRight(body, "\r\n \t")
+			body = body[:strings.LastIndexByte(body, '\n')+1]
+			origin = key
 		}
 		admitted, err := p.filer.admitter.IssueAdmitted(ctx, issue, ready)
 		if err != nil {

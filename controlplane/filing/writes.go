@@ -17,6 +17,20 @@ const (
 	draftKind  = "draft"
 )
 
+// LoopOrigin returns the origin key from an issue filed by the control loop.
+// Only an App-authored body's footer marker is authoritative. Intake, workflow
+// recovery, and the Investigator grant all rely on this check.
+func LoopOrigin(issue github.Issue, app int64) (key string, ok bool) {
+	if issue.Author.ID != app {
+		return "", false
+	}
+	return originMarker(issue.Body)
+}
+
+func originMarker(body string) (string, bool) {
+	return issues.MarkerKey(body, issues.ToolPrefix, OriginKind)
+}
+
 func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (github.Progress, error) {
 	newIssue := rec.Match == 0
 	if newIssue && rec.Standing != 0 {
@@ -88,7 +102,7 @@ func (f *Filer) originIssues(ctx context.Context, key string, rec *draftRecord) 
 	slices.SortFunc(found, func(a, b github.Issue) int { return cmp.Compare(a.Number, b.Number) })
 	var objects []github.Keyed
 	for _, issue := range found {
-		if marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, OriginKind); ok && marker == key {
+		if marker, ok := originMarker(issue.Body); ok && marker == key {
 			objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: OriginKind, Key: key})
 		}
 	}
