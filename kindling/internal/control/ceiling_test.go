@@ -1475,3 +1475,80 @@ func TestCeilingRemainderReview(t *testing.T) {
 		})
 	}
 }
+
+// Charging either mechanical repair to the author allowance can stop the
+// remainder before its second implementation, even with a combined limit of three.
+func TestCeilingRemainderRebaseRepair(t *testing.T) {
+	for _, mode := range []string{"review", "CI"} {
+		t.Run(mode, func(t *testing.T) {
+			plan := plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}
+			repair := `{"status":"done","commit_subject":"Repair"}`
+			reject := reviewResultJSON(outcomeChanges, blockingAt("replacement.txt", 1, groundDoneWhen, 0))
+			results := []string{marshal(t, plan), replanDelivery, repair}
+			scripts := []string{"", "", "", "printf 'replacement\\n' > replacement.txt", "cp base.txt repair.txt"}
+			wantFixers := 1
+			if mode == "CI" {
+				results = append(results, repair)
+				scripts = append(scripts, "printf 'partial repair\\n' > repair.txt")
+				wantFixers++
+			} else {
+				results = append(results, reject, confirmReview(reject))
+				scripts = append(scripts, "", "")
+			}
+			results = append(results, replanDelivery, reject, confirmReview(reject))
+			scripts = append(scripts, "cp base.txt repair.txt\nprintf 'fixed\\n' > replacement.txt")
+			f, h := ceilingSplitFixture(t, true, results...)
+			h.scripts = scripts
+			f.s.config().Limits.ReviewRounds = 3
+			f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+			f.s.config().Commands.Check = []string{"bash", "-ec", "test ! -f base.txt || cmp -s base.txt repair.txt"}
+
+			f.replanStep(actUnblock)
+			part := f.created()[0].Number
+			f.edit(func(st *ghState) {
+				st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+			})
+			f.replanStep(actPlan)
+			f.replanStep(actImplement)
+
+			rebase := func(base, wantOutcome string) {
+				t.Helper()
+				f.repo.commit("main", map[string]string{"base.txt": base}, "advance base")
+				f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 1, "failure" })
+				f.replanStep(actRebase)
+				if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != wantOutcome {
+					t.Fatalf("fixer ended %s, want %s, ledger %q", fixer.Outcome, wantOutcome, f.outcomes())
+				}
+			}
+			rebase("first base\n", outcomeDone)
+			if mode == "CI" {
+				rebase("second base\n", outcomeChecksFailed)
+				f.edit(func(st *ghState) { st.Behind = 0 })
+			} else {
+				f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 0, "success" })
+				f.replanStep(actReview)
+			}
+			f.restartReplan()
+			before := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			f.replanStep(actImplement)
+			after := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			if author := f.lastAttempt(config.RoleImplementer); after == before || author.Outcome != outcomeDone || author.Head != after {
+				t.Fatalf("second author grant did not deliver a new head, ledger %q", f.outcomes())
+			}
+
+			f.edit(func(st *ghState) { st.CIConclusion = "success" })
+			f.replanStep(actReview)
+			f.replanStep(actEscalate)
+			assertHeld(t, f)
+			if st := f.statements(); len(st) != 1 || !strings.Contains(st[0], "2 of 2 author") {
+				t.Fatalf("hold statements = %q, want one reporting 2 of 2 author", st)
+			}
+			f.restartReplan()
+			f.replanStep(actNone)
+			ledger := f.document().Ledger
+			if ledger.remainderRuns(config.RoleFixer) != wantFixers || ledger.remainderRuns(config.RoleImplementer) != 2 || len(h.specs) != len(results)+2 {
+				t.Fatalf("calls %d, ledger %q, want %d fixer and two implementer attempts after the split", len(h.specs), f.outcomes(), wantFixers)
+			}
+		})
+	}
+}
