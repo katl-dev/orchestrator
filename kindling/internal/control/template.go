@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -185,10 +186,30 @@ func reviewContext(earlier *Review) roles.Context {
 	return c
 }
 
+var findingEditPath = regexp.MustCompile(`^(findings\[[0-9]+\]\.edit)(\[|\.|$)`)
+
+func reviewerValidationProblems(err error, c roles.Context) []string {
+	problems := validationProblems(err)
+	var invalid *roles.Invalid
+	if !c.AllowCosmeticWithoutEdit || !errors.As(err, &invalid) {
+		return problems
+	}
+	seen := make(map[string]bool)
+	for _, p := range invalid.Problems {
+		match := findingEditPath.FindStringSubmatch(p.Path)
+		if match == nil || seen[match[1]] {
+			continue
+		}
+		seen[match[1]] = true
+		problems = append(problems, match[1]+": Correct the edit or, if the finding is cosmetic, keep the finding and its cosmetic consequence with `edit: null`.")
+	}
+	return problems
+}
+
 // decodeReviewer validates the result and reads the facts the finder reported.
 func decodeReviewer(t *roles.Template, raw json.RawMessage, c roles.Context) (reviewerResult, []string) {
 	if err := t.Validate(raw, c); err != nil {
-		return reviewerResult{}, validationProblems(err)
+		return reviewerResult{}, reviewerValidationProblems(err, c)
 	}
 	var in templateReview
 	if err := json.Unmarshal(raw, &in); err != nil {
