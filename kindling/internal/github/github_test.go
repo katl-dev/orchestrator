@@ -206,12 +206,12 @@ func TestMergeGroupJobsSelectsNewestRunsForEntry(t *testing.T) {
 			}
 			// Return even the out-of-window run so the client's date check is tested.
 			return jsonResponse(200, `{"workflow_runs":[
-  {"id":42,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T11:35:10Z"},
+  {"id":43,"workflow_id":8,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","head_sha":"newest-group","created_at":"2026-12-01T11:34:56Z"},
+  {"id":42,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","head_sha":"earlier-group","created_at":"2026-12-01T11:35:10Z"},
   {"id":39,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0246ace0","created_at":"2026-12-01T11:34:56Z"},
-  {"id":48,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-700-0123abcd","created_at":"2026-12-01T11:35:20Z"},
+  {"id":48,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-700-0123abcd","head_sha":"other-pr","created_at":"2026-12-01T11:35:20Z"},
   {"id":41,"workflow_id":6,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T11:34:55Z"},
-  {"id":38,"workflow_id":7,"head_branch":"gh-readonly-queue/main/pr-7-0123abcd","created_at":"2026-12-01T11:34:56Z"},
-  {"id":43,"workflow_id":8,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T11:34:56Z"}
+  {"id":38,"workflow_id":7,"head_branch":"gh-readonly-queue/main/pr-7-0123abcd","created_at":"2026-12-01T11:34:56Z"}
 ]}`, nil)
 		case "/repos/o/r/actions/runs/42/jobs":
 			return jsonResponse(200, `{"jobs":[{"name":"checks","status":"completed","conclusion":"success"}]}`, nil)
@@ -225,13 +225,16 @@ func TestMergeGroupJobsSelectsNewestRunsForEntry(t *testing.T) {
 		}
 	})
 
-	jobs, err := c.MergeGroupJobs(context.Background(), "main", 70, since)
+	jobs, groupSHA, err := c.MergeGroupJobs(context.Background(), "main", 70, since)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(jobs) != 2 || !slices.ContainsFunc(jobs, func(j Job) bool { return j.Name == "checks" && j.Conclusion == "success" }) ||
 		!slices.ContainsFunc(jobs, func(j Job) bool { return j.Name == "docs" && j.Conclusion == "success" }) {
 		t.Errorf("merge-group jobs = %+v, want successful checks and docs", jobs)
+	}
+	if groupSHA != "newest-group" {
+		t.Errorf("merge-group head SHA = %q, want newest-group", groupSHA)
 	}
 }
 

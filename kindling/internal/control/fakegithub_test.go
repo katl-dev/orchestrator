@@ -124,6 +124,7 @@ type fakeMergeGroupRun struct {
 	ID         int64        `json:"id"`
 	WorkflowID int64        `json:"workflow_id"`
 	HeadBranch string       `json:"head_branch"`
+	HeadSHA    string       `json:"head_sha"`
 	CreatedAt  time.Time    `json:"created_at"`
 	Conclusion string       `json:"conclusion"`
 	Jobs       []github.Job `json:"jobs"`

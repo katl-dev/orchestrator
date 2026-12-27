@@ -397,11 +397,24 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		o.mergeQueue = mq
 		o.overlap.Queued = mq.Queued
 		if o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
-			jobs, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr.Number, mq.Added)
+			jobs, groupSHA, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr.Number, mq.Added)
 			if err != nil {
 				return o, err
 			}
 			if state, failed := summariseCI(jobs); state == ciFailure {
+				if groupSHA != "" {
+					behind, err := s.gh.Behind(ctx, s.defaultBranch, groupSHA)
+					if err != nil {
+						return o, err
+					}
+					if behind {
+						// A stale group may have failed because of its base. Let the
+						// normal queue path try again. GitHub refuses a duplicate
+						// while queued, and a new group on the current base is up to date.
+						s.log.Info("re-queueing on the moved default branch", "issue", o.issue.Number, "pr", pr.Number, "head", shortSHA(pr.Head.SHA), "group", groupSHA)
+						return o, nil
+					}
+				}
 				o.groupFailed = failed
 			}
 		}

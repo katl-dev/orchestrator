@@ -956,31 +956,37 @@ func (c *Client) Jobs(ctx context.Context, sha string) ([]Job, error) {
 }
 
 // MergeGroupJobs returns the jobs of the newest run per workflow that tested
-// the PR's queue entry. Only the PR prefix identifies it. The rest of the ref
-// identifies the merge group and is deliberately ignored.
-func (c *Client) MergeGroupJobs(ctx context.Context, base string, n int, since time.Time) ([]Job, error) {
+// the PR's queue entry and the head SHA of the newest matching run, if present.
+// Only the PR prefix of the branch ref identifies the entry.
+func (c *Client) MergeGroupJobs(ctx context.Context, base string, n int, since time.Time) ([]Job, string, error) {
 	runs, err := c.actionRuns(ctx, url.Values{
 		"event":    {"merge_group"},
 		"created":  {">=" + since.UTC().Format(time.RFC3339)},
 		"per_page": {"100"},
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	prefix := fmt.Sprintf("gh-readonly-queue/%s/pr-%d-", base, n)
 	newest := map[int64]int64{}
+	var latest actionRun
 	for _, run := range runs {
 		if strings.HasPrefix(run.HeadBranch, prefix) && !run.CreatedAt.Before(since) {
 			newest[run.WorkflowID] = max(run.ID, newest[run.WorkflowID])
+			if run.ID > latest.ID {
+				latest = run
+			}
 		}
 	}
-	return c.runJobs(ctx, slices.Sorted(maps.Values(newest)))
+	jobs, err := c.runJobs(ctx, slices.Sorted(maps.Values(newest)))
+	return jobs, latest.HeadSHA, err
 }
 
 type actionRun struct {
 	ID         int64     `json:"id"`
 	WorkflowID int64     `json:"workflow_id"`
 	HeadBranch string    `json:"head_branch"`
+	HeadSHA    string    `json:"head_sha"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
