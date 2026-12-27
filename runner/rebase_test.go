@@ -280,12 +280,14 @@ func TestRebaseChecksAndPushesCheckedCommit(t *testing.T) {
 	}
 }
 
+// An oversized first patch must leave later paths their evidence and report its cut.
 func TestRebaseReportsConflictsWithoutBuildSlot(t *testing.T) {
+	const oversized = "a-oversized"
 	repo := testRepo(t)
-	repo.commit(t, "main", map[string]string{"content": "base\n", "deleted": "base\n", "oversized": "base\n"})
+	repo.commit(t, "main", map[string]string{"content": "base\n", "deleted": "base\n", oversized: "base\n"})
 	f := startRebaseFixture(t, rebasePrepare, "exit 99",
-		map[string]string{"content": "topic\n", "oversized": strings.Repeat("é", rebaseConflictBytes) + "\n"},
-		map[string]string{"content": "main\n", "deleted": "modified\n", "oversized": "main\n"})
+		map[string]string{"content": "topic\n", oversized: strings.Repeat("é", rebaseConflictBytes) + "\n"},
+		map[string]string{"content": "main\n", "deleted": "modified\n", oversized: "main\n"})
 	p := f.repo
 	fixtureGit(t, p.source, "checkout", rebaseBranch)
 	fixtureGit(t, p.source, "rm", "deleted")
@@ -297,8 +299,9 @@ func TestRebaseReportsConflictsWithoutBuildSlot(t *testing.T) {
 	id := f.grant(t, t.Context(), true)
 	waitForAttempts(t, p.r)
 	result := onlyReport(t, p.r).GetResult().GetRebase()
-	if size := proto.Size(result); size > rebaseConflictBytes || size < rebaseConflictBytes/2 {
-		t.Fatalf("encoded conflict is %d bytes, want an oversized patch truncated to the bound", size)
+	// The oversized path comes first and receives roughly one third of the budget.
+	if size := proto.Size(result); size > rebaseConflictBytes || size < rebaseConflictBytes/4 {
+		t.Fatalf("encoded conflict is %d bytes, want a substantial patch prefix within the bound", size)
 	}
 	record := f.complete(t, id, false)
 	got := record.RebaseResult
@@ -309,10 +312,16 @@ func TestRebaseReportsConflictsWithoutBuildSlot(t *testing.T) {
 	text := make(map[string]string)
 	for _, conflict := range got.Conflicts {
 		text[conflict.Path] = conflict.Text
+		if want := conflict.Path == oversized; conflict.Truncated != want {
+			t.Errorf("conflict %q truncated = %t, want %t", conflict.Path, conflict.Truncated, want)
+		}
 	}
 	if !strings.Contains(text["content"], "<<<<<<<") || !strings.Contains(text["content"], "topic") ||
 		!strings.Contains(text["deleted"], "modify/delete") {
 		t.Fatalf("missing conflict evidence: content %q, deleted %q", text["content"], text["deleted"])
+	}
+	if text[oversized] == "" {
+		t.Fatal("oversized path is missing conflict evidence")
 	}
 }
 

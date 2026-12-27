@@ -156,6 +156,7 @@ message RebaseResult {
 message RebaseConflict {
   string path = 1;
   string text = 2;
+  bool truncated = 3;
 }
 
 message Tokens {

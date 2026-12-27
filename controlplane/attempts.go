@@ -118,8 +118,9 @@ type RebaseResult struct {
 }
 
 type RebaseConflict struct {
-	Path string `json:"path"`
-	Text string `json:"text"`
+	Path      string `json:"path"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // PushKind distinguishes a passing round from a salvage copy.

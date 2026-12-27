@@ -975,6 +975,7 @@ type RebaseConflict struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
 	Text          string                 `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
+	Truncated     bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1021,6 +1022,13 @@ func (x *RebaseConflict) GetText() string {
 		return x.Text
 	}
 	return ""
+}
+
+func (x *RebaseConflict) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
 }
 
 type Tokens struct {
@@ -4328,10 +4336,11 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\tconflicts\x18\x03 \x03(\v2\x1f.orchestrator.v1.RebaseConflictR\tconflicts\x12\x18\n" +
 	"\aomitted\x18\x04 \x01(\x03R\aomitted\x12\x10\n" +
 	"\x03log\x18\x05 \x01(\tR\x03log\x12\x16\n" +
-	"\x06report\x18\x06 \x01(\tR\x06report\"8\n" +
+	"\x06report\x18\x06 \x01(\tR\x06report\"V\n" +
 	"\x0eRebaseConflict\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
-	"\x04text\x18\x02 \x01(\tR\x04text\"\xdd\x01\n" +
+	"\x04text\x18\x02 \x01(\tR\x04text\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"\xdd\x01\n" +
 	"\x06Tokens\x12\x14\n" +
 	"\x05input\x18\x01 \x01(\x03R\x05input\x12\x16\n" +
 	"\x06output\x18\x02 \x01(\x03R\x06output\x12\x1d\n" +

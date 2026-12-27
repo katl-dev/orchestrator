@@ -112,7 +112,11 @@ func rebaseBrief(attempt controlplane.AttemptRecord, limit int) string {
 				fmt.Fprintf(&brief, "\n%d omitted from the recorded result.\n", result.Omitted)
 			}
 			for _, conflict := range result.Conflicts {
-				fmt.Fprintf(&brief, "\n### %s\n\n%s\n", conflict.Path, conflict.Text)
+				fmt.Fprintf(&brief, "\n### %s\n\n", conflict.Path)
+				if conflict.Truncated {
+					brief.WriteString("Conflict text was cut. Read this file in the worktree.\n\n")
+				}
+				fmt.Fprintf(&brief, "%s\n", conflict.Text)
 			}
 		case "environment":
 			fmt.Fprintf(&brief, "\nEnvironment preparation failed:\n%s\n", result.Log)
