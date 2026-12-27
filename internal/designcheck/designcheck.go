@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/katl-dev/orchestrator/field"
 )
 
 // partOf is what may follow the status word on a design's first status line.
@@ -66,23 +68,14 @@ func checkDesign(name string, content []byte, words []string) []string {
 		problems = append(problems, fmt.Sprintf("docs/design/%s:%d: %s", name, n, fmt.Sprintf(format, args...)))
 	}
 
-	var fence string
 	seenStatus := false
-	scanner := bufio.NewScanner(bytes.NewReader(content))
-	scanner.Buffer(nil, 1<<20)
-	for n := 1; scanner.Scan(); n++ {
-		trimmed := strings.TrimLeft(scanner.Text(), " \t")
-
-		if fence != "" {
-			if closesFence(trimmed, fence) {
-				fence = ""
-			}
+	n := 0
+	for line := range field.MarkdownLines(string(content)) {
+		n++
+		if line.Fence != "" {
 			continue
 		}
-		if opener := fenceOpener(trimmed); opener != "" {
-			fence = opener
-			continue
-		}
+		trimmed := strings.TrimLeft(strings.TrimRight(line.Text, "\r\n"), " \t")
 
 		if heading, ok := headingText(trimmed); ok {
 			if forbiddenSections[strings.ToLower(heading)] {
@@ -101,23 +94,6 @@ func checkDesign(name string, content []byte, words []string) []string {
 		seenStatus = true
 	}
 	return problems
-}
-
-// fenceOpener returns the run of backticks or tildes that opens a fenced code
-// block, or "" when the line opens none.
-func fenceOpener(trimmed string) string {
-	for _, c := range []string{"`", "~"} {
-		run := len(trimmed) - len(strings.TrimLeft(trimmed, c))
-		if run >= 3 {
-			return strings.Repeat(c, run)
-		}
-	}
-	return ""
-}
-
-func closesFence(trimmed, opener string) bool {
-	run := strings.TrimRight(trimmed, " \t")
-	return len(run) >= len(opener) && strings.Trim(run, opener[:1]) == ""
 }
 
 // headingText returns the text of an ATX heading with its closing run of #
