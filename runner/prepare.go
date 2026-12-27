@@ -251,6 +251,15 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
+	if !usesWorld(p.role) && p.role.Access != agent.Write {
+		worktreeGit, err := r.worktreeGitArgs(setup, p.worktree)
+		if err != nil {
+			return prepareOutcome{err: err}
+		}
+		if err := r.alignReadOnlyWorktree(setup, worktreeGit, commit, tree); err != nil {
+			return prepareOutcome{err: err}
+		}
+	}
 	env, outcome := r.prepareEnvironment(ctx, lease, commit, tree, timeout, usesWorld(p.role))
 	if outcome.err != nil {
 		return outcome
@@ -486,6 +495,26 @@ func (r *Runner) checkoutDeliveryHead(ctx context.Context, lease *apiv1.Lease, w
 		}
 	}
 	_, err = runGit(ctx, append(slices.Clone(worktreeGit), "checkout", "--detach", "--no-overwrite-ignore", commit)...)
+	return err
+}
+
+// alignReadOnlyWorktree restores the leased commit's source and keeps ignored
+// build outputs. A checkout whose head and source tree match is a no-op on repeat.
+func (r *Runner) alignReadOnlyWorktree(ctx context.Context, worktreeGit []string, commit, tree string) error {
+	head, err := runGit(ctx, append(slices.Clone(worktreeGit), "rev-parse", "--verify", "HEAD")...)
+	if err != nil {
+		return err
+	}
+	if head == commit {
+		heldTree, err := r.worktreeTree(ctx, worktreeGit)
+		if err != nil || heldTree == tree {
+			return err
+		}
+	}
+	if _, err := runGit(ctx, append(slices.Clone(worktreeGit), "checkout", "--force", "--detach", commit)...); err != nil {
+		return err
+	}
+	_, err = runGit(ctx, append(slices.Clone(worktreeGit), "clean", "-ffd")...)
 	return err
 }
 

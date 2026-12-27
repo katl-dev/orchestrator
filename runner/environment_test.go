@@ -586,6 +586,99 @@ func TestPrepareLaunchUsesTheRoleTemplate(t *testing.T) {
 	}
 }
 
+func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		older, dirty bool
+		repeat       bool
+	}{
+		{name: "older checkout", older: true},
+		{name: "dirty requested head", dirty: true},
+		{name: "dirty older checkout", older: true, dirty: true},
+		{name: "repeat on aligned checkout", repeat: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake, repo := prepareFixture(t)
+			head := repo.commit(t, "delivery", map[string]string{"flake.lock": "{\"delivered\":true}\n"})
+			lease := testLease("attempt", head)
+			lease.Role = "planner"
+			if err := r.layout.ensureMirror(ctx, repo.remote); err != nil {
+				t.Fatal(err)
+			}
+			held := head
+			if tc.older {
+				held = repo.main
+			}
+			worktree, err := r.layout.ensureWorktree(ctx, lease.GetWorkItem(), held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(worktree, "flake.lock")
+			untracked := filepath.Join(worktree, "untracked")
+			if tc.dirty {
+				for _, path := range []string{lock, untracked} {
+					if err := os.WriteFile(path, []byte("local edit\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			ignored := filepath.Join(worktree, "ignored", "cache")
+			if err := os.MkdirAll(filepath.Dir(ignored), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ignored, []byte("cached"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			prepare := func() {
+				t.Helper()
+				outcome := r.prepareAttempt(ctx, lease, "")
+				if outcome.err != nil {
+					t.Fatal(outcome.err)
+				}
+				if got := outcome.step.(*prepared).worktree; got != worktree {
+					t.Fatalf("prepared worktree = %s, want %s", got, worktree)
+				}
+				if got := strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "HEAD")); got != head {
+					t.Fatalf("worktree head = %s, want %s", got, head)
+				}
+			}
+			prepare()
+			if got, err := os.ReadFile(lock); err != nil || string(got) != "{\"delivered\":true}\n" {
+				t.Errorf("worktree flake.lock = %q, %v, want the requested head's file", got, err)
+			}
+			if _, err := os.Stat(untracked); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("untracked file stat = %v, want absent", err)
+			}
+			if got, err := os.ReadFile(ignored); err != nil || string(got) != "cached" {
+				t.Errorf("ignored cache = %q, %v, want cached", got, err)
+			}
+			tree := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", head+"^{tree}"))
+			calls := fake.devEnvCalls()
+			if len(calls) != 1 || !slices.Contains(calls[0], r.layout.envProfile(tree)) {
+				t.Fatalf("environment calls = %v, want the requested tree %s", calls, tree)
+			}
+			if tc.repeat {
+				headFile := strings.TrimSpace(fixtureGit(t, worktree, "rev-parse", "--path-format=absolute", "--git-path", "HEAD"))
+				unchanged := time.Unix(1_000_000, 0)
+				for _, path := range []string{headFile, ignored} {
+					if err := os.Chtimes(path, unchanged, unchanged); err != nil {
+						t.Fatal(err)
+					}
+				}
+				prepare()
+				for _, path := range []string{headFile, ignored} {
+					if info, err := os.Stat(path); err != nil {
+						t.Error(err)
+					} else if !info.ModTime().Equal(unchanged) {
+						t.Errorf("repeat changed the modification time of %s", path)
+					}
+				}
+			}
+		})
+	}
+}
+
 // breakRemote moves the fixture's remote away and returns a function that
 // moves it back.
 func breakRemote(t *testing.T, repo repoFixture) (restore func()) {
