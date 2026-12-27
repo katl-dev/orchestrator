@@ -856,9 +856,7 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 			f.restartReplan()
 			f.edit(func(st *ghState) { st.ListIssues = true })
 			f.s.resync(context.Background())
-			f.s.queue.mu.Lock()
-			scheduled := f.s.queue.set[7]
-			f.s.queue.mu.Unlock()
+			scheduled := f.s.queue.any(func(n int) bool { return n == 7 }, false)
 			f.edit(func(st *ghState) { st.ListIssues = false })
 			f.s.queue = newQueue(f.s.before)
 			if !scheduled {

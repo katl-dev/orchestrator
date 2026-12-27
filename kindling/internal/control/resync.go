@@ -494,6 +494,7 @@ func (s *Kindling) awaitFirstSync(ready []github.Issue) {
 		s.awaiting[i.Number] = true
 	}
 	s.synced = len(s.awaiting) == 0
+	s.queue.seeOnce(s.awaiting)
 }
 
 // reconciled notes that issue n has been reconciled once since start.

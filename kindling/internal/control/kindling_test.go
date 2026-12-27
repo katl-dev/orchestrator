@@ -292,7 +292,7 @@ func TestStatusMarksStartedWork(t *testing.T) {
 // issue that resync queued has been reconciled; a status read before then must
 // not pass for the whole picture.
 func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
-	s := &Kindling{cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{queue: newQueue(nil), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
 	one, two := github.Issue{Number: 1}, github.Issue{Number: 2}
 
 	s.reconciled(1)
@@ -310,7 +310,7 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 		t.Fatal("not synced with every queued issue reconciled")
 	}
 
-	s = &Kindling{cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
+	s = &Kindling{queue: newQueue(nil), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
 	s.awaitFirstSync(nil)
 	if !s.snapshot().Synced {
 		t.Error("a resync that queued nothing leaves kindling unsynced for ever")

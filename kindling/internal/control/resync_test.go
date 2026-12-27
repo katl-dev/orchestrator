@@ -527,6 +527,51 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	}
 }
 
+// Better-ranked issues can return to the queue faster than a pass clears them,
+// since every poll queues each pull request again. Reject handing out by rank
+// alone, which then never reaches the rest: the first sync never ends, so
+// status waits for ever.
+func TestFirstSyncEndsWhileBetterRankedIssuesKeepReturning(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	for _, n := range []int{11, 12} {
+		f.add(github.Issue{Number: n, Labels: []github.Label{{Name: labelTask}}})
+	}
+	f.edit(func(st *ghState) {
+		pr := *openPR("h1", true)
+		pr.Head.Ref = branchName(12)
+		st.OtherPRs = append(st.OtherPRs, pr)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// A poll lands during every reconcile.
+	pass := func() int {
+		n := nextPriorityIssue(t, ctx, f.s)
+		f.s.resync(ctx)
+		f.s.queue.done(n)
+		f.s.reconciled(n)
+		return n
+	}
+
+	f.s.resync(ctx)
+	var first []int
+	for range 3 {
+		if f.s.snapshot().Synced {
+			t.Fatalf("synced after reconciling only %v", first)
+		}
+		first = append(first, pass())
+	}
+
+	if !f.s.snapshot().Synced {
+		t.Fatalf("not synced after a pass for each of the 3 issues; reconciled %v", first)
+	}
+	if first[0] != 12 {
+		t.Errorf("reconciled %v, want the best-ranked issue, #12, first", first)
+	}
+	if n := pass(); n != 12 {
+		t.Errorf("after the first sync #%d came next, want rank order to put #12 first", n)
+	}
+}
+
 // drain empties the queue and records each issue as reconciled with nothing
 // changed, as a successful pass does.
 func (f *fixture) drain() {
