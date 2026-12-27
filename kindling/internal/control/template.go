@@ -100,10 +100,72 @@ func validationProblems(err error) []string {
 	return problems
 }
 
+// addRequiredProperty extends a shared template for a Kindling launch.
+func addRequiredProperty(schema json.RawMessage, name string, property json.RawMessage) (json.RawMessage, error) {
+	var object, properties map[string]json.RawMessage
+	var required []string
+	if err := json.Unmarshal(schema, &object); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(object["properties"], &properties); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(object["required"], &required); err != nil {
+		return nil, err
+	}
+	properties[name] = property
+	var err error
+	if object["properties"], err = json.Marshal(properties); err != nil {
+		return nil, err
+	}
+	if object["required"], err = json.Marshal(append(required, name)); err != nil {
+		return nil, err
+	}
+	return json.Marshal(object)
+}
+
+// splitProperty reads a Kindling extension if present and strips it before
+// validation against the shared template.
+func splitProperty(raw json.RawMessage, name string, dst any) (json.RawMessage, []string) {
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, []string{"$: " + err.Error()}
+	}
+	if field, ok := result[name]; ok {
+		if err := json.Unmarshal(field, dst); err != nil {
+			return nil, []string{name + ": " + err.Error()}
+		}
+		delete(result, name)
+	}
+	rest, err := json.Marshal(result)
+	if err != nil {
+		return nil, []string{"$: " + err.Error()}
+	}
+	return rest, nil
+}
+
+const consolidatedField = "consolidated"
+
+func withConsolidated(schema json.RawMessage) (json.RawMessage, error) {
+	return addRequiredProperty(schema, consolidatedField, json.RawMessage(`{"type":"array","items":{"type":"string"},"description":"Identifiers from the brief of optional consolidations made in the change. An empty array when none."}`))
+}
+
 // decodeImplementer validates an implementer result against its template and
 // translates it into the result type the rest of kindling reads. A non-empty
 // list of problems means the result is refused and the list says why.
 func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []draft) (implementerResult, []string) {
+	var ids []*string
+	raw, problems := splitProperty(raw, consolidatedField, &ids)
+	if len(problems) > 0 {
+		return implementerResult{}, problems
+	}
+	var consolidated []string
+	for i, id := range ids {
+		if id == nil {
+			return implementerResult{}, []string{fmt.Sprintf("%s[%d]: expected a string", consolidatedField, i)}
+		}
+		consolidated = append(consolidated, *id)
+	}
 	if err := t.Validate(raw, roles.Context{}); err != nil {
 		return implementerResult{}, validationProblems(err)
 	}
@@ -118,7 +180,7 @@ func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []draft) 
 			"Continue the work using this route, explain it in the delivery summary and return null for the top-level workflow. " +
 			"If blocked, stop with a typed need.\n\n" + in.Workflow.Markdown()}
 	}
-	out := implementerResult{Status: in.Status, Summary: deref(in.Summary), Decisions: in.Decisions}
+	out := implementerResult{Status: in.Status, Summary: deref(in.Summary), Decisions: in.Decisions, Consolidated: consolidated}
 	if in.Commit != nil {
 		out.CommitSubject, out.CommitBody = in.Commit.Subject, in.Commit.Body
 	}

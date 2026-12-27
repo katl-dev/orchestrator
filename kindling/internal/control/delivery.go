@@ -392,6 +392,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	rec.Head = head
 	if rec.Role == config.RoleImplementer {
 		rec.Decisions = res.result.Decisions
+		rec.Consolidated = res.result.Consolidated
 	}
 	drafts := res.result.Drafts
 	if o.spike() {

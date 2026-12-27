@@ -242,6 +242,13 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if len(readOnlySchema) > 0 {
 		schema, writable = readOnlySchema[0], false
 	}
+	if role == config.RoleImplementer {
+		extended, err := withConsolidated(schema)
+		if err != nil {
+			return agentRun{}, fmt.Errorf("implementer schema: %w", err)
+		}
+		schema = extended
+	}
 	instructions, web := cfg.Instructions[role], cfg.Roles[role].Web
 	if n == windowJob {
 		instructions, web = windowInstructions, false

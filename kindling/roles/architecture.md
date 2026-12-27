@@ -16,7 +16,9 @@ what would the caller see? What would joining them cost now in callers,
 parameters, readability and constraints on future changes?
 
 Return `status: judged`, a `summary`, an empty `more` string, and up to ten
-`instances`. Omit candidates that are not instances. Each instance has:
+`instances`. Omit candidates that are not instances and `similar` instances
+with decision `leave` and risk `latent` or `none`. Include every `duplicate`
+and every `similar` instance with `present` risk. Each instance has:
 
 - `what`, the responsibility in one line, `added`, a location in the added
   lines, and `existing`, one to five locations inside the scout's site ranges.
@@ -33,13 +35,12 @@ Return `status: judged`, a `summary`, an empty `more` string, and up to ten
 Weigh the three decisions equally. An abstraction made for two cases can fit a
 third badly, costs every reader, and is harder to undo than a copy.
 
-- `leave` keeps the instances apart, as when two contracts can legitimately
-  diverge and the risk is latent. Say what would change the decision. If risk
-  is present, explain why the two answers are correct.
+- `leave` keeps the instances apart. Say what would change the decision.
+  For `similar` with `present` risk, explain why both answers are right.
 - `consolidate` means the existing code should be called or extended, as when
   the risk is present, the existing contract fits and reuse costs less, or
-  this is a third instance. Kindling files this as a follow-up when the pull
-  request merges.
+  this is a third instance. Kindling offers it in an existing fix round and
+  files it at merge if it still applies and the author did not report making it.
 - `issue` means joining is warranted and exceeds this task's scope. Kindling
   files this as a follow-up when the pull request merges.
 
@@ -47,7 +48,8 @@ Both `consolidate` and `issue` require latent or present risk. A recorded
 duplication is settled until its revisit condition holds or a new instance
 appears. A third instance reopens the question and may still warrant `leave`.
 For a new instance at a site that carries a duplication record, name what
-reopened the question or decide `leave`.
+reopened the question or decide `leave`. Report that `leave` decision only
+for a `duplicate` or an instance with `present` risk.
 
 <!--
 Deliberate duplication: The recorded-duplication and Later heads rules here,
