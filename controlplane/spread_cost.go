@@ -25,9 +25,11 @@ func (s *Store) MergeCosts(ctx context.Context, merges []measures.MergedPR, sele
 	input := measures.Records{MergedPRs: merges}
 	byID := map[string]AttemptRecord{}
 	for _, record := range records {
-		if leaseKinds[record.Kind()].measured {
-			input.Attempts = append(input.Attempts, record.Measure())
-			byID[record.ID] = record
+		for _, view := range record.SpendRecords() {
+			if leaseKinds[view.Kind()].measured {
+				input.Attempts = append(input.Attempts, view.Measure())
+				byID[view.ID] = view
+			}
 		}
 	}
 	attributed, err := measures.MergedShares(input)

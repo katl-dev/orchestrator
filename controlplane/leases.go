@@ -117,11 +117,12 @@ type PlanUsageReading struct {
 	Usage      agent.PlanUsage
 }
 
-// AttemptReport identifies a held lease and optionally carries its result.
+// AttemptReport identifies a held lease and optionally carries turn usage and the result.
 type AttemptReport struct {
 	ID         string
 	Generation int64
 	Result     *AttemptResult
+	Turns      []TurnUsage
 }
 
 // PushReport is a runner's report of a commit it pushed to an attempt ref.
@@ -251,6 +252,12 @@ func (l *Leases) Want(job Job) error {
 			return err
 		}
 		job.Labels = append(job.Labels, profile.Harness)
+	}
+	if rebase, ok := job.Rebase(); ok {
+		for _, turn := range rebase.Turns {
+			profile, _ := agent.ParseProfile(turn.Profile) // Validated by wantRebase.
+			job.Labels = append(job.Labels, profile.Harness)
+		}
 	}
 	for slot, count := range job.Slots {
 		if count < 0 || count > math.MaxInt32 {
@@ -431,6 +438,11 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 		answer.Stop = append(answer.Stop, report.ID)
 		answer.Acknowledged = append(answer.Acknowledged, report.ID)
 		return nil
+	}
+	for _, turn := range report.Turns {
+		if err := l.RecordTurnUsage(ctx, runner, record.ID, record.Generation, turn); err != nil {
+			return err
+		}
 	}
 
 	answer.UsageSequences[record.ID] = record.UsageSequence

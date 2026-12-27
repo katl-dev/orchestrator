@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
@@ -37,12 +40,19 @@ type CommandResult struct {
 
 // UsageSnapshot is cumulative usage observed while an attempt runs.
 type UsageSnapshot struct {
-	Sequence            int64
-	Usage               map[string]agent.Tokens
-	Compactions         int
-	CompactionsObserved bool
-	Loads               map[agent.LoadKind]map[string]agent.Tokens
-	LoadsObserved       bool
+	Sequence            int64                                      `json:"usage_sequence"`
+	Usage               map[string]agent.Tokens                    `json:"usage"`
+	Compactions         int                                        `json:"compactions"`
+	CompactionsObserved bool                                       `json:"compactions_observed"`
+	Loads               map[agent.LoadKind]map[string]agent.Tokens `json:"loads"`
+	LoadsObserved       bool                                       `json:"loads_observed"`
+}
+
+// TurnUsage reports a cumulative snapshot for a role granted on a rebase lease.
+type TurnUsage struct {
+	Role  string
+	Usage UsageSnapshot
+	Final bool
 }
 
 func (l *Leases) recordUpload(ctx context.Context, runner, id string, generation int64, recordUpload func(*sql.Tx, AttemptRecord) (int64, error)) (int64, error) {
@@ -166,6 +176,45 @@ func (l *Leases) RecordUsage(ctx context.Context, runner, id string, generation 
 		l.store.notify(Key{Kind: Attempt, ID: id})
 	}
 	return sequence, err
+}
+
+// RecordTurnUsage records spend even if the rebase lease has already settled.
+func (l *Leases) RecordTurnUsage(ctx context.Context, runner, id string, generation int64, report TurnUsage) error {
+	changed := false
+	_, err := l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, record AttemptRecord) (int64, error) {
+		rebase, _ := record.Rebase()
+		grantIndex := slices.IndexFunc(rebase.Turns, func(turn TurnGrant) bool { return turn.Role == report.Role })
+		if grantIndex < 0 {
+			slog.Warn("drop usage for an ungranted rebase turn", "attempt", id, "role", report.Role)
+			return 0, nil
+		}
+		index := slices.IndexFunc(record.Turns, func(turn TurnRecord) bool { return turn.Role == report.Role })
+		var turn TurnRecord
+		if index >= 0 {
+			turn = record.Turns[index]
+		}
+		// The sequence held for this role detects repeats and out-of-order snapshots.
+		if report.Usage.Sequence <= turn.Sequence {
+			return turn.Sequence, nil
+		}
+		if index < 0 {
+			turn.TurnGrant = rebase.Turns[grantIndex]
+			turn.Rates = maps.Clone(turn.Rates)
+			index = len(record.Turns)
+			record.Turns = append(record.Turns, TurnRecord{})
+		}
+		view := turn.spendRecord(record)
+		recordUsageRates(&view, report.Usage.Usage, l.cfg.Rate)
+		turn.Rates = view.Rates
+		turn.UsageSnapshot, turn.Final = report.Usage, report.Final
+		record.Turns[index] = turn
+		changed = true
+		return turn.Sequence, updateAttempt(ctx, tx, record)
+	})
+	if err == nil && changed {
+		l.store.notify(Key{Kind: Attempt, ID: id})
+	}
+	return err
 }
 
 // AttemptEvents reads the stored events in stream order.

@@ -1204,3 +1204,47 @@ func TestSyncRenewsRebaseWithInvalidResult(t *testing.T) {
 		}
 	}
 }
+
+// Malformed turn snapshots cannot delay a valid snapshot or lease renewal.
+func TestSyncRebaseTurnUsage(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	const profile = "test/m/default"
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{
+		WorkItem: "1", Branch: "wi-1", StartHead: "head",
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto", Turns: []controlplane.TurnGrant{
+			{Role: "resolver", Profile: profile},
+			{Role: "fixer", Profile: profile},
+		}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	grants := sync(&apiv1.SyncRequest{Labels: []string{"test"}, FreeSlots: map[string]int32{"build": 1}}).GetGranted()
+	if len(grants) != 1 {
+		t.Fatalf("got %d grants, want one", len(grants))
+	}
+	lease := grants[0]
+	if turns := lease.GetRebaseTurns(); len(turns) != 2 || turns[0].GetRole() != "resolver" || turns[0].GetProfile() != profile ||
+		turns[1].GetRole() != "fixer" || turns[1].GetProfile() != profile {
+		t.Fatalf("wire turn grants = %v", turns)
+	}
+	answer := sync(&apiv1.SyncRequest{Attempts: []*apiv1.AttemptReport{{
+		AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(),
+		Turns: []*apiv1.TurnUsage{
+			{Role: "fixer", Usage: &apiv1.UsageSnapshot{Sequence: 0, Usage: map[string]*apiv1.Tokens{"m": {Input: 10}}}},
+			{Role: "resolver", Final: true, Usage: &apiv1.UsageSnapshot{Sequence: 1, Usage: map[string]*apiv1.Tokens{"m": {Input: 100}}}},
+			{Role: "resolver", Usage: &apiv1.UsageSnapshot{Sequence: 2, Usage: map[string]*apiv1.Tokens{"m": {Input: -10}}}},
+		},
+	}}})
+	if renewed := answer.GetRenewed(); len(renewed) != 1 || renewed[0].GetAttemptId() != lease.GetAttemptId() {
+		t.Fatalf("turn report did not renew the rebase lease: %v", answer)
+	}
+	record, err := store.Attempt(t.Context(), lease.GetAttemptId())
+	if err != nil || record.State != measures.StateOpen || len(record.Turns) != 1 {
+		t.Fatalf("record after mixed valid and invalid reports = %+v (%v)", record, err)
+	}
+	if turn := record.Turns[0]; turn.Role != "resolver" || turn.Profile != profile || turn.Sequence != 1 || !turn.Final || turn.Usage["m"].Input != 100 {
+		t.Fatalf("stored turn = %+v", turn)
+	}
+}

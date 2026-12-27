@@ -143,15 +143,21 @@ func (b *Budget) price(model string) (agent.Price, bool) {
 }
 
 // Admits reports whether the last pass allows a new grant for this item and
-// profile. A concurrent usage update takes effect at the next pass.
+// its profiles. A concurrent usage update takes effect at the next pass.
 func (b *Budget) Admits(grant controlplane.Grant) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if b.last.blocked[grant.WorkItem] {
 		return false
 	}
-	profile, err := agent.ParseProfile(grant.Profile)
-	return err != nil || b.profileState(profile) != spent
+	profileSpent := func(raw string) bool {
+		profile, err := agent.ParseProfile(raw)
+		return err == nil && b.profileState(profile) == spent
+	}
+	rebase, _ := grant.Rebase()
+	return !profileSpent(grant.Profile) && !slices.ContainsFunc(rebase.Turns, func(turn controlplane.TurnGrant) bool {
+		return profileSpent(turn.Profile)
+	})
 }
 
 // ReadingsDue reserves any due pools that a runner can read. The reservation
@@ -274,10 +280,12 @@ func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.Attempt
 			totals[issue] = 0
 		}
 	}
-	for _, attempt := range attempts {
-		share := ChargedShare(attempt)
-		for _, issue := range attempt.Charged {
-			totals[issue] += share
+	for _, record := range attempts {
+		for _, view := range record.SpendRecords() {
+			share := ChargedShare(view)
+			for _, issue := range view.Charged {
+				totals[issue] += share
+			}
 		}
 	}
 

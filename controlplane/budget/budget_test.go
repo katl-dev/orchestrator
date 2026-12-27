@@ -211,6 +211,55 @@ func TestSpentPoolDefersOnlyItsOwnGrants(t *testing.T) {
 	assertGrant(t, leases, "1")
 }
 
+// Reject dropping a rebase turn's dollars from the item cap or pool, and
+// admitting a rebase that names a spent pool even when its first turn can run.
+func TestRebaseTurnSpendHolds(t *testing.T) {
+	store := testStore(t)
+	now := weekStart.Add(time.Hour)
+	gates, err := decisions.New(store, holdtest.NewGitHub(), unusedAsker{}, decisions.Config{Prefix: "seter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBudget(t, store, agentConfig(t), gates, Config{
+		Now: func() time.Time { return now },
+		Cap: func(_ context.Context, issue int) (float64, bool, error) { return 2, issue == 1, nil },
+	})
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits})
+	resolver := controlplane.TurnGrant{
+		Role: "resolver", Profile: "claude/sonnet/medium", Rates: map[string]agent.Price{sonnet: {Input: 3}},
+	}
+	rebase := func(item string, turns ...controlplane.TurnGrant) controlplane.Grant {
+		return controlplane.Grant{
+			WorkItem: item, Runner: "runner", Branch: "wi-" + item, StartHead: "head",
+			Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto", Turns: turns}},
+		}
+	}
+	billed := rebase("99", resolver)
+	billed.Role, billed.Charged = controlplane.RebaseRole, []int{1}
+	record := grantAttempt(t, store, billed)
+	report(t, b, "claude", now, agent.LimitRow{Window: "weekly", Used: 88, ResetsAt: weekStart.Add(168 * time.Hour)})
+	err = leases.RecordTurnUsage(t.Context(), "runner", record.ID, record.Generation, controlplane.TurnUsage{
+		Role: "resolver", Usage: controlplane.UsageSnapshot{
+			Sequence: 1, Usage: map[string]agent.Tokens{sonnet: {Input: 1_000_000}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass(t, b)
+	if !b.last.blocked["1"] || b.last.pools["claude"].limits[0].used != 91 || b.last.pools["codex"].limits[0].used != 0 {
+		t.Fatalf("budget after $3 rebase turn = %+v", b.last)
+	}
+	demand(t, leases, rebase("2", controlplane.TurnGrant{Role: "fixer", Profile: "codex/astra/high"}, resolver))
+	demand(t, leases, rebase("3"))
+	answer, err := leases.Sync(t.Context(), "runner", controlplane.SyncReport{
+		Labels: []string{"claude", "codex"}, FreeSlots: map[string]int{"build": 2},
+	})
+	if err != nil || len(answer.Granted) != 1 || answer.Granted[0].WorkItem != "3" {
+		t.Fatalf("grants with a spent pool = %+v (%v), want only the rebase without turns", answer.Granted, err)
+	}
+}
+
 type unusedAsker struct{}
 
 func (unusedAsker) Send(context.Context, decisions.Batch) error { panic("hold must not ask a model") }

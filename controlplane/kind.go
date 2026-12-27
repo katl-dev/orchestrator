@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -20,7 +21,7 @@ const (
 	KindRebase LeaseKind = "rebase"
 )
 
-// RebaseRole identifies a branch-writing lease that runs without a model.
+// RebaseRole identifies a branch-writing lease that may include model turns.
 const RebaseRole = "rebase"
 
 // KindInputs carries the inputs specific to one lease kind.
@@ -31,9 +32,17 @@ type KindInputs interface {
 // RoleInputs identifies a lease that runs a role.
 type RoleInputs struct{}
 
-// RebaseInputs identifies the commit onto which the branch is rebased.
+// RebaseInputs identifies the new base and the model turns the lease may run.
 type RebaseInputs struct {
-	Onto string `json:"onto"`
+	Onto  string      `json:"onto"`
+	Turns []TurnGrant `json:"turns,omitempty"`
+}
+
+// TurnGrant fixes a rebase turn's profile and rates.
+type TurnGrant struct {
+	Role    string                 `json:"role"`
+	Profile string                 `json:"profile"`
+	Rates   map[string]agent.Price `json:"rates"`
 }
 
 // GateWant binds a gate demand to the configuration and base used for its path decision.
@@ -194,6 +203,19 @@ func init() {
 				if g.ReviewedHead != "" {
 					return errors.New("a mechanical grant cannot carry a reviewed head")
 				}
+				if len(rebase.Turns) != 0 && (g.Profile != "" || len(g.Rates) != 0) {
+					return errors.New("a rebase with turns carries profiles and rates on its turns")
+				}
+				roles := make(map[string]bool, len(rebase.Turns))
+				for _, turn := range rebase.Turns {
+					if turn.Role == "" || turn.Role == RebaseRole || roles[turn.Role] {
+						return fmt.Errorf("invalid or repeated rebase turn role %q", turn.Role)
+					}
+					if _, err := agent.ParseProfile(turn.Profile); err != nil {
+						return fmt.Errorf("rebase turn %q: %w", turn.Role, err)
+					}
+					roles[turn.Role] = true
+				}
 				return nil
 			},
 			resolve: func(_ *Leases, job *Job, cfg target.Config, _ string, report SyncReport) (bool, bool) {
@@ -229,7 +251,16 @@ func wantRebase(_ *Leases, job *Job) (bool, error) {
 		return false, errors.New("rebase job requires a head and branch and cannot carry model or gate inputs")
 	}
 	job.Role, job.WritesBranch = RebaseRole, true
-	return true, validateGrant(job.Grant)
+	if err := validateGrant(job.Grant); err != nil {
+		return false, err
+	}
+	rebase, _ := job.Rebase()
+	rebase.Turns = slices.Clone(rebase.Turns)
+	for i := range rebase.Turns {
+		rebase.Turns[i].Rates = maps.Clone(rebase.Turns[i].Rates)
+	}
+	job.Inputs = LeaseInputs{rebase}
+	return true, nil
 }
 
 func wantGate(l *Leases, job *Job) (bool, error) {
