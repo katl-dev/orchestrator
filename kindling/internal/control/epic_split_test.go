@@ -413,13 +413,20 @@ func (f *fixture) assertSplitWaiterQueued() {
 }
 
 func TestFullEpicSplitMergedRefusalSettles(t *testing.T) {
+	terminalEpicSplit(t, config.RoleDesigner)
+}
+
+func terminalEpicSplit(t *testing.T, role string) *fixture {
+	t.Helper()
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	started := time.Now().Add(-time.Hour)
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
+		if role == config.RoleDesigner {
+			st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
+		}
 		st.TrackPR = false
 	})
-	mergedDesign(f, doneRow(config.RoleDesigner, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
+	mergedDesign(f, doneRow(role, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
 	f.postDrafts(started, d)
 	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
 		t.Fatal(err)
@@ -437,4 +444,192 @@ func TestFullEpicSplitMergedRefusalSettles(t *testing.T) {
 		t.Fatalf("the second refusal did not terminate filing: %+v, %s", next, f.outcomes())
 	}
 	assertNotHeld(t, f)
+	return f
+}
+
+// Closing a home releases an unapplied reservation. A split with saved
+// changes must keep the group's ancestry until another filing verifies it.
+func TestFullEpicSplitHomeCloses(t *testing.T) {
+	for _, applying := range []bool{false, true} {
+		t.Run(fmt.Sprintf("applying-%t", applying), func(t *testing.T) {
+			ctx := context.Background()
+			f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
+			if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
+				t.Fatal(err)
+			}
+			if applying {
+				f.replanStep(actAssessEpicSplit)
+				f.edit(func(st *ghState) { st.FailOn = "POST issues/30/sub_issues" })
+				if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
+					t.Fatalf("expected interrupted attachment, got %v", err)
+				}
+			} else {
+				// A manual move opens a place that the abandoned reservation
+				// would otherwise keep unavailable.
+				f.edit(func(st *ghState) {
+					st.SubIssues[30] = st.SubIssues[30][:99]
+					delete(st.Parents, 1098)
+				})
+			}
+			f.edit(func(st *ghState) {
+				st.ListGraph, st.TrackPR = true, false
+				st.Issue.State = "closed"
+			})
+			f.s.resync(ctx)
+			doc := f.document()
+			if applying {
+				parents, err := f.s.store.splitParents()
+				if p := doc.EpicSplit; err != nil || p == nil || !p.Refused || !p.Applying ||
+					!strings.Contains(p.LastRefusal, "home #7 closed") || parents[101] != 30 {
+					t.Fatalf("closed home lost its interrupted split: %+v, parents %v, err %v", p, parents, err)
+				}
+				return
+			}
+			if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || !doc.CompletedEpicSplits[0].Refused {
+				t.Fatalf("closed home did not archive its unapplied split: %+v, %+v", doc.EpicSplit, doc.CompletedEpicSplits)
+			}
+			f.add(github.Issue{Number: 8, Title: "Another home"})
+			got, err := f.s.fileDrafts(ctx, 8, 8, note, []draft{d})
+			if err != nil || f.parentOf(got[0].Issue.Number) != 30 {
+				t.Fatalf("another filing could not use the epic: %v, %v", got, err)
+			}
+		})
+	}
+}
+
+// Taking over a terminal split must finish the moves and verify attachment
+// before filing, including when the replacement batch has the same source.
+func TestFullEpicSplitFinishesAbandonedPlan(t *testing.T) {
+	for _, home := range []int{7, 8} {
+		t.Run(fmt.Sprintf("replacement-home-%d", home), func(t *testing.T) {
+			f := terminalEpicSplit(t, config.RoleDesigner)
+			f.edit(func(st *ghState) { st.RefuseParent = 0 })
+			f.add(github.Issue{Number: 8, Title: "Another home"})
+			d := tableDraft()
+			d.Parent, d.Distinct = 30, true
+			verify := func([]standing) error {
+				// Re-registering the old batch after the replacement can
+				// remove the replacement's reservation before verification.
+				pending, err := f.s.store.pendingFiling(30)
+				if err != nil {
+					return err
+				}
+				if !pending {
+					return errors.New("epic lost its reservation before the replacement filing finished")
+				}
+				return nil
+			}
+			got, err := f.s.fileDrafts(context.Background(), home, home, note, []draft{d}, filingHooks{verify: verify})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := f.state()
+			if st.parentOf(1000) != 101 || st.parentOf(1001) != 101 || st.parentOf(101) != 30 ||
+				st.parentOf(got[0].Issue.Number) != 30 || st.parentOf(100) != 0 {
+				t.Fatalf("wrong completed hierarchy: %v", st.Parents)
+			}
+			doc := f.document()
+			if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || doc.CompletedEpicSplits[0].Refused {
+				t.Fatalf("finished split not archived as completed: %+v, %+v", doc.EpicSplit, doc.CompletedEpicSplits)
+			}
+		})
+	}
+}
+
+// A takeover must release the old PR's registration even if its home stays
+// open and the replacement has a different source.
+func TestFullEpicSplitRecoveredGroupsReturnToReconciliation(t *testing.T) {
+	for _, home := range []int{7, 8} {
+		t.Run(fmt.Sprintf("replacement-home-%d", home), func(t *testing.T) {
+			f := terminalEpicSplit(t, config.RoleImplementer)
+			if split := f.splitPlan(); split == nil || split.Source != 70 {
+				t.Fatalf("expected a split from the merged PR: %+v", split)
+			}
+			f.edit(func(st *ghState) { st.RefuseParent, st.ListGraph = 0, true })
+			f.add(github.Issue{Number: 8, Title: "Another home"})
+			d := tableDraft()
+			d.Parent, d.Distinct = 30, true
+			ctx := context.Background()
+			if _, err := f.s.fileDrafts(ctx, home, home, note, []draft{d}); err != nil {
+				t.Fatal(err)
+			}
+			f.s.resync(ctx)
+			membership, err := f.s.store.membership()
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := f.state()
+			if st.Issue.State != "open" || membership.homes[7] || membership.pending[100] || membership.pending[101] || !f.s.selected[101] {
+				t.Fatalf("terminal home or its drafts still reserved after recovery: homes %v, pending %v, selected %v", membership.homes, membership.pending, f.s.selected)
+			}
+			if err := f.s.reconcile(ctx, 101); err != nil {
+				t.Fatal(err)
+			}
+			if group, _ := f.state().find(101); group.State != "closed" {
+				t.Fatal("recovered group with completed members did not close")
+			}
+		})
+	}
+}
+
+// A third parent still blocks recovery. The waiting source gets the hold
+// and the old source's refusal count does not change.
+func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
+	f := terminalEpicSplit(t, config.RoleDesigner)
+	before := f.splitPlan()
+	f.addEpic(50)
+	f.edit(func(st *ghState) {
+		st.RefuseParent = 0
+		st.Parents[1000] = 50
+		st.SubIssues[30] = slices.DeleteFunc(st.SubIssues[30], func(i github.Issue) bool { return i.Number == 1000 })
+	})
+	f.add(github.Issue{Number: 8, Title: "Waiting home"})
+	waiting, _ := f.state().find(8)
+	d := tableDraft()
+	d.Parent, d.Distinct = 30, true
+	o := observed{issue: waiting, pr: &github.PR{Number: 80, State: "closed", Merged: true}, followUps: []draft{d}}
+	ctx := context.Background()
+	if err := f.s.fileMerged(ctx, o, func(st Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
+		t.Fatal(err)
+	}
+	st := f.state()
+	waiting, _ = st.find(8)
+	doc, err := f.s.store.load(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hold := doc.Ledger.last(); !waiting.HasLabel(labelActionNeeded) || hold == nil || hold.Statement == nil ||
+		!strings.Contains(hold.Statement.Blocks, "split of #7 at epic #30") ||
+		!strings.Contains(hold.Statement.Blocks, "found #50") {
+		t.Fatalf("waiting source did not get the conflict statement: %+v, labels %v", hold, waiting.Labels)
+	}
+	if after := f.splitPlan(); after == nil || after.Refusals != before.Refusals || after.LastRefusal != before.LastRefusal ||
+		st.parentOf(1000) != 50 || st.parentOf(102) != 0 {
+		t.Fatalf("conflict changed the abandoned filing: %+v, parents %v", after, st.Parents)
+	}
+	if membership, err := f.s.store.membership(); err != nil || membership.homes[7] {
+		t.Fatalf("conflicted takeover reactivated the abandoned home: homes %v, err %v", membership.homes, err)
+	}
+}
+
+// A live split still owns the first freed place, even after moves have begun.
+func TestFullEpicSplitLiveApplicationKeepsReservation(t *testing.T) {
+	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
+	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
+		t.Fatal(err)
+	}
+	f.replanStep(actAssessEpicSplit)
+	f.edit(func(st *ghState) { st.FailOn = "POST issues/30/sub_issues" })
+	if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
+		t.Fatalf("expected interrupted attachment, got %v", err)
+	}
+	f.add(github.Issue{Number: 8, Title: "Another home"})
+	other := tableDraft()
+	other.Parent, other.Distinct = 30, true
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); !errors.Is(err, errEpicSplitPending) {
+		t.Fatalf("live application did not keep its reservation: %v", err)
+	}
+	if p := f.splitPlan(); p == nil || !p.Applying || p.Refused || f.parentOf(101) != 0 || f.parentOf(102) != 0 {
+		t.Fatalf("waiting filing changed a live split: %+v, parents %v", p, f.state().Parents)
+	}
 }

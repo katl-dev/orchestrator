@@ -205,7 +205,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				var epic int
 				s.placementMu.Lock()
 				changed, err := s.store.update(home, func(d *issueDocument) bool {
-					if p := d.EpicSplit; p != nil && p.Source == source && p.Batch == registration.key {
+					if p := d.EpicSplit; p.belongsTo(registration) {
 						epic = p.Epic
 						p.Refused = true
 						p.Refusals++
@@ -232,14 +232,16 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		return nil, nil
 	}
 	var saved *epicSplit
+	var previous *epicSplit
 	if home > 0 {
 		doc, err := s.store.load(home)
 		if err != nil {
 			return nil, err
 		}
-		if doc.EpicSplit != nil && doc.EpicSplit.Source == source && doc.EpicSplit.Batch == registration.key {
+		if doc.EpicSplit.belongsTo(registration) {
 			saved = doc.EpicSplit
 		} else {
+			previous = doc.EpicSplit
 			for i := len(doc.CompletedEpicSplits) - 1; i >= 0; i-- {
 				p := &doc.CompletedEpicSplits[i]
 				if p.Source == source && p.Batch == registration.key && !p.Refused {
@@ -450,6 +452,14 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			for key, n := range p.Numbers {
 				endpoints = append(endpoints, filingEndpoint{key: p.groupKey(key), number: n, epic: true})
 			}
+		}
+	}
+	// Finish the previous split before registering its replacement. Applying
+	// the split registers its groups under the old batch and can supersede a
+	// registration from the same source.
+	if previous != nil {
+		if err := s.settlePreviousEpicSplit(ctx, registration); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.store.registerFiling(registration, endpoints); err != nil {
@@ -856,6 +866,33 @@ func (s *Kindling) draftPriority(d draft) priority {
 	return p1
 }
 
+func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch filingBatch) error {
+	s.placementMu.Lock()
+	defer s.placementMu.Unlock()
+	doc, err := s.store.load(batch.home)
+	if err != nil {
+		return err
+	}
+	p := doc.EpicSplit
+	switch {
+	case p == nil || p.belongsTo(batch):
+		return nil
+	case !p.Refused:
+		return refusal("An interrupted epic split belongs to another filing.")
+	case p.Applying:
+		if err := s.finishAbandonedSplit(ctx, batch.home, p); err != nil {
+			return err
+		}
+	default:
+		// A repeat finds the unapplied reservation already cleared.
+		if err := s.store.edit(batch.home, func(d *issueDocument) { d.archiveEpicSplit(true) }); err != nil {
+			return err
+		}
+	}
+	s.wakeSplitWaiters(p.Epic)
+	return nil
+}
+
 // putUnderParents makes each issue filed for a draft a sub-issue of the parent
 // the draft resolved to, and reads each one it added back. An issue that
 // already has a parent keeps it, since someone placed it there, and a matched
@@ -868,21 +905,8 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		return err
 	}
 	active := splits[batch.home]
-	if active != nil {
-		if active.Source != batch.source || active.Batch != batch.key {
-			if active.Applying || !active.Refused {
-				return refusal("An interrupted epic split belongs to another filing.")
-			}
-			if err := s.store.edit(batch.home, func(d *issueDocument) {
-				d.CompletedEpicSplits = append(d.CompletedEpicSplits, *d.EpicSplit)
-				d.EpicSplit = nil
-			}); err != nil {
-				return err
-			}
-			s.wakeSplitWaiters(active.Epic)
-			active = nil
-			delete(splits, batch.home)
-		}
+	if active != nil && !active.belongsTo(batch) {
+		return errEpicSplitPending
 	}
 
 	// Complete all placements at one epic before reserving another.
@@ -929,7 +953,10 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		unattached := s.gh.ParentOf(child) == 0 && child.ParentURL == ""
 		if unattached || pending && active.Applying {
 			for home, split := range splits {
-				if split.Epic == parent.Number && home != batch.home && (!split.Refused || split.Applying) {
+				if split.Epic != parent.Number || home == batch.home {
+					continue
+				}
+				if !split.Refused {
 					if s.splitWaiters == nil {
 						s.splitWaiters = map[int]map[int]bool{}
 					}
@@ -938,6 +965,13 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 					}
 					s.splitWaiters[parent.Number][batch.home] = true
 					return errEpicSplitPending
+				}
+				if split.Applying {
+					if err := s.finishAbandonedSplit(ctx, home, split); err != nil {
+						return err
+					}
+					delete(splits, home)
+					s.wakeSplitWaiters(parent.Number)
 				}
 			}
 		}
@@ -964,11 +998,8 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 			}
 		}
 		if pending {
-			if err := s.store.edit(batch.home, func(d *issueDocument) {
-				d.EpicSplit.Refused = false
-				d.CompletedEpicSplits = append(d.CompletedEpicSplits, *d.EpicSplit)
-				d.EpicSplit = nil
-			}); err != nil {
+			// A repeat finds the completed placement and no active reservation.
+			if err := s.store.edit(batch.home, func(d *issueDocument) { d.archiveEpicSplit(false) }); err != nil {
 				return err
 			}
 			s.wakeSplitWaiters(active.Epic)

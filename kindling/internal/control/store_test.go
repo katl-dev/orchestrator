@@ -1205,6 +1205,36 @@ func TestStoreReleasesAbandonedFilings(t *testing.T) {
 	pending(101, true)
 }
 
+// A release interrupted after refusing the filing rows must still find the
+// unrefused split, and repeated release must archive it only once.
+func TestStoreReleasesAbandonedSplitAfterFilingRefusal(t *testing.T) {
+	s := newFixture(t).s.store
+	batch := filingBatch{source: 7, home: 7, key: "split"}
+	if err := s.registerFiling(batch, []filingEndpoint{{number: 30, epic: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.edit(7, func(d *issueDocument) {
+		d.EpicSplit = &epicSplit{Source: 7, Batch: batch.key, Epic: 30}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refuseFiling(batch); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.releaseFilings(nil); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := s.load(7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || !doc.CompletedEpicSplits[0].Refused {
+			t.Fatalf("expected exactly one archived refusal: %+v, %+v", doc.EpicSplit, doc.CompletedEpicSplits)
+		}
+	}
+}
+
 // A stale label listing must preserve refused draft identities throughout
 // a recorded hold, including before the label write, until ledger release.
 func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {

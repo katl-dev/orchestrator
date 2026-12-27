@@ -1114,7 +1114,14 @@ links. A restart resumes the saved plan. Other filings wait for the reservation
 and count again before placing their own children.
 A refused grouping or conflicting move follows the filing refusal path.
 A partially applied split keeps both affected epics open until the hierarchy
-has been verified.
+has been verified. When a filing can no longer run, Kindling archives its
+unapplied split. If the split was partly applied, the next filing that needs
+the epic finishes the saved plan before placing its own children. Kindling
+releases the abandoned batch's registration as on refusal and reconciles
+verified groups once the refused draft identities retire. If recovery is
+refused, the waiting filing follows the refusal path with a reason naming
+the split's home issue and epic. For Action needed, repair the hierarchy and
+remove `kindling/action-needed` from the issue carrying the hold to retry.
 
 An epic draft states a `**Done when:**`. For undesigned work elsewhere, the
 designer drafts a child epic under the other epic and a design under the child.

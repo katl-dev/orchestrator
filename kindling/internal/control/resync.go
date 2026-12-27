@@ -333,7 +333,10 @@ func (s *Kindling) resync(ctx context.Context) {
 	// Only release from a complete observation of filing homes. The next
 	// resync retires the refused draft identities.
 	if releaseComplete {
-		if err := s.store.releaseFilings(live); err != nil {
+		s.placementMu.Lock()
+		err := s.store.releaseFilings(live)
+		s.placementMu.Unlock()
+		if err != nil {
 			s.log.Error("release abandoned filings", "err", err)
 		}
 	}
