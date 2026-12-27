@@ -12,7 +12,7 @@ const completeWorkflow = `{"start":"A running cluster","commands":"seter issue g
 
 // Shape validation alone would accept blank text and bad command lines.
 // Counting code points or raw field bytes would miss oversized renderings.
-// Exercise the same failures through both role templates.
+// Exercise the same failures through each caller’s role template.
 func checkDraftWorkflow(t *testing.T, role *Template, base []byte, ctx Context, path string) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -57,7 +57,7 @@ func checkDraftWorkflow(t *testing.T, role *Template, base []byte, ctx Context, 
 				t.Fatal(err)
 			}
 			var draft document
-			if role.Role == "triager" {
+			if path == "draft.workflow" {
 				draft = result["draft"].(document)
 			} else {
 				draft = result["drafts"].([]any)[0].(document)
