@@ -40,7 +40,7 @@ The resolver and fixer of [delivery.md](delivery.md#rebases) and the roles of [F
 **What a template fixes** is everything about an attempt that does not depend on the job, which is how policy holds by construction:
 
 - the instructions, harness-neutral and identical across the role's attempts, so they form a shared cache prefix;
-- the result, each field by one of the seven types of [delivery.md](delivery.md#what-a-result-may-cause), so nothing a model returns reaches GitHub or git except through its type's constructor;
+- the result, each field by one of the types in [delivery.md](delivery.md#what-a-result-may-cause), so nothing a model returns reaches GitHub or git except through its type's constructor;
 - the files the role may return ([Results and files](#results-and-files));
 - the access: whether the worktree is writable, whether the harness's web tools are on, the paths a change may touch, and any credential beyond the harness's own sign-in;
 - whether the role prefers a model family other than the author's when judging a head ([Independence](#independence));
@@ -79,18 +79,18 @@ An entry of a result or a group is a **field**, which has a type, or a **group**
 | Key | On | Meaning |
 | --- | --- | --- |
 | `name` | Both | The property name in the JSON document, in snake case |
-| `type` | Field | One of `Choice`, `Issue reference`, `Location`, `Line`, `Prose`, `File` and `Commit message`, as [delivery.md](delivery.md#what-a-result-may-cause) names them. There is no other |
+| `type` | Field | One of `Choice`, `Issue reference`, `Location`, `Line`, `Edit line`, `Prose`, `File` and `Commit message`, as [delivery.md](delivery.md#what-a-result-may-cause) names them. There is no other |
 | `group` | Group | The group whose fields it holds |
 | `values` | Choice | Its values, the only valid ones |
 | `file` | File | The file's name in the output folder, unique in the template |
-| `max` | Line, Prose, File | A length cap below the type's. It can lower the cap and never raise it |
+| `max` | Line, Edit line, Prose, File | A length cap below the type's. It can lower the cap and never raise it |
 | `list` | Either, but not a File | The entry is a list of at most this many |
 | `min` | A list | At least this many; zero when absent |
 | `optional` | Either | The value may be null |
 | `when` | Either | A Choice in the same result or group, and the values for which the entry is present. For every other value it is null |
 | `doc` | Either | What the entry means, for the model. It becomes the schema's description, so the instructions do not restate it |
 
-Every leaf of a result therefore has one of the seven types, and a group is only a named set of such leaves. The need of [issues.md](issues.md#why-an-attempt-stops), for instance, is the group `need` in `common.md`: a Choice of kind, a Line for what is missing, and the fields each kind requires, each with `when` on the kind. Its Prose is split in two, what cannot proceed and why this attempt cannot provide it, which are two of the three parts of the [Action needed](issues.md#action-needed) statement; the `maintainer` kind's steps are the third.
+Every leaf of a result therefore has one of these types, and a group is only a named set of such leaves. The need of [issues.md](issues.md#why-an-attempt-stops), for instance, is the group `need` in `common.md`: a Choice of kind, a Line for what is missing, and the fields each kind requires, each with `when` on the kind. Its Prose is split in two, what cannot proceed and why this attempt cannot provide it, which are two of the three parts of the [Action needed](issues.md#action-needed) statement; the `maintainer` kind's steps are the third.
 
 A planner's plan shows a File field, and a list of a role's own group:
 
@@ -177,7 +177,7 @@ The [role checks](#what-code-derives-from-it) validate the count, nonblank text,
 
 One package owns templates, and everything else asks it, so a field's name, type, cap and condition are stated once, in the template. A controller may read a result through a Go type for its role only if that type is generated from the template or held to it by a test.
 
-**The JSON Schema** a harness receives. The root is an object whose properties follow the declaration's order; every property is required, no other is allowed, and an `optional` or `when` entry is nullable. That is the subset of JSON Schema that every adapter's native structured result accepts, as its [harness notes](agent-layer.md#harness-notes) record. A Choice is a string with its values as an enum, an Issue reference a positive integer, a Location an object of `path` and `line`, a Commit message an object of `subject` and `body`, a Line or Prose a string, and a list an array with `maxItems` and `minItems`. A File has no property, since it is not in the document. Lengths are not in the schema, because that subset has no `maxLength`: each description states its type's rule and cap, and the constructors enforce them.
+**The JSON Schema** a harness receives. The root is an object whose properties follow the declaration's order; every property is required, no other is allowed, and an `optional` or `when` entry is nullable. That is the subset of JSON Schema that every adapter's native structured result accepts, as its [harness notes](agent-layer.md#harness-notes) record. A Choice is a string with its values as an enum, an Issue reference a positive integer, a Location an object of `path` and `line`, a Commit message an object of `subject` and `body`, a Line, Edit line or Prose a string, and a list an array with `maxItems` and `minItems`. A File has no property, since it is not in the document. Lengths are not in the schema, because that subset has no `maxLength`: each description states its type's rule and cap, and the constructors enforce them.
 
 **The instructions**, as `Spec.Instructions`: the body of `common.md`, then the role's body, then a short section the package renders. That section gives the fixed paths at which the runner mounts the worktree, the brief's material, the output folder and the scratch folder in every sandbox (`/work`, `/launch`, `/out` and `/tmp`, [runner.md](runner.md#turning-it-into-a-sandbox)); the name of the repository's agent guidance file; and each declared file with its name, `doc` and cap. None of it depends on the job, so the role's attempts share it as a prefix. The fields are not listed there: the schema carries their descriptions, natively or, for a harness without a native structured result, stated in the prompt by the adapter ([agent-layer.md](agent-layer.md#capabilities-and-fallbacks)).
 
