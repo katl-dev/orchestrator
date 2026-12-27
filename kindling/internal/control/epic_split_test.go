@@ -109,6 +109,68 @@ func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
 	}
 }
 
+// Reject dropping or miskeying PR holds, or treating every delivery PR as held.
+func TestFullEpicSplitHonorsDeliveryPRHold(t *testing.T) {
+	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
+	f.edit(func(st *ghState) {
+		unheld := &github.PR{Number: 71, State: "open"}
+		unheld.Head.Ref = branchName(1000)
+		held := &github.PR{Number: 72, State: "open", Labels: []github.Label{{Name: labelActionNeeded}}}
+		held.Head.Ref = branchName(1002)
+		st.OtherPRs = []github.PR{*unheld, *held}
+	})
+	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
+		t.Fatal(err)
+	}
+	p := f.splitPlan()
+	if p == nil {
+		t.Fatal("missing split snapshot")
+	}
+	for n, want := range map[int]bool{1000: true, 1002: false} {
+		index := slices.IndexFunc(p.Snapshot.Members, func(m issues.SplitMember) bool { return m.Issue.Number == n })
+		if index < 0 || p.Snapshot.Members[index].Movable != want {
+			t.Fatalf("snapshot did not record #%d with movable=%t", n, want)
+		}
+	}
+	f.replanStep(actAssessEpicSplit)
+	f.mustFile(d)
+	st := f.state()
+	if st.parentOf(1000) != 101 || st.parentOf(1002) != 30 {
+		t.Fatalf("unheld child parent = #%d, held child parent = #%d", st.parentOf(1000), st.parentOf(1002))
+	}
+}
+
+// Reject using the snapshot's eligibility instead of checking holds on resume.
+func TestFullEpicSplitHonorsDeliveryPRHoldOnResume(t *testing.T) {
+	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
+	f.edit(func(st *ghState) {
+		pr := github.PR{Number: 71, State: "open"}
+		pr.Head.Ref = branchName(1000)
+		st.OtherPRs = []github.PR{pr}
+	})
+	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
+		t.Fatal(err)
+	}
+	f.replanStep(actAssessEpicSplit)
+	f.edit(func(st *ghState) { st.FailOn = "POST issues/101/sub_issues" })
+	if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
+		t.Fatalf("expected an interrupted move, got %v", err)
+	}
+	if p := f.splitPlan(); p == nil || !p.Applying {
+		t.Fatal("split did not reach application")
+	}
+	f.edit(func(st *ghState) {
+		st.OtherPRs[0].Labels = []github.Label{{Name: labelActionNeeded}}
+	})
+	f.restartReplan()
+	if _, err := f.fileDrafts(d); !isRefusal(err) || !strings.Contains(err.Error(), "Split child #1000 is no longer eligible to move.") {
+		t.Fatalf("expected a refusal for the held child, got %v", err)
+	}
+	if got := f.state().parentOf(1000); got != 30 {
+		t.Fatalf("held child parent = #%d, want #30", got)
+	}
+}
+
 func TestFullEpicSplitRefusesInvalidGrouping(t *testing.T) {
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 999), splitResult(t, 1000, 999))
 	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
