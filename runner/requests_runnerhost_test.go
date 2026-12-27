@@ -14,12 +14,17 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 )
 
 type sandboxRequestHarness struct{ agent.Harness }
 
 func (sandboxRequestHarness) Prepare(agent.Spec) (agent.Launch, error) {
+	result := rolestest.Implementer(map[string]any{
+		"summary": "Run the install gate.",
+		"commit":  map[string]string{"subject": "Update install", "body": "Exercise targeted install testing."},
+	})
 	return agent.Launch{Argv: []string{"/bin/sh", "-ec", `
 printf 'install change\n' > install-edit
 answer=$(request gate vm-targeted TestInstall)
@@ -32,7 +37,7 @@ if (printf corrupted > /requests/1/evidence/test-summary.txt) 2>/dev/null; then
 	exit 7
 fi
 printf '%s\n' 'REQUEST EVIDENCE READ ONLY' >&2
-printf '%s\n' '{"Kind":"result","Result":{"status":"done","summary":"Run the install gate.","commit":{"subject":"Update install","body":"Exercise targeted install testing."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}}' '{"Kind":"end","End":"done"}'
+printf '%s\n' '{"Kind":"result","Result":` + result + `}' '{"Kind":"end","End":"done"}'
 `}}, nil
 }
 

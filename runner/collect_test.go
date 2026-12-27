@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -37,7 +38,9 @@ var washupWork = controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}
 
 // A whitespace-only plan must fail collection before it can be uploaded.
 func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {
-	const body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":null}`
+	body := rolestest.Planner(map[string]any{
+		"steps": []map[string]string{{"title": "Use the parser", "kind": "planned"}},
+	})
 	template, err := roles.Load("planner")
 	if err != nil {
 		t.Fatal(err)
@@ -117,9 +120,11 @@ func (h *readFileHarness) Capabilities() agent.Capabilities {
 func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
 	const (
 		name = "plan.md"
-		body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":null}`
 		plan = "## Use the parser\n\nReuse the existing code.\n"
 	)
+	body := rolestest.Planner(map[string]any{
+		"steps": []map[string]string{{"title": "Use the parser", "kind": "planned"}},
+	})
 	bin := buildHarnessExecutable(t)
 	for _, tc := range []struct {
 		label string
@@ -722,9 +727,18 @@ func TestWashupCollectionSurvivesRestart(t *testing.T) {
 func TestPlannerWorkflowLeaseRequests(t *testing.T) {
 	const workflow = `{"start":"A running system","commands":"tool status","progress":"Status appears","errors":"Retry an unavailable system","end":"Status is visible"}`
 	const journey = `{"goal":"See status","nodes":"1","config":"One system","before":null,"steps":["Request status"],"expect":["Status appears"],"try":["Repeat","Reboot"],"mode":"full"}`
-	const plan = `{"status":"plan","steps":[{"title":"Fix status","kind":"planned"}],"risk":[],"need":null,"workflow":` + workflow + `,"journey":` + journey + `}`
+	plan := rolestest.Planner(map[string]any{
+		"steps":    []map[string]string{{"title": "Fix status", "kind": "planned"}},
+		"workflow": json.RawMessage(workflow),
+		"journey":  json.RawMessage(journey),
+	})
 	const workflowOnly = `{"status":"workflow","steps":null,"risk":null,"need":null,"workflow":` + workflow + `,"journey":null}`
-	const journeyOnly = `{"status":"journey","steps":null,"risk":null,"need":null,"workflow":null,"journey":` + journey + `}`
+	journeyOnly := rolestest.Planner(map[string]any{
+		"status":  "journey",
+		"steps":   nil,
+		"risk":    nil,
+		"journey": json.RawMessage(journey),
+	})
 	bin := buildHarnessExecutable(t)
 	for _, tc := range []struct {
 		name, body, request string

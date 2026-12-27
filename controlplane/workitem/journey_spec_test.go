@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
 
 const (
@@ -151,7 +152,12 @@ func (f *fixture) markedHead(merged bool) {
 func reportJourney(f *fixture, grant controlplane.LeaseGrant) {
 	f.sync(controlplane.AttemptReport{
 		ID: grant.ID, Generation: grant.Generation,
-		Result: harnessResult(f.t, `{"status":"journey","steps":null,"risk":null,"need":null,"workflow":null,"journey":`+deliveredJourney+`}`),
+		Result: harnessResult(f.t, rolestest.Planner(map[string]any{
+			"status":  "journey",
+			"steps":   nil,
+			"risk":    nil,
+			"journey": json.RawMessage(deliveredJourney),
+		})),
 	})
 }
 

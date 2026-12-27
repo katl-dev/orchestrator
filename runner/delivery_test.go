@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/protobuf/proto"
@@ -287,7 +288,11 @@ func assertNoPush(t *testing.T, r *Runner) {
 
 func debuggerFixScript(t *testing.T, report string) []byte {
 	t.Helper()
-	body := fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":%q},"cause":"Missing value","workflow":null,"ruled_out":"The input was readable","need":null}`, deliveryCommit, deliveryBody)
+	body := rolestest.Debugger(map[string]any{
+		"commit":    map[string]string{"subject": deliveryCommit, "body": deliveryBody},
+		"cause":     "Missing value",
+		"ruled_out": "The input was readable",
+	})
 	return append(fileEvent(t, 0, "check-data", report), resultScript(t, body)...)
 }
 
@@ -389,8 +394,13 @@ func TestDebuggerHandBackRecordsCurrentRoundWithoutCommit(t *testing.T) {
 	const (
 		name = "hand-back.md"
 		note = "The input is readable. Reproduce the missing value next."
-		body = `{"status":"handed_back","commit":null,"cause":null,"workflow":null,"ruled_out":null,"need":null}`
 	)
+	body := rolestest.Debugger(map[string]any{
+		"status":    "handed_back",
+		"commit":    nil,
+		"cause":     nil,
+		"ruled_out": nil,
+	})
 	bin := buildHarnessExecutable(t)
 	for _, afterCheck := range []bool{false, true} {
 		label := "first turn"
