@@ -233,6 +233,8 @@ func newProcessUnits(t *testing.T) *processUnits {
 	return u
 }
 
+// Deliberate duplication: runUnit in internal/local/internal/testdata/machine
+// opens the same unit streams. Share that setup if both suites use one unit fixture.
 func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 	info, err := os.Stat(spec.Stdin)
 	if err != nil {
@@ -371,6 +373,8 @@ func (u *processUnits) release(_ context.Context, name string) error {
 	return nil
 }
 
+// Deliberate duplication: internal/local/internal/testdata/machine unwraps the
+// same sandbox argv. Share it if the two fake unit managers share a fixture.
 // unwrapSandbox returns the command after the last "--" of a sandbox argv and
 // the NAME=value pairs of its --setenv options.
 func unwrapSandbox(argv []string) (command, env []string) {
