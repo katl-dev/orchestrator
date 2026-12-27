@@ -64,7 +64,9 @@ type Kindling struct {
 	drained   chan struct{} // closed by Drain
 	stop      chan struct{} // closed by Stop
 
-	placementMu    sync.Mutex // serializes placement and split requests
+	placementMu  sync.Mutex           // serializes placement and split requests
+	splitWaiters map[int]map[int]bool // epic to waiting homes, guarded by placementMu
+
 	issueStatusMu  sync.Mutex
 	issueStatusIDs map[status]string // cached once available, guarded by issueStatusMu
 
@@ -472,17 +474,28 @@ func (s *Kindling) Run(ctx context.Context) error {
 			}
 			return err
 		}
-		if err := s.reconcileListed(ctx, n); err != nil && ctx.Err() == nil {
-			s.log.Error("reconcile", "issue", n, "err", err)
-			s.retrySoon(n, err)
-		} else {
-			delete(s.failures, n)
+		reconcileErr := s.reconcileListed(ctx, n)
+		if ctx.Err() != nil {
+			reconcileErr = nil
 		}
+		s.settleReconcile(n, reconcileErr)
 		s.reconciled(n)
 		if s.queue.len() == 0 {
 			s.logIfIdle()
 		}
 	}
+}
+
+func (s *Kindling) settleReconcile(n int, err error) {
+	switch {
+	case errors.Is(err, errEpicSplitPending):
+		s.log.Debug("waiting for epic split", "issue", n)
+	case err != nil:
+		s.log.Error("reconcile", "issue", n, "err", err)
+		s.retrySoon(n, err)
+		return
+	}
+	delete(s.failures, n)
 }
 
 // retryDelays are the waits before a failed reconcile is queued again, for a

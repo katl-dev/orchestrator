@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,30 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+func TestSettleReconcileEpicSplitWait(t *testing.T) {
+	var logs bytes.Buffer
+	const n = 7
+	s := &Kindling{
+		log:      slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		queue:    newQueue(func(a, b int) bool { return a < b }),
+		failures: map[int]int{n: 1},
+	}
+	for range 3 {
+		s.settleReconcile(n, fmt.Errorf("placement: %w", errEpicSplitPending))
+		if count, ok := s.failures[n]; ok {
+			t.Fatalf("waiting left a failure count of %d", count)
+		}
+	}
+	if got := logs.String(); strings.Contains(got, "level=ERROR") || !strings.Contains(got, `level=DEBUG msg="waiting for epic split"`) {
+		t.Fatalf("unexpected log for a wait: %s", got)
+	}
+
+	s.settleReconcile(n, errors.New("a failed reconcile"))
+	if s.failures[n] != 1 || !strings.Contains(logs.String(), "level=ERROR msg=reconcile") {
+		t.Fatalf("failure should log and start a new retry streak: count %d, logs %s", s.failures[n], &logs)
+	}
+}
 
 // Listing a login twice, including kindling's own, must admit it only once.
 func TestAdmittedAuthors(t *testing.T) {

@@ -187,10 +187,10 @@ type filingHooks struct {
 // A draft without a parent goes under the parent of home, the issue being
 // closed, which source may not be: a pull request has none. No link is removed.
 //
-// A refusal means no retry can carry the batch out. Any other error is retried
-// by repeating the call, which is safe: each step looks for its own earlier
-// effect first, and the corpus each draft is compared with does not depend on
-// what an earlier pass filed.
+// A refusal means no retry can carry the batch out. A pending epic split
+// pauses filing until the home is requeued. Repeating the call is safe: each
+// step looks for its own earlier effect first, and the corpus each draft is
+// compared with does not depend on what an earlier pass filed.
 func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft, hooks ...filingHooks) (_ []standing, resultErr error) {
 	keys := make([]string, len(drafts))
 	for k, d := range drafts {
@@ -202,15 +202,23 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		var rejected refusal
 		if errors.As(resultErr, &rejected) {
 			if home > 0 {
-				if _, err := s.store.update(home, func(d *issueDocument) bool {
+				var epic int
+				s.placementMu.Lock()
+				changed, err := s.store.update(home, func(d *issueDocument) bool {
 					if p := d.EpicSplit; p != nil && p.Source == source && p.Batch == registration.key {
+						epic = p.Epic
 						p.Refused = true
 						p.Refusals++
 						p.LastRefusal = rejected.Error()
 						return true
 					}
 					return false
-				}); err != nil {
+				})
+				if err == nil && changed {
+					s.wakeSplitWaiters(epic)
+				}
+				s.placementMu.Unlock()
+				if err != nil {
 					resultErr = err
 					return
 				}
@@ -871,6 +879,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 			}); err != nil {
 				return err
 			}
+			s.wakeSplitWaiters(active.Epic)
 			active = nil
 			delete(splits, batch.home)
 		}
@@ -921,6 +930,13 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		if unattached || pending && active.Applying {
 			for home, split := range splits {
 				if split.Epic == parent.Number && home != batch.home && (!split.Refused || split.Applying) {
+					if s.splitWaiters == nil {
+						s.splitWaiters = map[int]map[int]bool{}
+					}
+					if s.splitWaiters[parent.Number] == nil {
+						s.splitWaiters[parent.Number] = map[int]bool{}
+					}
+					s.splitWaiters[parent.Number][batch.home] = true
 					return errEpicSplitPending
 				}
 			}
@@ -955,11 +971,21 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 			}); err != nil {
 				return err
 			}
+			s.wakeSplitWaiters(active.Epic)
 			delete(splits, batch.home)
 			active = nil
 		}
 	}
 	return nil
+}
+
+// wakeSplitWaiters runs with placementMu held. A filing that still finds a
+// reservation registers again.
+func (s *Kindling) wakeSplitWaiters(epic int) {
+	for home := range s.splitWaiters[epic] {
+		s.queue.add(home)
+	}
+	delete(s.splitWaiters, epic)
 }
 
 // tryParentPlacement returns the complete membership when a new child will
