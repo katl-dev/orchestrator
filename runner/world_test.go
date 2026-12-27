@@ -202,7 +202,7 @@ kill -0 "$pid"
 		t.Fatalf("recorded up results = %v, %v", results, err)
 	}
 	_, call, err := r.runWorldCommand(t.Context(), id, lease.AttemptId, "read-input", testWorldArgv(`cat "$HOME/input"`),
-		nil, filepath.Join(dir, "units"), time.Second)
+		nil, filepath.Join(dir, "units"), time.Second, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}

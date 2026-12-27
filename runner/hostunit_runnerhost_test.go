@@ -213,7 +213,7 @@ printf '%s\n' "$2"
 printf 'ping\n' >"$1/request"
 while [[ ! -s "$1/reply" ]]; do sleep .02; done
 cat "$1/reply"
-`, dir), nil, streams, 10*time.Second)
+`, dir), nil, streams, 10*time.Second, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
