@@ -25,7 +25,10 @@ const (
 )
 
 // Service selects the roles it serves. Serve owns conn and closes it when done.
-// The context is cancelled when the attempt's listener closes.
+// When the attempt's listener closes, the context is cancelled and the runner
+// expires the connection's read deadline. The connection remains open for
+// replies. A handler that resets the read deadline after cancellation must
+// unblock its own reads.
 type Service struct {
 	Uses  func(*roles.Template) bool
 	Serve func(ctx context.Context, caller Caller, conn net.Conn)
@@ -154,12 +157,12 @@ type serviceConn struct {
 func (c serviceConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
 func serveCall(ctx context.Context, caller Caller, services map[string]Service, conn net.Conn) {
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
 	if err := conn.SetReadDeadline(time.Now().Add(serviceHeaderTimeout)); err != nil {
 		_ = conn.Close()
 		return
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer stop()
 	reader := bufio.NewReaderSize(conn, serviceHeaderLimit)
 	header, err := reader.ReadSlice('\n')
 	name := strings.TrimSuffix(string(header), "\n")
@@ -171,7 +174,9 @@ func serveCall(ctx context.Context, caller Caller, services map[string]Service, 
 		_ = conn.Close()
 		return
 	}
-	if err := conn.SetReadDeadline(time.Time{}); err != nil || !stop() || ctx.Err() != nil {
+	// Check cancellation after clearing the header deadline so a concurrent
+	// cancellation either prevents dispatch or interrupts the handler's reads.
+	if err := conn.SetReadDeadline(time.Time{}); err != nil || ctx.Err() != nil {
 		_ = conn.Close()
 		return
 	}
