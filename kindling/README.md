@@ -645,10 +645,13 @@ behind keeps its head and its review. A conflict still goes through the usual
 rebase and review process. The squash commit message follows the repository's
 squash-merge setting.
 
-If GitHub removes a pull request and a failed merge-group run belongs to its
-current head, kindling sends the failing jobs to the implementer, or to the
-fixer for a design issue. After other removals, kindling adds the pull request
-again when it qualifies.
+If GitHub removes a pull request after its current head's merge group fails,
+kindling compares the tested group commit with the default branch. If the
+group is behind, kindling adds the pull request again when it qualifies, at
+most once per default-branch head. If the group is up to date or the run lacks
+a group commit SHA, kindling sends the failing jobs to the implementer, or to
+the fixer for a design issue. After other removals, kindling adds the pull
+request again when it qualifies.
 
 `self.maintainer_merges` and `kindling/action-needed` also apply to queueing.
 To stop an already queued pull request, remove it in GitHub and label its issue

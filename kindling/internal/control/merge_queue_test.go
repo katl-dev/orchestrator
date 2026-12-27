@@ -183,21 +183,11 @@ func TestReconcileRequeuesWithoutCurrentMergeGroupFailure(t *testing.T) {
 func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 	for _, role := range []string{config.RoleImplementer, config.RoleFixer} {
 		t.Run(role, func(t *testing.T) {
-			var f *fixture
-			var h *designerHarness
-			result := designResult(t)
-			if role == config.RoleFixer {
-				f, h = newDesign(t, result)
-				f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{"two/d/low"}}
-			} else {
-				f, h = newImplementer(t, doneResult(t))
-			}
-			f.s.config().Slots = 1
-			f.s.config().Merge.Queue = true
-			f.approvedPR(write(t, "change.md"))
+			f, h := mergeGroupFixFixture(t, role)
 			f.edit(func(st *ghState) {
 				removedWithMergeGroup(st, "failure")
 				st.Behind = 1
+				st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 0}
 				st.MainLog = "integration mismatch"
 			})
 
@@ -226,12 +216,83 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 	}
 }
 
+// Requeueing every failure would skip the fix on a group that tested the
+// current base. Fixing every failure would launch an attempt on the stale one.
+func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
+	for _, role := range []string{config.RoleImplementer, config.RoleFixer} {
+		t.Run(role, func(t *testing.T) {
+			f, h := mergeGroupFixFixture(t, role)
+			f.edit(func(st *ghState) {
+				removedWithMergeGroup(st, "failure")
+				st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 1}
+			})
+			attempts := len(f.ledger())
+
+			f.must()
+			f.s.jobs.Wait()
+			f.must()
+			f.s.jobs.Wait()
+
+			if st := f.state(); st.Enqueued != 1 || !st.Queued {
+				t.Fatalf("writes = %q, want one requeue", st.Writes)
+			}
+			if h.calls != 0 || len(f.ledger()) != attempts {
+				t.Fatalf("harness calls = %d, ledger = %+v, want no new attempt", h.calls, f.ledger())
+			}
+
+			f.edit(func(st *ghState) {
+				st.Queued = false
+				run := st.MergeGroupRuns[0]
+				run.ID++
+				run.HeadSHA = "ba9876543210ba9876543210ba9876543210ba98"
+				run.CreatedAt = st.QueueAdded.Add(time.Minute)
+				run.Jobs = []github.Job{{ID: 43, Name: "Current group integration", Status: "completed", Conclusion: "failure"}}
+				st.MergeGroupRuns = append(st.MergeGroupRuns, run)
+				st.BehindHeads[run.HeadSHA] = 0
+			})
+
+			f.must()
+			f.s.jobs.Wait()
+
+			if st := f.state(); st.Enqueued != 1 || st.Queued {
+				t.Errorf("writes = %q, want no second requeue", st.Writes)
+			}
+			if h.calls != 1 || len(f.ledger()) != attempts+1 {
+				t.Fatalf("harness calls = %d, ledger = %+v, want one fix attempt", h.calls, f.ledger())
+			}
+			if a := f.document().Ledger.last(); a == nil || a.Role != role || a.Outcome != outcomeDone {
+				t.Errorf("last attempt = %+v, want done %s fix", a, role)
+			}
+			if brief := h.readBrief(t, 1); !strings.Contains(brief, "Current group integration: failure") {
+				t.Errorf("fix brief lacks the current group's failed job:\n%s", brief)
+			}
+		})
+	}
+}
+
+func mergeGroupFixFixture(t *testing.T, role string) (*fixture, *designerHarness) {
+	t.Helper()
+	var f *fixture
+	var h *designerHarness
+	if role == config.RoleFixer {
+		f, h = newDesign(t, designResult(t))
+		f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	} else {
+		f, h = newImplementer(t, doneResult(t))
+	}
+	f.s.config().Slots = 1
+	f.s.config().Merge.Queue = true
+	f.approvedPR(write(t, "change.md"))
+	return f, h
+}
+
 func removedWithMergeGroup(st *ghState, conclusion string) {
 	st.MergeQueueOn = true
 	st.HeadDate = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	st.QueueAdded = st.HeadDate.Add(time.Minute)
 	st.MergeGroupRuns = []fakeMergeGroupRun{{
 		ID: 78, WorkflowID: 8, HeadBranch: "gh-readonly-queue/main/pr-70-0123abcd",
+		HeadSHA:   "abcdef012345abcdef012345abcdef012345abcd",
 		CreatedAt: st.QueueAdded.Add(time.Minute), Conclusion: conclusion,
 		Jobs: []github.Job{{ID: 42, Name: "Group integration", Status: "completed", Conclusion: conclusion}},
 	}}
