@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,10 +160,45 @@ func (f *rebaseFixture) complete(t *testing.T, id string, wantPush bool) control
 const (
 	rebasePrepare = "mkdir -p ignored; printf prepared > ignored/prepared"
 	rebaseCheck   = `
-test -f onto-only && test -f topic-only && test -f ignored/prepared
+test -f onto-only
+test -f topic-only
+test -f ignored/prepared
 printf '{"status":"pass","summary":"checked rebased tree"}'
 `
 )
+
+func TestRebaseCheckScriptRequiresBothSides(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing string
+	}{
+		{name: "complete"},
+		{name: "missing onto file", missing: "onto-only"},
+		{name: "missing topic file", missing: "topic-only"},
+		{name: "missing prepared file", missing: "ignored/prepared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, path := range []string{"onto-only", "topic-only", "ignored/prepared"} {
+				if path != tc.missing {
+					writeTestFile(t, filepath.Join(dir, path), "present\n")
+				}
+			}
+			cmd := exec.Command("/bin/sh", "-ec", rebaseCheck)
+			cmd.Dir = dir
+			stdout, err := cmd.Output()
+			if tc.missing == "" {
+				if err != nil || !strings.Contains(string(stdout), `"status":"pass"`) {
+					t.Fatalf("check output = %q, error = %v, want pass", stdout, err)
+				}
+				return
+			}
+			if _, exited := err.(*exec.ExitError); !exited || strings.Contains(string(stdout), `"pass"`) {
+				t.Fatalf("check output = %q, error = %v, want nonzero exit with no pass", stdout, err)
+			}
+		})
+	}
+}
 
 // checkedTreeUnits captures the detached HEAD at the authoritative check's
 // entry point. A check of the old head or a post-check rewrite must fail.
