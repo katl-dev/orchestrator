@@ -338,6 +338,8 @@ func (t *Template) validateValue(e Entry, value any, path string, c Context, inv
 			_, fieldErr = field.NewChoice(text, e.Values)
 		case lineType:
 			_, fieldErr = field.NewLine(text, e.Cap())
+		case editLineType:
+			_, fieldErr = field.NewEditLine(text, e.Cap())
 		case proseType:
 			_, fieldErr = field.NewProse(text, e.Cap())
 		}

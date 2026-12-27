@@ -30,10 +30,10 @@ type CommitMessage struct {
 }
 
 func NewCommitMessage(subject, body string) (CommitMessage, error) {
-	if err := validateText(subject, SubjectCap, SubjectCap, false); err != nil {
+	if err := validateText(subject, SubjectCap, SubjectCap, ""); err != nil {
 		return CommitMessage{}, fmt.Errorf("subject: %w", err)
 	}
-	if err := validateText(body, BodyCap, BodyCap, true); err != nil {
+	if err := validateText(body, BodyCap, BodyCap, "\n\t"); err != nil {
 		return CommitMessage{}, fmt.Errorf("body: %w", err)
 	}
 	message := subject + "\n\n" + body

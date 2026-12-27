@@ -511,6 +511,8 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "no head data", result: strings.Replace(result, "main.go", "missing.go", 1)},
 		{name: "blank title", result: strings.Replace(result, "Handle empty input", " ", 1), paths: []string{"findings[0].title"}},
 		{name: "blank Done when", result: strings.Replace(result, "Empty input succeeds.", "", 1), paths: []string{"findings[0].done_when"}},
+		{name: "tab in a title", result: strings.Replace(result, "Handle empty input", `Handle\tempty input`, 1), paths: []string{"findings[0].title"}},
+		{name: "121-character criterion", result: strings.Replace(result, "Empty input succeeds.", strings.Repeat("é", 121), 1), paths: []string{"findings[0].done_when"}},
 		{name: "cosmetic with an edit", result: reviewResult(withEdit(cosmetic, lineEdit))},
 		{name: "cosmetic with null edit", result: reviewResult(cosmetic), ctx: withHead, paths: []string{"findings[0].edit"}},
 		{name: "cosmetic with null edit without head data", result: reviewResult(cosmetic), paths: []string{"findings[0].edit"}},
@@ -538,6 +540,47 @@ func TestValidateReviewer(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assertProblems(t, role.Validate([]byte(tc.result), tc.ctx), tc.paths...)
+		})
+	}
+}
+
+// Validate both the quote and each replacement through the type, even if no
+// head is available for comparison. Count indentation and multibyte runes.
+func TestValidateReviewerEditLines(t *testing.T) {
+	role := loadRole(t, "reviewer")
+	finding := strings.Replace(defectFinding, `"wrong_result"`, `"cosmetic"`, 1)
+	long := "\t" + strings.Repeat("é", 3999)
+	for _, tc := range []struct {
+		name, quote  string
+		replacements []string
+		paths        []string
+	}{
+		{name: "different indentation and blank replacement", quote: "\treturn n", replacements: []string{"\tif ok {", "\t\treturn n", "", "\t}"}},
+		{name: "blank quote and deletion", quote: "", replacements: []string{}},
+		{name: "4000 code points", quote: long, replacements: []string{long}},
+		{name: "4001 code points", quote: long + "é", replacements: []string{"\tkeep()", long + "é"}, paths: []string{"findings[0].edit[0].text", "findings[0].edit[0].replace[1]"}},
+		{name: "CR in quote", quote: "a\rb", replacements: []string{"b"}, paths: []string{"findings[0].edit[0].text"}},
+		{name: "CR in replacement", quote: "a", replacements: []string{"a\rb"}, paths: []string{"findings[0].edit[0].replace[0]"}},
+		{name: "LF in quote", quote: "a\nb", replacements: []string{"b"}, paths: []string{"findings[0].edit[0].text"}},
+		{name: "LF in replacement", quote: "a", replacements: []string{"a\nb"}, paths: []string{"findings[0].edit[0].replace[0]"}},
+		{name: "other controls", quote: "a\x00b", replacements: []string{"a\u0085b"}, paths: []string{"findings[0].edit[0].text", "findings[0].edit[0].replace[0]"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quote, err := json.Marshal(tc.quote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacements, err := json.Marshal(tc.replacements)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit := fmt.Sprintf(`[{"at":{"path":"main.go","line":2},"text":%s,"replace":%s}]`, quote, replacements)
+			result := []byte(reviewResult(strings.Replace(finding, `"edit":null`, `"edit":`+edit, 1)))
+			assertProblems(t, role.Validate(result, Context{}), tc.paths...)
+			withHead := Context{HeadLine: func(path string, line int) (string, bool) {
+				return tc.quote, path == "main.go" && (line == 1 || line == 2)
+			}}
+			assertProblems(t, role.Validate(result, withHead), tc.paths...)
 		})
 	}
 }

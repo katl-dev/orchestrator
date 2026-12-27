@@ -44,6 +44,7 @@ func TestFieldTypesAreOpaque(t *testing.T) {
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[field.Choice](), reflect.TypeFor[field.IssueRef](),
 		reflect.TypeFor[field.Location](), reflect.TypeFor[field.Line](),
+		reflect.TypeFor[field.EditLine](),
 		reflect.TypeFor[field.Prose](), reflect.TypeFor[field.File](),
 		reflect.TypeFor[field.CommitMessage](),
 	} {
@@ -108,6 +109,20 @@ func TestLocation(t *testing.T) {
 func TestTextCapsAndCharacters(t *testing.T) {
 	t.Run("Line", func(t *testing.T) {
 		checkText(t, field.NewLine, 120, false)
+	})
+	t.Run("Edit line", func(t *testing.T) {
+		checkText(t, field.NewEditLine, 4000, false)
+		for _, tc := range []struct{ text, markdown string }{
+			{"\t@user \t", "\t@\u200buser \t"},
+			{"", ""},
+		} {
+			line, err := field.NewEditLine(tc.text, 8)
+			if err != nil || line.Markdown() != tc.markdown {
+				t.Errorf("edit line Markdown = %q, %v, want %q", line.Markdown(), err, tc.markdown)
+			}
+		}
+		line, err := field.NewEditLine("\té", 1)
+		assertRefused(t, line, err)
 	})
 	t.Run("Prose", func(t *testing.T) {
 		checkText(t, field.NewProse, 4000, true)

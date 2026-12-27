@@ -63,6 +63,7 @@ const (
 	issueType    = "Issue reference"
 	locationType = "Location"
 	lineType     = "Line"
+	editLineType = "Edit line"
 	proseType    = "Prose"
 	fileType     = "File"
 	commitType   = "Commit message"
@@ -75,6 +76,7 @@ var fieldTypes = map[string]struct{ cap, subjectCap int }{
 	issueType:    {},
 	locationType: {},
 	lineType:     {cap: field.LineCap},
+	editLineType: {cap: field.ProseCap},
 	proseType:    {cap: field.ProseCap},
 	fileType:     {cap: field.FileCap},
 	commitType:   {cap: field.BodyCap, subjectCap: field.SubjectCap},
@@ -373,13 +375,13 @@ func (d entryDeclaration) parse(resolveGroup func(string) error, files map[strin
 
 	if d.Max != nil {
 		switch e.Type {
-		case lineType, proseType, fileType:
+		case lineType, editLineType, proseType, fileType:
 			if *d.Max <= 0 || *d.Max > e.Cap() {
 				return Entry{}, fmt.Errorf("max must be between 1 and %d", e.Cap())
 			}
 			e.Max = *d.Max
 		default:
-			return Entry{}, fmt.Errorf("max is only allowed on Line, Prose and File")
+			return Entry{}, fmt.Errorf("max is only allowed on Line, Edit line, Prose and File")
 		}
 	}
 	if d.List != nil {

@@ -113,13 +113,13 @@ doc = "The file and line on the reviewed head."
 
 [[group.line_edit]]
 name = "text"
-type = "Line"
+type = "Edit line"
 optional = true
-doc = "The text of the head line, excluding surrounding whitespace. Use null to insert after that line."
+doc = "The complete head line with its own indentation, omitting the line ending. Use null to insert after that line."
 
 [[group.line_edit]]
 name = "replace"
-type = "Line"
+type = "Edit line"
 list = 20
 doc = "Lines replacing the named line, or inserted after it when text is null. An empty list with text deletes the named line."
 +++
@@ -244,15 +244,22 @@ reference in a rename. For a deletion, give the head line's text and an empty
 `replace` list. For an insertion, use `text: null` and give the lines to insert
 after the named line. For other findings, use `edit: null`.
 
+Each quote and replacement supplies its own indentation. Give the complete
+line, including leading and trailing whitespace, and omit the line ending.
+Use JSON `\t` for a tab. The 4,000 Unicode code point cap counts whitespace
+too. Use `""` to quote a blank line and `[""]` to supply one blank replacement.
+A line that exceeds the cap or contains a forbidden character makes the full
+edit unrepresentable.
+
 For example, to rename a local variable declared on line 10 and referenced
 only on lines 11 and 12, report the edit in this form.
 
 ```json
 {
   "edit": [
-    {"at": {"path": "counter.go", "line": 10}, "text": "n := count(items)", "replace": ["    itemCount := count(items)"]},
-    {"at": {"path": "counter.go", "line": 11}, "text": "logCount(n)", "replace": ["    logCount(itemCount)"]},
-    {"at": {"path": "counter.go", "line": 12}, "text": "return n", "replace": ["    return itemCount"]}
+    {"at": {"path": "counter.go", "line": 10}, "text": "\tn := count(items)", "replace": ["\titemCount := count(items)"]},
+    {"at": {"path": "counter.go", "line": 11}, "text": "\tlogCount(n)", "replace": ["\tlogCount(itemCount)"]},
+    {"at": {"path": "counter.go", "line": 12}, "text": "\treturn n", "replace": ["\treturn itemCount"]}
   ]
 }
 ```

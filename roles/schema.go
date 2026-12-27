@@ -35,7 +35,7 @@ func (t *Template) fields(e Entry) []Entry {
 
 func (e Entry) kind() string {
 	switch e.Type {
-	case lineType, proseType, choiceType, jsonString:
+	case lineType, editLineType, proseType, choiceType, jsonString:
 		return jsonString
 	case issueType, jsonInteger:
 		return jsonInteger
@@ -140,6 +140,8 @@ func (e Entry) description() string {
 	switch e.Type {
 	case lineType:
 		rule = fmt.Sprintf("One line of at most %d characters, with no control characters.", e.Cap())
+	case editLineType:
+		rule = fmt.Sprintf("One source line of at most %d Unicode code points, including whitespace. Horizontal tab is the only allowed control character.", e.Cap())
 	case proseType:
 		rule = e.multilineRule()
 	case commitType:
