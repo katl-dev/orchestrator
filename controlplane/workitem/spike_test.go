@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
+	"github.com/katl-dev/orchestrator/review"
 )
 
 // spikeLabel is not the label name a hard-coded check would look for.
@@ -209,6 +210,18 @@ func TestNextRoleKeepsInvestigatorAfterFailures(t *testing.T) {
 	}
 	if got := nextRole(ToTriage, Facts{Spike: true}); got != "" {
 		t.Errorf("spike at triage without a stop selected %q", got)
+	}
+}
+
+// Reject granting another Investigator attempt after a spike exhausts review rounds.
+func TestNextRoleTriagesSpikeAtReviewLimit(t *testing.T) {
+	f := Facts{
+		Spike: true, PR: &PRFact{Number: 42, Head: "a"}, ReviewRounds: 1,
+		Reviews: []Review{{Head: "a", Generation: 3, Verdict: review.Changes}},
+	}
+	phase, _ := Compute(f)
+	if got := nextRole(phase, f); got != triager {
+		t.Errorf("nextRole(%s) = %q, want %q", phase, got, triager)
 	}
 }
 

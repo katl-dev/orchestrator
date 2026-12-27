@@ -64,6 +64,13 @@ func TestCompute(t *testing.T) {
 		{"only latest plan can be current", Facts{Plans: []Plan{{Head: "old", Generation: 2}, {Generation: 1}}}, ToPlan, 13},
 		{"design before failed checks", Facts{PR: pr, Plans: plan, Reviews: design, ChecksFailed: true}, ToTriage, 14},
 		{"review limit", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
+		{"unplanned task at review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToPlan, 14},
+		{"spike at review limit", Facts{Spike: true, PR: pr, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
+		{"spike with design verdict", Facts{Spike: true, PR: pr, Reviews: design}, ToTriage, 14},
+		{"spike approved after review limit", Facts{
+			Spike: true, PR: pr, ReviewRounds: 1, ChecksPassed: true,
+			Reviews: append(changes, Review{Head: pr.Head, Generation: 4, Verdict: review.Approve}),
+		}, ToTriage, 14},
 		{"released review stop", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1, releasedStops: []string{"review-3"}}, ToFix, 15},
 		{"later review after release", Facts{PR: pr, Plans: plan, Reviews: []Review{{Head: "a", Generation: 4, Verdict: review.Changes}}, ReviewRounds: 1, releasedStops: []string{"review-3"}}, ToTriage, 14},
 		{"changes", Facts{PR: pr, Reviews: changes}, ToFix, 15},
