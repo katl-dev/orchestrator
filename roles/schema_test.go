@@ -80,6 +80,24 @@ func TestEveryTemplateLoads(t *testing.T) {
 	}
 }
 
+func TestPlannerPathsSchema(t *testing.T) {
+	role := loadRole(t, "planner")
+	root := readSchema(t, role.Schema())
+	_, properties := orderedProperties(t, root.Properties)
+	if !slices.Contains(root.Required, "paths") {
+		t.Fatal("the schema must require paths")
+	}
+	paths := readSchema(t, properties["paths"])
+	requireSchemaType(t, paths, "array", true)
+	requireSchemaType(t, readSchema(t, paths.Items), "string", false)
+	if paths.MinItems == nil || *paths.MinItems != 0 || paths.MaxItems == nil || *paths.MaxItems != 50 {
+		t.Errorf("paths must allow 0 to 50 items: %s", properties["paths"])
+	}
+	if !strings.Contains(paths.Description, "non-null for status plan") {
+		t.Errorf("paths description omits the non-null plan requirement: %q", paths.Description)
+	}
+}
+
 func TestTriagerTemplate(t *testing.T) {
 	role := loadRole(t, "triager")
 	if role.Access != agent.ReadOnly || role.Web || role.DifferFromAuthor {

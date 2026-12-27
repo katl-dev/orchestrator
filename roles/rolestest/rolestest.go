@@ -8,9 +8,14 @@ import (
 
 // Planner returns a plan result with the supplied top-level fields replaced.
 func Planner(fields map[string]any) string {
+	var paths any = []string{}
+	if status, present := fields["status"]; present && status != "plan" {
+		paths = nil
+	}
 	return result(map[string]any{
 		"status":   "plan",
 		"steps":    []map[string]string{{"title": "Fix the parser", "kind": "planned"}},
+		"paths":    paths,
 		"risk":     []any{},
 		"need":     nil,
 		"workflow": nil,

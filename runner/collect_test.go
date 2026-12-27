@@ -124,6 +124,7 @@ func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
 	)
 	body := rolestest.Planner(map[string]any{
 		"steps": []map[string]string{{"title": "Use the parser", "kind": "planned"}},
+		"paths": []string{"tests/new parser case.go", "flake.lock"},
 	})
 	bin := buildHarnessExecutable(t)
 	for _, tc := range []struct {

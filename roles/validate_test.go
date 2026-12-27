@@ -95,7 +95,7 @@ func reviewResult(findings ...string) string {
 // The Line constructor accepts an empty string. A risk must explain its mark.
 func TestValidatePlannerRisk(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[%s],"need":null,"workflow":null,"journey":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"paths":[],"risk":[%s],"need":null,"workflow":null,"journey":null}`
 	for _, tc := range []struct{ name, mark, problem string }{
 		{"unmarked", "", ""},
 		{"valid mark", `{"category":"security","reason":"Parses registry input"}`, ""},
@@ -117,10 +117,64 @@ func TestValidatePlannerRisk(t *testing.T) {
 	}
 }
 
+// Line validation alone would allow dirty names and duplicates. A tree lookup
+// would reject planned additions, and treating missing as null would break stored plans.
+func TestValidatePlannerPaths(t *testing.T) {
+	role := loadRole(t, "planner")
+	const historical = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":null}`
+	assertProblems(t, role.Validate([]byte(historical), Context{}), "paths")
+	assertProblems(t, role.ValidateStored([]byte(historical)))
+
+	pathsAtCap := make([]string, 50)
+	for i := range pathsAtCap {
+		pathsAtCap[i] = fmt.Sprintf("tests/test-%d.go", i)
+	}
+	for _, tc := range []struct {
+		name    string
+		paths   any
+		problem string
+	}{
+		{"empty", []string{}, ""},
+		{"ordered literals including additions", []string{"tests/planned addition.go", "roles/planner.md", "roles/Planner.md"}, ""},
+		{"at cap", pathsAtCap, ""},
+		{"too many", append(slices.Clone(pathsAtCap), "tests/extra.go"), "paths"},
+		{"null", nil, "paths"},
+		{"wrong type", "roles/planner.md", "paths"},
+		{"null item", []any{nil}, "paths[0]"},
+		{"control character", []string{"control\tfile.go"}, "paths[0]"},
+		{"newline", []string{"two\nlines.go"}, "paths[0]"},
+		{"long Line", []string{strings.Repeat("x", field.LineCap+1)}, "paths[0]"},
+		{"empty name", []string{""}, "paths[0]"},
+		{"blank name", []string{" \u2003 "}, "paths[0]"},
+		{"root", []string{"."}, "paths[0]"},
+		{"absolute", []string{"/test.go"}, "paths[0]"},
+		{"empty component", []string{"tests//test.go"}, "paths[0]"},
+		{"trailing slash", []string{"tests/"}, "paths[0]"},
+		{"dot component", []string{"tests/./test.go"}, "paths[0]"},
+		{"parent component", []string{"tests/../test.go"}, "paths[0]"},
+		{"backslash", []string{`tests\test.go`}, "paths[0]"},
+		{"star", []string{"tests/*.go"}, "paths[0]"},
+		{"question mark", []string{"tests/test?.go"}, "paths[0]"},
+		{"opening bracket", []string{"tests/test[.go"}, "paths[0]"},
+		{"closing bracket", []string{"tests/test].go"}, "paths[0]"},
+		{"duplicate", []string{"tests/test.go", "tests/added.go", "tests/test.go"}, "paths[2]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `%s,"paths":%s}`, strings.TrimSuffix(historical, "}"), schemaJSON(tc.paths))
+			var problems []string
+			if tc.problem != "" {
+				problems = []string{tc.problem}
+			}
+			assertProblems(t, role.Validate(body, Context{}), problems...)
+			assertProblems(t, role.ValidateStored(body), problems...)
+		})
+	}
+}
+
 const fullJourney = `{"goal":"Recover a worker","nodes":"2","config":"A running cluster","before":"A worker is ready","steps":["Power off a worker","Start it again"],"expect":["The worker returns to Ready"],"try":["Repeat the status check","Reboot the worker"],"mode":"full"}`
 
 const (
-	plannerJourneyResult     = `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":%s}`
+	plannerJourneyResult     = `{"status":"plan","steps":[{"title":"Recover worker","kind":"planned"}],"paths":[],"risk":[],"need":null,"workflow":null,"journey":%s}`
 	implementerJourneyResult = `{"status":"done","summary":"The change.","commit":{"subject":"Recover worker","body":"Restore the worker."},"risks":[],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":%s}`
 )
 
@@ -227,15 +281,17 @@ func TestJourneyResultDecodesValidatedResults(t *testing.T) {
 
 func TestPlannerJourneyOnly(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"journey","steps":null,"risk":null,"need":null,"workflow":null,"journey":` + fullJourney + `}`
+	const result = `{"status":"journey","steps":null,"paths":null,"risk":null,"need":null,"workflow":null,"journey":` + fullJourney + `}`
 	assertProblems(t, template.Validate([]byte(result), Context{}))
+	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"paths":null`, `"paths":[]`, 1)), Context{}), "paths")
 	assertProblems(t, template.ValidateFiles([]byte(result), nil))
 	assertProblems(t, template.ValidateFiles([]byte(result), map[string][]byte{"plan.md": []byte("A plan.")}), "plan.md")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, fullJourney, "null", 1)), Context{}), "journey")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"risk":null`, `"risk":[]`, 1)), Context{}), "risk")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"steps":null`, `"steps":[{"title":"Fix","kind":"planned"}]`, 1)), Context{}), "steps")
-	const stopped = `{"status":"stopped","steps":null,"risk":null,"need":{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null},"workflow":null,"journey":null}`
+	const stopped = `{"status":"stopped","steps":null,"paths":null,"risk":null,"need":{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null},"workflow":null,"journey":null}`
 	assertProblems(t, template.Validate([]byte(stopped), Context{}))
+	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"paths":null`, `"paths":[]`, 1)), Context{}), "paths")
 	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"journey":null`, `"journey":`+fullJourney, 1)), Context{}), "journey")
 }
 
@@ -245,8 +301,8 @@ func TestValidateMissingInactive(t *testing.T) {
 	template := loadRole(t, "planner")
 	const stopped = `{"status":"stopped","steps":null,"risk":null,"workflow":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
 	const missingWorkflow = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"journey":null}`
-	assertProblems(t, template.Validate([]byte(stopped), Context{}), "journey")
-	assertProblems(t, template.Validate([]byte(missingWorkflow), Context{}), "workflow")
+	assertProblems(t, template.Validate([]byte(stopped), Context{}), "journey", "paths")
+	assertProblems(t, template.Validate([]byte(missingWorkflow), Context{}), "paths", "workflow")
 	assertProblems(t, template.ValidateStored([]byte(stopped)))
 	for _, tc := range []struct {
 		name, request, body string
@@ -301,7 +357,7 @@ optional = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	const handover = `{"status":"stopped","steps":null,"risk":null,"journey":null,"workflow":null,"need":{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null,"evidence":"The input is empty.","detail":" \n\t"}}`
+	const handover = `{"status":"stopped","steps":null,"paths":null,"risk":null,"journey":null,"workflow":null,"need":{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null,"evidence":"The input is empty.","detail":" \n\t"}}`
 	assertProblems(t, template.Validate([]byte(handover), Context{}))
 	blank := strings.Replace(handover, `"evidence":"The input is empty."`, `"evidence":" \n\t"`, 1)
 	err = template.Validate([]byte(blank), Context{})
@@ -360,7 +416,7 @@ func TestValidateRechecker(t *testing.T) {
 // A map decode alone accepts repeated properties and retains the last value.
 func TestValidatePlannerResultDuplicateProperties(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],%s,"need":null,"workflow":null,"journey":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"paths":[],%s,"need":null,"workflow":null,"journey":null}`
 	cases := []struct {
 		name       string
 		properties string
@@ -403,7 +459,7 @@ func TestPlannerAndDebuggerTemplateAccess(t *testing.T) {
 // validation error for repair and omit it from the logged path.
 func TestUnknownResultNamesStayOutOfLogPaths(t *testing.T) {
 	template := loadRole(t, "planner")
-	const result = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"workflow":null,"journey":null}`
+	const result = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"paths":[],"risk":[],"need":null,"workflow":null,"journey":null}`
 	for _, err := range []error{
 		template.Validate([]byte(strings.TrimSuffix(result, "}")+`,"unknown":1}`), Context{}),
 		template.ValidateFiles([]byte(result), map[string][]byte{"plan.md": []byte("Fix"), "unknown": nil}),
@@ -1201,9 +1257,9 @@ func TestValidateTriager(t *testing.T) {
 // journey-only request, and accepting a marked plan without its public route.
 func TestPlannerWorkflowRequests(t *testing.T) {
 	role := loadRole(t, "planner")
-	plan := `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"journey":null,"workflow":null}`
-	workflow := `{"status":"workflow","steps":null,"risk":null,"need":null,"journey":null,"workflow":` + completeWorkflow + `}`
-	journey := `{"status":"journey","steps":null,"risk":null,"need":null,"journey":` + fullJourney + `,"workflow":null}`
+	plan := `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"paths":[],"risk":[],"need":null,"journey":null,"workflow":null}`
+	workflow := `{"status":"workflow","steps":null,"paths":null,"risk":null,"need":null,"journey":null,"workflow":` + completeWorkflow + `}`
+	journey := `{"status":"journey","steps":null,"paths":null,"risk":null,"need":null,"journey":` + fullJourney + `,"workflow":null}`
 	discovery := strings.Replace(plan, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
 	marked := Context{RequestKind: "plan", MarkConfigured: true, Marked: true}
 	assertProblems(t, role.Validate([]byte(plan), marked), "workflow")
@@ -1213,6 +1269,7 @@ func TestPlannerWorkflowRequests(t *testing.T) {
 	assertProblems(t, role.Validate([]byte(discovery), Context{RequestKind: "plan", MarkConfigured: true}), "journey")
 	assertProblems(t, role.Validate([]byte(strings.Replace(discovery, `"journey":null`, `"journey":`+fullJourney, 1)), Context{RequestKind: "plan", MarkConfigured: true}))
 	assertProblems(t, role.Validate([]byte(workflow), Context{RequestKind: "workflow"}))
+	assertProblems(t, role.Validate([]byte(strings.Replace(workflow, `"paths":null`, `"paths":[]`, 1)), Context{RequestKind: "workflow"}), "paths")
 	assertProblems(t, role.Validate([]byte(workflow), Context{RequestKind: "plan"}), "status")
 	assertProblems(t, role.Validate([]byte(plan), Context{RequestKind: "workflow"}), "status")
 	assertProblems(t, role.Validate([]byte(journey), Context{RequestKind: "workflow"}), "status")

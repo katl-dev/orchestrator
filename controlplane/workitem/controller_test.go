@@ -792,7 +792,7 @@ func TestWorkItemRejectsUnusablePlans(t *testing.T) {
 	}{
 		{"missing file and invalid result", [2]report{
 			{planResult, nil},
-			{`{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[{"category":"unknown","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`, new(planText)},
+			{`{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"paths":[],"risk":[{"category":"unknown","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`, new(planText)},
 		}},
 		{"empty and whitespace-only files", [2]report{
 			{planResult, new("")},
@@ -904,7 +904,7 @@ func TestWorkItemRejectsDuplicatePlannerRisk(t *testing.T) {
 	f.pass()
 	grant := f.grant(planner, 1)
 	f.uploadPlan(grant, planText)
-	const body = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":true,"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`
+	const body = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"paths":[],"risk":true,"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`
 	result := harnessResult(t, body)
 	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result})
 	f.pass()

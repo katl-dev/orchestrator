@@ -52,7 +52,7 @@ func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest strin
 	doc := map[string]any{"status": "stopped", "need": need, "workflow": nil}
 	switch grant.Role {
 	case planner:
-		doc["steps"], doc["risk"], doc["journey"] = nil, nil, nil
+		doc["steps"], doc["paths"], doc["risk"], doc["journey"] = nil, nil, nil, nil
 	case implementer:
 		doc["summary"], doc["commit"], doc["risks"], doc["decisions"], doc["follow_ups"], doc["met"], doc["journey"] = nil, nil, nil, nil, nil, nil, nil
 	case debugger:
