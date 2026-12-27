@@ -45,6 +45,7 @@ type fakeRepository struct {
 	cacheMissing                    bool
 	prs                             []github.PR
 	issueReads, prReads, freshReads int
+	invalidations                   int
 	closes                          int
 	closeError                      error
 	branch                          string
@@ -130,7 +131,10 @@ func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, e
 	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy, FieldValues: g.fieldValues, Milestone: g.milestone, Author: g.issueAuthor, Body: g.issueBody}, nil
 }
 
-func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
+func (g *fakeRepository) InvalidateIssue(int) {
+	g.invalidations++
+	g.cachedState = ""
+}
 
 func (g *fakeRepository) BranchActivity(context.Context, string) ([]github.Activity, error) {
 	g.activityReads++

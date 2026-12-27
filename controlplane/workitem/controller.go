@@ -474,10 +474,12 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		delete(r.ciReports, key.ID)
 	}
 	merged := phase == Done && f.PR != nil && f.PR.Merged
+	var checkpointed bool
 	if merged && f.IssueClosed {
 		// Keep the close checkpoint durable before marking observation
 		// complete, so a restart can still distinguish a reopen.
-		if err := r.recordIssueClosed(ctx, key, f.PR.Number); err != nil {
+		checkpointed, err = r.recordIssueClosed(ctx, key, f.PR.Number)
+		if err != nil {
 			return 0, err
 		}
 	}
@@ -496,9 +498,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	}
 	item.NextRole = role
 	item.ClosedObserved = closedObserved
-	if newlyClosed || merged && f.IssueClosed {
-		// A fresh close observation can supersede a cached OPEN. Invalidate
-		// once so the next pass can use the cache without treating it as a reopen.
+	if newlyClosed || checkpointed {
+		// Clear a cached OPEN on the pass that first observes or checkpoints
+		// the close. ClosedObserved and the stored close step detect repeats.
 		r.issues.InvalidateIssue(item.Issue)
 	}
 	err = r.writeItem(ctx, key, row, item, string(phase), fmt.Sprintf("rule %d: %s", rule, phase))
@@ -949,12 +951,12 @@ func (r reconciler) closeAfterMerge(ctx context.Context, key controlplane.Key, i
 	if err := r.repo.CloseIssue(ctx, issue); err != nil {
 		return err
 	}
-	return r.recordIssueClosed(ctx, key, pr)
+	_, err := r.recordIssueClosed(ctx, key, pr)
+	return err
 }
 
-func (r reconciler) recordIssueClosed(ctx context.Context, key controlplane.Key, pr int) error {
-	_, err := r.store.RecordEventOnce(ctx, key, closeStep(pr), fmt.Sprintf("issue closed after merge of #%d", pr))
-	return err
+func (r reconciler) recordIssueClosed(ctx context.Context, key controlplane.Key, pr int) (bool, error) {
+	return r.store.RecordEventOnce(ctx, key, closeStep(pr), fmt.Sprintf("issue closed after merge of #%d", pr))
 }
 
 // spikeSnapshot fixes on the grant the spike's open dependants that its brief
