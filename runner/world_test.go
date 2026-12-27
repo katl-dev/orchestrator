@@ -551,7 +551,7 @@ func TestKeptWorldExpires(t *testing.T) {
 			vectorWorld(t, r, lease, "expiring", "expiring", []string{})
 			hold := 250 * time.Millisecond
 			if mode == "bound" {
-				hold = time.Second
+				hold = time.Hour
 			}
 			lease.WorldHoldMillis = hold.Milliseconds()
 			before := time.Now()
@@ -567,13 +567,19 @@ func TestKeptWorldExpires(t *testing.T) {
 				if err := r.handWorld(t.Context(), w.id, judge.AttemptId); err != nil {
 					t.Fatal(err)
 				}
+				// Expire the stored deadline after handoff so slow setup cannot reach it first.
+				if _, err := r.db.Exec("UPDATE kept_worlds SET deadline_millis = 0 WHERE world_id = ?", "expiring"); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				acknowledgeWorldAttempt(t, r, lease.AttemptId)
 			}
 			if mode == "offline" {
 				closeWorldRunner(t, r)
 			}
-			time.Sleep(time.Until(w.deadline))
+			if mode != "bound" {
+				time.Sleep(time.Until(w.deadline))
+			}
 			if mode == "offline" {
 				r = reopenWorldRunner(t, r)
 			}
