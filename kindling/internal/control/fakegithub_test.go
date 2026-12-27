@@ -51,7 +51,9 @@ type ghState struct {
 	MergeGroupRuns  []fakeMergeGroupRun
 	MergeGroupReads int
 	ListGraph       bool // this fixture exercises resync as well as individual reconciles
-	Message         string
+	// Unlisted holds open issues the resync's issue list omits, as if read before they reopened.
+	Unlisted map[int]bool
+	Message  string
 	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
 	// lists each parent's sub-issues, and Others the other issues by number,
 	// with the parent and blockers each has.
@@ -451,7 +453,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			nodes := []map[string]any{}
 			for _, i := range st.all() {
-				if i.State != "open" {
+				if i.State != "open" || st.Unlisted[i.Number] {
 					continue
 				}
 				node := st.issueNode(i.Number)
