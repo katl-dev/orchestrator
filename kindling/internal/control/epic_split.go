@@ -60,6 +60,16 @@ func (d *issueDocument) archiveEpicSplit(refused bool) {
 	d.EpicSplit = nil
 }
 
+func (d *issueDocument) completedEpicSplit(batch filingBatch, epic int, key string) bool {
+	for i := range d.CompletedEpicSplits {
+		p := &d.CompletedEpicSplits[i]
+		if p.belongsTo(batch) && !p.Refused && p.Epic == epic && p.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *issueStore) epicSplits() (map[int]*epicSplit, error) {
 	splits := map[int]*epicSplit{}
 	err := s.transact(func(tx *sql.Tx) error {

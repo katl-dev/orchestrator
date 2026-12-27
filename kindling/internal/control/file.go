@@ -991,8 +991,19 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 				return err
 			}
 			if members != nil {
+				const stillFull = refusal("The epic is still full after its recorded split.")
 				if pending {
-					return refusal("The epic is still full after its recorded split.")
+					return stillFull
+				}
+				if batch.home != 0 {
+					doc, err := s.store.load(batch.home)
+					if err != nil {
+						return err
+					}
+					// The completed split used this pending child's one split.
+					if doc.completedEpicSplit(batch, parent.Number, drafts[k].originKey()) {
+						return stillFull
+					}
 				}
 				return s.requestEpicSplit(ctx, batch, drafts, stood, resolved, k, parent.Number, members)
 			}

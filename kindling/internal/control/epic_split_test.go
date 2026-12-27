@@ -536,6 +536,78 @@ func TestFullEpicSplitFinishesAbandonedPlan(t *testing.T) {
 	}
 }
 
+// Reject requesting another plan for the same placement after a takeover,
+// including a plan that would give its groups different filing keys.
+func TestFullEpicSplitRetryAfterTakeover(t *testing.T) {
+	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001), splitResult(t, 1002, 1003))
+	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
+		t.Fatal(err)
+	}
+	f.restartReplan()
+	other := f.waitForSplitReservation()
+	f.replanStep(actAssessEpicSplit)
+	// The two filings have created their pending children before the group.
+	const group = 102
+	f.edit(func(st *ghState) { st.RefuseParent = group })
+	if _, err := f.fileDrafts(d); !isRefusal(err) {
+		t.Fatalf("expected a move refusal, got %v", err)
+	}
+	f.edit(func(st *ghState) { st.RefuseParent = 0 })
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); err != nil {
+		t.Fatal(err)
+	}
+	f.restartReplan()
+	doc := f.document()
+	before := f.state()
+	if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || doc.CompletedEpicSplits[0].Refused ||
+		len(before.SubIssues[30]) != 100 || before.parentOf(100) != 0 || len(before.SubIssues[group]) != 2 {
+		t.Fatalf("takeover did not complete the split and fill the epic: splits %v, parents %v", doc.CompletedEpicSplits, before.Parents)
+	}
+	specs, creates := len(h.specs), f.writes("POST issues")
+	moveRoute := fmt.Sprintf("POST issues/%d/sub_issues", group)
+	moves := f.writes(moveRoute)
+	if _, err := f.fileDrafts(d); err != refusal("The epic is still full after its recorded split.") {
+		t.Fatalf("retry should refuse the full epic, got %v", err)
+	}
+	after := f.state()
+	if f.splitPlan() != nil || len(h.specs) != specs || f.writes("POST issues") != creates ||
+		f.writes(moveRoute) != moves ||
+		!slices.EqualFunc(before.SubIssues[group], after.SubIssues[group], func(a, b github.Issue) bool { return a.Number == b.Number }) {
+		t.Fatal("retry requested another split or changed the earlier group")
+	}
+}
+
+// Reject treating a completed split for another child or epic as consuming
+// the pending child's split at this epic.
+func TestFullEpicSplitCanAdvanceToAnotherChild(t *testing.T) {
+	f, _, first := fullEpicFixture(t, splitResult(t, 1000, 1001))
+	second := tableDraft()
+	second.Parent, second.Distinct = 30, true
+	if _, err := f.fileDrafts(first, second); !errors.Is(err, errEpicSplitPending) {
+		t.Fatal(err)
+	}
+	f.restartReplan()
+	f.replanStep(actAssessEpicSplit)
+	if err := f.s.store.edit(7, func(doc *issueDocument) {
+		doc.CompletedEpicSplits = append(doc.CompletedEpicSplits, epicSplit{
+			Source: doc.EpicSplit.Source, Batch: doc.EpicSplit.Batch, Epic: 40, Key: second.originKey(),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fileDrafts(first, second); !errors.Is(err, errEpicSplitPending) {
+		t.Fatalf("the second child should request a split, got %v", err)
+	}
+	doc := f.document()
+	if p := doc.EpicSplit; p == nil || p.Key != second.originKey() || p.Epic != 30 {
+		t.Fatalf("expected a split for the second child at epic 30, got %+v", p)
+	}
+	if len(doc.CompletedEpicSplits) != 2 || doc.CompletedEpicSplits[1].Key != first.originKey() ||
+		doc.CompletedEpicSplits[1].Epic != 30 || doc.CompletedEpicSplits[1].Refused {
+		t.Fatalf("expected the first child's split to be completed: %+v", doc.CompletedEpicSplits)
+	}
+}
+
 // A takeover must release the old PR's registration even if its home stays
 // open and the replacement has a different source.
 func TestFullEpicSplitRecoveredGroupsReturnToReconciliation(t *testing.T) {
