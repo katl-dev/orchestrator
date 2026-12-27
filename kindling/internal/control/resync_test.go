@@ -602,7 +602,8 @@ func TestResyncQueuesAnOpenIssueWhosePullRequestMerged(t *testing.T) {
 		t.Error("an open issue with a merged pull request was not queued")
 	}
 
-	f = newFiling(t, "kindling")
+	// The first filing fixture already made this test parallel.
+	f = newSerialFiling(t, "kindling")
 	f.edit(listed)
 	f.s.resync(context.Background())
 	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
@@ -638,7 +639,7 @@ func TestFailedReconcileIsRetriedSoonAFewTimes(t *testing.T) {
 	old := retryDelays
 	retryDelays = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
 	t.Cleanup(func() { retryDelays = old })
-	f := newFiling(t)
+	f := newSerialFiling(t)
 	retried := func(n int, err error) bool {
 		f.s.retrySoon(n, err)
 		time.Sleep(50 * time.Millisecond)

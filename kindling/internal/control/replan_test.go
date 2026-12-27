@@ -24,7 +24,10 @@ const (
 
 func replanFixture(t *testing.T, results []string, scripts ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
-	f := newFiling(t, "kindling", "area/queue")
+	return setupReplanFixture(newFiling(t), results, scripts...)
+}
+
+func setupReplanFixture(f *fixture, results []string, scripts ...string) (*fixture, *scriptedReviewer) {
 	f.s.config().Slots = 1
 	f.s.config().Limits.Triages = 2
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
@@ -35,6 +38,7 @@ func replanFixture(t *testing.T, results []string, scripts ...string) (*fixture,
 	h := &scriptedReviewer{results: results, scripts: scripts}
 	f.fakeDelivery(h)
 	f.edit(func(st *ghState) {
+		st.Issue.Labels = labelsNamed("kindling", "area/queue")
 		st.Issue.Title, st.Issue.Body = "Change issue scope", "Original scope"
 		st.Issue.User.Login = "me"
 		st.TrackPR = true
@@ -604,7 +608,7 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 // A lost successful push must deliver the checked head even when the next
 // attempt would be outside the author allowance.
 func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
-	f, h := replanFixture(t, []string{
+	f, h := setupReplanFixture(newSerialFiling(t), []string{
 		triageResult(t, triageChange, prKeep), planResult(t), replanDelivery, reviewResultJSON(outcomeApprove),
 	}, "", "", "printf 'replacement\\n' > replacement.txt")
 	f.s.config().Limits.Attempts = 1

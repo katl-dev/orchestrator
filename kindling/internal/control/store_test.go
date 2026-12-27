@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -42,7 +44,17 @@ func (f *fixture) reopenStore() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	_ = lock.Close()
+	releaseFixtureStoreLock(f.t, lock)
+}
+
+func releaseFixtureStoreLock(t *testing.T, lock *os.File) {
+	t.Helper()
+	defer func() { _ = lock.Close() }()
+	// A child forked by a parallel fixture can inherit the descriptor until
+	// exec. Release this fixture's lock before another open can race that exec.
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func requireNext(t *testing.T, f *fixture, want actionKind) {
@@ -220,7 +232,9 @@ func (f *fixture) runToRepositoryRequest() {
 // Rejects a run that refuses a missing store, drops existing rows, or accepts
 // a store for another repository.
 func TestRunCreatesMissingStore(t *testing.T) {
-	f := newFixture(t)
+	// Exercise Run's close and reopen without concurrent forks holding the
+	// old lock descriptor until exec.
+	f := newSerialFixture(t)
 	path := f.s.store.path
 	if err := f.s.store.close(); err != nil {
 		t.Fatal(err)
@@ -453,7 +467,7 @@ func writeLegacyStore(t *testing.T, dir string, documents map[int][]byte) {
 // A per-file commit would leave issue 7 imported when issue 8 fails. Reimporting
 // the archive would later replace issue 7 with a different ledger.
 func TestImportIsAllOrNothing(t *testing.T) {
-	f := newFixture(t)
+	f := newSerialFixture(t)
 	f.s.config().StateDir = t.TempDir()
 	if err := f.s.store.close(); err != nil {
 		t.Fatal(err)

@@ -66,13 +66,6 @@ type gitRepo struct {
 
 func newGitRepo(t *testing.T) *gitRepo {
 	t.Helper()
-	// The tests see no user or system git configuration, as on CI.
-	for k, v := range map[string]string{
-		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-	} {
-		t.Setenv(k, v)
-	}
 	root := t.TempDir()
 	r := &gitRepo{t: t, origin: filepath.Join(root, "origin"), ws: &workspace{
 		root:  filepath.Join(root, "state"),
