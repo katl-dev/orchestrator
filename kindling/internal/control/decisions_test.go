@@ -147,3 +147,46 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 		})
 	}
 }
+
+// The formatter changes a cited addition before the check. A switch that
+// adopts the decoded result must reuse the text captured before that change.
+func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
+	sites := []roles.DecisionSite{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "c.go", Line: 1}}
+	result := implementerResult{
+		Status: outcomeDone, Summary: "Register a role.", CommitSubject: "Register a role",
+		CommitBody: "Extend the role lists.", Decisions: []roles.DecisionGroup{{Decision: "Extend role registration", Sites: sites}},
+	}
+	for _, name := range []string{"plain check", "adopted check"} {
+		t.Run(name, func(t *testing.T) {
+			f, h := switchAuthorFixture(t, []string{templated(t, result)},
+				"printf 'registerRole()\n' > a.go\nprintf 'validateRole()\n' > b.go\nprintf 'dispatchRole()\n' > c.go")
+			f.edit(func(st *ghState) { st.TrackPR = true })
+			f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 100}
+			f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "printf 'otherRegistration()\n' > a.go"}}
+			if name == "adopted check" {
+				f.s.config().Commands.Check = []string{"bash", "-ec", holdChild + "\nprintf 'first check failed\n'\nexit 1"}
+				before := f.document().Ledger
+				work := f.s.ws.issueWorktree(7)
+				if err := f.s.reconcile(t.Context(), 7); err != nil {
+					t.Fatal(err)
+				}
+				waitSwitchMarker(t, work, "ready")
+				f.s.drainForSwitch()
+				releaseSwitchChild(t, work)
+				f.s.jobs.Wait()
+				assertSuspended(t, f, before)
+				f.restartReplan()
+				t.Cleanup(f.s.jobs.Wait)
+			}
+			f.s.config().Commands.Check = []string{"bash", "-ec", `test "$(cat a.go)" = 'otherRegistration()'`}
+			f.replanStep(actImplement)
+			if got := f.lastAttempt(config.RoleImplementer); got.Outcome != outcomeDone || len(h.specs) != 1 {
+				t.Fatalf("expected one passing delivery, got %+v and %d launches", got, len(h.specs))
+			}
+			o := spreadObserve(t, f)
+			if len(o.spreadHead.Candidates) != 0 || len(o.spreadHead.Discarded) != 1 || o.spreadHead.Discarded[0] != sites[0] {
+				t.Fatalf("formatter-invalidated account = %+v", o.spreadHead)
+			}
+		})
+	}
+}

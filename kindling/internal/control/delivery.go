@@ -308,6 +308,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 	if o.authorRole() == config.RoleImplementer {
+		r.decisionWork = d.work
 		template := s.config().Templates[config.RoleImplementer]
 		// A result that breaks the template goes back for one repair, as one
 		// that breaks the drafts rules does.

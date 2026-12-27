@@ -296,8 +296,10 @@ type Attempt struct {
 
 	// Decisions is the complete implementer account, including an empty list.
 	// Nil is also readable for attempts recorded before the account existed.
-	Decisions []roles.DecisionGroup `json:"decisions,omitzero"`
+	Decisions       []roles.DecisionGroup   `json:"decisions,omitzero"`
+	DecisionAccount *spread.DecisionAccount `json:"decision_account,omitempty"`
 
+	SpreadDiscarded  []roles.DecisionSite `json:"spread_discarded,omitempty"`
 	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`
 	SpreadAnswers    []roles.SpreadAnswer `json:"spread_answers,omitempty"`
 	JudgedLines      []string             `json:"judged_lines,omitempty"` // trimmed added lines, in instance order

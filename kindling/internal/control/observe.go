@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -587,12 +588,21 @@ func (s *Kindling) mergedBlockerCommit(ctx context.Context, n int) (string, erro
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {
 	head := o.pr.Head.SHA
 	cfg := s.config().Architecture
-	if !o.spike() {
-		measured, err := s.measureSpread(ctx, *o, nil)
+	if !o.spike() && len(cfg.Code)+len(cfg.Tests) > 0 {
+		readCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		measurement := spreadMeasurement{s: s, o: *o, accounts: true, heads: map[string]spread.Head{}}
+		measured, err := measurement.measure(readCtx, head)
 		if err != nil {
 			return err
 		}
-		o.spreadHead = pendingSpread(measured, o.ledger.Attempts, o.pr.Number)
+		if len(measured.Discarded) > 0 {
+			s.log.Info("discarded author decision sites", "pr", o.pr.Number, "sites", measured.Discarded)
+		}
+		o.spreadHead, err = measurement.pending(readCtx, measured)
+		if err != nil {
+			return err
+		}
 	}
 	o.minAdded = cfg.MinAdded
 	o.rerunLines = cfg.RerunLines

@@ -391,7 +391,7 @@ func renderArchitecture(a Attempt) string {
 	if a.archRefused() || len(a.SpreadCandidates) > 0 && !a.archJudgment() && a.Outcome != outcomeMore {
 		next := "The head goes to the correctness review without it."
 		if a.mixedArchReview() {
-			next = "The repeated edits remain unjudged. The scout's duplicate candidates retain their normal review policy."
+			next = "The spread candidates remain unjudged. The scout's duplicate candidates retain their normal review policy."
 		}
 		return neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. %s\n", shortSHA(a.Head), a.Role, a.Detail, next))
 	}
@@ -403,8 +403,43 @@ func renderArchitecture(a Attempt) string {
 		fmt.Fprintln(&b, a.Detail)
 		writeInstances(&b, a.Instances)
 		writeSpreadAnswers(&b, a)
+		writeDiscardedSites(&b, a.SpreadDiscarded)
 	}
 	return neutralise(b.String())
+}
+
+// architectureRevision recovers a measured head (and reachable ancestors)
+// when the source branch has been deleted after squash. Each observation
+// syncs branches once and fetches the PR ref if needed. A missing historical
+// revision is reported as lost.
+func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev string, synced *bool) (bool, error) {
+	found := s.ws.hasCommit(ctx, rev)
+	head := o.pr.Head.SHA
+	if !found && !*synced {
+		if err := s.ws.sync(ctx); err != nil {
+			return false, err
+		}
+		*synced = true
+		if !s.ws.hasCommit(ctx, head) {
+			// Fetching the PR ref is safe to repeat. Check the pinned
+			// revision below in case the observed head has changed.
+			ref := fmt.Sprintf("refs/pull/%d/head", o.pr.Number)
+			if _, err := s.ws.git(ctx, s.ws.mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
+				return false, err
+			}
+		}
+		found = s.ws.hasCommit(ctx, rev)
+	}
+	if !found && rev == head {
+		return false, fmt.Errorf("PR head %s is missing after fetching PR #%d", rev, o.pr.Number)
+	}
+	if !found {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
+	}
+	return found, nil
 }
 
 // architectureDraftsForHead previews the drafts while reviewing and selects
@@ -415,30 +450,9 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) (
 	available := map[string]bool{}
 	duplicates, err := architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
 		if _, checked := available[rev]; !checked {
-			found := s.ws.hasCommit(ctx, rev)
-			if !found && !synced {
-				if err := s.ws.sync(ctx); err != nil {
-					return nil, err
-				}
-				synced = true
-				if !s.ws.hasCommit(ctx, head) {
-					// The merged PR's branch can be gone after a squash.
-					// Its PR ref can also recover a legacy judged ancestor.
-					ref := fmt.Sprintf("refs/pull/%d/head", o.pr.Number)
-					if _, err := s.ws.git(ctx, s.ws.mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
-						return nil, err
-					}
-				}
-				found = s.ws.hasCommit(ctx, rev)
-			}
-			if !found && rev == head {
-				return nil, fmt.Errorf("PR head %s is missing after fetching PR #%d", rev, o.pr.Number)
-			}
-			if !found {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
+			found, err := s.architectureRevision(ctx, *o, rev, &synced)
+			if err != nil {
+				return nil, err
 			}
 			available[rev] = found
 		}
