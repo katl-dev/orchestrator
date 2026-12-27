@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -253,6 +254,17 @@ func (c *Client) EnsureLabel(ctx context.Context, n int, label string) error {
 func (c *Client) AddLabel(ctx context.Context, n int, label string) error {
 	_, err := c.restJSON(ctx, http.MethodPost, c.repoURL(fmt.Sprintf("/issues/%d/labels", n)),
 		map[string][]string{"labels": {label}}, nil)
+	return err
+}
+
+// RemoveLabel clears one label. If it is already absent, including after a
+// successful delete whose response was lost, GitHub returns 404.
+func (c *Client) RemoveLabel(ctx context.Context, n int, label string) error {
+	_, err := c.restJSON(ctx, http.MethodDelete, c.issueURL(n)+"/labels/"+url.PathEscape(label), nil, nil)
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == http.StatusNotFound {
+		return nil
+	}
 	return err
 }
 

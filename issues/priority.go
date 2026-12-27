@@ -11,6 +11,27 @@ type Priority struct {
 	PullRequestLabels []string `toml:"pull_request_labels"`
 }
 
+// PullRequestLabelChanges returns the missing display label and the obsolete
+// display labels for the issue's own option.
+func (p Priority) PullRequestLabelChanges(option string, current []string) (add string, remove []string) {
+	if len(p.PullRequestLabels) == 0 {
+		return "", nil
+	}
+	var want string
+	if i := labelIndex(p.Options, option); i >= 0 {
+		want = p.PullRequestLabels[i]
+		if labelIndex(current, want) < 0 {
+			add = want
+		}
+	}
+	for _, label := range current {
+		if !SameLabel(label, want) && labelIndex(p.PullRequestLabels, label) >= 0 {
+			remove = append(remove, label)
+		}
+	}
+	return add, remove
+}
+
 // Rank returns zero for no or unlisted priority. Higher ranks are more urgent.
 func (p Priority) Rank(option string) int {
 	if i := labelIndex(p.Options, option); i >= 0 {

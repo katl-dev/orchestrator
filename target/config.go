@@ -470,6 +470,16 @@ func (cfg Config) validateLabels() error {
 			}
 		}
 	}
+	for _, label := range cfg.Priority.PullRequestLabels {
+		if issues.SameLabel(label, issues.ActionNeededLabel) {
+			return fmt.Errorf("priority.pull_request_labels cannot use the hold label %q", label)
+		}
+		for _, other := range reserved {
+			if issues.SameLabel(label, other.name) {
+				return fmt.Errorf("label %q is in both priority.pull_request_labels and %s", label, other.key)
+			}
+		}
+	}
 	return nil
 }
 

@@ -68,6 +68,7 @@ type Facts struct {
 	IssueClosed, ReopenedAfterMerge bool
 	P0                              bool
 	IssueUserFacing                 bool
+	priorityLabels                  priorityLabelChanges
 	// Spike reports that the issue's configured kind labels make it a spike.
 	Spike                    bool
 	PR                       *PRFact

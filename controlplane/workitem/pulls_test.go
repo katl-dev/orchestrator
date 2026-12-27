@@ -258,7 +258,7 @@ func TestWorkItemRetriesOpenGateLabels(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
-			configureOpenGate(f)
+			configurePriorityDisplay(f, strings.ReplaceAll(gateTargetWithPaths, "release/*", "trunk"))
 			f.repo.changedPaths = github.ChangedPaths{Paths: []string{"nodes/disk.nix"}}
 			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
 			failure := errors.New("interrupted publication")
@@ -287,6 +287,10 @@ func TestWorkItemRetriesOpenGateLabels(t *testing.T) {
 				f.repo.prCreates != 1 || !slices.Equal(f.repo.prs[0].Labels, []string{"vmtest"}) ||
 				f.publishedPR().PR != f.repo.prs[0].Number {
 				t.Fatalf("recovered publication writes %v, PRs %+v, published %+v", f.repo.writes, f.repo.prs, f.publishedPR())
+			}
+			f.pass()
+			if !slices.Equal(f.repo.writes, []string{"create", "label:vmtest", "label:priority/p1"}) {
+				t.Fatalf("writes after priority reconciliation = %v", f.repo.writes)
 			}
 		})
 	}
@@ -680,6 +684,8 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
 			restartPlanController(f)
+			configurePriorityDisplay(f, strings.ReplaceAll(gateTargetWithPaths, "release/*", "trunk"))
+			f.repo.changedPaths = github.ChangedPaths{Paths: []string{"nodes/disk.nix"}}
 			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
 			if tc.loseCheckpoint {
 				f.repo.afterCreatePullRequest = func() {
@@ -725,6 +731,9 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 			if err != nil || remaining != open.NextAt.Sub(f.now) {
 				t.Fatalf("early wakeup delay = %v, want %v (error %v)", remaining, open.NextAt.Sub(f.now), err)
 			}
+			if !slices.Equal(f.repo.writes, []string{"create"}) {
+				t.Fatalf("writes before confirming creation = %v", f.repo.writes)
+			}
 			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
 			f.now = f.now.Add(remaining)
 			f.pass()
@@ -735,6 +744,10 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 					item.Opens[id], f.publishedPR(), f.repo.prCreates, f.repo.prEdits)
 			}
 			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+			f.pass()
+			if !slices.Equal(f.repo.writes, []string{"create", "label:vmtest", "label:priority/p1"}) {
+				t.Fatalf("writes after recovering creation = %v", f.repo.writes)
+			}
 		})
 	}
 }

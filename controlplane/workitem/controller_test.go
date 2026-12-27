@@ -48,6 +48,7 @@ type fakeRepository struct {
 	state, cachedState              string
 	liveLabels                      map[string]github.Attribution
 	fieldValues                     map[string]string
+	issueFields                     []issues.SingleSelectField
 	openIssues                      []github.Issue
 	milestone                       github.Milestone
 	cacheMissing                    bool
@@ -111,6 +112,10 @@ func (g *fakeRepository) OpenIssues() []github.Issue {
 		open = append(open, github.Issue{Number: issueNumber, State: g.state, FieldValues: g.fieldValues, BlockedBy: g.blockedBy})
 	}
 	return open
+}
+
+func (g *fakeRepository) IssueFields() ([]issues.SingleSelectField, bool) {
+	return g.issueFields, true
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
@@ -280,7 +285,7 @@ func (*fakeRepository) KeepCheck(context.Context, time.Time, *github.KeyedCreate
 	return github.Progress{}, errors.New("unexpected check write")
 }
 
-func (g *fakeRepository) EnsureLabel(_ context.Context, number int, label string) error {
+func (g *fakeRepository) EnsureLabel(ctx context.Context, number int, label string) error {
 	if g.beforeEnsureLabel != nil {
 		g.beforeEnsureLabel(label)
 	}
@@ -294,17 +299,40 @@ func (g *fakeRepository) EnsureLabel(_ context.Context, number int, label string
 		}) {
 			return nil
 		}
-		if g.labelErr != nil && !g.landLabelOnError && (g.labelErrFor == "" || g.labelErrFor == label) {
-			return g.labelErr
-		}
-		pr.Labels = append(pr.Labels, label)
-		g.writes = append(g.writes, "label:"+label)
-		if g.labelErrFor != "" && g.labelErrFor != label {
-			return nil
-		}
-		return g.labelErr
+		return g.AddLabel(ctx, number, label)
 	}
 	return errors.New("labelled unknown pull request")
+}
+
+func (g *fakeRepository) AddLabel(_ context.Context, number int, label string) error {
+	for i := range g.prs {
+		pr := &g.prs[i]
+		if pr.Number != number {
+			continue
+		}
+		var err error
+		if g.labelErrFor == "" || g.labelErrFor == label {
+			err = g.labelErr
+		}
+		if err == nil || g.landLabelOnError {
+			pr.Labels = append(pr.Labels, label)
+			g.writes = append(g.writes, "label:"+label)
+		}
+		return err
+	}
+	return errors.New("labelled unknown pull request")
+}
+
+func (g *fakeRepository) RemoveLabel(_ context.Context, number int, label string) error {
+	for i := range g.prs {
+		pr := &g.prs[i]
+		if pr.Number == number {
+			g.writes = append(g.writes, "unlabel:"+label)
+			pr.Labels = slices.DeleteFunc(pr.Labels, func(current string) bool { return issues.SameLabel(current, label) })
+			return nil
+		}
+	}
+	return errors.New("unlabelled unknown pull request")
 }
 
 func (g *fakeRepository) AppAccountID(context.Context) (int64, error) {

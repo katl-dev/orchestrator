@@ -103,6 +103,24 @@ func TestEnsureLabel(t *testing.T) {
 	}
 }
 
+// Reject losing the label's URL escaping or treating every failure as absence.
+func TestRemoveLabel(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			api := fakeGitHub(t, false, nil)
+			api.rest = func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete || r.URL.EscapedPath() != "/repos/o/r/issues/41/labels/priority%2Fp1%20%23" {
+					t.Errorf("unexpected label request %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(status)
+			}
+			if err := api.RemoveLabel(t.Context(), 41, "priority/p1 #"); (err != nil) != (status == http.StatusServiceUnavailable) {
+				t.Fatalf("RemoveLabel after HTTP %d = %v", status, err)
+			}
+		})
+	}
+}
+
 func TestCloseIssueSetsCompleted(t *testing.T) {
 	api := fakeGitHub(t, false, nil)
 	api.rest = func(w http.ResponseWriter, r *http.Request) {

@@ -1032,6 +1032,9 @@ func TestParseRejectsInvalidPriority(t *testing.T) {
 		{"too many display labels", validPriority + "pull_request_labels = [\"p0\", \"p1\", \"p2\"]\n", "priority.pull_request_labels"},
 		{"overlapping labels", validPriority + "pull_request_labels = [\"BUG\", \"p1\"]\n", "priority.pull_request_labels"},
 		{"overlapping user-facing label", "user_facing = [\"P0\"]\n" + validPriority + "pull_request_labels = [\"p0\", \"p1\"]\n", "labels.user_facing"},
+		{"hold label", validPriority + "pull_request_labels = [\"" + strings.ToUpper(issues.ActionNeededLabel) + "\", \"p1\"]\n", "priority.pull_request_labels"},
+		{"gate label", validPriority + "pull_request_labels = [\"VMTEST\", \"p1\"]\n" +
+			"[gates.ci]\nchecks = [{base = \"*\", name = \"CI\"}]\ntimeout = \"1h\"\nlabel = {name = \"vmtest\", paths = []}\n", "gates.ci.label.name"},
 		{"area label", validPriority + "pull_request_labels = [\"AREA/p0\", \"p1\"]\n", "priority.pull_request_labels"},
 		{"repeated display label", validPriority + "pull_request_labels = [\"p0\", \"P0\"]\n", "priority.pull_request_labels"},
 		{"empty display label", validPriority + "pull_request_labels = [\"\", \"p1\"]\n", "priority.pull_request_labels"},
