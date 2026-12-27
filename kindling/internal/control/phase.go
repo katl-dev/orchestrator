@@ -346,7 +346,7 @@ func deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
 	case o.pr != nil && o.pr.Merged && o.filingRefused():
 		return action{kind: actNone, reason: "filing refused after release: " + o.ledger.last().Detail}
-	case o.epicSplit != nil && o.epicSplit.Refusals >= 2 && o.ledger.last() != nil && o.ledger.last().Outcome == outcomeFilingRefused:
+	case o.closureRefused():
 		return action{kind: actNone, reason: "epic split filing refused after release: " + o.ledger.last().Detail}
 	case o.epicSplit != nil && o.epicSplit.Groups == nil && o.epicSplit.Failure == "":
 		return action{kind: actAssessEpicSplit, reason: "group a full epic"}
@@ -436,6 +436,13 @@ func deriveNext(o observed, limits config.Limits) action {
 func (o observed) filingRefused() bool {
 	last := o.ledger.last()
 	return last != nil && last.Outcome == outcomeFilingRefused && last.Head == o.pr.Head.SHA
+}
+
+// Only applyClosure records a filing refusal with no head. It is terminal
+// until the maintainer's hold and release append later ledger entries.
+func (o observed) closureRefused() bool {
+	last := o.ledger.last()
+	return last != nil && last.Outcome == outcomeFilingRefused && last.Head == ""
 }
 
 // awaitBuild waits instead of raising Action needed, whose label only the
