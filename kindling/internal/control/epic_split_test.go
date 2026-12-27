@@ -254,6 +254,63 @@ func TestFullEpicSplitHundredthFits(t *testing.T) {
 	}
 }
 
+// Reject matching by number alone, using a stale snapshot repository, or
+// comparing repository names case-sensitively when rechecking a full epic.
+func TestFullEpicSplitRechecksPendingChildRepository(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		memberRepo string
+		storedRepo string
+		wantSplit  bool
+	}{
+		{name: "same number in another repository", memberRepo: "other/repo", storedRepo: "other/repo", wantSplit: true},
+		{name: "home repository in different case", memberRepo: "o/R"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, h, d := fullEpicFixture(t)
+			if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
+				t.Fatalf("first filing: %v", err)
+			}
+			p := f.splitPlan()
+			if p == nil {
+				t.Fatal("missing pending split")
+			}
+			p.Snapshot.PendingChild.Repository = tt.storedRepo
+			number := p.Snapshot.PendingChild.Number
+			f.edit(func(st *ghState) {
+				child, _ := st.find(number)
+				child.RepositoryURL = "https://api.github.com/repos/" + tt.memberRepo
+				members := st.SubIssues[30]
+				last := len(members) - 1
+				delete(st.Parents, members[last].Number)
+				if tt.wantSplit {
+					child.ID = members[last].ID
+				}
+				members[last] = child
+			})
+
+			// RepositoryOf normalizes the listed child's repository to lowercase.
+			f.s.gh.Repo = "O/R"
+			err := f.s.applyEpicSplit(context.Background(), filingBatch{source: p.Source, home: 7, key: p.Batch}, p)
+			f.s.gh.Repo = "o/r"
+			if tt.wantSplit {
+				if !errors.Is(err, errEpicSplitPending) || f.splitPlan() == nil {
+					t.Fatalf("expected the split to stay pending, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("rechecking the already attached child: %v", err)
+			}
+			f.edit(func(st *ghState) { st.Parents[number] = 30 })
+			f.mustFile(d)
+			if len(h.specs) != 0 || len(f.state().SubIssues[30]) != 100 || f.splitPlan() != nil {
+				t.Fatal("the already attached child triggered a split")
+			}
+		})
+	}
+}
+
 func TestFullEpicSplitReservesFreedPlacesForOriginalBatch(t *testing.T) {
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001, 1002))
 	f.add(github.Issue{Number: 8, Title: "Another home"})

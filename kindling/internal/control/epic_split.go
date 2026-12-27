@@ -306,9 +306,9 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 		if err != nil {
 			return err
 		}
-		if len(members) < issues.RelationLimit || slices.ContainsFunc(members, func(child github.Issue) bool {
-			return child.Number == p.Snapshot.PendingChild.Number && strings.EqualFold(s.gh.RepositoryOf(child), s.gh.Repo)
-		}) {
+		pending := issues.IssueRef{Number: p.Snapshot.PendingChild.Number, Repository: s.gh.Repo}
+		settled, fits := issues.RelationCapacity(s.issueRefs(members), pending)
+		if settled || fits {
 			return nil
 		}
 		if p.Failure != "" {
