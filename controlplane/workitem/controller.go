@@ -120,14 +120,15 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	holdAfter, holdErr := r.stepRemovalHolds(ctx, key)
 	filingAfter, filingErr := r.stepRemovalFilings(ctx, key)
 	holdAfter = controlplane.Sooner(holdAfter, filingAfter)
+	cycleAfter, cycleErr := r.stepCycleHolds(ctx, key)
 	after, err := r.step(ctx, key)
 	// Posting is independent of dispatch and uses any plan just recorded by step.
 	postAfter, postErr := r.postPlans(ctx, key)
 	evidenceAfter, evidenceErr := r.publishEvidence(ctx, key)
-	for _, next := range []time.Duration{holdAfter, postAfter, evidenceAfter} {
+	for _, next := range []time.Duration{holdAfter, cycleAfter, postAfter, evidenceAfter} {
 		after = controlplane.Sooner(after, next)
 	}
-	return after, errors.Join(holdErr, filingErr, err, postErr, evidenceErr)
+	return after, errors.Join(holdErr, filingErr, cycleErr, err, postErr, evidenceErr)
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
@@ -234,6 +235,7 @@ func (r reconciler) mergeReady(ctx context.Context, key controlplane.Key) (int, 
 			return 0, "", err
 		}
 	}
+	facts.DependencyWaiting = r.store.DependencyWaiting(item.Issue)
 	pr, head := readyHead(facts)
 	return pr, head, nil
 }
@@ -246,7 +248,10 @@ func readyHead(f Facts) (int, string) {
 }
 
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
-	f := Facts{Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds, headRisk: item.HeadRisk}
+	f := Facts{
+		Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds, headRisk: item.HeadRisk,
+	}
+	f.DependencyWaiting, f.dependencyPendingOnly = r.store.DependencyWait(item.Issue)
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err
@@ -528,7 +533,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if !attemptBusy {
 		role = nextRole(phase, f)
 	}
-	if role == "" {
+	if phase == WaitBlockers && f.dependencyPendingOnly && !f.SplitBlocked {
+		r.leases.PauseDemand(key.ID)
+	} else if role == "" {
 		r.leases.Withdraw(key.ID)
 	}
 	if rule != fixRule || role == "" {

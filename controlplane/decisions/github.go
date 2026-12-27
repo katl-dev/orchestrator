@@ -16,6 +16,10 @@ var postKinds = [...]string{"decision", "action-needed", "decision-choice", "dec
 
 func answerKey(id, answeredBy string) string { return id + "/" + answeredBy }
 
+func (d *Decisions) markedComment(body, kind, key string) string {
+	return body + "\n\n" + issues.Marker(d.cfg.Prefix, kind, key)
+}
+
 func (d *Decisions) post(ctx context.Context, key controlplane.Key, row *controlplane.Resource, record any, posts *map[string]github.KeyedCreate, now time.Time, number int, kind, markerKey, body string) (time.Duration, error) {
 	post := (*posts)[kind]
 	progress, err := post.Step(ctx, now, kind, markerKey, github.Scope{
@@ -28,7 +32,7 @@ func (d *Decisions) post(ctx context.Context, key controlplane.Key, row *control
 			return github.KeyedComments(comments, d.cfg.Prefix, postKinds[:]...), nil
 		},
 		Create: func(ctx context.Context) (int64, error) {
-			return d.gh.CreateComment(ctx, number, body+"\n\n"+issues.Marker(d.cfg.Prefix, kind, markerKey))
+			return d.gh.CreateComment(ctx, number, d.markedComment(body, kind, markerKey))
 		},
 		Delete: func(ctx context.Context, id int64) error {
 			return d.gh.DeleteComment(ctx, number, id)

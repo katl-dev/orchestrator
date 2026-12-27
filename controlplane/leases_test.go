@@ -389,6 +389,70 @@ func TestLeaseAdmission(t *testing.T) {
 	}
 }
 
+// Reject checking dependencies only before preparing a grant. The runner has
+// room for the candidate when Scope publishes a blocker or starts a resync.
+func TestLeaseChecksDependenciesAtGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending bool
+	}{{"open blocker", false}, {"pending graph", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			leases, offset := testLeases(t)
+			store := leases.store
+			const number = 17
+			key := IssueKey(number)
+			job := Job{
+				Grant:  Grant{WorkItem: key.ID, Role: "author", WritesBranch: true, Branch: "wi-17"},
+				Resume: "session", Holder: "offline", ResumeBrief: "resume",
+			}
+			wantJob(t, leases, job)
+			cfg, _, _ := store.Target()
+			sessionWait := cfg.Work.SessionWait.Other.Duration
+			*offset = sessionWait
+			prepared, requeued := false, false
+			unsubscribe := store.Subscribe(func(changed Key) {
+				if changed == key {
+					requeued = true
+				}
+			})
+			defer unsubscribe()
+			answer := syncRunner(t, leases, "worker", SyncReport{
+				AdmitGrant: func(_ SyncAnswer, _ *LeaseGrant) bool {
+					prepared = true
+					if tc.pending {
+						store.AwaitDependencyGraph()
+					} else {
+						store.ReplaceDependencies(store.DependencyGraphGeneration(), map[int]DependencyFact{number: {Waiting: true}})
+					}
+					// Observe the grant's own notification after this point.
+					requeued = false
+					return true
+				},
+			})
+			if !prepared || !requeued || len(answer.Granted) != 0 {
+				t.Fatalf("prepared = %t, requeued = %t, grants = %v", prepared, requeued, answer.Granted)
+			}
+			if attempts, err := store.WorkItemAttempts(t.Context(), key.ID); err != nil || len(attempts) != 0 {
+				t.Fatalf("attempts = %v, error = %v", attempts, err)
+			}
+			store.ReplaceDependencies(store.DependencyGraphGeneration(), nil)
+			if grants := syncRunner(t, leases, "worker", SyncReport{}).Granted; len(grants) != 0 {
+				t.Fatalf("stale demand granted after graph cleared: %v", grants)
+			}
+			wantJob(t, leases, job)
+			if !tc.pending {
+				if grants := syncRunner(t, leases, "worker", SyncReport{}).Granted; len(grants) != 0 {
+					t.Fatalf("confirmed blocker did not clear the old session wait: %v", grants)
+				}
+				*offset += sessionWait
+			}
+			if grant := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{})); grant.Resume != "" {
+				t.Fatalf("fallback grant resumed the offline runner's session: %+v", grant)
+			}
+		})
+	}
+}
+
 func TestRepostedDemandWaitsForExpiry(t *testing.T) {
 	leases, offset := testLeases(t)
 	job := Job{Grant: Grant{WorkItem: "1", Role: "author"}, P0: true}

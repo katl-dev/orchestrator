@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -49,6 +50,7 @@ type Job struct {
 	// full context for a fresh turn when the session cannot be resumed.
 	Resume, Holder, ResumeBrief string
 	readyAt                     time.Time
+	awaitingRefresh             bool
 
 	Brief  string
 	Labels []string
@@ -310,6 +312,14 @@ func (l *Leases) Withdraw(workItem string) {
 	l.withdraw(Key{Kind: WorkItem, ID: workItem})
 }
 
+// PauseDemand suspends WorkItem demand until Want refreshes it. A resumable
+// job keeps its original session deadline across a pending graph read.
+func (l *Leases) PauseDemand(workItem string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.discardDemand(Key{Kind: WorkItem, ID: workItem}, true)
+}
+
 // WithdrawReview removes the Review controller's demand for an item.
 func (l *Leases) WithdrawReview(workItem string) {
 	l.withdraw(Key{Kind: Review, ID: workItem})
@@ -318,6 +328,16 @@ func (l *Leases) WithdrawReview(workItem string) {
 func (l *Leases) withdraw(key Key) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	delete(l.demand, key)
+}
+
+// discardDemand runs with the lease mutex held.
+func (l *Leases) discardDemand(key Key, preserveSessionWait bool) {
+	if job := l.demand[key]; preserveSessionWait && job.Resume != "" {
+		job.awaitingRefresh = true
+		l.demand[key] = job
+		return
+	}
 	delete(l.demand, key)
 }
 
@@ -636,6 +656,22 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	})
 
 	for _, job := range jobs {
+		// Scope can publish a blocker after the WorkItem advertised this
+		// demand, before the WorkItem worker has withdrawn it.
+		number, issueErr := strconv.Atoi(job.WorkItem)
+		key := Key{Kind: WorkItem, ID: job.WorkItem}
+		if issueErr == nil {
+			if waiting, pendingOnly := l.store.DependencyWait(number); waiting {
+				l.discardDemand(job.demandKey(), pendingOnly)
+				if !job.awaitingRefresh {
+					l.store.Requeue(key)
+				}
+				continue
+			}
+		}
+		if job.awaitingRefresh {
+			continue
+		}
 		def := leaseKinds[job.Kind()]
 		boundCommit := boundConfigCommit(job)
 		skip, drop := def.resolve(l, &job, cfg, commit, report)
@@ -674,28 +710,30 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			continue
 		}
 		lease := l.assembleLease(job, cfg, commit, runner == job.Holder && (waiting || wait == 0))
-		var stale bool
+		var stale, changed, pendingOnly bool
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			stale = job.Generation != 0 && job.Generation != candidate.Generation
-			if boundCommit != "" {
-				// Resync can change the target while Sync prepares this grant.
-				l.store.mu.Lock()
-				stale = stale || l.store.targetCommit != boundCommit
-				l.store.mu.Unlock()
-			}
 			if stale {
 				return false
 			}
 			lease.ID, lease.Generation = candidate.ID, candidate.Generation
 			return report.AdmitGrant == nil || report.AdmitGrant(*answer, &lease)
+		}, func() bool {
+			// A resync can change dependencies or the target as Sync prepares
+			// this grant. Test both against the same state the grant commits in.
+			changed = boundCommit != "" && l.store.targetCommit != boundCommit
+			if !changed && issueErr == nil {
+				changed, pendingOnly = l.store.dependencyWaitLocked(number)
+			}
+			return !changed
 		})
 		if err != nil {
 			return err
 		}
-		if stale {
-			delete(l.demand, job.demandKey())
-			if boundCommit != "" {
-				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
+		if stale || changed {
+			l.discardDemand(job.demandKey(), pendingOnly)
+			if changed || boundCommit != "" {
+				l.store.Requeue(key)
 			}
 			continue
 		}

@@ -371,3 +371,57 @@ func TestTargetReadFailureKeepsIssues(t *testing.T) {
 		t.Fatalf("open issues = %+v, want #7", issues)
 	}
 }
+
+// Reject notifying Scope only when a changed issue is returned, or publishing
+// an incomplete graph after a page fails.
+func TestResyncNotifiesCompleteRepositoryEvenWhenUnchanged(t *testing.T) {
+	stamp := time.Now()
+	fail := false
+	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		switch {
+		case strings.HasPrefix(req.Query, "query Issues("):
+			if req.Variables.After != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			n := 7
+			if fail {
+				n = 8
+			}
+			repositoryReply(t, w, "issues", map[string]any{
+				"nodes":    []graphIssue{{Number: n, State: "OPEN", UpdatedAt: stamp, IssueFieldValues: &connection[graphIssueFieldValue]{}}},
+				"pageInfo": map[string]any{"hasNextPage": fail, "endCursor": "another-page"},
+			})
+		case strings.HasPrefix(req.Query, "query PRs("):
+			repositoryReply(t, w, "pullRequests", map[string]any{})
+		default:
+			t.Fatalf("unexpected query: %s", req.Query)
+		}
+	})
+	prepared, notifications := 0, 0
+	cache := NewCache(api.Client, func(n int) {
+		if prepared != notifications+1 {
+			t.Errorf("issue #%d requeued before resync preparation", n)
+		}
+	}, nil)
+	cache.OnResync(func() { prepared++ }, func() {
+		notifications++
+		open := cache.OpenIssues()
+		if len(open) != 1 || open[0].Number != 7 || !cache.HasResynced() {
+			t.Errorf("notification saw incomplete repository: %v", open)
+		}
+	})
+	if err := cache.resync(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.resync(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	fail = true
+	if err := cache.resync(t.Context(), true); err == nil {
+		t.Fatal("a failed page published a resync")
+	}
+	if prepared != 2 || notifications != 2 || len(cache.OpenIssues()) != 1 || cache.OpenIssues()[0].Number != 7 {
+		t.Fatalf("prepared = %d, notifications = %d, open = %v", prepared, notifications, cache.OpenIssues())
+	}
+}

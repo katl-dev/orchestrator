@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 const (
@@ -23,11 +24,12 @@ const (
 type HoldCategory string
 
 const (
-	HoldSpend         HoldCategory = "spend"
-	HoldMergeSettings HoldCategory = "merge-settings"
-	HoldFiling        HoldCategory = "filing"
-	HoldQueueRemoval  HoldCategory = "queue-removal"
-	HoldStop          HoldCategory = "stopped-attempt"
+	HoldSpend           HoldCategory = "spend"
+	HoldMergeSettings   HoldCategory = "merge-settings"
+	HoldFiling          HoldCategory = "filing"
+	HoldQueueRemoval    HoldCategory = "queue-removal"
+	HoldStop            HoldCategory = "stopped-attempt"
+	HoldDependencyCycle HoldCategory = "dependency-cycle"
 )
 
 type HoldState string
@@ -42,10 +44,11 @@ type HoldRequest struct {
 	Category    HoldCategory
 	Cause       string
 	What        string
-	Heading     string `json:"heading,omitempty"`
-	Why         string `json:"why,omitempty"`
-	Steps       string `json:"steps,omitempty"`
-	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+	Cycle       *issues.Cycle[int] `json:"-"`
+	Heading     string             `json:"heading,omitempty"`
+	Why         string             `json:"why,omitempty"`
+	Steps       string             `json:"steps,omitempty"`
+	Unconfirmed bool               `json:"unconfirmed,omitempty"`
 }
 
 type holdRecord struct {
@@ -59,8 +62,8 @@ type holdRecord struct {
 // Hold keeps an item held until the maintainer removes its action-needed label.
 // The cause identifies one hold across requeues and restarts.
 func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Duration, error) {
-	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldQueueRemoval && r.Category != HoldStop) || strings.TrimSpace(r.Cause) == "" ||
-		strings.Contains(r.Cause, "/") || strings.TrimSpace(r.What) == "" {
+	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldQueueRemoval && r.Category != HoldStop && r.Category != HoldDependencyCycle) || strings.TrimSpace(r.Cause) == "" ||
+		strings.Contains(r.Cause, "/") || r.Category != HoldDependencyCycle && strings.TrimSpace(r.What) == "" {
 		return "", 0, errors.New("invalid hold request")
 	}
 
@@ -77,12 +80,34 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 		return Held, 0, err
 	}
 	if row.Revision == 0 {
-		record.Request = r
+		if r.Category == HoldDependencyCycle {
+			if r.Cycle == nil || len(r.Cycle.Edges) == 0 {
+				return "", 0, errors.New("dependency-cycle hold requires internal links")
+			}
+			// Record the existing manual hold without publishing a statement
+			// or copying labels. Its release must retire this graph's cause
+			// before Scope can request another escalation.
+			held, err := d.labelHolds(ctx, r.Number)
+			if err != nil {
+				return Held, 0, err
+			}
+			if held {
+				record.Request = r
+				return Held, time.Minute, d.write(ctx, key, row, "open", "observed existing hold", "", &record)
+			}
+		}
 		// The pull request open at the raise gets the label and the pointer. A
 		// repeat reads it from the row.
 		if record.PR, err = d.gh.OpenPullRequest(ctx, r.Number); err != nil {
 			return Held, 0, err
 		}
+		if r.Category == HoldDependencyCycle {
+			r.What, err = d.cycleWhat(r, record.PR, key.ID)
+			if err != nil {
+				return Held, 0, err
+			}
+		}
+		record.Request = r
 		return Held, nextPass, d.write(ctx, key, row, "requested", "requested", "", &record)
 	}
 

@@ -393,7 +393,7 @@ func transitionAttempt(ctx context.Context, tx *sql.Tx, record *AttemptRecord, s
 // GrantAttempt creates an open attempt and assigns its generation atomically.
 // The caller checks whether a previous reconcile already granted the lease.
 func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, error) {
-	return s.grantAttempt(ctx, grant, time.Now(), nil)
+	return s.grantAttempt(ctx, grant, time.Now(), nil, nil)
 }
 
 func validateGrant(grant Grant) error {
@@ -409,7 +409,9 @@ func validateGrant(grant Grant) error {
 	return nil
 }
 
-func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, admit func(AttemptRecord) bool) (AttemptRecord, error) {
+// admit runs under the store mutex at commit, after prepare has checked the
+// candidate's identity and space in the reply.
+func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, prepare func(AttemptRecord) bool, admit func() bool) (AttemptRecord, error) {
 	if err := validateGrant(grant); err != nil {
 		return AttemptRecord{}, err
 	}
@@ -436,8 +438,7 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, adm
 		Grant: grant, ID: id, Generation: generation + 1,
 		State: measures.StateOpen, Granted: at.UTC(),
 	}
-	// Admission sees the actual ID and generation before a grant can commit.
-	if admit != nil && !admit(record) {
+	if prepare != nil && !prepare(record) {
 		return AttemptRecord{}, nil
 	}
 	data, err := json.Marshal(record)
@@ -451,9 +452,21 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, adm
 	if err := appendPhaseEvent(ctx, tx, Key{Kind: Attempt, ID: id}, "", string(record.State), "granted"); err != nil {
 		return AttemptRecord{}, err
 	}
-	if err := s.commitAttempt(tx, record); err != nil {
+	if admit == nil {
+		err = tx.Commit()
+	} else {
+		s.mu.Lock()
+		if !admit() {
+			s.mu.Unlock()
+			return AttemptRecord{}, nil
+		}
+		err = tx.Commit()
+		s.mu.Unlock()
+	}
+	if err != nil {
 		return AttemptRecord{}, err
 	}
+	s.notify(Key{Kind: Attempt, ID: record.ID}, Key{Kind: WorkItem, ID: record.WorkItem})
 	return record, nil
 }
 
