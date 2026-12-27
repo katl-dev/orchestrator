@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -625,6 +626,69 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	}
 	check("retry of failed held pass", 7)
 	check("unchanged after retry")
+}
+
+// Reject recording the held fingerprint from a pass that finds the job still
+// running, which leaves the issue unqueued until the sweep if the job fails.
+func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.addOpenPR()
+	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
+	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	poll := func(step string) int {
+		t.Helper()
+		f.s.resync(ctx)
+		if got := f.s.queue.len(); got != 1 {
+			t.Fatalf("%s: resync queued %d issues, want 1", step, got)
+		}
+		n := nextPriorityIssue(t, ctx, f.s)
+		if n != 7 {
+			t.Fatalf("%s: dequeued issue #%d, want #7", step, n)
+		}
+		return n
+	}
+	reconcile := func(step string) {
+		t.Helper()
+		if err := f.s.reconcileListed(ctx, poll(step)); err != nil {
+			t.Fatalf("%s: reconcile #7: %v", step, err)
+		}
+	}
+
+	// Run the initial sweep, then drain without taking steps on the unheld PR.
+	f.s.queue.done(poll("initial sweep"))
+	st := f.state()
+	allowFailure := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(allowFailure) })
+	t.Cleanup(finish)
+	if err := f.s.startFree(ctx, observed{issue: st.Issue, pr: st.PR}, action{kind: actRebase}, "rebase", func(context.Context) error {
+		<-allowFailure
+		return errors.New("rebase failed")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = labelsNamed(labelTask, labelActionNeeded)
+		st.Issue.UpdatedAt = base.Add(time.Minute)
+	})
+	reconcile("held while job runs")
+	assertOutcomes(t, f, "")
+
+	finish()
+	f.s.jobs.Wait()
+	if got := f.s.queue.len(); got != 0 {
+		t.Fatalf("failed job queued %d issues, want none", got)
+	}
+	reconcile("first poll after job fails")
+	assertOutcomes(t, f, "escalated")
+
+	f.removeLabel(labelActionNeeded)
+	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base.Add(2 * time.Minute) })
+	reconcile("hold removed")
+	assertOutcomes(t, f, "escalated released")
 }
 
 // Better-ranked issues can return to the queue faster than a pass clears them,
