@@ -251,6 +251,18 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		}
 		return
 	}
+	reviewHead := head
+	if mode != "handmade" {
+		f.edit(func(st *ghState) { st.TrackPR = true })
+		if next := f.next(); next.kind != actRebase || next.recovery {
+			t.Fatalf("next = %+v, want ordinary prerequisite rebase", next)
+		}
+		f.replanStep(actRebase)
+		reviewHead = f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+		if reviewHead == head {
+			t.Fatal("rebase did not move the head")
+		}
+	}
 	f.replanStep(actReview)
 	f.restartReplan()
 	f.s.setBuildCommit(merged)
@@ -270,13 +282,13 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		t.Fatalf("review recovery returned more than one round: %d rejections", rounds)
 	}
 	briefHas(t, h.specs[calls-2].Brief, []string{"Earlier approval"}, []string{"False rejection"})
-	if got := f.postedReviews(); len(got) != 3 || got[2].Verdict != outcomeApprove {
+	if got := f.postedReviews(); len(got) != 3 || got[2].Verdict != outcomeApprove || got[2].Head != reviewHead {
 		t.Fatalf("reviews %+v, repair brief %s", got, h.specs[calls-1].Brief)
 	}
 	if last := d.Ledger.last(); last.Purpose != purposeCeilingRecovery {
 		t.Fatalf("purpose %+v", last)
 	}
-	if f.state().PR.Head.SHA != head || f.state().PR.State != "open" {
+	if f.repo.run(f.repo.origin, "rev-parse", branchName(7)) != reviewHead || f.state().PR.State != "open" {
 		t.Fatal("recovery changed the PR")
 	}
 	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
@@ -649,7 +661,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			f.replanStep(actWait)
 			f.restartReplan()
 			f.s.setBuildCommit(build)
-			installed := mergeCeilingFix(f, "legacy")
+			installed := mergeCeilingFix(f, "handmade")
 			if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
 				t.Fatalf("before installation: %+v", next)
 			}
@@ -657,6 +669,13 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			f.s.setBuildCommit(installed)
 			if spend := f.document().recordedSpend(); spend != before {
 				t.Fatalf("spend before replacement = %f, want %f", spend, before)
+			}
+			if mode == "undelivered fixer" {
+				f.replanStep(actRebase)
+				if rebased := f.repo.run(f.repo.origin, "rev-parse", branchName(7)); rebased == head {
+					t.Fatal("rebase did not move the head")
+				}
+				f.edit(func(st *ghState) { st.Behind = 0 })
 			}
 			next := f.next()
 			if mode == "unrelated fixer" || mode == "undelivered fixer" {
@@ -720,6 +739,282 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Reject spending the replacement on mechanical turns, forgetting the
+// verified rewrite on restart, or holding when CI leaves new judgments to do.
+func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
+	for _, mode := range []string{"conflicting", "base moves after selection"} {
+		t.Run(mode, func(t *testing.T) {
+			const done = `{"status":"done","drafts":[]}`
+			late := mode == "base moves after selection"
+			results := []string{done, done}
+			scripts := []string{"printf 'resolved\n' > old-pr.txt", "touch repaired"}
+			fixMode := "legacy"
+			if late {
+				fixMode = "handmade"
+				raw := reviewResultJSON(outcomeChanges, blockingAt("old-pr.txt", 1, groundRegression, 0))
+				results = append(results, ordinaryVerdict, raw, confirmReview(raw))
+				scripts = append(scripts, "", "", "")
+			}
+			f, h, head, build := ceilingRebaseFixture(t, config.RoleImplementer, fixMode,
+				append(results, replanDelivery), append(scripts, "touch replacement")...)
+			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
+			if late {
+				f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+				if next := f.next(); next.kind != actImplement || !next.recovery || next.fix.head != head {
+					t.Fatalf("before the base moved = %+v, want author recovery on %s", next, head)
+				}
+			}
+			before := f.document().recordedSpend()
+			conflictCeilingBase(f)
+			if next := f.next(); next.kind != actRebase || next.recovery || next.escalated {
+				t.Fatalf("next = %+v, want ordinary rebase", next)
+			}
+			f.replanStep(actRebase)
+			rebased := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			resolver, fixer := f.lastAttempt(config.RoleResolver), f.lastAttempt(config.RoleFixer)
+			if rebased == head || fixer.Head != rebased || resolver.Outcome != outcomeDone || fixer.Outcome != outcomeDone ||
+				resolver.Purpose != "ordinary" || fixer.Purpose != "ordinary" || resolver.Cost <= 0 || fixer.Cost <= 0 ||
+				f.document().recordedSpend() != before+resolver.Cost+fixer.Cost {
+				t.Fatalf("rebase to %s, spend %f, resolver %+v, fixer %+v", rebased, f.document().recordedSpend(), resolver, fixer)
+			}
+			f.restartReplan()
+			f.s.setBuildCommit(build)
+			f.edit(func(st *ghState) {
+				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, ""
+				if late {
+					st.CIConclusion = "success"
+				}
+			})
+			if late {
+				f.replanStep(actJudgeRisk)
+				f.replanStep(actReview)
+				if judge, reviewer := f.lastAttempt(config.RoleRiskJudge), f.lastAttempt(config.RoleReviewer); judge.Head != rebased ||
+					judge.Purpose != "ordinary" || reviewer.Purpose != "ordinary" || reviewer.Outcome != outcomeChanges {
+					t.Fatalf("expected ordinary judgment and rejection on the rebase, got %+v and %+v", judge, reviewer)
+				}
+			}
+			if next := f.next(); next.kind != actImplement || !next.recovery || next.fix.head != rebased {
+				t.Fatalf("after rebase = %+v, want author recovery on %s", next, rebased)
+			}
+			f.replanStep(actImplement)
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+			f.replanStep(actEscalate)
+			assertVerifiedRecoveryHold(t, f, "The replacement step has already been granted.")
+			fault, grants := f.document().Ledger.ceilingFault()
+			if fault == nil || fault.CeilingDiagnosis.Head != head || !oneCeilingReplacement(grants, config.RoleImplementer) || len(h.specs) != len(h.results) {
+				t.Fatalf("expected one author replacement anchored to %s, got %d launches and ledger %q", head, len(h.specs), f.outcomes())
+			}
+		})
+	}
+}
+
+// Reject accepting a foreign push even after Kindling delivered a rebase,
+// or treating nits alone as evidence of a recovery rebase.
+func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
+	for _, mode := range []string{"foreign push", "foreign push after rebase", "nit edit without rebase"} {
+		t.Run(mode, func(t *testing.T) {
+			f, h, _, _ := ceilingRebaseFixture(t, config.RoleImplementer, "handmade",
+				[]string{`{"status":"done","drafts":[]}`}, "printf 'resolved\n' > old-pr.txt")
+			wantLaunches := 0
+			if mode == "foreign push after rebase" {
+				conflictCeilingBase(f)
+				f.replanStep(actRebase)
+				wantLaunches = 1
+			}
+			from := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			head := f.repo.commit(branchName(7), map[string]string{"change.txt": "new edit\n"}, mode)
+			if mode == "nit edit without rebase" {
+				nit := doneRow(config.RoleFixer, withFrom(from), withHead(head), withStarted(time.Now()))
+				nit.Nit = true
+				f.record(append(f.ledger(), nit)...)
+			}
+			f.edit(func(st *ghState) {
+				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, ""
+				st.CIStatus = "in_progress"
+			})
+			f.replanStep(actEscalate)
+			assertVerifiedRecoveryHold(t, f, "The interrupted head or plan changed before recovery.")
+			if len(h.specs) != wantLaunches {
+				t.Fatalf("got %d launches, want %d", len(h.specs), wantLaunches)
+			}
+			f.removeLabel(labelActionNeeded)
+			f.replanStep(actNone)
+			f.removePRLabel(labelActionNeeded)
+			f.replanStep(actRelease)
+			f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
+			requireNext(t, f, actReview)
+		})
+	}
+}
+
+// Reject holding the head Kindling just edited, or skipping restoration
+// when the nit edit fails CI after a recovery rebase cleared the failure.
+func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
+	for _, ci := range []string{"success", "failure"} {
+		t.Run(ci, func(t *testing.T) {
+			f, h, head, build := ceilingRebaseFixture(t, config.RoleImplementer, "legacy",
+				[]string{doneResult(t)}, "printf 'Changed\n' > old-pr.txt")
+			finding := nitAt("old-pr.txt", 1)
+			finding.Disposition = reviewpolicy.Nit
+			f.seedReview(Review{
+				Head: head, Verdict: outcomeApprove, Profile: "two/d/low",
+				Findings: []Finding{finding}, Nits: reviewNits{Status: nitPending},
+			})
+			f.edit(func(st *ghState) { st.Behind = 1 })
+			f.replanStep(actRebase)
+			rebased := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 0, "success" })
+			f.replanStep(actNits)
+			edit := f.lastAttempt(config.RoleImplementer)
+			if !edit.Nit || edit.From != rebased || edit.Head == "" || edit.Head == rebased || edit.Purpose != "ordinary" {
+				t.Fatalf("expected an ordinary nit edit from %s, got %+v", rebased, edit)
+			}
+
+			f.restartReplan()
+			f.s.setBuildCommit(build)
+			f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
+			f.replanStep(actWait)
+			f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", ci })
+			want := edit.Head
+			if ci == "failure" {
+				f.replanStep(actRestoreNits)
+				requireDroppedNit(t, f, rebased, "Required CI failed")
+				f.edit(func(st *ghState) { st.CIConclusion = "success" })
+				want = rebased
+			}
+			f.replanStep(actMerge)
+			if f.mergedHead() != want || len(h.specs) != 1 {
+				t.Fatalf("merged %s after %d launches, want %s after one nit attempt", f.mergedHead(), len(h.specs), want)
+			}
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+		})
+	}
+}
+
+// Reject giving the author a replacement for another role's diagnosed fault.
+func TestCeilingRecoveryRebaseHandsOffToAuthor(t *testing.T) {
+	for _, role := range []string{config.RoleImplementer, config.RoleReviewer} {
+		t.Run(role, func(t *testing.T) {
+			unresolved := marshal(t, implementerResult{Status: outcomeStopped, Need: Need{
+				Kind: needDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+			}})
+			f, h, _, _ := ceilingRebaseFixture(t, role, "legacy", []string{unresolved, replanDelivery},
+				"", "printf 'resolved by the author\n' > old-pr.txt")
+			conflictCeilingBase(f)
+			f.replanStep(actRebase)
+			if resolver := f.lastAttempt(config.RoleResolver); resolver.Purpose != "ordinary" || resolver.Outcome == outcomeDone {
+				t.Fatalf("expected an ordinary failed resolver, got %+v", resolver)
+			}
+			if role == config.RoleImplementer {
+				if next := f.next(); next.kind != actRebase || !next.escalated || !next.recovery {
+					t.Fatalf("next = %+v, want author replacement in the conflicting worktree", next)
+				}
+				f.replanStep(actRebase)
+				_, grants := f.document().Ledger.ceilingFault()
+				if len(h.specs) != 2 || !oneCeilingReplacement(grants, role) || f.lastAttempt(role).Outcome != outcomeDone {
+					t.Fatalf("expected one successful replacement, got %d launches and ledger %q", len(h.specs), f.outcomes())
+				}
+				assertNotHeld(t, f)
+				assertNoStatements(t, f)
+				return
+			}
+			f.replanStep(actEscalate)
+			assertVerifiedRecoveryHold(t, f, "The rebase before recovery failed and needs the author.", role, "the resolver could not resolve it")
+			if len(h.specs) != 1 {
+				t.Fatalf("got %d launches, want only the resolver", len(h.specs))
+			}
+		})
+	}
+}
+
+// Reject treating a failed fixer as an unexplained step once its rebase
+// has been delivered and CI asks the author to repair it.
+func TestCeilingRecoveryFailedRepairHoldsForReviewer(t *testing.T) {
+	const done = `{"status":"done","drafts":[]}`
+	f, h, _, _ := ceilingRebaseFixture(t, config.RoleReviewer, "legacy", []string{done, done},
+		"printf 'resolved\n' > old-pr.txt", "touch discarded")
+	f.s.config().Commands.Check = []string{"false"}
+	conflictCeilingBase(f)
+	f.replanStep(actRebase)
+	head := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	if repair := f.document().Ledger.failedRebaseRepair(head); repair == nil || repair.Purpose != "ordinary" {
+		t.Fatalf("expected ordinary failed repair on %s, got %+v", head, repair)
+	}
+	f.edit(func(st *ghState) { st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, "" })
+	f.replanStep(actEscalate)
+	assertVerifiedRecoveryHold(t, f, "The rebase before recovery failed and needs the author.", config.RoleReviewer, "CI failed on "+shortSHA(head))
+	if len(h.specs) != 2 {
+		t.Fatalf("got %d launches, want only resolver and fixer", len(h.specs))
+	}
+}
+
+func ceilingRebaseFixture(t *testing.T, role, fixMode string, results []string, scripts ...string) (*fixture, *scriptedReviewer, string, string) {
+	t.Helper()
+	f, h := replanFixture(t, results, scripts...)
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.Attempts = 1
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.config().Self.Rebuild = []string{"rebuild"}
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	for name, model := range f.s.config().Models {
+		model.Price.Input = 125000
+		f.s.config().Models[name] = model
+	}
+	head := f.seedReplan(outcomeApprove, Attempt{})
+	f.clearReviews()
+	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+	at := time.Now().Add(-time.Hour)
+	stop := failedRow(role, "Orchestrator fault", withHead(head), withStarted(at), withCost(8))
+	diagnosis := &ceilingDiagnosis{Role: role, Head: head, Stop: at, Affected: []time.Time{at}, Cause: "Correct the stalled attempt"}
+	f.record(append(f.ledger()[:1], stop, Attempt{
+		Role: roleKindling, Outcome: outcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis,
+	})...)
+	f.add(github.Issue{Number: 41, Title: "Correct the stalled attempt", Labels: []github.Label{{Name: "bug"}}})
+	build := mergeCeilingFix(f, fixMode)
+	f.s.setBuildCommit(build)
+	return f, h, head, build
+}
+
+func conflictCeilingBase(f *fixture) {
+	f.t.Helper()
+	f.repo.commit("main", map[string]string{"old-pr.txt": "changed on the base\n"}, "advance base into conflict")
+	f.edit(func(st *ghState) {
+		st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(false), "dirty"
+	})
+}
+
+func oneCeilingReplacement(grants []Attempt, role string) bool {
+	count := 0
+	for _, a := range grants {
+		if a.Purpose == purposeCeilingRecovery {
+			if a.Role != role {
+				return false
+			}
+			count++
+		}
+	}
+	return count == 1
+}
+
+func assertVerifiedRecoveryHold(t *testing.T, f *fixture, reasons ...string) {
+	t.Helper()
+	assertHeld(t, f)
+	statements := f.statements()
+	if len(statements) != 1 {
+		t.Fatalf("statements = %q, want one hold", statements)
+	}
+	briefHas(t, statements[0], append(reasons,
+		"The running build contains the diagnosed fix from #41.", "Releasing the issue continues the work.",
+		"remove the `kindling/action-needed` label from this issue and from #70."),
+		[]string{"reached", "resolve the cause described above"})
 }
 
 func mergeCeilingFix(f *fixture, mode string) string {

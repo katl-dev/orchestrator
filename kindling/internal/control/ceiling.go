@@ -151,6 +151,16 @@ func ceilingHold(o observed, reason string) action {
 	return escalation(causeCeiling, reason, reason)
 }
 
+func ceilingRecoveryHold(o observed, fault *Attempt, reason string) action {
+	blocks := fmt.Sprintf("The running build contains the diagnosed fix from %s. %s Recorded spend $%.2f, ceiling $%.2f, cap $%.2f.",
+		issueRefs(fault.recordedBlockers()), reason, o.spend.total, o.spend.ceiling, o.spend.cap)
+	hold := escalation(causeCeiling, reason, blocks)
+	hold.statement.Summary = "the diagnosed fault is fixed but recovery stopped"
+	hold.statement.Why = "Recovery covers one replacement of the diagnosed step. This stop is outside that allowance."
+	hold.statement.Do = "The diagnosed fault needs no further fix. Check what stopped recovery. Releasing the issue continues the work."
+	return hold
+}
+
 func ceilingNeedsModel(act action) bool {
 	switch act.kind {
 	case actPlan, actPlanStop, actImplement, actFix, actReview, actRecheck, actTriage, actScout, actArchReview, actJudgeRisk, actNits, actRebase:
@@ -210,11 +220,11 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 	if fault != nil {
 		started, finished, failed := recoveryResult(grants)
 		if failed {
-			return ceilingHold(o, "The replacement step failed.")
+			return ceilingRecoveryHold(o, fault, "The replacement step failed.")
 		}
 		if finished {
 			if act.kind == actTriage || act.kind == actPlanStop || act.kind == actPlan && o.faultRole(*fault.CeilingDiagnosis) == config.RolePlanner || act.kind == actReview && o.rereview {
-				return ceilingHold(o, "The replacement step has already been granted.")
+				return ceilingRecoveryHold(o, fault, "The replacement step has already been granted.")
 			}
 			return act
 		}
@@ -240,8 +250,23 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 			return awaitBuild(*o.needsBuild)
 		}
 		f := fault.CeilingDiagnosis
-		if f.Head != "" && (o.pr == nil || o.pr.Head.SHA != f.Head) || !f.Plan.Equal(o.planScope()) {
-			return ceilingHold(o, "The interrupted head or plan changed before recovery.")
+		afterDeferral := Ledger{Attempts: grants}
+		var head string
+		if o.pr != nil {
+			head = o.pr.Head.SHA
+		}
+		headChanged := f.Head != "" && head != f.Head
+		moved := false
+		if headChanged && head != "" {
+			// Recovery starts from a verified rebase of the interrupted head.
+			// Its descendants can include nit edits delivered in the usual way.
+			moved = slices.ContainsFunc(grants, func(a Attempt) bool {
+				return a.From == f.Head && a.Head != f.Head && !a.Nit && a.rewrote() &&
+					(a.Head == head || afterDeferral.rewriteOf(head, a.Head))
+			})
+		}
+		if headChanged && !moved || !f.Plan.Equal(o.planScope()) {
+			return ceilingRecoveryHold(o, fault, "The interrupted head or plan changed before recovery.")
 		}
 		if act.kind == actWait {
 			return act
@@ -251,7 +276,20 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 			act.recovery = true
 			return act
 		}
-		return ceilingHold(o, "The diagnosed fault does not explain the next step: "+act.reason)
+		if !started && act.kind == actRebase && !act.escalated {
+			return act
+		}
+		if moved {
+			switch act.kind {
+			case actRecheck, actReview, actScout, actArchReview, actJudgeRisk, actNits, actRestoreNits, actMerge, actQueue, actAskMerge:
+				return act
+			}
+		}
+		if head != "" && (afterDeferral.resolverGaveUp(head) || afterDeferral.failedRebaseRepair(head) != nil) {
+			reason := fmt.Sprintf("The rebase before recovery failed and needs the author. The diagnosed role was %s. Next step: %s", f.Role, act.reason)
+			return ceilingRecoveryHold(o, fault, reason)
+		}
+		return ceilingRecoveryHold(o, fault, "The diagnosed fault does not explain the next step: "+act.reason)
 	}
 	if d == nil && o.continuesSuspended(act) {
 		return act
@@ -391,6 +429,9 @@ func recoveryRole(o observed, act action) string {
 	case actJudgeRisk:
 		return config.RoleRiskJudge
 	case actRebase:
+		if act.escalated {
+			return o.authorRole()
+		}
 		return config.RoleResolver
 	}
 	return ""
