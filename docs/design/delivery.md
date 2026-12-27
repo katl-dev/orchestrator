@@ -8,7 +8,7 @@ The Engineer role goes away. The outer loop (plan, deliver, gates, review, fix, 
 
 A **delivery job** is the pod spec of this design: the plan step, the worker template, the checks to run, and limits on rounds, compactions and spend. Like a CI job it is a list of steps, some run by a model and some by scripts:
 
-1. **Prepare** (runner): worktree, and a context pack built without a model: the files the plan names, their direct dependencies and nearby tests from the target repository's `context` command, and the focused check the worker will call ([target-repository.md](target-repository.md#context-files)).
+1. **Prepare** (runner) sets up the worktree and names the focused check the worker will call. It builds a [context pack](target-repository.md#context-files) from the lease's planned paths that exist as files at the starting commit, plus direct dependencies and nearby tests suggested by the target's `context` command.
 2. **Implement** (model): the worker takes the step. Inside its turn it compiles, writes and runs focused tests for what it touched, and fixes its own failures, so it ends the turn with a change it has seen work ([The inner loop](#the-inner-loop)). It does not format, lint, or run the full suite or the gates.
 3. **Check** (runner): `fix` runs offline in the worktree. The target repository's `check` (formatting, lint, the full suite) runs offline in a fresh checkout of the candidate commit after that checkout's `prepare` and `refresh`. A flake rerun uses another fresh checkout of the same commit and repeats the setup ([target-repository.md](target-repository.md#operations)). The runner renders the [check report](target-repository.md#the-check-report) into a failure report of at most about 40 lines, with the failing tests and first error with `file:line`.
 4. **Fix** (model): the runner sends the report to the same session where the harness can resume it, so the cache is still warm; otherwise it starts a fresh session with the report and a handover.
@@ -772,6 +772,7 @@ The posted fields, by the role that returns them:
 | Question, with `needs_decision` | Any role | Prose | The Decision or Approval on GitHub, and the notification |
 | Hand-back | Debugger | File | The next attempt's brief. Not posted. An implementer's is the handover below. |
 | Plan | Planner | File, with a Choice of planned or mechanical per step | A comment on the issue |
+| [Planned paths](roles.md#planned-paths) | Planner | `paths`, a list of Lines on `plan`, null otherwise | Stored with the plan for [delivery placement](control-plane.md#the-work-order) and Prepare. Only the plan text goes in the comment. |
 | Intended operator workflow | Task drafter, Planner or author | Shared [workflow group](roles.md#the-operator-workflow) | The issue and a pull request comment, separately from journey evidence |
 | Verdict | Re-checker, Journey judge; for the reviewers, code derives it from the findings' dispositions ([Review convergence](#review-convergence)) | Choice | The review's body and the head's review check ([control-plane.md](control-plane.md#reviews-and-plans)), or the controller's next step |
 | Review summary | Reviewers | Prose | The review's body |
