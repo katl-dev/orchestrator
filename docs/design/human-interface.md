@@ -30,6 +30,8 @@ There are three binaries. Each is a thin `main` under `cmd/<name>/`. The flake's
 | `seter-control-plane` | The cluster, as the only command in the image `ghcr.io/katl-dev/seter-control-plane` ([deployment.md](deployment.md#workload)) | The controllers, the store, and the API, webhook and metrics listeners. Its one subcommand, `seter-control-plane store init`, is the operator's step that initialises a new store ([deployment.md](deployment.md#store-initialisation)) |
 | `seter-runner` | Each local machine, as the user systemd unit `seter-runner.service` | The runner ([runner.md](runner.md)). Each attempt it starts is a unit named `seter-attempt-<id>`, and every unit it starts sits in a slice under `seter.slice` ([runner.md](runner.md#where-attempts-run)) |
 
+Proposed: [practice comparisons](delivery.md#what-the-next-author-inherits) run locally as `kindling experiment -config FILE -run DIR`. The directory identifies one sealed run, so invoking it again resumes that run or reads its final report. The command uses the practices Kindling drives and needs no GitHub connection or seter service.
+
 In the distributed mode the split follows where each binary runs and what authority it holds, not how the code is packaged:
 
 - **The control plane has its own binary** so that its image holds only what the control plane imports. The network policy enforces that the control plane never calls a model. A separate binary also keeps the runner and every harness adapter out of the image. Proposed: a test of `seter-control-plane`'s import graph fails if the graph reaches the runner or an adapter package of the agent layer. `seter local` changes neither, because the image never holds `seter`.
