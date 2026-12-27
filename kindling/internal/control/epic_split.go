@@ -109,19 +109,13 @@ func (s *Kindling) splitDepth(ctx context.Context, i github.Issue, path []int) (
 	return depth, nil
 }
 
-// splitHeldPRs identifies issues held through their open delivery PR.
-func (s *Kindling) splitHeldPRs(ctx context.Context) (map[int]bool, error) {
+// splitOpenPRs indexes open delivery PRs by issue for split eligibility checks.
+func (s *Kindling) splitOpenPRs(ctx context.Context) (map[int]*github.PR, error) {
 	prs, err := s.gh.OpenPRs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	heldPR := map[int]bool{}
-	for _, pr := range prs {
-		if n, ok := prIssue(pr, s.gh.Repo); ok && pr.HasLabel(labelActionNeeded) {
-			heldPR[n] = true
-		}
-	}
-	return heldPR, nil
+	return openPRByIssue(prs, s.gh.Repo), nil
 }
 
 func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, members []github.Issue) (issues.SplitSnapshot, string, error) {
@@ -155,7 +149,7 @@ func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, m
 	}
 	slices.Reverse(snap.EpicPath)
 	fmt.Fprintf(&b, "\nHome issue: #%d. Pending child: #%d. Required outcome section: %s. Draft cap: %d.\nDirect children (including closed):\n", home, pending, doneWhenName, snap.BatchCap)
-	heldPR, err := s.splitHeldPRs(ctx)
+	prs, err := s.splitOpenPRs(ctx)
 	if err != nil {
 		return snap, "", err
 	}
@@ -170,7 +164,7 @@ func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, m
 			}
 			m.Parent = issues.IssueRef{Repository: s.gh.Repo, Number: s.gh.ParentOf(i)}
 			m.Closed = i.State == "closed"
-			m.Movable = i.Number != home && i.PullRequest == nil && m.Parent.Number == epic && s.selects(i) && !i.HasLabel(labelActionNeeded) && !heldPR[i.Number]
+			m.Movable = i.Number != home && i.PullRequest == nil && m.Parent.Number == epic && s.selects(i) && !held(i, prs[i.Number])
 			if m.Movable {
 				m.SubtreeDepth, err = s.splitDepth(ctx, i, nil)
 				if err != nil {
@@ -341,7 +335,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 		}
 	}
 	filed := s.filedFor(batch.source, known)
-	heldPRs, err := s.splitHeldPRs(ctx)
+	prs, err := s.splitOpenPRs(ctx)
 	if err != nil {
 		return err
 	}
@@ -387,7 +381,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 			if move.GroupKey != group.Key {
 				continue
 			}
-			if err := s.placeSplitChild(ctx, move.Child.Number, move.OldParent.Number, i.Number, heldPRs[move.Child.Number]); err != nil {
+			if err := s.placeSplitChild(ctx, move.Child.Number, move.OldParent.Number, i.Number, prs[move.Child.Number]); err != nil {
 				return err
 			}
 			if !slices.Contains(p.Moved, move.Child.Number) {
@@ -397,7 +391,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 				}
 			}
 		}
-		if err := s.placeSplitChild(ctx, i.Number, 0, p.Epic, false); err != nil {
+		if err := s.placeSplitChild(ctx, i.Number, 0, p.Epic, nil); err != nil {
 			return err
 		}
 		// Both ends of the membership must agree before this group is settled.
@@ -434,7 +428,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 	return nil
 }
 
-func (s *Kindling) placeSplitChild(ctx context.Context, n, old, parent int, heldPR bool) error {
+func (s *Kindling) placeSplitChild(ctx context.Context, n, old, parent int, pr *github.PR) error {
 	i, err := s.gh.Issue(ctx, n)
 	if github.IsNotFound(err) {
 		return refusal(fmt.Sprintf("Split child #%d no longer exists.", n))
@@ -449,7 +443,7 @@ func (s *Kindling) placeSplitChild(ctx context.Context, n, old, parent int, held
 	if got != old || (got == 0 && i.ParentURL != "") {
 		return refusal(fmt.Sprintf("Split child #%d has an unexpected parent; expected #%d, found #%d.", n, old, got))
 	}
-	if old != 0 && (!s.selects(i) || i.HasLabel(labelActionNeeded) || i.PullRequest != nil || heldPR) {
+	if old != 0 && (!s.selects(i) || held(i, pr) || i.PullRequest != nil) {
 		return refusal(fmt.Sprintf("Split child #%d is no longer eligible to move.", n))
 	}
 	if old == 0 {

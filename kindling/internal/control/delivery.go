@@ -569,6 +569,17 @@ func prIssue(pr github.PR, repo string) (int, bool) {
 	return branchIssue(pr.Head.Ref)
 }
 
+func openPRByIssue(prs []github.PR, repo string) map[int]*github.PR {
+	byIssue := map[int]*github.PR{}
+	for _, pr := range prs {
+		if n, ok := prIssue(pr, repo); ok {
+			p := pr
+			byIssue[n] = &p
+		}
+	}
+	return byIssue
+}
+
 func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if len(lines) > n {
