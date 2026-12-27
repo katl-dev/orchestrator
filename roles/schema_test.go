@@ -3,6 +3,7 @@ package roles
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -169,7 +170,7 @@ func checkDeclaredObject(t *testing.T, role *Template, entries []Entry, object s
 
 			wantType := "object"
 			switch entry.Type {
-			case "Line", "Prose", "Choice":
+			case "Line", "Edit line", "Prose", "Choice":
 				wantType = "string"
 			case "Issue reference":
 				wantType = "integer"
@@ -305,8 +306,43 @@ func TestReviewerSchemaReportsFactsAndLineEdits(t *testing.T) {
 	_, finding := orderedProperties(t, readSchema(t, readSchema(t, root["findings"]).Items).Properties)
 	edit := readSchema(t, finding["edit"])
 	_, fields := orderedProperties(t, readSchema(t, edit.Items).Properties)
-	if replace := readSchema(t, fields["replace"]); string(replace.Type) != `"array"` || string(readSchema(t, replace.Items).Type) != `"string"` {
-		t.Errorf("edit items do not declare replacement lines: %s", fields["replace"])
+	quote, replace := readSchema(t, fields["text"]), readSchema(t, fields["replace"])
+	requireSchemaType(t, quote, "string", true)
+	requireSchemaType(t, replace, "array", false)
+	requireSchemaType(t, readSchema(t, replace.Items), "string", false)
+	for _, node := range []schemaNode{quote, replace} {
+		const rule = "One source line of at most 4000 Unicode code points, including whitespace. Horizontal tab is the only allowed control character."
+		if !strings.Contains(node.Description, rule) {
+			t.Errorf("edit line description omits its rule: %q", node.Description)
+		}
+	}
+}
+
+// A declaration's lower cap must reach both the description and validation.
+func TestEditLineTemplateMaximum(t *testing.T) {
+	const template = `+++
+role = "example"
+access = "read"
+[[result]]
+name = "text"
+type = "Edit line"
+max = %d
+doc = "The quoted line."
++++
+`
+	common := []byte("+++\n+++\n")
+	role, err := Parse("example", common, []byte(fmt.Sprintf(template, 2)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, properties := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+	if description := readSchema(t, properties["text"]).Description; !strings.Contains(description, "at most 2 Unicode code points") {
+		t.Errorf("schema ignored the edit line cap: %q", description)
+	}
+	assertProblems(t, role.Validate([]byte(`{"text":"\té"}`), Context{}))
+	assertProblems(t, role.Validate([]byte(`{"text":"\téé"}`), Context{}), "text")
+	if _, err := Parse("example", common, []byte(fmt.Sprintf(template, 4001))); err == nil {
+		t.Error("template raised the edit line cap")
 	}
 }
 

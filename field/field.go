@@ -76,7 +76,7 @@ func (l Location) Line() int    { return l.line }
 type Line struct{ text string }
 
 func NewLine(s string, max int) (Line, error) {
-	if err := validateText(s, max, LineCap, false); err != nil {
+	if err := validateText(s, max, LineCap, ""); err != nil {
 		return Line{}, err
 	}
 	return Line{text: s}, nil
@@ -84,11 +84,23 @@ func NewLine(s string, max int) (Line, error) {
 
 func (l Line) Markdown() string { return Neutralise(l.text) }
 
+// EditLine is one source line, including its original indentation.
+type EditLine struct{ text string }
+
+func NewEditLine(s string, max int) (EditLine, error) {
+	if err := validateText(s, max, ProseCap, "\t"); err != nil {
+		return EditLine{}, err
+	}
+	return EditLine{text: s}, nil
+}
+
+func (l EditLine) Markdown() string { return Neutralise(l.text) }
+
 // Prose is text that renders as neutralised Markdown.
 type Prose struct{ text string }
 
 func NewProse(s string, max int) (Prose, error) {
-	if err := validateText(s, max, ProseCap, true); err != nil {
+	if err := validateText(s, max, ProseCap, "\n\t"); err != nil {
 		return Prose{}, err
 	}
 	return Prose{text: s}, nil
@@ -103,7 +115,7 @@ func NewFile(name string, declared []string, s string, max int) (File, error) {
 	if !slices.Contains(declared, name) {
 		return File{}, fmt.Errorf("file %q is not a declared output file", name)
 	}
-	if err := validateText(s, max, FileCap, true); err != nil {
+	if err := validateText(s, max, FileCap, "\n\t"); err != nil {
 		return File{}, err
 	}
 	if strings.TrimSpace(s) == "" {
@@ -114,7 +126,7 @@ func NewFile(name string, declared []string, s string, max int) (File, error) {
 
 func (f File) Markdown() string { return Neutralise(f.text) }
 
-func validateText(s string, max, ceiling int, multiline bool) error {
+func validateText(s string, max, ceiling int, allowedControls string) error {
 	if max < 1 || max > ceiling {
 		return fmt.Errorf("max must be between 1 and %d", ceiling)
 	}
@@ -125,10 +137,7 @@ func validateText(s string, max, ceiling int, multiline bool) error {
 		return fmt.Errorf("expected at most %d characters", max)
 	}
 	for _, r := range s {
-		if multiline && (r == '\n' || r == '\t') {
-			continue
-		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) && !strings.ContainsRune(allowedControls, r) {
 			return fmt.Errorf("control character %U is not allowed", r)
 		}
 	}
