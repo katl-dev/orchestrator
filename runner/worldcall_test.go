@@ -28,6 +28,31 @@ import (
 	"github.com/katl-dev/orchestrator/target"
 )
 
+func TestWorldCallPurpose(t *testing.T) {
+	// Reject using either source alone or treating a missing world as development.
+	journey := worldRecord{id: "journey"}
+	develop := worldRecord{id: "develop", develop: true}
+	worldsCaller := Caller{worlds: true}
+	for _, tc := range []struct {
+		name   string
+		caller Caller
+		world  worldRecord
+		want   string
+	}{
+		{"journey caller in journey world", Caller{}, journey, target.PurposeJourney},
+		{"journey caller in development world", Caller{}, develop, target.PurposeDevelop},
+		{"worlds caller in journey world", worldsCaller, journey, target.PurposeDevelop},
+		{"worlds caller without a world", worldsCaller, worldRecord{}, target.PurposeDevelop},
+		{"journey caller without a world", Caller{}, worldRecord{}, target.PurposeJourney},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := worldCallPurpose(tc.caller, tc.world); got != tc.want {
+				t.Errorf("world call purpose = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorldCallKinds(t *testing.T) {
 	// Reject treating an empty reservation as a call or as corruption,
 	// removing or rewriting that reservation, and ignoring malformed records.
