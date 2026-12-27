@@ -1193,6 +1193,60 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	}
 }
 
+// Reject retiring a closed recovery home's refused drafts before release, or
+// relying on the recent closed-PR page to queue that release.
+func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	a := designDone("h1")
+	a.Started = time.Now()
+	mergedDesign(f, a)
+	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
+	d := leaseDraft()
+	d.BlockedBy, d.Blocks = []int{8}, []int{8}
+	f.postDrafts(a.Started, d)
+	f.closeBeforeFiling()
+	f.edit(func(st *ghState) { st.TrackPR = true })
+	f.must()
+	assertHeld(t, f)
+	if !f.document().Ledger.escalated() {
+		t.Fatalf("expected recorded hold: %s", f.outcomes())
+	}
+	if len(f.created()) != 1 || f.parentOf(100) != 40 || len(f.closings()) != 0 {
+		t.Fatalf("expected refusal after placement with closing pending: %v", f.state().Writes)
+	}
+
+	gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.origin}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.gh = gh
+	ctx := context.Background()
+	for _, labelRemoved := range []bool{false, true} {
+		if labelRemoved {
+			f.drain()
+			f.removeLabel(labelActionNeeded)
+		}
+		f.s.resync(ctx)
+		m, err := f.s.store.membership()
+		if err != nil || !m.refusedHomes[7] || !m.pending[100] || f.s.selected[100] {
+			t.Fatalf("refused draft before release (label removed = %t): retained=%t, selected=%t, err=%v",
+				labelRemoved, m.pending[100], f.s.selected[100], err)
+		}
+	}
+	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("resync did not queue the closed home for release")
+	}
+	f.must()
+	if f.document().Ledger.last().Outcome != outcomeReleased {
+		t.Fatalf("expected recorded release: %s", f.outcomes())
+	}
+	f.s.resync(ctx)
+	m, err := f.s.store.membership()
+	if err != nil || m.refusedHomes[7] || m.pending[100] || !f.s.selected[100] {
+		t.Fatalf("refused draft after release: retained=%t, selected=%t, err=%v", m.pending[100], f.s.selected[100], err)
+	}
+}
+
 // Reject keeping refused drafts reserved after the maintainer closes their
 // held home, even though no merged PR can bring the home back into reconcile.
 func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {

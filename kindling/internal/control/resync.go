@@ -167,8 +167,34 @@ func (s *Kindling) resync(ctx context.Context) {
 			heldHomes[i.Number] = true
 		}
 	}
-	// Retirement also checks the ledger for holds recorded before their label is listed.
-	if err := s.store.retireRefusedFilings(heldHomes, open); err != nil {
+	beforeRetirement, err := s.store.membership()
+	if err != nil {
+		s.log.Error("read membership before retiring refused filings", "err", err)
+		return
+	}
+	protected := maps.Clone(open)
+	pendingHomes := map[int]bool{}
+	checkedHomes := map[int]bool{} // whether the observation was conclusive
+	for n := range beforeRetirement.refusedHomes {
+		if open[n] || heldHomes[n] {
+			continue
+		}
+		o, err := s.observe(ctx, n)
+		checkedHomes[n] = err == nil || github.IsNotFound(err)
+		switch {
+		case github.IsNotFound(err):
+			continue
+		case err != nil:
+			s.log.Error("observe refused filing home", "issue", n, "err", err)
+			// An unreadable home may still be held. Keep its drafts this pass.
+			heldHomes[n] = true
+		case o.unfinishedFiling():
+			protected[n] = true
+			pendingHomes[n] = true
+		}
+	}
+	// Retirement also checks the ledger where release can still be recorded.
+	if err := s.store.retireRefusedFilings(heldHomes, protected); err != nil {
 		s.log.Error("retire refused filings", "err", err)
 		return
 	}
@@ -286,6 +312,10 @@ func (s *Kindling) resync(ctx context.Context) {
 		if live[n] {
 			continue
 		}
+		if complete, checked := checkedHomes[n]; checked {
+			releaseComplete = releaseComplete && complete
+			continue
+		}
 		o, err := s.observe(ctx, n)
 		if github.IsNotFound(err) {
 			continue
@@ -296,10 +326,13 @@ func (s *Kindling) resync(ctx context.Context) {
 			continue
 		}
 		if o.unfinishedFiling() {
-			live[n] = true
-			if !slices.Contains(recovery, n) {
-				recovery = append(recovery, n)
-			}
+			pendingHomes[n] = true
+		}
+	}
+	for n := range pendingHomes {
+		live[n] = true
+		if !slices.Contains(recovery, n) {
+			recovery = append(recovery, n)
 		}
 	}
 	// Only release from a complete observation of filing homes. The next
