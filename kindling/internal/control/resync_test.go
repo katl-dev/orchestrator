@@ -34,12 +34,13 @@ func (f *fixture) closeBeforeFiling() {
 
 func (f *fixture) reconcileRecovery() error {
 	f.t.Helper()
-	ctx := f.t.Context()
+	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
+	defer cancel()
 	f.s.resync(ctx)
 	for f.s.queue.len() > 0 {
 		n := nextPriorityIssue(f.t, ctx, f.s)
 		if n == 7 {
-			return f.reconcile()
+			return f.reconcileQueued(ctx, n)
 		}
 		f.s.queue.done(n)
 	}
@@ -675,10 +676,13 @@ func TestFirstSyncEndsWhileBetterRankedIssuesKeepReturning(t *testing.T) {
 // drain empties the queue and records each issue as reconciled with nothing
 // changed, as a successful pass does.
 func (f *fixture) drain() {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
+	defer cancel()
 	for f.s.queue.len() > 0 {
-		n, _ := f.s.queue.get(context.Background())
-		f.s.queue.done(n)
+		n := nextPriorityIssue(f.t, ctx, f.s)
 		f.s.seen[n] = f.s.listed[n]
+		f.s.queue.done(n)
 	}
 }
 

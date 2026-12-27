@@ -75,7 +75,7 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 		if !skip {
 			ask(n, jobFor(n))
 		}
-		s.endPass(n, !skip)
+		finishTestPass(s, n, !skip)
 	}
 	return order
 }

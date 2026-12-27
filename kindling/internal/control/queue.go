@@ -16,7 +16,7 @@ import (
 type queue struct {
 	mu      sync.Mutex
 	items   []int
-	current int               // dequeued issue until reconciliation finishes
+	current map[int]bool      // dequeued issues until their passes finish
 	since   map[int]time.Time // when each queued issue was added
 	first   map[int]bool
 	ready   chan struct{}
@@ -29,7 +29,7 @@ type queue struct {
 const maxQueueWait = 5 * time.Minute
 
 func newQueue(before func(a, b int) bool) *queue {
-	return &queue{since: map[int]time.Time{}, first: map[int]bool{}, ready: make(chan struct{}, 1), before: before}
+	return &queue{current: map[int]bool{}, since: map[int]time.Time{}, first: map[int]bool{}, ready: make(chan struct{}, 1), before: before}
 }
 
 func (q *queue) add(n int) {
@@ -55,6 +55,10 @@ func (q *queue) addLocked(n int) {
 	}
 	q.since[n] = time.Now()
 	q.items = append(q.items, n)
+	q.signalReadyLocked()
+}
+
+func (q *queue) signalReadyLocked() {
 	select {
 	case q.ready <- struct{}{}:
 	default:
@@ -75,17 +79,31 @@ func (q *queue) len() int {
 	return len(q.items)
 }
 
+func (q *queue) idle() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items) == 0 && len(q.current) == 0
+}
+
 func (q *queue) any(match func(int) bool, includeCurrent bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return (includeCurrent && q.current != 0 && match(q.current)) || slices.ContainsFunc(q.items, match)
+	if includeCurrent {
+		for n := range q.current {
+			if match(n) {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(q.items, match)
 }
 
 func (q *queue) done(n int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.current == n {
-		q.current = 0
+	delete(q.current, n)
+	if _, queued := q.since[n]; queued {
+		q.signalReadyLocked()
 	}
 }
 
@@ -96,21 +114,28 @@ func (q *queue) get(ctx context.Context) (int, bool) {
 			q.mu.Unlock()
 			return 0, false
 		}
-		if len(q.items) > 0 {
-			now := time.Now()
-			due := func(n int) bool { return q.first[n] || now.Sub(q.since[n]) >= maxQueueWait }
-			best := 0
-			for i := range q.items {
-				a, b := q.items[i], q.items[best]
-				if due(a) && !due(b) || due(a) == due(b) && q.before(a, b) {
-					best = i
-				}
+		now := time.Now()
+		due := func(n int) bool { return q.first[n] || now.Sub(q.since[n]) >= maxQueueWait }
+		best := -1
+		for i, n := range q.items {
+			if q.current[n] {
+				continue
 			}
+			if best == -1 {
+				best = i
+				continue
+			}
+			b := q.items[best]
+			if due(n) && !due(b) || due(n) == due(b) && q.before(n, b) {
+				best = i
+			}
+		}
+		if best != -1 {
 			n := q.items[best]
 			q.items = slices.Delete(q.items, best, best+1)
 			delete(q.since, n)
 			delete(q.first, n)
-			q.current = n
+			q.current[n] = true
 			q.mu.Unlock()
 			return n, true
 		}

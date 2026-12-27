@@ -394,10 +394,15 @@ func ask(t *testing.T, s *Kindling, n int, finish <-chan struct{}) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.endPass(n, true)
+	finishTestPass(s, n, true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.running[n] != nil
+}
+
+func finishTestPass(s *Kindling, n int, requestedSlot bool) {
+	s.queue.done(n)
+	s.endPass(n, requestedSlot)
 }
 
 // handedOut returns the issue the queue hands out next.
@@ -501,7 +506,7 @@ func TestFreeSlotIsLeftToBetterRankedWaitingIssue(t *testing.T) {
 		if n := handedOut(t, s); n == 6 {
 			ask(t, s, 6, finish6)
 		} else {
-			s.endPass(n, false)
+			finishTestPass(s, n, false)
 		}
 	}
 }
@@ -541,7 +546,7 @@ func TestFinishedJobKeepsItsSlotUntilItsNextStepIsKnown(t *testing.T) {
 					t.Fatal("#5 did not get its slot back")
 				}
 			} else {
-				s.endPass(5, false)
+				finishTestPass(s, 5, false)
 				if n := handedOut(t, s); n != 6 {
 					t.Fatalf("the queue handed out #%d, want #6", n)
 				}
@@ -613,7 +618,7 @@ func TestDeclinedOfferPassesToTheNextWaitingIssue(t *testing.T) {
 	if n := handedOut(t, s); n != 5 {
 		t.Fatalf("the queue handed out #%d, want #5", n)
 	}
-	s.endPass(5, false) // its pass found no job to start
+	finishTestPass(s, 5, false) // its pass found no job to start
 	if n := handedOut(t, s); n != 6 {
 		t.Fatalf("the queue handed out #%d after #5 declined the slot, want #6", n)
 	}
@@ -638,7 +643,7 @@ func TestDrainOffersNoSlot(t *testing.T) {
 	s.Drain()
 	finishHolder()
 	eventually(t, "the holder to free its slot", func() bool { return s.heldSlots() == 0 })
-	s.endPass(5, true) // a pass that ends during the drain
+	finishTestPass(s, 5, true) // a pass that ends during the drain
 
 	if got := s.queue.len(); got != 0 {
 		t.Errorf("%d issues queued during a drain, want none", got)

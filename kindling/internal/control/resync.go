@@ -470,8 +470,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.mu.Unlock()
 
 	s.finishUnselected(selected)
-	// The main loop checks for idleness only after reconciling.
-	if len(ready) == 0 && s.queue.len() == 0 {
+	if len(ready) == 0 && s.queue.idle() {
 		s.logIfIdle()
 	}
 }

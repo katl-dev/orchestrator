@@ -90,6 +90,13 @@ func (f *fixture) edit(change func(*ghState)) {
 
 func (f *fixture) reconcile() error { return f.s.reconcile(context.Background(), 7) }
 
+// reconcileQueued runs a pass for an issue a test dequeued, releasing it for
+// another pass even if reconciliation fails.
+func (f *fixture) reconcileQueued(ctx context.Context, n int) error {
+	defer f.s.queue.done(n)
+	return f.s.reconcile(ctx, n)
+}
+
 func (f *fixture) must() {
 	f.t.Helper()
 	if err := f.reconcile(); err != nil {

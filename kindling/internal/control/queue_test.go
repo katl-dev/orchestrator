@@ -24,6 +24,56 @@ func TestQueueKeepsItemsOnCancellation(t *testing.T) {
 	}
 }
 
+// Reject handing the same issue to two passes, losing another current issue
+// when a pass ends, or leaving a blocked get asleep once the issue is eligible.
+func TestQueueRequeuesAfterCurrentPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newQueue(func(a, b int) bool { return a < b })
+		q.add(1)
+		q.add(2)
+		if n, _ := q.get(t.Context()); n != 1 {
+			t.Fatalf("handed out #%d first, want #1", n)
+		}
+		if n, _ := q.get(t.Context()); n != 2 {
+			t.Fatalf("handed out #%d while #1 was current, want #2", n)
+		}
+		match := func(n int) bool { return n == 1 }
+		if !q.any(match, true) || q.any(match, false) || q.idle() {
+			t.Fatal("queue lost the first current pass when it handed out the second")
+		}
+		q.done(2)
+		q.add(1)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := make(chan int, 1)
+		go func() {
+			n, _ := q.get(ctx)
+			result <- n
+		}()
+		synctest.Wait()
+		select {
+		case n := <-result:
+			t.Fatalf("handed out #%d before its current pass finished", n)
+		default:
+		}
+		q.done(1)
+		synctest.Wait()
+		select {
+		case n := <-result:
+			if n != 1 || q.idle() || q.any(match, false) {
+				t.Fatalf("handed out #%d after done, want #1 current and nothing queued", n)
+			}
+		default:
+			t.Fatal("the blocked get did not wake up")
+		}
+		q.done(1)
+		if !q.idle() {
+			t.Fatal("queue stayed busy after its last pass finished")
+		}
+	})
+}
+
 // Better-ranked issues return on every poll and slot release. Reject handing
 // out by rank alone, which starves the rest whenever those return faster than
 // they are cleared, and arrival order, which ignores rank in a queue that

@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -32,10 +35,9 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		drainOnRead bool
-		wantReads   []string
 	}{
 		{name: "before the first pass"},
-		{name: "during the first pass", drainOnRead: true, wantReads: []string{"7"}},
+		{name: "during the first pass", drainOnRead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -43,12 +45,21 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			ctx := t.Context()
 			loop, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
+			var mu sync.Mutex
 			var reads []string
 			transport := drainGitHub{
 				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
 				readIssue: func(n string) {
+					mu.Lock()
 					reads = append(reads, n)
-					s.Drain()
+					mu.Unlock()
+					if n == "7" {
+						s.Drain()
+					}
+					select {
+					case <-s.drained:
+					case <-loop.Done():
+					}
 				},
 			}
 			gh, err := github.New("o/r", testApp(t), transport, nil)
@@ -58,6 +69,14 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			s.gh = gh
 
 			const backlog = 100
+			f.edit(func(st *ghState) {
+				st.Others = map[int]otherIssue{}
+				for n := 8; n < 7+maxPasses; n++ {
+					i := openIssue()
+					i.Number = n
+					st.Others[n] = otherIssue{Issue: i}
+				}
+			})
 			for n := 7; n < 7+backlog; n++ {
 				s.queue.add(n)
 			}
@@ -71,15 +90,89 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			if loop.Err() != nil {
 				t.Fatal("the reconcile loop waited for its deadline after the drain")
 			}
-			if !slices.Equal(reads, tc.wantReads) || s.queue.len() != backlog-len(tc.wantReads) {
-				t.Fatalf("read issues %v with %d still queued, want reads %v and %d queued",
-					reads, s.queue.len(), tc.wantReads, backlog-len(tc.wantReads))
+			if tc.drainOnRead {
+				if !slices.Contains(reads, "7") || len(reads) > maxPasses {
+					t.Fatalf("read issues %v, want #7 and at most %d reads", reads, maxPasses)
+				}
+			} else if len(reads) != 0 {
+				t.Fatalf("read issues %v after draining before the first pass", reads)
+			}
+			for n := 7; n < 7+backlog; n++ {
+				queued := s.queue.any(func(q int) bool { return q == n }, false)
+				if queued == slices.Contains(reads, strconv.Itoa(n)) {
+					t.Errorf("issue #%d queued = %t after reading %v", n, queued, reads)
+				}
 			}
 			if tc.drainOnRead && s.seen[7] != s.listed[7] {
 				t.Error("the first pass did not finish")
 			}
 		})
 	}
+}
+
+// Reject both a serial dispatcher and one that starts more than maxPasses
+// observations while the issue reads are blocked.
+func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
+	f := newFixture(t)
+	s := f.s
+	const count = maxPasses + 2
+	f.edit(func(st *ghState) {
+		st.Others = map[int]otherIssue{}
+		for n := 8; n < 7+count; n++ {
+			i := openIssue()
+			i.Number = n
+			st.Others[n] = otherIssue{Issue: i}
+		}
+	})
+	s.selected = map[int]bool{}
+	s.listed = map[int]string{}
+	for n := 7; n < 7+count; n++ {
+		s.listed[n] = strconv.Itoa(n)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s.queue = newQueue(s.before)
+		for n := range s.listed {
+			s.queue.add(n)
+		}
+		reads := make(chan string, count)
+		release := make(chan struct{})
+		transport := drainGitHub{
+			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+			readIssue: func(n string) {
+				reads <- n
+				<-release
+			},
+		}
+		gh, err := github.New("o/r", testApp(t), transport, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.gh = gh
+		loop, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			s.reconcileQueue(loop, t.Context())
+			close(done)
+		}()
+
+		synctest.Wait()
+		if got := len(reads); got != maxPasses {
+			t.Errorf("%d blocked issue reads, want %d", got, maxPasses)
+		}
+		close(release)
+		synctest.Wait()
+		cancel()
+		<-done
+		if len(reads) != count || !s.queue.idle() {
+			t.Errorf("%d issue reads, idle = %t after release, want %d and idle", len(reads), s.queue.idle(), count)
+		}
+		for n, fp := range s.listed {
+			if s.seen[n] != fp {
+				t.Errorf("issue #%d did not finish", n)
+			}
+		}
+	})
 }
 
 func drainFixture() *Kindling {

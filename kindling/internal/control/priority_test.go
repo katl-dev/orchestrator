@@ -207,7 +207,7 @@ touch %q
 	step := func() int {
 		t.Helper()
 		n := nextPriorityIssue(t, ctx, f.s)
-		if err := f.s.reconcile(ctx, n); err != nil {
+		if err := f.reconcileQueued(ctx, n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -354,7 +354,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	}
 	for f.s.queue.len() > 0 {
 		n := nextPriorityIssue(t, ctx, f.s)
-		if err := f.s.reconcile(ctx, n); err != nil {
+		if err := f.reconcileQueued(ctx, n); err != nil {
 			t.Fatal(err)
 		}
 		f.s.jobs.Wait()
@@ -394,7 +394,7 @@ func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
 	if n != 7 {
 		t.Fatalf("dequeued issue %d, want design 7", n)
 	}
-	if err := f.s.reconcile(ctx, n); err != nil {
+	if err := f.reconcileQueued(ctx, n); err != nil {
 		t.Fatal(err)
 	}
 	for _, issue := range f.s.snapshot().Issues {
