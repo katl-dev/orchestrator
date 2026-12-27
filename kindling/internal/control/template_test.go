@@ -296,8 +296,12 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(h.schemas[0]); got != string(implementerTemplate(t).Schema()) {
-		t.Errorf("the implementer ran on the schema %s, want the template's", got)
+	wantSchema, err := withConsolidated(implementerTemplate(t).Schema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(h.schemas[0]); got != string(wantSchema) {
+		t.Errorf("the implementer ran on the schema %s, want Kindling's extension of the template", got)
 	}
 
 	if a := f.lastAttempt(config.RoleImplementer); a.Outcome != outcomeDone || a.Head == "" {
@@ -333,6 +337,33 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	// Only the follow-up that names kindling/ gets a priority.
 	assertFiledPriority(t, f.state().view(first), "")
 	assertFiledPriority(t, f.state().view(third), "p1")
+}
+
+// Reject reading malformed reports as empty or sending an older result back
+// for a repair because it predates the field.
+func TestDecodeImplementerConsolidated(t *testing.T) {
+	for _, test := range []struct {
+		field string
+		want  []string
+		bad   bool
+	}{
+		{field: ""},
+		{field: `"consolidated":null,`},
+		{field: `"consolidated":[],`},
+		{field: `"consolidated":["architecture-1a2b3c4d5e6f"],`, want: []string{"architecture-1a2b3c4d5e6f"}},
+		{field: `"consolidated":"architecture-1a2b3c4d5e6f",`, bad: true},
+		{field: `"consolidated":[null],`, bad: true},
+	} {
+		raw := strings.Replace(doneJSON(t), "{", "{"+test.field, 1)
+		got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), nil)
+		if test.bad {
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], "consolidated") {
+				t.Errorf("%q produced %v, want a problem naming consolidated", test.field, problems)
+			}
+		} else if len(problems) != 0 || !slices.Equal(got.Consolidated, test.want) {
+			t.Errorf("%q produced %v with problems %v, want %v", test.field, got.Consolidated, problems, test.want)
+		}
+	}
 }
 
 // A key that names no earlier follow-up goes back in the turn with its path,

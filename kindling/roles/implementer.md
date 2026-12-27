@@ -20,6 +20,15 @@ repeated at three to ten distinct added-line locations, including replacements.
 Return up to three groups, or an empty list when none apply. On other outcomes
 return null. Keep these groups separate from the summary and commit message.
 
+## Optional consolidations
+
+Return `consolidated` as an array of identifier strings, for example
+`"consolidated": ["architecture-1a2b3c4d5e6f"]`. Copy identifiers from the
+brief and list every offered consolidation that the worktree now holds,
+including any made earlier in this attempt or in kept work. Return `[]` in
+every other case, including nit jobs and `stopped` or `met` results. Leaving
+one out has no penalty. Kindling files it at merge if it still applies.
+
 ## Nits
 
 In a nit job, make only the listed nits and stay within the files named in the

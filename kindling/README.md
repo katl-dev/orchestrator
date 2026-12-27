@@ -446,9 +446,13 @@ and deletions across all paths against the merge base with the default branch.
 The first head and a latest correctness review with a verified `structure`
 finding bypass this size check. Set `rerun_lines = 0` to use the usual scout
 and review triggers at any size. Reload Kindling to apply the setting.
-Architectural decisions never block a pull request. Kindling files
-`consolidate` and `issue` decisions that still apply when the pull request
-merges. A `leave` decision stays in the published review.
+Architectural decisions never block a pull request. A fix round that's already
+needed offers applicable `consolidate` decisions as optional work. At merge,
+Kindling files applicable `consolidate` decisions the author left and
+applicable `issue` decisions. The author takes an offer when the existing code
+fits and the edit stays within the pull request's changed files. When the author
+reports making a consolidation, Kindling skips filing it unless a later review
+raises it again. A `leave` decision stays in the published review.
 
 | What GitHub shows | Next step |
 | --- | --- |

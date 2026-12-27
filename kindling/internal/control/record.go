@@ -298,6 +298,7 @@ type Attempt struct {
 	// Nil is also readable for attempts recorded before the account existed.
 	Decisions       []roles.DecisionGroup   `json:"decisions,omitzero"`
 	DecisionAccount *spread.DecisionAccount `json:"decision_account,omitempty"`
+	Consolidated    []string                `json:"consolidated,omitempty"`
 
 	SpreadDiscarded  []roles.DecisionSite `json:"spread_discarded,omitempty"`
 	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -303,10 +304,16 @@ func validateInstances(v instanceCheck, res archResult) []string {
 	return problems
 }
 
+type architectureFollowUp struct {
+	draft    draft
+	instance Instance
+	head     string
+}
+
 // architectureFollowUps takes the last judgment about each added line, even
-// when it says to leave the sites apart. A changed or removed line drops out
-// at merge, while moving a line within the same file keeps its decision.
-func architectureFollowUps(attempts []Attempt, head string, scope time.Time, linesAt func(rev, path string) ([]string, error)) ([]draft, error) {
+// when it says to leave the sites apart. Moving a line within the file keeps
+// its decision. An author report settles earlier consolidations only.
+func architectureFollowUps(attempts []Attempt, head string, scope time.Time, linesAt func(rev, path string) ([]string, error)) ([]architectureFollowUp, error) {
 	type blob struct{ head, path string }
 	read := map[blob][]string{}
 	lines := func(rev, path string) ([]string, error) {
@@ -321,9 +328,18 @@ func architectureFollowUps(attempts []Attempt, head string, scope time.Time, lin
 
 	seen := map[string]bool{}
 	unverified := map[string]bool{}
-	var drafts []draft
+	consolidated := map[string]bool{}
+	var followUps []architectureFollowUp
 	for _, a := range slices.Backward(attempts) {
-		if !a.archJudgment() || !a.PlanStarted.Equal(scope) {
+		if !a.PlanStarted.Equal(scope) {
+			continue
+		}
+		if a.Role == config.RoleImplementer && a.Outcome == outcomeDone {
+			for _, id := range a.Consolidated {
+				consolidated[id] = true
+			}
+		}
+		if !a.archJudgment() {
 			continue
 		}
 		for i, in := range slices.Backward(a.Instances) {
@@ -355,17 +371,21 @@ func architectureFollowUps(attempts []Attempt, head string, scope time.Time, lin
 			if in.Decision != decisionConsolidate && in.Decision != decisionIssue {
 				continue
 			}
-			merged, err := lines(head, path)
+			d := architectureDraft(key, a.Head, in)
+			if in.Decision == decisionConsolidate && consolidated[d.Key] {
+				continue
+			}
+			atHead, err := lines(head, path)
 			if err != nil {
 				return nil, err
 			}
-			if slices.ContainsFunc(merged, func(s string) bool { return strings.TrimSpace(s) == lineText }) {
-				drafts = append(drafts, architectureDraft(key, a.Head, in))
+			if slices.ContainsFunc(atHead, func(s string) bool { return strings.TrimSpace(s) == lineText }) {
+				followUps = append(followUps, architectureFollowUp{draft: d, instance: in, head: a.Head})
 			}
 		}
 	}
-	slices.Reverse(drafts)
-	return drafts, nil
+	slices.Reverse(followUps)
+	return followUps, nil
 }
 
 func architectureDraft(key, head string, in Instance) draft {
@@ -498,15 +518,13 @@ func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev str
 	return found, nil
 }
 
-// architectureDraftsForHead previews the drafts while reviewing and selects
-// the same surviving judgments at merge.
-func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) ([]draft, error) {
+func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o observed) ([]architectureFollowUp, error) {
 	head := o.pr.Head.SHA
 	synced := false
 	available := map[string]bool{}
-	duplicates, err := architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
+	return architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
 		if _, checked := available[rev]; !checked {
-			found, err := s.architectureRevision(ctx, *o, rev, &synced)
+			found, err := s.architectureRevision(ctx, o, rev, &synced)
 			if err != nil {
 				return nil, err
 			}
@@ -518,8 +536,18 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) (
 		lines, _, err := s.ws.blobLines(ctx, rev, path)
 		return lines, err
 	})
+}
+
+// architectureDraftsForHead previews the drafts while reviewing and selects
+// the same surviving judgments at merge.
+func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) ([]draft, error) {
+	followUps, err := s.architectureFollowUpsForHead(ctx, *o)
 	if err != nil {
 		return nil, err
+	}
+	duplicates := make([]draft, 0, len(followUps))
+	for _, f := range followUps {
+		duplicates = append(duplicates, f.draft)
 	}
 	spreadDrafts, err := s.spreadDraftsForHead(ctx, o, duplicates)
 	if err != nil {

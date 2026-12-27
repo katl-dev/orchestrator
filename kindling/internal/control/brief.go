@@ -219,6 +219,41 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 		b.WriteString("\n## Review findings\n")
 		writeReview(b, fix.review)
 	}
+	if o.authorRole() == config.RoleImplementer && !fix.conflict {
+		if err := s.writeOptionalConsolidations(ctx, b, o); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			s.log.Warn("continue fix without optional consolidations", "issue", o.issue.Number, "err", err)
+		}
+	}
+	return nil
+}
+
+func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.Builder, o observed) error {
+	followUps, err := s.architectureFollowUpsForHead(ctx, o)
+	if err != nil {
+		return err
+	}
+	consolidations := slices.DeleteFunc(followUps, func(f architectureFollowUp) bool {
+		return f.instance.Decision != decisionConsolidate
+	})
+	if len(consolidations) == 0 {
+		return nil
+	}
+	paths, err := s.ws.branchChanges(ctx, s.defaultRef(), o.pr.Head.SHA, nil)
+	if err != nil {
+		return err
+	}
+	b.WriteString("\n## Optional consolidations\n\nThese do not block the pull request and are the only exception to \"Fix what is reported below and nothing else.\" Make each consolidation whose existing code fits and whose edit stays within the files this pull request already changes. Leave the others for filing at merge.\n")
+	b.WriteString("\nFiles changed by this pull request:\n")
+	for _, path := range paths {
+		fmt.Fprintf(b, "- %q\n", path)
+	}
+	for _, f := range consolidations {
+		fmt.Fprintf(b, "\n### %s (judged at %s)\n", f.draft.Key, shortSHA(f.head))
+		writeInstances(b, []Instance{f.instance})
+	}
 	return nil
 }
 
@@ -437,7 +472,7 @@ the default branch is in /launch/diff.patch.
 	if err := s.writeReviewSource(ctx, &b, o, reviewDraftsNote); err != nil {
 		return "", err
 	}
-	if len(o.judged) > 0 {
+	if len(o.judged) > 0 || o.latestJudged != nil {
 		b.WriteString("\n## Architectural review\n\nThe decisions about similar or duplicate code are settled. Do not weigh duplication again.\n")
 		instances := o.judged
 		if o.latestJudged != nil {

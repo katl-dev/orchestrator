@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -200,6 +201,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 				mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []Candidate{invalid}}),
 				mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []Candidate{valid}}),
 				mustJSON(archResult{Status: "judged", Summary: "The two name resolvers overlap.", Instances: []Instance{in}}),
+				reviewResultJSON(outcomeApprove),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
@@ -286,6 +288,66 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			}
 			if len(f.commentsOn(70, "**"+decision+"**")) != 1 {
 				t.Errorf("PR lacks the published %s decision", decision)
+			}
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			requireNext(t, f, actMerge)
+			f.must()
+			if f.mergedHead() != head || len(h.specs) != 4 {
+				t.Fatalf("merged %s after %d launches, want %s after the correctness review", f.mergedHead(), len(h.specs), head)
+			}
+		})
+	}
+}
+
+// Reject requiring the architecture reviewer to answer every scout candidate
+// or dropping the settled review from the correctness brief after zero answers.
+func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
+	for _, name := range []string{"one omitted", "all omitted"} {
+		t.Run(name, func(t *testing.T) {
+			instances := []Instance{}
+			if name == "one omitted" {
+				instances = append(instances, duplicateInstance())
+			}
+			const summary = "The review considered both callers."
+			h := &scriptedReviewer{results: []string{
+				mustJSON(archResult{Status: "judged", Summary: summary, Instances: instances}),
+				reviewResultJSON(outcomeApprove),
+			}}
+			f := newFixture(t)
+			f.fakeDelivery(h)
+			f.s.config().Models = map[string]config.Model{"two/c": {ID: "review"}}
+			f.repo.commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "name lookup")
+			const branch = "kindling/issue-7"
+			head := f.repo.commit(branch, map[string]string{"b.go": "package fixture\n\nfunc appName() {}\nfunc stationName() {}\n"}, "add callers")
+			f.edit(func(st *ghState) {
+				st.PR = openPR(head, true)
+				st.PR.Head.Ref = branch
+			})
+			f.record(implemented(head, 0))
+			first, second := duplicateCandidate(), duplicateCandidate()
+			second.Added.Line = 4
+			second.Does = "resolve the station label"
+			ctx := context.Background()
+			o, err := f.s.observe(ctx, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.scoutReport = &scoutReport{Head: head, Candidates: []Candidate{first, second}}
+			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+			a := f.lastAttempt(config.RoleArchitecture)
+			if len(h.specs) != 1 || a.Outcome != outcomeStructured || a.Candidates != 2 || len(a.Instances) != len(instances) {
+				t.Fatalf("recorded %+v after %d launches, want one accepted judgment", a, len(h.specs))
+			}
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			brief := h.specs[1].Brief
+			if !strings.Contains(brief, "## Architectural review") || !strings.Contains(brief, "are settled") || !strings.Contains(brief, summary) {
+				t.Fatalf("correctness brief lacks the settled architectural review:\n%s", brief)
 			}
 		})
 	}
@@ -708,6 +770,160 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	}
 	if len(want) != 0 || f.writes("POST issues") != 3 || f.state().Issue.State != "closed" {
 		t.Errorf("unfiled = %v, writes = %q, issue = %s", want, f.state().Writes, f.state().Issue.State)
+	}
+}
+
+// A fix round offers only surviving consolidations. The launch must accept
+// their identifiers while leaving the worktree writable and recording the report.
+func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
+	f := newFixture(t)
+	const reusable = "// Reuse the existing name resolver"
+	in := duplicateInstance()
+	id := architectureDraft("b.go\x00"+reusable, "", in).Key
+	result := strings.Replace(doneResult(t), "{", `{"consolidated":["`+id+`"],`, 1)
+	h := &scriptedReviewer{results: []string{result}, scripts: []string{"printf '\\n// Fix the regression\\n' >> b.go"}}
+	f.fakeDelivery(h)
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.repo.commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
+	const branch = "kindling/issue-7"
+	const retained = "package fixture\n\n" + reusable + "\n// Independent display\n// Large duplicate\n"
+	earlier := f.repo.commit(branch, map[string]string{"b.go": retained + "// Removed duplicate\n"}, "judged head")
+	head := f.repo.commit(branch, map[string]string{"b.go": retained, "c.txt": "fixture\n"}, "remove obsolete caller")
+	f.edit(func(st *ghState) {
+		st.PR = openPR(head, true)
+		st.PR.Head.Ref = branch
+		st.TrackPR = true
+	})
+	instance := func(line int, what, decision string) Instance {
+		other := duplicateInstance()
+		other.Added.Line, other.What, other.Decision = line, what, decision
+		return other
+	}
+	f.record(Attempt{
+		Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: outcomeStructured, PR: 70,
+		Instances: []Instance{
+			in,
+			instance(4, "Keep display separate", decisionLeave),
+			instance(5, "Share the large duplicate", decisionIssue),
+			instance(6, "Join the removed duplicate", decisionConsolidate),
+		},
+	}, implemented(head, 0))
+	f.seedReview(Review{
+		Head: head, Verdict: outcomeChanges,
+		Findings: []Finding{blockingAt("b.go", 3, groundRegression, 0)},
+	})
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act := derive(o, f.s.config().Limits)
+	if act.kind != actImplement || act.fix == nil {
+		t.Fatalf("next action = %+v, want a blocking fix round", act)
+	}
+	if err := f.s.implementJob(ctx, o, act); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 1 {
+		t.Fatalf("got %d launches, want one fix round", len(h.specs))
+	}
+	spec := h.specs[0]
+	_, optional, ok := strings.Cut(spec.Brief, "## Optional consolidations")
+	if !ok {
+		t.Fatalf("fix brief lacks the optional section:\n%s", spec.Brief)
+	}
+	for _, want := range []string{"do not block", "only exception", `- "b.go"`, `- "c.txt"`, id, shortSHA(earlier), in.What} {
+		if !strings.Contains(optional, want) {
+			t.Errorf("optional section lacks %q:\n%s", want, optional)
+		}
+	}
+	for _, unwanted := range []string{"Keep display separate", "Share the large duplicate", "Join the removed duplicate", `- "a.go"`} {
+		if strings.Contains(optional, unwanted) {
+			t.Errorf("optional section includes %q:\n%s", unwanted, optional)
+		}
+	}
+	var schema struct {
+		Required   []string
+		Properties map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(spec.ResultSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(schema.Required, "consolidated") || !strings.Contains(string(schema.Properties["consolidated"]), `"items":{"type":"string"}`) {
+		t.Errorf("launch schema lacks the required array of strings: %s", spec.ResultSchema)
+	}
+	a := f.lastAttempt(config.RoleImplementer)
+	if a.Outcome != outcomeDone || a.Head == head || !slices.Equal(a.Consolidated, []string{id}) {
+		t.Fatalf("implementer = %+v, want the checked delivery with %s recorded", a, id)
+	}
+}
+
+// Only successful reports in scope settle earlier decisions, and a later
+// successful fix with nothing to report must not erase a previous report.
+func TestReportedConsolidationsAffectFilingAtMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		failed, later, stale bool
+	}{
+		{name: "reports accumulate"},
+		{name: "later judgment supersedes the report", later: true},
+		{name: "failed report settles nothing", failed: true},
+		{name: "report from another plan settles nothing", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t)
+			f.repo.commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
+			const branch = "kindling/issue-7"
+			const aLine = "// Duplicate name resolver"
+			const bLine = "// Duplicate display formatter"
+			const retained = "package fixture\n\n" + aLine + "\n" + bLine + "\n"
+			judged := f.repo.commit(branch, map[string]string{"b.go": retained}, "judged head")
+			fixed := f.repo.commit(branch, map[string]string{"b.go": retained + "// First fix\n"}, "first fix")
+			head := f.repo.commit(branch, map[string]string{"b.go": retained + "// First fix\n// Second fix\n"}, "second fix")
+			a, b := duplicateInstance(), duplicateInstance()
+			b.Added.Line, b.What = 4, "Share the formatter"
+			first := implemented(fixed, 0)
+			first.Consolidated = []string{architectureDraft("b.go\x00"+aLine, judged, a).Key, "architecture-unknown"}
+			if tc.failed {
+				first.Outcome = outcomeFailed
+			}
+			if tc.stale {
+				first.PlanStarted = planStarted
+			}
+			second := implemented(head, 0)
+			second.Consolidated = []string{}
+			attempts := []Attempt{{
+				Role: config.RoleArchitecture, Head: judged, Outcome: outcomeStructured, PR: 70,
+				Instances: []Instance{a, b}, JudgedLines: []string{aLine, bLine},
+			}, first, second}
+			want := []string{b.What}
+			if tc.later {
+				attempts = append(attempts, Attempt{
+					Role: config.RoleArchitecture, Head: head, Outcome: outcomeStructured, PR: 70,
+					Instances: []Instance{a}, JudgedLines: []string{aLine},
+				})
+			}
+			if tc.failed || tc.later || tc.stale {
+				want = append(want, a.What)
+			}
+			f.record(attempts...)
+			f.edit(func(st *ghState) {
+				st.PR = openPR(head, true)
+				st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
+			})
+			f.must()
+			f.must()
+			var got []string
+			for _, issue := range f.created() {
+				got = append(got, issue.Title)
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) || f.writes("POST issues") != len(want) || f.state().Issue.State != "closed" {
+				t.Fatalf("filed %q, want %q once and the source issue closed", got, want)
+			}
+		})
 	}
 }
 

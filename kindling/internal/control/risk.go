@@ -162,49 +162,17 @@ const lowRiskField = "low_risk"
 // kindling's own field, so splitLowRisk removes it before the template
 // validates the result.
 func withLowRisk(schema json.RawMessage) (json.RawMessage, error) {
-	var object, properties map[string]json.RawMessage
-	var required []string
-	for _, part := range []struct {
-		raw func() json.RawMessage
-		dst any
-	}{
-		{func() json.RawMessage { return schema }, &object},
-		{func() json.RawMessage { return object["properties"] }, &properties},
-		{func() json.RawMessage { return object["required"] }, &required},
-	} {
-		if err := json.Unmarshal(part.raw(), part.dst); err != nil {
-			return nil, fmt.Errorf("reviewer schema: %w", err)
-		}
+	extended, err := addRequiredProperty(schema, lowRiskField, json.RawMessage(`{"type":["string","null"],"description":"Why the change is low risk, to hand it to the ordinary reviewer without reviewing it; otherwise null."}`))
+	if err != nil {
+		return nil, fmt.Errorf("reviewer schema: %w", err)
 	}
-	properties[lowRiskField] = json.RawMessage(`{"type":["string","null"],"description":"Why the change is low risk, to hand it to the ordinary reviewer without reviewing it; otherwise null."}`)
-	var err error
-	if object["properties"], err = json.Marshal(properties); err != nil {
-		return nil, err
-	}
-	if object["required"], err = json.Marshal(append(required, lowRiskField)); err != nil {
-		return nil, err
-	}
-	return json.Marshal(object)
+	return extended, nil
 }
 
 // splitLowRisk takes the hand-back reason out of a result and returns the rest
 // for the template. An absent field reads as null.
 func splitLowRisk(raw json.RawMessage) (rest json.RawMessage, reason string, problems []string) {
-	var result map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, "", []string{"$: " + err.Error()}
-	}
-	if field, ok := result[lowRiskField]; ok {
-		var text *string
-		if err := json.Unmarshal(field, &text); err != nil {
-			return nil, "", []string{lowRiskField + ": " + err.Error()}
-		}
-		reason = strings.TrimSpace(deref(text))
-		delete(result, lowRiskField)
-	}
-	rest, err := json.Marshal(result)
-	if err != nil {
-		return nil, "", []string{"$: " + err.Error()}
-	}
-	return rest, reason, nil
+	var reasonText *string
+	rest, problems = splitProperty(raw, lowRiskField, &reasonText)
+	return rest, strings.TrimSpace(deref(reasonText)), problems
 }
