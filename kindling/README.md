@@ -491,6 +491,7 @@ precedence over documentation, then code. The repeated-edit floor counts
 distinct code and test paths together. The defaults also configure the
 default-branch window measures.
 Kindling checks author decision groups against the checked head and judges them alongside repeated edits.
+It rechecks author decisions at the merge commit before filing a correction.
 
 | Setting | Default | Meaning |
 | --- | ---: | --- |

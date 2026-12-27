@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // attemptDrafts holds the drafts of one author attempt, identified by Started.
@@ -291,12 +292,21 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 		return err
 	}
 
-	// Record the surviving cohort for comparison, and bind spread answers
+	// Record the squash evidence for the window, and bind spread answers
 	// covered by existing work or duplicate drafts to their standing issues.
-	// Assignment by source and key makes the recording safe to repeat.
+	// Assignment by PR and correction key makes the recording safe to repeat.
 	var spreadCoverage []string
-	if len(o.spreadBindings) > 0 {
+	if o.spreadMerged != nil {
 		if err := s.store.edit(n, func(doc *issueDocument) {
+			if doc.SpreadMerges == nil {
+				doc.SpreadMerges = map[int]spreadMerge{}
+			}
+			merged := *o.spreadMerged
+			merged.Cohorts = doc.SpreadMerges[o.pr.Number].Cohorts
+			if len(o.spreadBindings) == 0 {
+				doc.SpreadMerges[o.pr.Number] = merged
+				return
+			}
 			if doc.Filed == nil {
 				doc.Filed = map[int]map[string]int{}
 			}
@@ -321,11 +331,16 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 				if issue > 0 {
 					doc.Filed[source][binding.Key] = issue
 					doc.SpreadPaths[source][binding.Key] = binding.Paths
+					if merged.Cohorts == nil {
+						merged.Cohorts = map[string][]spread.HeadIdentity{}
+					}
+					merged.Cohorts[binding.Key] = binding.Cohort
 					if covered {
-						spreadCoverage = append(spreadCoverage, fmt.Sprintf("- Repeated-edit correction %s is covered by #%d.", binding.Key, issue))
+						spreadCoverage = append(spreadCoverage, fmt.Sprintf("- Spread correction %s is covered by #%d.", binding.Key, issue))
 					}
 				}
 			}
+			doc.SpreadMerges[o.pr.Number] = merged
 		}); err != nil {
 			return err
 		}
@@ -359,7 +374,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 		fmt.Fprintf(&b, "\n%s", coverage)
 	}
 	for _, unfiled := range o.spreadUnfiled {
-		fmt.Fprintf(&b, "\n- Repeated-edit correction unfiled (%s).", unfiled)
+		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
 	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
 		return err

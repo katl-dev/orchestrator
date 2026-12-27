@@ -23,6 +23,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func legacyMarker(kind, payload string) string {
@@ -269,7 +271,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 
 // Rejects a format bump that strands older stores or rewrites their documents.
 func TestStoreUpgradesOlderFormats(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4, 5, 6} {
+	for old := 1; old < storeVersion; old++ {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			testStoreUpgrade(t, old)
 		})
@@ -287,8 +289,10 @@ func olderTestStore(t *testing.T, old int) (*issueStore, string) {
 	if _, err := s.db.Exec("INSERT INTO issues (number, document) VALUES (7, ?)", document); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("DROP TABLE filings; DROP TABLE joined_epics"); err != nil {
-		t.Fatal(err)
+	if old < 6 {
+		if _, err := s.db.Exec("DROP TABLE filings; DROP TABLE joined_epics"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
 		t.Fatal(err)
@@ -324,7 +328,7 @@ func testStoreUpgrade(t *testing.T, old int) {
 
 // Checking ownership only after committing the upgrade strands the old store.
 func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
-	for _, old := range []int{1, 2, 3, 4, 5, 6} {
+	for old := 1; old < storeVersion; old++ {
 		t.Run(fmt.Sprint(old), func(t *testing.T) {
 			s, document := olderTestStore(t, old)
 			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)
@@ -773,6 +777,15 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			Duplicates:  []display{published(111)},
 			Filed:       map[int]map[string]int{70: {followUp.Key: 41, "spread-lease": 42}},
 			SpreadPaths: map[int]map[string][]string{70: {"spread-lease": {"kindling/lease.go", "kindling/new.go", "kindling/store.go", "kindling/main.go"}}},
+			SpreadMerges: map[int]spreadMerge{70: {
+				Revision: "squash",
+				Decisions: []spread.CheckedDecision{
+					{Decision: "Register the lease", Sites: []spread.CheckedSite{
+						{DecisionSite: roles.DecisionSite{Path: "kindling/lease.go", Line: 5}, Digest: "digest"},
+					}},
+				},
+				Cohorts: map[string][]spread.HeadIdentity{"spread-lease": {{ID: "lease", Kind: spread.RepeatedEdit}}},
+			}},
 		},
 		{
 			Running:       []Attempt{attemptRow(config.RoleDesigner, withProfile("one/a/low"), withStarted(start.Add(time.Minute)))},

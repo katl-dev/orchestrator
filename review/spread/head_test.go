@@ -175,6 +175,64 @@ func TestCheckedDecisionHeadRewrites(t *testing.T) {
 	}
 }
 
+// A main-side rename and insertion change both coordinates in the squash.
+// Rechecking the old path or line would retire an otherwise complete group.
+func TestSurvivingDecisionAtSquash(t *testing.T) {
+	write, _, commit, git := movementRepo(t)
+	gitDir, err := git("rev-parse", "--absolute-git-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workTree := "--work-tree=" + filepath.Dir(strings.TrimSpace(string(gitDir)))
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := git(append([]string{workTree}, args...)...); err != nil {
+			t.Fatalf("git %q: %v", args, err)
+		}
+	}
+	paths := []string{"a.go", "b.go", "c.go"}
+	var group roles.DecisionGroup
+	group.Decision = "Register the role in all callers"
+	for _, path := range paths {
+		write(path, path+"\nheader\nkeep one\nkeep two\nkeep three\nfooter\n")
+		group.Sites = append(group.Sites, roles.DecisionSite{Path: path, Line: 6})
+	}
+	base := commit()
+	run("checkout", "-b", "delivery")
+	for _, path := range paths {
+		write(path, path+"\nheader\nkeep one\nkeep two\nkeep three\naddRole()\nfooter\n")
+	}
+	head := commit()
+	account := CaptureAuthorAccount([]roles.DecisionGroup{group}, func(roles.DecisionSite) string { return "addRole()" })
+	account.Revision = head
+	previous, err := MeasureHead(git, base, head, testClass, Defaults(), account)
+	if err != nil || len(previous.Candidates) != 1 {
+		t.Fatalf("PR measurement = %+v, %v", previous, err)
+	}
+	run("checkout", "-b", "base-rename", base)
+	run("mv", "a.go", "renamed.go")
+	write("renamed.go", "inserted line\na.go\nheader\nkeep one\nkeep two\nkeep three\nfooter\n")
+	parent := commit()
+	run("merge", "--squash", "delivery")
+	squash := commit()
+	priorID := previous.Candidates[0].ID
+	current, err := SurvivingHead(git, parent, squash, testClass, Defaults(),
+		map[string]bool{priorID: true}, DecisionAccount{Revision: head, Groups: previous.Decisions})
+	if err != nil || len(current.Candidates) != 1 || len(current.Discarded) != 0 {
+		t.Fatalf("squash measurement = %+v, %v", current, err)
+	}
+	id := current.Candidates[0].ID
+	if id == priorID || MatchDecisions(previous, current)[priorID] != id {
+		t.Fatalf("did not match author identity %s to %s after the rename", priorID, id)
+	}
+	want := []roles.DecisionSite{{Path: "b.go", Line: 6}, {Path: "c.go", Line: 6}, {Path: "renamed.go", Line: 7}}
+	for i, site := range current.Decisions[0].Sites {
+		if site.DecisionSite != want[i] {
+			t.Fatalf("squash site = %+v, want %+v", site, want[i])
+		}
+	}
+}
+
 // An unrenderable path must not hide shorter paths. A candidate with fewer
 // than two renderable paths is omitted without losing its complete identity.
 func TestDecisionEvidenceSkipsOversizedPaths(t *testing.T) {
