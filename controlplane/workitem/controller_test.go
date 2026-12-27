@@ -866,6 +866,37 @@ func TestWorkItemRecordsHistoricalPlan(t *testing.T) {
 	f.grant(implementer, 2)
 }
 
+// A historical plan can omit workflow even though it is active for a plan.
+func TestWorkItemRecordsPlanWithoutWorkflow(t *testing.T) {
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(planResult), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, property := range []string{"need", "workflow"} {
+		if _, ok := result[property]; !ok {
+			t.Fatalf("plan fixture is missing %q", property)
+		}
+		delete(result, property)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := setup(t)
+	f.pass()
+	grant := f.grant(planner, 1)
+	f.uploadPlan(grant, planText)
+	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(t, string(body))})
+	f.pass()
+	f.deliveryState(grant.ID, measures.StateSettled, measures.OutcomeDone)
+	f.pass()
+	_, item := f.phase(ToImplement)
+	if len(item.Plans) != 1 || item.Plans[0].Text != planText {
+		t.Fatalf("stored plans = %+v, want one with text %q", item.Plans, planText)
+	}
+	f.grant(implementer, 2)
+}
+
 // A planner report with duplicate risk properties must settle as one failure
 // even when the last value and the uploaded plan are valid.
 func TestWorkItemRejectsDuplicatePlannerRisk(t *testing.T) {

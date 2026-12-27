@@ -645,8 +645,8 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 		case investigator:
 			// Grooming reads the kept result, so validate it under the
 			// grant's snapshot even when no push published a report.
-			// Stored results may omit conditional properties added since
-			// they were written when those properties are inactive.
+			// Stored results may omit inactive or optional properties
+			// added since they were written.
 			var template *roles.Template
 			template, err = roles.Load(investigator)
 			if err == nil {

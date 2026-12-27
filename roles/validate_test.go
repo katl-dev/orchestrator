@@ -239,31 +239,35 @@ func TestPlannerJourneyOnly(t *testing.T) {
 	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"journey":null`, `"journey":`+fullJourney, 1)), Context{}), "journey")
 }
 
-// Fresh validation requires inactive fields. Stored validation permits their
-// omission regardless of the grant context and still requires active fields.
+// Stored validation permits missing inactive and optional fields, while
+// preserving the non-null requirements of each status.
 func TestValidateMissingInactive(t *testing.T) {
 	template := loadRole(t, "planner")
 	const stopped = `{"status":"stopped","steps":null,"risk":null,"workflow":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
+	const missingWorkflow = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"journey":null}`
 	assertProblems(t, template.Validate([]byte(stopped), Context{}), "journey")
+	assertProblems(t, template.Validate([]byte(missingWorkflow), Context{}), "workflow")
 	assertProblems(t, template.ValidateStored([]byte(stopped)))
-	c := Context{RequestKind: "plan"}
 	for _, tc := range []struct {
-		name, body string
-		problem    string
+		name, request, body string
+		path, message       string
 	}{
-		{"historical stop", stopped, ""},
-		{"missing need", `{"status":"stopped","steps":null,"risk":null,"workflow":null,"journey":null}`, "need"},
-		{"missing steps", `{"status":"plan","risk":[],"need":null,"workflow":null,"journey":null}`, "steps"},
-		{"missing journey", `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"workflow":null}`, "journey"},
+		{"historical stop", "plan", stopped, "", ""},
+		{"missing need", "plan", `{"status":"stopped","steps":null,"risk":null,"workflow":null,"journey":null}`, "need", "required property is missing"},
+		{"missing steps", "plan", `{"status":"plan","risk":[],"need":null,"workflow":null,"journey":null}`, "steps", "required property is missing"},
+		{"plan without journey", "plan", `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"workflow":null}`, "", ""},
+		{"plan without workflow", "plan", missingWorkflow, "", ""},
+		{"workflow response without workflow", "workflow", `{"status":"workflow","steps":null,"risk":null,"need":null,"journey":null}`, "workflow", "must be non-null for status workflow"},
+		{"journey response without journey", "journey", `{"status":"journey","steps":null,"risk":null,"need":null,"workflow":null}`, "journey", "must be non-null for status journey"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := template.ValidateStoredUnder([]byte(tc.body), c)
-			if tc.problem == "" {
+			err := template.ValidateStoredUnder([]byte(tc.body), Context{RequestKind: tc.request})
+			if tc.path == "" {
 				assertProblems(t, err)
 				return
 			}
-			assertProblems(t, err, tc.problem)
-			if err.Error() != tc.problem+": required property is missing" {
+			assertProblems(t, err, tc.path)
+			if err.Error() != tc.path+": "+tc.message {
 				t.Errorf("unexpected missing property error: %v", err)
 			}
 		})
@@ -575,6 +579,9 @@ func TestValidateReviewer(t *testing.T) {
 			assertProblems(t, role.Validate([]byte(tc.result), tc.ctx), tc.paths...)
 		})
 	}
+	missingEdit := reviewResult(strings.Replace(cosmetic, `"edit":null,`, "", 1))
+	assertProblems(t, role.ValidateStored([]byte(missingEdit)), "findings[0].edit")
+	assertProblems(t, role.ValidateStoredUnder([]byte(missingEdit), optionalEdit))
 }
 
 // Validate both the quote and each replacement through the type, even if no
