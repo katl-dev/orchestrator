@@ -524,7 +524,7 @@ func remainderAction(o observed, act action, completion *Attempt, limits config.
 	if part.State == "open" {
 		return action{kind: actWait, reason: fmt.Sprintf("waiting for ceiling split part #%d", part.Number)}
 	}
-	if part.State != "closed" || part.StateReason != "completed" {
+	if !splitPartDelivered(part) {
 		return ceilingHold(o, fmt.Sprintf("Ceiling split part #%d is missing or did not close completed.", completion.Replan.SplitPart))
 	}
 	if o.replan == nil || !o.replan.Started.Equal(completion.Replan.TriageStarted) ||
