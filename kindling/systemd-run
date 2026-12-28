@@ -3,6 +3,10 @@
 # outlives the terminal and logs to the journal. Arguments after the script's
 # name go to `kindling run`.
 #
+# It starts the build kindling last switched to, so a reboot does not undo
+# updates. After installing a build by hand, pass --installed as the first
+# argument to start that one instead.
+#
 # The service takes PATH from the caller to find git, nix, bwrap and coreutils.
 # A PATH entry below the home folder does not exist inside it.
 #
@@ -30,6 +34,12 @@ if [[ $state != inactive && $state != failed ]]; then
 	exit 1
 fi
 
+installed=
+if [[ ${1-} == --installed ]]; then
+	installed=1
+	shift
+fi
+
 cd "$(dirname "$0")/.."
 
 config=$(realpath -s "${KINDLING_CONFIG:-kindling/kindling.toml}")
@@ -37,15 +47,28 @@ config=$(realpath -s "${KINDLING_CONFIG:-kindling/kindling.toml}")
 kindling=$(readlink -f "$(command -v kindling)")
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/kindling"
 
+# The state directory, which holds the link to the last build, is one of the mounts.
+start=
 mounts=$("$kindling" mounts -config "$config")
+if [[ -z $installed ]]; then
+	while IFS= read -r mount; do
+		current="${mount#*=}/update/current/bin/kindling"
+		[[ $mount == BindPaths=* && -x $current ]] && start=$current
+	done <<<"$mounts"
+fi
+if [[ -z $start ]]; then
+	start=$("$kindling" pin -config "$config")
+fi
+echo "starting $(readlink -f "$start")" >&2
+
+# The build that starts may need other mounts than the installed one.
+mounts=$("$start" mounts -config "$config")
 properties=()
 while IFS= read -r mount; do
 	# The state directory does not exist before the first run.
 	[[ $mount == BindPaths=* ]] && mkdir -p -- "${mount#*=}"
 	properties+=("--property=$mount")
 done <<<"$mounts"
-
-start=$("$kindling" pin -config "$config")
 
 exec systemd-run --user --unit=kindling --description=kindling \
 	--working-directory=/ \
