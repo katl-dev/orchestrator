@@ -448,9 +448,12 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 				return err
 			}
 		}
-		if last.Purpose == purposeCeilingTriage {
-			// A repeated drop finds no kept work. The new scope must start
-			// from the default branch, including after an interrupted split.
+		if last.Purpose == purposeCeilingTriage || t.Action == triageRedo || t.Action == triageSplit || t.PRDisposition == prClose {
+			// The next author must not start with work from a failed approach,
+			// a scope that was split or a closed pull request. A change that
+			// closes no pull request revises a plan that mostly holds, so its
+			// work stays. This precedes the completion row, and a repeated
+			// drop finds no kept work.
 			if err := s.ws.drop(ctx, n); err != nil {
 				return err
 			}

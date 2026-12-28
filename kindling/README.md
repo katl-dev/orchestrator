@@ -1160,6 +1160,9 @@ When a pull request is open, triage chooses whether to keep it for delivery
 under the replacement plan or close it with a reason and delete its branch.
 A kept pull request gets a full review after delivery, even when the head
 is unchanged.
+A `redo`, a `split` or a closed pull request also drops the work kept from
+earlier attempts, as does any replan at the issue's cost ceiling. Any other
+`change` leaves it for the next author.
 
 The plan an unplanned issue gets before triage is recorded as a replan that
 kindling decided itself, and counts as one: it adds one planner attempt and one
@@ -1389,7 +1392,8 @@ not close:
   grooming refusal starts another investigation. A filed spike joins the
   selection when it blocks selected work.
 - The kept ref `refs/kindling/kept/issue-<n>` lives only in this machine's
-  mirror. Kindling drops it after a push.
+  mirror. Kindling drops the work once the push that carried it is settled as
+  landed, even if the push reported an error. A push that did not land keeps it.
 - One build cache is shared by every issue, so an attempt or a check on one
   issue can write what another issue's check reads.
 - Prices for Codex models in the example configuration are placeholders.
