@@ -87,7 +87,7 @@ type AcceptanceItem struct {
 }
 
 // AcceptanceItems supplies the one-based item numbers and normalized text
-// that a replacement account must use.
+// that split and replacement accounts must use.
 func AcceptanceItems(body, requiredSection string) []AcceptanceItem {
 	criteria := readSection(body, requiredSection).criteria
 	items := make([]AcceptanceItem, 0, len(criteria))
@@ -139,6 +139,150 @@ type ReplacementAccount struct {
 type ReplacementLink struct {
 	PartKey        string
 	PredecessorKey string
+}
+
+// SplitDependant is an open direct dependant of the source. A predecessor
+// obligation to a later part is a whole-delivery wait.
+type SplitDependant struct {
+	Number                int
+	RequiresWholeDelivery bool
+}
+
+type FirstOnlyDependant struct {
+	Number int
+	Reason string
+}
+
+type IssueSplitAccount struct {
+	ReplacementAccount
+	FirstOnly []FirstOnlyDependant
+}
+
+type SplitTransfer struct {
+	Dependant int
+	PartKey   string
+}
+
+type IssueSplitPlan struct {
+	Links []ReplacementLink
+	// Transfers cover the supplied dependants. Newly observed dependants
+	// wait for the last part.
+	Transfers []SplitTransfer
+}
+
+// ValidateIssueSplit checks a two-task account with the same coverage and
+// finding requirements as a reviewed replacement. A source without checked
+// blockers has no finding assignments. The caller supplies all open direct
+// dependants, including any recorded whole-delivery waits.
+func ValidateIssueSplit(source, requiredSection string, filingCap int, current []ScopeFinding, dependants []SplitDependant, account IssueSplitAccount) (IssueSplitPlan, error) {
+	if len(account.Parts) != 2 {
+		return IssueSplitPlan{}, fmt.Errorf("a split requires exactly two planned tasks")
+	}
+	links, err := ValidateReplacement(source, requiredSection, filingCap, current, account.ReplacementAccount)
+	if err != nil {
+		return IssueSplitPlan{}, err
+	}
+
+	open := make(map[int]bool, len(dependants))
+	for _, dependant := range dependants {
+		if _, exists := open[dependant.Number]; exists || dependant.Number <= 0 {
+			return IssueSplitPlan{}, fmt.Errorf("invalid or repeated open direct dependant #%d", dependant.Number)
+		}
+		open[dependant.Number] = dependant.RequiresWholeDelivery
+	}
+	firstOnly := make(map[int]bool, len(account.FirstOnly))
+	for _, dependant := range account.FirstOnly {
+		whole, exists := open[dependant.Number]
+		if !exists || firstOnly[dependant.Number] {
+			return IssueSplitPlan{}, fmt.Errorf("first-only dependant #%d must be a distinct open direct dependant", dependant.Number)
+		}
+		if whole {
+			return IssueSplitPlan{}, fmt.Errorf("dependant #%d must wait for the whole delivery", dependant.Number)
+		}
+		if _, err := field.NewProse(dependant.Reason, field.ProseCap); err != nil || strings.TrimSpace(dependant.Reason) == "" {
+			return IssueSplitPlan{}, fmt.Errorf("first-only dependant #%d needs a valid reason", dependant.Number)
+		}
+		firstOnly[dependant.Number] = true
+	}
+
+	transfers := make([]SplitTransfer, 0, len(dependants))
+	for _, dependant := range dependants {
+		key := account.Parts[1].Key
+		if firstOnly[dependant.Number] {
+			key = account.Parts[0].Key
+		}
+		transfers = append(transfers, SplitTransfer{Dependant: dependant.Number, PartKey: key})
+	}
+	return IssueSplitPlan{Links: links, Transfers: transfers}, nil
+}
+
+const (
+	MaxFilingGeneration = 2
+	MaxSplitDepth       = 2
+	MaxFinalLinks       = 4
+)
+
+type FilingAction int
+
+const (
+	FileOther FilingAction = iota
+	FilePrerequisite
+	FileObsoleteClosureDraft
+	FileSplitPart
+	FileReviewedReplacementPart
+)
+
+// FilingOrigin holds the bounds inherited by a filed issue. Readers translate
+// legacy terminal markers to MaxSplitDepth. Other origins with no recorded
+// depth start at zero.
+type FilingOrigin struct {
+	Generation int
+	SplitDepth int
+}
+
+// DivisionAllowance is the allowance at grant, before accounting for the
+// attempt itself. Applying a recorded decision uses that same allowance.
+type DivisionAllowance struct {
+	OrdinarySlotsRemaining int
+	FinalLinksUsed         int
+}
+
+// DeriveFilingOrigin checks the chain and division bounds and returns the
+// origin for each issue filed by action. Controllers check evidence and
+// record grants separately. Both children of a split use the returned origin.
+func DeriveFilingOrigin(action FilingAction, source FilingOrigin, allowance DivisionAllowance) (FilingOrigin, error) {
+	if action == FileOther {
+		return FilingOrigin{}, nil
+	}
+	if source.Generation < 0 || source.Generation > MaxFilingGeneration {
+		return FilingOrigin{}, fmt.Errorf("invalid filing generation %d", source.Generation)
+	}
+	switch action {
+	case FilePrerequisite, FileObsoleteClosureDraft:
+		if source.Generation == MaxFilingGeneration {
+			return FilingOrigin{}, fmt.Errorf("filing generation %d has reached its limit", source.Generation)
+		}
+		return FilingOrigin{Generation: source.Generation + 1}, nil
+	case FileSplitPart, FileReviewedReplacementPart:
+		if source.SplitDepth < 0 || source.SplitDepth >= MaxSplitDepth {
+			return FilingOrigin{}, fmt.Errorf("split depth %d does not permit division", source.SplitDepth)
+		}
+		if allowance.OrdinarySlotsRemaining <= 0 {
+			return FilingOrigin{}, fmt.Errorf("no ordinary triage slot remains for division")
+		}
+		if allowance.FinalLinksUsed >= MaxFinalLinks {
+			return FilingOrigin{}, fmt.Errorf("final link allowance of %d is exhausted", MaxFinalLinks)
+		}
+		if action == FileSplitPart {
+			return FilingOrigin{Generation: source.Generation, SplitDepth: source.SplitDepth + 1}, nil
+		}
+		if source.Generation == MaxFilingGeneration {
+			return FilingOrigin{Generation: source.Generation, SplitDepth: MaxSplitDepth}, nil
+		}
+		return FilingOrigin{Generation: source.Generation + 1}, nil
+	default:
+		return FilingOrigin{}, fmt.Errorf("unknown filing action %d", action)
+	}
 }
 
 // ValidateReplacement checks an ordered replacement account against the
