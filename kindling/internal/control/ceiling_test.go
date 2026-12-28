@@ -1374,6 +1374,44 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 	}
 }
 
+// Reject dropping the installed fix or replacing the resolver's requested
+// maintainer action with the generic recovery instructions.
+func TestCeilingRecoveryResolverMaintainerHold(t *testing.T) {
+	need := Need{
+		Kind: needMaintainer, Category: "access",
+		Summary: "Grant access to the migration record",
+		What:    "The conflicting edits refer to a restricted migration record.",
+		Why:     "Only the maintainer can grant access to the record.",
+		Do:      "Grant the resolver read access to the migration record.",
+	}
+	stopped := marshal(t, implementerResult{Status: outcomeStopped, Need: need})
+	f, h, _, _ := ceilingRebaseFixture(t, config.RoleImplementer, "legacy", []string{stopped})
+	conflictCeilingBase(f)
+	f.replanStep(actRebase)
+	f.replanStep(actEscalate)
+
+	assertHeld(t, f)
+	statements := f.statements()
+	if len(statements) != 1 {
+		t.Fatalf("statements = %q, want one hold", statements)
+	}
+	briefHas(t, statements[0], []string{
+		need.Summary, need.What + "\n\nThe running build contains the diagnosed fix from #41.", need.Why, need.Do,
+		"remove the `kindling/action-needed` label from this issue and from #70.",
+	}, []string{"Check what stopped recovery"})
+	if st := f.document().Ledger.last().Statement; st == nil || st.Cause != causeNeed || st.Category != need.Category {
+		t.Errorf("held for %+v, want cause %q and category %q", st, causeNeed, need.Category)
+	}
+	if resolver := f.lastAttempt(config.RoleResolver); len(h.specs) != 1 || resolver.Outcome != outcomeStopped {
+		t.Errorf("got %d launches and resolver outcome %q, want only the stopped resolver", len(h.specs), resolver.Outcome)
+	}
+	for _, a := range f.ledger() {
+		if a.Purpose == purposeCeilingRecovery {
+			t.Errorf("unexpected replacement grant for %s", a.Role)
+		}
+	}
+}
+
 // Reject treating a failed fixer as an unexplained step once its rebase
 // has been delivered and CI asks the author to repair it.
 func TestCeilingRecoveryFailedRepairHoldsForReviewer(t *testing.T) {
@@ -1522,6 +1560,51 @@ func TestCeilingActionOwnsPath(t *testing.T) {
 	act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: causeBudget}}
 	if got := ceilingAction(o, act, spendLimits()); got.kind != actDiagnose {
 		t.Errorf("ceilingAction for %q = %+v, want diagnosis", causeBudget, got)
+	}
+}
+
+// Reject claiming an unverified fix is installed, annotating another hold
+// cause, or changing the supplied maintainer need in place.
+func TestCeilingActionMaintainerNeed(t *testing.T) {
+	ledger := Ledger{Attempts: []Attempt{{
+		Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{41},
+		CeilingDiagnosis: &ceilingDiagnosis{Role: config.RoleImplementer},
+	}}}
+	for _, tc := range []struct {
+		name     string
+		cause    string
+		observed observed
+		annotate bool
+	}{
+		{name: "verified", cause: causeNeed, annotate: true},
+		{name: "verification failed", cause: causeNeed, observed: observed{recoveryProblem: errRecoveryInstallation}},
+		{name: "waiting for build", cause: causeNeed, observed: observed{needsBuild: &rebuildNeed{blocker: 41}}},
+		{name: "blocker open", cause: causeNeed, observed: observed{blockedBy: []int{41}}},
+		{name: "parent hold", cause: causeParent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := tc.observed
+			o.issue, o.ledger = openIssue(), ledger
+			original := Statement{
+				Summary: "Grant access", Blocks: "The migration record is restricted.",
+				Why: "The maintainer owns the record.", Do: "Grant read access to the record.",
+				Category: "access", Cause: tc.cause, Raised: time.Unix(1, 0), URL: "https://example.com/hold",
+			}
+			input, want := original, original
+			act := action{kind: actEscalate, reason: "original stop", statement: &input}
+			wantAct := act
+			wantAct.statement = &want
+			if tc.annotate {
+				want.Blocks += "\n\nThe running build contains the diagnosed fix from #41."
+			}
+			got := ceilingAction(o, act, spendLimits())
+			if !reflect.DeepEqual(got, wantAct) {
+				t.Errorf("action = %+v with statement %+v, want %+v with statement %+v", got, got.statement, wantAct, want)
+			}
+			if input != original {
+				t.Errorf("input statement changed to %+v, want %+v", input, original)
+			}
+		})
 	}
 }
 

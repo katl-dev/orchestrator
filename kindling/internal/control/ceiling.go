@@ -156,9 +156,13 @@ func ceilingHold(o observed, reason string) action {
 	return escalation(causeCeiling, reason, reason)
 }
 
+func ceilingInstalledFix(fault *Attempt) string {
+	return fmt.Sprintf("The running build contains the diagnosed fix from %s.", issueRefs(fault.recordedBlockers()))
+}
+
 func ceilingRecoveryHold(o observed, fault *Attempt, reason string) action {
-	blocks := fmt.Sprintf("The running build contains the diagnosed fix from %s. %s Recorded spend $%.2f, ceiling $%.2f, cap $%.2f.",
-		issueRefs(fault.recordedBlockers()), reason, o.spend.total, o.spend.ceiling, o.spend.cap)
+	blocks := fmt.Sprintf("%s %s Recorded spend $%.2f, ceiling $%.2f, cap $%.2f.",
+		ceilingInstalledFix(fault), reason, o.spend.total, o.spend.ceiling, o.spend.cap)
 	hold := escalation(causeCeiling, reason, blocks)
 	hold.statement.Summary = "the diagnosed fault is fixed but recovery stopped"
 	hold.statement.Why = "Recovery covers one replacement of the diagnosed step. This stop is outside that allowance."
@@ -197,6 +201,12 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 	// Existing closure decisions, explicit maintainer needs and a broken
 	// harness have their own paths.
 	if act.kind == actEscalate && (ownsPath(act.statement.Cause) || act.statement.Cause == causeHarness) {
+		// An open blocker skips build verification, leaving both results nil.
+		if act.statement.Cause == causeNeed && fault != nil && o.recoveryProblem == nil && o.needsBuild == nil && len(o.blockedBy) == 0 {
+			st := *act.statement
+			st.Blocks += "\n\n" + ceilingInstalledFix(fault)
+			act.statement = &st
+		}
 		return act
 	}
 	if o.pr != nil && o.mergeQueue.Queued && act.kind != actRelease && act.kind != actRecordHold {
