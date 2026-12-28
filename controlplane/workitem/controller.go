@@ -566,10 +566,18 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
 		}
 	}()
+	if slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool {
+		return run.State == journeyPending || run.needsJudge() && run.JudgeGeneration != 0
+	}) {
+		if err := r.recordJourneyRuns(ctx, key, &row, &item, f.Attempts); err != nil {
+			return 0, err
+		}
+	}
 	phase, rule := Compute(f)
 	role := ""
 	attemptBusy := slices.ContainsFunc(f.Attempts, busy)
-	if !attemptBusy {
+	judgeDue := !attemptBusy && item.journeyToJudge(f, phase) != nil
+	if !attemptBusy && !judgeDue {
 		role = nextRole(phase, f)
 	}
 	if phase == WaitBlockers && f.dependencyPendingOnly && !f.SplitBlocked {
@@ -619,11 +627,6 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if err != nil {
 		return 0, err
 	}
-	if slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool { return run.State == journeyPending }) {
-		if err := r.recordJourneyRuns(ctx, key, f.Attempts); err != nil {
-			return 0, err
-		}
-	}
 	if phase == Done || f.PR == nil || f.PR.Closed || f.PR.Merged {
 		if err := r.store.ClearHeadWait(ctx, key); err != nil {
 			return 0, err
@@ -654,7 +657,10 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		return 0, r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}
 	if phase == SettleRemoval {
-		return 0, r.decideRemoval(ctx, key, f.PR, item.Issue, f.Attempts)
+		return 0, r.decideRemoval(ctx, key, item.Issue, f, judgeDue)
+	}
+	if judgeDue {
+		return 0, r.dispatchJourneyJudge(ctx, key, f, phase)
 	}
 	checkPhase := rule == fixRule+1 || rule == fixRule+2
 	runGates := !attemptBusy && checkPhase && checks != nil && len(checks.runnerGates) != 0
@@ -762,6 +768,11 @@ func (r reconciler) settleGateAttempt(ctx context.Context, key controlplane.Key,
 func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key, issue int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
 	if attempt.Role == journeyRunner {
 		return 0, r.settleJourneyRun(ctx, key, attempt)
+	}
+	if judgesJourney(attempt) {
+		// advance records the verdict before acknowledging the attempt.
+		_, err := r.store.SettleApplied(ctx, attempt.ID)
+		return 0, err
 	}
 	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
 		return 0, r.settleRemovalAttempt(ctx, key, issue, f.PR, attempt)

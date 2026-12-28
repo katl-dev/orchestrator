@@ -136,7 +136,7 @@ func Compute(f Facts) (Phase, int) {
 		}
 		return Ready, 4
 	case f.UnackedResult || slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
-		return a.Role != journeyRunner && a.JourneyRequestGeneration == 0 && busy(a)
+		return a.Role != journeyRunner && !judgesJourney(a) && a.JourneyRequestGeneration == 0 && busy(a)
 	}):
 		return AtWork, 5
 	case f.Unanswered:

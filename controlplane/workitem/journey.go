@@ -4,16 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
 
-const journeyRunner = "journey-runner"
+const (
+	journeyRunner     = "journey-runner"
+	journeyRecordFile = "journey-record.json"
+)
 
 type journeyState string
 
@@ -25,16 +33,70 @@ const (
 )
 
 type journeyRun struct {
-	Generation int64            `json:"generation"`
-	PR         int              `json:"pr"`
-	Head       string           `json:"head"`
-	Selection  journeySelection `json:"selection"`
-	State      journeyState     `json:"state"`
+	Generation      int64              `json:"generation"`
+	PR              int                `json:"pr"`
+	Head            string             `json:"head"`
+	Selection       journeySelection   `json:"selection"`
+	State           journeyState       `json:"state"`
+	JudgeGeneration int64              `json:"judge_generation,omitempty"`
+	Judgements      []journeyJudgement `json:"judgements,omitempty"`
+}
+
+type journeyJudgement struct {
+	Surprise int    `json:"surprise"`
+	Answer   string `json:"answer"`
+	Reason   string `json:"reason"`
+	Blocking bool   `json:"blocking"`
+}
+
+type journeyReport struct {
+	Outcomes []struct {
+		Expected string   `json:"expected"`
+		Status   string   `json:"status"`
+		Observed string   `json:"observed"`
+		Calls    []string `json:"calls"`
+	} `json:"outcomes"`
+	Surprises []struct {
+		Call       *string  `json:"call"`
+		Observed   string   `json:"observed"`
+		Expected   string   `json:"expected"`
+		Severity   string   `json:"severity"`
+		Explains   []string `json:"explains"`
+		Repeated   string   `json:"repeated"`
+		Reproduced *string  `json:"reproduced"`
+	} `json:"surprises"`
+	FailedState *string `json:"failed_state"`
 }
 
 func (run journeyRun) matches(attempt controlplane.AttemptRecord) bool {
 	return attempt.Role == journeyRunner && attempt.Generation == run.Generation &&
 		attempt.BriefPR == run.PR && attempt.StartHead == run.Head
+}
+
+func judgesJourney(attempt controlplane.AttemptRecord) bool {
+	return attempt.Role == journeyJudge && attempt.BriefPR != 0
+}
+
+func (run journeyRun) matchesJudge(attempt controlplane.AttemptRecord) bool {
+	return judgesJourney(attempt) && run.JudgeGeneration != 0 &&
+		run.JudgeGeneration == attempt.Generation && run.Head == attempt.StartHead && run.PR == attempt.BriefPR
+}
+
+func (run journeyRun) needsJudge() bool {
+	return run.State == journeyFailed && len(run.Judgements) == 0
+}
+
+func (item itemRecord) journeyToJudge(f Facts, phase Phase) *journeyRun {
+	if f.PR == nil || !f.PR.Merged && (f.PR.Closed || f.IssueClosed) ||
+		f.Hold || f.Unanswered || phase == WaitBlockers {
+		return nil
+	}
+	for i, run := range item.JourneyRuns {
+		if run.needsJudge() && run.PR == f.PR.Number && run.Head == f.PR.Head {
+			return &item.JourneyRuns[i]
+		}
+	}
+	return nil
 }
 
 func (item itemRecord) currentJourney(pr *PRFact) *journeyRun {
@@ -135,30 +197,37 @@ func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item 
 	})
 }
 
-func (r reconciler) recordJourneyRuns(ctx context.Context, key controlplane.Key, attempts []controlplane.AttemptRecord) error {
-	item, row, err := r.journeyItem(ctx, key)
-	if err != nil {
-		return err
-	}
+func (r reconciler) recordJourneyRuns(ctx context.Context, key controlplane.Key, row *controlplane.Resource, item *itemRecord, attempts []controlplane.AttemptRecord) error {
 	changed := false
 	for i := range item.JourneyRuns {
 		run := &item.JourneyRuns[i]
-		if run.State != journeyPending {
-			continue
+		switch {
+		case run.State == journeyPending:
+			index := slices.IndexFunc(attempts, run.matches)
+			if index < 0 || attempts[index].State == measures.StateOpen {
+				continue
+			}
+			state, err := r.journeyResultState(ctx, *run, attempts[index])
+			if err != nil {
+				return err
+			}
+			run.State, changed = state, true
+		case run.needsJudge():
+			index := slices.IndexFunc(attempts, run.matchesJudge)
+			if index < 0 || attempts[index].State == measures.StateOpen {
+				continue
+			}
+			report, _, err := run.runnerReport(attempts)
+			if err != nil {
+				return err
+			}
+			run.recordJudgement(report, attempts[index])
+			changed = true
 		}
-		index := slices.IndexFunc(attempts, run.matches)
-		if index < 0 || attempts[index].State == measures.StateOpen {
-			continue
-		}
-		state, err := r.journeyResultState(ctx, *run, attempts[index])
-		if err != nil {
-			return err
-		}
-		run.State, changed = state, true
 	}
 	if changed {
-		// Once a run leaves pending, later passes only settle its attempt.
-		return r.saveItemProgress(ctx, key, &row, item)
+		// State and judgements make recording safe to repeat before settlement.
+		return r.saveItemProgress(ctx, key, row, *item)
 	}
 	return nil
 }
@@ -182,10 +251,7 @@ func (r reconciler) journeyResultState(ctx context.Context, run journeyRun, atte
 	if err := template.ValidateStoredUnder(attempt.Result, roles.Context{CallKinds: kinds}); err != nil {
 		return journeyError, nil
 	}
-	var report struct {
-		Outcomes  []struct{ Expected, Status string }
-		Surprises []json.RawMessage
-	}
+	var report journeyReport
 	expect := run.Selection.Spec.Expect
 	if err := json.Unmarshal(attempt.Result, &report); err != nil || len(report.Outcomes) != len(expect) {
 		return journeyError, nil
@@ -217,4 +283,194 @@ func (r reconciler) settleJourneyRun(ctx context.Context, key controlplane.Key, 
 		_, err = r.store.SettleApplied(ctx, attempt.ID)
 	}
 	return err
+}
+
+func (run journeyRun) runnerReport(attempts []controlplane.AttemptRecord) (journeyReport, string, error) {
+	var report journeyReport
+	i := slices.IndexFunc(attempts, run.matches)
+	if i < 0 {
+		return report, "", errors.New("journey runner attempt missing")
+	}
+	err := json.Unmarshal(attempts[i].Result, &report)
+	return report, attempts[i].ID, err
+}
+
+func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.Key, f Facts, phase Phase) error {
+	item, row, err := r.journeyItem(ctx, key)
+	if err != nil {
+		return err
+	}
+	run := item.journeyToJudge(f, phase)
+	if run == nil {
+		r.store.Requeue(key)
+		return nil
+	}
+	if r.budget == nil {
+		return nil
+	}
+	// A recorded run does not establish admission for a new attempt.
+	admitted, err := r.prWorkAdmitted(ctx, key, item.Issue, f.PR, run.Head)
+	if err != nil || !admitted {
+		return err
+	}
+	profile, ok := r.budget.Choose(journeyJudge, 0, nil, "")
+	if !ok {
+		return nil
+	}
+	report, runnerID, err := run.runnerReport(f.Attempts)
+	if err != nil {
+		return err
+	}
+	calls, err := r.store.AttemptWorldCalls(ctx, runnerID)
+	if err != nil {
+		return err
+	}
+	ordered, cited := report.journeyCalls(calls)
+	record, limited := journeyFile(ordered, cited)
+	brief, err := run.judgeBrief(report, limited)
+	if err != nil {
+		return err
+	}
+	// The stored generation detects repeats across reconciliation and restart.
+	run.JudgeGeneration = max(run.JudgeGeneration, nextGeneration(f.Attempts))
+	if err := r.saveItemProgress(ctx, key, &row, item); err != nil {
+		return r.removalConflict(key, err)
+	}
+	return r.leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{
+			WorkItem: key.ID, Role: journeyJudge, Charged: []int{item.Issue},
+			StartHead: run.Head, BriefPR: run.PR, BriefPRHead: run.Head,
+			Profile: profile.String(), Rates: r.budget.Rates(profile),
+		},
+		Generation: run.JudgeGeneration, Brief: brief, Slots: map[string]int{"agent": 1},
+		Files: map[string][]byte{journeyRecordFile: record}, P0: f.P0,
+	})
+}
+
+func (run journeyRun) judgeBrief(report journeyReport, limited bool) (string, error) {
+	var brief strings.Builder
+	if err := appendJourneySpec(&brief, run.Selection.Spec); err != nil {
+		return "", err
+	}
+	for i, surprise := range report.Surprises {
+		data, err := json.MarshalIndent(surprise, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&brief, "\n## Surprise %d\n\n%s\n", i+1, field.CodeBlock(string(data)))
+	}
+	outcomes, err := json.MarshalIndent(report.Outcomes, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&brief, "\n## Outcomes\n\n%s\n", field.CodeBlock(string(outcomes)))
+	if report.FailedState != nil {
+		fmt.Fprintf(&brief, "\n## failed_state\n\n%s\n", field.CodeBlock(*report.FailedState))
+	}
+	fmt.Fprintf(&brief, "\nRead the recorded calls at %s/%s. The file contains no standard input or output.\n", sandboxlayout.OutDir, journeyRecordFile)
+	if limited {
+		brief.WriteString("The calls file was limited. Some calls are summarized or omitted.\n")
+	}
+	brief.WriteString("The world was not kept. The hold has expired. Make no world calls.\n")
+	return brief.String(), nil
+}
+
+// journeyCalls groups the citations in a validated runner report before the
+// uncited calls. Outcome references in explains are one-based.
+func (report journeyReport) journeyCalls(calls []apitransport.WorldCall) ([]apitransport.WorldCall, int) {
+	byNumber := make(map[uint64]apitransport.WorldCall, len(calls))
+	for _, call := range calls {
+		byNumber[call.Number] = call
+	}
+	ordered := make([]apitransport.WorldCall, 0, len(calls))
+	add := func(number uint64) {
+		if call, ok := byNumber[number]; ok {
+			ordered = append(ordered, call)
+			delete(byNumber, number)
+		}
+	}
+	cite := func(text string) {
+		number, _ := strconv.ParseUint(text, 10, 64)
+		add(number)
+	}
+	for _, surprise := range report.Surprises {
+		if surprise.Call != nil {
+			cite(*surprise.Call)
+		}
+	}
+	for _, surprise := range report.Surprises {
+		for _, explained := range surprise.Explains {
+			n, _ := strconv.Atoi(explained)
+			for _, number := range report.Outcomes[n-1].Calls {
+				cite(number)
+			}
+		}
+	}
+	for _, outcome := range report.Outcomes {
+		for _, number := range outcome.Calls {
+			cite(number)
+		}
+	}
+	cited := len(ordered)
+	for _, call := range calls {
+		add(call.Number)
+	}
+	return ordered, cited
+}
+
+func journeyFile(calls []apitransport.WorldCall, cited int) ([]byte, bool) {
+	const (
+		limit          = apitransport.MaxLeaseFilesSize / 2
+		summaryReserve = 256
+	)
+	data := []byte{'['}
+	limited := false
+	for i, call := range calls {
+		remaining := limit - len(data) - 2 // comma and closing bracket
+		entry, err := json.Marshal(call)
+		if i < cited {
+			// Reserve space for each later cited call's summary. At most
+			// 20 surprises and 30 outcomes with 20 calls each cite calls.
+			room := remaining - summaryReserve*(cited-i-1)
+			if err != nil || len(entry) > room {
+				limited = true
+				// Allow for the object fields and worst-case JSON escaping.
+				entry, _ = json.Marshal(struct {
+					Number  uint64 `json:"number"`
+					Summary string `json:"truncated_details"`
+				}{call.Number, evidencePrefix(journeyCallLine(call), (min(room, 4*summaryReserve)-64)/6)})
+			}
+		} else if err != nil || len(entry) > remaining {
+			limited = true
+			continue
+		}
+		if len(data) > 1 {
+			data = append(data, ',')
+		}
+		data = append(data, entry...)
+	}
+	return append(data, ']'), limited
+}
+
+func journeyCallLine(call apitransport.WorldCall) string {
+	status, _ := json.Marshal(call.ExitStatus)
+	return fmt.Sprintf("Call %d (%q %q): %q %q, exit %s", call.Number, call.Position, call.Kind, call.Tool, call.Arguments, status)
+}
+
+func (run *journeyRun) recordJudgement(report journeyReport, attempt controlplane.AttemptRecord) {
+	result, valid := decodeJudgement(attempt)
+	valid = valid && len(result.Judgements) == len(report.Surprises)
+	for i, judgement := range result.Judgements {
+		valid = valid && judgement.Surprise == strconv.Itoa(i+1)
+	}
+	for i, surprise := range report.Surprises {
+		j := journeyJudgement{
+			Surprise: i + 1, Answer: "real", Reason: invalidJudgeVerdict,
+			Blocking: surprise.Severity == "blocking",
+		}
+		if valid {
+			j.Answer, j.Reason = result.Judgements[i].Answer, result.Judgements[i].Reason
+		}
+		run.Judgements = append(run.Judgements, j)
+	}
 }
