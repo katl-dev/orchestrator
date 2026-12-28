@@ -36,8 +36,14 @@ func setupPriorityFixture(f *fixture) *fixture {
 	return f
 }
 
+// nextPriorityIssue dequeues for a test that runs one pass at a time, so asking
+// for the next issue ends the pass in hand. Otherwise a test that polls the
+// same issue again would wait on its own unfinished pass.
 func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 	t.Helper()
+	s.queue.mu.Lock()
+	clear(s.queue.current)
+	s.queue.mu.Unlock()
 	n, ok := s.queue.get(ctx)
 	if !ok {
 		t.Fatal("queue did not return an issue")
