@@ -1081,6 +1081,108 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 	}
 }
 
+// Reject rebuilding the fix brief from observations after a base move. The
+// first switch saves a completed result, so only the job checkpoint can carry
+// the original CI evidence into the reload turn that the second switch interrupts.
+func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
+	const logLine = "integration mismatch in the original CI run"
+	environment := marshal(t, implementerResult{Status: outcomeStopped, Need: environmentNeed()})
+	for _, tc := range []struct {
+		name  string
+		group bool
+	}{
+		{name: "head CI"},
+		{name: "merge group", group: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			firstGate, secondGate := t.TempDir(), t.TempDir()
+			f, h, head, build := ceilingRebaseFixture(t, config.RoleFixer, "legacy",
+				[]string{environment, "", `{"status":"done","drafts":[]}`},
+				"cd '"+firstGate+"'\n"+holdChild,
+				"cd '"+secondGate+"'\n"+holdChild,
+				"printf fixed > repair.md")
+			h.reported, h.unfinished = []int{0}, []int{1}
+			cfg := f.s.config()
+			cfg.Limits.Reloads = 1
+			designer := cfg.Roles[config.RoleDesigner]
+			designer.Paths = []string{"*.md"}
+			cfg.Roles[config.RoleDesigner] = designer
+			cfg.Commands.Check = []string{"bash", "-ec", "test -f repair.md"}
+			cfg.Merge.Queue = tc.group
+			f.edit(func(st *ghState) {
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
+				st.MainLog = logLine
+				if tc.group {
+					st.CIConclusion = "success"
+					// The pull request for the installed fix has its own queue identity.
+					st.OtherPRs[0].Number = 71
+					removedWithMergeGroup(st, "failure")
+					st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 0}
+				} else {
+					st.MainSHA = head
+					st.MainJobs = []github.Job{{ID: 42, Name: "Head integration", Status: "completed", Conclusion: "failure"}}
+				}
+			})
+
+			if next := f.next(); next.kind != actFix || !next.recovery {
+				t.Fatalf("before switch = %+v, want recovery fix", next)
+			}
+			before := f.document().Ledger
+			t.Cleanup(f.s.jobs.Wait)
+			f.must()
+			waitSwitchMarker(t, firstGate, "ready")
+			f.s.drainForSwitch()
+			releaseSwitchChild(t, firstGate)
+			f.s.jobs.Wait()
+			entry := assertSuspended(t, f, before)
+
+			f.restartReplan()
+			f.s.setBuildCommit(build)
+			conflictCeilingBase(f)
+			if next := f.next(); next.kind != actFix || !next.recovery {
+				t.Fatalf("after base move = %+v, want suspended recovery fix", next)
+			}
+			t.Cleanup(f.s.jobs.Wait)
+			f.must()
+			waitSwitchMarker(t, secondGate, "ready")
+			f.s.drainForSwitch()
+			f.s.jobs.Wait()
+			if len(h.specs) != 2 || h.specs[1].Resume != "s1" {
+				t.Fatalf("reload did not resume the original session: %+v", h.specs)
+			}
+			checkpoint := f.document().Suspended
+			if checkpoint == nil || len(checkpoint.Attempts) != 1 ||
+				checkpoint.Attempts[0].Run == nil || !checkpoint.Attempts[0].Run.Interrupted {
+				t.Fatalf("second switch did not checkpoint the interrupted reload turn: %+v", checkpoint)
+			}
+
+			f.restartReplan()
+			f.s.setBuildCommit(build)
+			f.replanStep(actFix)
+			if len(h.specs) != 3 || h.specs[2].Resume != "" {
+				t.Fatalf("interrupted reload did not start a fresh session: %+v", h.specs)
+			}
+			want := []string{logLine, "## Development shell reload", "The previous launch was interrupted."}
+			if tc.group {
+				want = append(want, mergeGroupEvidence, "Group integration: failure")
+			} else {
+				want = append(want, "Head integration: failure")
+			}
+			briefHas(t, h.specs[2].Brief, want, nil)
+
+			doc := f.document()
+			_, grants := doc.Ledger.ceilingFault()
+			pushed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			settled := doc.Ledger.last()
+			if doc.Suspended != nil || !oneCeilingReplacement(grants, config.RoleFixer) ||
+				settled == nil || !settled.Started.Equal(entry.Attempt.Started) ||
+				settled.Outcome != outcomeDone || settled.Head != pushed || pushed == head {
+				t.Fatalf("original fixer did not settle as one completed replacement at new head %s: %+v", pushed, doc)
+			}
+		})
+	}
+}
+
 // Reject accepting a foreign push even after Kindling delivered a rebase,
 // or treating nits alone as evidence of a recovery rebase.
 func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
