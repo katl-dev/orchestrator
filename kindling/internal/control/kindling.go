@@ -76,13 +76,14 @@ type Kindling struct {
 	draining  bool               // set by Drain
 	switching bool               // set only by a switch drain, never by Stop
 	running   map[int]*job       // runtime state: jobs in flight, lost on restart
+	window    *job               // the window review, which is not an issue job
 	status    map[int]IssueState // the last decision per issue, for the API
 	merged    map[int]Ledger     // issues observed merged during this process
 	waiting   map[int]bool       // fresh jobs that requested a slot and are waiting
 	returning map[int]bool       // issues whose job has ended, until their next pass ends
 	selected  map[int]bool       // the last successful resync
 	holders   map[int]*slotHolder
-	held      int      // slots held by agent attempts, at most cfg.Slots
+	held      int      // slots held by jobs, including those yielding after a reload
 	claims    []*claim // running jobs waiting for a slot
 	idle      string   // the idle summary last logged, or "" while there is work
 
@@ -151,14 +152,15 @@ type job struct {
 	recovery  bool
 	remainder bool
 	atCeiling bool
-	risky     bool      // risk class observed when this job was admitted
-	stage     string    // shared PR stage for the running job
-	Kind      string    `json:"kind"`
-	Started   time.Time `json:"started"`
+	risky     bool   // risk class observed when this job was admitted
+	stage     string // shared PR stage for the running job
+	Kind      string
+	Started   time.Time
 	// Role and Profile name the agent attempt in progress, empty between
 	// attempts.
-	Role     string `json:"role,omitempty"`
-	Profile  string `json:"profile,omitempty"`
+	Role     string
+	Profile  string
+	step     string
 	attempts []time.Time
 	snapshot suspendedJob
 	runs     map[time.Time]*storedRun
@@ -166,14 +168,39 @@ type job struct {
 	adopted  map[time.Time]bool
 }
 
+func (s *Kindling) statusJobLocked(n int) *job {
+	if n == windowJob {
+		return s.window
+	}
+	return s.running[n]
+}
+
+// step reports a mechanical step until its caller restores the previous one.
+func (s *Kindling) step(n int, text string) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.statusJobLocked(n)
+	if j == nil {
+		return func() {}
+	}
+	previous := j.step
+	j.step = text
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		j.step = previous
+	}
+}
+
 // noteAttempt records the current role for status and remembers the job's
-// checkpoint identities. A nil attempt clears the status between turns.
+// checkpoint identities. A nil attempt marks the return to mechanical work.
 func (s *Kindling) noteAttempt(n int, a *Attempt) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if j := s.running[n]; j != nil {
+	if j := s.statusJobLocked(n); j != nil {
 		if a == nil {
 			j.Role, j.Profile = "", ""
+			j.step = "handling the agent's result"
 			return
 		}
 		j.Role, j.Profile = a.Role, a.Profile

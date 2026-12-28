@@ -732,6 +732,16 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 					p := f.windowDoc().Pending
 					return p != nil && p.Attempt != nil
 				})
+				// A window turn has a profile even though it has no issue job.
+				st := f.s.snapshot()
+				if len(st.SlotRows) != 1 || st.SlotRows[0].State != "held" {
+					t.Fatalf("window slot rows = %+v", st.SlotRows)
+				}
+				j := st.SlotRows[0].Job
+				if j == nil || j.Number != 0 || j.Kind != "window-review" || j.Role != config.RoleArchitecture ||
+					j.Profile != "two/c/low" || j.Activity != config.RoleArchitecture+" (two/c/low)" {
+					t.Fatalf("window job = %+v", j)
+				}
 			default:
 				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture} }); err != nil {
 					t.Fatal(err)

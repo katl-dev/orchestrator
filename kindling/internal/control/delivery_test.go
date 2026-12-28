@@ -7,9 +7,64 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
+
+// Reject a check that never reports its activity, or keeps reporting it after
+// the configured command exits and the job returns to handling the result.
+func TestDeliveryCheckReportsAndRestoresActivity(t *testing.T) {
+	f := newFixture(t)
+	f.fakeDelivery(&scriptedReviewer{})
+	s, n := f.s, 7
+	s.config().Slots = 1
+	s.config().Commands.Check = []string{"bash", "-ec", holdChild}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	work, err := s.jobCheckout(ctx, n, s.defaultRef())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, report, err := s.loadEnv(ctx, n, work, false)
+	if report != "" || err != nil {
+		t.Fatalf("load test shell: %s, %v", report, err)
+	}
+	checked := make(chan error, 1)
+	startJob(t, s, ctx, n, func(ctx context.Context) error {
+		s.noteAttempt(n, nil)
+		ok, report, err := s.checkWork(ctx, n, &env, work, nil)
+		if !ok || err != nil {
+			checked <- fmt.Errorf("check failed: %s (%v)", report, err)
+		} else {
+			checked <- nil
+		}
+		<-ctx.Done()
+		return nil
+	})
+	assertActivity := func(want string) {
+		t.Helper()
+		rows := s.snapshot().SlotRows
+		if len(rows) != 1 || rows[0].State != "held" || rows[0].Job == nil {
+			t.Fatalf("expected one held slot, got %+v", rows)
+		}
+		if j := rows[0].Job; j.Number != n || j.Activity != want {
+			t.Errorf("slot job = %+v, want #%d %q", j, n, want)
+		}
+	}
+	waitSwitchMarker(t, work, "ready")
+	assertActivity("running checks")
+	releaseSwitchChild(t, work)
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("check did not finish")
+	}
+	assertActivity("handling the agent's result")
+}
 
 // A retry that leaves its checkout unchanged must still pass the earlier
 // patch to the next attempt, even if the retry started with other changes.

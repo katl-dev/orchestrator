@@ -455,7 +455,10 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 		return err
 	}
 	if !a.Unchanged {
-		if err := s.ws.push(ctx, work, branchName(n), expected, a.Head); err != nil {
+		restore := s.step(n, "pushing")
+		err := s.ws.push(ctx, work, branchName(n), expected, a.Head)
+		restore()
+		if err != nil {
 			// Repeating this write only overwrites the pending push's error field.
 			if storeErr := s.store.edit(n, func(d *issueDocument) {
 				if d.Push != nil {
@@ -470,6 +473,7 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 			return err
 		}
 	}
+	defer s.step(n, "updating GitHub")()
 	return s.publishPending(ctx, n)
 }
 

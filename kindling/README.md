@@ -155,7 +155,7 @@ Kindling logs to stdout. Use `kindling run -v` to also log each issue it
 observes. These commands query a running process.
 
 ```
-kindling status -config kindling/kindling.toml      # running jobs, started issues and dependency stalls
+kindling status -config kindling/kindling.toml      # slots, job activities, started issues and dependency stalls
 kindling status -v -config kindling/kindling.toml   # every issue and what it is waiting for
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 kindling reload -config kindling/kindling.toml   # read the configuration and role instructions again
@@ -743,7 +743,8 @@ both cases.
 their turns and the mechanical steps between them unless they yield to p0.
 A rebase starts without one and takes a slot only around resolver or fixer
 work, so a clean rebase that passes the checks can run while every slot is held.
-`kindling status` lists a running rebase and counts held slots in `slots_used`.
+`kindling status` shows every slot, including free slots, and lists jobs without
+a slot in a separate table with what they are doing or waiting for.
 
 ## Role templates
 
@@ -939,6 +940,10 @@ service therefore starts the newest checked build again after a failure. A start
 by hand runs the installed copy, which then updates itself. It refuses a store
 that a newer build has moved to another format, and `nix profile upgrade kindling`
 from a current checkout replaces it.
+
+The installed `kindling status` continues to show the issue job list across a
+self-update. Use an updated CLI and service to see the slot table and window
+review.
 
 With `self.update` off, update your checkout to the default branch, run
 `nix profile upgrade kindling`, and restart kindling as

@@ -39,7 +39,9 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		phase = *sj.Rebase
 		conflicted, brief, files = sj.Conflicted, phase.Brief, phase.Files
 	} else {
+		restore := s.step(n, "rebasing")
 		phase.Clean, err = s.ws.rebase(ctx, work, base)
+		restore()
 		if err != nil {
 			return err
 		}

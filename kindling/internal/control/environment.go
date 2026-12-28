@@ -23,6 +23,7 @@ func (s *Kindling) profilesDir() string {
 // contain. A broken declaration returns the default branch's own environment
 // with a repair report. Callers check the report before running target checks.
 func (s *Kindling) loadEnv(ctx context.Context, n int, work string, prospective bool) (sandbox.Env, string, error) {
+	defer s.step(n, "loading the development shell")()
 	ctx, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
 

@@ -1,10 +1,12 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -32,7 +34,6 @@ type IssueState struct {
 	Action  string  `json:"action"`
 	Reason  string  `json:"reason"`
 	Spend   float64 `json:"spend"`
-	Job     *job    `json:"job,omitempty"`
 	Epic    int     `json:"epic,omitempty"` // the nearest open epic above the issue
 	// Last is the result of the issue's latest ledger entry, LastAt when it began.
 	Last    string    `json:"last,omitempty"`
@@ -40,14 +41,19 @@ type IssueState struct {
 	Updated time.Time `json:"updated"`
 }
 
+// Waiting reports whether the issue's last pass chose the wait action.
+func (is IssueState) Waiting() bool {
+	return is.Action == actWait.String()
+}
+
 // idle reports whether the issue's last pass found no step to take.
 func (is IssueState) idle() bool {
-	return is.Action == actNone.String() || is.Action == actWait.String()
+	return is.Action == actNone.String() || is.Waiting()
 }
 
 // setStatus records an issue's next step and reports whether it differs from
 // the last one recorded, which is when it is worth logging.
-func (s *Kindling) setStatus(o observed, act action, j *job) bool {
+func (s *Kindling) setStatus(o observed, act action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if o.pr != nil && o.pr.Merged {
@@ -72,7 +78,7 @@ func (s *Kindling) setStatus(o observed, act action, j *job) bool {
 	s.status[o.issue.Number] = IssueState{
 		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
 		Started: o.pr != nil || len(o.ledger.Attempts) > 0, PR: prNumber(o.pr),
-		architecture: o.architectureStats, Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(), Last: last, LastAt: lastAt,
+		architecture: o.architectureStats, Spend: o.ledger.totalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
 }
@@ -92,7 +98,7 @@ func (s *Kindling) logIfIdle() {
 		st := s.status[n]
 		switch {
 		case st.Action == actNone.String() && st.Reason != reasonActionNeeded:
-		case st.Action == actWait.String() && strings.HasPrefix(st.Reason, "blocked by"):
+		case st.Waiting() && strings.HasPrefix(st.Reason, "blocked by"):
 			blocked++
 		default:
 			waiting = append(waiting, fmt.Sprintf("#%d %s: %s", n, st.Action, st.Reason))
@@ -127,6 +133,8 @@ type Status struct {
 	Warnings     []string          `json:"warnings,omitempty"` // what the configuration sets and this build ignores
 	Slots        int               `json:"slots"`
 	SlotsUsed    int               `json:"slots_used"`
+	SlotRows     []SlotState       `json:"slot_rows"`
+	SlotlessJobs []JobState        `json:"slotless_jobs"`
 	Draining     bool              `json:"draining"`
 	Synced       bool              `json:"synced"` // the first resync is done and its issues are reconciled
 	Issues       []IssueState      `json:"issues"`
@@ -135,6 +143,137 @@ type Status struct {
 	Stalled      bool              `json:"stalled"`
 	DeadEnds     []DeadEndState    `json:"dead_ends"`
 	Cycles       []CycleState      `json:"cycles"`
+
+	// LegacyJobs is populated when reading a service that lacks slot rows.
+	// Its jobs have unknown slot occupancy.
+	LegacyJobs []JobState `json:"-"`
+}
+
+// SlotState describes a free slot or the job that holds it.
+type SlotState struct {
+	State string    `json:"state"`
+	Job   *JobState `json:"job,omitempty"`
+}
+
+// JobState describes a running job. Number is zero for the window review.
+type JobState struct {
+	Number   int       `json:"number"`
+	Kind     string    `json:"kind"`
+	Activity string    `json:"activity"`
+	Role     string    `json:"role,omitempty"`
+	Profile  string    `json:"profile,omitempty"`
+	Started  time.Time `json:"started"`
+	Spend    float64   `json:"spend"`
+	Last     string    `json:"last,omitempty"`
+	LastAt   time.Time `json:"last_at,omitzero"`
+}
+
+// statusResponse keeps the issue job field understood by installed clients.
+// The service can update independently of the installed binary.
+type statusResponse struct {
+	Status
+	Issues []statusIssue `json:"issues"`
+}
+
+type statusIssue struct {
+	IssueState
+	Job *legacyStatusJob `json:"job,omitempty"`
+}
+
+type legacyStatusJob struct {
+	Kind    string    `json:"kind"`
+	Role    string    `json:"role,omitempty"`
+	Profile string    `json:"profile,omitempty"`
+	Started time.Time `json:"started"`
+}
+
+func (st Status) response() statusResponse {
+	jobs := make(map[int]*legacyStatusJob)
+	add := func(j JobState) {
+		if j.Number != 0 {
+			jobs[j.Number] = &legacyStatusJob{Kind: j.Kind, Role: j.Role, Profile: j.Profile, Started: j.Started}
+		}
+	}
+	for _, slot := range st.SlotRows {
+		if slot.Job != nil {
+			add(*slot.Job)
+		}
+	}
+	for _, job := range st.SlotlessJobs {
+		add(job)
+	}
+	resp := statusResponse{Status: st}
+	for _, issue := range st.Issues {
+		resp.Issues = append(resp.Issues, statusIssue{IssueState: issue, Job: jobs[issue.Number]})
+	}
+	return resp
+}
+
+// DecodeStatus reads the service's status, including the issue job list from
+// a service that does not report slot ownership.
+func DecodeStatus(r io.Reader) (Status, error) {
+	var resp statusResponse
+	if err := json.NewDecoder(r).Decode(&resp); err != nil {
+		return Status{}, err
+	}
+	st := resp.Status
+	for _, issue := range resp.Issues {
+		st.Issues = append(st.Issues, issue.IssueState)
+		if j := issue.Job; st.SlotRows == nil && j != nil {
+			activity := "activity unavailable"
+			if j.Role != "" {
+				activity = roleActivity(j.Role, j.Profile)
+			}
+			st.LegacyJobs = append(st.LegacyJobs, JobState{
+				Number: issue.Number, Kind: j.Kind, Activity: activity, Role: j.Role, Profile: j.Profile,
+				Started: j.Started, Spend: issue.Spend, Last: issue.Last, LastAt: issue.LastAt,
+			})
+		}
+	}
+	return st, nil
+}
+
+func roleActivity(role, profile string) string {
+	return role + " (" + profile + ")"
+}
+
+func (s *Kindling) jobActivityLocked(n int, j *job, h *slotHolder) string {
+	switch {
+	case s.hasSlotClaimLocked(n):
+		if h != nil && !h.held && h.yieldReason != "" {
+			return "waiting for a slot after " + h.yieldReason
+		}
+		return "waiting for a slot"
+	case j != nil && j.Role != "":
+		return roleActivity(j.Role, j.Profile)
+	case j != nil && j.step != "":
+		return j.step
+	default:
+		return "preparing the job"
+	}
+}
+
+func (s *Kindling) jobStateLocked(n int, j *job, h *slotHolder) JobState {
+	row := JobState{Activity: s.jobActivityLocked(n, j, h)}
+	if n != windowJob {
+		is := s.status[n]
+		row.Number, row.Spend, row.Last, row.LastAt = n, is.Spend, is.Last, is.LastAt
+	}
+	if j != nil {
+		row.Kind, row.Role, row.Profile, row.Started = j.Kind, j.Role, j.Profile, j.Started
+	}
+	return row
+}
+
+// jobOrder sorts issue jobs by number before the window review.
+func jobOrder(a, b int) int {
+	if a == windowJob && b != windowJob {
+		return 1
+	}
+	if b == windowJob && a != windowJob {
+		return -1
+	}
+	return cmp.Compare(a, b)
 }
 
 type SpreadStatus struct {
@@ -320,6 +459,29 @@ func (s *Kindling) snapshot() Status {
 	if len(cfg.Self.Sources) != 0 {
 		st.Build = s.buildWarning
 	}
+	st.SlotRows = make([]SlotState, 0, max(cfg.Slots, s.held))
+	for _, n := range slices.SortedFunc(maps.Keys(s.holders), jobOrder) {
+		h := s.holders[n]
+		if !h.held {
+			continue
+		}
+		state := "held"
+		if h.yielding {
+			state = h.yieldReason
+		}
+		j := s.jobStateLocked(n, s.statusJobLocked(n), h)
+		st.SlotRows = append(st.SlotRows, SlotState{State: state, Job: &j})
+	}
+	for len(st.SlotRows) < cfg.Slots {
+		st.SlotRows = append(st.SlotRows, SlotState{State: "free"})
+	}
+	st.SlotlessJobs = []JobState{}
+	for _, n := range append(slices.Sorted(maps.Keys(s.running)), windowJob) {
+		j, h := s.statusJobLocked(n), s.holders[n]
+		if j != nil && (h == nil || !h.held) {
+			st.SlotlessJobs = append(st.SlotlessJobs, s.jobStateLocked(n, j, h))
+		}
+	}
 	st.Measures = measure(s.merged)
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	st.Stalled = s.stalls.stalled(len(s.running))
@@ -332,13 +494,6 @@ func (s *Kindling) snapshot() Status {
 		st.Cycles[i].Members = slices.Clone(st.Cycles[i].Members)
 	}
 	for _, is := range s.status {
-		if j := s.running[is.Number]; j != nil {
-			// A copy, because the job keeps changing after the lock is released.
-			c := *j
-			is.Job = &c
-		} else {
-			is.Job = nil
-		}
 		is.Epic = s.epicOf[is.Number]
 		st.Issues = append(st.Issues, is)
 		st.Architecture.ScoutRuns += is.architecture.ScoutRuns
@@ -356,6 +511,11 @@ func (s *Kindling) snapshot() Status {
 		return s.before(a.Number, b.Number)
 	})
 	return st
+}
+
+func (s *Kindling) serveStatus(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.snapshot().response())
 }
 
 // serve answers the API on a Unix socket that only kindling's user can reach.
@@ -376,10 +536,7 @@ func (s *Kindling) serve() (*http.Server, error) {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s.snapshot())
-	})
+	mux.HandleFunc("GET /status", s.serveStatus)
 	mux.HandleFunc("POST /resync", func(w http.ResponseWriter, r *http.Request) {
 		// Asked for by the maintainer, so every ready issue is looked at.
 		s.mu.Lock()

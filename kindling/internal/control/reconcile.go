@@ -250,7 +250,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			s.log.Warn("show pull request stage", "pr", o.pr.Number, "err", err)
 		}
 	}
-	if s.setStatus(o, act, nil) {
+	if s.setStatus(o, act) {
 		// Waiting and nothing to do are observations; every other step is work.
 		level := slog.LevelInfo
 		if act.kind == actNone || act.kind == actWait {
@@ -480,7 +480,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	// issue when it succeeds; when it fails, the next resync must retry it.
 	delete(s.seen, n)
 	s.mu.Unlock()
-	s.setStatus(o, act, j)
+	s.setStatus(o, act)
 
 	s.jobs.Add(1)
 	go func() {
@@ -784,6 +784,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	defer s.step(n, "updating GitHub")()
 	return s.publishPending(ctx, n)
 }
 
