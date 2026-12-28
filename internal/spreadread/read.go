@@ -38,17 +38,22 @@ var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // or movement steps and the comparison's first-parent scan. Window uses the
 // configured size. Keys request observations at the pinned end, and Evidence
 // adds bounded excerpts and complete finding identities for selected signals.
+// Decisions supplies evidence only, keyed by the full first-parent commit ID
+// where the sites were checked. A commit outside the window is an error. The
+// caller need only include commits supporting the selected keys to stay within
+// the request budget.
 type Request struct {
 	Mode, End, Base string
 	ConfigCommit    string
 	Limit           int
 	Settings        spread.Settings
 	Paths           target.SpreadPaths
-	Account         *spread.DecisionAccount `json:",omitempty"`
-	Finding         *spread.Finding         `json:",omitempty"`
-	Keys            []spread.Key            `json:",omitempty"`
-	Evidence        bool                    `json:",omitempty"`
-	Page            int                     `json:",omitempty"`
+	Account         *spread.DecisionAccount             `json:",omitempty"`
+	Finding         *spread.Finding                     `json:",omitempty"`
+	Keys            []spread.Key                        `json:",omitempty"`
+	Evidence        bool                                `json:",omitempty"`
+	Decisions       map[string][]spread.CheckedDecision `json:",omitempty"`
+	Page            int                                 `json:",omitempty"`
 }
 
 func (r Request) Validate() error {
@@ -77,6 +82,14 @@ func (r Request) Validate() error {
 	}
 	if (len(r.Keys) != 0 && r.Mode != Window) || (r.Evidence && len(r.Keys) == 0) {
 		return errors.New("spread evidence keys require a window read")
+	}
+	if len(r.Decisions) != 0 && !r.Evidence {
+		return errors.New("spread checked decisions require window evidence")
+	}
+	for commit := range r.Decisions {
+		if !gitdiff.IsObjectID(commit) {
+			return errors.New("spread checked decisions require full commit IDs")
+		}
 	}
 	switch r.Mode {
 	case Head:

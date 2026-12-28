@@ -2,12 +2,58 @@ package spreadread
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/target"
 )
+
+// Reject checked sites outside window evidence or under ambiguous commit IDs.
+func TestWindowDecisionRequest(t *testing.T) {
+	end := strings.Repeat("a", 40)
+	read := Request{
+		Mode: Window, End: end, ConfigCommit: strings.Repeat("b", 40),
+		Settings: spread.Defaults(), Paths: target.SpreadPaths{Code: []string{"**"}},
+		Keys: []spread.Key{{Measure: spread.Hot, Path: "a.go"}}, Evidence: true,
+		Decisions: map[string][]spread.CheckedDecision{end: {{
+			Decision: "Use the same timeout",
+			Sites: []spread.CheckedSite{{
+				DecisionSite: roles.DecisionSite{Path: "a.go", Line: 1},
+				Digest:       strings.Repeat("c", 64),
+			}},
+		}}},
+	}
+	data, err := read.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Decode(data); err != nil || !reflect.DeepEqual(got, read) {
+		t.Fatalf("decoded request = %+v, want %+v: %v", got, read, err)
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*Request)
+	}{
+		{"without evidence", func(r *Request) { r.Evidence = false }},
+		{"head read", func(r *Request) {
+			r.Mode, r.Base, r.Keys, r.Evidence = Head, r.ConfigCommit, nil, false
+		}},
+		{"abbreviated commit", func(r *Request) {
+			r.Decisions = map[string][]spread.CheckedDecision{end[:12]: read.Decisions[end]}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := read
+			tt.change(&request)
+			if err := request.Validate(); err == nil {
+				t.Fatal("accepted invalid decision request")
+			}
+		})
+	}
+}
 
 // Reject treating a first page, a page from different settings, or a
 // same-length corrupt page as the complete measurement.
