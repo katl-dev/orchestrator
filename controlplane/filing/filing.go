@@ -53,7 +53,22 @@ func New(store *controlplane.Store, gh *github.Client, cache *github.Cache, admi
 type Batch struct {
 	Source int
 	Home   int // The issue whose parent the drafts inherit and where holds go.
-	Drafts []Draft
+	// Investigation scopes a spike's batch to the attempt that delivered its report.
+	Investigation string
+	Drafts        []Draft
+}
+
+func (b Batch) id() string {
+	source := strconv.Itoa(b.Source)
+	if b.Investigation != "" {
+		return source + "-" + b.Investigation
+	}
+	return source
+}
+
+func batchSource(id string) (int, error) {
+	source, _, _ := strings.Cut(id, "-")
+	return strconv.Atoi(source)
 }
 
 type Draft struct {
@@ -139,7 +154,10 @@ func (f *Filer) File(ctx context.Context, batch Batch) (Result, time.Duration, e
 	if batch.Source <= 0 || batch.Home <= 0 {
 		return Result{}, 0, errors.New("filing requires positive source and home numbers")
 	}
-	key := controlplane.Key{Kind: controlplane.Filing, ID: strconv.Itoa(batch.Source)}
+	if strings.ContainsAny(batch.Investigation, "/ \t\r\n") {
+		return Result{}, 0, errors.New("filing requires a valid investigation ID")
+	}
+	key := controlplane.Key{Kind: controlplane.Filing, ID: batch.id()}
 	row, err := f.store.Get(ctx, key)
 	if err != nil {
 		return Result{}, 0, err
@@ -282,7 +300,7 @@ func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {
 	gate := p.Hold
 	state, after, err := p.filer.gates.Hold(ctx, decisions.HoldRequest{
 		Number: p.batch.Home, Category: decisions.HoldFiling,
-		Cause: fmt.Sprintf("%d-%d", p.batch.Source, p.HoldSequence),
+		Cause: fmt.Sprintf("%s-%d", p.key.ID, p.HoldSequence),
 		What:  gate.What, Unconfirmed: gate.DraftKey != "",
 	})
 	if err != nil || state != decisions.Released {

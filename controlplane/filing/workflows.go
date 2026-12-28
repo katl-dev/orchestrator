@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -48,9 +47,9 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 		if row.Revision == 0 {
 			continue
 		}
-		source, err := strconv.Atoi(key.ID)
+		source, err := batchSource(key.ID)
 		if err != nil {
-			return IssueWorkflows{}, err
+			return IssueWorkflows{}, fmt.Errorf("read source of filing %q: %w", key.ID, err)
 		}
 		p := &pass{filer: f, key: key, row: row, now: f.cfg.Now(), batch: Batch{Source: source}}
 		if err := json.Unmarshal(row.Data, &p.record); err != nil {

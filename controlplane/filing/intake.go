@@ -73,11 +73,15 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 	// Validate required sections before reading the corpus. Intake owns the
 	// rule, including the target's configured section name.
 	validation := issues.NewIntake(cfg.Intake, nil)
+	var spike int
+	if p.batch.Investigation != "" {
+		spike = p.batch.Source
+	}
 	for _, draft := range pending {
 		if draft.Priority != "" && cfg.Priority.Rank(draft.Priority) == 0 {
 			return fmt.Sprintf("Draft %s has unlisted priority %s.", field.CodeSpan(draft.Key), field.CodeSpan(draft.Priority)), nil
 		}
-		outcome, err := validation.Decide(draft.intakeDraft(), nil)
+		outcome, err := validation.Decide(draft.intakeDraft(spike), nil)
 		if err != nil {
 			return "", err
 		}
@@ -93,7 +97,7 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 			return "", fmt.Errorf("read default parent of #%d: %w", p.batch.Home, err)
 		}
 	}
-	corpus, err := p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent)
+	corpus, err := p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent, spike)
 	if err != nil {
 		return "", err
 	}
@@ -104,7 +108,7 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 	var readLabels bool
 	var events []string
 	for _, draft := range pending {
-		outcome, err := decideDraft(intake, draft)
+		outcome, err := decideDraft(intake, draft, spike)
 		if err != nil {
 			return "", err
 		}
@@ -166,17 +170,16 @@ func draftRefusal(draft Draft, outcome issues.Outcome) string {
 	return fmt.Sprintf("Draft %s was refused. %s.", field.CodeSpan(draft.Key), field.Neutralise(outcome.Refused))
 }
 
-func (d Draft) intakeDraft() issues.Draft {
-	// Parent and For are zero so a sibling under the default parent can
-	// match and an earlier closed issue can be named without a refusal.
+func (d Draft) intakeDraft(spike int) issues.Draft {
+	// Leave Parent unset so a sibling under the default parent can match.
 	return issues.Draft{
 		Text: issues.Text{Title: d.Title.Markdown(), Body: d.Body.Markdown()},
-		Kind: d.Kind, Defect: d.Defect,
+		Kind: d.Kind, Defect: d.Defect, For: spike,
 	}
 }
 
-func decideDraft(intake *issues.Intake, draft Draft) (issues.Outcome, error) {
-	d := draft.intakeDraft()
+func decideDraft(intake *issues.Intake, draft Draft, spike int) (issues.Outcome, error) {
+	d := draft.intakeDraft(spike)
 	if len(draft.Decisions) != 0 {
 		choices := slices.Clone(draft.Decisions)
 		var invalid bool
@@ -198,7 +201,7 @@ func decideDraft(intake *issues.Intake, draft Draft) (issues.Outcome, error) {
 	return intake.Decide(d, intake.Default(d))
 }
 
-func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, parent github.IssueRef) ([]issues.Issue, error) {
+func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, parent github.IssueRef, spike int) ([]issues.Issue, error) {
 	found, err := p.filer.gh.IssuesForIntake(ctx, p.now.Add(-recentWindow))
 	if err != nil {
 		return nil, fmt.Errorf("read issues for filing intake: %w", err)
@@ -242,19 +245,27 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 		if err != nil {
 			return nil, err
 		}
-		if admitted {
-			if origin != "" {
-				body, err = p.filer.withoutFiledWorkflow(ctx, origin, body)
-				if err != nil {
-					return nil, err
+		if !admitted {
+			continue
+		}
+		var filedFor int
+		batchID, key, ok := strings.Cut(origin, "/")
+		if ok && batchID != "" && issues.ValidDraftKey(key) {
+			body, err = p.filer.withoutFiledWorkflow(ctx, batchID, key, body)
+			if err != nil {
+				return nil, err
+			}
+			if spike != 0 {
+				if source, err := batchSource(batchID); err == nil && source == spike {
+					filedFor = spike
 				}
 			}
-			closed := issue.State == "CLOSED"
-			corpus = append(corpus, issues.Issue{
-				Number: issue.Number, Closed: closed, Recent: closed, Bug: facts.Defect,
-				Text: issues.Text{Title: issue.Title, Body: body},
-			})
 		}
+		closed := issue.State == "CLOSED"
+		corpus = append(corpus, issues.Issue{
+			Number: issue.Number, Closed: closed, Recent: closed, Bug: facts.Defect, For: filedFor,
+			Text: issues.Text{Title: issue.Title, Body: body},
+		})
 	}
 	return corpus, nil
 }
@@ -263,12 +274,8 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 // draft. The caller has verified the App's origin marker. Only an exact
 // rendering from the store is removed, preserving the issue's current text,
 // including any maintainer edits to it.
-func (f *Filer) withoutFiledWorkflow(ctx context.Context, origin, body string) (string, error) {
-	source, key, ok := parseOriginMarkerKey(origin)
-	if !ok {
-		return body, nil
-	}
-	row, err := f.store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: source})
+func (f *Filer) withoutFiledWorkflow(ctx context.Context, batchID, key, body string) (string, error) {
+	row, err := f.store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: batchID})
 	if err != nil {
 		return "", err
 	}
