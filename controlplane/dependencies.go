@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"reflect"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -20,6 +21,14 @@ func (s *Store) Dependencies(number int) DependencyFact {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dependencies[number]
+}
+
+// WriteIfDependencyRaise is like Write, with a no-op if the graph is pending
+// or the issue's published raise no longer matches cause at commit.
+func (s *Store) WriteIfDependencyRaise(ctx context.Context, key Key, change Change, number int, cause string) (bool, error) {
+	return s.write(ctx, key, change, func() bool {
+		return cause != "" && !s.dependencyPending && s.dependencies[number].Raise == cause
+	})
 }
 
 // AwaitDependencyGraph fences older collections before a resync is published.

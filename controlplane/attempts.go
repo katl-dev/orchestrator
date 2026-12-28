@@ -458,18 +458,8 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, pre
 	if err := appendPhaseEvent(ctx, tx, Key{Kind: Attempt, ID: id}, "", string(record.State), "granted"); err != nil {
 		return AttemptRecord{}, err
 	}
-	if admit == nil {
-		err = tx.Commit()
-	} else {
-		s.mu.Lock()
-		if !admit() {
-			s.mu.Unlock()
-			return AttemptRecord{}, nil
-		}
-		err = tx.Commit()
-		s.mu.Unlock()
-	}
-	if err != nil {
+	committed, err := s.commitIfAdmitted(tx, admit)
+	if !committed {
 		return AttemptRecord{}, err
 	}
 	s.notify(Key{Kind: Attempt, ID: record.ID}, Key{Kind: WorkItem, ID: record.WorkItem})

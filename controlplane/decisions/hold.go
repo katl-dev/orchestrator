@@ -2,6 +2,7 @@ package decisions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -61,7 +62,9 @@ type holdRecord struct {
 }
 
 // Hold keeps an item held until the maintainer removes its action-needed label.
-// The cause identifies one hold across requeues and restarts.
+// The cause identifies one hold across requeues and restarts. If the graph is
+// pending or no longer authorizes a new cycle hold at commit, Hold returns an
+// empty state, zero delay and nil error without recording or publishing it.
 func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Duration, error) {
 	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldGrooming && r.Category != HoldQueueRemoval && r.Category != HoldStop && r.Category != HoldDependencyCycle) || strings.TrimSpace(r.Cause) == "" ||
 		strings.Contains(r.Cause, "/") || r.Category != HoldDependencyCycle && strings.TrimSpace(r.What) == "" {
@@ -81,6 +84,7 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 		return Held, 0, err
 	}
 	if row.Revision == 0 {
+		record.Request = r
 		if r.Category == HoldDependencyCycle {
 			if r.Cycle == nil || len(r.Cycle.Edges) == 0 {
 				return "", 0, errors.New("dependency-cycle hold requires internal links")
@@ -93,8 +97,7 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 				return Held, 0, err
 			}
 			if held {
-				record.Request = r
-				return Held, time.Minute, d.write(ctx, key, row, "open", "observed existing hold", "", &record)
+				return d.startCycleHold(ctx, key, &record, "open", "observed existing hold", time.Minute)
 			}
 		}
 		// The pull request open at the raise gets the label and the pointer. A
@@ -103,16 +106,30 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 			return Held, 0, err
 		}
 		if r.Category == HoldDependencyCycle {
-			r.What, err = d.cycleWhat(r, record.PR, key.ID)
+			record.Request.What, err = d.cycleWhat(r, record.PR, key.ID)
 			if err != nil {
 				return Held, 0, err
 			}
+			return d.startCycleHold(ctx, key, &record, "requested", "requested", nextPass)
 		}
-		record.Request = r
 		return Held, nextPass, d.write(ctx, key, row, "requested", "requested", "", &record)
 	}
 
 	return d.stepHold(ctx, key, row, &record)
+}
+
+func (d *Decisions) startCycleHold(ctx context.Context, key controlplane.Key, record *holdRecord, phase, cause string, after time.Duration) (HoldState, time.Duration, error) {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return Held, after, err
+	}
+	written, err := d.store.WriteIfDependencyRaise(ctx, key, controlplane.Change{
+		Phase: phase, Cause: cause, Data: data,
+	}, record.Request.Number, record.Request.Cause)
+	if err == nil && !written {
+		return "", 0, nil
+	}
+	return Held, after, err
 }
 
 // PollHold steps an existing hold using its recorded request. A missing
