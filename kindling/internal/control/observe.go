@@ -584,11 +584,20 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 }
 
 func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string, error) {
+	prs, err := s.closingPRs(ctx, blocker)
+	var merges []string
+	for _, pr := range prs {
+		merges = append(merges, pr.MergeCommitSHA)
+	}
+	return merges, err
+}
+
+func (s *Kindling) closingPRs(ctx context.Context, blocker int) ([]github.PR, error) {
 	refs, err := s.gh.ClosingPullRequests(ctx, blocker)
 	if err != nil {
 		return nil, err
 	}
-	var merges []string
+	var prs []github.PR
 	for _, ref := range refs {
 		if !strings.EqualFold(ref.Repo, s.gh.Repo) || ref.Number <= 0 {
 			continue
@@ -601,10 +610,10 @@ func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string,
 			return nil, err
 		}
 		if pr.Merged && pr.MergeCommitSHA != "" {
-			merges = append(merges, pr.MergeCommitSHA)
+			prs = append(prs, *pr)
 		}
 	}
-	return merges, nil
+	return prs, nil
 }
 
 // mergedBlockerCommit identifies a closed prerequisite's merge through its

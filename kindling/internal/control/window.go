@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -23,36 +24,45 @@ const windowJob = -1
 const windowDispatchLimit = 3
 
 type spreadDocument struct {
-	Cursor           string
-	Sequence         int
-	Settings         spread.Settings
-	Paths            config.Architecture
-	Dispositions     map[string]windowDisposition
-	Pending          *windowReview
-	Summaries        map[string]windowSummary
-	Filed            map[string]int
-	CheckLegacyPaths bool `json:",omitempty"`
+	Cursor                    string
+	Sequence                  int
+	Settings                  spread.Settings
+	Paths                     config.Architecture
+	Dispositions              map[string]windowDisposition
+	Pending                   *windowReview
+	Summaries                 map[string]windowSummary
+	Filed                     map[string]int
+	Corrections               map[string]SpreadCorrection `json:",omitempty"`
+	ImportedWindowCorrections bool                        `json:",omitempty"`
+	CheckLegacyPaths          bool                        `json:",omitempty"`
 }
 
 type windowDisposition struct {
 	Key spread.Key // names are relative to the document's cursor
 	spread.Disposition
+	Correction string `json:",omitempty"`
 	// Related holds the successors of the key's split names, as evidence.
 	Related []spread.Name `json:",omitempty"`
 }
 
 type windowSummary struct {
-	Sequence int
-	Settings spread.Settings
-	Paths    config.Architecture
-	Files    map[spread.Class][2]int // median, p90
-	Selected []spread.Signal
-	Units    []spread.Signal `json:",omitempty"` // all qualifying unit levels
-	Deferred int
-	Gap      bool
-	Attempt  *Attempt
-	Answers  []roles.SpreadAnswer
-	Unfiled  map[string]string
+	Sequence     int
+	Settings     spread.Settings
+	Paths        config.Architecture
+	Files        map[spread.Class][2]int // median, p90
+	Selected     []spread.Signal
+	Units        []spread.Signal `json:",omitempty"` // all qualifying unit levels
+	Deferred     int
+	Gap          bool
+	Attempt      *Attempt
+	Answers      []roles.SpreadAnswer
+	Unfiled      map[string]string
+	Coverage     *spread.CohortCost        `json:",omitempty"`
+	Measurements []SpreadMeasurement       `json:",omitempty"`
+	Qualifying   map[spread.Measure]int    `json:",omitempty"`
+	Findings     map[string]spread.Finding `json:",omitempty"`
+	Omissions    SpreadOmissions
+	Movement     []SpreadMovement `json:",omitempty"`
 }
 
 type windowReview struct {
@@ -175,21 +185,39 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	if err != nil {
 		return err
 	}
-	end, steps, gap := nextWindowEnd(strings.Fields(string(raw)), doc, cfg.Spread)
-	if end == "" {
+	history := strings.Fields(string(raw))
+	end, steps, gap := nextWindowEnd(history, doc, cfg.Spread)
+	paths := windowPaths(cfg.Architecture)
+	if len(history) == 0 {
 		return nil
+	}
+	if err := s.scanCorrections(ctx, &doc, history, cmp.Or(end, history[0]), cfg.Spread, paths); err != nil {
+		return err
+	}
+	// Only the window worker writes corrections and dispositions. Keep the
+	// observation and crossing changes in the same checkpoint as the cursor.
+	saveCorrections := func(d *spreadDocument) {
+		d.Corrections, d.Dispositions = doc.Corrections, doc.Dispositions
+		d.ImportedWindowCorrections = doc.ImportedWindowCorrections
+	}
+	if end == "" {
+		return s.store.editSpread(func(d *spreadDocument) {
+			saveCorrections(d)
+			d.settleCorrections(true)
+		})
 	}
 	if gap {
 		s.log.Warn("spread history lost its cursor", "cursor", doc.Cursor, "end", end)
 	}
-	paths := windowPaths(cfg.Architecture)
 	if _, seen := doc.Summaries[end]; seen {
 		names, err := s.windowTranslation(ctx, doc, end, steps, gap, paths, nil)
 		if err != nil {
 			return err
 		}
 		return s.store.editSpread(func(d *spreadDocument) {
+			saveCorrections(d)
 			d.advance(end, steps, names)
+			d.settleCorrections(true)
 			if gap {
 				summary := d.Summaries[end]
 				summary.Gap = true
@@ -217,12 +245,23 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	// atomically before dispatch.
 	return s.store.editSpread(func(d *spreadDocument) {
 		reset := d.Settings.Window != cfg.Spread.Window || !samePathClasses(d.Paths, paths)
+		saveCorrections(d)
 		d.advance(end, steps, names)
 		d.Settings, d.Paths = cfg.Spread, paths
+		if reset {
+			for id, k := range d.Dispositions {
+				// The issue link survives the change in measurement basis.
+				if k.Key.Active() {
+					k.Disposition = spread.Disposition{Issue: k.Issue}
+					d.Dispositions[id] = k
+				}
+			}
+		}
+		d.settleCorrections(false)
 		state := map[spread.Key]spread.Disposition{}
 		for _, k := range d.Dispositions {
-			if reset && k.Key.Active() {
-				k.Disposition = spread.Disposition{Issue: k.Issue}
+			if k.Key.Active() && k.Correction != "" {
+				open[k.Issue] = true
 			}
 			state[k.Key] = k.Disposition
 		}
@@ -233,11 +272,29 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 			k.Key, k.Disposition = key, disposition
 			d.Dispositions[id] = k
 		}
-		summary := windowSummary{Sequence: d.Sequence, Settings: cfg.Spread, Paths: paths, Deferred: deferred, Gap: gap, Files: map[spread.Class][2]int{}}
-		for class, dist := range w.Files {
-			summary.Files[class] = [2]int{dist.Median, dist.P90}
+		d.settleCorrections(true)
+		whole := w.Summary()
+		summary := windowSummary{Sequence: d.Sequence, Settings: cfg.Spread, Paths: paths, Deferred: deferred, Gap: gap, Files: whole.Files, Coverage: &whole.Cost}
+		for _, change := range w.Changes {
+			m := change.Structure
+			if len(m.Moves)+len(m.Splits)+len(m.NameEdits) > 0 {
+				summary.Movement = append(summary.Movement, SpreadMovement{
+					Commit: change.Commit, Moves: m.Moves, Splits: m.Splits, NameEdits: m.NameEdits,
+				})
+			}
 		}
 		summary.Selected = windowLevels(selected)
+		summary.Qualifying = map[spread.Measure]int{}
+		for _, signal := range w.Signals {
+			summary.Qualifying[signal.Key.Measure]++
+		}
+		if len(selected) != 0 {
+			summary.Findings = map[string]spread.Finding{}
+			for _, signal := range selected {
+				summary.Findings[windowKey(signal.Key)] = w.Finding(signal)
+				summary.Measurements = append(summary.Measurements, spreadMeasurementRow(w, signal))
+			}
+		}
 		for _, signal := range windowLevels(w.Signals) {
 			if signal.Key.Unit {
 				summary.Units = append(summary.Units, signal)
@@ -378,6 +435,10 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 	if err != nil {
 		return "", nil, err
 	}
+	if summary, ok := doc.Summaries[p.End]; ok {
+		summary.Omissions = spreadOmissions(excerpts)
+		doc.Summaries[p.End] = summary
+	}
 	all, err := s.gh.Items(ctx, time.Time{})
 	if err != nil {
 		return "", nil, err
@@ -511,7 +572,10 @@ func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
 			return err
 		}
 		p.Evidence = evidence
-		if err := s.store.editSpread(func(d *spreadDocument) { d.Pending.Evidence = evidence }); err != nil {
+		if err := s.store.editSpread(func(d *spreadDocument) {
+			d.Pending.Evidence = evidence
+			d.Summaries[p.End] = doc.Summaries[p.End]
+		}); err != nil {
 			return err
 		}
 		if err := s.withSlot(ctx, windowJob, func() error {
@@ -676,6 +740,18 @@ func (s *Kindling) fileWindow(ctx context.Context, doc spreadDocument) error {
 					}
 					k.Judge(c.Level(), d.Settings, a.Reason)
 					k.Issue = bindings[key]
+					k.Correction = ""
+					if k.Issue != 0 {
+						finding, ok := summary.Findings[citation.Candidate]
+						if !ok {
+							finding = spread.Finding{Revision: p.End, Key: c.Key}
+						}
+						k.Correction = windowCorrectionID(p.End, citation.Candidate)
+						if d.Corrections == nil {
+							d.Corrections = map[string]SpreadCorrection{}
+						}
+						d.Corrections[k.Correction] = SpreadCorrection{Issue: k.Issue, Finding: finding, State: correctionOpen}
+					}
 					if a.CoveredBy != nil && k.Issue == 0 {
 						// Closed cited matches await the next fresh observation.
 						k.Next = spread.Level{}
