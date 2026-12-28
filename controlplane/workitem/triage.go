@@ -386,7 +386,7 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 	if oversized {
 		stop.holdReason = oversizedTriageReason
 	}
-	if pendingTriage(f.triageDecisions) == nil && (oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer) {
+	if f.pendingTriage() == nil && (oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer) {
 		polledCause = stop.cause()
 		polled(r.decisions.Hold(ctx, stop.holdRequest(issue)))
 	}

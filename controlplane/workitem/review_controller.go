@@ -91,7 +91,7 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 }
 
 func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config) (bool, error) {
-	if item.pendingTriage() != nil || f.PR == nil || f.PR.Closed || f.PR.Merged {
+	if f.IssueClosed || f.pendingTriage() != nil || f.PR == nil || f.PR.Closed || f.PR.Merged {
 		return false, nil
 	}
 	owned, err := r.openedByApp(ctx, f.PR)

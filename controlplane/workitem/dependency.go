@@ -13,13 +13,17 @@ import (
 
 var errExternalBlocker = errors.New("dependency outside the target repository")
 
-func (r reconciler) ensureBlockedBy(ctx context.Context, issue, cause int, name string) (bool, string, error) {
+func (r reconciler) hasBlocker(issue github.Issue, blocker int) bool {
 	repository := r.store.Identity().Repository
+	return slices.ContainsFunc(issue.BlockedBy, func(ref github.IssueRef) bool {
+		return ref.Number == blocker && strings.EqualFold(ref.Repository, repository)
+	})
+}
+
+func (r reconciler) ensureBlockedBy(ctx context.Context, issue, cause int, name string) (bool, string, error) {
 	readLink := func() (bool, error) {
 		item, err := r.issues.RefreshIssue(ctx, issue)
-		return slices.ContainsFunc(item.BlockedBy, func(ref github.IssueRef) bool {
-			return ref.Number == cause && strings.EqualFold(ref.Repository, repository)
-		}), err
+		return r.hasBlocker(item, cause), err
 	}
 	// The live read finds a link whose write or checkpoint was lost.
 	if linked, err := readLink(); err != nil || linked {

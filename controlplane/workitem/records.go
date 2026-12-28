@@ -419,14 +419,14 @@ func recordTriageDecision(ctx context.Context, store *controlplane.Store, issue 
 
 func triageStep(generation int64) string { return fmt.Sprintf("triage:%d", generation) }
 
-func (item itemRecord) pendingTriage() *triageDecision {
-	return pendingTriage(item.TriageDecisions)
-}
-
-func pendingTriage(decisions []triageDecision) *triageDecision {
+func pendingTriage(decisions []triageDecision, sourceClosed bool) *triageDecision {
 	var pending *triageDecision
 	for i := range decisions {
 		d := &decisions[i]
+		// Only a staged replacement batch carries work through source closure.
+		if sourceClosed && len(d.Progress.Parts) == 0 {
+			continue
+		}
 		if d.Input != nil && d.JourneyRequestGeneration == 0 && !d.Progress.Completed && !d.Progress.Superseded &&
 			(pending == nil || d.Generation < pending.Generation) {
 			pending = d

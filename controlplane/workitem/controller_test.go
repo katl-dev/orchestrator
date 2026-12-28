@@ -1185,6 +1185,39 @@ func TestWorkItemObservesMergeAfterManualIssueClose(t *testing.T) {
 	}
 }
 
+// Reject an unstaged triage decision masking a maintainer's close and
+// retaining the runner's directory or polling GitHub after closure.
+func TestClosedIssueWithPendingTriageReleasesWorkItem(t *testing.T) {
+	f := setup(t)
+	decision := triageDecision{
+		Generation: 3, Result: json.RawMessage(redoDecision),
+		Input: &controlplane.TriageInput{SourceRevision: "admitted", Stop: "stop"},
+	}
+	if err := recordTriageDecision(t.Context(), f.store, issueNumber, decision); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.phase(ToTriage)
+	f.repo.cachedState = "OPEN"
+	f.repo.state = "CLOSED"
+	f.pass()
+	_, item := f.phase(Done)
+	if !item.ClosedObserved || len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Progress.Completed {
+		t.Fatalf("closure did not preserve the unapplied decision: %+v", item)
+	}
+	reply := f.syncReport(controlplane.SyncReport{WorkItems: []string{f.key.ID}})
+	if !slices.Equal(reply.Released, []string{f.key.ID}) {
+		t.Fatalf("released directories = %v", reply.Released)
+	}
+	f.repo.cacheMissing = true
+	issueReads, freshReads := f.repo.issueReads, f.repo.freshReads
+	f.pass()
+	f.phase(Done)
+	if f.repo.issueReads != issueReads || f.repo.freshReads != freshReads {
+		t.Fatal("settled closure still reads the issue live")
+	}
+}
+
 func TestSyncReleasesWorkItemFromStoredPhase(t *testing.T) {
 	f := setup(t)
 	items := []string{f.key.ID}

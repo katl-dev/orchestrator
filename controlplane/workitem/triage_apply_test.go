@@ -225,7 +225,7 @@ func TestTriageWritesResumeByGeneration(t *testing.T) {
 			}
 			_, item, d = f.readDecision()
 			recorded, err := f.store.StepRecorded(t.Context(), f.key, "triage:3:complete")
-			if err != nil || !recorded || !d.Progress.Completed || item.pendingTriage() != nil {
+			if err != nil || !recorded || !d.Progress.Completed || pendingTriage(item.TriageDecisions, false) != nil {
 				t.Fatalf("completion did not survive replay: %+v, recorded %t, error %v", d.Progress, recorded, err)
 			}
 		})
@@ -385,6 +385,34 @@ func TestTriageKeepsWorkflowsWithTheirOwnParts(t *testing.T) {
 	_, _, d = f.readDecision()
 	if !strings.Contains(d.Progress.Refusal, `"second"`) || len(f.gh.writes) != 0 {
 		t.Fatalf("invalid part workflow was not refused before writes: %+v, %v", d.Progress, f.gh.writes)
+	}
+}
+
+// Reject giving source closure precedence over a staged replacement, even
+// with an older decision awaiting application and the recorded PR closed.
+func TestTriageReplacementRemainsPendingAtSourceClose(t *testing.T) {
+	f := Facts{
+		IssueClosed: true,
+		PR:          &PRFact{Closed: true},
+		triageDecisions: []triageDecision{
+			{Generation: 2, Input: &controlplane.TriageInput{}},
+			{Generation: 3, Input: &controlplane.TriageInput{}, Progress: triageProgress{
+				Parts: []checkedTriagePart{
+					{ReplacementPart: issues.ReplacementPart{Key: "first"}},
+					{ReplacementPart: issues.ReplacementPart{Key: "second"}},
+				},
+			}},
+		},
+	}
+	if d := f.pendingTriage(); d == nil || d.Generation != 3 {
+		t.Fatalf("pending decision = %+v, want staged generation 3", d)
+	}
+	if phase, _ := Compute(f); phase != ToTriage {
+		t.Fatalf("phase = %s before replacement completion", phase)
+	}
+	f.triageDecisions[1].Progress.Completed = true
+	if phase, _ := Compute(f); phase != Done {
+		t.Fatalf("phase = %s after replacement completion", phase)
 	}
 }
 

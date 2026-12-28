@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
@@ -107,12 +106,6 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 	read := func() (github.Issue, error) {
 		return r.readTransferEndpoints(ctx, *t)
 	}
-	linked := func(item github.Issue, blocker int) bool {
-		repository := r.store.Identity().Repository
-		return slices.ContainsFunc(item.BlockedBy, func(ref github.IssueRef) bool {
-			return ref.Number == blocker && strings.EqualFold(ref.Repository, repository)
-		})
-	}
 	cycle, err := r.dependencyClosesCycle(ctx, t.Waiting, t.Successor)
 	if err := t.checkCycle(cycle, err); err != nil {
 		return err
@@ -121,7 +114,7 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 	if err != nil {
 		return err
 	}
-	if !linked(waiting, t.Successor) {
+	if !r.hasBlocker(waiting, t.Successor) {
 		if t.blocker() == t.Successor {
 			return fmt.Errorf("waiting to observe verified successor #%d on #%d", t.Successor, t.Waiting)
 		}
@@ -149,7 +142,7 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 		if err != nil {
 			return err
 		}
-		if !linked(waiting, t.Successor) {
+		if !r.hasBlocker(waiting, t.Successor) {
 			return unverifiedTriageWrite("successor dependency", nil)
 		}
 	}
@@ -170,10 +163,10 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 	if err != nil {
 		return err
 	}
-	if !linked(waiting, t.Successor) {
+	if !r.hasBlocker(waiting, t.Successor) {
 		return fmt.Errorf("waiting to observe successor #%d before unlinking #%d", t.Successor, t.Old)
 	}
-	if linked(waiting, t.Old) {
+	if r.hasBlocker(waiting, t.Old) {
 		if t.OldUnlinked {
 			return triageRefusal(fmt.Sprintf("The retired dependency on #%d is present again.", t.Old))
 		}
@@ -184,7 +177,7 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 		if err != nil {
 			return err
 		}
-		if linked(waiting, t.Old) || !linked(waiting, t.Successor) {
+		if r.hasBlocker(waiting, t.Old) || !r.hasBlocker(waiting, t.Successor) {
 			return unverifiedTriageWrite("dependency unlink", writeErr)
 		}
 	}
