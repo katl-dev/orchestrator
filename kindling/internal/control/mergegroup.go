@@ -178,8 +178,10 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 	if group != "" {
 		fmt.Fprintf(&body, "\nGroup commit: `%s`.\n", group)
 	}
-	s.writeInterruptedJobs(ctx, &body, jobs)
-	fmt.Fprintf(&body, "\nFind the cause of the interruption and address it.\n\n%s The affected job completes in a merge group with the fix, or this issue documents why the interruption needs no repository change.", doneWhenHeading)
+	suffix := "\nFind the cause of the interruption and address it.\n\n" + doneWhenHeading + " The affected job completes in a merge group with the fix, or this issue documents why the interruption needs no repository change."
+	limit := maxDraftBody - len(neutralise(body.String())) - len(neutralise(suffix))
+	s.writeInterruptedJobs(ctx, &body, jobs, limit)
+	body.WriteString(suffix)
 	// The origin key makes a repeat after a lost create response find the
 	// existing issue, including one that has already been closed.
 	issue, err := s.createDraft(ctx, 0, "_Filed by kindling from a merge group. See the merge controller in docs/design/control-plane.md._", draft{
