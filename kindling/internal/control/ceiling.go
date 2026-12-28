@@ -215,7 +215,11 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		return remainderAction(o, act, remainder, limits)
 	}
 	if decision := o.ledger.ceilingTriage(); decision != nil {
-		return ceilingHold(o, "The restricted triage is spent. "+decision.Detail)
+		reason := "The restricted triage is spent. " + decision.Detail
+		if last := o.ledger.last(); last != nil && last.Outcome == outcomeRefused {
+			reason += "\n\nKindling could not carry it out: " + last.Detail
+		}
+		return ceilingHold(o, reason)
 	}
 	if fault != nil {
 		started, finished, failed := recoveryResult(grants)
