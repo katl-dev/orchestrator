@@ -3,10 +3,13 @@ package control
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1340,6 +1343,139 @@ func TestCeilingSplitRefusesChangedTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Reject a split that rewrites a third body, skips the live body check on
+// replay, or cleans up from the old body after a refusal or completion.
+func TestCeilingSplitPreservesEditsDuringWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, trigger string
+		parts         int
+		replay        bool
+		completed     bool
+	}{
+		{name: "before marker", trigger: "GET issues?state=all"},
+		{name: "before replacement", trigger: "POST issues", parts: 1},
+		{name: "replaying replacement", trigger: "GET issues?state=all", parts: 1, replay: true},
+		{name: "before cleanup", trigger: "POST issues/7/comments", parts: 1, completed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := ceilingSplitFixture(t, true)
+			pending := f.document().Ledger.pendingCeilingSplit()
+			marker, err := encodeMarker(kindSplit, pending.Started)
+			if err != nil {
+				t.Fatal(err)
+			}
+			editOnRequest := func(trigger string, edit func(*ghState)) {
+				t.Helper()
+				transport := &splitEditGitHub{
+					fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+					trigger:    trigger,
+					edit:       edit,
+				}
+				gh, err := github.New("o/r", testApp(t), transport, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.s.gh = gh
+			}
+			if tc.replay {
+				// Arm the failure after the marker write so the response
+				// lost is the replacement's.
+				editOnRequest("POST issues", func(st *ghState) {
+					st.Lost, st.FailOn = true, "PATCH issues/7"
+				})
+				if err := f.reconcile(); err == nil {
+					t.Fatal("expected a lost replacement response")
+				}
+				want := replacementScope(pending.Triage.ReplacementBody) + "\n\n" + marker
+				if st := f.state(); st.Issue.Body != want || st.PR.State != "open" {
+					t.Fatalf("lost response did not leave the replacement and open PR: %v", st.Writes)
+				}
+				f.restartReplan()
+			}
+			edited := formBody("Third version.", "A different outcome.")
+			editOnRequest(tc.trigger, func(st *ghState) {
+				hasMarker := strings.Contains(st.Issue.Body, marker)
+				if hasMarker != (tc.parts > 0) {
+					t.Errorf("split marker present at edit = %t", hasMarker)
+				}
+				st.Issue.Body = edited
+				if hasMarker {
+					st.Issue.Body += "\n\n" + marker
+				}
+			})
+
+			checkBody := func() {
+				t.Helper()
+				if got := f.state().Issue.Body; got != edited {
+					t.Fatalf("source body = %q, want %q", got, edited)
+				}
+			}
+			f.replanStep(actUnblock)
+			checkBody()
+			parts := f.created()
+			if len(parts) != tc.parts || f.writes("POST issues") != tc.parts {
+				t.Fatalf("filed %v, want %d parts filed once", parts, tc.parts)
+			}
+			if len(parts) > 0 && !slices.Contains(f.state().Edges[7], parts[0].Number) {
+				t.Fatal("filed part does not block the source")
+			}
+			completions := 0
+			for _, a := range f.document().Ledger.Attempts {
+				if a.Replan != nil {
+					completions++
+				}
+			}
+			f.restartReplan()
+			if tc.completed {
+				if completions != 1 || f.state().PR.State != "closed" || branchPushed(f) {
+					t.Fatalf("split did not settle: %v, ledger %s", f.state().Writes, f.outcomes())
+				}
+				f.replanStep(actWait)
+				f.edit(func(st *ghState) {
+					st.update(parts[0].Number, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+				})
+			} else if completions != 0 || f.state().PR.State != "open" || !branchPushed(f) {
+				t.Fatalf("refused split disposed of work: %v, ledger %s", f.state().Writes, f.outcomes())
+			}
+			f.replanStep(actEscalate)
+			assertHeld(t, f)
+			checkBody()
+			if tc.completed && len(f.commentsOn(7, "The recorded remainder scope changed.")) == 0 {
+				t.Fatal("hold did not explain the changed remainder")
+			}
+			if len(h.specs) != 2 {
+				t.Fatalf("got %d model calls, want only diagnosis and triage", len(h.specs))
+			}
+		})
+	}
+}
+
+type splitEditGitHub struct {
+	fakeGitHub
+	trigger string
+	edit    func(*ghState)
+	once    sync.Once
+}
+
+func (g *splitEditGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	route := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/repos/o/r/")
+	if state := r.URL.Query().Get("state"); state != "" {
+		route += "?state=" + state
+	}
+	if route == g.trigger {
+		g.once.Do(func() {
+			lock, _ := fakeGitHubLocks.LoadOrStore(g.file, new(sync.Mutex))
+			mu := lock.(*sync.Mutex)
+			mu.Lock()
+			defer mu.Unlock()
+			st := loadState(g.file)
+			g.edit(st)
+			st.save(g.file)
+		})
+	}
+	return g.fakeGitHub.RoundTrip(r)
 }
 
 func TestCeilingClosureStands(t *testing.T) {
