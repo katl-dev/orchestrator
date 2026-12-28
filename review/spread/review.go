@@ -61,6 +61,32 @@ type reviewMatch struct {
 	Omitted int    `json:",omitempty"`
 }
 
+// Citations returns the typed facts for the displayed head sites and their
+// labels in display order.
+func (c Candidate) Citations() (Evidence, []string) {
+	evidence := Evidence{ID: c.ID, Sites: make(map[string]string, len(c.Sites))}
+	var ids []string
+	for i, site := range c.Sites {
+		id := strconv.Itoa(i + 1)
+		evidence.Sites[id] = site.Path
+		ids = append(ids, id)
+	}
+	return evidence, ids
+}
+
+// Citations returns the typed facts for the displayed window examples. The
+// caller supplies the candidate ID and measure when building the review.
+func (e WindowEvidence) Citations() Evidence {
+	evidence := Evidence{Sites: make(map[string]string), WindowSites: make(map[string]roles.SpreadEvidenceSite)}
+	for _, change := range e.Changes {
+		evidence.Sites[change.ID] = change.Commit
+		for _, path := range change.Paths {
+			evidence.WindowSites[path.ID] = path.Citation(change.Commit)
+		}
+	}
+	return evidence
+}
+
 // Render returns a bounded evidence file and the citation context derived
 // from its displayed sites and matches.
 func (r ReviewEvidence) Render(corpus map[int]issues.Text, matchFloor float64) ([]byte, *roles.ArchitectureContext, error) {
@@ -94,13 +120,8 @@ func (r ReviewEvidence) Render(corpus map[int]issues.Text, matchFloor float64) (
 		document.RepeatFiles, document.DecisionFiles = r.Settings.RepeatFiles, r.Settings.DecisionFiles
 		document.OmittedCandidates = r.Head.OmittedCandidates
 		for _, candidate := range r.Head.Candidates {
-			row := reviewRow{ID: candidate.ID, Head: &candidate}
-			evidence := Evidence{ID: candidate.ID, Sites: make(map[string]string)}
-			for i, site := range candidate.Sites {
-				id := strconv.Itoa(i + 1)
-				evidence.Sites[id] = site.Path
-				row.SiteIDs = append(row.SiteIDs, id)
-			}
+			evidence, ids := candidate.Citations()
+			row := reviewRow{ID: candidate.ID, Head: &candidate, SiteIDs: ids}
 			query := issues.Text{Title: "Repeated edit " + candidate.Edit.Before + " " + candidate.Edit.After, Body: strings.Join(candidate.Paths, " ")}
 			if candidate.Kind == AuthorDecision {
 				query.Title = candidate.Decision
@@ -114,16 +135,8 @@ func (r ReviewEvidence) Render(corpus map[int]issues.Text, matchFloor float64) (
 			key.Members = "" // Member paths are shown with counts in the measured evidence.
 			previous.Reason, _ = fitString(previous.Reason, 256)
 			row := reviewRow{ID: selected.ID, Key: &key, Previous: &previous, Window: &selected.Evidence}
-			evidence := Evidence{
-				ID: selected.ID, Measure: key.Measure, Sites: make(map[string]string),
-				WindowSites: make(map[string]roles.SpreadEvidenceSite),
-			}
-			for _, change := range selected.Evidence.Changes {
-				evidence.Sites[change.ID] = change.Commit
-				for _, path := range change.Paths {
-					evidence.WindowSites[path.ID] = path.Citation(change.Commit)
-				}
-			}
+			evidence := selected.Evidence.Citations()
+			evidence.ID, evidence.Measure = selected.ID, key.Measure
 			var paths []string
 			for _, name := range selected.Key.Names(r.End) {
 				paths = append(paths, name.Path)

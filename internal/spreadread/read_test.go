@@ -93,3 +93,44 @@ func TestSpreadPagesRequireCompletePinnedResult(t *testing.T) {
 		t.Fatal("accepted a corrupted page")
 	}
 }
+
+// A comparison cannot use membership clipped to the displayed paths or move
+// the original finding to another revision by changing only its pin.
+func TestComparisonRequestRequiresPinnedMembership(t *testing.T) {
+	end, base, origin := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	finding := PinFinding(spread.Finding{
+		Revision: origin,
+		Key:      spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true},
+		UnitFiles: [][]spread.Name{{
+			{Path: "unit/a.go", Revision: origin}, {Path: "unit/b.go", Revision: origin},
+		}},
+	})
+	read := Request{
+		Mode: Comparison, End: end, Base: base, ConfigCommit: end, Limit: 500,
+		Settings: spread.Defaults(), Paths: target.SpreadPaths{Code: []string{"**"}}, Finding: &finding,
+	}
+	data, err := read.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, err := Decode(data); err != nil || !reflect.DeepEqual(decoded, read) {
+		t.Fatalf("comparison did not preserve the pinned finding: %+v, %v", decoded, err)
+	}
+	truncated := finding
+	truncated.UnitFiles = [][]spread.Name{finding.UnitFiles[0][:1]}
+	read.Finding = &truncated
+	if err := read.Validate(); err == nil {
+		t.Fatal("accepted a clipped unit inventory")
+	}
+	wrong := finding
+	wrong.Revision = base
+	read.Finding = &wrong
+	if err := read.Validate(); err == nil {
+		t.Fatal("accepted a cohort at another revision")
+	}
+	wrong = PinFinding(wrong.Finding)
+	read.Finding = &wrong
+	if err := read.Validate(); err == nil {
+		t.Fatal("accepted unit files from another revision")
+	}
+}

@@ -2,8 +2,10 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -43,6 +45,7 @@ func TestSpreadLeaseReadsPinnedMirror(t *testing.T) {
 	oldLine, newLine := strings.Repeat("x", 180_000)+"\n", strings.Repeat("y", 180_000)+"\n"
 	largeBase := repo.commit(t, "main", map[string]string{"a.go": oldLine, "b.go": oldLine})
 	largeHead := repo.commit(t, "main", map[string]string{"a.go": newLine, "b.go": newLine})
+	structural := buildStructuralSpreadHistory(t, repo)
 	refs := func() string { return fixtureGit(t, repo.remote, "show-ref") }
 	originalRefs := refs()
 
@@ -55,6 +58,13 @@ stride = 1
 repeat_files = 2
 together_count = 2
 test_count = 2
+hot_percent = 75
+decision_files = 3
+gain_count = 2
+unit_percent = 60
+unit_growth = 2
+group_count = 2
+group_overlap_percent = 12
 `)
 	cfg := runnerConfig(t, sys.client, "a-token", unexpectedGateHarness{t: t})
 	cfg.Remote = repo.remote
@@ -92,14 +102,17 @@ test_count = 2
 		if err := sys.leases.Want(job); err != nil {
 			t.Fatal(err)
 		}
-		if got := submit(&apiv1.SyncRequest{}).GetGranted(); len(got) != 0 {
-			t.Fatalf("granted a spread read without runner support: %v", got)
+		if got := submit(&apiv1.SyncRequest{SupportsSpread: true}).GetGranted(); len(got) != 0 {
+			t.Fatalf("granted a structural read to a runner advertising the old contract: %v", got)
 		}
 		answer := submit(requestOnce(t, r))
 		if got := answer.GetGranted(); len(got) != 1 || got[0].GetKind() != apitransport.KindSpread ||
 			got[0].GetWorkItem() != req.ID() || len(got[0].GetSlots()) != 0 ||
 			got[0].GetCheck() != nil || got[0].GetEnvironment() != nil {
 			t.Fatalf("wrong mechanical spread grant: %v", got)
+		}
+		if got, err := spreadread.Decode(answer.GetGranted()[0].GetSpreadRequest()); err != nil || !reflect.DeepEqual(got, req) {
+			t.Fatalf("grant did not preserve pinned inputs: %+v, %v", got, err)
 		}
 		receiveOnce(t, r, answer)
 		waitForAttempts(t, r)
@@ -214,7 +227,8 @@ test_count = 2
 	}
 
 	req.Mode, req.Limit = spreadread.Comparison, 4
-	req.Finding = &spread.Finding{Revision: before, Key: spread.Key{Measure: spread.Hot, Path: "a.go"}}
+	finding := spreadread.PinFinding(spread.Finding{Revision: before, Key: spread.Key{Measure: spread.Hot, Path: "a.go"}})
+	req.Finding = &finding
 	var comparison spreadread.ComparisonResult
 	read(req, &comparison)
 	if comparison.Comparison.Before.End != before || comparison.Comparison.After.End != end ||
@@ -251,8 +265,204 @@ test_count = 2
 		len(h.Head.Identities[0].Edit.Before) != len(oldLine)-1 {
 		t.Fatalf("large read lost its full measured identity: %v", err)
 	}
+	checkStructuralSpread(t, r, git, read, frozen, structural)
 	if refs() != originalRefs || sys.mints.Load() != 0 {
 		t.Fatal("spread lease changed remote refs or requested a push token")
+	}
+}
+
+type structuralSpreadHistory struct {
+	base, origin, moved, end string
+}
+
+func buildStructuralSpreadHistory(t *testing.T, repo repoFixture) structuralSpreadHistory {
+	t.Helper()
+	for _, dir := range []string{"old", "new", "parts", "source", "call", "gain"} {
+		if err := os.Mkdir(filepath.Join(repo.source, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stable := "stable one\nstable two\nstable three\nstable four\nstable five\nstable six\nstable seven\nstable eight\nstable nine\nstable ten\n"
+	extracted := "extract one\nextract two\nextract three\nextract four\n"
+	base := repo.commit(t, "main", map[string]string{
+		"old/a.go": stable + "timeout=10\n", "old/b.go": "old b\ntimeout=10\n",
+		"call/use_test.go": "import \"module/old\"\ntimeout=10\n",
+		"source/split.go":  "kept\n" + extracted,
+		"gain/a.go":        "a\n", "gain/b.go": "b\n", "gain/c.go": "c\n",
+	})
+	repo.commit(t, "main", map[string]string{
+		"old/a.go": stable + "timeout=11\n", "old/b.go": "old b\ntimeout=11\n",
+		"gain/a.go": "a\nadd route\n", "gain/b.go": "b\nextend table\n", "gain/c.go": "c\nnew handler\n",
+	})
+	origin := repo.commit(t, "main", map[string]string{
+		"old/a.go": stable + "timeout=12\n", "old/b.go": "old b\ntimeout=12\n",
+		"call/use_test.go": "import \"module/old\"\ntimeout=12\n",
+		"gain/a.go":        "a\nadd route\nawait reply\n", "gain/b.go": "b\nextend table\nadd label\n", "gain/c.go": "c\nnew handler\nupdate registry\n",
+	})
+	fixtureGit(t, repo.source, "rm", "old/a.go", "old/b.go")
+	moved := repo.commit(t, "main", map[string]string{
+		"new/a.go": stable + "timeout=13\nregister a\n", "new/b.go": "old b\ntimeout=12\n",
+		"call/use_test.go": "import \"module/new\"\ntimeout=13\n",
+		"source/split.go":  "kept\nregister source\n", "parts/extracted.go": extracted + "register extraction\n",
+	})
+	repo.commit(t, "main", map[string]string{"new/a.go": stable + "timeout=14\nregister a\n"})
+	end := repo.commit(t, "main", map[string]string{"new/b.go": "old b\ntimeout=14\n"})
+	return structuralSpreadHistory{base: base, origin: origin, moved: moved, end: end}
+}
+
+// Reject deriving movement from residual paths, truncating a cohort to its
+// examples, or using the after-window cohort to measure an earlier finding.
+func checkStructuralSpread(t *testing.T, r *Runner, git func(...string) ([]byte, error),
+	read func(spreadread.Request, any) spreadread.Report, frozen spreadread.Request, pins structuralSpreadHistory,
+) {
+	t.Helper()
+	req := frozen
+	req.Mode, req.Base, req.End, req.Prior = spreadread.Head, pins.origin, pins.moved, pins.origin
+	account := spread.CaptureAuthorAccount([]roles.DecisionGroup{{
+		Decision: "Register the extracted responsibilities",
+		Sites: []roles.DecisionSite{
+			{Path: "new/a.go", Line: 12}, {Path: "parts/extracted.go", Line: 5}, {Path: "source/split.go", Line: 2},
+		},
+	}}, func(site roles.DecisionSite) string {
+		return map[string]string{
+			"new/a.go": "register a", "parts/extracted.go": "register extraction", "source/split.go": "register source",
+		}[site.Path]
+	})
+	account.Revision = pins.moved
+	req.Account = &account
+	var h spreadread.HeadResult
+	read(req, &h)
+	want, err := spread.MeasureHead(git, pins.origin, pins.moved, req.Paths.Classify, req.Settings, account)
+	if err != nil || !reflect.DeepEqual(h.Head, want) || len(want.Identities) != 2 ||
+		len(want.Structure.Moves) != 2 || !want.Structure.Moves[0].Edited || len(want.Structure.Splits) != 1 ||
+		len(want.Structure.Directories) != 1 || len(want.Structure.NameEdits) != 1 {
+		t.Fatalf("mixed head did not reproduce the shared reader: %+v, %v", h.Head, err)
+	}
+	_, context, err := (spread.ReviewEvidence{Head: &want, End: pins.moved, Settings: req.Settings}).Render(nil, 0)
+	if err != nil || len(h.Citations) != len(context.Candidates) {
+		t.Fatalf("missing mixed-head citations: %v, %v", h.Citations, err)
+	}
+	for i, candidate := range context.Candidates {
+		if h.Citations[i].ID != candidate.ID || !reflect.DeepEqual(h.Citations[i].Sites, candidate.Sites) {
+			t.Fatalf("head citations differ from the evidence renderer: %+v, %+v", h.Citations[i], candidate)
+		}
+	}
+	for _, identity := range want.Identities {
+		finding := h.Finding(identity.ID)
+		if finding == nil || finding.Revision != pins.moved || finding.Key != identity.Key || finding.Head != identity.Kind {
+			t.Fatalf("head finding lost the complete cohort for %s: %+v", identity.ID, finding)
+		}
+	}
+	if !slices.Equal(h.ChangedDirectories, []string{"call", "new", "old", "parts", "source"}) ||
+		!slices.Equal(h.MovementDirectories, []string{"new", "old", "parts", "source"}) {
+		t.Fatalf("wrong directories for overlap: %v, %v", h.ChangedDirectories, h.MovementDirectories)
+	}
+	var measuredPaths []string
+	for _, p := range h.Head.Paths {
+		measuredPaths = append(measuredPaths, p.Path)
+	}
+	gatePaths, err := r.gateChangedPaths(t.Context(), req.Base, req.End)
+	if err != nil || !slices.Equal(measuredPaths, gatePaths) || len(gatePaths) <= len(h.Head.RemainingPaths) {
+		t.Fatalf("spread removed full path facts: %v, gate paths %v: %v", measuredPaths, gatePaths, err)
+	}
+	if h.PriorMovement == nil || h.PriorMovement.Parent != pins.origin || h.PriorMovement.Commit != pins.moved {
+		t.Fatalf("head movement lost its pins: %+v", h.PriorMovement)
+	}
+	names := []spread.Name{{Path: "old", Revision: pins.origin, Unit: true}, {Path: "source/split.go", Revision: pins.origin}}
+	translation := spread.NewTranslation(h.Head.Revision, []spread.Change{*h.PriorMovement})
+	links, _ := translation.FollowCohort(names)
+	if links[0].Name.Path != "new" || links[1].Name.State != spread.Retired || len(links[1].Successors) != 2 {
+		t.Fatalf("wrong unit or split translation: %+v", links)
+	}
+	req.Prior = strings.Repeat("f", len(req.Prior))
+	if p := read(req, nil); p.Incomplete == "" || len(p.Data) != 0 {
+		t.Fatalf("missing prior head looked complete: %+v", p)
+	}
+
+	req = frozen
+	req.Mode, req.End = spreadread.Window, pins.origin
+	req.Keys = []spread.Key{{Measure: spread.UnitShare, Path: "old", Unit: true}}
+	var origin spreadread.WindowResult
+	read(req, &origin)
+	finding := origin.Findings[0]
+	originalFiles := finding.UnitFiles[0]
+	if finding.Revision != pins.origin || len(originalFiles) != 2 || origin.Units[0].Before != 2 || origin.Units[0].After != 2 {
+		t.Fatalf("missing original inventory on keyed read: %+v", origin)
+	}
+	req.End = pins.base
+	var outside spreadread.WindowResult
+	read(req, &outside)
+	req.Mode, req.Base, req.End, req.Limit = spreadread.Comparison, pins.origin, pins.end, 4
+	req.Keys, req.Finding = nil, &finding
+	var comparison spreadread.ComparisonResult
+	read(req, &comparison)
+	wantUnit := spread.Key{Measure: spread.UnitShare, Path: "new", Unit: true}
+	after := comparison.Comparison.After
+	if after.Measure == nil || after.Measure.Key != wantUnit || after.Measure.Count != 2 ||
+		!slices.Equal(comparison.AfterSupport.Affected, []int{0, 1}) || len(comparison.Comparison.Movement) != 1 {
+		t.Fatalf("comparison lost its original unit cohort: %+v", comparison)
+	}
+	beforeWindow, err := spreadWindow(git, req, req.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterWindow, err := spreadWindow(git, req, req.End)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedComparison, err := spread.CompareCorrection(git, req.Paths.Classify,
+		[]string{pins.end, afterWindow.Changes[0].Commit, pins.moved, pins.origin}, beforeWindow, afterWindow, finding.Finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, err := json.Marshal(comparison.Comparison)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, err := json.Marshal(sharedComparison)
+	if err != nil || string(gotJSON) != string(wantJSON) {
+		t.Fatalf("comparison differs from shared measurement: %s, want %s: %v", gotJSON, wantJSON, err)
+	}
+	req.Finding = &outside.Findings[0]
+	if p := read(req, nil); p.Incomplete == "" || len(p.Data) != 0 {
+		t.Fatalf("finding outside the pinned scan looked complete: %+v", p)
+	}
+
+	req = frozen
+	req.Mode, req.End, req.Settings.Window = spreadread.Window, pins.end, 5
+	var window spreadread.WindowResult
+	read(req, &window)
+	var gain spread.Signal
+	for _, signal := range window.Signals {
+		if signal.Key.Measure == spread.GainSet && len(signal.Key.Names(req.End)) == 3 {
+			gain = signal
+			break
+		}
+	}
+	if gain.Count != 2 || len(window.Movement) != 1 || window.Movement[0].Commit != pins.moved {
+		t.Fatalf("window lost structural activity or gain signal: %+v", window)
+	}
+	req.Keys, req.Evidence = []spread.Key{gain.Key}, true
+	read(req, &window)
+	changes, err := spread.ReadWindow(git, pins.end, req.Settings.Window, req.Paths.Classify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedWindow, err := spread.MeasureWindow(changes, req.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedEvidence, err := sharedWindow.Evidence(git, []spread.Signal{sharedWindow.Observation(gain.Key)})
+	if err != nil || !reflect.DeepEqual(window.Signals[0], sharedWindow.Observation(gain.Key)) ||
+		!reflect.DeepEqual(window.Evidence, sharedEvidence) || len(window.Findings[0].Key.Names(req.End)) != 3 {
+		t.Fatalf("gain read differs from shared observation or evidence: %+v, %v", window, err)
+	}
+	_, context, err = (spread.ReviewEvidence{Window: []spread.WindowReviewCandidate{{
+		ID: "gain", Key: gain.Key, Evidence: sharedEvidence[0],
+	}}, End: req.End, Settings: req.Settings}).Render(nil, 0)
+	if err != nil || !reflect.DeepEqual(window.Citations[0].WindowSites, context.Candidates[0].WindowSites) ||
+		!reflect.DeepEqual(window.Citations[0].Sites, context.Candidates[0].Sites) {
+		t.Fatalf("window citations differ from the evidence renderer: %+v, %v", window.Citations, err)
 	}
 }
 
