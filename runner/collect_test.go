@@ -524,6 +524,9 @@ func TestReviewerRepairsInvalidResult(t *testing.T) {
 					t.Fatal(err)
 				}
 				waitForAttempts(t, r)
+				if err := r.sync(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			checkStoredReviewResult(t, sys, r, id, tc.repaired, tc.outcome)
 			evidence, err := sys.store.AttemptEvidence(t.Context(), id)
@@ -1002,7 +1005,7 @@ func TestRefusalEvidenceScreensCredential(t *testing.T) {
 		t.Fatal(err)
 	default:
 	}
-	uploadOnce(t, r)
+	syncOnce(t, r)
 	syncOnce(t, r)
 	record := sys.check(t, id, measures.StateEnded)
 	if record.Outcome != measures.OutcomeFailed || len(record.Result) != 0 {

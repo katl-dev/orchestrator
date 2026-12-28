@@ -2015,7 +2015,7 @@ func TestDeliveryLosesLeaseWhileRepairQueued(t *testing.T) {
 	if len(f.harness.briefs) != 2 || !r.attempts[id].waitsForEvents() {
 		t.Fatal("repair did not wait for the first turn's events")
 	}
-	receiveOnce(t, r, &apiv1.SyncResponse{Stop: []string{id}})
+	receiveOnce(t, r, &apiv1.SyncResponse{Stop: []string{id}, AcceptsTerminalEvents: true})
 	uploadOnce(t, r)
 	result := onlyReport(t, r).GetResult()
 	if result.GetOutcome() != "stopped" || result.GetUsage()["model-a"].GetInput() != 7 || len(result.GetBody()) == 0 {
@@ -2063,7 +2063,7 @@ func TestAdoptedDeliveryRetainsRefusalWithStoppedOutcome(t *testing.T) {
 				t.Fatal(err)
 			default:
 			}
-			uploadOnce(t, r)
+			syncOnce(t, r)
 			result := onlyReport(t, r).GetResult()
 			if result.GetOutcome() != "stopped" || result.GetUsageFinal() || result.GetUsage()["model-a"].GetInput() != 7 {
 				t.Fatalf("adopted delivery result = %v, want stopped with the first turn's incomplete usage", result)
@@ -2188,6 +2188,6 @@ func adoptInterruptedDelivery(t *testing.T, bin, role string, script []byte, bef
 		t.Fatal(err)
 	}
 	waitForAttempts(t, r)
-	uploadOnce(t, r)
+	syncOnce(t, r)
 	return onlyReport(t, r).GetResult()
 }

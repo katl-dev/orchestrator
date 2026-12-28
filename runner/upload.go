@@ -62,6 +62,7 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 	for {
 		r.mu.Lock()
 		batch := eventBatch(a.pending, a.eventsAcked)
+		acceptsTerminalEvents := r.acceptsTerminalEvents
 		if len(batch) > 0 && a.phase == started && batch[len(batch)-1].GetSequence() > a.eventsTotal {
 			// Preserve the sequence through the end of a possibly delivered
 			// batch even if the upload response is lost. In a finished turn
@@ -77,6 +78,19 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 		r.mu.Unlock()
 		if len(batch) == 0 {
 			break
+		}
+		if !acceptsTerminalEvents {
+			// Older control planes accept any valid JSON as turn data. Keep
+			// the pending event intact and change only its outgoing kind.
+			// RecordEvents keys on attempt and sequence, so a retry with
+			// either kind is a no-op if the event is already stored.
+			for i, event := range batch {
+				if event.GetKind() == apitransport.EventTerminal {
+					outgoing := proto.CloneOf(event)
+					outgoing.Kind = apitransport.EventTurn
+					batch[i] = outgoing
+				}
+			}
 		}
 		request.Body = &apiv1.UploadRequest_Events{Events: &apiv1.EventBatch{Events: batch}}
 		response, err := r.sendUpload(ctx, request)
