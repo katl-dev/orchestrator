@@ -99,6 +99,7 @@
           shellArgs = {
             GOTOOLCHAIN = "local";
             GOTELEMETRY = "off";
+            SETER_EXPERIMENT_PYTHON = pkgs.lib.getExe' pkgs.python3 "python3";
             SETER_IMAGE_CA_BUNDLE = imageCABundle pkgs;
             SETER_SANDBOX_TEST_PATH = pkgs.lib.makeBinPath sandboxTestTools;
             SETER_SANDBOX_TEST_CLOSURE = "${pkgs.closureInfo { rootPaths = sandboxTestTools; }}/store-paths";
