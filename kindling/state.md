@@ -90,19 +90,24 @@ Git history.
 
 ## Writes and repeats
 
-A step that ends in a side effect records the whole step in one write before the side effect, and completes the record after it. An author attempt's record, with its drafts, its head and the head's writer, is written as pushing before the push, and as done once the push is acknowledged. Its drafts comment is posted only after the push settles as done. A clean rebase that preserves its review, a nit push or a restoration stages the carried review with the push and records the review when the push lands. A nit edit whose push settles as failed is dropped on the approved head. A review or a plan is recorded before its comment is posted. A hold is recorded as raised, with its statement, before the statement comment and the label, and as held once the label is added.
+A step that ends in a side effect records the whole step in one write before the side effect, and completes the record after it. An author attempt's record, with its drafts, its head and the head's writer, is written as pushing before the push, and as done once the push is acknowledged. Its drafts comment is posted only after the push settles as done. A clean rebase that preserves its review, a nit push or a restoration stages the carried review with the push and records the review when the push lands. A nit edit whose push settles as failed is dropped on the approved head. A finished plan, review, scout report or carried review is stored with its attempt in one write before its comment is posted. A review's checker row is included when a checker ran. A later pass publishes any pending comment without running the model again. A hold is recorded as raised, with its statement, before the statement comment and the label, and as held once the label is added.
 
 Every record that waits on a side effect is settled by the native fact the side effect produces. A push that returns an error stores it while its context is active and leaves the record pushing, because a push can land and still report an error. Cancellation leaves the record pushing without saving a push error. Any pass that finds this record with no job running on the issue restores the staged outcome if the issue's branch or pull request shows the exact recorded head. Otherwise, when there is no saved error, the issue is open and neither it nor its open pull request is held, and the branch still matches the expected lease, Kindling repeats the push of the recorded head from its mirror. An empty lease requires an absent branch. A successful repeat settles the push and queues a fresh observation before publication. A failed repeat also gets a fresh observation before settlement, and a repeat that times out leaves the push eligible to try again.
 
 A push that has yet to land and cannot be repeated settles as `push_failed` with the branch, attempted head, expected lease and saved error, or a note that no push error was recorded. This outcome counts toward no harness limit. A record whose comment has no address is posted on the next pass as above. A hold still recorded as raised gets its comment and its label, and a held issue whose label is gone was released by the maintainer.
 
+A cancelled command gives no failure report. A command that times out gives
+a failure report. A re-check or Requirement judge stopped before its turn
+leaves no attempt if it has no launch checkpoint.
+
 A Requirement judge checkpoint belongs to the author stop. An interrupted
-judge spends the grant and leaves the conflict for the maintainer. After a
-judgment ends, a later pass validates the saved answer against current
-admission and the recorded issue and pull request inputs. The disposition and
-the decision notice are recorded together. A restart can publish the notice
-from that record without judging again. The release record carries any
-admitted replacement direction and identifies the decision it supersedes.
+judge whose checkpoint was stored spends the grant and leaves the conflict
+for the maintainer. After a judgment ends, a later pass validates the saved
+answer against current admission and the recorded issue and pull request
+inputs. The disposition and the decision notice are recorded together. A
+restart can publish the notice from that record without judging again. The
+release record carries any admitted replacement direction and identifies the
+decision it supersedes.
 An older unscoped need stays readable in the ledger and reaches the author
 on release for a fresh scope classification.
 

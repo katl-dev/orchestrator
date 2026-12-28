@@ -3,6 +3,7 @@ package control
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -211,7 +212,16 @@ func (s *Kindling) judgeRequirement(ctx context.Context, o observed) error {
 		Requirement: &requirementJudgment{Stop: stop.Started},
 	}
 	if err := s.askRequirement(ctx, o, stop, &rec); err != nil {
-		// Even an interrupted or unavailable judge spends the grant once recorded.
+		if ctx.Err() != nil || errors.Is(err, errSwitching) {
+			// A stop before the launch checkpoint leaves the grant available.
+			// If the store cannot confirm that, spend it to avoid a second grant.
+			doc, readErr := s.store.load(n)
+			if readErr == nil && !slices.ContainsFunc(doc.Running, func(a Attempt) bool {
+				return a.Started.Equal(rec.Started)
+			}) {
+				return err
+			}
+		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
 	return s.appendAttempt(ctx, n, rec)

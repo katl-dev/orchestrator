@@ -131,7 +131,8 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		head := f.approvedPR(write(t, "kindling/main.go"))
 		requireNext(t, f, actAskMerge)
 		f.must()
-		if err := f.s.recordReview(ctx, 7, 70, Review{Head: head, Verdict: outcomeApprove}); err != nil {
+		rec := reviewRow(config.RoleReviewer, outcomeApprove, head, withStarted(time.Now()))
+		if err := f.s.recordReview(ctx, 7, 70, Review{Head: head, Verdict: outcomeApprove}, rec); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actWait)

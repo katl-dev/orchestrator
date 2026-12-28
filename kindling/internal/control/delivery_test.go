@@ -70,12 +70,14 @@ func TestDeliveryCheckReportsAndRestoresActivity(t *testing.T) {
 
 type publicationGitHub struct {
 	fakeGitHub
-	recordWrite func(string)
+	recordWrite func(*http.Request) error
 }
 
 func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method != http.MethodGet {
-		g.recordWrite(r.Method + " " + r.URL.Path)
+		if err := g.recordWrite(r); err != nil {
+			return nil, err
+		}
 	}
 	return g.fakeGitHub.RoundTrip(r)
 }
@@ -106,19 +108,22 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, o observed) error {
-				return s.recordReview(ctx, o.issue.Number, o.pr.Number, *o.review)
+				rec := reviewRow(config.RoleReviewer, outcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
+				return s.recordReview(ctx, o.issue.Number, o.pr.Number, *o.review, rec)
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, o observed) error {
-				return s.carryReview(ctx, o.issue.Number, o.pr.Number, *o.review, "rebased", "Review still applies.")
+				rec := reviewRow(config.RoleRechecker, outcomeHolds, "rebased", withStarted(time.Now()))
+				return s.carryReview(ctx, o.issue.Number, o.pr.Number, *o.review, "rebased", "Review still applies.", rec)
 			},
 		},
 		{
 			name: "record scout", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, o observed) error {
-				return s.recordScout(ctx, o.issue.Number, o.pr.Number, scoutReport{Started: time.Now(), Head: o.pr.Head.SHA})
+				rec := doneRow(config.RoleScout, withHead(o.pr.Head.SHA), withStarted(time.Now()))
+				return s.recordScout(ctx, o.issue.Number, o.pr.Number, scoutReport{Started: rec.Started, Head: rec.Head}, rec)
 			},
 		},
 		{
@@ -128,7 +133,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			},
 		},
 		{
-			name: "drop nits", request: "PATCH /repos/o/r/issues/comments/1", seedReview: true,
+			name: "drop nits", seedReview: true,
 			publish: func(ctx context.Context, s *Kindling, o observed) error {
 				return s.dropNits(ctx, o, "The edit did not pass checks.")
 			},
@@ -146,11 +151,15 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 				f.edit(func(st *ghState) { st.PR = o.pr })
 				o.review = &Review{Head: o.pr.Head.SHA, Verdict: outcomeApprove}
 			}
+			request := tc.request
 			if tc.seedReview {
 				o.review.Nits.Status = nitPending
-				if err := s.recordReview(ctx, n, o.pr.Number, *o.review); err != nil {
+				rec := reviewRow(config.RoleReviewer, outcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
+				if err := s.recordReview(ctx, n, o.pr.Number, *o.review, rec); err != nil {
 					t.Fatal(err)
 				}
+				review := f.document().PullRequests[o.pr.Number].Reviews[0]
+				request = fmt.Sprintf("PATCH /repos/o/r/issues/comments/%d", review.Display.ID)
 			}
 
 			activity := func() string {
@@ -160,8 +169,11 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			}
 			writes := make(map[string]string)
 			transport := publicationGitHub{
-				fakeGitHub:  fakeGitHub{file: f.file, origin: f.repo.origin},
-				recordWrite: func(request string) { writes[request] = activity() },
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				recordWrite: func(r *http.Request) error {
+					writes[r.Method+" "+r.URL.Path] = activity()
+					return nil
+				},
 			}
 			gh, err := github.New("o/r", testApp(t), transport, nil)
 			if err != nil {
@@ -181,12 +193,12 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			if publishErr != nil {
 				t.Fatal(publishErr)
 			}
-			got, ok := writes[tc.request]
+			got, ok := writes[request]
 			if !ok {
-				t.Fatalf("missing %s in writes: %v", tc.request, writes)
+				t.Fatalf("missing %s in writes: %v", request, writes)
 			}
 			if want := "updating GitHub"; got != want {
-				t.Errorf("activity during %s = %q, want %q", tc.request, got, want)
+				t.Errorf("activity during %s = %q, want %q", request, got, want)
 			}
 			if want := "handling the agent's result"; after != want {
 				t.Errorf("activity after publication = %q, want %q", after, want)

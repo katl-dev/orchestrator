@@ -445,9 +445,10 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
 	})
+	rec := reviewRow(config.RoleReviewer, outcomeApprove, "unrecorded", withStarted(time.Now()))
 	if err := f.s.recordReview(t.Context(), 7, 71, Review{
 		Head: "unrecorded", Verdict: outcomeApprove, Findings: []Finding{followUpAt("a.go", 1, tableDraft())},
-	}); err != nil {
+	}, rec); err != nil {
 		t.Fatal(err)
 	}
 	f.must()

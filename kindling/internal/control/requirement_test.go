@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -411,6 +412,84 @@ func TestRequirementInterruptedGrantSurvivesRestart(t *testing.T) {
 	assertHeld(t, f)
 	if len(h.specs) != 0 || f.document().recordedSpend() != 1 {
 		t.Fatal("restart granted a second judgment or lost spend")
+	}
+}
+
+// Reject spending a grant when cancellation or a build switch prevents the
+// first judge turn from launching.
+func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		switching bool
+	}{
+		{name: "cancel"},
+		{name: "switch", switching: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := requirementFixture(t, nil)
+			recordRequirementStop(f, requirementLocal)
+			o, err := f.s.observe(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.switching {
+				f.s.drainForSwitch()
+			} else {
+				cancel()
+			}
+			err = f.s.judgeRequirement(ctx, o)
+			if err == nil || tc.switching && !errors.Is(err, errSwitching) {
+				t.Fatalf("judge did not report the stop: %v", err)
+			}
+			doc := f.document()
+			if len(h.specs) != 0 || len(doc.Running) != 0 || len(doc.Ledger.Attempts) != 1 || doc.Ledger.requirementGrantSpent() {
+				t.Fatalf("unlaunched judge spent the grant: running %+v, attempts %+v, launches %d", doc.Running, doc.Ledger.Attempts, len(h.specs))
+			}
+			requireNext(t, f, actJudgeRequirement)
+		})
+	}
+}
+
+// Reject deciding from cancellation or switching alone. A judge interrupted
+// during its turn or before a format repair has a checkpoint and used its grant.
+func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		switching bool
+		detail    string
+	}{
+		{name: "cancel", detail: context.Canceled.Error()},
+		{name: "switch before repair", switching: true, detail: errSwitching.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := requirementFixture(t, []string{`{"action":"approve"}`}, holdChild)
+			recordRequirementStop(f, requirementLocal)
+			requireNext(t, f, actJudgeRequirement)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if err := f.s.reconcile(ctx, 7); err != nil {
+				t.Fatal(err)
+			}
+			work := filepath.Join(f.s.ws.issueDir(7), "base")
+			waitSwitchMarker(t, work, "ready")
+			if tc.switching {
+				f.s.drainForSwitch()
+				releaseSwitchChild(t, work)
+			} else {
+				cancel()
+			}
+			f.s.jobs.Wait()
+			doc := f.document()
+			last := doc.Ledger.last()
+			if len(h.specs) != 1 || len(doc.Running) != 0 || len(doc.Ledger.Attempts) != 2 ||
+				last.Role != config.RoleRequirementJudge || last.Outcome != outcomeFailed || last.Detail != tc.detail ||
+				!doc.Ledger.requirementGrantSpent() {
+				t.Fatalf("launched judge did not spend one grant: running %+v, attempts %+v, launches %d", doc.Running, doc.Ledger.Attempts, len(h.specs))
+			}
+			requireNext(t, f, actApplyRequirement)
+		})
 	}
 }
 

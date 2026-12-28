@@ -328,13 +328,16 @@ func (s *Kindling) refresh(ctx context.Context, n int, env *sandbox.Env, work st
 	if len(argv) == 0 {
 		name, argv = "prepare", s.config().Commands.Prepare
 	}
+	checkDeadline := func(report string, err error) (string, error) {
+		if ctx.Err() == nil && errors.Is(reload.Err(), context.DeadlineExceeded) {
+			return "Preparing the worktree's development shell exceeded the runtime limit.", nil
+		}
+		return report, err
+	}
 	for {
 		next, report, err := s.loadEnv(reload, n, work, true)
 		if err != nil || report != "" {
-			if ctx.Err() == nil && errors.Is(reload.Err(), context.DeadlineExceeded) {
-				return "Preparing the worktree's development shell exceeded the runtime limit.", nil
-			}
-			return report, err
+			return checkDeadline(report, err)
 		}
 		changed := env.Tree != next.Tree
 		*env = next
@@ -342,8 +345,11 @@ func (s *Kindling) refresh(ctx context.Context, n int, env *sandbox.Env, work st
 			return "", nil
 		}
 		_, report, err = s.runCommand(reload, n, name, argv, next, work, true)
-		if err != nil || report != "" {
-			return report, err
+		if err != nil {
+			return checkDeadline(report, err)
+		}
+		if report != "" {
+			return report, nil
 		}
 		force = false
 	}
