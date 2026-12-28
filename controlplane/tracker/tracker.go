@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -52,6 +53,8 @@ type Reader struct {
 	records  Records
 	access   chan struct{}
 	corpus   corpus
+
+	catchUpsBegun atomic.Uint64
 }
 
 func New(client *github.Client, cache *github.Cache, admitter materialAdmission, store *controlplane.Store, records Records) *Reader {
