@@ -160,7 +160,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
 		switch act.kind {
 		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
-			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+			act = awaitBlockers(o)
 		}
 	}
 	if act.kind == actMerge && s.merges.Load() != merges {

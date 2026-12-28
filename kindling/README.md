@@ -610,8 +610,10 @@ membership and publishing its closing account. The claim excludes new filing
 until released. A confirmed close requeues the parent, so nested epics close
 from the bottom up. A parent held by `kindling/skip` or `kindling/action-needed`
 is left alone. An issue blocked by a parent waits until it closes, and a parent's
-blockers hold its sub-issues; the status of a waiting issue names an open
-sub-issue of its blocking parent that kindling will never work. Kindling puts the
+blockers hold its sub-issues. The default status view lists started issues that
+share a blocker once, under that blocker. For a waiting issue that has no pull
+request and whose blocking parent has an open sub-issue that kindling will never
+work, `kindling status -v` names that sub-issue in the reason. Kindling puts the
 issues it files under their parents, as [Filing](#filing) says. The
 rules are in [issues.md](../docs/design/issues.md#sub-issues).
 

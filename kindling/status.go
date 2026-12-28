@@ -44,6 +44,12 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			started = append(started, is)
 		}
 	}
+	shared := sharedBlockers(started)
+	started = slices.DeleteFunc(started, func(is control.IssueState) bool {
+		return len(is.BlockedBy) > 0 && !slices.ContainsFunc(is.BlockedBy, func(n int) bool {
+			return len(shared[n]) == 0
+		})
+	})
 	slices.SortFunc(started, func(a, b control.IssueState) int {
 		if a.Waiting() != b.Waiting() {
 			if a.Waiting() {
@@ -72,6 +78,7 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			return err
 		}
 	}
+	printSharedBlockers(out, shared)
 	a := st.Architecture
 	if a.ScoutRuns > 0 {
 		_, _ = fmt.Fprintf(out, "\nArchitectural review: %d/%d scout reports without candidates, %d wider searches per %d scouted PRs\n",
@@ -142,6 +149,47 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 		}
 	}
 	return printMeasures(out, st.Measures)
+}
+
+func sharedBlockers(started []control.IssueState) map[int][]control.IssueState {
+	shared := make(map[int][]control.IssueState)
+	for _, is := range started {
+		for _, n := range is.BlockedBy {
+			waiters := shared[n]
+			// Repeated blocker numbers for this issue can only repeat the last waiter.
+			if len(waiters) == 0 || waiters[len(waiters)-1].Number != is.Number {
+				shared[n] = append(waiters, is)
+			}
+		}
+	}
+	maps.DeleteFunc(shared, func(_ int, waiters []control.IssueState) bool { return len(waiters) < 2 })
+	return shared
+}
+
+func printSharedBlockers(out io.Writer, shared map[int][]control.IssueState) {
+	if len(shared) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(out, "\nstarted issues waiting on a shared blocker:")
+	blockers := slices.SortedFunc(maps.Keys(shared), func(a, b int) int {
+		if order := cmp.Compare(len(shared[b]), len(shared[a])); order != 0 {
+			return order
+		}
+		return cmp.Compare(a, b)
+	})
+	for _, n := range blockers {
+		waiters := shared[n]
+		slices.SortFunc(waiters, func(a, b control.IssueState) int { return cmp.Compare(a.Number, b.Number) })
+		refs := make([]string, 0, len(waiters))
+		for _, is := range waiters {
+			ref := fmt.Sprintf("#%d", is.Number)
+			if is.PR != 0 {
+				ref += fmt.Sprintf(" (PR #%d)", is.PR)
+			}
+			refs = append(refs, ref)
+		}
+		_, _ = fmt.Fprintf(out, "  #%d holds up %d: %s\n", n, len(waiters), strings.Join(refs, ", "))
+	}
 }
 
 func printSpreadStatus(out io.Writer, repo string, status control.SpreadStatus, verbose bool) {
