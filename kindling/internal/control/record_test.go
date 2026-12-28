@@ -225,11 +225,11 @@ func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {
 func TestPriceRecordsModelDeltasAndAppliedRates(t *testing.T) {
 	primary := agent.Price{Input: 1e6, CacheRead: 2e6, CacheWrite: 3e6, Output: 4e6}
 	secondary := agent.Price{Input: 5e6, CacheRead: 6e6, CacheWrite: 7e6, Output: 8e6}
-	s := &Kindling{log: slog.Default(), cfg: holding(&config.Config{Models: map[string]config.Model{
+	cfg := config.Config{Models: map[string]config.Model{
 		"one/a": {ID: "primary", Price: primary},
 		"one/b": {ID: "secondary", Price: secondary},
 		"one/c": {ID: "free"},
-	}})}
+	}}
 	reported := map[string]agent.Usage{
 		"primary":   {Model: "primary", Input: 14, CacheRead: 26, CacheWrite: 38, Output: 50},
 		"secondary": {Model: "secondary", Input: 1, CacheRead: 2, CacheWrite: 3, Output: 4},
@@ -241,7 +241,7 @@ func TestPriceRecordsModelDeltasAndAppliedRates(t *testing.T) {
 		"absent":  {Model: "absent", Input: 100},
 	}
 
-	usage, cost, other := s.price(reported, baseline, "primary")
+	usage, cost, other := price(reported, baseline, "primary", cfg.Price, slog.Default())
 	want := []modelUsage{
 		{Tokens: agent.Usage{Model: "free", Input: 9}},
 		{Tokens: agent.Usage{Model: "primary", Input: 4, CacheRead: 6, CacheWrite: 8, Output: 10}, Price: primary},

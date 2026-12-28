@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"path"
@@ -373,48 +375,18 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	s.noteAttempt(n, nil)
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
-	run := agentRun{resume: resume}
+	var turns []executionEvidence
 	if cmd.Process != nil {
-		run.turns = []executionEvidence{evidence}
+		turns = []executionEvidence{evidence}
 	}
-	reported := map[string]agent.Usage{}
-	var ended, failed bool
-	var message string
-	if _, err := stream.Seek(0, 0); err != nil {
-		return run, err
+	if _, err := stream.Seek(0, io.SeekStart); err != nil {
+		return agentRun{resume: resume, turns: turns}, err
 	}
-	decodeErr := h.Decode(stream, func(e agent.Event) error {
-		switch e.Kind {
-		case agent.EventSession:
-			run.session = e.Session
-		case agent.EventUsage:
-			if e.Usage.Model == "" {
-				e.Usage.Model = model.ID
-			}
-			reported[e.Usage.Model] = e.Usage
-		case agent.EventResult:
-			run.result = e.Result
-		case agent.EventEnd:
-			ended, failed, message = true, e.Failed, e.Message
-		}
-		return nil
-	})
-	cumulative := map[string]agent.Usage{}
-	if resume != "" && (run.session == "" || run.session == resume) {
-		for _, u := range baseline {
-			cumulative[u.Model] = u
-		}
-	}
-	run.usage, run.cost, run.other = s.price(reported, cumulative, model.ID)
-	run.costIncomplete = !ended || decodeErr != nil
-	// A resumed report can omit models last seen in an earlier turn.
-	maps.Copy(cumulative, reported)
-	for _, model := range slices.Sorted(maps.Keys(cumulative)) {
-		run.sessionUsage = append(run.sessionUsage, cumulative[model])
-	}
-
+	run, completed, message, decodeErr := decodeAgentRun(h, stream, model.ID, resume, baseline, func(model string) (agent.Price, bool) {
+		return s.config().Price(model)
+	}, s.log)
+	run.turns = turns
 	rec.addRun(run)
-	completed := ended && !failed && json.Valid(run.result)
 	if errors.Is(cause, errSwitchInterrupted) && !completed {
 		rec.SwitchInterrupted = true
 	}
@@ -455,6 +427,47 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	return run, nil
 }
 
+// decodeAgentRun reduces and prices the stream from one launch. It returns
+// partial evidence even when decoding fails. Completion describes the
+// reported result; the caller also considers the child process outcome.
+func decodeAgentRun(h agent.Harness, stream io.Reader, profileModel, resume string, baseline []agent.Usage,
+	priceFor func(string) (agent.Price, bool), log *slog.Logger,
+) (run agentRun, completed bool, message string, err error) {
+	run.resume = resume
+	reported := map[string]agent.Usage{}
+	var ended, failed bool
+	decodeErr := h.Decode(stream, func(e agent.Event) error {
+		switch e.Kind {
+		case agent.EventSession:
+			run.session = e.Session
+		case agent.EventUsage:
+			if e.Usage.Model == "" {
+				e.Usage.Model = profileModel
+			}
+			reported[e.Usage.Model] = e.Usage
+		case agent.EventResult:
+			run.result = e.Result
+		case agent.EventEnd:
+			ended, failed, message = true, e.Failed, e.Message
+		}
+		return nil
+	})
+	cumulative := map[string]agent.Usage{}
+	if resume != "" && (run.session == "" || run.session == resume) {
+		for _, u := range baseline {
+			cumulative[u.Model] = u
+		}
+	}
+	run.usage, run.cost, run.other = price(reported, cumulative, profileModel, priceFor, log)
+	run.costIncomplete = !ended || decodeErr != nil
+	// A resumed report can omit models last seen in an earlier turn.
+	maps.Copy(cumulative, reported)
+	for _, model := range slices.Sorted(maps.Keys(cumulative)) {
+		run.sessionUsage = append(run.sessionUsage, cumulative[model])
+	}
+	return run, ended && !failed && json.Valid(run.result), message, decodeErr
+}
+
 // stampPurpose records the job's replacement even if preparation fails before
 // a model turn. An explicit purpose belongs to the attempt itself.
 func (s *Kindling) stampPurpose(n int, rec *Attempt) {
@@ -475,7 +488,9 @@ func (s *Kindling) stampPurpose(n int, rec *Attempt) {
 
 // price prices usage beyond baseline. A model other than the profile's is a
 // policy violation, recorded and priced at its own rate when configured.
-func (s *Kindling) price(usage, baseline map[string]agent.Usage, profileModel string) ([]modelUsage, float64, []string) {
+func price(usage, baseline map[string]agent.Usage, profileModel string,
+	priceFor func(string) (agent.Price, bool), log *slog.Logger,
+) ([]modelUsage, float64, []string) {
 	var entries []modelUsage
 	var cost float64
 	var other []string
@@ -484,14 +499,14 @@ func (s *Kindling) price(usage, baseline map[string]agent.Usage, profileModel st
 		if model != profileModel {
 			other = append(other, model)
 		}
-		price, ok := s.config().Price(model)
+		rate, ok := priceFor(model)
 		if !ok {
-			price, _ = s.config().Price(profileModel)
+			rate, _ = priceFor(profileModel)
 			entry.FallbackModel = profileModel
-			s.log.Warn("no price for model; priced as the profile's", "model", model, "profile_model", profileModel)
+			log.Warn("no price for model; priced as the profile's", "model", model, "profile_model", profileModel)
 		}
-		entry.Price = price
-		cost += price.Cost(entry.Tokens)
+		entry.Price = rate
+		cost += rate.Cost(entry.Tokens)
 		entries = append(entries, entry)
 	}
 	return entries, cost, other

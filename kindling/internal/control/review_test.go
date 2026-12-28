@@ -31,7 +31,7 @@ type scriptedReviewer struct {
 	results    []string
 	usage      [][]agent.Usage
 	scripts    []string // optional commands run in the attempt checkout
-	unfinished []int    // runs that report usage before their script blocks
+	unfinished []int    // streams that report usage and any result before their script blocks, with no end event
 	reported   []int    // completed streams whose child has not exited yet
 
 	mu    sync.Mutex
@@ -81,18 +81,16 @@ func (h *scriptedReviewer) Decode(stream io.Reader, emit func(agent.Event) error
 			return err
 		}
 	}
-	if slices.Contains(h.unfinished, run) {
-		return nil
-	}
-	for _, e := range []agent.Event{
-		{Kind: agent.EventResult, Result: []byte(h.results[run])},
-		{Kind: agent.EventEnd},
-	} {
-		if err := emit(e); err != nil {
+	unfinished := slices.Contains(h.unfinished, run)
+	if !unfinished || h.results[run] != "" {
+		if err := emit(agent.Event{Kind: agent.EventResult, Result: []byte(h.results[run])}); err != nil {
 			return err
 		}
 	}
-	return nil
+	if unfinished {
+		return nil
+	}
+	return emit(agent.Event{Kind: agent.EventEnd})
 }
 
 var reviewerTemplate = func() *roles.Template {
@@ -292,8 +290,8 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 			t.Fatalf("posted reviews %+v, want one with the repaired finding", reviews)
 		}
 		attempts := f.reviewerAttempts()
-		if len(attempts) != 1 || attempts[0].Outcome != outcomeChanges {
-			t.Fatalf("reviewer ledger entries %+v, want one changes", attempts)
+		if len(attempts) != 1 || attempts[0].Outcome != outcomeChanges || attempts[0].Session != "s1" || attempts[0].CostIncomplete {
+			t.Fatalf("reviewer ledger entries %+v, want one changes in s1 with complete cost", attempts)
 		}
 		// 3 tokens for the first run and 2 more for the resumed one, at $1 a token.
 		if math.Abs(attempts[0].Cost-5) > 1e-9 {
