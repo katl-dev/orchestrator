@@ -976,6 +976,9 @@ func nextRole(phase Phase, f Facts) string {
 		// documentation. The issue's attempt allowance bounds repeated failures.
 		return investigator
 	}
+	if phase == ToFix && f.GateErrorRepeated {
+		return debugger
+	}
 	// The store orders attempts by generation. The state of a single record
 	// can change from expired to fenced without becoming a second failure.
 	failures := 0
@@ -1096,7 +1099,11 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			if err != nil {
 				return false, err
 			}
-			fixBrief += "\n## Failed checks\n\n" + report.text
+			fixBrief += "\n## Failed checks\n\n"
+			if f.GateErrorRepeated {
+				fixBrief += "The same runner gate error remained after an earlier delivery.\n\n"
+			}
+			fixBrief += report.text
 			job.Files = report.files
 			job.TrimFileTails = true
 		}

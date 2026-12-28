@@ -396,13 +396,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 		outcome.operation = operation
 		outcome.failed = true
 		outcome.failure.operation = operation + ": " + detail
-		diagnostic := strings.TrimSpace(log)
-		// Exclude runner-generated temporary names from the identity of an
-		// error. Keep the actual tool diagnostic, including target paths.
-		for _, prefix := range []string{filepath.Join(r.layout.envTemp(), ".src-"), filepath.Join(r.layout.envTemp(), checkWorktreePrefix)} {
-			name := regexp.MustCompile(regexp.QuoteMeta(prefix) + `[0-9]+`)
-			diagnostic = name.ReplaceAllLiteralString(diagnostic, prefix+"<temporary>")
-		}
+		diagnostic := r.stableCommandDiagnostic(strings.TrimSpace(log))
 		outcome.failure.diagnostic = sha256.Sum256([]byte(diagnostic))
 		outcome.report = target.RenderError(operation, log)
 		return outcome
@@ -803,6 +797,16 @@ func (r *Runner) flakeInput(ctx context.Context, lease *apiv1.Lease, failures []
 		}
 	}
 	return slices.Compact(only), nil
+}
+
+// Exclude runner-generated temporary names from the identity of an error.
+// Keep the actual tool diagnostic, including target paths.
+func (r *Runner) stableCommandDiagnostic(diagnostic string) string {
+	for _, prefix := range []string{filepath.Join(r.layout.envTemp(), ".src-"), filepath.Join(r.layout.envTemp(), checkWorktreePrefix)} {
+		name := regexp.MustCompile(regexp.QuoteMeta(prefix) + `[0-9]+`)
+		diagnostic = name.ReplaceAllLiteralString(diagnostic, prefix+"<temporary>")
+	}
+	return diagnostic
 }
 
 // Deliberate duplication: logTail in kindling/internal/control/mainci.go also

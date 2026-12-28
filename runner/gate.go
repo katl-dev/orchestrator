@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -54,9 +55,9 @@ func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease, _ prepareI
 		case outcome.defaultBranch:
 			return outcome
 		case errors.As(outcome.err, &nix):
-			return gateError(ctx, "", "", nix)
+			return r.gateError(ctx, lease, "", "", nix)
 		case env.ID != "":
-			return gateError(ctx, env.ID, "", outcome.err)
+			return r.gateError(ctx, lease, env.ID, "", outcome.err)
 		default:
 			return outcome
 		}
@@ -105,7 +106,7 @@ const gateOperation = "gate"
 func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbox.Env, changed []string) prepareOutcome {
 	checkout, cleanup, err := r.checkWorktree(ctx, lease, lease.GetStartHead())
 	if err != nil {
-		return gateError(ctx, env.ID, "", err)
+		return r.gateError(ctx, lease, env.ID, "", err)
 	}
 	defer func() {
 		var stop *commandStopError
@@ -116,33 +117,33 @@ func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbo
 	var spec unitSpec
 	spec, err = r.fetchCheckDependencies(ctx, lease, gateOperation, env, checkout, lease.GetStartHead())
 	if err != nil {
-		return gateError(ctx, env.ID, commandLogTail(spec.Stderr), err)
+		return r.gateError(ctx, lease, env.ID, commandLogTail(spec.Stderr), err)
 	}
 	evidence := filepath.Join(r.layout.reportsDir(lease.GetWorkItem(), lease.GetAttemptId()), "evidence")
 	// A restarted lease reruns the command with its own empty evidence folder.
 	if err := r.layout.remove(evidence); err != nil {
-		return gateError(ctx, env.ID, "", err)
+		return r.gateError(ctx, lease, env.ID, "", err)
 	}
 	if err := os.MkdirAll(evidence, 0o700); err != nil {
-		return gateError(ctx, env.ID, "", err)
+		return r.gateError(ctx, lease, env.ID, "", err)
 	}
 	input, err := json.Marshal(target.GateInput{Changed: changed, Evidence: evidence})
 	if err != nil {
-		return gateError(ctx, env.ID, "", err)
+		return r.gateError(ctx, lease, env.ID, "", err)
 	}
 	op := leasedGateOperation(gateOperation, lease.GetRunGate())
 	var state unitState
 	state, spec, err = r.runOperation(ctx, lease, op, checkout, env, input, commandOptions{output: evidence})
 	if err != nil {
-		return gateError(ctx, env.ID, commandLogTail(spec.Stderr), err)
+		return r.gateError(ctx, lease, env.ID, commandLogTail(spec.Stderr), err)
 	}
 	report, err := r.readCheckReport(ctx, lease, state, spec.Stdout, lease.GetStartHead(), target.MaxGateReportBytes)
 	if err != nil {
-		return gateError(ctx, env.ID, commandLogTail(spec.Stderr), err)
+		return r.gateError(ctx, lease, env.ID, commandLogTail(spec.Stderr), err)
 	}
 	data, err := json.Marshal(report)
 	if err != nil {
-		return gateError(ctx, env.ID, "", err)
+		return r.gateError(ctx, lease, env.ID, "", err)
 	}
 	status := "fail"
 	if report.Passed {
@@ -151,13 +152,24 @@ func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbo
 	return prepareOutcome{step: &apiv1.GateResult{Status: status, Environment: env.ID, Report: data}}
 }
 
-func gateError(ctx context.Context, environment, log string, err error) prepareOutcome {
+func (r *Runner) gateError(ctx context.Context, lease *apiv1.Lease, environment, log string, err error) prepareOutcome {
 	var stop *commandStopError
 	if ctx.Err() != nil || errors.As(err, &stop) {
 		return prepareOutcome{err: err}
 	}
+	diagnostic := r.stableCommandDiagnostic(log + "\n" + err.Error())
+	id := lease.GetAttemptId()
+	// Match the whole runtime path before the host unit name it contains.
+	diagnostic = strings.NewReplacer(
+		r.layout.reportsDir(lease.GetWorkItem(), id), "<reports>",
+		r.layout.hostRuntime(hostPrefix+id), "<runtime>",
+		hostPrefix+id, hostPrefix+"<attempt>",
+		checkPrefix+id, checkPrefix+"<attempt>",
+		fetchPrefix+id, fetchPrefix+"<attempt>",
+		lease.GetStartHead(), "<head>",
+	).Replace(diagnostic)
 	return prepareOutcome{step: &apiv1.GateResult{
 		Status: "error", Environment: environment,
-		Error: target.RenderError(gateOperation, log+"\n"+err.Error()),
+		Error: target.RenderError(gateOperation, diagnostic),
 	}}
 }

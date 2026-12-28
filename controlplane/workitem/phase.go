@@ -105,6 +105,7 @@ type Facts struct {
 	Removal                                    Removal
 	DesignerDrafted                            bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
+	GateErrorRepeated                          bool
 	NitHead                                    bool
 	NitsSettled                                bool
 	CarriedReview                              *Review

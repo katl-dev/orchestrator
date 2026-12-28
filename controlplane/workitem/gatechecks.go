@@ -203,10 +203,12 @@ func (r reconciler) gateCheckAttempt(ctx context.Context, check gateCheck, publi
 		}
 		return published, nil
 	}
-	if candidate.WorkItem == published.WorkItem || candidate.GateResult.Status != "pass" && published.GateResult.Status == "pass" {
+	candidatePassed := runnerGateResult(*candidate.GateResult) == ciPass
+	publishedPassed := runnerGateResult(*published.GateResult) == ciPass
+	if candidate.WorkItem == published.WorkItem || !candidatePassed && publishedPassed {
 		return candidate, nil
 	}
-	if candidateCurrent && candidate.GateResult.Status == "pass" && published.GateResult.Status == "pass" &&
+	if candidateCurrent && candidatePassed && publishedPassed &&
 		candidate.StartHead == head && published.StartHead != head {
 		return candidate, nil
 	}
@@ -238,7 +240,7 @@ func (r reconciler) carriedGateHeads(ctx context.Context, head, name string, gat
 			return nil, err
 		}
 		run, ok := attempt.Gate()
-		if attempt.GateResult != nil && ok && attempt.GateResult.Status == "pass" &&
+		if attempt.GateResult != nil && ok && runnerGateResult(*attempt.GateResult) == ciPass &&
 			attempt.StartHead != head && sameGate(run.Definition, gate) {
 			heads[attempt.StartHead] = struct{}{}
 		}
@@ -251,23 +253,20 @@ func gateCheckState(head string, attempt controlplane.AttemptRecord, carried []s
 	gate, _ := attempt.Gate()
 	name := gate.Name
 	state := github.CheckState{Status: "completed", Conclusion: "failure", Title: name + " " + result.Status}
-	if result.Status == "pass" {
+	passed := runnerGateResult(*result) == ciPass
+	if passed {
 		state.Conclusion = "success"
 	}
-	if result.Status == "error" {
-		state.Summary = result.Error
-	} else {
-		text, err := gateReportText(attempt)
-		if err != nil {
-			return github.CheckState{}, err
-		}
-		state.Summary = text
+	text, err := gateReportText(attempt)
+	if err != nil {
+		return github.CheckState{}, err
 	}
+	state.Summary = text
 	if head != attempt.StartHead {
 		state.Title = "Pass carried from " + attempt.StartHead[:min(len(attempt.StartHead), 7)]
 		state.Summary = fmt.Sprintf("Pass carried from %s.\n\n%s", attempt.StartHead, state.Summary)
 	}
-	if result.Status == "pass" {
+	if passed {
 		for _, runHead := range carried {
 			if runHead != attempt.StartHead {
 				state.Summary = strings.TrimSuffix(state.Summary, "\n") + "\n\nAlso carried from " + runHead + "."
@@ -280,7 +279,10 @@ func gateCheckState(head string, attempt controlplane.AttemptRecord, carried []s
 func gateReportText(attempt controlplane.AttemptRecord) (string, error) {
 	result := attempt.GateResult
 	exit := 0
-	if result.Status == "fail" {
+	switch runnerGateResult(*result) {
+	case ciError:
+		return result.Error, nil
+	case ciFail:
 		exit = 1
 	}
 	report, err := target.ParseCheckReport(result.Report, exit)
