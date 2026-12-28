@@ -58,6 +58,7 @@ type issueDocument struct {
 	LedgerDisplay       *display                       `json:"ledger_display,omitempty"`
 	Plans               []displayRecord[Plan]          `json:"plans,omitempty"`
 	Drafts              []displayRecord[attemptDrafts] `json:"drafts,omitempty"`
+	Requirements        []displayRecord[time.Time]     `json:"requirements,omitempty"`
 	Statements          []displayRecord[Statement]     `json:"statements,omitempty"`
 	PullRequests        map[int]pullRequestRecords     `json:"pull_requests,omitempty"`
 	Blocked             *display                       `json:"blocked,omitempty"`
@@ -98,6 +99,7 @@ type pullRequestRecords struct {
 	Reviews               []displayRecord[Review]      `json:"reviews,omitempty"`
 	MergeRequests         []displayRecord[ready]       `json:"merge_requests,omitempty"`
 	ReplanClosures        []displayRecord[time.Time]   `json:"replan_closures,omitempty"`
+	RequirementLinks      []displayRecord[time.Time]   `json:"requirement_links,omitempty"`
 	HoldPointers          []displayRecord[time.Time]   `json:"hold_pointers,omitempty"`
 	Interruptions         []mergeInterruption          `json:"interruptions,omitempty"`
 }
@@ -165,6 +167,7 @@ func (d *issueDocument) displays(visit func(*display)) {
 	eachDisplay(d.Plans, visit)
 	eachDisplay(d.Drafts, visit)
 	eachDisplay(d.Statements, visit)
+	eachDisplay(d.Requirements, visit)
 	eachDisplay(d.ClosureAssessments, visit)
 	for _, pr := range d.PullRequests {
 		eachDisplay(pr.Reviews, visit)
@@ -173,6 +176,7 @@ func (d *issueDocument) displays(visit func(*display)) {
 		eachDisplay(pr.MergeRequests, visit)
 		eachDisplay(pr.ReplanClosures, visit)
 		eachDisplay(pr.HoldPointers, visit)
+		eachDisplay(pr.RequirementLinks, visit)
 	}
 	for i := range d.Duplicates {
 		visit(&d.Duplicates[i])

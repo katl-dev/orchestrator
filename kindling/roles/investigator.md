@@ -108,3 +108,5 @@ only the issues in the brief that must wait for that follow-up. In `after`,
 give the one-based positions of earlier follow-ups that must land first.
 A rerun replaces the follow-ups whole. Keep the key for each one that still
 applies.
+
+For a maintainer need in category `requirement`, set `scope` to `local` for a reversible repository choice within delegated authority. Set it to `reserved` for the north star, an explicit reservation, access, spend, outside action, installation, or mixed or uncertain authority. Use null for `scope` on every other need.

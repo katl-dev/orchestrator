@@ -78,6 +78,13 @@ when = { kind = ["maintainer"] }
 doc = "Use requirement for a conflict with a stated issue or design requirement or the north star. Give sources, options, costs and a recommendation. Only reversible local choices can go to the Requirement judge. North star changes, reserved choices, access or credentials, spend, outside action and installation stay with the maintainer."
 
 [[group.need]]
+name = "scope"
+type = "Choice"
+values = ["local", "reserved"]
+when = { kind = ["maintainer"], category = ["requirement"] }
+doc = "Use local for a reversible repository choice within delegated authority. Use reserved for the north star, explicit reservations, access, spend, outside action, installation, and mixed or uncertain authority. Otherwise null."
+
+[[group.need]]
 name = "steps"
 type = "Prose"
 when = { kind = ["maintainer"] }

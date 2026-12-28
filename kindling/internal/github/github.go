@@ -240,6 +240,7 @@ type Comment struct {
 	Body      string    `json:"body"`
 	HTMLURL   string    `json:"html_url"`
 	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Job is one GitHub Actions job.

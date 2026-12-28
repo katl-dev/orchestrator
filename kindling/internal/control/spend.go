@@ -10,7 +10,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
-var errSpendCap = errors.New("issue spend cap reached")
+var (
+	errSpendCap           = errors.New("issue spend cap reached")
+	errRequirementCeiling = errors.New("the Requirement judge needs spend below the issue ceiling")
+	errRequirementGrant   = errors.New("the author stop no longer has a Requirement judge grant")
+)
 
 type issueSpend struct {
 	total, ceiling, cap float64
@@ -100,18 +104,34 @@ func (s *issueStore) grantRunning(n int, a Attempt, limits config.Limits, risky 
 		// The window job has no issue ledger; its checkpoint lives in the spread row.
 		return s.saveRunning(n, a)
 	}
-	var denied bool
+	var denied error
 	_, err := s.update(n, func(d *issueDocument) bool {
 		if !d.admitsAttempt(a.Started, limits, risky) {
-			denied = true
+			denied = errSpendCap
 			return false
+		}
+		if a.Role == config.RoleRequirementJudge && !slices.ContainsFunc(d.Running, func(prior Attempt) bool {
+			return prior.Started.Equal(a.Started)
+		}) {
+			stop := d.Ledger.last()
+			if a.Requirement == nil || !localRequirementStop(stop) || !stop.Started.Equal(a.Requirement.Stop) ||
+				d.Ledger.requirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior Attempt) bool {
+				return prior.Role == config.RoleRequirementJudge
+			}) {
+				denied = errRequirementGrant
+				return false
+			}
+			if d.spend(limits, risky).outcome == issues.AtCeiling {
+				denied = errRequirementCeiling
+				return false
+			}
 		}
 		d.bindCeiling(limits, risky)
 		d.checkpoint(a)
 		return true
 	})
-	if denied {
-		return errSpendCap
+	if denied != nil {
+		return denied
 	}
 	return err
 }
@@ -123,6 +143,8 @@ func (sp issueSpend) hold() action {
 
 func attemptPurpose(a Attempt) string {
 	switch {
+	case a.Role == config.RoleRequirementJudge:
+		return config.RoleRequirementJudge
 	case a.Role == config.RoleDiagnoser:
 		return "diagnosis"
 	case !a.ClosureFor.IsZero():

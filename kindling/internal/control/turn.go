@@ -22,6 +22,8 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
+var errRequirementCompactions = errors.New("requirement judge exceeded the compaction limit")
+
 // agentRun is one harness process, already classified.
 type agentRun struct {
 	outcome        string // "" when it ended with a valid result, else failed or timeout
@@ -35,6 +37,7 @@ type agentRun struct {
 	costIncomplete bool           // no complete usage observation for this launch
 	other          []string       // models used besides the profile's
 	progress       *roundProgress // restored when resuming a suspended round
+	compactions    int
 	turns          []executionEvidence
 }
 
@@ -112,9 +115,8 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
-		if n == windowJob && interruptedCause(err) {
-			// A window's crossing is spent by a started review even if a p0
-			// takes its slot. Delivery attempts may resume their interrupted work.
+		if (n == windowJob || rec.Role == config.RoleRequirementJudge) && interruptedCause(err) {
+			// A window or requirement judgment spends its grant even when interrupted.
 			return run, err
 		}
 		if !interruptedCause(err) {
@@ -238,6 +240,11 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	schema := resultSchemas[config.Declared(role).Schema]
 	if template := cfg.Templates[role]; template != nil {
 		schema = template.Schema()
+		if role == config.RoleRequirementJudge {
+			if limit := template.Limits.TurnRuntime; cfg.Limits.AttemptTimeout.Duration <= 0 || limit < cfg.Limits.AttemptTimeout.Duration {
+				turn.timeout = limit
+			}
+		}
 	}
 	writable := writes(role)
 
@@ -370,7 +377,43 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		return agentRun{}, err
 	}
 	s.log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
+	type decodedTurn struct {
+		run       agentRun
+		completed bool
+		message   string
+		err       error
+	}
+	decode := func(reader io.Reader, onCompaction func(int)) decodedTurn {
+		run, completed, message, err := decodeAgentRun(h, reader, model.ID, resume, baseline, cfg.Price, s.log, onCompaction)
+		return decodedTurn{run, completed, message, err}
+	}
+	var live chan decodedTurn
+	var events *io.PipeWriter
+	if rec.Requirement != nil {
+		// Keep the normal stream report while observing compactions on the
+		// running process. A reported crossing stops the process itself.
+		reader, writer := io.Pipe()
+		events = writer
+		cmd.Stdout = io.MultiWriter(stream, writer)
+		live = make(chan decodedTurn, 1)
+		left := cfg.Templates[role].Limits.Compactions - rec.Requirement.Compactions
+		go func() {
+			defer func() { _ = reader.Close() }()
+			report := decode(reader, func(count int) {
+				if count > left {
+					interrupt(errRequirementCompactions)
+				}
+			})
+			// A decoder may return before the stream ends. Drain so the
+			// subprocess can finish and the complete report stays on disk.
+			_, _ = io.Copy(io.Discard, reader)
+			live <- report
+		}()
+	}
 	runErr := cmd.Run()
+	if events != nil {
+		_ = events.Close()
+	}
 	s.endTurn(n)
 	cause := context.Cause(runCtx)
 	cancel()
@@ -381,14 +424,21 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if cmd.Process != nil {
 		turns = []executionEvidence{evidence}
 	}
-	if _, err := stream.Seek(0, io.SeekStart); err != nil {
-		return agentRun{resume: resume, turns: turns}, err
+	var decoded decodedTurn
+	if live != nil {
+		decoded = <-live
+	} else {
+		if _, err := stream.Seek(0, io.SeekStart); err != nil {
+			return agentRun{resume: resume, turns: turns}, err
+		}
+		decoded = decode(stream, nil)
 	}
-	run, completed, message, decodeErr := decodeAgentRun(h, stream, model.ID, resume, baseline, func(model string) (agent.Price, bool) {
-		return s.config().Price(model)
-	}, s.log)
+	run, completed, message, decodeErr := decoded.run, decoded.completed, decoded.message, decoded.err
 	run.turns = turns
 	rec.addRun(run)
+	if rec.Requirement != nil {
+		rec.Requirement.Compactions += run.compactions
+	}
 	if errors.Is(cause, errSwitchInterrupted) && !completed {
 		rec.SwitchInterrupted = true
 	}
@@ -416,6 +466,9 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
 		run.outcome, run.detail = outcomeTimeout, "runtime limit "+timeout.String()
+	case errors.Is(cause, errRequirementCompactions) ||
+		rec.Requirement != nil && rec.Requirement.Compactions > cfg.Templates[role].Limits.Compactions:
+		run.outcome, run.detail = outcomeFailed, errRequirementCompactions.Error()
 	case decodeErr != nil:
 		return run, decodeErr
 	case !completed:
@@ -433,7 +486,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 // partial evidence even when decoding fails. Completion describes the
 // reported result; the caller also considers the child process outcome.
 func decodeAgentRun(h agent.Harness, stream io.Reader, profileModel, resume string, baseline []agent.Usage,
-	priceFor func(string) (agent.Price, bool), log *slog.Logger,
+	priceFor func(string) (agent.Price, bool), log *slog.Logger, onCompaction func(int),
 ) (run agentRun, completed bool, message string, err error) {
 	run.resume = resume
 	reported := map[string]agent.Usage{}
@@ -447,6 +500,11 @@ func decodeAgentRun(h agent.Harness, stream io.Reader, profileModel, resume stri
 				e.Usage.Model = profileModel
 			}
 			reported[e.Usage.Model] = e.Usage
+		case agent.EventCompaction:
+			run.compactions++
+			if onCompaction != nil {
+				onCompaction(run.compactions)
+			}
 		case agent.EventResult:
 			run.result = e.Result
 		case agent.EventEnd:
@@ -589,7 +647,8 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 	if what == "result" {
 		refused = "need refused"
 	}
-	if run.session == "" || !s.canResume(rec.Profile) {
+	fresh := rec.Role == config.RoleRequirementJudge
+	if !fresh && (run.session == "" || !s.canResume(rec.Profile)) {
 		rec.Outcome, rec.Detail = outcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
 		rec.Refused = true
 		return nil
@@ -599,9 +658,13 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 		text: fix, resume: run.session,
 		freshBrief: brief + "\n\n## Result to repair\n\n" + string(run.result) + "\n\n" + fix,
 	}
-	// The resumed report includes the first run's usage, which is already
-	// recorded on rec and serves as the baseline for this turn.
-	repair, err := s.runAgent(ctx, n, rec, env, work, turn, run.sessionUsage, files, readOnlySchema...)
+	// The resumed report includes the first run's usage. The judge gets a
+	// fresh format repair without resuming even its own session.
+	baseline := run.sessionUsage
+	if fresh {
+		turn.text, turn.resume, baseline = turn.freshBrief, "", nil
+	}
+	repair, err := s.runAgent(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
 	if err != nil {
 		if stopping(ctx, err) {
 			return err
@@ -626,7 +689,7 @@ func (s *Kindling) recordRepairError(ctx context.Context, n int, rec Attempt, er
 	return err
 }
 
-// runWithRepair gives a result refused by read one repair turn in the same session.
+// runWithRepair gives a result refused by read one format repair.
 func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error), readOnlySchema ...json.RawMessage) error {
 	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files, readOnlySchema...)
 	if err != nil {

@@ -374,6 +374,11 @@ func (c *Config) addMissingRoles() error {
 			continue
 		}
 		role := defaults.Roles[name]
+		if name == RoleRequirementJudge {
+			role.Profiles = slices.Clone(c.Roles[RoleDesigner].Profiles)
+			c.Roles[name] = role
+			continue
+		}
 		role.Profiles = slices.DeleteFunc(role.Profiles, func(s string) bool {
 			p, err := agent.ParseProfile(s)
 			return err == nil && c.Harnesses[p.Harness].Auth == ""

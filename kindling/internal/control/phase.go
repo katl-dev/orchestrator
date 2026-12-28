@@ -181,42 +181,46 @@ const (
 	actDiagnose  // find the cause of a stop before it becomes action needed
 	actPlanStop  // an unplanned issue did not converge: record its one plan before triage
 	actJudgeRisk // decide which reviewer the PR head needs
+	actJudgeRequirement
+	actApplyRequirement
 	actCount
 )
 
 func (k actionKind) String() string {
 	return [actCount]string{
-		actNone:            "none",
-		actWait:            "wait",
-		actAskMerge:        "ask-merge",
-		actRecordHold:      "record-hold",
-		actEscalate:        "escalate",
-		actRelease:         "release",
-		actImplement:       "implement",
-		actOpenPR:          "open-pr",
-		actReview:          "review",
-		actRebase:          "rebase",
-		actMerge:           "merge",
-		actQueue:           "queue",
-		actPlan:            "plan",
-		actNits:            "nits",
-		actRestoreNits:     "restore-nits",
-		actRecheck:         "recheck",
-		actTriage:          "triage",
-		actUnblock:         "unblock",
-		actFix:             "fix",
-		actCloseParent:     "close-parent",
-		actAssessClosure:   "assess-closure",
-		actAssessEpicSplit: "assess-epic-split",
-		actApplyClosure:    "apply-closure",
-		actFileDrafts:      "file-drafts",
-		actCloseMet:        "close-met",
-		actGroom:           "groom",
-		actScout:           "scout",
-		actArchReview:      "arch-review",
-		actDiagnose:        "diagnose",
-		actPlanStop:        "plan-stop",
-		actJudgeRisk:       "judge-risk",
+		actNone:             "none",
+		actWait:             "wait",
+		actAskMerge:         "ask-merge",
+		actRecordHold:       "record-hold",
+		actEscalate:         "escalate",
+		actRelease:          "release",
+		actImplement:        "implement",
+		actOpenPR:           "open-pr",
+		actReview:           "review",
+		actRebase:           "rebase",
+		actMerge:            "merge",
+		actQueue:            "queue",
+		actPlan:             "plan",
+		actNits:             "nits",
+		actRestoreNits:      "restore-nits",
+		actRecheck:          "recheck",
+		actTriage:           "triage",
+		actUnblock:          "unblock",
+		actFix:              "fix",
+		actCloseParent:      "close-parent",
+		actAssessClosure:    "assess-closure",
+		actAssessEpicSplit:  "assess-epic-split",
+		actApplyClosure:     "apply-closure",
+		actFileDrafts:       "file-drafts",
+		actCloseMet:         "close-met",
+		actGroom:            "groom",
+		actScout:            "scout",
+		actArchReview:       "arch-review",
+		actDiagnose:         "diagnose",
+		actJudgeRequirement: "judge-requirement",
+		actApplyRequirement: "apply-requirement",
+		actPlanStop:         "plan-stop",
+		actJudgeRisk:        "judge-risk",
 
 		actRecordInterruption: "record-interruption",
 	}[k]
@@ -236,6 +240,7 @@ type action struct {
 	ceiling     *ceilingDiagnosis
 	restricted  bool
 	allowFiling bool
+	freshAuthor bool
 	recovery    bool
 	statement   *Statement // actEscalate: what to tell the maintainer
 }
@@ -342,9 +347,14 @@ func derive(o observed, limits config.Limits) action {
 	act := deriveNext(o, limits)
 	if o.spend.outcome == issues.AtCap {
 		switch act.kind {
-		case actNone, actRecordHold, actRelease, actOpenPR, actUnblock, actApplyClosure:
+		case actNone, actRecordHold, actRelease, actOpenPR, actUnblock, actApplyClosure, actApplyRequirement:
 			// Respect existing holds and finish delivery and recorded unblock
 			// decisions before raising a spend hold.
+		case actEscalate:
+			if act.statement.Category == categoryRequirement {
+				return act
+			}
+			return o.spend.hold()
 		default:
 			return o.spend.hold()
 		}
@@ -412,6 +422,11 @@ func deriveNext(o observed, limits config.Limits) action {
 	}
 
 	last := o.ledger.last()
+	if last != nil && last.Role == config.RoleRequirementJudge && last.Requirement != nil {
+		if act, pending := requirementNext(o, limits, last); pending {
+			return act
+		}
+	}
 	switch {
 	case last != nil && last.Outcome == outcomeRefused:
 		prior := Ledger{Attempts: o.ledger.Attempts[:o.ledger.lastIndex()]}.last()
@@ -649,10 +664,11 @@ func step(o observed, limits config.Limits) action {
 				reason += " (the need named no prerequisite issue to link)"
 			}
 			switch {
+			case requirementStop(last):
+				return requirementRoute(o, limits, last)
 			case n.Kind == needMaintainer:
-				return action{kind: actEscalate, reason: reason, statement: &Statement{
-					Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed,
-				}}
+				st := maintainerNeedStatement(*n)
+				return action{kind: actEscalate, reason: reason, statement: &st}
 			case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needSplit ||
 				n.Kind == needHandover && n.Suggest != "retry":
 				blocks := reason + "\n\n" + n.What + "\n\n" + n.Why
@@ -739,6 +755,9 @@ func step(o observed, limits config.Limits) action {
 		}
 	}
 
+	if act, pending := resumeRequirement(o, limits); pending {
+		return act
+	}
 	if o.pr == nil {
 		if li := o.ledger.lastAuthor(o.authorRole()); o.branchHead != "" && li != nil && li.Outcome == outcomeDone && li.Head == o.branchHead {
 			return action{kind: actOpenPR, reason: "branch holds a finished attempt"}

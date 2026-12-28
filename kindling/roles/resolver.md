@@ -48,3 +48,5 @@ beginning exactly `Blocked by #N, #M:`.
   - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
     for `maintainer`.
   - `do` gives the steps the maintainer must take.
+
+For a maintainer need in category `requirement`, set `scope` to `local` for a reversible repository choice within delegated authority. Set it to `reserved` for the north star, an explicit reservation, access, spend, outside action, installation, or mixed or uncertain authority. Use null for `scope` on every other need.

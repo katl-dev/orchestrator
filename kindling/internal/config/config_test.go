@@ -648,8 +648,8 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 	for _, role := range roles {
 		// agent/roles.toml holds the roles of docs/design/roles.md, which has no
 		// diagnoser and no risk judge.
-		// seter has no design reviewer.
-		if role == RoleDesignReviewer || slices.Contains(optionalRoles, role) {
+		// Kindling supplies the design reviewer and Requirement judge profiles.
+		if role == RoleDesignReviewer || role == RoleRequirementJudge || slices.Contains(optionalRoles, role) {
 			continue
 		}
 		var want []string
@@ -794,11 +794,12 @@ func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for role, name := range map[string]string{
-		RoleImplementer:    "implementer",
-		RoleReviewer:       "reviewer",
-		RoleDesignReviewer: "reviewer",
-		RoleRiskyReviewer:  "reviewer",
-		RoleChecker:        "checker",
+		RoleImplementer:      "implementer",
+		RoleReviewer:         "reviewer",
+		RoleDesignReviewer:   "reviewer",
+		RoleRiskyReviewer:    "reviewer",
+		RoleChecker:          "checker",
+		RoleRequirementJudge: "requirement-judge",
 	} {
 		tmpl := c.Templates[role]
 		if tmpl == nil || tmpl.Role != name || len(tmpl.Schema()) == 0 {
@@ -874,5 +875,28 @@ func TestMovePreservationInstructions(t *testing.T) {
 				t.Errorf("%s misses %q", role, phrase)
 			}
 		}
+	}
+}
+
+// Reject a default judge profile order that drifts from the configured Designer.
+func TestRequirementJudgeInheritsDesignerProfiles(t *testing.T) {
+	c, err := Load("kindling.example.toml", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Roles[RoleRequirementJudge].Profiles, c.Roles[RoleDesigner].Profiles) {
+		t.Fatal("example judge profiles differ from the Designer's")
+	}
+	delete(c.Roles, RoleRequirementJudge)
+	designer := c.Roles[RoleDesigner]
+	designer.Profiles = slices.Clone(designer.Profiles)
+	slices.Reverse(designer.Profiles)
+	c.Roles[RoleDesigner] = designer
+	if err := c.addMissingRoles(); err != nil {
+		t.Fatal(err)
+	}
+	judge := c.Roles[RoleRequirementJudge]
+	if !slices.Equal(judge.Profiles, designer.Profiles) || judge.Web {
+		t.Fatalf("default judge configuration = %+v", judge)
 	}
 }

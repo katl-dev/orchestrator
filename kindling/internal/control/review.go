@@ -9,6 +9,11 @@ import (
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
+func (r Review) matchesRequirement(l Ledger) bool {
+	_, revision := l.requirementDirection()
+	return r.RequirementRevision.Equal(revision)
+}
+
 const checkerFailedDetail = "checker failed"
 
 const (

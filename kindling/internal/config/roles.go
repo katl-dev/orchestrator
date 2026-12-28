@@ -5,22 +5,23 @@ import "slices"
 // The roles kindling runs. Reviewers, the checker and the rechecker prefer
 // a model family other than that of whoever wrote the head.
 const (
-	RoleScout          = "scout"
-	RoleArchitecture   = "architecture"
-	RoleImplementer    = "implementer"
-	RoleReviewer       = "reviewer"
-	RoleDesignReviewer = "design-reviewer"
-	RoleRiskyReviewer  = "risky-change-reviewer"
-	RoleChecker        = "checker"
-	RolePlanner        = "planner"      // plans an issue before its first implementer attempt
-	RoleResolver       = "resolver"     // resolves rebase conflicts mechanically
-	RoleFixer          = "fixer"        // fixes a rebase or design change that fails checks
-	RoleRiskJudge      = "risk-judge"   // decides whether a head needs the risky-change reviewer
-	RoleRechecker      = "rechecker"    // judges whether a review still holds after a mechanical rebase
-	RoleDesigner       = "designer"     // writes a design issue's change in place of the implementer
-	RoleInvestigator   = "investigator" // writes a spike's report and its follow-ups
-	RoleTriager        = "triager"      // decides what unblocks an issue that cannot proceed
-	RoleDiagnoser      = "diagnoser"    // finds why an issue is about to become Action needed
+	RoleScout            = "scout"
+	RoleArchitecture     = "architecture"
+	RoleImplementer      = "implementer"
+	RoleReviewer         = "reviewer"
+	RoleDesignReviewer   = "design-reviewer"
+	RoleRiskyReviewer    = "risky-change-reviewer"
+	RoleChecker          = "checker"
+	RolePlanner          = "planner"      // plans an issue before its first implementer attempt
+	RoleResolver         = "resolver"     // resolves rebase conflicts mechanically
+	RoleFixer            = "fixer"        // fixes a rebase or design change that fails checks
+	RoleRiskJudge        = "risk-judge"   // decides whether a head needs the risky-change reviewer
+	RoleRechecker        = "rechecker"    // judges whether a review still holds after a mechanical rebase
+	RoleDesigner         = "designer"     // writes a design issue's change in place of the implementer
+	RoleInvestigator     = "investigator" // writes a spike's report and its follow-ups
+	RoleTriager          = "triager"      // decides what unblocks an issue that cannot proceed
+	RoleRequirementJudge = "requirement-judge"
+	RoleDiagnoser        = "diagnoser" // finds why an issue is about to become Action needed
 )
 
 // Declaration holds the fixed facts about a role, shared by configuration and
@@ -57,6 +58,7 @@ var declarations = []Declaration{
 	{Name: RoleFixer, Instructions: "fixer", Writes: true, Mechanical: true, Schema: "drafting"},
 	{Name: RoleRechecker, Instructions: "rechecker", Judges: true, Schema: "rechecker"},
 	{Name: RoleDesigner, Instructions: "designer", Writes: true, ReadsReferences: true, Schema: "drafting"},
+	{Name: RoleRequirementJudge, Instructions: "requirement-judge", Template: "requirement-judge", Judges: true, FailuresExempt: true},
 	{Name: RoleInvestigator, Instructions: "investigator", Writes: true, Schema: "investigator"},
 	{Name: RoleTriager, Instructions: "triager", Judges: true, Schema: "triager"},
 	{Name: RoleScout, Instructions: "scout", Judges: true, Schema: "scout"},

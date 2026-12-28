@@ -33,7 +33,7 @@ import (
 const (
 	washupFile    = "washup.md"
 	washupDone    = `{"status":"done","drafts":[],"need":null}`
-	washupStopped = `{"status":"stopped","drafts":null,"need":{"kind":"environment","missing":"Test command","blocks":null,"why":null,"issue":null,"commands":["test"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
+	washupStopped = `{"status":"stopped","drafts":null,"need":{"kind":"environment","missing":"Test command","blocks":null,"why":null,"issue":null,"commands":["test"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"scope":null,"steps":null}}`
 )
 
 var washupWork = controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}

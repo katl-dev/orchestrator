@@ -75,7 +75,7 @@ func renderTemplated(r implementerResult) (string, error) {
 func templateNeedOf(n Need) map[string]any {
 	out := map[string]any{
 		"kind": n.Kind, "missing": n.Summary, "blocks": nil, "why": nil, "issue": nil, "commands": nil,
-		"tried": nil, "state": nil, "concluded": nil, "suggest": nil, "category": nil, "steps": nil,
+		"tried": nil, "state": nil, "concluded": nil, "suggest": nil, "category": nil, "scope": nil, "steps": nil,
 	}
 	if n.Issue != 0 {
 		out["issue"] = n.Issue
@@ -87,6 +87,9 @@ func templateNeedOf(n Need) map[string]any {
 		out["tried"], out["state"], out["concluded"], out["suggest"] = n.What, n.State, n.Why, n.Suggest
 	case needMaintainer:
 		out["blocks"], out["why"], out["category"], out["steps"] = n.What, n.Why, n.Category, n.Do
+		if n.Scope != "" {
+			out["scope"] = n.Scope
+		}
 	default:
 		out["blocks"], out["why"] = n.What, n.Why
 	}

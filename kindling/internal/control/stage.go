@@ -51,6 +51,8 @@ func prStage(o observed, act action) string {
 			return "Fixing CI"
 		}
 		return "Fixing findings"
+	case actJudgeRequirement, actApplyRequirement:
+		return "Requirement judgment"
 	case actDiagnose:
 		return "Diagnosis"
 	case actTriage, actUnblock, actAssessClosure, actApplyClosure, actAssessEpicSplit:
@@ -114,7 +116,7 @@ func boardStatus(stage string) (status, bool) {
 	switch stage {
 	case "Blocked", "Waiting for build":
 		return statusWaiting, true
-	case "Planning", "Updating PR", "Fixing CI", "Fixing findings", "Rebase", "Resolving conflicts", "Triage", "Diagnosis":
+	case "Planning", "Updating PR", "Fixing CI", "Fixing findings", "Rebase", "Resolving conflicts", "Triage", "Diagnosis", "Requirement judgment":
 		return statusInProgress, true
 	case "Review", "Architectural review", "Running CI", "Waiting for CI", "Waiting to merge", "Ready to merge", "Queued", "Needs approval":
 		return statusInReview, true

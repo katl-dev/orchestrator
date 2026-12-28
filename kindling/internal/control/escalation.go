@@ -143,6 +143,10 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 	if st != nil && st.Cause == causeUnassignedDrafts {
 		released.Head = l.last().Head
 	}
+	released.Reversal, err = s.requirementReversal(ctx, o, l)
+	if err != nil {
+		return err
+	}
 	if err := s.appendAttempt(ctx, n, released); err != nil {
 		return err
 	}

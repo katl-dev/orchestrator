@@ -1212,6 +1212,36 @@ the Action needed labels as described above to continue work.
 
 `[roles.diagnoser]` turns this on.
 
+### Requirement judgments
+
+A planner, implementer, designer or investigator can stop over a conflict
+between stated requirements. When the author identifies a reversible choice
+within the repository, Kindling pauses delivery and runs one read-only
+Requirement judge. It prefers a different model family from the stopping
+author, using the Designer's profile order by default. The grant counts
+toward the issue's spend. It is available below the issue ceiling while an
+ordinary author attempt remains, once per issue between maintainer releases.
+
+A choice appears in one issue comment, with the old clause, replacement,
+sources, reason and rejected options. The open pull request links to the
+comment. The next author and reviewers receive the recorded criterion
+alongside the original issue. A separate design question goes to bounded
+triage. A refusal, failed judgment, changed inputs or exhausted allowance
+raises Action needed with the original conflict.
+
+For this repository's rollout, use #754 as the first requirement stop.
+Once the build with the judge is running and the issue's prerequisites
+permit delivery, remove `kindling/action-needed` from both #754 and #1105.
+Kindling stays idle while either label is present. After release the author
+sees the saved conflict and options. If it still blocks delivery, the author
+returns a fresh scoped need. The release supplies no choice about admission.
+
+Before a decision merges, you can add `kindling/action-needed` to the issue
+or its open pull request, add or edit an admitted comment on the issue with
+replacement direction, and remove the label from both places. Kindling gives
+the new direction to a fresh author and requires the usual checks and review.
+A release without new or edited admitted direction keeps the choice in force.
+
 ### Filing
 
 Kindling sets the `Priority` issue field when it files an issue with a priority.

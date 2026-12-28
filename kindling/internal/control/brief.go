@@ -18,12 +18,18 @@ import (
 // the brief is the only part that differs between attempts of a role.
 
 func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Issue #%d: %s\n\n%s\n", o.issue.Number, o.issue.Title, stripMarkers(o.issue.Body))
 	comments, err := s.gh.Comments(ctx, o.issue.Number)
 	if err != nil {
 		return "", err
 	}
+	var b strings.Builder
+	s.writeIssueText(&b, o.issue, comments)
+	writeRequirementContext(&b, o.ledger)
+	return b.String(), nil
+}
+
+func (s *Kindling) writeIssueText(b *strings.Builder, issue github.Issue, comments []github.Comment) {
+	fmt.Fprintf(b, "# Issue #%d: %s\n\n%s\n", issue.Number, issue.Title, stripMarkers(issue.Body))
 	header := false
 	for _, c := range comments {
 		if !s.admitted(c) {
@@ -33,9 +39,59 @@ func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 			b.WriteString("\n## Comments\n")
 			header = true
 		}
-		fmt.Fprintf(&b, "\n**%s** wrote:\n\n%s\n", c.User.Login, strings.TrimSpace(c.Body))
+		fmt.Fprintf(b, "\n**%s** wrote:\n\n%s\n", c.User.Login, strings.TrimSpace(c.Body))
 	}
-	return b.String(), nil
+}
+
+func (s *Kindling) requirementBrief(o observed, comments []github.Comment, stop *Attempt, j requirementJudgment) string {
+	var b strings.Builder
+	s.writeIssueText(&b, o.issue, comments)
+	writeRequirementContext(&b, o.ledger)
+	fmt.Fprintf(&b, "\n# Task\n\nJudge this requirement conflict. /work is the read-only default branch at %s.\n", j.Base)
+	if j.Inputs.PR != 0 {
+		fmt.Fprintf(&b, "The diff of PR #%d at %s is in /launch/diff.patch.\n", j.Inputs.PR, j.Inputs.Head)
+		switch o.ci {
+		case ciSuccess:
+			b.WriteString("CI passed on that head.\n")
+		case ciFailure:
+			b.WriteString("CI failed on that head.\n")
+			for _, job := range o.ciFailed {
+				fmt.Fprintf(&b, "- %s: %s\n", job.Name, job.Conclusion)
+			}
+		case ciPending:
+			b.WriteString("CI is pending on that head.\n")
+		}
+	}
+	writeRequirementNeed(&b, *stop.Need)
+	s.writeStopEvidence(&b, o)
+	return b.String()
+}
+
+func writeRequirementNeed(b *strings.Builder, n Need) {
+	fmt.Fprintf(b, "\n**%s.** %s / %s", neutralise(n.Summary), n.Kind, n.Category)
+	if n.Scope != "" {
+		fmt.Fprintf(b, " / %s", n.Scope)
+	}
+	if n.Issue != 0 {
+		fmt.Fprintf(b, " (source #%d)", n.Issue)
+	}
+	fmt.Fprintf(b, "\n\n**Conflict.** %s\n\n**Why the author stopped.** %s\n\n**Options and steps.** %s\n",
+		neutralise(n.What), neutralise(n.Why), neutralise(n.Do))
+}
+
+func writeRequirementContext(b *strings.Builder, l Ledger) {
+	if a, _ := l.requirementDirection(); a != nil && a.Reversal != nil {
+		c := a.Reversal.Comment
+		fmt.Fprintf(b, "\n## Maintainer direction on release\n\nThis direction supersedes the previous Requirement judge choice.\n\n**%s** wrote:\n\n%s\n",
+			c.User.Login, strings.TrimSpace(c.Body))
+	}
+	for _, j := range l.requirementDecisions() {
+		fmt.Fprintf(b, "\n%s\n\nUse the replacement for the cited clause wherever it appears in the issue, plan or earlier findings. Check the cited requirements if the default branch advanced. Stop again if they changed. Update any contradicted design in the same change and cover the replacement in the evidence and review.\n", j.account())
+	}
+	if stop := l.releasedRequirement(); stop != nil {
+		b.WriteString("\n## Saved requirement stop\n\nThe maintainer released the hold. Recheck this saved conflict. If it still blocks the work, return it as a fresh typed need with scope. The release itself supplies no decision.\n")
+		writeRequirementNeed(b, *stop.Need)
+	}
 }
 
 // trusts reports whether text by login may reach a model.

@@ -144,6 +144,8 @@ When most of what you would plan exists to satisfy an existing contract, such as
   - `refs`: list 1 to 10 references. Each is a lower-case hex commit hash on the default branch (7 to 64 characters) or a repository-relative file path with no line number, whitespace or colon. A path cannot start with a dash or contain a parent-directory component.
   - For any other status, give an empty account and an empty list.
 
+For a maintainer need in category `requirement`, set `scope` to `local` for a reversible repository choice within delegated authority. Set it to `reserved` for the north star, an explicit reservation, access, spend, outside action, installation, or mixed or uncertain authority. Use null for `scope` on every other need.
+
 <!-- Deliberate duplication: kindling/internal/control/record.go (Need) and kindling/roles/triager.md
 also describe the first part and remainder of a split request. Generate the
 shared field descriptions from one definition if changes to the split fields

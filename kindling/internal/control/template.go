@@ -60,6 +60,7 @@ type templateNeed struct {
 	Concluded *string  `json:"concluded"`
 	Suggest   *string  `json:"suggest"`
 	Category  *string  `json:"category"`
+	Scope     *string  `json:"scope"`
 	Steps     *string  `json:"steps"`
 }
 
@@ -350,12 +351,23 @@ func decodeChecker(t *roles.Template, raw json.RawMessage, c roles.Context) ([]f
 	return checks, nil
 }
 
+func decodeRequirementAnswer(template *roles.Template, raw json.RawMessage) (*requirementAnswer, []string) {
+	if err := template.Validate(raw, roles.Context{}); err != nil {
+		return nil, validationProblems(err)
+	}
+	var answer requirementAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return nil, []string{err.Error()}
+	}
+	return &answer, nil
+}
+
 // translateNeed maps the template's need onto the Need kindling stores and
 // acts on, with the meanings its fields document.
 func translateNeed(in templateNeed) Need {
 	n := Need{
 		Kind: in.Kind, Summary: in.Missing, Issue: deref(in.Issue), Tools: in.Commands,
-		State: deref(in.State), Suggest: deref(in.Suggest), Category: deref(in.Category), Do: deref(in.Steps),
+		State: deref(in.State), Suggest: deref(in.Suggest), Category: deref(in.Category), Scope: deref(in.Scope), Do: deref(in.Steps),
 	}
 	switch in.Kind {
 	case needHandover:
