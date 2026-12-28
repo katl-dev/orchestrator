@@ -34,7 +34,10 @@ type ghState struct {
 	OmitListMergeSHA bool
 	// PRReviews are the GitHub reviews of the pull request.
 	PRReviews []github.Review
-	PREvents  map[int][]github.IssueEvent
+	// Timeline holds comments and label events in the order they occurred.
+	Timeline map[int][]github.IssueEvent
+	// EventTime overrides the GitHub clock for testing whole-second ties.
+	EventTime time.Time
 	// MergedSHA is the head guard of the last merge request.
 	MergedSHA       string
 	NextComment     int
@@ -236,33 +239,67 @@ func (st *ghState) save(path string) {
 	}
 }
 
+func (st *ghState) eventTime() time.Time {
+	if !st.EventTime.IsZero() {
+		return st.EventTime
+	}
+	return time.Now().UTC()
+}
+
+func (st *ghState) appendEvent(n int, e github.IssueEvent) {
+	if st.Timeline == nil {
+		st.Timeline = map[int][]github.IssueEvent{}
+	}
+	st.Timeline[n] = append(st.Timeline[n], e)
+}
+
 func (st *ghState) comment(n int, author, body string) github.Comment {
 	st.NextComment++
 	id := st.NextComment
 	c := github.Comment{
 		ID: int64(id), User: github.User{Login: author}, Body: body,
 		HTMLURL:   "https://gh.test/c/" + strconv.Itoa(id),
-		CreatedAt: time.Date(2026, 12, 5, 0, 0, id, 0, time.UTC),
+		CreatedAt: st.eventTime(),
 	}
 	st.Comments[n] = append(st.Comments[n], c)
+	st.appendEvent(n, github.IssueEvent{ID: c.ID, Event: "commented", CreatedAt: c.CreatedAt})
 	return c
 }
 
 func (st *ghState) addPRLabel(name, login string) {
-	if st.PR.HasLabel(name) {
-		return
-	}
-	label := github.Label{Name: name}
-	st.PR.Labels = append(st.PR.Labels, label)
-	st.addIssueEvent(st.PR.Number, github.IssueEvent{Event: "labeled", Actor: github.User{Login: login}, Label: label})
+	st.PR.Labels = st.addLabel(st.PR.Number, st.PR.Labels, name, login)
 }
 
-func (st *ghState) addIssueEvent(n int, event github.IssueEvent) {
-	if st.PREvents == nil {
-		st.PREvents = map[int][]github.IssueEvent{}
+// addLabel and dropLabel return the labels of issue or pull request n after a
+// change by login. Like GitHub, they record an event only for a real change.
+func (st *ghState) addLabel(n int, labels []github.Label, name, login string) []github.Label {
+	label := github.Label{Name: name}
+	if slices.Contains(labels, label) {
+		return labels
 	}
-	event.CreatedAt = time.Now().UTC()
-	st.PREvents[n] = append(st.PREvents[n], event)
+	st.labelEvent(n, "labeled", label, login)
+	return append(labels, label)
+}
+
+func (st *ghState) dropLabel(n int, labels []github.Label, name, login string) []github.Label {
+	label := github.Label{Name: name}
+	if !slices.Contains(labels, label) {
+		return labels
+	}
+	st.labelEvent(n, "unlabeled", label, login)
+	return slices.DeleteFunc(labels, func(l github.Label) bool { return l == label })
+}
+
+func (st *ghState) labelEvent(n int, event string, label github.Label, login string) {
+	st.appendEvent(n, github.IssueEvent{
+		ID: int64(len(st.Timeline[n]) + 1), Event: event, Actor: github.User{Login: login}, Label: label, CreatedAt: st.eventTime(),
+	})
+}
+
+// addIssueEvent records a state change of issue or pull request n on the timeline.
+func (st *ghState) addIssueEvent(n int, event github.IssueEvent) {
+	event.CreatedAt = st.eventTime()
+	st.appendEvent(n, event)
 }
 
 func (st *ghState) setIssueState(n int, state, reason string) {
@@ -733,7 +770,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			st.addPRLabel(body["labels"].([]any)[0].(string), "me")
 		case r.Method == "DELETE" && len(parts) == 4 && parts[0] == "issues" && parts[2] == "labels" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
 			name, _ := url.PathUnescape(parts[3])
-			st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool { return l.Name == name })
+			st.PR.Labels = st.dropLabel(st.PR.Number, st.PR.Labels, name, "me")
 		case r.Method == "POST" && parts[len(parts)-1] == "comments":
 			n, _ := strconv.Atoi(parts[1])
 			answer = st.comment(n, "me", body["body"].(string))
@@ -757,15 +794,13 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			n, _ := strconv.Atoi(parts[1])
 			l := body["labels"].([]any)[0].(string)
 			st.update(n, func(i *github.Issue) {
-				if !i.HasLabel(l) {
-					i.Labels = append(i.Labels, github.Label{Name: l})
-				}
+				i.Labels = st.addLabel(n, i.Labels, l, "me")
 			})
 		case r.Method == "DELETE":
 			n, _ := strconv.Atoi(parts[1])
 			l := strings.ReplaceAll(parts[len(parts)-1], "%2F", "/")
 			st.update(n, func(i *github.Issue) {
-				i.Labels = slices.DeleteFunc(i.Labels, func(x github.Label) bool { return x.Name == l })
+				i.Labels = st.dropLabel(n, i.Labels, l, "me")
 			})
 		}
 		st.save(g.file)
@@ -809,7 +844,11 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(append([]github.Comment{}, st.Comments[n]...))
 	case len(parts) == 3 && parts[0] == "issues" && parts[2] == "events":
 		n, _ := strconv.Atoi(parts[1])
-		out(append([]github.IssueEvent{}, st.PREvents[n]...))
+		events := append([]github.IssueEvent{}, st.Timeline[n]...)
+		out(slices.DeleteFunc(events, func(e github.IssueEvent) bool { return e.Event == "commented" }))
+	case len(parts) == 3 && parts[0] == "issues" && parts[2] == "timeline":
+		n, _ := strconv.Atoi(parts[1])
+		out(append([]github.IssueEvent{}, st.Timeline[n]...))
 	case len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues":
 		// Another repository's issue, served from the foreign blockers.
 		for _, bs := range st.ForeignBlockers {
@@ -859,7 +898,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out(prs)
-	case route == "pulls/70" || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
+	case route == "pulls/70" && st.PR == nil || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
 		out(g.pull(st))
 	case len(parts) == 2 && parts[0] == "pulls":
 		for _, pr := range st.OtherPRs {

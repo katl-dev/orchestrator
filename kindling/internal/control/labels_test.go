@@ -130,6 +130,34 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 	}
 }
 
+// Reject a label-only pass that ignores the hold on a recorded closed PR.
+func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
+	f := priorityFixture(t, labelTask, "area/x")
+	f.addOpenPR()
+	f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+	f.must()
+	f.closePR()
+	f.edit(func(st *ghState) {
+		st.OtherPRs = []github.PR{*st.PR}
+		st.PR = openPR(st.PR.Head.SHA, true)
+		st.PR.Number, st.PR.Head.Ref = 71, branchName(7)
+	})
+	f.removeLabel(labelTask)
+	f.drain()
+	ctx := context.Background()
+	f.s.resync(ctx)
+	if f.s.selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("expected a label-only pass for the unselected issue: %v", f.s.selected)
+	}
+	before := len(f.state().Writes)
+	if err := f.reconcileQueued(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if writes := f.state().Writes[before:]; len(writes) != 0 {
+		t.Fatalf("label-only pass wrote %v while the hold remained", writes)
+	}
+}
+
 // Reject treating an unnamed REST issue field as a cleared priority when
 // resolving the field's name fails. Other label copies can still converge.
 func TestMirrorLabelsUnresolvedPriority(t *testing.T) {

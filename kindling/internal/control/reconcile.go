@@ -68,22 +68,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 
 	if selected != nil && !selected[n] {
-		// Retained refused drafts need the release recorded even if their
-		// home no longer qualifies for delivery work. Use the fresh observation.
-		if membership.refusedHomes[n] && s.selects(v.Issue) && doc.Ledger.escalated() && !held(v.Issue, v.PR) {
-			return s.release(ctx, observed{issue: v.Issue, pr: v.PR})
-		}
-		// A PR can outlive selection when its issue loses a required label
-		// or a design loses its priority. Only maintain its label projection;
-		// admission still excludes skipped issues and untrusted authors.
-		if v.PR == nil || !s.selects(v.Issue) || doc.Ledger.raised() {
-			return nil
-		}
-		o := observed{issue: v.Issue, pr: v.PR, ledger: doc.Ledger, labelCopies: doc.PullRequests[v.PR.Number].Labels}
-		if o.canShowPRLabels() {
-			return s.mirrorLabels(ctx, o)
-		}
-		return nil
+		return s.reconcileUnselected(ctx, v, doc, membership.refusedHomes[n])
 	}
 	if doc.Push != nil {
 		head := doc.Ledger.Attempts[doc.Push.Attempt].Head
@@ -298,7 +283,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actAskMerge:
 		return s.askMerge(ctx, o)
 	case actRecordHold:
-		return s.recordHold(ctx, n)
+		return s.recordHold(ctx, o)
 	case actRelease:
 		return s.release(ctx, o)
 	case actEscalate:
@@ -656,6 +641,31 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
 		return s.gh.AddLabel(ctx, o.pr.Number, labelMaintainerMerge)
 	case len(o.own) == 0 && labelled:
 		return s.gh.RemoveLabel(ctx, o.pr.Number, labelMaintainerMerge)
+	}
+	return nil
+}
+
+// An admitted issue can outlive selection. Maintain an existing hold and the
+// PR label projection, and release retained refused filings when the hold ends.
+func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation, doc issueDocument, refusedHome bool) error {
+	if !s.selects(v.Issue) || doc.Ledger.raised() {
+		return nil
+	}
+	o := observed{issue: v.Issue, pr: v.PR, ledger: doc.Ledger}
+	var err error
+	if o.recordedPRHeld, err = s.recordedPRHeld(ctx, v, doc.Ledger); err != nil {
+		return err
+	}
+	switch {
+	case o.needsHoldPR():
+		return s.recordHold(ctx, o)
+	case o.held():
+		return nil
+	case refusedHome && o.ledger.escalated():
+		return s.release(ctx, o)
+	case o.pr != nil && o.canShowPRLabels():
+		o.labelCopies = doc.PullRequests[o.pr.Number].Labels
+		return s.mirrorLabels(ctx, o)
 	}
 	return nil
 }

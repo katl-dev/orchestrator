@@ -308,7 +308,7 @@ type Attempt struct {
 	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
-	PR        int        `json:"pr,omitempty"`        // pull request the hold labels or the architecture attempt reviews
+	PR        int        `json:"pr,omitempty"`        // pull request the hold covers or the architecture attempt reviews
 
 	ContinuesCodeHead bool `json:"continues_code_head,omitempty"` // author continued a head that owes code review
 

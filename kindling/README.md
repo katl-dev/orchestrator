@@ -1101,12 +1101,17 @@ Kindling posts a comment there linking to the statement. It then adds
 `kindling/action-needed` to the issue and that pull request. A later pass resumes
 any unfinished writes.
 
-The issue stays held while either it or its open pull request carries the label.
-Only you remove the labels. Once neither carries it, work continues with a fresh
-attempt and triage allowance. Reply on the issue so your comments go into the next
-brief. You can also apply the label yourself to either the issue or its open pull
-request. Kindling records the hold where you put it. A job already running when
-you add the label can finish.
+The issue stays held while the issue, its open pull request or the pull request
+named in the hold record carries the label. Remove the label wherever it is
+still holding the issue, including from a closed or merged pull request. Kindling
+can take until its 15-minute sweep to notice a label removed from a closed pull
+request. Only you remove these labels. If you remove one while Kindling is still
+raising the hold, it uses GitHub's events to respect the removal. If the event
+list lags and the label reappears, remove it again. Once all the hold labels are
+gone, work continues with fresh attempt and triage allowances. Reply on the issue
+so your comments go into the next brief. You can also apply the label yourself to
+the issue or its open pull request. Kindling records the hold where you put it.
+A job already running when you add the label can finish.
 
 After an implementer reports `done`, kindling reloads the worktree's development shell
 and runs `commands.refresh` with network, so a tool added to `flake.nix` or a

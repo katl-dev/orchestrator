@@ -460,10 +460,11 @@ func (s *Kindling) resync(ctx context.Context) {
 			s.queue.add(n)
 		}
 	}
-	// An admitted issue's open PR still mirrors its labels after selection
-	// changes. Queue a label-only pass without granting it delivery work.
+	// An admitted issue's open PR can join its recorded hold or mirror
+	// labels after selection changes, without granting delivery work.
 	for n, pr := range openPR {
-		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) && !held(i, pr) && !s.unverifiedDraft(i, membership) {
+		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) &&
+			(!i.HasLabel(labelActionNeeded) || pr.HasLabel(labelActionNeeded)) && !s.unverifiedDraft(i, membership) {
 			s.queue.add(n)
 		}
 	}
@@ -471,10 +472,11 @@ func (s *Kindling) resync(ctx context.Context) {
 		selected[n] = true
 		s.queue.add(n)
 	}
-	// A refused filing can outlive selection of its home. Queue a release-only
-	// pass when the listing no longer shows a hold, without selecting the home.
+	// A refused filing can outlive selection of its home and the open PR
+	// pass above. Queue a release-only pass if the issue label is gone.
 	for n := range membership.refusedHomes {
-		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) && !held(i, openPR[n]) && !s.unverifiedDraft(i, membership) {
+		if i, open := localByNumber[n]; open && openPR[n] == nil && !selected[n] && s.selects(i) &&
+			!i.HasLabel(labelActionNeeded) && !s.unverifiedDraft(i, membership) {
 			s.queue.add(n)
 		}
 	}

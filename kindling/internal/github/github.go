@@ -904,6 +904,7 @@ func (c *Client) Comments(ctx context.Context, n int) ([]Comment, error) {
 }
 
 type IssueEvent struct {
+	ID        int64     `json:"id"`
 	Event     string    `json:"event"`
 	Actor     User      `json:"actor"`
 	Label     Label     `json:"label"`
@@ -912,6 +913,11 @@ type IssueEvent struct {
 
 func (c *Client) IssueEvents(ctx context.Context, n int) ([]IssueEvent, error) {
 	return list[IssueEvent](ctx, c, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100", c.Repo, n))
+}
+
+// IssueTimeline includes comments in the same order as other timeline events.
+func (c *Client) IssueTimeline(ctx context.Context, n int) ([]IssueEvent, error) {
+	return list[IssueEvent](ctx, c, fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100", c.Repo, n))
 }
 
 type Review struct {

@@ -281,7 +281,196 @@ func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 	}
 }
 
-// Reject copying a manual hold onto the issue or holding on a closed PR.
+// Reject reading only the open pull request, which releases the hold when the
+// pull request that alone carries the label closes or merges.
+func TestHoldOutlivesItsPullRequest(t *testing.T) {
+	byHand := func(t *testing.T) *fixture {
+		f := newFixture(t)
+		f.addOpenPR()
+		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+		f.must()
+		assertOutcomes(t, f, "escalated")
+		return f
+	}
+	byKindling := func(t *testing.T) *fixture {
+		f := newFixture(t)
+		f.addOpenPR()
+		f.record(failedImpl("", 1), failedImpl("", 1))
+		f.must()
+		f.removeLabel(labelActionNeeded)
+		return f
+	}
+	// The label reaches the pull request after the hold was recorded without it.
+	late := func(t *testing.T) *fixture {
+		f := newFixture(t, labelActionNeeded)
+		f.addOpenPR()
+		f.must()
+		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+		f.must()
+		assertOutcomes(t, f, "escalated")
+		f.removeLabel(labelActionNeeded)
+		return f
+	}
+	merge := func(f *fixture) {
+		f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	}
+	// Another pull request on the branch hides the recorded one from the observation.
+	replace := func(f *fixture) {
+		f.closePR()
+		f.edit(func(st *ghState) {
+			st.OtherPRs = []github.PR{*st.PR}
+			st.PR = openPR(st.PR.Head.SHA, true)
+			st.PR.Number, st.PR.Head.Ref = 71, branchName(7)
+		})
+	}
+	// Reject keeping the previous PR in the ledger after its label is removed
+	// and the replacement is the only one still holding the issue.
+	replaceWithHold := func(f *fixture) {
+		replace(f)
+		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+		f.must()
+		if pr := f.document().Ledger.last().PR; pr != 70 {
+			t.Fatalf("recorded PR = %d while the original still holds the issue", pr)
+		}
+		f.edit(func(st *ghState) {
+			old := &st.OtherPRs[0]
+			old.Labels = st.dropLabel(old.Number, old.Labels, labelActionNeeded, "a")
+		})
+		f.must()
+		f.closePR()
+	}
+	for _, tt := range []struct {
+		name  string
+		start func(*testing.T) *fixture
+		end   func(*fixture)
+	}{
+		{"applied by hand, closed", byHand, (*fixture).closePR},
+		{"applied by hand, merged", byHand, merge},
+		{"applied by hand, replaced", byHand, replace},
+		{"applied by hand, labelled replacement closes", byHand, replaceWithHold},
+		{"raised by kindling, closed", byKindling, (*fixture).closePR},
+		{"raised by kindling, merged", byKindling, merge},
+		{"added late, closed", late, (*fixture).closePR},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := tt.start(t)
+			tt.end(f)
+			before := f.outcomes()
+			f.must()
+			f.must()
+			assertOutcomes(t, f, before)
+			if act := f.next(); act.kind != actNone {
+				t.Fatalf("next = %v (%s), want none while the pull request carries the label", act.kind, act.reason)
+			}
+
+			f.edit(func(st *ghState) {
+				pr := st.PR
+				if len(st.OtherPRs) > 0 && st.OtherPRs[0].HasLabel(labelActionNeeded) {
+					pr = &st.OtherPRs[0]
+				}
+				pr.Labels = st.dropLabel(pr.Number, pr.Labels, labelActionNeeded, "a")
+			})
+			f.must()
+			assertOutcomes(t, f, before+" released")
+		})
+	}
+}
+
+// Reject adding back a label the maintainer removed before the hold was
+// recorded, and still trying the other label, whose failure would keep the
+// hold from ever being released.
+func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		failOn string
+		lost   bool
+		posts  int // attempts to label the pull request
+	}{
+		{"pull request label refused", "POST issues/70/labels", false, 1},
+		{"issue label response lost", "POST issues/7/labels", true, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.addOpenPR()
+			f.record(failedImpl("", 1), failedImpl("", 1))
+			f.edit(func(st *ghState) {
+				st.FailOn, st.Lost = tt.failOn, tt.lost
+				if tt.lost {
+					st.EventTime = time.Now().UTC().Truncate(time.Second)
+				}
+			})
+			if err := f.reconcile(); err == nil {
+				t.Fatalf("the label write did not fail: %q", f.state().Writes)
+			}
+			assertHeld(t, f)
+			if !f.document().Ledger.raised() {
+				t.Fatalf("ledger %q, want a half-raised hold", f.outcomes())
+			}
+
+			f.removeLabel(labelActionNeeded)
+			f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/70/labels", false })
+			f.must()
+			assertOutcomes(t, f, "failed failed escalated")
+			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+				t.Error("the recorded hold did not queue the pass that releases it")
+			}
+			if issue, pr := f.writes("POST issues/7/labels"), f.writes("POST issues/70/labels"); issue != 1 || pr != tt.posts {
+				t.Errorf("%d issue and %d pull request label writes, want 1 and %d", issue, pr, tt.posts)
+			}
+			f.edit(func(st *ghState) { st.FailOn = "" })
+			f.must()
+			assertOutcomes(t, f, "failed failed escalated released")
+			assertNotHeld(t, f)
+		})
+	}
+	t.Run("only one of two labels removed", func(t *testing.T) {
+		f := newFixture(t)
+		f.addOpenPR()
+		f.record(failedImpl("", 1), failedImpl("", 1))
+		f.edit(func(st *ghState) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
+		f.must()
+		// Both labels landed and the write that records the hold did not.
+		f.seed(func(d *issueDocument) { d.Ledger.last().Outcome = outcomeRaised })
+		f.removePRLabel(labelActionNeeded)
+		f.must()
+		f.must()
+		assertOutcomes(t, f, "failed failed escalated")
+		assertHeld(t, f)
+		if f.state().PR.HasLabel(labelActionNeeded) {
+			t.Error("the removed pull request label was added again")
+		}
+	})
+}
+
+// Reject taking the removal that released an earlier hold for a removal during
+// this raise.
+func TestLaterHoldAddsItsLabels(t *testing.T) {
+	f := newFixture(t)
+	f.addOpenPR()
+	f.record(failedImpl("", 1), failedImpl("", 1))
+	f.edit(func(st *ghState) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
+	f.must()
+	f.removeLabel(labelActionNeeded)
+	f.removePRLabel(labelActionNeeded)
+	f.must()
+	assertOutcomes(t, f, "failed failed escalated released")
+
+	f.seed(func(d *issueDocument) {
+		for range 2 {
+			a := failedImpl("", 1)
+			a.Started = time.Now()
+			d.Ledger.Attempts = append(d.Ledger.Attempts, a)
+		}
+	})
+	f.must()
+	assertOutcomes(t, f, "failed failed escalated released failed failed escalated")
+	assertHeld(t, f)
+	if !f.state().PR.HasLabel(labelActionNeeded) {
+		t.Errorf("PR labels = %q, want the later hold's label", f.prLabels())
+	}
+}
+
+// Reject copying a manual hold onto the issue or starting one from a closed PR.
 func TestHandAppliedPullRequestHold(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		t.Run("closed="+strconv.FormatBool(closed), func(t *testing.T) {
