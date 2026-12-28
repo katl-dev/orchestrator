@@ -290,7 +290,7 @@ Before step 3 the remover reads the host's mount table and refuses a tree that h
 
 | Directory | Owner | Removed when |
 | --- | --- | --- |
-| `work/wi-<n>/` with its worktree, `cache/`, `home/`, `reports/` and build outputs | The work item's row in `runner.db` ([Work items the runner holds](#work-items-the-runner-holds)) | The item is released; build outputs alone under disk pressure; a worktree that is not linked to the mirror is replaced, and the mirror's worktree registrations are pruned after it |
+| `work/wi-<n>/` with its worktree, `cache/`, `home/`, `reports/` and build outputs | The work item's row in `runner.db` ([Work items the runner holds](#work-items-the-runner-holds)) | The item is released; build outputs alone under disk pressure; a worktree that is not linked to the mirror or whose creation did not finish is replaced, and the mirror's worktree registrations are pruned after it |
 | `work/wi-<n>/tmp/<attempt>/` | The attempt's unit | The unit stops |
 | `review/<n>-<sha>/` | The work item's row in `runner.db` and the checkout's head | The runner prepares a review of another head of the item and no live review or check lease names this head, or the item is released, or disk pressure |
 | `vm/<id>/` with its `home/` | The world ([Worlds on the host](#worlds-on-the-host)) | `journeys.clean` has released the identifier and the unit has stopped |

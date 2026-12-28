@@ -287,6 +287,80 @@ func TestTrustedMain(t *testing.T) {
 	}
 }
 
+func TestWorkItemCheckoutRecoversInterruptedCreation(t *testing.T) {
+	f := newTrustedFixture(t)
+	f.write("a.txt", "one\n")
+	f.write("b.txt", "two\n")
+	commit := f.push("first")
+	f.mustSync()
+	ctx := t.Context()
+	dir, err := f.layout.ensureWorktree(ctx, "1", commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "a.txt")
+	gitDir := strings.TrimSpace(fixtureGit(t, dir, "rev-parse", "--absolute-git-dir"))
+	// Leave HEAD at commit, as it would be if Git stopped during checkout.
+	for _, path := range []string{file, filepath.Join(gitDir, "index")} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestFile(t, filepath.Join(gitDir, "index.lock"), "")
+	writeTestFile(t, filepath.Join(gitDir, "locked"), "initializing")
+
+	again, err := f.layout.ensureWorktree(ctx, "1", commit)
+	if err != nil || again != dir {
+		t.Fatalf("work item path = %q, want %q (error %v)", again, dir, err)
+	}
+	if head := strings.TrimSpace(fixtureGit(t, again, "rev-parse", "HEAD")); head != commit {
+		t.Fatalf("work item HEAD = %s, want %s", head, commit)
+	}
+	if got := readTestFile(t, file); got != "one\n" {
+		t.Fatalf("restored file = %q, want %q", got, "one\n")
+	}
+	if got := fixtureGit(t, again, "status", "--porcelain"); got != "" {
+		t.Fatalf("recreated checkout is dirty: %s", got)
+	}
+	gitDir = strings.TrimSpace(fixtureGit(t, again, "rev-parse", "--absolute-git-dir"))
+	assertRemovalAbsent(t, filepath.Join(gitDir, "index.lock"))
+	assertRemovalAbsent(t, filepath.Join(gitDir, "locked"))
+}
+
+func TestWorkItemCheckoutKeepsLocalEdits(t *testing.T) {
+	f := newTrustedFixture(t)
+	f.write("a.txt", "one\n")
+	f.write("b.txt", "two\n")
+	commit := f.push("first")
+	f.mustSync()
+	ctx := t.Context()
+	dir, err := f.layout.ensureWorktree(ctx, "1", commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := map[string]string{"a.txt": "edited\n", "untracked.txt": "mine\n"}
+	for name, content := range edits {
+		writeTestFile(t, filepath.Join(dir, name), content)
+	}
+	deleted := filepath.Join(dir, "b.txt")
+	if err := os.Remove(deleted); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := strings.TrimSpace(fixtureGit(t, dir, "rev-parse", "--absolute-git-dir"))
+	writeTestFile(t, filepath.Join(gitDir, "index.lock"), "")
+
+	again, err := f.layout.ensureWorktree(ctx, "1", commit)
+	if err != nil || again != dir {
+		t.Fatalf("work item path = %q, want %q (error %v)", again, dir, err)
+	}
+	for name, want := range edits {
+		if got := readTestFile(t, filepath.Join(again, name)); got != want {
+			t.Fatalf("work item %s = %q, want %q", name, got, want)
+		}
+	}
+	assertRemovalAbsent(t, deleted)
+}
+
 // Finishing an interrupted checkout in place gets stuck on the index lock.
 // Pruning alone leaves the locked registration in place. Recreating a complete
 // checkout would disturb its readers.

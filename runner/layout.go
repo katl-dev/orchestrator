@@ -253,9 +253,9 @@ const trustedSyncMarker = "seter-trusted-sync"
 
 // syncTrustedMain keeps trusted/main a read-only worktree at the commit the
 // mirror's HEAD names, which clone --mirror sets to the target's default
-// branch. The caller holds d.mu. A repeat is detected by the linked-mirror
-// check in linkWorktree (the worktree's common directory is the mirror) and by
-// the worktree's HEAD and the sync marker both matching the commit.
+// branch. The caller holds d.mu. A repeat is detected when linkWorktree
+// keeps a linked checkout whose creation finished and both its HEAD and
+// its sync marker match the commit.
 func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 	if d.trustedUsers != 0 {
 		return nil
@@ -430,16 +430,22 @@ func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (s
 
 // linkWorktree makes dir a detached worktree of the mirror at commit. A
 // directory already linked to the mirror is left as it is and reports created
-// false. The caller holds d.mu.
+// false if its creation finished. The caller holds d.mu.
 func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (created bool, err error) {
 	mirror := d.mirror()
-	// A worktree already linked to this mirror belongs to its owner.
 	if _, err := os.Lstat(dir); err == nil {
+		var complete bool
 		if d.linkedToMirror(ctx, dir) {
-			return false, nil
+			complete, err = d.worktreeCreationFinished(ctx, dir)
+			if err != nil {
+				return false, err
+			}
 		}
-		if ctx.Err() != nil {
-			return false, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if complete {
+			return false, nil
 		}
 		if err := d.remove(dir); err != nil {
 			return false, err
@@ -457,6 +463,21 @@ func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (crea
 		return false, err
 	}
 	return true, nil
+}
+
+// worktreeCreationFinished checks Git's lock for a worktree linked to the
+// mirror. Git writes locked before checking out files and removes it when the
+// add finishes. The runner never passes --lock, so a finished add has no lock.
+func (d *diskLayout) worktreeCreationFinished(ctx context.Context, dir string) (bool, error) {
+	gitDir, err := runGit(ctx, "-C", dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Lstat(filepath.Join(gitDir, "locked"))
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
 }
 
 // pruneWorktrees forgets registrations whose checkouts are gone. Repeating it
