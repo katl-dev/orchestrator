@@ -97,21 +97,44 @@ func (l Ledger) requirementAuthor(stop time.Time) *Attempt {
 	return nil
 }
 
+// releasedRequirement keeps the saved stop across unfinished attempts and
+// unrelated releases. Author delivery, a met result, or a new author need
+// settles it. A finished plan settles only a planner's stop.
 func (l Ledger) releasedRequirement() *Attempt {
-	i := l.lastIndex()
-	if i < 1 || l.Attempts[i].Outcome != outcomeReleased || l.Attempts[i-1].Outcome != outcomeEscalated {
-		return nil
-	}
-	hold := l.Attempts[i-1]
-	if hold.Statement == nil {
-		return nil
-	}
-	prior := Ledger{Attempts: l.Attempts[:i-1]}
-	if stop := prior.requirementAuthor(hold.Statement.Raised); stop != nil {
-		return stop
-	}
-	if a := prior.last(); a != nil && a.Requirement != nil {
-		return prior.requirementAuthor(a.Requirement.Stop)
+	plannerFinished := false
+	for i, a := range slices.Backward(l.Attempts) {
+		if a.Outcome == outcomeReleased {
+			if i == 0 {
+				continue
+			}
+			hold := l.Attempts[i-1]
+			if hold.Outcome != outcomeEscalated || hold.Statement == nil {
+				continue
+			}
+			prior := Ledger{Attempts: l.Attempts[:i-1]}
+			stop := prior.requirementAuthor(hold.Statement.Raised)
+			if judge := prior.last(); stop == nil && judge != nil && judge.Requirement != nil {
+				stop = prior.requirementAuthor(judge.Requirement.Stop)
+			}
+			if stop != nil {
+				if plannerFinished && authored(*stop, config.RolePlanner) {
+					return nil
+				}
+				return stop
+			}
+		}
+		if !a.class().active(kindAuthor) {
+			continue
+		}
+		switch a.Outcome {
+		case outcomeStopped, outcomeMet, outcomeMetUnchecked:
+			return nil
+		case outcomeDone:
+			if !authored(a, config.RolePlanner) {
+				return nil
+			}
+			plannerFinished = true
+		}
 	}
 	return nil
 }
