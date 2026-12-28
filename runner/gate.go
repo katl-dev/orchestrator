@@ -159,13 +159,12 @@ func (r *Runner) gateError(ctx context.Context, lease *apiv1.Lease, environment,
 	}
 	diagnostic := r.stableCommandDiagnostic(log + "\n" + err.Error())
 	id := lease.GetAttemptId()
-	// Match the whole runtime path before the host unit name it contains.
+	// Match whole per-attempt paths before the ID they contain. Match the ID
+	// bare because unit names, scratch directories and symlink-resolved paths embed it.
 	diagnostic = strings.NewReplacer(
 		r.layout.reportsDir(lease.GetWorkItem(), id), "<reports>",
 		r.layout.hostRuntime(hostPrefix+id), "<runtime>",
-		hostPrefix+id, hostPrefix+"<attempt>",
-		checkPrefix+id, checkPrefix+"<attempt>",
-		fetchPrefix+id, fetchPrefix+"<attempt>",
+		id, "<attempt>",
 		lease.GetStartHead(), "<head>",
 	).Replace(diagnostic)
 	return prepareOutcome{step: &apiv1.GateResult{
