@@ -3,6 +3,7 @@ package experiment
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 )
 
 type reservationExample struct {
@@ -17,6 +18,37 @@ func timeOfDay(minutes int) string {
 
 func reservationStatus(id, state string, minutes int) call {
 	return ok(state+" "+timeOfDay(minutes), "status", id)
+}
+
+func hoursArguments(command string, entryArgs ...string) []call {
+	withHours := func(hours ...string) call {
+		return usage(slices.Concat([]string{command}, entryArgs, hours)...)
+	}
+	return []call{
+		withHours("23:00", "22:00"),
+		withHours("24:00", "24:00"),
+		withHours("00:00", "24:01"),
+		withHours("0:00", "24:00"),
+		withHours("00:00", "23:60"),
+		withHours("00:00"),
+		withHours("00:00", "24:00", "extra"),
+	}
+}
+
+func (e reservationExample) bookArguments(command string) []call {
+	return append(hoursArguments(command, e.first, "23:59"),
+		usage(command, e.first, "24:00", "00:00", "24:00"),
+		usage(command, e.first+" id", "23:59", "00:00", "24:00"),
+		ok("missing", "status", e.first),
+		ok("ok", command, e.first, "23:59", "00:00", "24:00"),
+	)
+}
+
+func (e reservationExample) attendArguments(command, state string) []call {
+	return append(hoursArguments(command, e.first),
+		reservationStatus(e.first, state, e.opening),
+		ok("ok", command, e.first, "00:00", "24:00"),
+	)
 }
 
 func reservationStages(makeCase caseBuilder) []stage {
@@ -64,6 +96,16 @@ func reservationStages(makeCase caseBuilder) []stage {
 					reservationStatus(e.first, "held", e.whole),
 				}
 			}),
+			c("book.arguments", func(e reservationExample) []call {
+				return e.bookArguments("book")
+			}),
+			c("book.whole-hour-close", func(e reservationExample) []call {
+				open := timeOfDay(e.opening)
+				return []call{
+					usage("book", e.first, open, open, timeOfDay(e.precise)),
+					ok("missing", "status", e.first),
+				}
+			}),
 		}},
 		{add: []scenario{
 			c("promote.current-hours", func(e reservationExample) []call {
@@ -109,12 +151,66 @@ func reservationStages(makeCase caseBuilder) []stage {
 					reservationStatus(e.first, "held", e.whole),
 				}
 			}),
+			c("wait.arguments", func(e reservationExample) []call {
+				return []call{
+					usage("wait", e.first, "24:00"),
+					usage("wait", e.first, "invalid"),
+					usage("wait", e.first),
+					usage("wait", e.first, timeOfDay(e.opening), "extra"),
+					usage("wait", e.first+" id", timeOfDay(e.opening)),
+					ok("missing", "status", e.first),
+				}
+			}),
+			c("promote.unknown-id", func(e reservationExample) []call {
+				return []call{
+					rejected("missing", "promote", e.first, timeOfDay(e.opening), timeOfDay(e.whole)),
+					ok("missing", "status", e.first),
+				}
+			}),
+			c("promote.arguments", func(e reservationExample) []call {
+				return append([]call{
+					ok("ok", "wait", e.first, timeOfDay(e.opening)),
+				}, e.attendArguments("promote", "waiting")...)
+			}),
+			c("promote.whole-hour-close", func(e reservationExample) []call {
+				open := timeOfDay(e.opening)
+				return []call{
+					ok("ok", "wait", e.first, open),
+					usage("promote", e.first, open, timeOfDay(e.precise)),
+					reservationStatus(e.first, "waiting", e.opening),
+				}
+			}),
+			c("restore.wrong-state", func(e reservationExample) []call {
+				open := timeOfDay(e.opening)
+				return []call{
+					ok("ok", "wait", e.first, open),
+					rejected("state", "restore", e.first, open, timeOfDay(e.whole)),
+					reservationStatus(e.first, "waiting", e.opening),
+				}
+			}),
+			c("restore.arguments", func(e reservationExample) []call {
+				open := timeOfDay(e.opening)
+				return append([]call{
+					ok("ok", "book", e.first, open, open, timeOfDay(e.whole)),
+				}, e.attendArguments("restore", "held")...)
+			}),
+			c("restore.whole-hour-close", func(e reservationExample) []call {
+				open := timeOfDay(e.opening)
+				return []call{
+					ok("ok", "book", e.first, open, open, timeOfDay(e.whole)),
+					usage("restore", e.first, open, timeOfDay(e.precise)),
+					reservationStatus(e.first, "held", e.opening),
+				}
+			}),
 		}},
 		{
 			replacements: []Replacement{
 				{Old: "book.inclusive-close", New: "book.exclusive-close"},
 				{Old: "promote.inclusive-close", New: "promote.exclusive-close"},
 				{Old: "restore.inclusive-close", New: "restore.exclusive-close"},
+				{Old: "book.whole-hour-close", New: "book.exclusive-close"},
+				{Old: "promote.whole-hour-close", New: "promote.exclusive-close"},
+				{Old: "restore.whole-hour-close", New: "restore.exclusive-close"},
 			},
 			add: []scenario{
 				c("book.exclusive-close", func(e reservationExample) []call {
@@ -171,6 +267,9 @@ func reservationStages(makeCase caseBuilder) []stage {
 					ok("missing", "status", e.second),
 				}
 			}),
+			c("available.arguments", func(e reservationExample) []call {
+				return e.bookArguments("available")
+			}),
 		}},
 		{add: []scenario{
 			c("restore.interrupted-grace", func(e reservationExample) []call {
@@ -217,6 +316,37 @@ func reservationStages(makeCase caseBuilder) []stage {
 					ok("ok", "book", e.third, at, open, timeOfDay(e.later)),
 					rejected("closed", "restore", e.third, open, close),
 					reservationStatus(e.third, "held", e.precise+e.graceOffset),
+				}
+			}),
+			c("interrupt.unknown-id", func(e reservationExample) []call {
+				return []call{
+					rejected("missing", "interrupt", e.first),
+					ok("missing", "status", e.first),
+				}
+			}),
+			c("interrupt.wrong-state", func(e reservationExample) []call {
+				return []call{
+					ok("ok", "wait", e.first, timeOfDay(e.opening)),
+					rejected("state", "interrupt", e.first),
+					reservationStatus(e.first, "waiting", e.opening),
+				}
+			}),
+			c("interrupt.arguments", func(e reservationExample) []call {
+				open := timeOfDay(e.opening)
+				return []call{
+					ok("ok", "book", e.first, open, open, timeOfDay(e.whole)),
+					usage("interrupt"),
+					usage("interrupt", e.first, "extra"),
+					reservationStatus(e.first, "held", e.opening),
+				}
+			}),
+			c("promote.wrong-state", func(e reservationExample) []call {
+				open, close := timeOfDay(e.opening), timeOfDay(e.whole)
+				return []call{
+					ok("ok", "book", e.first, open, open, close),
+					ok("ok", "interrupt", e.first),
+					rejected("state", "promote", e.first, open, close),
+					reservationStatus(e.first, "interrupted", e.opening),
 				}
 			}),
 		}},

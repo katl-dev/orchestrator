@@ -65,7 +65,7 @@ func submit(q *queue, args []string) (int, string, error) {
 	}
 	size, sizeOK := parseLimit(args[2])
 	limit, limitOK := parseLimit(args[3])
-	if !sizeOK || size == 0 || !limitOK {
+	if !sizeOK || {{ if not .LooseBounds }}size == 0 || {{ end }}!limitOK {
 		return 2, "usage", nil
 	}
 	id := args[0]
@@ -100,9 +100,11 @@ func fail(q *queue, args []string) (int, string, error) {
 	if !exists {
 		return 1, "missing", nil
 	}
+	{{- if not .AnyState }}
 	if entry.State != "pending" {
 		return 1, "state", nil
 	}
+	{{- end }}
 	entry.State = "failed"
 	q.entries[id] = entry
 	return 0, "ok", q.save()
@@ -131,9 +133,11 @@ func retry(q *queue, args []string) (int, string, error) {
 	if !exists {
 		return 1, "missing", nil
 	}
+	{{- if not .AnyState }}
 	if entry.State != "failed" {
 		return 1, "state", nil
 	}
+	{{- end }}
 	if !withinLimit(q, {{ if .DoubleRetry }}""{{ else }}id{{ end }}, entry, limit) {
 		return 1, "limit", nil
 	}
@@ -169,9 +173,11 @@ func resume(q *queue, args []string) (int, string, error) {
 	if !exists {
 		return 1, "missing", nil
 	}
+	{{- if not .AnyState }}
 	if entry.State != "pending" {{- if ge .Step 5 }} && entry.State != "retrying" {{- end }} {
 		return 1, "state", nil
 	}
+	{{- end }}
 	if !{{ if .RestartCopy }}restartWithinLimit{{ else }}withinLimit{{ end }}(q, id, entry, limit) {
 		return 1, "limit", nil
 	}
