@@ -259,6 +259,72 @@ func TestReviewDistinguishesNoFindingsFromNoEntries(t *testing.T) {
 	}
 }
 
+func reviewWithRefutedFinding() (found, checks string) {
+	finding := foundDefect[strings.Index(foundDefect, "[{")+1 : strings.LastIndex(foundDefect, "}],")+1]
+	refuted := strings.Replace(finding, "The changed parser rejects <empty> input.", "Refuted claim.", 1)
+	found = strings.Replace(foundDefect, finding, refuted+","+finding, 1)
+	block := strings.Replace(confirmedBlock(), `"finding":"1"`, `"finding":"2"`, 1)
+	checks = strings.Replace(block, `"checks":[`, `"checks":[`+refutedDefect+",", 1)
+	return found, checks
+}
+
+// A review stop must show checked facts and dispositions to either role.
+// Refuting finding one must neither leak it nor shift its check to finding two.
+func TestReviewStopBriefIncludesVerifiedFindings(t *testing.T) {
+	for _, tc := range []struct {
+		role  string
+		phase Phase
+	}{
+		{role: planner, phase: ToPlan},
+		{role: triager, phase: ToTriage},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			f := setupReview(t)
+			ctx := t.Context()
+			generation := int64(1)
+			if tc.role == triager {
+				a, err := f.store.GrantAttempt(ctx, controlplane.Grant{Runner: "worker", WorkItem: f.key.ID, Role: planner})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.store.ExpireAttempt(ctx, a.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := RecordPlan(ctx, f.store, issueNumber, Plan{Generation: a.Generation, Text: "Keep the parser strict."}); err != nil {
+					t.Fatal(err)
+				}
+				generation++
+			}
+
+			found, checks := reviewWithRefutedFinding()
+			found = strings.Replace(found, `"open_decision":null`, `"open_decision":"Which inputs must the parser accept?"`, 1)
+			_, c := f.beginRound(generation, found)
+			f.endReview(c, checks)
+			f.reviewPass()
+			f.pass()
+			f.phase(tc.phase)
+			brief := f.grant(tc.role, c.Generation+1).Brief
+			for _, want := range []string{
+				"## Latest review\n\nVerdict `design` on head `head`",
+				"### Summary\n\nFound an error.",
+				"### Open decision\n\nWhich inputs must the parser accept?",
+				"### Verified findings\n\nFinding 1",
+				"The changed parser rejects <empty> input.",
+				`"disposition":"block"`, `"trigger":"ordinary"`,
+			} {
+				if !strings.Contains(brief, want) {
+					t.Errorf("brief missing %q: %s", want, brief)
+				}
+			}
+			for _, unwanted := range []string{"Refuted claim.", `"trigger":"operator"`, "runner.go"} {
+				if strings.Contains(brief, unwanted) {
+					t.Errorf("brief includes %q: %s", unwanted, brief)
+				}
+			}
+		})
+	}
+}
+
 // Resuming a session must carry the same verified blockers and failed
 // checks as a fresh brief, and omit the finder's refuted claims.
 func TestReviewFixBriefIncludesFindingsAndFailedChecks(t *testing.T) {
@@ -276,13 +342,10 @@ func TestReviewFixBriefIncludesFindingsAndFailedChecks(t *testing.T) {
 	if _, err := f.store.SettleApplied(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	finding := foundDefect[strings.Index(foundDefect, "[{")+1 : strings.LastIndex(foundDefect, "}],")+1]
-	refuted := strings.Replace(finding, "The changed parser rejects <empty> input.", "Refuted claim.", 1)
-	found := strings.Replace(foundDefect, finding, refuted+","+finding, 1)
+	found, checks := reviewWithRefutedFinding()
 	_, c := f.beginRound(2, found)
 	f.repo.checkRuns = []github.MergeCheckRun{{ID: 7, Name: "CI", AppSlug: "github-actions", Conclusion: "failure"}}
-	block := strings.Replace(confirmedBlock(), `"finding":"1"`, `"finding":"2"`, 1)
-	f.endReview(c, strings.Replace(block, `"checks":[`, `"checks":[`+refutedDefect+",", 1))
+	f.endReview(c, checks)
 	f.reviewPass()
 	f.pass()
 	fix := f.grant(implementer, 4)
