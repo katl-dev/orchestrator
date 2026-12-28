@@ -120,6 +120,10 @@ type Kindling struct {
 	lane   map[int]laneEntry
 	capped map[int]bool
 
+	// listedPRs is runtime state guarded by mu. The last resync's open pull
+	// requests name overlap peers to observe and supply no readiness evidence.
+	listedPRs map[int]*github.PR
+
 	// awaiting holds the issues the first resync queued that are not yet
 	// reconciled, nil until that resync has chosen them; synced is true once it
 	// is done and every one of them has been reconciled.

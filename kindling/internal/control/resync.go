@@ -420,6 +420,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.mu.Lock()
 	s.setRanksLocked(keys)
 	s.selected = selected
+	s.listedPRs = openPR
 	s.epicOf = epicOf
 	if len(unreadableLineage) == 0 {
 		s.recordStalls(report)
