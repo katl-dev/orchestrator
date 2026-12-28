@@ -179,7 +179,7 @@ type attempt struct {
 	turn            *deliveryTurn // Durable inputs for decoding the latest turn.
 	clock           *turnClock    // In-memory timing for the current turn.
 	adoptedDelivery bool          // The restarted runner can report evidence but cannot continue delivery.
-	launchFailed    bool          // The unit manager refused or could not confirm the start.
+	launchFailed    bool          // Durable failure to start or confirm the latest turn's unit.
 	resultWithheld  bool          // The turn's decoded body may be validated locally but never reported.
 
 	requests        map[int]*requestRun

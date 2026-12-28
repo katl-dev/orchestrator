@@ -155,6 +155,10 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	if err := r.saveSignInPaths(a); err != nil {
 		return err
 	}
+	// A repair reuses the attempt ID after the previous turn event is durable.
+	if err := r.clearLaunchFailure(id); err != nil {
+		return fmt.Errorf("clear launch failure: %w", err)
+	}
 	if err := r.recordStartedTurn(a, turn); err != nil {
 		r.removeServices(id)
 		return err
@@ -182,7 +186,16 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	// request. The watcher resolves the outcome from the unit and its files.
 	a.clock = clock
 	a.launchFailed = startErr != nil
+	var saveErr error
+	// Runner shutdown is not evidence of a harness failure. The launch
+	// deadline can still expire while the runner is live.
+	if a.launchFailed && ctx.Err() == nil {
+		saveErr = r.saveLaunchFailure(id)
+	}
 	r.watch(ctx, a, p.harness, p.model, false)
+	if saveErr != nil {
+		return fmt.Errorf("save launch failure: %w", saveErr)
+	}
 	return nil
 }
 

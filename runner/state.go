@@ -115,6 +115,12 @@ func openState(path string) (*sql.DB, error) {
 		)`)
 	}
 	if err == nil {
+		// Use a separate table because an existing runner.db is not migrated.
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS attempt_launch_failures (
+			attempt_id TEXT PRIMARY KEY NOT NULL
+		)`)
+	}
+	if err == nil {
 		_, err = db.Exec(environmentsSchema)
 	}
 	if err == nil {
@@ -273,9 +279,11 @@ func initEnvironmentUses(db *sql.DB) error {
 
 func (r *Runner) loadAttempts() error {
 	rows, err := r.db.Query(`SELECT id, lease, phase, stop_requested, result, events_total, events_acked,
-		log_total, log_acked, usage_latest, usage_held, events_base, resume, usage_base, paths
+		log_total, log_acked, usage_latest, usage_held, events_base, resume, usage_base, paths,
+		attempt_launch_failures.attempt_id IS NOT NULL
 		FROM attempts LEFT JOIN delivery_turns ON id = delivery_turns.attempt_id
-		LEFT JOIN attempt_signins ON id = attempt_signins.attempt_id ORDER BY id`)
+		LEFT JOIN attempt_signins ON id = attempt_signins.attempt_id
+		LEFT JOIN attempt_launch_failures ON id = attempt_launch_failures.attempt_id ORDER BY id`)
 	if err != nil {
 		return err
 	}
@@ -288,7 +296,7 @@ func (r *Runner) loadAttempts() error {
 		a := &attempt{lease: &apiv1.Lease{}}
 		if err := rows.Scan(&id, &lease, &a.phase, &a.stopRequested, &result,
 			&a.eventsTotal, &a.eventsAcked, &a.logTotal, &a.logAcked, &usage, &a.usageHeld,
-			&base, &resume, &baseUsage, &paths); err != nil {
+			&base, &resume, &baseUsage, &paths, &a.launchFailed); err != nil {
 			return err
 		}
 		if err := proto.Unmarshal(lease, a.lease); err != nil {
@@ -442,6 +450,19 @@ func (r *Runner) saveSignInPaths(a *attempt) error {
 	}
 	_, err = r.db.Exec(`INSERT INTO attempt_signins VALUES (?, ?)
 		ON CONFLICT(attempt_id) DO UPDATE SET paths=excluded.paths`, a.lease.GetAttemptId(), paths)
+	return err
+}
+
+// saveLaunchFailure records the latest start failure. An existing row makes a repeat a no-op.
+func (r *Runner) saveLaunchFailure(id string) error {
+	_, err := r.db.Exec(`INSERT INTO attempt_launch_failures VALUES (?)
+		ON CONFLICT(attempt_id) DO NOTHING`, id)
+	return err
+}
+
+// clearLaunchFailure discards the previous turn's failure. Repeating the delete leaves no row.
+func (r *Runner) clearLaunchFailure(id string) error {
+	_, err := r.db.Exec("DELETE FROM attempt_launch_failures WHERE attempt_id = ?", id)
 	return err
 }
 
@@ -615,6 +636,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		"DELETE FROM rebase_turns WHERE attempt_id = ?",
 		"DELETE FROM rebase_usage WHERE attempt_id = ?",
 		"DELETE FROM attempt_signins WHERE attempt_id = ?",
+		"DELETE FROM attempt_launch_failures WHERE attempt_id = ?",
 		"DELETE FROM runner_events WHERE attempt_id = ?",
 		"DELETE FROM attempt_world_records WHERE attempt_id = ?",
 		"DELETE FROM command_results WHERE attempt_id = ?",
