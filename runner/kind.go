@@ -45,7 +45,7 @@ func init() {
 				}
 				return true, nil
 			},
-			prepareSlots:       buildPrepareSlots,
+			prepareSlots:       rolePrepareSlots,
 			reservesModelSlots: true,
 		},
 		apitransport.KindGate: {
@@ -116,6 +116,14 @@ func init() {
 
 func buildPrepareSlots(*attempt) map[string]int32 {
 	return map[string]int32{"build": 1}
+}
+
+func rolePrepareSlots(a *attempt) map[string]int32 {
+	slots := buildPrepareSlots(a)
+	if vm := a.lease.GetSlots()["vm"]; a.lease.GetRole() == "journey-runner" && vm > 0 {
+		slots["vm"] = vm
+	}
+	return slots
 }
 
 func kindOf(lease *apiv1.Lease) (leaseKind, bool) {

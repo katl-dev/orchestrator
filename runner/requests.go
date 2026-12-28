@@ -309,8 +309,8 @@ func (r *Runner) listRequests(lease *apiv1.Lease) string {
 	return list.String()
 }
 
-// fitsUnclaimed leaves capacity for each live waiting step. An attempt
-// preparing already holds its build slot.
+// fitsUnclaimed leaves capacity for each live waiting step. A preparing
+// attempt's build and any VM slots are already accounted for by heldSlot.
 func (r *Runner) fitsUnclaimed(slots map[string]int32) bool {
 	for name, count := range slots {
 		if count <= 0 {
@@ -324,7 +324,7 @@ func (r *Runner) fitsUnclaimed(slots map[string]int32) bool {
 			if waiting.prepared == nil && name == "build" {
 				free--
 			} else {
-				free -= int(waiting.waitingSlots()[name])
+				free -= int(r.additionalSlots(waiting, waiting.waitingSlots())[name])
 			}
 		}
 		if free < int(count) {

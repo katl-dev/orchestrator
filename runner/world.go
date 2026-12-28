@@ -63,9 +63,11 @@ func (r *Runner) lockWorlds(ctx context.Context) (func(), error) {
 const selectWorlds = `SELECT id, worlds.attempt_id, released, up_output, clean_argv,
 	clean_timeout_millis, shell, cache_variable, command_timeout_millis,
 	kept_worlds.world_id IS NOT NULL, COALESCE(work_item, ''), COALESCE(deadline_millis, 0),
-	COALESCE(kept_worlds.vm_slots, development_worlds.vm_slots, 0), COALESCE(bound_attempt, ''), development_worlds.world_id IS NOT NULL
+	COALESCE(kept_worlds.vm_slots, development_worlds.vm_slots, journey_worlds.vm_slots, 0),
+	COALESCE(bound_attempt, ''), development_worlds.world_id IS NOT NULL
 	FROM worlds LEFT JOIN kept_worlds ON kept_worlds.world_id = id
-	LEFT JOIN development_worlds ON development_worlds.world_id = id`
+	LEFT JOIN development_worlds ON development_worlds.world_id = id
+	LEFT JOIN journey_worlds ON journey_worlds.world_id = id`
 
 func (w *worldRecord) scan(row interface{ Scan(...any) error }) error {
 	var deadline int64
@@ -154,7 +156,7 @@ func (r *Runner) keepWorld(ctx context.Context, id string) error {
 	}
 	// Read the original reservation on a repeat, including after a failed reply.
 	if w.kept {
-		r.keptVM[id] = keptSlots{start: w.attempt, vm: w.vm}
+		r.worldVM[id] = worldSlots{start: w.attempt, vm: w.vm}
 		return nil
 	}
 	// Leases written before the hold field use the default.
@@ -162,6 +164,9 @@ func (r *Runner) keepWorld(ctx context.Context, id string) error {
 	if hold == 0 {
 		hold = defaultWorldHold
 	}
+	// Deliberate duplication: startWorld also takes a journey world's VM count
+	// from the lease. A world registered without a journey_worlds row has no
+	// stored count. Use w.vm here once no runner can hold such a world.
 	vm := int(a.lease.GetSlots()["vm"])
 	// The world ID detects a repeat and preserves its original deadline and slots.
 	if _, err := r.db.ExecContext(ctx, `INSERT INTO kept_worlds (world_id, work_item, deadline_millis, vm_slots)
@@ -169,7 +174,7 @@ func (r *Runner) keepWorld(ctx context.Context, id string) error {
 		id, a.lease.GetWorkItem(), time.Now().Add(hold).UnixMilli(), vm); err != nil {
 		return err
 	}
-	r.keptVM[id] = keptSlots{start: w.attempt, vm: vm}
+	r.worldVM[id] = worldSlots{start: w.attempt, vm: vm}
 	return nil
 }
 
@@ -243,6 +248,12 @@ func (r *Runner) startWorld(ctx context.Context, lease *apiv1.Lease, input targe
 		shell: lease.GetEnvironment().GetShell(), cacheVariable: lease.GetEnvironment().GetCacheVariable(),
 		cleanMillis: lease.GetJourneyTimeoutMillis(), commandMillis: lease.GetCommandTimeoutMillis(),
 	}
+	if !w.develop {
+		// Deliberate duplication: keepWorld reads the same count from the lease
+		// for worlds without a journey_worlds row. Join them once no runner can
+		// hold such a world, and change both if the count's source changes.
+		w.vm = int(lease.GetSlots()["vm"])
+	}
 	call, done, err := r.registerWorld(ctx, w)
 	if err != nil {
 		return target.UpOutput{}, err
@@ -304,9 +315,14 @@ func (r *Runner) registerWorld(ctx context.Context, w worldRecord) (context.Cont
 		if _, err := tx.ExecContext(ctx, "INSERT INTO development_worlds VALUES (?, ?, ?)", w.id, w.attempt, w.vm); err != nil {
 			return nil, nil, err
 		}
+	} else if _, err := tx.ExecContext(ctx, "INSERT INTO journey_worlds (world_id, vm_slots) VALUES (?, ?)", w.id, w.vm); err != nil {
+		return nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
+	}
+	if !w.develop {
+		r.worldVM[w.id] = worldSlots{start: w.attempt, vm: w.vm}
 	}
 	call, done := r.beginWorldCommand(ctx, vmPrefix+w.id)
 	return call, done, nil
@@ -592,6 +608,9 @@ func (r *Runner) tearDownWorld(ctx context.Context, w worldRecord) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM development_worlds WHERE world_id = ?", w.id); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM journey_worlds WHERE world_id = ?", w.id); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -600,7 +619,7 @@ func (r *Runner) tearDownWorld(ctx context.Context, w worldRecord) error {
 		dev.cleaned = true
 		r.forgetCleanedDevelopmentWorld(w.id, dev)
 	}
-	delete(r.keptVM, w.id)
+	delete(r.worldVM, w.id)
 	r.mu.Unlock()
 	return nil
 }
