@@ -50,10 +50,11 @@ type fakeGitHub struct {
 	fileReads  atomic.Int32
 	otherMoved atomic.Bool
 
-	compare      func(head string) []github.ComparedFile
-	object       func(ctx context.Context, head, name string) any
-	dropActivity bool
-	threads      *trackerThreads
+	compare       func(head string) []github.ComparedFile
+	object        func(ctx context.Context, head, name string) any
+	dropActivity  bool
+	untrustedHead string
+	threads       *trackerThreads
 }
 
 func (f *fakeGitHub) reply(w http.ResponseWriter, body any) {
@@ -115,6 +116,9 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			ref := "refs/heads/" + move.branch
 			if ref != req.URL.Query().Get("ref") {
 				continue
+			}
+			if move.head == f.untrustedHead {
+				move.actor = 99
 			}
 			entries = append(entries, map[string]any{
 				"id": i + 1, "after": move.head, "ref": ref, "activity_type": "push", "actor": map[string]int{"id": move.actor},
@@ -320,6 +324,59 @@ func TestReadDiffHeadChoice(t *testing.T) {
 		if strings.Contains(all, private) {
 			t.Errorf("response exposed PR metadata %q", private)
 		}
+	}
+}
+
+// Reject passing pr.HeadOID to HeadReadable while serving the recorded head,
+// or requiring either head or both heads to be admitted. Reject reading source
+// before deciding admission, or checking admission in only one read mode.
+func TestReadDiffAdmitsRecordedHead(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		untrustedHead string
+		wantReads     int32
+	}{
+		{name: "recorded head refused", untrustedHead: briefHead, wantReads: 0},
+		{name: "current head refused", untrustedHead: movedHead, wantReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeGitHub{
+				untrustedHead: tc.untrustedHead,
+				compare: func(head string) []github.ComparedFile {
+					return []github.ComparedFile{{Filename: "first.go", Status: "modified", Patch: "+first " + head}}
+				},
+				object: func(_ context.Context, head, name string) any {
+					return blob("contents of " + name + " at " + head)
+				},
+			}
+			f := setup(t, fake)
+			record := f.grant(t)
+			for _, mode := range []struct {
+				name     string
+				content  bool
+				wantText string
+			}{
+				{name: "diff", content: false, wantText: "+first " + briefHead},
+				{name: "content", content: true, wantText: "contents of first.go at " + briefHead},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					got := f.read(t, request(record, 7, mode.content, "first.go")).GetText()
+					if tc.wantReads == 0 {
+						if want := fmt.Sprintf("Diff of #7 at head %s withheld.\n", briefHead); got != want {
+							t.Errorf("withheld response = %q, want %q", got, want)
+						}
+						return
+					}
+					hasText(t, got, mode.wantText)
+					if strings.Contains(got, movedHead) {
+						t.Errorf("response includes current head: %q", got)
+					}
+				})
+			}
+			if compares, fileReads := fake.compares.Load(), fake.fileReads.Load(); compares != tc.wantReads || fileReads != tc.wantReads {
+				t.Errorf("GitHub source reads = %d comparisons, %d file reads, want %d each", compares, fileReads, tc.wantReads)
+			}
+		})
 	}
 }
 
