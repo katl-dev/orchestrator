@@ -2692,6 +2692,8 @@ func TestCeilingRemainderReview(t *testing.T) {
 
 // Charging either mechanical repair to the author allowance can stop the
 // remainder before its second implementation, even with a combined limit of three.
+// After both grants are spent, dropping the escalation check holds a mechanical
+// rebase, and requiring escalation for every action lets a third implement or fix run.
 func TestCeilingRemainderRebaseRepair(t *testing.T) {
 	for _, mode := range []string{"review", "CI"} {
 		t.Run(mode, func(t *testing.T) {
@@ -2748,6 +2750,22 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 			after := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
 			if author := f.lastAttempt(config.RoleImplementer); after == before || author.Outcome != outcomeDone || author.Head != after {
 				t.Fatalf("second author grant did not deliver a new head, ledger %q", f.outcomes())
+			}
+
+			o, err := f.s.observe(context.Background(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits := f.s.config().Limits
+			for _, act := range []action{{kind: actImplement}, {kind: actFix}, {kind: actRebase, escalated: true}} {
+				got := ceilingAction(o, act, limits)
+				if got.kind != actEscalate || !strings.Contains(got.reason, "The two remainder author grants are spent.") {
+					t.Errorf("ceilingAction for %s (escalated=%t) = %s with reason %q, want author grant hold", act.kind, act.escalated, got.kind, got.reason)
+				}
+			}
+			act := action{kind: actRebase, reason: "behind the default branch"}
+			if got := ceilingAction(o, act, limits); got != act {
+				t.Errorf("ceilingAction for rebase without escalation = %+v, want unchanged action", got)
 			}
 
 			f.edit(func(st *ghState) { st.CIConclusion = "success" })
