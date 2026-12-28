@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -440,6 +441,57 @@ func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 		len(cohort) != 1 || cohort[0].Kind != spread.RepeatedEdit || cohort[0].ID != c.ID ||
 		cohort[0].Edit != c.Edit || len(cohort[0].Key.Names(merged.Revision)) != c.FileCount {
 		t.Fatalf("expected the squash's repeated-edit identity: %+v", merged)
+	}
+}
+
+// A lost judgment head must neither trigger a fetch nor reopen the judgment.
+func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
+	ctx := t.Context()
+	h := &scriptedReviewer{}
+	f, judged, _ := spreadFixture(t, h, false, 100)
+	o := spreadObserve(t, f)
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(o.spreadHead.Candidates[0], "leave")})
+
+	f.repo.commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
+	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
+	f.repo.run(f.repo.origin, "rebase", "main")
+	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+
+	missing := strings.Repeat("f", len(judged))
+	attempts := f.ledger()
+	for i := range attempts {
+		if attempts[i].Head == judged {
+			attempts[i].Head = missing
+		}
+		if attempts[i].From == judged {
+			attempts[i].From = missing
+		}
+	}
+	f.record(append(attempts, rebasedRow(missing, rebased))...)
+	f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+	if err := f.s.ws.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.s.ws.hasCommit(ctx, missing) || !f.s.ws.hasCommit(ctx, rebased) {
+		t.Fatal("fixture mirror must hold only the rebased head of the two recorded heads")
+	}
+	tokenCalls := 0
+	f.s.ws.token = func(context.Context) (string, error) {
+		tokenCalls++
+		return "", fmt.Errorf("unexpected network operation")
+	}
+
+	st := f.state()
+	o = observed{issue: st.Issue, pr: st.PR, ledger: f.document().Ledger}
+	if err := f.s.observeArchitecture(ctx, &o, pullRequestRecords{}); err != nil {
+		t.Fatal(err)
+	}
+	if tokenCalls != 0 {
+		t.Errorf("token calls = %d, want none", tokenCalls)
+	}
+	if got := o.spreadHead; len(got.Identities) != 1 || len(got.Candidates) != 0 {
+		t.Errorf("spread = %+v, want one identity and no pending candidates", got)
 	}
 }
 

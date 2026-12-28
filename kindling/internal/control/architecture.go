@@ -484,14 +484,13 @@ func renderArchitecture(a Attempt) string {
 	return neutralise(b.String())
 }
 
-// architectureRevision recovers a measured head (and reachable ancestors)
-// when the source branch has been deleted after squash. Each observation
-// syncs branches once and fetches the PR ref if needed. A missing historical
-// revision is reported as lost.
+// architectureRevision syncs branches once and fetches the PR ref if needed
+// while the PR head is missing. The head brings its ancestors with it, and a
+// rewritten head missing from the mirror is on neither ref we fetch.
 func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev string, synced *bool) (bool, error) {
 	found := s.ws.hasCommit(ctx, rev)
 	head := o.pr.Head.SHA
-	if !found && !*synced {
+	if !found && !*synced && !s.ws.hasCommit(ctx, head) {
 		if err := s.ws.sync(ctx); err != nil {
 			return false, err
 		}
@@ -513,7 +512,6 @@ func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev str
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
 	}
 	return found, nil
 }
@@ -529,6 +527,9 @@ func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o observed)
 				return nil, err
 			}
 			available[rev] = found
+			if !found {
+				s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
+			}
 		}
 		if !available[rev] {
 			return nil, nil
