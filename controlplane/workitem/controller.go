@@ -61,11 +61,14 @@ type repository interface {
 	BranchActivity(context.Context, string) ([]github.Activity, error)
 	CreatePullRequest(ctx context.Context, base, head, title, body string) (int64, error)
 	EditPullRequest(ctx context.Context, n int, title, body string) error
+	ClosePullRequest(context.Context, int) error
+	OpenPullRequestsBasedOn(context.Context, string) ([]int, error)
 	DefaultBranch(context.Context) (string, error)
 	ChangedPaths(ctx context.Context, base, commit string) (github.ChangedPaths, error)
 	ComparePatches(context.Context, string, string) ([]byte, error)
 	CompareCommits(context.Context, string, string) ([]github.ComparedCommit, error)
 	AddBlockedBy(context.Context, int, int) error
+	RemoveBlockedBy(context.Context, int, int) error
 	OpenDependants(context.Context, int) ([]github.IssueRef, error)
 	MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error)
 	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
@@ -81,6 +84,7 @@ type repository interface {
 	CloseIssue(context.Context, int) error
 	BranchHead(context.Context, string) (string, error)
 	UpdateBranch(context.Context, string, string, string) error
+	DeleteBranchAtHead(context.Context, string, string) error
 }
 
 type draftFiler interface {
@@ -180,6 +184,9 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if err != nil {
 		return 0, err
 	}
+	if facts.pendingTriage() != nil {
+		return r.advance(ctx, key, row, item, facts, cfg, configCommit, nil)
+	}
 	if !item.WorkflowSeeded && r.filer != nil && !facts.IssueClosed {
 		workflows, err := r.filer.Workflows(ctx, item.Issue)
 		if err != nil {
@@ -245,6 +252,9 @@ func (r reconciler) mergeReady(ctx context.Context, key controlplane.Key) (int, 
 	if err != nil {
 		return 0, "", err
 	}
+	if facts.pendingTriage() != nil {
+		return 0, "", nil
+	}
 	if facts.verdict() == review.Approve {
 		item.observeCheckHead(facts.PR, r.now())
 		if _, err := r.observeChecks(ctx, key, cfg, Branch(item.Issue), item.Checks, &facts); err != nil {
@@ -274,7 +284,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	f.Attempts = attempts
 
-	if item.ClosedObserved && !liveIssue && !item.journeyOutstandingAtClose() {
+	if item.ClosedObserved && !liveIssue && pendingTriage(item.TriageDecisions, true) == nil && !item.journeyOutstandingAtClose() {
 		// After confirming closure, rely on the repository resync or an issue
 		// webhook to surface a reopen. A cold cache or an evicted closed issue
 		// needs no individual lookup. Attempts still need settlement.
@@ -307,6 +317,11 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	// until release is recorded, even if the Decision or the PR is absent.
 	f.Hold = slices.ContainsFunc(merge.Removals, MergeRemoval.holdPending)
 	pr := latestPullRequest(prs)
+	for _, p := range prs {
+		if p.Merged || p.State == "MERGED" {
+			f.priorMergedPRs = append(f.priorMergedPRs, p.Number)
+		}
+	}
 	if pr.Number != 0 {
 		f.PR = &PRFact{
 			Number: pr.Number, Base: pr.BaseRef, BaseOID: pr.BaseOID, Head: pr.HeadOID, AuthorID: pr.Author.ID,
@@ -331,7 +346,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 
 	read := r.issues.Issue
-	if liveIssue {
+	if liveIssue || f.pendingTriage() != nil {
 		read = r.issues.RefreshIssue
 	}
 	if f.PR != nil && f.PR.Merged {
@@ -344,6 +359,10 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	if errors.Is(err, github.ErrNotFound) {
 		f.IssueClosed = true
 		f.PR = nil
+		if f.pendingTriage() != nil {
+			err = r.readSteering(ctx, item.Issue, &f)
+			return f, err
+		}
 		return f, nil
 	}
 	if err != nil {
@@ -366,6 +385,10 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.Spike = labelFacts.Kind == "spike"
+	if f.pendingTriage() != nil {
+		err = r.readSteering(ctx, item.Issue, &f)
+		return f, err
+	}
 	if f.IssueClosed {
 		if f.PR != nil && f.PR.Merged {
 			// A merged PR may still need the label for release tooling.
@@ -542,7 +565,11 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 	if err != nil {
 		return err
 	}
-	targetsItem := func(number int) bool { return number == issue || f.PR != nil && number == f.PR.Number }
+	pending := f.pendingTriage()
+	targetsItem := func(number int) bool {
+		return number == issue || f.PR != nil && number == f.PR.Number ||
+			pending != nil && pending.PR != 0 && number == pending.PR
+	}
 	f.Unanswered = slices.ContainsFunc(asks, func(ask decisions.DecisionView) bool {
 		return targetsItem(ask.Target) && ask.Unanswered()
 	})
@@ -567,6 +594,35 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
 		}
 	}()
+	if d := f.pendingTriage(); d != nil {
+		generation := d.Generation
+		r.leases.Withdraw(key.ID)
+		r.leases.WithdrawReview(key.ID)
+		for _, attempt := range f.Attempts {
+			if attempt.State == measures.StateEnded && !isReviewRole(attempt.Role) {
+				return r.settleAttempt(ctx, key, item.Issue, f, attempt)
+			}
+		}
+		phase, _ := Compute(f)
+		if row.Phase != string(phase) || item.NextRole != "" {
+			item.NextRole = ""
+			if err := r.writeItem(ctx, key, row, item, string(phase), "recorded triage decision"); err != nil {
+				return 0, err
+			}
+			row, err = r.store.Get(ctx, key)
+			if err != nil {
+				return 0, err
+			}
+			item = itemRecord{}
+			if err := json.Unmarshal(row.Data, &item); err != nil {
+				return 0, err
+			}
+		}
+		if pending := pendingTriage(item.TriageDecisions, f.IssueClosed); pending != nil && pending.Generation == generation {
+			return r.stepTriage(ctx, &row, item, pending, f, cfg.Work.ReadyLabel)
+		}
+		return 0, nil
+	}
 	if slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool {
 		return run.State == journeyPending || run.needsJudge() && run.JudgeGeneration != 0
 	}) {
@@ -825,6 +881,10 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 				ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
 			}
 		case triager:
+			if recorded, readErr := r.store.StepRecorded(ctx, key, triageStep(attempt.Generation)); readErr != nil || recorded {
+				err = readErr
+				break
+			}
 			if attempt.JourneyRequestGeneration != 0 {
 				err = r.checkJourneyRequest(ctx, key, f.PR, attempt)
 				if err != nil {
@@ -876,8 +936,20 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return triageDecision{}, err
 	}
-	if result.Action == "change" && !canChangePlan(latestPlan(f.Plans)) {
-		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "action", Message: "change requires a readable plan"}}}
+	if result.Action == "change" {
+		plan := latestPlan(f.Plans)
+		if attempt.Triage != nil {
+			plan = Plan{}
+			for _, candidate := range f.Plans {
+				if candidate.Generation == attempt.Triage.Plan {
+					plan = candidate
+					break
+				}
+			}
+		}
+		if !canChangePlan(plan) {
+			return triageDecision{}, invalidStop("action", "change requires a readable plan")
+		}
 	}
 	switch result.Action {
 	case "change", "redo", "split":
@@ -890,7 +962,10 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if replacement, ok := files["replacement.md"]; ok && name != "" && !issues.HasSection(string(replacement), name) {
 		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "replacement.md", Message: fmt.Sprintf("replacement needs a nonempty %q section", name)}}}
 	}
-	return triageDecision{Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"])}, nil
+	return triageDecision{
+		Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"]),
+		Input: attempt.Triage, PR: attempt.BriefPR, Head: attempt.BriefPRHead, JourneyRequestGeneration: attempt.JourneyRequestGeneration,
+	}, nil
 }
 
 func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {
@@ -1054,7 +1129,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			return false, err
 		}
 	}
-	brief, admitted, err := r.brief(ctx, item, f, grant, generation, readyLabel, cfg.Intake.RequiredSection)
+	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, readyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		r.leases.Withdraw(key.ID)
 		return false, err
@@ -1202,12 +1277,9 @@ func (r reconciler) spikeSnapshot(ctx context.Context, spike int, readyLabel str
 }
 
 func (r reconciler) spikeDependants(ctx context.Context, spike int, readyLabel string) ([]controlplane.SpikeDependant, error) {
-	repository := r.store.Identity().Repository
 	var numbers []int
 	for _, issue := range r.issues.OpenIssues() {
-		if issue.Number != spike && slices.ContainsFunc(issue.BlockedBy, func(ref github.IssueRef) bool {
-			return ref.Number == spike && strings.EqualFold(ref.Repository, repository)
-		}) {
+		if issue.Number != spike && r.hasBlocker(issue, spike) {
 			numbers = append(numbers, issue.Number)
 		}
 	}

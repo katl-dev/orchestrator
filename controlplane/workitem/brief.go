@@ -20,7 +20,7 @@ type materialSource interface {
 	HeadAdmitted(context.Context, controlplane.Key, string, string) (bool, error)
 }
 
-func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant controlplane.Grant, generation int64, readyLabel, requiredSection string) (string, bool, error) {
+func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *controlplane.Grant, generation int64, readyLabel, requiredSection string) (string, bool, error) {
 	issue, err := r.material.IssueMaterial(ctx, item.Issue, readyLabel)
 	if err != nil || !issue.Admitted {
 		return "", false, err
@@ -36,7 +36,15 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 	fmt.Fprintf(&brief, "## Issue #%d\n\n", item.Issue)
 	appendMaterial(&brief, issue)
 	if role == triager {
-		appendTriageBrief(&brief, f, grant, requiredSection)
+		grant.Triage = &controlplane.TriageInput{
+			SourceRevision: triageSourceRevision(issue),
+			Plan:           latestPlan(f.Plans).Generation, Stop: f.activeStop().cause(),
+			PriorMergedPRs: f.priorMergedPRs,
+		}
+		if grant.BriefPR != 0 && f.PR != nil {
+			grant.Triage.PRBase = f.PR.Base
+		}
+		appendTriageBrief(&brief, f, *grant, requiredSection)
 		return brief.String(), true, nil
 	}
 	if role == planner || role == implementer || role == debugger {
@@ -144,6 +152,8 @@ func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant
 	appendLatestReview(brief, f)
 	if grant.BriefPR != 0 {
 		fmt.Fprintf(brief, "\n## Open pull request #%d\n\nHead `%s`\n", grant.BriefPR, grant.BriefPRHead)
+	} else {
+		brief.WriteString("\nThe work branch has no open pull request.\n")
 	}
 
 	fmt.Fprintf(brief, "\n## Intake and replan options\n\nRequired section: %s\n\n", requiredSection)

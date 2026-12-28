@@ -91,7 +91,7 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 }
 
 func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config) (bool, error) {
-	if f.PR == nil || f.PR.Closed || f.PR.Merged {
+	if f.IssueClosed || f.pendingTriage() != nil || f.PR == nil || f.PR.Closed || f.PR.Merged {
 		return false, nil
 	}
 	owned, err := r.openedByApp(ctx, f.PR)
@@ -243,7 +243,7 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 		Charged: []int{item.Issue}, StartHead: f.PR.Head, BriefPR: f.PR.Number, BriefPRHead: f.PR.Head,
 		ReviewAttempt: reviewAttempt, ReviewedHead: recheck.source.Head,
 	}
-	brief, admitted, err := r.brief(ctx, item, f, grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
+	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		return false, err
 	}

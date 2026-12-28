@@ -90,13 +90,16 @@ func TestUpdateBranchSendsOneUpdateRefs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if lookups != 1 || len(updates) != 2 {
-		t.Fatalf("%d repository lookups and %d updates, want 1 and 2", lookups, len(updates))
+	if err := fake.DeleteBranchAtHead(t.Context(), "wi/1", "new"); err != nil {
+		t.Fatal(err)
 	}
-	for i, before := range []string{"old", zero} {
-		want := map[string]any{"name": "refs/heads/wi/1", "beforeOid": before, "afterOid": "new", "force": true}
-		if got := updates[i]; len(got) != len(want) || got["name"] != want["name"] || got["beforeOid"] != before ||
-			got["afterOid"] != "new" || got["force"] != true {
+	if lookups != 1 || len(updates) != 3 {
+		t.Fatalf("%d repository lookups and %d updates, want 1 and 3", lookups, len(updates))
+	}
+	for i, pair := range [][2]string{{"old", "new"}, {zero, "new"}, {"new", zero}} {
+		want := map[string]any{"name": "refs/heads/wi/1", "beforeOid": pair[0], "afterOid": pair[1], "force": true}
+		if got := updates[i]; len(got) != len(want) || got["name"] != want["name"] || got["beforeOid"] != pair[0] ||
+			got["afterOid"] != pair[1] || got["force"] != true {
 			t.Errorf("update %d = %v, want %v", i, got, want)
 		}
 	}

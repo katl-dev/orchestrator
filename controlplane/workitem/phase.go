@@ -90,6 +90,7 @@ type Facts struct {
 	Reviews                  []Review // Direct reviews, used for review history and round limits.
 	reviewRows               []Review // Includes carries so the same snapshot can resolve the replaced head.
 	triageDecisions          []triageDecision
+	priorMergedPRs           []int
 	releasedStops            []string
 	activeStopHolds          []string
 	lastRelease              time.Time
@@ -113,9 +114,19 @@ type Facts struct {
 	ReviewRounds                               int
 }
 
+func (f Facts) pendingTriage() *triageDecision {
+	return pendingTriage(f.triageDecisions, f.IssueClosed)
+}
+
 // Compute returns the first matching phase and its rule number from the Phase
 // section of the control-plane design.
 func Compute(f Facts) (Phase, int) {
+	if f.pendingTriage() != nil {
+		if f.Hold {
+			return WaitMaintainer, 2
+		}
+		return ToTriage, 7
+	}
 	latest := f.latestAuthor()
 	stop := f.stoppedWork(latest)
 	switch {

@@ -18,6 +18,8 @@ const updateRefsMutation = `mutation UpdateRefs($input: UpdateRefsInput!) {
 	updateRefs(input: $input) { clientMutationId }
 }`
 
+const absentRefOID = "0000000000000000000000000000000000000000"
+
 // BranchHead returns the commit the branch holds, or "" when it does not exist.
 func (c *Client) BranchHead(ctx context.Context, branch string) (string, error) {
 	segments := strings.Split(branch, "/")
@@ -68,6 +70,15 @@ func (c *Client) UpdateBranch(ctx context.Context, branch, before, after string)
 	}
 	_, err = graphPost(ctx, c, updateRefsMutation, map[string]any{"input": input})
 	return err
+}
+
+// DeleteBranchAtHead removes only the head ref, under the same compare as
+// UpdateBranch. The caller reads the branch back to detect a repeated delete.
+func (c *Client) DeleteBranchAtHead(ctx context.Context, branch, head string) error {
+	if branch == "" || head == "" || head == absentRefOID {
+		return errors.New("branch deletion requires an existing head lease")
+	}
+	return c.UpdateBranch(ctx, branch, head, absentRefOID)
 }
 
 func (c *Client) repositoryID(ctx context.Context) (string, error) {

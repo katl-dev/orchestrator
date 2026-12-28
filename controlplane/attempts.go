@@ -44,6 +44,7 @@ type Grant struct {
 	// They are fixed with the grant even when the pull request changes later.
 	BriefPR      int                    `json:"brief_pr,omitempty"`
 	BriefPRHead  string                 `json:"brief_pr_head,omitempty"`
+	Triage       *TriageInput           `json:"triage,omitempty"`
 	Charged      []int                  `json:"charged"`
 	StartHead    string                 `json:"start_head"`
 	ReviewedHead string                 `json:"reviewed_head,omitempty"`
@@ -54,6 +55,16 @@ type Grant struct {
 	// spike. They are fixed with the grant, which settlement validates against.
 	SpikeDependants  []SpikeDependant `json:"spike_dependants,omitempty"`
 	SpikeFiledByLoop bool             `json:"spike_filed_by_loop,omitempty"`
+}
+
+// TriageInput binds a triage lease to the scope and stop shown in its brief.
+// BriefPR and BriefPRHead on the same grant identify the open PR, if any.
+type TriageInput struct {
+	SourceRevision string `json:"source_revision"`
+	Plan           int64  `json:"plan,omitempty"`
+	Stop           string `json:"stop"`
+	PRBase         string `json:"pr_base,omitempty"`
+	PriorMergedPRs []int  `json:"prior_merged_prs,omitempty"`
 }
 
 // SpikeDependant is an open issue blocked by a spike. Title is empty when

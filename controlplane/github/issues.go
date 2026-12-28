@@ -133,6 +133,21 @@ func (c *Client) AddBlockedBy(ctx context.Context, issue, blocker int) error {
 	return err
 }
 
+// RemoveBlockedBy unlinks one blocker by issue number. The caller reads the
+// live edge before writing and checks its absence to detect a repeated unlink.
+//
+// The dependency endpoint is the same one used by RemoveBlockedBy in
+// kindling/internal/github/github.go, whose caller has the database ID.
+func (c *Client) RemoveBlockedBy(ctx context.Context, issue, blocker int) error {
+	id, err := c.issueDatabaseID(ctx, blocker)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/issues/%d/dependencies/blocked_by/%d", issue, id)
+	_, err = c.restJSON(ctx, http.MethodDelete, c.repoURL(path), nil, nil)
+	return err
+}
+
 // AddSubIssue links a child in the target repository without replacing any
 // existing parent. The caller reads the parent before writing and on retry.
 func (c *Client) AddSubIssue(ctx context.Context, parent IssueRef, child int) error {

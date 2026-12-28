@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 )
@@ -31,6 +32,26 @@ func (c *Client) EditPullRequest(ctx context.Context, n int, title, body string)
 	_, err := c.restJSON(ctx, http.MethodPatch, c.repoURL(fmt.Sprintf("/pulls/%d", n)),
 		map[string]string{"title": title, "body": body}, nil)
 	return err
+}
+
+// ClosePullRequest closes the PR without merging. A fresh read of its state
+// before writing and after a lost response detects repeats.
+func (c *Client) ClosePullRequest(ctx context.Context, n int) error {
+	_, err := c.restJSON(ctx, http.MethodPatch, c.repoURL(fmt.Sprintf("/pulls/%d", n)),
+		map[string]string{"state": "closed"}, nil)
+	return err
+}
+
+// OpenPullRequestsBasedOn includes PRs from forks that use the local branch
+// as their base. The branch's head PR lookup cannot see these dependants.
+func (c *Client) OpenPullRequestsBasedOn(ctx context.Context, branch string) ([]int, error) {
+	query := url.Values{"state": {"open"}, "base": {branch}, "per_page": {"100"}}
+	var numbers []int
+	err := readRESTList(ctx, c, c.repoURL("/pulls")+"?"+query.Encode(), func(pr struct{ Number int }) bool {
+		numbers = append(numbers, pr.Number)
+		return true
+	})
+	return numbers, err
 }
 
 // DefaultBranch reads the repository's current default branch name.
