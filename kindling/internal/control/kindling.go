@@ -113,9 +113,9 @@ type Kindling struct {
 	seen   map[int]string
 	swept  time.Time
 
-	// lane holds the open pull request of every issue as its last reconcile saw
-	// it, and capped the issues a first implementation is held back from by the
-	// cap on open pull requests. Both are runtime state rebuilt by reconciling.
+	// lane holds open pull requests from resync and reconcile. capped holds
+	// issues whose first implementation waits for room under the cap. Both are
+	// runtime state.
 	lane   map[int]laneEntry
 	capped map[int]bool
 

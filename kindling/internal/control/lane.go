@@ -8,13 +8,14 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-// laneEntry is what the merge order needs to know of one open pull request,
-// as of its issue's last reconcile.
+// laneEntry records one open pull request for the cap and merge order. An
+// entry from the listing counts only toward the cap. The issue's pass
+// determines whether it joins the merge order.
 type laneEntry struct {
 	pr int
-	// owned means kindling would merge it itself. A pull request waiting on its
-	// issue's open blockers neither counts nor enters the lane because it cannot
-	// merge until they close.
+	// owned means the pull request counts against the cap. A reconcile counts
+	// it if kindling would merge it itself and it is free to proceed on its
+	// issue's prerequisites.
 	owned   bool
 	inLane  bool // eligible for merge ordering, excluding PRs waiting on their issue's open prerequisites
 	behind  bool

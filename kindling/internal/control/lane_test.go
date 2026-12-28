@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -385,6 +386,127 @@ func TestOpenPullRequestCap(t *testing.T) {
 		if act := derive(o, testLimits); act.kind != actImplement {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
+	})
+}
+
+// Reject relying only on reconciled pull requests or on first-sync completion
+// for the cap, leaving a disproved count in place, and replacing a known entry
+// with less specific information from the list.
+func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
+	const ordinaryPath = "docs/change.md"
+	setup := func(t *testing.T, path string) *fixture {
+		t.Helper()
+		f := priorityFixture(t, labelTask, labelNoPlan)
+		f.s.config().Limits.OpenPRs = 1
+		f.s.config().Slots = 0
+		f.add(labelled(12, labelTask, labelNoPlan))
+		head := f.repo.commit(branchName(12), map[string]string{path: "change\n"}, "change")
+		pr := openPR(head, true)
+		pr.Number, pr.Base.Ref, pr.Head.Ref = 82, "main", branchName(12)
+		f.edit(func(st *ghState) {
+			st.OtherPRs = []github.PR{*pr}
+			st.CIStatus = "in_progress"
+		})
+		return f
+	}
+	holdPR := func(st *ghState) {
+		st.OtherPRs[0].Labels = []github.Label{{Name: labelActionNeeded}}
+	}
+	checkTask := func(t *testing.T, f *fixture, capped bool) {
+		t.Helper()
+		if f.s.capped[7] != capped || f.s.waiting[7] == capped {
+			t.Fatalf("issue #7 capped = %t, waiting for a slot = %t, want %t and %t",
+				f.s.capped[7], f.s.waiting[7], capped, !capped)
+		}
+	}
+
+	t.Run("task pass finishes first", func(t *testing.T) {
+		f := setup(t, ordinaryPath)
+		f.s.resync(t.Context())
+		f.must()
+		checkTask(t, f, true)
+	})
+	t.Run("pull request issue joins a later resync", func(t *testing.T) {
+		f := setup(t, ordinaryPath)
+		f.edit(func(st *ghState) { st.Unlisted = map[int]bool{12: true} })
+		f.s.resync(t.Context())
+		if f.s.selected[12] {
+			t.Fatal("the unlisted issue was selected on the first resync")
+		}
+		f.s.reconciled(7)
+		if !f.s.snapshot().Synced {
+			t.Fatal("first sync is still pending")
+		}
+		f.edit(func(st *ghState) { delete(st.Unlisted, 12) })
+		f.s.resync(t.Context())
+		f.must()
+		checkTask(t, f, true)
+	})
+	t.Run("pull request read fails", func(t *testing.T) {
+		f := setup(t, ordinaryPath)
+		f.s.resync(t.Context())
+		f.edit(func(st *ghState) { st.FailOn = "GET pulls/82" })
+		if err := f.s.reconcile(t.Context(), 12); err == nil || f.state().FailOn != "" {
+			t.Fatalf("pull request pass error = %v, want injected failure", err)
+		}
+		f.s.reconciled(12)
+		f.s.reconciled(7)
+		if !f.s.snapshot().Synced {
+			t.Fatal("first sync is still pending")
+		}
+		f.must()
+		checkTask(t, f, true)
+	})
+	t.Run("hold discovered by pull request pass", func(t *testing.T) {
+		f := setup(t, ordinaryPath)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		f.s.resync(ctx)
+		// Both observations start, then the task completes first.
+		for _, want := range []int{12, 7} {
+			if got, ok := f.s.queue.get(ctx); !ok || got != want {
+				t.Fatalf("dequeued issue #%d, want #%d", got, want)
+			}
+		}
+		if err := f.reconcileQueued(ctx, 7); err != nil {
+			t.Fatal(err)
+		}
+		checkTask(t, f, true)
+		if f.s.queue.len() != 0 {
+			t.Fatal("the capped issue was already requeued")
+		}
+		f.edit(holdPR)
+		if err := f.reconcileQueued(ctx, 12); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := f.s.queue.get(ctx); !ok || got != 7 {
+			t.Fatalf("after the hold dequeued issue #%d, want #7", got)
+		}
+		if err := f.reconcileQueued(ctx, 7); err != nil {
+			t.Fatal(err)
+		}
+		checkTask(t, f, false)
+	})
+	t.Run("hold already listed", func(t *testing.T) {
+		f := setup(t, ordinaryPath)
+		f.edit(holdPR)
+		f.s.resync(t.Context())
+		f.must()
+		checkTask(t, f, false)
+	})
+	t.Run("refresh keeps the observed entry", func(t *testing.T) {
+		// The changed path makes this a pull request the maintainer approves.
+		f := setup(t, "kindling/change.md")
+		f.s.resync(t.Context())
+		if err := f.s.reconcile(t.Context(), 12); err != nil {
+			t.Fatal(err)
+		}
+		if entry, ok := f.s.lane[12]; !ok || entry.owned {
+			t.Fatalf("pull request pass recorded lane entry %+v, want an unowned entry", entry)
+		}
+		f.s.resync(t.Context())
+		f.must()
+		checkTask(t, f, false)
 	})
 }
 
