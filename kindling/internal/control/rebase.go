@@ -75,6 +75,11 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	s.mu.Lock()
 	if j := s.running[n]; j != nil {
 		j.snapshot.Work, j.snapshot.Rebase, j.snapshot.Conflicted = work, &phase, conflicted
+		// A clean rebase never reaches the author, so its mechanical turns
+		// must leave the author's replacement available.
+		if phase.Clean && phase.Escalated {
+			j.recovery = false
+		}
 	}
 	s.mu.Unlock()
 	if !clean && phase.Escalated {

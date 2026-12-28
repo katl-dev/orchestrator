@@ -1201,6 +1201,117 @@ func TestCeilingRecoveryRebaseHandsOffToAuthor(t *testing.T) {
 	}
 }
 
+// Reject spending the author's replacement on either outcome of a mechanical
+// fix, or restoring the provisional replacement when a clean rebase resumes.
+func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome string
+		resume  bool
+	}{
+		{name: "fixer passes", outcome: outcomeDone},
+		{name: "fixer fails", outcome: outcomeChecksFailed},
+		{name: "fixer resumes", outcome: outcomeDone, resume: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const role = config.RoleImplementer
+			const done = `{"status":"done","drafts":[]}`
+			unresolved := marshal(t, implementerResult{Status: outcomeStopped, Need: Need{
+				Kind: needDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+			}})
+			fixerScript, authorScript := "touch repaired", "touch replacement"
+			if tc.outcome == outcomeChecksFailed {
+				fixerScript, authorScript = "touch discarded", "touch repaired replacement"
+			}
+			if tc.resume {
+				fixerScript += "\n" + holdChild
+			}
+			f, h, head, build := ceilingRebaseFixture(t, role, "legacy", []string{unresolved, done, replanDelivery}, "", fixerScript, authorScript)
+			check := []string{"bash", "-ec", "test -f repaired"}
+			f.s.config().Commands.Check = check
+			conflictCeilingBase(f)
+			f.replanStep(actRebase)
+			f.repo.run(f.repo.origin, "rm", "old-pr.txt")
+			f.repo.commit("main", nil, "remove conflicting addition from the base")
+			f.edit(func(st *ghState) {
+				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(true), "clean"
+			})
+			if next := f.next(); next.kind != actRebase || !next.escalated || !next.recovery {
+				t.Fatalf("next = %+v, want escalated rebase with provisional author recovery", next)
+			}
+
+			var suspended suspendedAttempt
+			if tc.resume {
+				h.reported = []int{1}
+				before := f.document().Ledger
+				f.must()
+				work := f.s.ws.issueWorktree(7)
+				waitSwitchMarker(t, work, "ready")
+				f.s.drainForSwitch()
+				releaseSwitchChild(t, work)
+				f.s.jobs.Wait()
+				suspended = assertSuspended(t, f, before)
+
+				f.restartReplan()
+				t.Cleanup(f.s.jobs.Wait)
+				f.s.setBuildCommit(build)
+				if next := f.next(); next.kind != actRebase || !next.escalated || !next.recovery {
+					t.Fatalf("after switch = %+v, want escalated rebase with provisional author recovery", next)
+				}
+				checkHold := strings.NewReplacer("ready", "check-ready", "release", "check-release").Replace(holdChild)
+				f.s.config().Commands.Check = []string{"bash", "-ec", check[2] + "\n" + checkHold}
+				f.must()
+				waitSwitchMarker(t, work, "check-ready")
+				// The adopted attempt keeps its stored purpose. Observe the job
+				// during the pending check to verify it also withdrew the grant.
+				f.s.mu.Lock()
+				job := f.s.running[7]
+				ordinary := job != nil && !job.recovery && job.atCeiling
+				f.s.mu.Unlock()
+				if err := os.WriteFile(filepath.Join(work, "check-release"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f.s.jobs.Wait()
+				if !ordinary {
+					t.Error("resumed clean rebase must withdraw recovery and retain the ceiling")
+				}
+				f.s.config().Commands.Check = check
+			} else {
+				f.replanStep(actRebase)
+			}
+
+			rebased := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			fixer := f.lastAttempt(config.RoleFixer)
+			if rebased == head || fixer.Outcome != tc.outcome || fixer.Purpose != "ordinary" || !slices.ContainsFunc(f.ledger(), func(a Attempt) bool {
+				return a.Outcome == outcomeRebased && a.From == head && a.Head != head
+			}) {
+				t.Fatalf("expected a rewrite of %s and an ordinary fixer with outcome %s, got head %s, fixer %+v, ledger %q",
+					head, tc.outcome, rebased, fixer, f.outcomes())
+			}
+			if tc.resume && (!fixer.Started.Equal(suspended.Attempt.Started) || f.document().Suspended != nil) {
+				t.Fatalf("fixer did not finish the suspended attempt: %+v", fixer)
+			}
+			assertNotHeld(t, f)
+
+			f.restartReplan()
+			f.s.setBuildCommit(build)
+			f.edit(func(st *ghState) { st.Behind = 0 })
+			if next := f.next(); next.kind != actImplement || !next.recovery || next.fix == nil || next.fix.head != rebased ||
+				tc.outcome == outcomeChecksFailed && next.fix.repair == nil {
+				t.Fatalf("after rebase = %+v, want author replacement on %s", next, rebased)
+			}
+			f.replanStep(actImplement)
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			_, grants := f.document().Ledger.ceilingFault()
+			if !oneCeilingReplacement(grants, role) || f.lastAttempt(role).Outcome != outcomeDone || len(h.specs) != len(h.results) {
+				t.Fatalf("expected one successful author replacement and %d launches, got %d launches and ledger %q",
+					len(h.results), len(h.specs), f.outcomes())
+			}
+		})
+	}
+}
+
 // Reject treating a failed fixer as an unexplained step once its rebase
 // has been delivered and CI asks the author to repair it.
 func TestCeilingRecoveryFailedRepairHoldsForReviewer(t *testing.T) {
