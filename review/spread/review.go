@@ -3,10 +3,8 @@ package spread
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/roles"
@@ -95,20 +93,9 @@ func (r ReviewEvidence) Render(corpus map[int]issues.Text, matchFloor float64) (
 	scorer := issues.NewScorer(corpus)
 	add := func(row reviewRow, evidence Evidence, query issues.Text, related []int) {
 		evidence.Matches = make(map[int]bool)
-		offer := func(number int) {
-			if _, ok := corpus[number]; ok && !evidence.Matches[number] && len(row.Coverage) < 5 {
-				evidence.Matches[number] = true
-				row.Coverage = append(row.Coverage, reviewMatch{Number: number})
-			}
-		}
-		for _, number := range related {
-			offer(number)
-		}
-		for _, match := range scorer.Rank(query, -1) {
-			if match.Score < matchFloor || len(row.Coverage) == 5 {
-				break
-			}
-			offer(match.Number)
+		for _, number := range CoverageMatches(scorer, corpus, query, related, matchFloor) {
+			row.Coverage = append(row.Coverage, reviewMatch{Number: number})
+			evidence.Matches[number] = true
 		}
 		context.Candidates = append(context.Candidates, evidence)
 		document.Candidates = append(document.Candidates, row)
@@ -122,11 +109,7 @@ func (r ReviewEvidence) Render(corpus map[int]issues.Text, matchFloor float64) (
 		for _, candidate := range r.Head.Candidates {
 			evidence, ids := candidate.Citations()
 			row := reviewRow{ID: candidate.ID, Head: &candidate, SiteIDs: ids}
-			query := issues.Text{Title: "Repeated edit " + candidate.Edit.Before + " " + candidate.Edit.After, Body: strings.Join(candidate.Paths, " ")}
-			if candidate.Kind == AuthorDecision {
-				query.Title = candidate.Decision
-			}
-			add(row, evidence, query, nil)
+			add(row, evidence, candidate.CoverageQuery(), nil)
 		}
 	} else {
 		document.WindowSize, document.Deferred = r.Settings.Window, r.Deferred
@@ -137,12 +120,7 @@ func (r ReviewEvidence) Render(corpus map[int]issues.Text, matchFloor float64) (
 			row := reviewRow{ID: selected.ID, Key: &key, Previous: &previous, Window: &selected.Evidence}
 			evidence := selected.Evidence.Citations()
 			evidence.ID, evidence.Measure = selected.ID, key.Measure
-			var paths []string
-			for _, name := range selected.Key.Names(r.End) {
-				paths = append(paths, name.Path)
-			}
-			query := issues.Text{Title: fmt.Sprintf("%s %s spread", key.Measure, key.Class), Body: strings.Join(paths, " ")}
-			add(row, evidence, query, selected.Related)
+			add(row, evidence, selected.Key.CoverageQuery(r.End), selected.Related)
 		}
 	}
 	if err := context.Validate(); err != nil {

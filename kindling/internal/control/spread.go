@@ -102,11 +102,7 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	spaces := make([]candidateSpace, len(candidates))
 	spare := remaining
 	for i, c := range candidates {
-		query := issues.Text{Title: "Repeated edit " + c.Edit.Before + " " + c.Edit.After, Body: strings.Join(c.Paths, " ")}
-		if c.Kind == spread.AuthorDecision {
-			query.Title = c.Decision
-		}
-		numbers := spreadMatches(scorer, corpus, query, nil)
+		numbers := spread.CoverageMatches(scorer, corpus, c.CoverageQuery(), nil, issues.MatchFloor)
 		var whole strings.Builder
 		writeSpreadCandidate(&whole, c, math.MaxInt)
 		needed := whole.Len() + minimumMatchBytes*len(numbers)
@@ -222,28 +218,6 @@ func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.
 		}
 	}
 	return corpus
-}
-
-// spreadMatches offers the related issues that are admitted open work,
-// then the best text matches.
-func spreadMatches(scorer *issues.Scorer, corpus map[int]issues.Text, query issues.Text, related []int) []int {
-	const limit = 5
-	var numbers []int
-	offer := func(number int) {
-		if _, admitted := corpus[number]; admitted && !slices.Contains(numbers, number) && len(numbers) < limit {
-			numbers = append(numbers, number)
-		}
-	}
-	for _, number := range related {
-		offer(number)
-	}
-	for _, match := range scorer.Rank(query, -1) {
-		if match.Score < issues.MatchFloor || len(numbers) >= limit {
-			break
-		}
-		offer(match.Number)
-	}
-	return numbers
 }
 
 // A negative allowance leaves the existing excerpt limit in force.
