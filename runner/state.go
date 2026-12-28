@@ -26,6 +26,12 @@ const (
 	ended   phase = "ended"
 )
 
+type parkedRepair struct {
+	brief   string
+	session *agent.Session
+	result  *apiv1.AttemptResult
+}
+
 // roundFilesTable is the outbox of a round's files. A row stays until the
 // control plane holds its round, so a restart still delivers it. It is a table
 // of its own because an existing runner.db is not migrated.
@@ -98,6 +104,14 @@ func openState(path string) (*sql.DB, error) {
 			events_base INTEGER NOT NULL,
 			resume TEXT NOT NULL,
 			usage_base BLOB
+		)`)
+	}
+	if err == nil {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS read_repairs (
+			attempt_id TEXT PRIMARY KEY NOT NULL,
+			brief TEXT NOT NULL,
+			session TEXT,
+			result BLOB NOT NULL
 		)`)
 	}
 	if err == nil {
@@ -278,25 +292,27 @@ func initEnvironmentUses(db *sql.DB) error {
 }
 
 func (r *Runner) loadAttempts() error {
-	rows, err := r.db.Query(`SELECT id, lease, phase, stop_requested, result, events_total, events_acked,
+	rows, err := r.db.Query(`SELECT id, lease, phase, stop_requested, attempts.result, events_total, events_acked,
 		log_total, log_acked, usage_latest, usage_held, events_base, resume, usage_base, paths,
-		attempt_launch_failures.attempt_id IS NOT NULL
+		attempt_launch_failures.attempt_id IS NOT NULL,
+		read_repairs.brief, read_repairs.session, read_repairs.result
 		FROM attempts LEFT JOIN delivery_turns ON id = delivery_turns.attempt_id
 		LEFT JOIN attempt_signins ON id = attempt_signins.attempt_id
-		LEFT JOIN attempt_launch_failures ON id = attempt_launch_failures.attempt_id ORDER BY id`)
+		LEFT JOIN attempt_launch_failures ON id = attempt_launch_failures.attempt_id
+		LEFT JOIN read_repairs ON id = read_repairs.attempt_id AND phase = ? ORDER BY id`, waiting)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id string
-		var lease, result, usage, baseUsage, paths []byte
+		var lease, result, usage, baseUsage, paths, repairResult []byte
 		var base sql.NullInt64
-		var resume sql.NullString
+		var resume, repairBrief, repairSession sql.NullString
 		a := &attempt{lease: &apiv1.Lease{}}
 		if err := rows.Scan(&id, &lease, &a.phase, &a.stopRequested, &result,
 			&a.eventsTotal, &a.eventsAcked, &a.logTotal, &a.logAcked, &usage, &a.usageHeld,
-			&base, &resume, &baseUsage, &paths, &a.launchFailed); err != nil {
+			&base, &resume, &baseUsage, &paths, &a.launchFailed, &repairBrief, &repairSession, &repairResult); err != nil {
 			return err
 		}
 		if err := proto.Unmarshal(lease, a.lease); err != nil {
@@ -335,6 +351,20 @@ func (r *Runner) loadAttempts() error {
 					return err
 				}
 			}
+		}
+		if repairBrief.Valid {
+			repair := &parkedRepair{brief: repairBrief.String, result: &apiv1.AttemptResult{}}
+			if repairSession.Valid {
+				session := agent.Session(repairSession.String)
+				repair.session = &session
+			}
+			if err := proto.Unmarshal(repairResult, repair.result); err != nil {
+				return err
+			}
+			a.readRepair = repair
+			// If all events were acknowledged, preparation can write a
+			// terminal event without replaying the first turn.
+			a.eventSequence = a.eventsTotal
 		}
 		r.attempts[id] = a
 		if a.phase == waiting {
@@ -488,6 +518,30 @@ func (r *Runner) saveAttempt(a *attempt) error {
 	return writeAttempt(r.db, a)
 }
 
+// parkReadRepair commits the waiting phase and usage baseline with the repair.
+// Repeating the write replaces the input under the same attempt ID.
+func (r *Runner) parkReadRepair(a *attempt) error {
+	repair := a.readRepair
+	result, err := proto.Marshal(repair.result)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO read_repairs VALUES (?, ?, ?, ?)
+		ON CONFLICT(attempt_id) DO UPDATE SET brief=excluded.brief, session=excluded.session, result=excluded.result`,
+		a.lease.GetAttemptId(), repair.brief, repair.session, result); err != nil {
+		return err
+	}
+	if err := writeAttempt(tx, a); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // stateWriter lets a push and its successful result share one transaction.
 type stateWriter interface {
 	Exec(string, ...any) (sql.Result, error)
@@ -633,6 +687,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		"DELETE FROM attempts WHERE id = ?",
 		"DELETE FROM round_files WHERE attempt_id = ?",
 		"DELETE FROM delivery_turns WHERE attempt_id = ?",
+		"DELETE FROM read_repairs WHERE attempt_id = ?",
 		"DELETE FROM rebase_turns WHERE attempt_id = ?",
 		"DELETE FROM rebase_usage WHERE attempt_id = ?",
 		"DELETE FROM attempt_signins WHERE attempt_id = ?",

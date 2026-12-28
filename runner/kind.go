@@ -12,7 +12,7 @@ import (
 // Each kind owns its preparation step's outcome and its slot requirements.
 // finish returns false when the common preparation error path must run.
 type leaseKind struct {
-	prepare            func(*Runner, context.Context, *apiv1.Lease, *attempt) prepareOutcome
+	prepare            func(*Runner, context.Context, *apiv1.Lease, prepareInput) prepareOutcome
 	finish             func(*Runner, *attempt, prepareOutcome) (bool, error)
 	prepareSlots       func(*attempt) map[string]int32
 	reservesModelSlots bool
@@ -28,9 +28,18 @@ func init() {
 			prepare: (*Runner).prepareRoleLease,
 			finish: func(r *Runner, a *attempt, outcome prepareOutcome) (bool, error) {
 				if outcome.err != nil {
+					if repair := a.readRepair; repair != nil {
+						return true, r.failReadRepair(a, repair.result, outcome.err)
+					}
 					return false, nil
 				}
 				a.prepared = outcome.step.(*prepared)
+				if repair := a.readRepair; repair != nil {
+					if err := r.prepareReadRepairTurn(a, repair.result, repair.session, repair.brief); err != nil {
+						return true, r.failReadRepair(a, repair.result, err)
+					}
+					return true, nil
+				}
 				if a.prepared.role.Access == agent.Write {
 					a.delivery = &deliveryJob{round: 1, usageFinal: true}
 				}

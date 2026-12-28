@@ -84,7 +84,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 			return r.finishAttempt(a, measures.OutcomeFailed)
 		}
 	}
-	if a.phase == waiting {
+	if a.phase == waiting && a.readRepair == nil {
 		inputs := make(map[string][]byte, len(lease.GetFiles())+len(p.inputs))
 		maps.Copy(inputs, lease.GetFiles())
 		maps.Copy(inputs, p.inputs)
@@ -226,6 +226,8 @@ func (r *Runner) finishAttemptWithCause(a *attempt, outcome measures.Outcome, ca
 	result := &apiv1.AttemptResult{Outcome: string(outcome), UsageSequence: 1}
 	if a.delivery != nil && a.delivery.result != nil {
 		result = deliveryResult(a.delivery.result, outcome, "")
+	} else if a.readRepair != nil {
+		result = deliveryResult(a.readRepair.result, outcome, "")
 	}
 	return r.endWithCause(a, result, cause)
 }
@@ -394,7 +396,7 @@ func (r *Runner) adopt(ctx context.Context) error {
 				a.serviceRelease = release
 			}
 		}
-		replay := (a.phase == ended || a.phase == waiting && a.rebaseTurn != nil) && a.eventsAcked < a.eventsTotal
+		replay := (a.phase == ended || a.waitingAfterTurn()) && a.eventsAcked < a.eventsTotal
 		if replay {
 			stored, err := r.storedRunnerEvents(a.lease.GetAttemptId(), a.eventsAcked)
 			if err != nil {
@@ -409,16 +411,20 @@ func (r *Runner) adopt(ctx context.Context) error {
 				if a.phase == ended {
 					continue
 				}
-				// A waiting rebase still needs sign-in screening before it
-				// can capture the resolution. The stream is fully replayed.
+				// The stream is fully replayed. Restore sign-in screening
+				// for any preparation that continues this attempt.
 				replay = false
 			}
 		}
-		if a.phase != started && !replay && a.rebaseTurn == nil {
+		if a.phase != started && !replay && a.rebaseTurn == nil && a.readRepair == nil {
 			continue
 		}
 		profile, harness, model, err := r.attemptHarness(lease)
 		if err != nil {
+			if a.readRepair != nil && !replay {
+				// Preparation reports the failure using the parked answer.
+				continue
+			}
 			return err
 		}
 		r.restoreSignIn(a, profile, harness)

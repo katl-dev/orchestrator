@@ -147,11 +147,32 @@ func checkoutHeadLine(dir string) func(string, int) (string, bool) {
 }
 
 func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
-	if a.prepared != nil && a.delivery == nil &&
-		(session != nil || freshReadRepair(a.prepared.role.Role) || a.prepared.role.Role == roles.ArchitectureRole) {
-		return r.scheduleReadRepair(a, result, session, usage, invalid)
+	role := a.lease.GetRole()
+	if a.delivery != nil || a.turn != nil || (session == nil && !freshReadRepair(role) && role != roles.ArchitectureRole) {
+		return r.refuseResult(a, result, invalid)
 	}
-	return r.refuseResult(a, result, invalid)
+	brief := invalid.RepairBrief()
+	snapshot := encodeUsage(usage, result.GetUsageSequence())
+	if a.prepared == nil {
+		// Adoption has the answer but must rebuild the environment outside mu.
+		updated := *a
+		updated.phase, updated.usageLatest = waiting, snapshot
+		updated.readRepair = &parkedRepair{brief: brief, session: session, result: result}
+		if err := r.parkReadRepair(&updated); err != nil {
+			return err
+		}
+		a.phase, a.usageLatest, a.readRepair = updated.phase, updated.usageLatest, updated.readRepair
+	} else {
+		if err := r.prepareReadRepairTurn(a, result, session, brief); err != nil {
+			return r.failReadRepair(a, result, err)
+		}
+		a.usageLatest = snapshot
+		if err := r.saveAttempt(a); err != nil {
+			return err
+		}
+	}
+	r.enqueue(a)
+	return nil
 }
 
 // Triager and Diagnoser are asks, so even their repair turns start fresh.
@@ -159,25 +180,24 @@ func freshReadRepair(role string) bool {
 	return role == "triager" || role == "diagnoser"
 }
 
-func (r *Runner) prepareReadRepair(p *prepared, repair string, session *agent.Session) error {
+func (r *Runner) prepareReadRepair(p *prepared, repairBrief string, session *agent.Session) error {
 	if session == nil || freshReadRepair(p.role.Role) || !p.harness.Capabilities().Resume {
-		return r.prepareLaunch(p, p.brief+"\n\n"+repair, nil)
+		return r.prepareLaunch(p, p.brief+"\n\n"+repairBrief, nil)
 	}
-	return r.prepareLaunch(p, repair, session)
+	return r.prepareLaunch(p, repairBrief, session)
 }
 
-func (r *Runner) scheduleReadRepair(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
-	if err := r.prepareReadRepair(a.prepared, invalid.RepairBrief(), session); err != nil {
-		slog.Warn("prepare read-only repair turn", "attempt", a.lease.GetAttemptId(), "error", err)
-		return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
-	}
-	a.delivery = &deliveryJob{round: 2, step: nextTurn, session: session, result: result, usageFinal: result.UsageFinal}
-	a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
-	if err := r.saveAttempt(a); err != nil {
+func (r *Runner) prepareReadRepairTurn(a *attempt, result *apiv1.AttemptResult, session *agent.Session, repairBrief string) error {
+	if err := r.prepareReadRepair(a.prepared, repairBrief, session); err != nil {
 		return err
 	}
-	r.enqueue(a)
+	a.delivery = &deliveryJob{round: 2, step: nextTurn, session: session, result: result, usageFinal: result.UsageFinal}
 	return nil
+}
+
+func (r *Runner) failReadRepair(a *attempt, result *apiv1.AttemptResult, err error) error {
+	slog.Warn("prepare read-only repair turn", "attempt", a.lease.GetAttemptId(), "error", err)
+	return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
 }
 
 func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
