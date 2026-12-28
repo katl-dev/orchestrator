@@ -273,7 +273,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		if err := s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: problem, Started: time.Now()}); err != nil {
 			return err
 		}
-		if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
+		if err := s.clearSplitMarker(ctx, n); err != nil {
 			return err
 		}
 		s.queue.add(n)
@@ -374,7 +374,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 					return refuse("There is no room to record the pending split in the source issue body.")
 				}
 				markSplit = func() error {
-					if err := s.gh.SetIssueBody(ctx, n, marked.Body); err != nil {
+					if err := s.replaceIssueBody(ctx, o.issue, marked.Body); err != nil {
 						return err
 					}
 					o.issue = marked
@@ -422,12 +422,14 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	}
 	if t.replans() {
 		body := replacementBody(o.issue, t.ReplacementBody)
-		if body != o.issue.Body {
-			if err := s.gh.SetIssueBody(ctx, n, body); err != nil {
-				return err
+		// Check the live body even on a replay that observed the replacement.
+		if err := s.replaceIssueBody(ctx, o.issue, body); err != nil {
+			var rejected refusal
+			if errors.As(err, &rejected) {
+				return refuse(rejected.Error())
 			}
+			return err
 		}
-		o.issue.Body = body
 		if t.PRDisposition == prClose {
 			if err := s.disposeTriagePR(ctx, n, last, "**Closed for replanning.**\n\n"+neutralise(t.Reason)); err != nil {
 				var rejected refusal
@@ -491,7 +493,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	if err := s.appendAttempt(ctx, n, completed); err != nil {
 		return err
 	}
-	if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
+	if err := s.clearSplitMarker(ctx, n); err != nil {
 		return err
 	}
 	// A new blocker is only worked on once a resync selects it.
@@ -649,18 +651,25 @@ func replacementBody(issue github.Issue, text string) string {
 
 // clearSplitMarker removes only the scheduling marker, after the ledger
 // records completion or refusal. A repeated cleanup finds no marker.
-func (s *Kindling) clearSplitMarker(ctx context.Context, n int, body string) error {
-	clean := body
-	for _, marker := range markerRE.FindAllStringSubmatch(body, -1) {
+func (s *Kindling) clearSplitMarker(ctx context.Context, n int) error {
+	i, err := s.gh.Issue(ctx, n)
+	if err != nil {
+		return err
+	}
+	if i.State != "open" {
+		return nil
+	}
+	clean := i.Body
+	for _, marker := range markerRE.FindAllStringSubmatch(i.Body, -1) {
 		if marker[1] == kindSplit {
 			clean = strings.ReplaceAll(clean, "\n\n"+marker[0], "")
 			clean = strings.ReplaceAll(clean, marker[0], "")
 		}
 	}
-	if clean == body {
+	if clean == i.Body {
 		return nil
 	}
-	return s.gh.SetIssueBody(ctx, n, clean)
+	return s.gh.SetIssueBody(ctx, n, clean, i.Body)
 }
 
 func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *Attempt, explanation string) error {

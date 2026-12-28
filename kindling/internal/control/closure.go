@@ -345,13 +345,13 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 			if len(marked) > maxCommentBody {
 				return refusal("There is no room in the source issue for the pending closure marker.")
 			}
-			if err := s.setClosureBody(ctx, o.issue, marked); err != nil {
+			if err := s.replaceIssueBody(ctx, o.issue, marked); err != nil {
 				return err
 			}
 		}
 		for k, move := range r.Replacements {
 			i := destinations[k]
-			if err := s.setClosureBody(ctx, i, replacementBody(i, move.Body)); err != nil {
+			if err := s.replaceIssueBody(ctx, i, replacementBody(i, move.Body)); err != nil {
 				return err
 			}
 		}
@@ -446,7 +446,7 @@ func (s *Kindling) closureDestinations(ctx context.Context, moves []closureRepla
 	return destinations, nil
 }
 
-func (s *Kindling) setClosureBody(ctx context.Context, i github.Issue, body string) error {
+func (s *Kindling) replaceIssueBody(ctx context.Context, i github.Issue, body string) error {
 	err := s.gh.SetIssueBody(ctx, i.Number, body, i.Body)
 	if errors.Is(err, github.ErrIssueBodyChanged) {
 		return refusal(fmt.Sprintf("Issue #%d changed before Kindling could rewrite its body.", i.Number))

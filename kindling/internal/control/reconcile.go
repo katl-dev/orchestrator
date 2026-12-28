@@ -132,7 +132,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if last := o.ledger.last(); o.issue.State == "open" && last != nil && o.ledger.pendingCeilingSplit() == nil &&
 		(last.Outcome == outcomeReplanned || last.Outcome == outcomeRefused || last.Outcome == outcomeEscalated || last.Outcome == outcomeReleased) &&
 		strings.Contains(o.issue.Body, markerPrefix(kindSplit)) {
-		if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
+		if err := s.clearSplitMarker(ctx, n); err != nil {
 			return err
 		}
 	}

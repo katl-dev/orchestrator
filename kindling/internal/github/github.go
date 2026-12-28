@@ -375,20 +375,21 @@ func (c *Client) issue(ctx context.Context, repo string, n int) (Issue, error) {
 // ErrIssueBodyChanged reports a stale guarded issue edit.
 var ErrIssueBodyChanged = errors.New("issue changed before body edit")
 
-// SetIssueBody updates just the body and verifies the stored text. A retry
-// after a lost response reads the intended body and skips the patch.
-func (c *Client) SetIssueBody(ctx context.Context, n int, body string, expected ...string) error {
+// SetIssueBody updates an open issue whose body still matches expected and
+// verifies the stored text. A retry after a lost response reads the intended
+// body and skips the patch.
+func (c *Client) SetIssueBody(ctx context.Context, n int, body, expected string) error {
 	i, err := c.Issue(ctx, n)
 	if err != nil {
 		return err
 	}
-	if len(expected) > 0 && (i.State != "open" || i.PullRequest != nil) {
+	if i.State != "open" || i.PullRequest != nil {
 		return ErrIssueBodyChanged
 	}
 	if i.Body == body {
 		return nil
 	}
-	if len(expected) > 0 && i.Body != expected[0] {
+	if i.Body != expected {
 		return ErrIssueBodyChanged
 	}
 	if _, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"body": body}); err != nil {
