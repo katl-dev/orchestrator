@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -659,10 +658,7 @@ func countChangedLines(diff string, paths, comments []string, allChanges bool) i
 			if !strings.HasPrefix(line, "+") {
 				continue
 			}
-			code := strings.TrimLeftFunc(line[1:], unicode.IsSpace)
-			if code != "" && !slices.ContainsFunc(comments, func(prefix string) bool {
-				return strings.HasPrefix(code, prefix)
-			}) {
+			if gitdiff.Substantive(line[1:], comments) {
 				total++
 			}
 		}

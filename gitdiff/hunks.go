@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // hunkRE captures the start and optional count of each side of a hunk.
@@ -45,6 +46,22 @@ type Range struct {
 type Hunk struct {
 	Old, New Range
 	Lines    []string
+}
+
+// Substantive reports whether text is nonempty after trimming leading Unicode
+// whitespace and starts with none of the comment prefixes. The caller passes
+// the line without its diff marker.
+func Substantive(text string, comments []string) bool {
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	if text == "" {
+		return false
+	}
+	for _, prefix := range comments {
+		if strings.HasPrefix(text, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // Hunks visits text hunks in patch order. Paths without text hunks, including
