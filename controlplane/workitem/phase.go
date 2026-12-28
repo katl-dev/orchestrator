@@ -93,6 +93,7 @@ type Facts struct {
 	releasedStops            []string
 	activeStopHolds          []string
 	lastRelease              time.Time
+	splitThrough             int64
 	journeyRequestGeneration int64
 	risk                     riskMarks
 	headRisk                 *headRisk
@@ -130,7 +131,7 @@ func Compute(f Facts) (Phase, int) {
 			return WaitBlockers, 3
 		}
 		return Ready, 3
-	case f.PR != nil && f.PR.Closed && stop.phase == "":
+	case f.PR != nil && f.PR.Closed && stop.phase == "" && !f.ReplanPending && !f.SplitBlocked && (!f.Replan.Active || f.Replan.Delivered):
 		if f.DependencyWaiting {
 			return WaitBlockers, 4
 		}
@@ -261,12 +262,12 @@ func (f Facts) verdictReview() Review {
 		if r.PR != 0 && (r.PR != f.PR.Number || r.Generation <= plan) {
 			continue
 		}
-		if r.Head == f.PR.Head && r.Generation > current.Generation {
+		if r.Head == f.PR.Head && r.Generation > current.Generation && r.Generation > f.Replan.PlanGeneration {
 			current = r
 		}
 	}
 	// A direct review supersedes a carried one even if its class no longer covers the head.
-	if current.Generation == 0 && f.CarriedReview != nil {
+	if current.Generation == 0 && f.CarriedReview != nil && f.CarriedReview.Generation > f.Replan.PlanGeneration {
 		current = *f.CarriedReview
 	}
 	role := f.reviewerRole()

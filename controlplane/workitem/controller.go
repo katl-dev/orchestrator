@@ -67,6 +67,12 @@ type repository interface {
 	CompareCommits(context.Context, string, string) ([]github.ComparedCommit, error)
 	AddBlockedBy(context.Context, int, int) error
 	OpenDependants(context.Context, int) ([]github.IssueRef, error)
+	RemoveBlockedBy(context.Context, int, int) error
+	SetIssueBody(context.Context, int, string) error
+	IssueParent(context.Context, int) (github.IssueRef, error)
+	ClosePullRequest(context.Context, int) error
+	DeleteBranch(context.Context, string, string) error
+	OpenPullRequestsBasedOn(context.Context, string) ([]int, error)
 	MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error)
 	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
 	JobLog(context.Context, int64, int) ([]byte, error)
@@ -194,6 +200,25 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	labelErr = r.writePriorityLabels(ctx, facts)
 	if err := r.recoverJourneySpec(ctx, key, &row, &item, facts.Attempts); err != nil {
 		return 0, err
+	}
+	if facts.Hold {
+		after, err := r.maintainSplitFiling(ctx, item)
+		if err != nil {
+			return 0, err
+		}
+		if after > 0 {
+			wait = min(wait, after)
+		}
+	}
+	if decision := item.latestSplit(); decision != nil && (decision.Split.Completed || decision.Split.Refusal != "") {
+		after, pending, err := r.finishSplit(ctx, key, item, *decision)
+		if pending || err != nil {
+			r.leases.Withdraw(key.ID)
+			return after, err
+		}
+		if after > 0 {
+			wait = min(wait, after)
+		}
 	}
 	if err := r.reconcileJourneyMark(ctx, key, &row, &item, facts, cfg.Labels); err != nil {
 		return 0, err
@@ -411,6 +436,9 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	reviews, err := itemReviews(ctx, r.store, key)
 	f.setReviews(reviews)
+	if err == nil {
+		err = r.observeSplit(ctx, item, snapshot, &f)
+	}
 	return f, err
 }
 
@@ -656,6 +684,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if merged && !f.IssueClosed && !f.Spike {
 		return 0, r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}
+	if phase == ApplyReplan {
+		return r.applySplit(ctx, key, item, cfg)
+	}
 	if phase == SettleRemoval {
 		return 0, r.decideRemoval(ctx, key, item.Issue, f, judgeDue)
 	}
@@ -863,10 +894,6 @@ func (r reconciler) settleInvalidResult(ctx context.Context, attempt controlplan
 }
 
 func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane.AttemptRecord, f Facts) (triageDecision, error) {
-	files, err := r.readResultFiles(ctx, attempt)
-	if err != nil {
-		return triageDecision{}, err
-	}
 	var result struct {
 		Action        string `json:"action"`
 		PRDisposition string `json:"pr_disposition"`
@@ -874,21 +901,43 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return triageDecision{}, err
 	}
+	decision := triageDecision{Generation: attempt.Generation, Attempt: attempt.ID, Result: attempt.Result, PR: attempt.BriefPR, Head: attempt.BriefPRHead}
+	for _, plan := range f.Plans {
+		if plan.Generation < attempt.Generation {
+			decision.PlanGeneration = max(decision.PlanGeneration, plan.Generation)
+		}
+	}
+	files, err := r.readResultFiles(ctx, attempt)
+	if result.Action == "split" {
+		decision.Split = &splitProgress{}
+		// Keep a rejected split's specific reason so the controller can
+		// raise an Action needed hold without attempting any of its writes.
+		var invalid *roles.Invalid
+		if errors.As(err, &invalid) {
+			decision.Split.Refusal = field.Neutralise(invalid.Error())
+			return decision, nil
+		}
+	}
+	if err != nil {
+		return triageDecision{}, err
+	}
+	decision.Replacement = string(files["replacement.md"])
 	if result.Action == "change" && !canChangePlan(latestPlan(f.Plans)) {
 		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "action", Message: "change requires a readable plan"}}}
 	}
 	switch result.Action {
-	case "change", "redo", "split":
+	case "change", "redo":
 		if (attempt.BriefPR != 0) != (result.PRDisposition != "") {
 			return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "pr_disposition", Message: "required exactly when the brief shows an open pull request"}}}
 		}
 	}
 	cfg, _, _ := r.store.Target()
 	name := cfg.Intake.RequiredSection
-	if replacement, ok := files["replacement.md"]; ok && name != "" && !issues.HasSection(string(replacement), name) {
+	// A split's replacement is checked by its own refusal, not as an invalid result.
+	if replacement, ok := files["replacement.md"]; ok && name != "" && result.Action != "split" && !issues.HasSection(string(replacement), name) {
 		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "replacement.md", Message: fmt.Sprintf("replacement needs a nonempty %q section", name)}}}
 	}
-	return triageDecision{Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"])}, nil
+	return decision, nil
 }
 
 func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {

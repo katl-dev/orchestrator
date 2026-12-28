@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -47,7 +48,9 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 		if row.Revision == 0 {
 			continue
 		}
-		source, err := batchSource(key.ID)
+		// A distinct filing keys its draft after the batch ID; the batch names the source.
+		batchID, _, _ := strings.Cut(key.ID, "/distinct/")
+		source, err := batchSource(batchID)
 		if err != nil {
 			return IssueWorkflows{}, fmt.Errorf("read source of filing %q: %w", key.ID, err)
 		}

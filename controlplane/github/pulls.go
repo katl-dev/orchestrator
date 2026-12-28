@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 )
@@ -106,4 +107,22 @@ func (c *Client) scanPRs(ctx context.Context, full bool, water time.Time, states
 		visit(node.snapshot())
 		return nil
 	})
+}
+
+// ClosePullRequest closes a PR without merging. The caller confirms closure
+// and skips this write if a prior attempt already closed it.
+func (c *Client) ClosePullRequest(ctx context.Context, n int) error {
+	_, err := c.restJSON(ctx, http.MethodPatch, c.repoURL(fmt.Sprintf("/pulls/%d", n)), map[string]string{"state": "closed"}, nil)
+	return err
+}
+
+// OpenPullRequestsBasedOn reads open PR numbers using the given base branch.
+func (c *Client) OpenPullRequestsBasedOn(ctx context.Context, branch string) ([]int, error) {
+	query := url.Values{"state": {"open"}, "base": {branch}, "per_page": {"100"}}
+	var numbers []int
+	err := readRESTList(ctx, c, c.repoURL("/pulls?"+query.Encode()), func(pr struct{ Number int }) bool {
+		numbers = append(numbers, pr.Number)
+		return true
+	})
+	return numbers, err
 }

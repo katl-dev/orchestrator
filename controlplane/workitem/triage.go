@@ -146,7 +146,7 @@ func (f Facts) plannedSinceRelease(before int64) bool {
 }
 
 func (f Facts) stopRoute(a controlplane.AttemptRecord) workStop {
-	if !authorStop(a) || slices.Contains(f.releasedStops, a.ID) {
+	if !authorStop(a) || a.Generation < f.splitThrough || slices.Contains(f.releasedStops, a.ID) {
 		return workStop{}
 	}
 	need, err := validateStop(a)
