@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,13 +31,18 @@ type github struct {
 	labels   map[int][]string
 	writes   []string
 	// targets records each write with the issue or pull request it went to.
-	targets    []string
-	openPR     map[int]int
-	loseCreate bool
-	failLabel  bool
-	lastID     int64
-	hiddenID   int64
-	hideFor    int
+	targets     []string
+	openPR      map[int]int
+	loseCreate  bool
+	failLabel   bool
+	failLabelOn int
+	afterLabel  func(int)
+	labelErrors map[int]error
+	lastID      int64
+	hiddenID    int64
+	hideFor     int
+	now         time.Time
+	timeline    map[int][]ghapi.IssueEvent
 }
 
 func (g *github) Comments(_ context.Context, number int) ([]decisions.Comment, error) {
@@ -50,7 +56,10 @@ func (g *github) Comments(_ context.Context, number int) ([]decisions.Comment, e
 func (g *github) CreateComment(_ context.Context, number int, body string) (int64, error) {
 	g.lastID++
 	id := g.lastID
-	g.comments[number] = append(g.comments[number], decisions.Comment{ID: id, Body: body, URL: fmt.Sprintf("https://github.test/%d#comment-%d", number, id)})
+	g.comments[number] = append(g.comments[number], decisions.Comment{
+		ID: id, Body: body, URL: fmt.Sprintf("https://github.test/%d#comment-%d", number, id), CreatedAt: g.now,
+	})
+	g.timeline[number] = append(g.timeline[number], ghapi.IssueEvent{ID: id, Event: "commented", CreatedAt: g.now})
 	g.writes = append(g.writes, "comment")
 	g.targets = append(g.targets, fmt.Sprintf("comment:%d", number))
 	if g.loseCreate {
@@ -70,7 +79,11 @@ func (g *github) DeleteComment(_ context.Context, number int, id int64) error {
 }
 
 func (g *github) Labels(_ context.Context, number int) ([]string, error) {
-	return g.labels[number], nil
+	return g.labels[number], g.labelErrors[number]
+}
+
+func (g *github) IssueTimeline(_ context.Context, number int) ([]ghapi.IssueEvent, error) {
+	return g.timeline[number], nil
 }
 
 func (g *github) EnsureLabel(_ context.Context, number int, label string) error {
@@ -81,10 +94,38 @@ func (g *github) EnsureLabel(_ context.Context, number int, label string) error 
 		g.failLabel = false
 		return errWrite
 	}
-	g.labels[number] = append(g.labels[number], label)
+	if g.failLabelOn == number {
+		return errWrite
+	}
+	g.addLabel(number, label)
 	g.writes = append(g.writes, "label")
 	g.targets = append(g.targets, fmt.Sprintf("label:%d", number))
+	if g.afterLabel != nil {
+		g.afterLabel(number)
+	}
 	return nil
+}
+
+func (g *github) addLabel(number int, label string) {
+	g.labels[number] = append(g.labels[number], label)
+	g.labelEvent(number, "labeled", label)
+}
+
+func (g *github) removeLabel(number int) {
+	g.labels[number] = slices.DeleteFunc(g.labels[number], func(label string) bool {
+		if !issues.SameLabel(label, actionLabel) {
+			return false
+		}
+		g.labelEvent(number, "unlabeled", label)
+		return true
+	})
+}
+
+func (g *github) labelEvent(number int, action, label string) {
+	// Comment and event IDs need not order the entries within the second.
+	event := ghapi.IssueEvent{ID: int64(1000 - len(g.timeline[number])), Event: action, CreatedAt: g.now}
+	event.Label.Name = label
+	g.timeline[number] = append(g.timeline[number], event)
 }
 
 func (g *github) OpenPullRequest(_ context.Context, issue int) (int, error) {
@@ -141,7 +182,10 @@ func setup(t *testing.T) *fixture {
 		t:    t,
 		path: filepath.Join(t.TempDir(), "seter.db"),
 		now:  time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC),
-		gh:   &github{comments: make(map[int][]decisions.Comment), labels: make(map[int][]string)},
+		gh: &github{
+			comments: make(map[int][]decisions.Comment), labels: make(map[int][]string),
+			now: time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC), timeline: make(map[int][]ghapi.IssueEvent),
+		},
 		asker: &asker{
 			batches: make(map[string]decisions.Batch),
 			script:  func(decisions.Batch) []byte { return []byte(usable) },
@@ -1016,8 +1060,8 @@ func TestHoldRecognizesActionLabelInDifferentCase(t *testing.T) {
 	}
 }
 
-// A label on a pull request that is no longer open holds nothing, and one the
-// maintainer puts on a later open pull request holds.
+// The covered pull request stays held after closing, and a label the
+// maintainer puts on a later open pull request also holds.
 func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
 	t.Run("closed", func(t *testing.T) {
 		f := setup(t)
@@ -1028,8 +1072,12 @@ func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
 		f.raiseHold(r)
 		f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
 		delete(f.gh.labels, 7)
+		if state := f.holdPass(r); state != decisions.Held {
+			t.Fatalf("hold with the closed pull request still labelled = %s", state)
+		}
+		f.gh.removeLabel(70)
 		if state := f.holdPass(r); state != decisions.Released {
-			t.Fatalf("hold after the pull request closed = %s", state)
+			t.Fatalf("hold after the pull request's label was removed = %s", state)
 		}
 	})
 	t.Run("later", func(t *testing.T) {
@@ -1041,6 +1089,7 @@ func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
 		f.raiseHold(r)
 		f.gh.labels[71] = []string{actionLabel}
 		delete(f.gh.labels, 7)
+		f.gh.removeLabel(70)
 		if state := f.raiseHold(r); state != decisions.Held {
 			t.Fatalf("hold with the label on a later pull request = %s", state)
 		}
@@ -1102,6 +1151,276 @@ func TestApprovalPointsAtOpenPullRequest(t *testing.T) {
 	if state := pass(); state != decisions.Granted {
 		t.Fatalf("approval with neither labelled = %s", state)
 	}
+}
+
+type labelGateFixture struct {
+	*fixture
+	cause string
+	step  func(context.Context, string) (bool, time.Duration, error)
+}
+
+func testLabelGates(t *testing.T, run func(*labelGateFixture)) {
+	t.Helper()
+	for _, kind := range []string{"hold", "approval"} {
+		t.Run(kind, func(t *testing.T) {
+			run(setupLabelGate(t, kind))
+		})
+	}
+}
+
+func setupLabelGate(t *testing.T, kind string) *labelGateFixture {
+	f := setup(t)
+	f.gh.openPR = map[int]int{7: 70}
+	g := &labelGateFixture{fixture: f, cause: "first"}
+	if kind == "hold" {
+		g.step = func(ctx context.Context, cause string) (bool, time.Duration, error) {
+			r := holdRequest()
+			r.Cause = cause
+			state, after, err := f.decisions.Hold(ctx, r)
+			return state == decisions.Released, after, err
+		}
+	} else {
+		g.step = func(ctx context.Context, head string) (bool, time.Duration, error) {
+			state, after, err := f.decisions.Approve(ctx, decisions.ApprovalRequest{
+				Action: decisions.ActionMergeProtectedSection, Number: 7, Head: head, Requester: "merge", Quote: "Change the goal.",
+			})
+			return state == decisions.Granted, after, err
+		}
+	}
+	return g
+}
+
+func (g *labelGateFixture) pass(wantFinished bool) {
+	g.t.Helper()
+	finished, after, err := g.step(g.t.Context(), g.cause)
+	if err != nil || finished != wantFinished {
+		g.t.Fatalf("gate finished = %v, error %v, want finished = %v", finished, err, wantFinished)
+	}
+	g.now = g.now.Add(after)
+}
+
+func (g *labelGateFixture) raise() {
+	g.t.Helper()
+	for range 12 {
+		g.pass(false)
+	}
+}
+
+func (g *labelGateFixture) postTo(number int) {
+	g.t.Helper()
+	for range 12 {
+		if len(g.gh.comments[number]) != 0 {
+			return
+		}
+		g.pass(false)
+	}
+	g.t.Fatalf("no statement or pointer posted to #%d", number)
+}
+
+// Reject treating a covered pull request as absent when it ceases to be open,
+// or treating an unrelated closed pull request's label as a hold.
+func TestLabelGateCoversOnlyRecordedAndOpenPullRequests(t *testing.T) {
+	for _, previous := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already closed at raise=%t", previous), func(t *testing.T) {
+			testLabelGates(t, func(g *labelGateFixture) {
+				if previous {
+					delete(g.gh.openPR, 7)
+					g.gh.addLabel(70, actionLabel)
+				}
+				g.raise()
+				delete(g.gh.openPR, 7)
+				g.gh.removeLabel(7)
+				if !previous {
+					g.pass(false)
+					g.gh.removeLabel(70)
+				}
+				g.pass(true)
+			})
+		})
+	}
+}
+
+// Reject re-adding either label on retry, including when the other label's
+// write keeps failing or neither write was checkpointed in the store.
+func TestLabelGateHonorsRemovalDuringRaise(t *testing.T) {
+	for _, failed := range []int{7, 70} {
+		t.Run(fmt.Sprintf("write to #%d keeps failing", failed), func(t *testing.T) {
+			testLabelGates(t, func(g *labelGateFixture) {
+				other := 77 - failed
+				if failed == 7 {
+					g.gh.addLabel(70, strings.ToUpper(actionLabel))
+				}
+				g.gh.failLabelOn = failed
+				g.postTo(70)
+				for range 2 {
+					if _, _, err := g.step(g.t.Context(), g.cause); !errors.Is(err, errWrite) {
+						g.t.Fatalf("raise error = %v, want label write failure", err)
+					}
+				}
+				g.gh.now = g.gh.now.Add(time.Second)
+				g.gh.removeLabel(other)
+				g.pass(false)
+				g.pass(true)
+				if failed == 7 {
+					g.expectTargets("comment:7", "comment:70")
+				} else {
+					g.expectTargets("comment:7", "comment:70", "label:7")
+				}
+			})
+		})
+	}
+	for _, both := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost store write, both labels removed=%t", both), func(t *testing.T) {
+			testLabelGates(t, func(g *labelGateFixture) {
+				g.postTo(70)
+				ctx, cancel := context.WithCancel(g.t.Context())
+				defer cancel()
+				g.gh.afterLabel = func(number int) {
+					if number == 70 {
+						cancel()
+					}
+				}
+				if _, _, err := g.step(ctx, g.cause); !errors.Is(err, context.Canceled) {
+					g.t.Fatalf("raise error = %v, want canceled store write", err)
+				}
+				g.gh.removeLabel(7)
+				if both {
+					g.gh.removeLabel(70)
+				}
+				g.pass(false)
+				if !both {
+					g.pass(false)
+					g.gh.removeLabel(70)
+				}
+				g.pass(true)
+				g.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+
+				g.gh.afterLabel = nil
+				g.gh.now = g.gh.now.Add(time.Second)
+				g.cause = "second"
+				g.raise()
+				g.expectTargets("comment:7", "comment:70", "label:7", "label:70", "comment:7", "comment:70", "label:7", "label:70")
+			})
+		})
+	}
+}
+
+// Reject local-clock comparisons, comparing PR removals with the pointer's
+// time, and ordering a tie by timestamp or comment ID instead of the timeline.
+func TestLabelGateOrdersRemovalAgainstStatement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		number int
+		posted int
+		later  bool
+	}{
+		{name: "before issue comment in same second", number: 7},
+		{name: "before PR pointer in same second", number: 70, posted: 7},
+		{name: "after issue comment in same second", number: 7, posted: 7},
+		{name: "after PR pointer in same second", number: 70, posted: 70},
+		{name: "between statement and pointer", number: 70, posted: 7, later: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testLabelGates(t, func(g *labelGateFixture) {
+				g.gh.addLabel(tc.number, actionLabel)
+				if tc.posted != 0 {
+					g.postTo(tc.posted)
+				}
+				if tc.later {
+					g.gh.now = g.gh.now.Add(time.Second)
+				}
+				g.gh.removeLabel(tc.number)
+				if tc.later {
+					g.gh.now = g.gh.now.Add(time.Second)
+				}
+				g.postTo(70)
+				g.pass(false)
+				if tc.posted == tc.number || tc.later {
+					g.pass(true)
+					g.expectTargets("comment:7", "comment:70")
+				} else {
+					g.pass(false)
+					g.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+				}
+			})
+		})
+	}
+}
+
+// Reject guessing the order of a tied removal while GitHub has yet to list
+// the corresponding comment in its timeline.
+func TestLabelGateWaitsForTimelineComment(t *testing.T) {
+	testLabelGates(t, func(g *labelGateFixture) {
+		g.postTo(70)
+		g.gh.addLabel(70, actionLabel)
+		g.gh.removeLabel(70)
+		timeline := g.gh.timeline[70]
+		g.gh.timeline[70] = timeline[1:]
+		if finished, _, err := g.step(g.t.Context(), g.cause); finished || err == nil {
+			g.t.Fatalf("gate finished = %v, error %v, want a retry", finished, err)
+		}
+		g.gh.timeline[70] = timeline
+		g.pass(false)
+		g.pass(true)
+		g.expectTargets("comment:7", "comment:70")
+	})
+}
+
+// Reject forgetting a later labelled pull request that was observed while the
+// issue still carried its label.
+func TestLabelGateRecordsLabelledReplacement(t *testing.T) {
+	testLabelGates(t, func(g *labelGateFixture) {
+		g.raise()
+		g.gh.removeLabel(70)
+		g.gh.openPR[7] = 71
+		g.gh.addLabel(71, actionLabel)
+		g.pass(false)
+		delete(g.gh.openPR, 7)
+		g.gh.removeLabel(7)
+		g.pass(false)
+		g.gh.removeLabel(71)
+		g.pass(true)
+		g.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+	})
+}
+
+// Reject treating a failed observation as a missing pull request.
+func TestLabelGateMissingCoveredPullRequest(t *testing.T) {
+	g := setupLabelGate(t, "hold")
+	g.raise()
+	delete(g.gh.openPR, 7)
+	g.gh.removeLabel(7)
+	g.gh.labelErrors = map[int]error{70: &ghapi.StatusError{Status: http.StatusServiceUnavailable}}
+	if finished, _, err := g.step(t.Context(), g.cause); finished || !errors.Is(err, g.gh.labelErrors[70]) {
+		t.Fatalf("gate finished = %v, error %v, want a retry", finished, err)
+	}
+	g.gh.labelErrors[70] = &ghapi.StatusError{Status: http.StatusNotFound}
+	g.pass(true)
+}
+
+// Reject dropping the PR number when recording a cycle already held by a
+// maintainer's label, before any statement or pointer is needed.
+func TestCycleHoldRecordsAlreadyLabelledPullRequest(t *testing.T) {
+	f := setup(t)
+	f.gh.openPR = map[int]int{7: 70}
+	f.gh.addLabel(70, actionLabel)
+	cycle := issues.Cycle[int]{Members: []int{7}, Edges: [][2]int{{7, 7}}}
+	f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), map[int]controlplane.DependencyFact{
+		7: {Waiting: true, Raise: "cycle-0", Cycle: cycle},
+	})
+	r := decisions.HoldRequest{Number: 7, Category: decisions.HoldDependencyCycle, Cause: "cycle-0", Cycle: &cycle}
+	if state := f.holdPass(r); state != decisions.Held {
+		t.Fatalf("cycle with a labelled pull request = %s, want held", state)
+	}
+	delete(f.gh.openPR, 7)
+	if state := f.holdPass(r); state != decisions.Held {
+		t.Fatalf("cycle with a closed labelled pull request = %s, want held", state)
+	}
+	f.gh.removeLabel(70)
+	if state := f.holdPass(r); state != decisions.Released {
+		t.Fatalf("cycle after the label was removed = %s, want released", state)
+	}
+	f.expectTargets()
 }
 
 // A service that only drives mechanical holds must reject questions before

@@ -916,6 +916,9 @@ func (c *Client) IssueEvents(ctx context.Context, n int) ([]IssueEvent, error) {
 }
 
 // IssueTimeline includes comments in the same order as other timeline events.
+//
+// Deliberate duplication: IssueTimeline in controlplane/github/issues.go reads
+// the same endpoint. Share the reader with a common REST transport.
 func (c *Client) IssueTimeline(ctx context.Context, n int) ([]IssueEvent, error) {
 	return list[IssueEvent](ctx, c, fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100", c.Repo, n))
 }

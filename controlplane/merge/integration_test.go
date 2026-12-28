@@ -179,6 +179,11 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.reply(w, map[string]int{"id": g.nextComment})
+	case "/repos/o/r/issues/7/timeline", "/repos/o/r/issues/24/timeline":
+		if r.Method != http.MethodGet {
+			g.t.Errorf("unexpected timeline request %s %s", r.Method, r.URL)
+		}
+		g.reply(w, []github.IssueEvent{})
 	case "/repos/o/r/issues/7/labels", "/repos/o/r/issues/24/labels":
 		number := itemNumber(r)
 		if r.Method == http.MethodPost {

@@ -135,6 +135,10 @@ func (s *Kindling) finishHold(ctx context.Context, issue github.Issue, pr *githu
 // of the issues or pull requests after the hold's statement was posted. Both
 // times are GitHub's, so the local clock does not matter, and an earlier hold's
 // removal does not count.
+//
+// Deliberate duplication: holdLabelRemoved in controlplane/decisions/hold.go
+// checks the same removal rule. Join the rule when both controllers can share
+// the observation in #1780.
 func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issueDocument, hold *Attempt) (bool, error) {
 	raised := hold.Statement.Raised
 	statement := doc.statementRecord(raised).Display
@@ -234,6 +238,10 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 // carries the label, even if it is closed or merged. Only the label's removal
 // ends the hold. Skip the read when a live label already holds the issue,
 // unless a labelled replacement may need to take over the record.
+//
+// Deliberate duplication: labelHolds in controlplane/decisions/hold.go checks
+// the same coverage rule. Join the rule when both controllers can share the
+// observation in #1780.
 func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l Ledger) (bool, error) {
 	if !l.escalated() || l.last().PR == 0 {
 		return false, nil

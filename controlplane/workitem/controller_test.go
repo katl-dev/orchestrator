@@ -1367,20 +1367,23 @@ func TestReadyHeadUsesComputedFacts(t *testing.T) {
 	}
 }
 
-// Rejects relying only on stored holds or on the cached issue, and applying a
-// hold from a closed or merged PR. Checks and nits are supplied as facts.
+// Rejects relying only on stored holds or on the cached issue, and losing a
+// recorded hold on a closed or merged PR or deriving one from its label alone.
 func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		issueLabel bool
-		prLabel    bool
-		prState    string
-		want       Phase
+		name         string
+		issueLabel   bool
+		prLabel      bool
+		recordedHold bool
+		prState      string
+		want         Phase
 	}{
 		{name: "live issue", issueLabel: true, prState: "OPEN", want: WaitMaintainer},
 		{name: "open PR", prLabel: true, prState: "OPEN", want: WaitMaintainer},
 		{name: "closed PR", prLabel: true, prState: "CLOSED", want: Ready},
 		{name: "merged PR", prLabel: true, prState: "MERGED", want: Done},
+		{name: "held closed PR", prLabel: true, recordedHold: true, prState: "CLOSED", want: WaitMaintainer},
+		{name: "held merged PR", prLabel: true, recordedHold: true, prState: "MERGED", want: WaitMaintainer},
 		{name: "no label", prState: "OPEN", want: ReadyToMerge},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1394,6 +1397,14 @@ func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 				pr.Labels = []string{issues.ActionNeededLabel}
 			}
 			f.repo.prs = []github.PR{pr}
+			if test.recordedHold {
+				if _, err := f.store.Write(t.Context(), controlplane.Key{Kind: controlplane.Decision, ID: "hold/7/spend/cap"}, controlplane.Change{
+					Phase: "open", Cause: "action-needed label set",
+					Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"},"pr":24}`),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := RecordReview(t.Context(), f.store, issueNumber, Review{Generation: 1, Head: pr.HeadOID, Verdict: review.Approve}); err != nil {
 				t.Fatal(err)
 			}

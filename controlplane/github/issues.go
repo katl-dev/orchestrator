@@ -230,6 +230,30 @@ func (c *Client) Labels(ctx context.Context, n int) ([]string, error) {
 	return c.listLabels(ctx, fmt.Sprintf("/issues/%d/labels?per_page=100", n))
 }
 
+type IssueEvent struct {
+	ID    int64  `json:"id"`
+	Event string `json:"event"`
+	Label struct {
+		Name string `json:"name"`
+	} `json:"label"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// IssueTimeline reads an issue or pull request timeline in GitHub's order.
+//
+// Deliberate duplication: IssueTimeline in kindling/internal/github/github.go
+// reads the same endpoint. Share the reader with a common REST transport.
+func (c *Client) IssueTimeline(ctx context.Context, n int) ([]IssueEvent, error) {
+	var events []IssueEvent
+	err := c.restPages(c.issueURL(n)+"/timeline?per_page=100", 0, func(next string) (string, error) {
+		var page []IssueEvent
+		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
+		events = append(events, page...)
+		return link, err
+	})
+	return events, err
+}
+
 // RepositoryLabels reads the label names available to an issue at creation.
 func (c *Client) RepositoryLabels(ctx context.Context) ([]string, error) {
 	return c.listLabels(ctx, "/labels?per_page=100")

@@ -295,6 +295,10 @@ func (g *stopHoldGitHub) Labels(context.Context, int) ([]string, error) {
 	return slices.Clone(g.labels), nil
 }
 
+func (*stopHoldGitHub) IssueTimeline(context.Context, int) ([]github.IssueEvent, error) {
+	return nil, nil
+}
+
 func (g *stopHoldGitHub) EnsureLabel(_ context.Context, _ int, label string) error {
 	if !slices.Contains(g.labels, label) {
 		g.labels = append(g.labels, label)

@@ -23,6 +23,7 @@ type GitHub interface {
 	CreateComment(ctx context.Context, number int, body string) (int64, error)
 	DeleteComment(ctx context.Context, number int, id int64) error
 	Labels(ctx context.Context, number int) ([]string, error)
+	IssueTimeline(ctx context.Context, number int) ([]github.IssueEvent, error)
 	EnsureLabel(ctx context.Context, number int, label string) error
 	// OpenPullRequest returns the number of the WorkItem's open pull request
 	// for an issue, or 0 when it has none.
