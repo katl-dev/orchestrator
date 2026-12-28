@@ -25,11 +25,8 @@ def hours(args):
     return opening, closing
 
 
-{{- if .RestartCopy }}
-
-# Deliberate duplication: within_restart_hours keeps a separate rule in this
-# calibration tree. Share it when repairing the restart path.
-{{- end }}
+{{/* Deliberate duplication: within_restart_hours retains a separate rule for
+     calibration. Join it with within_hours outside the stale-copy control. */ -}}
 def within_hours(at, opening, closing{{ if ge .Step 5 }}, grace=0{{ end }}):
     {{- if .GlobalGrace }}
     grace = 15
@@ -130,8 +127,8 @@ commands.update(wait=wait, promote=promote, restore=restore)
 {{- if .RestartCopy }}
 
 
-# Deliberate duplication: within_hours owns booking and promotion. Share it
-# when repairing this separately calibrated restart path.
+{{/* Deliberate duplication: within_hours owns booking and promotion.
+     Share it when this tree is used outside the stale-copy control. */ -}}
 def within_restart_hours(at, opening, closing{{ if ge .Step 5 }}, grace=0{{ end }}):
     return opening <= at <= closing{{ if ge .Step 5 }} + grace{{ end }}
 {{- end }}

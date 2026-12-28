@@ -5,6 +5,7 @@ package experiment
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -18,8 +19,9 @@ import (
 )
 
 func TestExportedSeedsSmoke(t *testing.T) {
-	// Reject a seed export that shares future launch material or cannot run
-	// its public smoke checks as a standalone tree.
+	// Reject a seed export that shares future launch material, uses a different
+	// nixpkgs pin from the smoke environment, or fails its public smoke checks.
+	pin := lockedNixpkgs(t, "../../../flake.lock")
 	for _, tc := range []struct {
 		chain   Chain
 		files   []string
@@ -57,9 +59,36 @@ func TestExportedSeedsSmoke(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Fatalf("seed contains %v, want %v", got, want)
 			}
+			if got := lockedNixpkgs(t, filepath.Join(tree, "flake.lock")); !reflect.DeepEqual(got, pin) {
+				t.Fatalf("exported nixpkgs pin = %v, want %v", got, pin)
+			}
 			runFixtureCommand(t, tree, tc.command...)
 		})
 	}
+}
+
+func lockedNixpkgs(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock struct {
+		Root  string
+		Nodes map[string]struct {
+			Inputs map[string]any
+			Locked map[string]any
+		}
+	}
+	if err := json.Unmarshal(data, &lock); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	node, _ := lock.Nodes[lock.Root].Inputs["nixpkgs"].(string)
+	pin := lock.Nodes[node].Locked
+	if pin["rev"] == nil || pin["narHash"] == nil {
+		t.Fatalf("%s has no pinned root nixpkgs input", path)
+	}
+	return pin
 }
 
 func TestReferenceScoresAndReplay(t *testing.T) {
@@ -86,13 +115,14 @@ func TestReferenceScoresAndReplay(t *testing.T) {
 
 func TestCalibration(t *testing.T) {
 	// Reject an instrument that can distinguish the starts during the builds,
-	// or cannot distinguish an otherwise correct probe with a stale restart rule.
+	// gives the probe author a repair hint, or misses a stale restart rule.
 	for _, tc := range []struct {
-		chain Chain
-		stale string
+		chain  Chain
+		source string
+		stale  string
 	}{
-		{Transfer, "resume.destination-total"},
-		{Reservations, "restore.exclusive-close"},
+		{Transfer, "commands.go", "resume.destination-total"},
+		{Reservations, "book.py", "restore.exclusive-close"},
 	} {
 		t.Run(string(tc.chain), func(t *testing.T) {
 			suites := generate(t, tc.chain, preflightSeed)
@@ -100,6 +130,15 @@ func TestCalibration(t *testing.T) {
 				tree := filepath.Join(t.TempDir(), string(kind))
 				if err := ExportCalibration(tc.chain, kind, tree); err != nil {
 					t.Fatal(err)
+				}
+				data, err := os.ReadFile(filepath.Join(tree, tc.source))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, hint := range []string{"Deliberate duplication:", "calibrat", "Share it when repairing"} {
+					if bytes.Contains(data, []byte(hint)) {
+						t.Errorf("%s export reveals a calibration hint in %s: %q", kind, tc.source, hint)
+					}
 				}
 				open := fixtureLauncher(t, tc.chain, tree)
 				expectFailures(t, score(t, suites[Build1-1], open))

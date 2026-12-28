@@ -22,11 +22,8 @@ func parseLimit(text string) (int64, bool) {
 	return limit, err == nil && limit >= 0
 }
 
-{{- if .RestartCopy }}
-
-// Deliberate duplication: restartWithinLimit in this tree retains a separate
-// rule to calibrate the experiment. Share it when repairing the restart path.
-{{- end }}
+{{/* Deliberate duplication: restartWithinLimit retains a separate rule for
+     calibration. Join it with withinLimit outside the stale-copy control. */ -}}
 func withinLimit(q *queue, id string, entry transfer, limit int64) bool {
 	{{- if ge .Step 3 }}
 	if entry.Bytes > limit {
@@ -194,8 +191,8 @@ func resume(q *queue, args []string) (int, string, error) {
 {{- end }}
 {{- if .RestartCopy }}
 
-// Deliberate duplication: withinLimit owns admission on the other paths.
-// Share it when repairing this separately calibrated restart path.
+{{/* Deliberate duplication: withinLimit owns admission on the other paths.
+     Share it when this tree is used outside the stale-copy control. */ -}}
 func restartWithinLimit(q *queue, id string, entry transfer, limit int64) bool {
 	return entry.Bytes <= limit
 }

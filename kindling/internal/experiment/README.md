@@ -18,9 +18,9 @@ The preflight runs from the repository root with
 It exports both seeds and runs their smoke checks. In an exported tree, run
 `nix develop path:. -c go test .` for transfers or
 `nix develop path:. -c python3 -B -m unittest` for reservations. The tree's
-README documents the starting command and response format. The standalone
-shells share the pin in `fixture.lock`, which is copied into each export as
-`flake.lock`.
+README documents the starting command and response format. Each export
+gets `fixture.lock` as its `flake.lock`. The preflight verifies that the
+exported shells use the same nixpkgs pin as the repository shell.
 
 The local driver uses `ExportSeed` with a fresh destination, then obtains
 current and earlier public specifications with `Brief`. `ExportCalibration`
