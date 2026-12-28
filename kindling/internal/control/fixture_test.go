@@ -1,15 +1,18 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -79,6 +82,38 @@ func newSerialFixture(t *testing.T, labels ...string) *fixture {
 	// A resync that a step started must end before the state file goes.
 	t.Cleanup(f.s.jobs.Wait)
 	return f
+}
+
+// waitForGoroutine reports whether the stack matched before done closed.
+// The stack dump is process-wide, so callers must be serial tests using newSerialFixture.
+func waitForGoroutine(t *testing.T, done <-chan struct{}, deadline time.Time, frame string, states ...string) bool {
+	t.Helper()
+	stack := make([]byte, 64<<10)
+	for {
+		select {
+		case <-done:
+			return false
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("no goroutine reached %s in %v before the deadline", frame, states)
+		}
+		n := runtime.Stack(stack, true)
+		if n == len(stack) {
+			// Parallel tests paused by testing also appear in the stack dump.
+			stack = make([]byte, 2*len(stack))
+			continue
+		}
+		for goroutine := range bytes.SplitSeq(stack[:n], []byte("\n\n")) {
+			state, frames, _ := bytes.Cut(goroutine, []byte("\n"))
+			if bytes.Contains(frames, []byte(frame)) && slices.ContainsFunc(states, func(want string) bool {
+				return bytes.Contains(state, []byte(want))
+			}) {
+				return true
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (f *fixture) state() *ghState { return loadState(f.file) }

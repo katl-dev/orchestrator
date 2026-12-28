@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -498,31 +497,8 @@ func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
 
 	// Wait until the refresh has reached the lock with a live context. Stopping
 	// earlier could let it skip the refresh or pass with a pre-lock check alone.
-	stack := make([]byte, 64<<10)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		n := runtime.Stack(stack, true)
-		if n == len(stack) {
-			// Parallel tests paused by testing also appear in the stack dump.
-			stack = make([]byte, 2*len(stack))
-			continue
-		}
-		waiting := false
-		for goroutine := range bytes.SplitSeq(stack[:n], []byte("\n\n")) {
-			state, _, _ := bytes.Cut(goroutine, []byte("\n"))
-			if (bytes.Contains(state, []byte("[select]")) || bytes.Contains(state, []byte("[sync.Mutex.Lock]"))) &&
-				bytes.Contains(goroutine, []byte("(*workspace).sync(")) {
-				waiting = true
-				break
-			}
-		}
-		if waiting {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the refresh did not wait for the mirror")
-		}
-		time.Sleep(time.Millisecond)
+	if !waitForGoroutine(t, done, time.Now().Add(5*time.Second), "(*workspace).sync(", "[select]", "[sync.Mutex.Lock]") {
+		t.Fatal("the refresh finished without waiting for the mirror")
 	}
 
 	f.s.Stop()
