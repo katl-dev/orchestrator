@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,35 @@ func TestPullRequestWrites(t *testing.T) {
 		t.Fatalf("CreatePullRequest = %d, %v", number, err)
 	}
 	if err := api.EditPullRequest(t.Context(), int(number), "Fix parser", "Summary"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPullRequestDisposalTargets(t *testing.T) {
+	api := fakeGitHub(t, false, nil)
+	api.rest = func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls":
+			if r.URL.Query().Get("base") != "seter/issue-7" || r.URL.Query().Get("state") != "open" {
+				t.Errorf("stack lookup query = %s", r.URL.RawQuery)
+			}
+			reply(t, w, []map[string]int{{"number": 63}})
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/o/r/pulls/42":
+			var payload map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || !maps.Equal(payload, map[string]string{"state": "closed"}) {
+				t.Errorf("close payload = %v, error = %v", payload, err)
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}
+	got, err := api.OpenPullRequestsBasedOn(t.Context(), "seter/issue-7")
+	if err != nil || !slices.Equal(got, []int{63}) {
+		t.Fatalf("stack = %v, error = %v", got, err)
+	}
+	if err := api.ClosePullRequest(t.Context(), 42); err != nil {
 		t.Fatal(err)
 	}
 }

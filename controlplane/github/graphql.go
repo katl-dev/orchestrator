@@ -499,6 +499,9 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 		if failure.Type == "NOT_FOUND" {
 			return nil, ErrNotFound
 		}
+		if failure.Type == "FORBIDDEN" {
+			return nil, &StatusError{Status: http.StatusForbidden, Message: failure.Message}
+		}
 		return nil, fmt.Errorf("GitHub GraphQL: %s", failure.Message)
 	}
 	return result.Data, nil

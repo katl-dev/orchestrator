@@ -18,14 +18,29 @@ type AppCommentSource interface {
 // MarkedComments returns App-authored comments with a matching footer, in ID order.
 //
 // Deliberate duplication: MarkedPullRequests also looks up App-authored
-// footers in ID order, and workitem.publishEvidence also looks up App-authored
-// comment markers. Share the lookup across conversation types in #745.
+// footers in ID order. Share the lookup across object types in #745.
 func MarkedComments(ctx context.Context, src AppCommentSource, n int, prefix string, kinds ...string) ([]Keyed, error) {
+	return markedConversation(ctx, src, src.IssueComments, n, prefix, kinds)
+}
+
+// MarkedPRComments finds App-authored markers in a pull request conversation.
+func MarkedPRComments(ctx context.Context, src interface {
+	AppAccountID(context.Context) (int64, error)
+	PRComments(context.Context, int) ([]Comment, error)
+}, n int, prefix string, kinds ...string,
+) ([]Keyed, error) {
+	return markedConversation(ctx, src, src.PRComments, n, prefix, kinds)
+}
+
+func markedConversation(ctx context.Context, src interface {
+	AppAccountID(context.Context) (int64, error)
+}, read func(context.Context, int) ([]Comment, error), n int, prefix string, kinds []string,
+) ([]Keyed, error) {
 	app, err := markedAppID(ctx, src)
 	if err != nil {
 		return nil, err
 	}
-	comments, err := src.IssueComments(ctx, n)
+	comments, err := read(ctx, n)
 	if err != nil {
 		return nil, err
 	}

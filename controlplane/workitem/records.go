@@ -80,9 +80,24 @@ type checkedFindingFacts struct {
 }
 
 type triageDecision struct {
-	Generation  int64           `json:"generation"`
-	Result      json.RawMessage `json:"result"`
-	Replacement string          `json:"replacement,omitempty"`
+	Generation               int64                     `json:"generation"`
+	Result                   json.RawMessage           `json:"result"`
+	Replacement              string                    `json:"replacement,omitempty"`
+	Input                    *controlplane.TriageInput `json:"input,omitempty"`
+	PR                       int                       `json:"pr,omitempty"`
+	Head                     string                    `json:"head,omitempty"`
+	Progress                 triageProgress            `json:"progress,omitzero"`
+	JourneyRequestGeneration int64                     `json:"journey_request_generation,omitempty"`
+}
+
+type triageProgress struct {
+	Disposal   *triageDisposal     `json:"disposal,omitempty"`
+	Transfers  []triageTransfer    `json:"transfers,omitempty"`
+	Parts      []checkedTriagePart `json:"parts,omitempty"`
+	Refusal    string              `json:"refusal,omitempty"`
+	HoldRound  int                 `json:"hold_round,omitempty"`
+	Completed  bool                `json:"completed,omitempty"`
+	Superseded bool                `json:"superseded,omitempty"`
 }
 
 type itemRecord struct {
@@ -396,10 +411,49 @@ func recordPlan(ctx context.Context, store *controlplane.Store, issue int, gener
 }
 
 func recordTriageDecision(ctx context.Context, store *controlplane.Store, issue int, decision triageDecision) error {
-	return recordItemResult(ctx, store, issue, fmt.Sprintf("triage:%d", decision.Generation), func(item *itemRecord) error {
+	return recordItemResult(ctx, store, issue, triageStep(decision.Generation), func(item *itemRecord) error {
 		item.TriageDecisions = append(item.TriageDecisions, decision)
 		return nil
 	})
+}
+
+func triageStep(generation int64) string { return fmt.Sprintf("triage:%d", generation) }
+
+func (item itemRecord) pendingTriage() *triageDecision {
+	return pendingTriage(item.TriageDecisions)
+}
+
+func pendingTriage(decisions []triageDecision) *triageDecision {
+	var pending *triageDecision
+	for i := range decisions {
+		d := &decisions[i]
+		if d.Input != nil && d.JourneyRequestGeneration == 0 && !d.Progress.Completed && !d.Progress.Superseded &&
+			(pending == nil || d.Generation < pending.Generation) {
+			pending = d
+		}
+	}
+	return pending
+}
+
+// checkpointTriage writes the state and its generation's checkpoint together.
+// An empty step saves a retry observation for a still-pending write.
+func (r reconciler) checkpointTriage(ctx context.Context, row *controlplane.Resource, item itemRecord, d *triageDecision, step string) error {
+	key := controlplane.IssueKey(item.Issue)
+	if step == "" {
+		return r.saveItemProgress(ctx, key, row, item)
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	written, err := r.store.Write(ctx, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
+		Step: triageStep(d.Generation) + ":" + step,
+	})
+	if written {
+		row.Revision++
+	}
+	return err
 }
 
 func recordItemResult(ctx context.Context, store *controlplane.Store, issue int, step string, apply func(*itemRecord) error) error {

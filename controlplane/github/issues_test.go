@@ -267,3 +267,21 @@ func TestIssueAndCommentWritesUseRepositoryNumbers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRemoveBlockedByUsesOnlyTheRecordedBlockerID(t *testing.T) {
+	api := fakeGitHub(t, false, nil)
+	api.rest = func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/o/r/issues/9":
+			reply(t, w, map[string]int64{"number": 9, "id": 5000000009})
+		case "DELETE /repos/o/r/issues/7/dependencies/blocked_by/5000000009":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}
+	if err := api.RemoveBlockedBy(t.Context(), 7, 9); err != nil {
+		t.Fatal(err)
+	}
+}

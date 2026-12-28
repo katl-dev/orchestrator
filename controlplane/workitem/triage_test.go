@@ -112,11 +112,13 @@ func TestWorkItemRoutesStopsToTriage(t *testing.T) {
 			g := f.grant(triager, 3)
 			f.requireAttempts(3)
 			a, err := f.store.Attempt(t.Context(), g.ID)
-			if err != nil || a.WritesBranch || a.Branch != "" || g.StartHead != defaultHead || g.Slots["agent"] != 1 {
+			if err != nil || a.WritesBranch || a.Branch != "" || g.StartHead != defaultHead || g.Slots["agent"] != 1 ||
+				a.BriefPR != 0 || a.BriefPRHead != "" || a.Triage == nil || a.Triage.Plan != 1 ||
+				a.Triage.Stop != author.ID || a.Triage.SourceRevision == "" {
 				t.Fatalf("triage grant = %+v, attempt = %+v, error = %v", g, a, err)
 			}
 			wants := []string{
-				"### Kind\n\n" + tc.kind, "### Missing\n\n" + stopMissing, planText,
+				"### Kind\n\n" + tc.kind, "### Missing\n\n" + stopMissing, planText, "The work branch has no open pull request.",
 				"Required section: Done when", "`redo`, `split`, `change`",
 				"Generation 2, role implementer, state settled, outcome stopped, need " + tc.kind,
 			}
@@ -784,7 +786,8 @@ func TestWorkItemReviewStopTriagesOnce(t *testing.T) {
 			f.phase(ToTriage)
 			g := f.grant(triager, generation+1)
 			a, err := f.store.Attempt(t.Context(), g.ID)
-			if err != nil || a.BriefPR != 42 || a.BriefPRHead != "head" || g.StartHead != defaultHead {
+			if err != nil || a.BriefPR != 42 || a.BriefPRHead != "head" || g.StartHead != defaultHead ||
+				a.Triage == nil || a.Triage.Plan != 1 || !strings.HasPrefix(a.Triage.Stop, "review-") || a.Triage.SourceRevision == "" {
 				t.Fatalf("triage grant = %+v, attempt = %+v, error = %v", g, a, err)
 			}
 			why := "returned `design`"
@@ -817,8 +820,13 @@ func TestWorkItemReviewStopTriagesOnce(t *testing.T) {
 				f.pass()
 				f.noGrant()
 				_, item := f.phase(ToTriage)
-				if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != g.Generation {
+				if len(item.TriageDecisions) != 1 {
 					t.Fatalf("review stop decision = %+v", item.TriageDecisions)
+				}
+				d := item.TriageDecisions[0]
+				if d.Generation != g.Generation || d.PR != a.BriefPR || d.Head != a.BriefPRHead ||
+					d.Input == nil || d.Input.SourceRevision != a.Triage.SourceRevision || d.Input.Stop != a.Triage.Stop {
+					t.Fatalf("review stop decision lost the grant's target: %+v", d)
 				}
 			}
 			f.requireAttempts(int(g.Generation))
@@ -1455,7 +1463,7 @@ timeout = "1m"
 	// changes. The brief without the target fields must still fit.
 	grant := controlplane.Grant{WorkItem: f.key.ID, Role: triager, Profile: "fixture/plan/high", StartHead: defaultHead}
 	facts := Facts{Attempts: f.requireAttempts(handovers + 1)}
-	brief, admitted, err := f.brief(t.Context(), itemRecord{Issue: issueNumber}, facts, grant, int64(handovers+2), "ready", "Done when")
+	brief, admitted, err := f.brief(t.Context(), itemRecord{Issue: issueNumber}, facts, &grant, int64(handovers+2), "ready", "Done when")
 	if err != nil || !admitted {
 		t.Fatalf("brief admitted = %v, error = %v", admitted, err)
 	}

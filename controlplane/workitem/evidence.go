@@ -75,18 +75,7 @@ func (r reconciler) stepEvidence(ctx context.Context, key controlplane.Key, item
 	progress, err := pub.Evidence.Step(ctx, now, evidenceKind, markerKey, github.Scope{
 		Repeat: true,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
-			// Deliberate duplication: decisions.post, filing.lookupComments, scope.postStrayNotice
-			// and github.MarkedComments also look up App-authored comment markers.
-			// Share the lookup across conversation types in #745.
-			app, err := r.repo.AppAccountID(ctx)
-			if err != nil {
-				return nil, err
-			}
-			comments, err := r.repo.PRComments(ctx, pr)
-			if err != nil {
-				return nil, err
-			}
-			return github.KeyedComments(github.AppComments(comments, app), issues.ToolPrefix, evidenceKind), nil
+			return github.MarkedPRComments(ctx, r.repo, pr, issues.ToolPrefix, evidenceKind)
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// An unresolved intent looks up the App-authored marker before creating again.

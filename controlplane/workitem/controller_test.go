@@ -461,8 +461,36 @@ func (g *fakeRepository) CloseIssue(context.Context, int) error {
 	return g.closeError
 }
 
+func (g *fakeRepository) ClosePullRequest(_ context.Context, number int) error {
+	for i := range g.prs {
+		if g.prs[i].Number == number && g.prs[i].State == "OPEN" {
+			g.prs[i].State = "CLOSED"
+			return nil
+		}
+	}
+	return errors.New("unexpected pull request close")
+}
+
+func (g *fakeRepository) OpenPullRequestsBasedOn(_ context.Context, branch string) ([]int, error) {
+	var stack []int
+	for _, pr := range g.prs {
+		if isOpenPullRequest(pr) && pr.BaseRef == branch {
+			stack = append(stack, pr.Number)
+		}
+	}
+	return stack, nil
+}
+
+func (g *fakeRepository) RemoveBlockedBy(context.Context, int, int) error {
+	return errors.New("unexpected dependency unlink")
+}
+
 func (g *fakeRepository) BranchHead(context.Context, string) (string, error) {
 	return g.branch, nil
+}
+
+func (g *fakeRepository) DeleteBranchAtHead(ctx context.Context, branch, head string) error {
+	return g.UpdateBranch(ctx, branch, head, "")
 }
 
 func (g *fakeRepository) UpdateBranch(_ context.Context, branch, before, after string) error {

@@ -25,23 +25,7 @@ func (r reconciler) ensureBlockedBy(ctx context.Context, issue, cause int, name 
 	if linked, err := readLink(); err != nil || linked {
 		return linked, "", err
 	}
-	cycle, err := issues.ClosesCycle(issue, cause, func(number int) ([]int, error) {
-		item, err := r.issues.RefreshIssue(ctx, number)
-		if errors.Is(err, github.ErrNotFound) || err == nil && item.State == "CLOSED" {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		var blockers []int
-		for _, ref := range item.BlockedBy {
-			if !strings.EqualFold(ref.Repository, repository) {
-				return nil, errExternalBlocker
-			}
-			blockers = append(blockers, ref.Number)
-		}
-		return blockers, nil
-	})
+	cycle, err := r.dependencyClosesCycle(ctx, issue, cause)
 	switch {
 	case cycle:
 		return false, "Linking " + name + " would create a dependency cycle.", nil
@@ -53,6 +37,7 @@ func (r reconciler) ensureBlockedBy(ctx context.Context, issue, cause int, name 
 	writeErr := r.repo.AddBlockedBy(ctx, issue, cause)
 	refused := githubWriteRefused(writeErr)
 	if writeErr != nil && !refused {
+		// The next pass starts with a live read before it can add the link again.
 		return false, "", writeErr
 	}
 	linked, err := readLink()
@@ -67,6 +52,31 @@ func (r reconciler) ensureBlockedBy(ctx context.Context, issue, cause int, name 
 		return false, "GitHub refused the dependency on " + name + ".", nil
 	}
 	return false, "", nil
+}
+
+func (r reconciler) dependencyClosesCycle(ctx context.Context, issue, cause int) (bool, error) {
+	return issues.ClosesCycle(issue, cause, func(number int) ([]int, error) {
+		return r.dependencyBlockers(ctx, number)
+	})
+}
+
+func (r reconciler) dependencyBlockers(ctx context.Context, number int) ([]int, error) {
+	item, err := r.issues.RefreshIssue(ctx, number)
+	if errors.Is(err, github.ErrNotFound) || err == nil && item.State == "CLOSED" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	repository := r.store.Identity().Repository
+	var blockers []int
+	for _, ref := range item.BlockedBy {
+		if !strings.EqualFold(ref.Repository, repository) {
+			return nil, errExternalBlocker
+		}
+		blockers = append(blockers, ref.Number)
+	}
+	return blockers, nil
 }
 
 // A definitive HTTP refusal needs an operator to resolve it. Rate limits,

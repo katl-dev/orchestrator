@@ -42,9 +42,11 @@ type Comment struct {
 type Material struct {
 	Admitted    bool
 	Title, Body Text
-	Comments    []Comment
-	Withheld    int
-	AppTexts    int
+	// Issue field revisions come from the same read as the admitted text.
+	TitleWrittenAt, BodyWrittenAt time.Time
+	Comments                      []Comment
+	Withheld                      int
+	AppTexts                      int
 }
 
 // Admitter applies the admission rule to what GitHub holds.
@@ -226,7 +228,9 @@ func (a *Admitter) IssueMaterial(ctx context.Context, n int, readyLabel string) 
 	if err != nil {
 		return Material{}, err
 	}
-	m := Material{Admitted: true, Title: Text{issue.Title}, Body: Text{issue.Body}}
+	_, titleAt := lastWriter(issue.Author, issue.CreatedAt, issue.TitleEdit)
+	_, bodyAt := lastWriter(issue.Author, issue.CreatedAt, issue.BodyEdit)
+	m := Material{Admitted: true, Title: Text{issue.Title}, Body: Text{issue.Body}, TitleWrittenAt: titleAt, BodyWrittenAt: bodyAt}
 	admitComments(&m, comments, t)
 	return m, nil
 }

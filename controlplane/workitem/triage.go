@@ -11,12 +11,18 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
+
+func triageSourceRevision(issue admission.Material) string {
+	return evidenceDigest(fmt.Sprintf("%q\n%q\n%s\n%s", issue.Title.String(), issue.Body.String(),
+		issue.TitleWrittenAt.UTC().Format(time.RFC3339Nano), issue.BodyWrittenAt.UTC().Format(time.RFC3339Nano)))
+}
 
 type typedNeed struct {
 	Kind      string      `json:"kind"`
@@ -222,13 +228,25 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 	}
 	if stop.phase == ToTriage || stop.phase == ToPlan {
 		for _, a := range f.Attempts {
-			if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Role != triager || a.Generation <= generation || a.EnvironmentError != "" {
+			if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Role != triager || a.Generation <= generation ||
+				a.EnvironmentError != "" || a.Triage != nil && a.Triage.Stop != stop.cause() {
 				continue
 			}
 			stop.phase = ToTriage
+			for _, decision := range f.triageDecisions {
+				if decision.Generation != a.Generation {
+					continue
+				}
+				if decision.Input != nil && decision.Input.Stop != stop.cause() {
+					break
+				}
+				if decision.Progress.Completed || decision.Progress.Superseded {
+					return workStop{}
+				}
+				return stop
+			}
 			// A recorded decision keeps the item in triage until it is carried out.
-			if (a.State == measures.StateExpired || a.State == measures.StateSettled) &&
-				!slices.ContainsFunc(f.triageDecisions, func(d triageDecision) bool { return d.Generation == a.Generation }) {
+			if a.State == measures.StateExpired || a.State == measures.StateSettled {
 				stop.phase = WaitMaintainer
 			}
 			return stop
@@ -368,7 +386,7 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 	if oversized {
 		stop.holdReason = oversizedTriageReason
 	}
-	if oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer {
+	if pendingTriage(f.triageDecisions) == nil && (oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer) {
 		polledCause = stop.cause()
 		polled(r.decisions.Hold(ctx, stop.holdRequest(issue)))
 	}
