@@ -295,7 +295,7 @@ func TestReviewReusesCheckForNewRoundOnSameHead(t *testing.T) {
 	f.endReview(risky, noReviewFindings)
 	f.reviewPass()
 	f.reviewPass()
-	if !slices.Equal(f.repo.reviewCheckIDs, []int64{0, 1}) ||
+	if !slices.Equal(f.repo.reviewCheckIDs, []int64{1, 1}) ||
 		!strings.Contains(f.repo.reviewChecks[1].Summary, f.repo.ReviewHTMLURL(42, 2)) {
 		t.Fatalf("check inputs = %v and %+v", f.repo.reviewCheckIDs, f.repo.reviewChecks)
 	}

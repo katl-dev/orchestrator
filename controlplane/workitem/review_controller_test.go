@@ -24,7 +24,7 @@ func setupReview(t *testing.T, config ...string) *reviewFixture {
 	t.Helper()
 	agents := fixtureAgents(false)
 	agents.Families = map[string]string{"plan-model": "first", "write-model": "first", "fallback-model": "second", "debug-model": "author"}
-	for _, role := range []string{reviewer, riskyReviewer, checker} {
+	for _, role := range []string{reviewer, riskyReviewer, checker, rechecker} {
 		agents.Roles[role] = agents.Roles[planner]
 	}
 	f := setupWithAgents(t, agents, config...)
@@ -294,7 +294,7 @@ func TestReviewRechecksEarlierHeadAdmission(t *testing.T) {
 	}
 }
 
-func (f *reviewFixture) moveReviewHead(role, head string) {
+func (f *reviewFixture) moveReviewHead(role, head string, turns ...controlplane.TurnGrant) {
 	f.t.Helper()
 	ctx := f.t.Context()
 	old := f.repo.prs[0].HeadOID
@@ -304,7 +304,7 @@ func (f *reviewFixture) moveReviewHead(role, head string) {
 	}
 	switch role {
 	case controlplane.RebaseRole:
-		grant.Inputs = controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: defaultHead}}
+		grant.Inputs = controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: defaultHead, Turns: turns}}
 	case debugger:
 		grant.Profile = "fixture/debug/high"
 	default:
@@ -313,6 +313,13 @@ func (f *reviewFixture) moveReviewHead(role, head string) {
 	a, err := f.store.GrantAttempt(ctx, grant)
 	if err != nil {
 		f.t.Fatal(err)
+	}
+	for _, turn := range turns {
+		if err := f.leases.RecordTurnUsage(ctx, grant.Runner, a.ID, a.Generation, controlplane.TurnUsage{
+			Role: turn.Role, Usage: controlplane.UsageSnapshot{Sequence: 1}, Final: true,
+		}); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 	push := controlplane.Push{AttemptID: a.ID, Number: 1, Commit: head, Replaces: old, Kind: controlplane.PushPassing, Environment: "shell"}
 	if _, move, err := f.store.RecordPush(ctx, push); err != nil || !move {

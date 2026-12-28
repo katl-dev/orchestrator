@@ -43,6 +43,7 @@ type Review struct {
 	Capped       []int                `json:"capped,omitempty"`
 	Post         github.ReviewRecord  `json:"post"`
 	Concluded    bool                 `json:"concluded,omitempty"`
+	CarriedFrom  int64                `json:"carried_from,omitempty"` // Generation of the direct review.
 }
 
 type triageDecision struct {
@@ -364,7 +365,7 @@ func recordItemResult(ctx context.Context, store *controlplane.Store, issue int,
 	return err
 }
 
-// RecordReview records one Review per reviewer generation and wakes its item.
+// RecordReview records one Review per attempt generation and wakes its item.
 func RecordReview(ctx context.Context, store *controlplane.Store, issue int, result Review) error {
 	item := controlplane.IssueKey(issue)
 	key := reviewKey(item, result.Generation)
