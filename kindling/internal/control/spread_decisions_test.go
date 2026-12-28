@@ -638,6 +638,55 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 	}
 }
 
+// Reject refusing a correction solely because the measured path list does
+// not fit beside its cited evidence and acceptance criterion.
+func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
+	h := &scriptedReviewer{}
+	f, _, before := spreadFixture(t, h, false, 1000)
+	after := map[string]string{}
+	for _, path := range []string{"a.go", "b.go", "c.go", "d.go"} {
+		after[path] = strings.Replace(before[path], "resolveOld", "resolveNew", 1)
+	}
+	const wideFiles = 110
+	line := fmt.Sprintf("var role = registerLegacy(%q)", strings.Repeat("x", 3000))
+	for i := range wideFiles {
+		path := fmt.Sprintf("roles/registration_%016d.go", i)
+		before[path] = "package fixture\n\n" + line + "\n"
+		after[path] = strings.Replace(before[path], "registerLegacy", "registerCurrent", 1)
+	}
+	f.repo.commit("main", before, "add legacy role registrations")
+	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, "main")
+	head := f.repo.commit(decisionBranch, after, "switch role registrations and resolvers")
+	recordSpreadHead(f, implemented(head, 0))
+	o := spreadObserve(t, f)
+	candidates := o.spreadHead.Candidates
+	if len(candidates) != 2 || len(candidates[0].Paths) != wideFiles || len(strings.Join(candidates[0].Paths, ", ")) <= field.ProseCap {
+		t.Fatal("expected two candidates and a measured path list larger than the draft body cap")
+	}
+	wide := candidates[0]
+	answer := spreadIssue(wide)
+	d, err := spreadDraft(answer, candidates, o.pr.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer, answerSpread(candidates[1], "leave")})
+	squashSpreadHead(t, f)
+	created := f.created()
+	if len(created) != 1 || !strings.Contains(created[0].Body, d.Body) {
+		t.Fatalf("expected the judged correction to file once, got %d issues", len(created))
+	}
+	body := created[0].Body
+	for _, site := range wide.Sites[:2] {
+		if !strings.Contains(body, fmt.Sprintf("%s:%d:", quoteSpread(site.Path), site.NewLine)) {
+			t.Errorf("filed correction lost cited site %s", site.Path)
+		}
+	}
+	if !strings.Contains(body, "Affected paths: "+wide.Paths[0]) || !strings.Contains(body, "more paths omitted)") ||
+		!strings.Contains(body, doneWhenHeading+" "+answer.Correction.Acceptance) {
+		t.Fatal("filed correction lost the path summary or acceptance criterion")
+	}
+}
+
 // The actual brief rendering shares the JSON budget. Long leading evidence
 // must leave enough short sites for either answer beside another candidate.
 func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {

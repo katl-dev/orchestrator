@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -339,19 +340,22 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 			}
 		}
 	}
-	paths := spreadPaths(a, candidates)
-	return renderSpreadDraft(a, spreadKey(a, pr), fmt.Sprintf("%s:%s\nAffected paths: %s", heading, evidence.String(), strings.Join(paths, ", ")))
+	return renderSpreadDraft(a, spreadKey(a, pr), heading+":"+evidence.String(), spreadPaths(a, candidates)...)
 }
 
-func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string) (draft, error) {
+func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...string) (draft, error) {
 	c := a.Correction
-	body := fmt.Sprintf("%s\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
-		evidence, a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
+	details := fmt.Sprintf("\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
+		a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
 	if c.PlanningReason != "" {
-		body += "\n\nPlanning: " + c.PlanningReason
+		details += "\n\nPlanning: " + c.PlanningReason
 	}
-	prefix := field.Neutralise(body) + "\n\n"
-	body = prefix + doneWhenHeading + " " + field.Neutralise(c.Acceptance)
+	evidence = field.Neutralise(evidence)
+	details = field.Neutralise(details) + "\n\n"
+	acceptance := doneWhenHeading + " " + field.Neutralise(c.Acceptance)
+	room := field.ProseCap - utf8.RuneCountInString(evidence+details+acceptance)
+	prefix := evidence + spreadDraftPathLine(paths, room) + details
+	body := prefix + acceptance
 	sectionPrefix, _, ok := issues.SectionWithPrefix(body, doneWhenName)
 	title := field.Neutralise(c.Title)
 	_, titleErr := field.NewLine(title, field.LineCap)
@@ -359,10 +363,48 @@ func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string) (draft, error
 	if len(body) > maxDraftBody || titleErr != nil || bodyErr != nil || !ok || sectionPrefix != prefix {
 		return draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
 	}
+	kindlingChange := mentionsKindling(title, body) || slices.ContainsFunc(paths, func(path string) bool {
+		return mentionsKindling("", path)
+	})
 	return draft{
 		Key: key, Title: title, Body: body, Kind: c.Kind,
-		KindlingChange: mentionsKindling(c.Title, body), NoPlan: c.Planning == "direct",
+		KindlingChange: kindlingChange, NoPlan: c.Planning == "direct",
 	}, nil
+}
+
+// The path list is supplemental to the cited sites and uses only the space
+// left after the evidence and correction. Keep whole paths and mark omissions.
+func spreadDraftPathLine(paths []string, room int) string {
+	const label, separator = "\nAffected paths: ", ", "
+	if len(paths) == 0 || room <= len(label) {
+		return ""
+	}
+	line := label + field.Neutralise(strings.Join(paths, separator))
+	if utf8.RuneCountInString(line) <= room {
+		return line
+	}
+	remaining := room - len(label) - len(fmt.Sprintf(" (%d more paths omitted)", len(paths)))
+	var kept []string
+	for _, path := range paths {
+		path = field.Neutralise(path)
+		cost := utf8.RuneCountInString(path)
+		if len(kept) > 0 {
+			cost += len(separator)
+		}
+		if cost > remaining {
+			break
+		}
+		kept = append(kept, path)
+		remaining -= cost
+	}
+	if len(kept) > 0 {
+		return fmt.Sprintf("%s%s (%d more paths omitted)", label, strings.Join(kept, separator), len(paths)-len(kept))
+	}
+	line = fmt.Sprintf("%s%d paths omitted", label, len(paths))
+	if len(line) <= room {
+		return line
+	}
+	return ""
 }
 
 func writeSpreadAnswers(b *strings.Builder, a Attempt) {
