@@ -264,8 +264,9 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 }
 
 // screenResultFiles screens a validated document before collecting its files.
-// A validation problem is eligible for repair. Other failures return a failed
-// result ready to save, with no files to record.
+// A validation problem is eligible for repair. An unreadable file uses the
+// attempt's normal end outcome, which is stopped for an adopted delivery.
+// A credential match or a failed credential scan returns a failed result.
 func (r *Runner) screenResultFiles(a *attempt, template *roles.Template, result *apiv1.AttemptResult) (*apiv1.AttemptResult, map[string][]byte, *roles.Invalid) {
 	result, valid := r.screenResult(a, result)
 	if !valid {
@@ -277,7 +278,11 @@ func (r *Runner) screenResultFiles(a *attempt, template *roles.Template, result 
 		if errors.As(err, &invalid) {
 			return result, nil, invalid
 		}
-		return deliveryResult(result, measures.OutcomeFailed, ""), nil, nil
+		result = deliveryResult(result, measures.OutcomeFailed, "")
+		if errors.Is(err, errResultFileRead) {
+			result, _ = r.screenEndedResult(a, result)
+		}
+		return result, nil, nil
 	}
 	return result, files, nil
 }
@@ -306,7 +311,7 @@ func (r *Runner) collectFiles(a *attempt, template *roles.Template, body []byte)
 		}
 		if err != nil {
 			slog.Warn("could not read a regular result file", "attempt", id, "file", entry.File)
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errResultFileRead, err)
 		}
 		files[entry.File] = data
 	}
@@ -363,7 +368,10 @@ func readResultFile(path string, maxChars int) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(file, int64(utf8.UTFMax*maxChars)+1))
 }
 
-var errNotRegular = errors.New("not a regular file")
+var (
+	errNotRegular     = errors.New("not a regular file")
+	errResultFileRead = errors.New("could not read a result file")
+)
 
 func readRegularFileLimit(path string, limit int) ([]byte, error) {
 	file, err := openRegularFile(path)

@@ -624,6 +624,7 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 		matches     int64
 		clean       bool
 		repair      bool
+		nonRoot     bool
 	}{
 		{
 			name: "character cap and undeclared file", body: washupDone, file: &atCap, outcome: measures.OutcomeDone,
@@ -633,6 +634,12 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 		},
 		{name: "above character cap", body: washupDone, file: new(atCap + "🌿"), outcome: measures.OutcomeFailed, repair: true},
 		{name: "missing required file", body: washupDone, outcome: measures.OutcomeFailed, repair: true},
+		{
+			name: "unreadable file", body: washupDone, outcome: measures.OutcomeFailed, nonRoot: true,
+			makeFiles: func(out string) error {
+				return os.WriteFile(filepath.Join(out, washupFile), []byte("report"), 0)
+			},
+		},
 		{
 			name: "invalid UTF-8", body: washupDone, outcome: measures.OutcomeFailed, repair: true,
 			makeFiles: func(out string) error {
@@ -668,6 +675,9 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 		{name: "oversized file scan error", body: washupDone, file: new(atCap + "🌿"), breakSignIn: true, outcome: measures.OutcomeFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.nonRoot && os.Geteuid() == 0 {
+				t.Skip("root can read files with mode 000")
+			}
 			sys := startLeaseSystem(t)
 			client := &holdRoundFiles{APIClient: sys.client}
 			script := withFileRepairSession(fileResultScript(t, tc.body, washupFile, tc.file))

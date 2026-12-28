@@ -2099,8 +2099,67 @@ func TestAdoptedDeliveryRetainsRefusalWithStoppedOutcome(t *testing.T) {
 // a credential from an otherwise valid delivery result.
 func TestAdoptedDeliveryPreservesCredentialFailure(t *testing.T) {
 	script := workerScript(deliveryBody+" "+signInFixtureValue, passingCheck, true, "", 7)
-	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script).WithSignIn(signInFixturePath),
+	result := adoptInterruptedDelivery(t, buildHarnessExecutable(t), "implementer", script, nil)
+	if result.GetOutcome() != "failed" || len(result.GetBody()) != 0 || result.GetUsageFinal() {
+		t.Fatalf("adopted result has outcome %q, %d body bytes and final usage %t",
+			result.GetOutcome(), len(result.GetBody()), result.GetUsageFinal())
+	}
+}
+
+func TestAdoptedDebuggerFileErrors(t *testing.T) {
+	const name = "hand-back.md"
+	handBack := rolestest.Debugger(map[string]any{
+		"status": "handed_back", "commit": nil, "cause": nil, "ruled_out": nil,
+	})
+	stopped := rolestest.Debugger(map[string]any{
+		"status": "stopped", "commit": nil, "cause": nil, "ruled_out": nil,
+		"need": map[string]any{
+			"kind": "environment", "missing": "Test command", "commands": []string{"test"},
+			"blocks": nil, "why": nil, "issue": nil, "tried": nil, "state": nil,
+			"concluded": nil, "suggest": nil, "category": nil, "steps": nil,
+		},
+	})
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name       string
+		body       string
+		note       string
+		unreadable bool
+		outcome    string
+		wantBody   string
+	}{
+		{"unreadable hand-back", handBack, "The next step is to reproduce the missing value.", true, "stopped", handBack},
+		{"unreadable file with environment request", stopped, "Unused note.", true, "stopped", ""},
+		{"sign-in in hand-back", handBack, signInFixtureValue, false, "failed", handBack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var beforeAdopt func(string)
+			if tc.unreadable {
+				if os.Geteuid() == 0 {
+					t.Skip("root can read files with mode 000")
+				}
+				beforeAdopt = func(out string) {
+					if err := os.Chmod(filepath.Join(out, name), 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			script := fileResultScript(t, tc.body, name, &tc.note)
+			result := adoptInterruptedDelivery(t, bin, "debugger", script, beforeAdopt)
+			if result.GetOutcome() != tc.outcome || result.GetNeed() != "" ||
+				string(result.GetBody()) != tc.wantBody || result.GetUsageFinal() {
+				t.Fatalf("adopted result has outcome %q, need %q, body matches %t and final usage %t",
+					result.GetOutcome(), result.GetNeed(), string(result.GetBody()) == tc.wantBody, result.GetUsageFinal())
+			}
+		})
+	}
+}
+
+func adoptInterruptedDelivery(t *testing.T, bin, role string, script []byte, beforeAdopt func(string)) *apiv1.AttemptResult {
+	t.Helper()
+	f := startDelivery(t, fake.New(bin, script).WithSignIn(signInFixturePath),
 		1, checkEditedFile, "", deliveryTestOptions{
+			role: role,
 			configureRunner: func(r *Runner) {
 				writeSignInFixture(t, r.cfg.Root, signInFixtureValue)
 				// The completed stream survives a failure to save the ended row.
@@ -2121,15 +2180,14 @@ func TestAdoptedDeliveryPreservesCredentialFailure(t *testing.T) {
 	if _, err := f.p.r.db.Exec("DROP TRIGGER interrupt_ending"); err != nil {
 		t.Fatal(err)
 	}
+	if beforeAdopt != nil {
+		beforeAdopt(f.p.r.layout.outDir(f.p.lease.GetWorkItem(), f.p.lease.GetAttemptId()))
+	}
 	r := testRunner(t, f.p.r.cfg)
 	if err := r.adopt(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	waitForAttempts(t, r)
 	uploadOnce(t, r)
-	result := onlyReport(t, r).GetResult()
-	if result.GetOutcome() != "failed" || len(result.GetBody()) != 0 || result.GetUsageFinal() {
-		t.Fatalf("adopted result has outcome %q, %d body bytes and final usage %t",
-			result.GetOutcome(), len(result.GetBody()), result.GetUsageFinal())
-	}
+	return onlyReport(t, r).GetResult()
 }
