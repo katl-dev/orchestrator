@@ -1235,26 +1235,49 @@ func TestCeilingSplitLostWrites(t *testing.T) {
 	}
 }
 
-// The recorded target cannot be replaced by a new head or a third issue scope
-// even when the triager's original decision was valid.
+// A refused split leaves the target intact and publishes both the decision
+// and the specific refusal in the visible hold statement.
 func TestCeilingSplitRefusesChangedTarget(t *testing.T) {
-	for _, change := range []string{"head", "scope"} {
-		t.Run(change, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, refusal string
+	}{
+		{"head", "The pull request or its head changed after triage."},
+		{"scope", "The source scope changed after ceiling triage."},
+		{"stacked PR", "Open PR #71 still uses the issue's branch as its base. Restack it before continuing."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f, _ := ceilingSplitFixture(t, true)
-			if change == "head" {
+			switch tc.name {
+			case "head":
 				f.repo.commit(branchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
 				f.repo.run(f.repo.origin, "checkout", "-q", "main")
-			} else {
+			case "scope":
 				f.edit(func(st *ghState) {
 					st.Issue.Body = formBody("Third version.", "A different outcome.")
+				})
+			case "stacked PR":
+				f.edit(func(st *ghState) {
+					p := github.PR{Number: 71, State: "open"}
+					p.Base.Ref = branchName(7)
+					st.OtherPRs = []github.PR{p}
 				})
 			}
 			f.replanStep(actUnblock)
 			f.restartReplan()
 			f.replanStep(actEscalate)
 			assertHeld(t, f)
+			statements := f.statements()
+			if len(statements) != 1 {
+				t.Fatalf("got %d hold statements, want 1", len(statements))
+			}
+			visible, _, _ := strings.Cut(statements[0], "<details><summary>Evidence</summary>")
+			for _, want := range []string{"The restricted triage is spent. split: " + replanReason, "Kindling could not carry it out: " + tc.refusal} {
+				if !strings.Contains(visible, want) {
+					t.Errorf("hold statement is missing %q before evidence:\n%s", want, visible)
+				}
+			}
 			if len(f.created()) != 0 || f.state().PR.State != "open" || !branchPushed(f) {
-				t.Fatalf("changed target was disposed: %v", f.state().Writes)
+				t.Fatalf("refused split changed work: %v", f.state().Writes)
 			}
 		})
 	}
