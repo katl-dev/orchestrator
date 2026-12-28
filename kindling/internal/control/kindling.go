@@ -58,8 +58,9 @@ type Kindling struct {
 
 	queue *queue
 
-	stepMu sync.Mutex    // serializes reconcile steps, acquired before placementMu or mu
-	merges atomic.Uint64 // direct merge calls completed, including errors
+	stepMu           sync.Mutex    // serializes reconcile steps, acquired before placementMu or mu
+	merges           atomic.Uint64 // direct merge calls completed, including errors
+	dependencyWrites atomic.Uint64 // dependency link calls completed, including errors
 
 	jobs      sync.WaitGroup // jobs in flight, awaited before Run returns
 	drainOnce sync.Once

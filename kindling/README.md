@@ -167,6 +167,7 @@ Each poll lists the open issues, and reconciles a ready issue only when it has a
 
 Kindling observes up to four queued issues at once and takes their steps one at a time.
 When another direct merge may have moved the default branch during a pass, kindling queues a fresh pass before merging that pull request.
+When Kindling records a dependency link during another issue's pass, it observes that issue again before taking its next step.
 
 `status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. Until then, issues it has not yet looked at go ahead of those it has, so work that keeps returning to the queue cannot hold up the first sync. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 

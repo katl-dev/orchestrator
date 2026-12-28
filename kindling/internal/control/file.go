@@ -1168,7 +1168,9 @@ func (s *Kindling) addLinks(ctx context.Context, links []link, prior map[int64][
 	}
 	for _, l := range pending {
 		// checkLink observes any write from an earlier pass.
-		if err := s.gh.AddBlockedBy(ctx, l.waiting.Number, l.blocker.ID); err != nil {
+		err := s.gh.AddBlockedBy(ctx, l.waiting.Number, l.blocker.ID)
+		s.dependencyWrites.Add(1) // The link may have landed even if the response was lost.
+		if err != nil {
 			if !github.IsRefused(err) {
 				return err
 			}
