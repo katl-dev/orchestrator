@@ -356,11 +356,15 @@ func (s *Kindling) resync(ctx context.Context) {
 	ready := map[int]bool{}
 	subIssuesOf := map[int][]github.Issue{} // read once per resync
 	started := maps.Clone(withPR)
+	capCandidates := map[int]int{}
 	for _, i := range chosen {
 		n := i.Number
 		doc, err := s.store.load(n)
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
+		}
+		if pr := openPR[n]; pr != nil && !held(i, pr) && !doc.Ledger.raised() {
+			capCandidates[n] = pr.Number
 		}
 		if doc.Suspended != nil {
 			started[n] = true
@@ -421,6 +425,18 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.recordStalls(report)
 	}
 	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] })
+	// Count listed pull requests before queuing any issue, so a fresh task
+	// sees the cap even if its pass finishes first. The pull request's pass
+	// corrects the count, and an entry it already recorded takes precedence.
+	for n, pr := range capCandidates {
+		if _, known := s.lane[n]; known {
+			continue
+		}
+		if s.lane == nil {
+			s.lane = map[int]laneEntry{}
+		}
+		s.lane[n] = laneEntry{pr: pr, owned: true}
+	}
 	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
