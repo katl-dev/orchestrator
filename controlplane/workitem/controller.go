@@ -84,6 +84,7 @@ type repository interface {
 
 type draftFiler interface {
 	File(context.Context, filing.Batch) (filing.Result, time.Duration, error)
+	Workflows(context.Context, int) (filing.IssueWorkflows, error)
 }
 
 type reconciler struct {
@@ -177,6 +178,16 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	facts, err := r.observe(ctx, key, item, cfg, false)
 	if err != nil {
 		return 0, err
+	}
+	if !item.WorkflowSeeded && r.filer != nil && !facts.IssueClosed {
+		workflows, err := r.filer.Workflows(ctx, item.Issue)
+		if err != nil {
+			return 0, err
+		}
+		item.seedWorkflow(workflows.Original)
+		if err := r.saveItemProgress(ctx, key, &row, item); err != nil {
+			return 0, err
+		}
 	}
 	item.HeadRisk = facts.headRisk
 	labelErr = r.writePriorityLabels(ctx, facts)
@@ -721,14 +732,20 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 			if attempt.JourneyRequestGeneration != 0 {
 				err = r.settleJourneySpec(ctx, key, f.PR, attempt)
 			} else {
-				var plan Plan
-				plan, err = r.readPlan(ctx, attempt)
-				if err == nil {
-					err = RecordPlan(ctx, r.store, issue, plan)
-				}
+				err = recordPlan(ctx, r.store, issue, attempt.Generation, func(item *itemRecord) (Plan, error) {
+					plan, err := r.readPlan(ctx, attempt)
+					if err != nil {
+						return Plan{}, err
+					}
+					return plan, r.checkWorkflowAnswer(ctx, item, f, attempt)
+				})
 			}
 		case implementer, debugger:
-			ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
+			if workflowDiscovery(attempt) {
+				err = r.recordWorkflowAnswer(ctx, issue, f, attempt)
+			} else {
+				ready, after, err = r.publishDelivery(ctx, key, issue, attempt)
+			}
 		case investigator:
 			// Grooming reads the kept result, so validate it under the
 			// grant's snapshot even when no push published a report.
@@ -818,8 +835,9 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 		return Plan{}, err
 	}
 	var result struct {
-		Status string     `json:"status"`
-		Risk   []PlanRisk `json:"risk"`
+		Status   string                  `json:"status"`
+		Risk     []PlanRisk              `json:"risk"`
+		Workflow *roles.OperatorWorkflow `json:"workflow"`
 		roles.JourneyResult
 	}
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
@@ -830,15 +848,26 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 	}
 	// The planner runs before a pull request exists. Head names the PR head
 	// a plan covers, so the default branch checkout does not belong here.
-	return Plan{Generation: attempt.Generation, Attempt: attempt.ID, Text: string(files["plan.md"]), Risk: result.Risk, Journey: result.Journey}, nil
+	return Plan{
+		Generation: attempt.Generation, Attempt: attempt.ID, Text: string(files["plan.md"]),
+		Risk: result.Risk, Journey: result.Journey, Workflow: result.Workflow, WorkflowBase: attempt.StartHead,
+	}, nil
 }
 
-func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.AttemptRecord) (map[string][]byte, error) {
+func validateStoredResult(attempt controlplane.AttemptRecord) (*roles.Template, error) {
 	template, err := roles.Load(attempt.Role)
 	if err != nil {
 		return nil, err
 	}
 	if err := template.ValidateStored(attempt.Result); err != nil {
+		return nil, err
+	}
+	return template, nil
+}
+
+func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.AttemptRecord) (map[string][]byte, error) {
+	template, err := validateStoredResult(attempt)
+	if err != nil {
 		return nil, err
 	}
 	rounds, err := r.store.AttemptRoundFiles(ctx, attempt.ID)

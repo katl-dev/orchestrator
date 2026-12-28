@@ -25,7 +25,7 @@ func withJourney(result, spec string) string {
 	return strings.Replace(result, `"journey":null`, `"journey":`+spec, 1)
 }
 
-func (f *fixture) journeyItem() itemRecord {
+func (f *fixture) storedItem() itemRecord {
 	f.t.Helper()
 	row, err := f.store.Get(f.t.Context(), f.key)
 	if err != nil {
@@ -44,7 +44,7 @@ func (f *fixture) requireJourney(generation int64, spec string) {
 	if err := json.Unmarshal([]byte(spec), &expected); err != nil {
 		f.t.Fatal(err)
 	}
-	got := f.journeyItem().Journey
+	got := f.storedItem().Journey
 	if got == nil || got.Generation != generation || !reflect.DeepEqual(got.Spec, expected) {
 		f.t.Fatalf("journey selection = %+v, want generation %d and %+v", got, generation, expected)
 	}
@@ -87,20 +87,21 @@ func TestJourneySpecSelection(t *testing.T) {
 	}
 	reportPlan(f, controlplane.LeaseGrant{ID: replan.ID, Generation: replan.Generation}, planText)
 	f.pass()
-	if got := f.journeyItem().Journey; got != nil {
+	if got := f.storedItem().Journey; got != nil {
 		t.Fatalf("new plan retained old spec: %+v", got)
 	}
 	// A replay of a previous accepted delivery cannot undo that reset.
-	if err := recordItemResult(t.Context(), f.store, issueNumber, "stale-delivery", func(item *itemRecord) {
+	if err := recordItemResult(t.Context(), f.store, issueNumber, "stale-delivery", func(item *itemRecord) error {
 		var spec roles.JourneySpec
 		if err := json.Unmarshal([]byte(deliveredJourney), &spec); err != nil {
 			t.Fatal(err)
 		}
 		item.selectJourney(3, deliveryHead, &spec)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.journeyItem().Journey; got != nil {
+	if got := f.storedItem().Journey; got != nil {
 		t.Fatalf("stale delivery restored old spec: %+v", got)
 	}
 }
@@ -182,7 +183,7 @@ func TestJourneySpecRecoversAcceptedPlan(t *testing.T) {
 	if _, err := f.store.SettleApplied(t.Context(), grant.ID); err != nil {
 		t.Fatal(err)
 	}
-	if f.journeyItem().Journey != nil {
+	if f.storedItem().Journey != nil {
 		t.Fatal("fixture already has a selected journey")
 	}
 	restartPlanController(f)
@@ -250,14 +251,14 @@ func TestJourneySpecRecoversAcceptedDeliveries(t *testing.T) {
 			f.pass()
 			f.phase(Done)
 			if replan {
-				if f.journeyItem().Journey != nil {
+				if f.storedItem().Journey != nil {
 					t.Fatal("recovered a superseded spec")
 				}
 				f.grant(planner, 7)
 				return
 			}
 			f.requireJourney(2, deliveredJourney)
-			item := f.journeyItem()
+			item := f.storedItem()
 			if item.Journey.SourceHead != deliveryHead || item.JourneyRequest != nil {
 				t.Fatalf("recovered selection = %+v, request = %+v", item.Journey, item.JourneyRequest)
 			}
@@ -449,7 +450,7 @@ func TestJourneySpecRequest(t *testing.T) {
 			reportJourney(f, grant)
 			f.pass()
 			f.requireJourney(1, deliveredJourney)
-			if item := f.journeyItem(); item.Journey.SourceHead != deliveryHead || item.JourneyRequest != nil {
+			if item := f.storedItem(); item.Journey.SourceHead != deliveryHead || item.JourneyRequest != nil {
 				t.Fatalf("completed spec request lacks its source head or remains pending: %+v", item)
 			}
 			restartPlanController(f)
@@ -457,7 +458,7 @@ func TestJourneySpecRequest(t *testing.T) {
 			f.phase(Done)
 			f.noGrant()
 			f.requireAttempts(1)
-			if item := f.journeyItem(); len(item.Plans) != 0 || len(f.repo.comments) != 0 || len(f.repo.writes) != 0 {
+			if item := f.storedItem(); len(item.Plans) != 0 || len(f.repo.comments) != 0 || len(f.repo.writes) != 0 {
 				t.Fatalf("spec request changed delivery: %+v, %v", item.Plans, f.repo.writes)
 			}
 		})
@@ -489,7 +490,7 @@ func TestJourneySpecRequestRejectsOtherResults(t *testing.T) {
 				f.sync(reportStop(t, grant, "design", ""))
 			}
 			f.pass()
-			if item := f.journeyItem(); item.Journey != nil || len(item.Plans) != 0 {
+			if item := f.storedItem(); item.Journey != nil || len(item.Plans) != 0 {
 				t.Fatalf("invalid result supplied plan or spec: %+v", item)
 			}
 			if name != "fenced" {
@@ -525,10 +526,10 @@ func TestJourneySpecRequestPreservesDelivery(t *testing.T) {
 	f.pass()
 	f.markedHead(false)
 	f.pass()
-	before := f.journeyItem().Plans
+	before := f.storedItem().Plans
 	grant := f.grant(planner, 2)
 	f.pass()
-	item := f.journeyItem()
+	item := f.storedItem()
 	cfg, _, _ := f.store.Target()
 	facts, err := f.observe(t.Context(), f.key, item, cfg, false)
 	if err != nil {
@@ -543,7 +544,7 @@ func TestJourneySpecRequestPreservesDelivery(t *testing.T) {
 	f.pass()
 	f.deliveryState(grant.ID, measures.StateSettled, measures.OutcomeDone)
 	f.requireJourney(2, deliveredJourney)
-	if got := f.journeyItem().Plans; !reflect.DeepEqual(got, before) {
+	if got := f.storedItem().Plans; !reflect.DeepEqual(got, before) {
 		t.Fatalf("spec-only planner changed plan or risk: %+v -> %+v", before, got)
 	}
 }
@@ -587,7 +588,7 @@ func TestJourneySpecRequestMaintainerStop(t *testing.T) {
 	}
 	f.requireStopHold(gh, stopMissing, "Grant the fixture access.")
 	f.requireAttempts(1)
-	if f.journeyItem().Journey != nil {
+	if f.storedItem().Journey != nil {
 		t.Fatal("maintainer stop supplied a journey")
 	}
 }
@@ -612,7 +613,7 @@ func TestJourneySpecRequestMaintainerStopRelease(t *testing.T) {
 			}
 			f.requireStopHold(gh, stopMissing, "Grant the fixture access.")
 
-			item := f.journeyItem()
+			item := f.storedItem()
 			cfg, _, _ := f.store.Target()
 			before := f.repo.invalidations
 			gh.labels = nil
@@ -647,7 +648,7 @@ func TestJourneySpecRequestRequiresMark(t *testing.T) {
 	f.repo.prs[0].Labels = nil
 	f.pass()
 	f.noGrant()
-	if f.journeyItem().JourneyRequest != nil {
+	if f.storedItem().JourneyRequest != nil {
 		t.Fatal("unmarked head received a spec request")
 	}
 }

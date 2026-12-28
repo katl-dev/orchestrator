@@ -17,13 +17,16 @@ import (
 )
 
 type Plan struct {
-	Generation int64              `json:"generation"`
-	Attempt    string             `json:"attempt,omitempty"`
-	Head       string             `json:"head"`
-	Text       string             `json:"text"`
-	Risk       []PlanRisk         `json:"risk"`
-	Journey    *roles.JourneySpec `json:"journey,omitempty"`
-	Post       github.KeyedCreate `json:"post"`
+	Generation       int64                   `json:"generation"`
+	Attempt          string                  `json:"attempt,omitempty"`
+	Head             string                  `json:"head"`
+	Text             string                  `json:"text"`
+	Risk             []PlanRisk              `json:"risk"`
+	Journey          *roles.JourneySpec      `json:"journey,omitempty"`
+	Post             github.KeyedCreate      `json:"post"`
+	WorkflowRevision string                  `json:"workflow_revision,omitempty"`
+	WorkflowBase     string                  `json:"workflow_base,omitempty"`
+	Workflow         *roles.OperatorWorkflow `json:"-"`
 }
 
 type PlanRisk struct {
@@ -76,6 +79,10 @@ type itemRecord struct {
 	JourneyRequired bool              `json:"journey_required,omitempty"`
 	Journey         *journeySelection `json:"journey,omitempty"`
 	JourneyRequest  *journeyRequest   `json:"journey_request,omitempty"`
+
+	WorkflowSeeded bool               `json:"workflow_seeded,omitempty"`
+	Workflows      []workflowRevision `json:"workflows,omitempty"`
+	WorkflowUse    workflowUse        `json:"workflow_use,omitzero"`
 }
 
 // journeySelection identifies the entire spec and the attempt that supplied it.
@@ -324,8 +331,22 @@ func writeMerge(ctx context.Context, store *controlplane.Store, item controlplan
 
 // RecordPlan records one plan per Planner generation.
 func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, plan Plan) error {
-	return recordItemResult(ctx, store, issue, fmt.Sprintf("plan:%d", plan.Generation), func(item *itemRecord) {
+	return recordPlan(ctx, store, issue, plan.Generation, func(*itemRecord) (Plan, error) {
+		return plan, nil
+	})
+}
+
+func recordPlan(ctx context.Context, store *controlplane.Store, issue int, generation int64, answer func(*itemRecord) (Plan, error)) error {
+	return recordItemResult(ctx, store, issue, fmt.Sprintf("plan:%d", generation), func(item *itemRecord) error {
+		plan, err := answer(item)
+		if err != nil {
+			return err
+		}
+		if plan.Workflow != nil && plan.Attempt == "" {
+			return invalidStop("workflow", "a workflow replacement requires a source attempt")
+		}
 		if plan.Generation > latestPlan(item.Plans).Generation {
+			plan.WorkflowRevision = item.acceptWorkflow(plan.Attempt, plan.Generation, plan.Generation, plan.WorkflowBase, plan.Workflow)
 			// A new plan starts a new cycle, even if it supplies no spec.
 			if item.Journey == nil || item.Journey.Generation < plan.Generation {
 				item.Journey = nil
@@ -334,26 +355,35 @@ func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, plan 
 		}
 		item.Plans = append(item.Plans, plan)
 		item.selectJourney(plan.Generation, plan.Head, plan.Journey)
+		return nil
 	})
 }
 
 func recordTriageDecision(ctx context.Context, store *controlplane.Store, issue int, decision triageDecision) error {
-	return recordItemResult(ctx, store, issue, fmt.Sprintf("triage:%d", decision.Generation), func(item *itemRecord) {
+	return recordItemResult(ctx, store, issue, fmt.Sprintf("triage:%d", decision.Generation), func(item *itemRecord) error {
 		item.TriageDecisions = append(item.TriageDecisions, decision)
+		return nil
 	})
 }
 
-func recordItemResult(ctx context.Context, store *controlplane.Store, issue int, step string, appendResult func(*itemRecord)) error {
+func recordItemResult(ctx context.Context, store *controlplane.Store, issue int, step string, apply func(*itemRecord) error) error {
 	key := controlplane.IssueKey(issue)
 	row, err := store.Get(ctx, key)
 	if err != nil {
+		return err
+	}
+	// A result committed before a crash remains accepted even if the
+	// issue, head or admission changes before attempt settlement retries.
+	if recorded, err := store.StepRecorded(ctx, key, step); err != nil || recorded {
 		return err
 	}
 	var item itemRecord
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return fmt.Errorf("read WorkItem #%d for %s: %w", issue, step, err)
 	}
-	appendResult(&item)
+	if err := apply(&item); err != nil {
+		return err
+	}
 	data, err := json.Marshal(item)
 	if err != nil {
 		return err

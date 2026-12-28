@@ -128,8 +128,9 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		return false, 0, err
 	}
 	if result.Journey != nil {
-		err = recordItemResult(ctx, r.store, issue, fmt.Sprintf("delivery-journey:%d", attempt.Generation), func(item *itemRecord) {
+		err = recordItemResult(ctx, r.store, issue, fmt.Sprintf("delivery-journey:%d", attempt.Generation), func(item *itemRecord) error {
 			item.selectJourney(attempt.Generation, commit, result.Journey)
+			return nil
 		})
 	}
 	return err == nil, 0, err
