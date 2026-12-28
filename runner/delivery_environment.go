@@ -160,9 +160,9 @@ func (r *Runner) finishReload(a *attempt, env sandbox.Env, failure *deliveryEnvi
 	if resume == nil || *resume == "" || !p.harness.Capabilities().Resume {
 		brief, resume = deliveryHandover(p.brief, job.reports)+"\n\n"+brief, nil
 	}
-	if err := r.prepareLaunch(p, brief, resume); err != nil {
+	if cause, err := r.prepareLaunch(p, brief, resume); err != nil {
 		slog.Warn("prepare delivery after shell reload", "attempt", a.lease.GetAttemptId(), "error", err)
-		return r.endWithCause(a, job.result, apitransport.CauseExecution)
+		return r.endWithCause(a, job.result, cause)
 	}
 	job.reload = environmentRequest{}
 	job.step = nextTurn

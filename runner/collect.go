@@ -163,8 +163,8 @@ func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, sessi
 		}
 		a.phase, a.usageLatest, a.readRepair = updated.phase, updated.usageLatest, updated.readRepair
 	} else {
-		if err := r.prepareReadRepairTurn(a, result, session, brief); err != nil {
-			return r.failReadRepair(a, result, err)
+		if cause, err := r.prepareReadRepairTurn(a, result, session, brief); err != nil {
+			return r.failReadRepair(a, result, cause, err)
 		}
 		a.usageLatest = snapshot
 		if err := r.saveAttempt(a); err != nil {
@@ -180,24 +180,24 @@ func freshReadRepair(role string) bool {
 	return role == "triager" || role == "diagnoser"
 }
 
-func (r *Runner) prepareReadRepair(p *prepared, repairBrief string, session *agent.Session) error {
+func (r *Runner) prepareReadRepair(p *prepared, repairBrief string, session *agent.Session) (apitransport.TerminalCause, error) {
 	if session == nil || freshReadRepair(p.role.Role) || !p.harness.Capabilities().Resume {
 		return r.prepareLaunch(p, p.brief+"\n\n"+repairBrief, nil)
 	}
 	return r.prepareLaunch(p, repairBrief, session)
 }
 
-func (r *Runner) prepareReadRepairTurn(a *attempt, result *apiv1.AttemptResult, session *agent.Session, repairBrief string) error {
-	if err := r.prepareReadRepair(a.prepared, repairBrief, session); err != nil {
-		return err
+func (r *Runner) prepareReadRepairTurn(a *attempt, result *apiv1.AttemptResult, session *agent.Session, repairBrief string) (apitransport.TerminalCause, error) {
+	if cause, err := r.prepareReadRepair(a.prepared, repairBrief, session); err != nil {
+		return cause, err
 	}
 	a.delivery = &deliveryJob{round: 2, step: nextTurn, session: session, result: result, usageFinal: result.UsageFinal}
-	return nil
+	return "", nil
 }
 
-func (r *Runner) failReadRepair(a *attempt, result *apiv1.AttemptResult, err error) error {
+func (r *Runner) failReadRepair(a *attempt, result *apiv1.AttemptResult, cause apitransport.TerminalCause, err error) error {
 	slog.Warn("prepare read-only repair turn", "attempt", a.lease.GetAttemptId(), "error", err)
-	return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
+	return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), cause)
 }
 
 func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {

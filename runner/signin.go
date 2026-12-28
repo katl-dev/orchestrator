@@ -108,7 +108,7 @@ func (r *Runner) restoreSignIn(a *attempt, profile agent.Profile, harness agent.
 		}
 		if err == nil {
 			defer func() { _ = os.RemoveAll(p.launchDir) }()
-			err = r.prepareLaunch(p, "", nil)
+			_, err = r.prepareLaunch(p, "", nil)
 		}
 		if err != nil {
 			s.err = errors.New("could not recover the sign-in declaration")

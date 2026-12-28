@@ -29,14 +29,19 @@ func init() {
 			finish: func(r *Runner, a *attempt, outcome prepareOutcome) (bool, error) {
 				if outcome.err != nil {
 					if repair := a.readRepair; repair != nil {
-						return true, r.failReadRepair(a, repair.result, outcome.err)
+						cause := outcome.cause
+						if cause == "" {
+							// Keep the classification for failures rebuilding a parked repair's setup.
+							cause = apitransport.CauseExecution
+						}
+						return true, r.failReadRepair(a, repair.result, cause, outcome.err)
 					}
 					return false, nil
 				}
 				a.prepared = outcome.step.(*prepared)
 				if repair := a.readRepair; repair != nil {
-					if err := r.prepareReadRepairTurn(a, repair.result, repair.session, repair.brief); err != nil {
-						return true, r.failReadRepair(a, repair.result, err)
+					if cause, err := r.prepareReadRepairTurn(a, repair.result, repair.session, repair.brief); err != nil {
+						return true, r.failReadRepair(a, repair.result, cause, err)
 					}
 					return true, nil
 				}

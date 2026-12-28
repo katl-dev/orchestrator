@@ -239,18 +239,18 @@ func (r *Runner) repairOrFailDelivery(a *attempt, result *apiv1.AttemptResult, s
 	if job != nil && !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
 		// Repair the result before any mechanical check or passing push.
 		// The repair is another turn of the same delivery round.
-		if err := r.prepareLaunch(a.prepared, invalid.RepairBrief(), session); err == nil {
-			job.repaired = true
-			job.result = result
-			job.step = nextTurn
-			a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
-			if err := r.saveAttempt(a); err != nil {
-				return err
-			}
-			r.enqueue(a)
-			return nil
+		if cause, err := r.prepareLaunch(a.prepared, invalid.RepairBrief(), session); err != nil {
+			return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), cause)
 		}
-		return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
+		job.repaired = true
+		job.result = result
+		job.step = nextTurn
+		a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
+		if err := r.saveAttempt(a); err != nil {
+			return err
+		}
+		r.enqueue(a)
+		return nil
 	}
 	return r.refuseResult(a, result, invalid)
 }
@@ -368,9 +368,9 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 	if resume == nil || *resume == "" || !p.harness.Capabilities().Resume {
 		brief, resume = deliveryHandover(p.brief, job.reports), nil
 	}
-	if err := r.prepareLaunch(p, brief, resume); err != nil {
+	if cause, err := r.prepareLaunch(p, brief, resume); err != nil {
 		slog.Warn("prepare delivery fix turn", "attempt", a.lease.GetAttemptId(), "error", err)
-		return r.endWithCause(a, deliveryResult(job.result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
+		return r.endWithCause(a, deliveryResult(job.result, measures.OutcomeFailed, ""), cause)
 	}
 	job.round++
 	job.repaired = false

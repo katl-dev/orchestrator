@@ -451,9 +451,10 @@ func (r *Runner) prepareResolver(ctx context.Context, lease *apiv1.Lease, a *att
 			value := agent.Session(turn.session)
 			session = &value
 		}
-		err = r.prepareReadRepair(p, turn.repair, session)
+		// A rebase lease records no terminal cause.
+		_, err = r.prepareReadRepair(p, turn.repair, session)
 	} else {
-		err = r.prepareLaunch(p, p.brief, nil)
+		_, err = r.prepareLaunch(p, p.brief, nil)
 	}
 	if err != nil {
 		return handover

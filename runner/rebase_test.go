@@ -794,6 +794,26 @@ func TestRebaseResolverHandovers(t *testing.T) {
 	}
 }
 
+// A resolver that cannot launch still hands over the original conflict.
+func TestRebaseResolverLaunchFailureHandsOverConflict(t *testing.T) {
+	f := conflictFixture(t, rebasePrepare, "exit 99")
+	r := f.repo.r
+	adapter := &failLaunchHarness{Harness: fake.New(buildHarnessExecutable(t), nil), failAt: 1}
+	useResolver(f, &resolverHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+	f.want(t)
+	id := f.grant(t, t.Context(), false)
+	waitForAttempts(t, r)
+	record := f.complete(t, id, false)
+	result := record.RebaseResult
+	if record.Outcome != measures.OutcomeDone || result == nil || result.Status != "conflict" ||
+		len(result.Conflicts) != 1 || !strings.Contains(result.Conflicts[0].Text, "<<<<<<<") {
+		t.Fatalf("rebase result = %+v, want conflict with original evidence", record)
+	}
+	if starts := r.units.(*processUnits).startCount(unitPrefix + id); starts != 0 || adapter.prepares != 1 {
+		t.Fatalf("resolver prepared %d launches and started %d, want one and zero", adapter.prepares, starts)
+	}
+}
+
 // The API must admit a screened failure even when the result started as a
 // conflict hand-over. A failed outcome with a rebase payload is a heartbeat.
 func TestRebaseResolverSignInReadFailureEndsLease(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -229,6 +230,19 @@ func TestReloadCallsNixOnlyWhenTheTreeChanges(t *testing.T) {
 	}
 }
 
+// A shell failure must keep its own cause even when it prevents a launch.
+func requireEnvironmentCause(t *testing.T, r *Runner, id string) {
+	t.Helper()
+	events, err := r.storedRunnerEvents(id, 0)
+	if err != nil || len(events) != 1 || events[0].GetKind() != apitransport.EventTerminal {
+		t.Fatalf("terminal events = %v, error = %v", events, err)
+	}
+	var report apitransport.TerminalReport
+	if err := json.Unmarshal(events[0].GetData(), &report); err != nil || report.Cause != apitransport.CauseEnvironment {
+		t.Fatalf("terminal report = %+v, error = %v, want environment cause", report, err)
+	}
+}
+
 func TestShellFailingAtDefaultBranchCommitStartsNoAttempt(t *testing.T) {
 	repo := newRepo(t, true)
 	cfg := runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t))
@@ -236,6 +250,7 @@ func TestShellFailingAtDefaultBranchCommitStartsNoAttempt(t *testing.T) {
 	r := testRunner(t, cfg)
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", repo.main)}})
 	waitForAttempts(t, r)
+	requireEnvironmentCause(t, r, "attempt")
 	uploadOnce(t, r)
 
 	result := onlyReport(t, r).GetResult()
@@ -266,6 +281,7 @@ func TestShellFailingOnTheWorkItemsBranchIsTheRoundsFailure(t *testing.T) {
 	r := testRunner(t, cfg)
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", branch)}})
 	waitForAttempts(t, r)
+	requireEnvironmentCause(t, r, "attempt")
 	uploadOnce(t, r)
 
 	result := onlyReport(t, r).GetResult()
@@ -562,8 +578,8 @@ func TestPrepareGivesTheAdapterTheHostFolderAndTheSandboxPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.prepareLaunch(p, lease.GetBrief(), nil); err != nil {
-		t.Fatal(err)
+	if cause, err := r.prepareLaunch(p, lease.GetBrief(), nil); err != nil || cause != "" {
+		t.Fatalf("prepare launch cause = %q, error = %v", cause, err)
 	}
 	if len(specs) != 1 || specs[0].LaunchPath != "/launch" || specs[0].LaunchDir != r.layout.roleDir("test", "implementer") {
 		t.Fatalf("adapter specs = %+v, want the role folder and /launch", specs)
@@ -582,8 +598,8 @@ func TestPrepareLaunchUsesTheRoleTemplate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.prepareLaunch(p, lease.GetBrief(), nil); err != nil {
-				t.Fatal(err)
+			if cause, err := r.prepareLaunch(p, lease.GetBrief(), nil); err != nil || cause != "" {
+				t.Fatalf("prepare launch cause = %q, error = %v", cause, err)
 			}
 			template, err := roles.Load(role)
 			if err != nil {
