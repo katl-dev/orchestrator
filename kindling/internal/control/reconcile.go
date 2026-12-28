@@ -96,6 +96,15 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
+	if pending := doc.completionIntent(); pending != nil {
+		if err := s.recoverCompletion(ctx, v.Issue, pending); err != nil {
+			return err
+		}
+		doc, err = s.store.load(n)
+		if err != nil {
+			return err
+		}
+	}
 	if v.Issue.State != "open" && doc.Suspended != nil {
 		if _, err := s.store.takeSuspended(n, false); err != nil {
 			return err
@@ -614,7 +623,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 		}
 		fmt.Fprintf(&b, "- %s#%d %s\n", repo, sub.Number, neutralise(oneLine(sub.Title, 200)))
 	}
-	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), nil, nil); err != nil {
 		return err
 	}
 	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.subIssues))

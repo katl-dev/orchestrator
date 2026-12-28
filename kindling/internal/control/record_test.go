@@ -65,37 +65,49 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 	}
 }
 
-// Reopening after met resets profile choice, while spending and history still
+// Completing an issue resets profile choice, while spending and history still
 // belong to the same allowance. A release clears both spending and grants.
-func TestClosedMetPreservesAttemptsSinceRelease(t *testing.T) {
+func TestCompletionPreservesAttemptsSinceRelease(t *testing.T) {
 	const base = 4
 	const role = config.RoleImplementer
-	l := Ledger{Attempts: []Attempt{
-		planned(),
-		{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 9},
-		{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 10},
-	}}
-	for range 7 {
-		l.Attempts = append(l.Attempts, endedRow(role, outcomeChecksFailed))
-	}
-	l.Attempts = append(l.Attempts, Attempt{Role: role, Outcome: outcomeMet, Met: &MetEvidence{Closed: true}})
+	for _, legacy := range []bool{false, true} {
+		name := "completion row"
+		if legacy {
+			name = "legacy closed met"
+		}
+		t.Run(name, func(t *testing.T) {
+			l := Ledger{Attempts: []Attempt{
+				planned(),
+				{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 9},
+				{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 10},
+			}}
+			for range 7 {
+				l.Attempts = append(l.Attempts, endedRow(role, outcomeChecksFailed, withCost(1)))
+			}
+			met := Attempt{Role: role, Outcome: outcomeMet, Met: &MetEvidence{Closed: legacy}, Started: planStarted.Add(time.Minute)}
+			l.Attempts = append(l.Attempts, met)
+			if !legacy {
+				l.Attempts = append(l.Attempts, Attempt{Role: roleKindling, Outcome: outcomeCompleted, Completion: &completion{Decision: met.Started}})
+			}
 
-	if got := l.spentAttempts(role); got != 8 {
-		t.Errorf("spent attempts = %d, want 8", got)
-	}
-	if got := l.attemptAllowance(role, base, nil); got != 8 {
-		t.Errorf("allowance = %d, want 8", got)
-	}
-	if got := len(l.sinceRelease()); got != 11 {
-		t.Errorf("entries since release = %d, want 11", got)
-	}
-	if got := len(l.current()); got != 0 {
-		t.Errorf("current entries after met = %d, want 0", got)
-	}
+			if got := l.spentAttempts(role); got != 8 {
+				t.Errorf("spent attempts = %d, want 8", got)
+			}
+			if got := l.attemptAllowance(role, base, nil); got != 8 {
+				t.Errorf("allowance = %d, want 8", got)
+			}
+			if got := l.recordedSpend(); got != 7 {
+				t.Errorf("spend = %g, want 7", got)
+			}
+			if got := len(l.current()); got != 0 {
+				t.Errorf("current entries after completion = %d, want 0", got)
+			}
 
-	l.Attempts = append(l.Attempts, kindlingRow(outcomeReleased))
-	if got, spent := l.attemptAllowance(role, base, nil), l.spentAttempts(role); got != base || spent != 0 {
-		t.Errorf("after release, allowance = %d and spent = %d, want %d and 0", got, spent, base)
+			l.Attempts = append(l.Attempts, kindlingRow(outcomeReleased))
+			if got, spent := l.attemptAllowance(role, base, nil), l.spentAttempts(role); got != base || spent != 0 {
+				t.Errorf("after release, allowance = %d and spent = %d, want %d and 0", got, spent, base)
+			}
+		})
 	}
 }
 

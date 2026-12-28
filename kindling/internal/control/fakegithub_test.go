@@ -254,13 +254,36 @@ func (st *ghState) addPRLabel(name, login string) {
 	}
 	label := github.Label{Name: name}
 	st.PR.Labels = append(st.PR.Labels, label)
+	st.addIssueEvent(st.PR.Number, github.IssueEvent{Event: "labeled", Actor: github.User{Login: login}, Label: label})
+}
+
+func (st *ghState) addIssueEvent(n int, event github.IssueEvent) {
 	if st.PREvents == nil {
 		st.PREvents = map[int][]github.IssueEvent{}
 	}
-	n := st.PR.Number
-	st.PREvents[n] = append(st.PREvents[n], github.IssueEvent{
-		Event: "labeled", Actor: github.User{Login: login}, Label: label, CreatedAt: time.Now().UTC(),
+	event.CreatedAt = time.Now().UTC()
+	st.PREvents[n] = append(st.PREvents[n], event)
+}
+
+func (st *ghState) setIssueState(n int, state, reason string) {
+	st.update(n, func(i *github.Issue) {
+		if i.State != state {
+			event := "closed"
+			if state == "open" {
+				event = "reopened"
+			}
+			st.addIssueEvent(n, github.IssueEvent{Event: event})
+			i.UpdatedAt = time.Now().UTC()
+		}
+		i.State, i.StateReason = state, reason
 	})
+	for _, subs := range st.SubIssues {
+		for k := range subs {
+			if subs[k].Number == n {
+				subs[k].State, subs[k].StateReason = state, reason
+			}
+		}
+	}
 }
 
 // fakeGitHub answers kindling's GitHub requests from a state file, so
@@ -518,12 +541,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			// Like GitHub, a status mutation can change the issue's state.
 			switch st.IssueStatusID {
 			case "option-Done":
-				st.Issue.State, st.Issue.StateReason = "closed", "completed"
+				st.setIssueState(st.Issue.Number, "closed", "completed")
 			case "option-Not planned", "option-Duplicate":
-				st.Issue.State, st.Issue.StateReason = "closed", "not_planned"
+				st.setIssueState(st.Issue.Number, "closed", "not_planned")
 			default:
 				if st.Issue.State == "closed" {
-					st.Issue.State, st.Issue.StateReason = "open", "reopened"
+					st.setIssueState(st.Issue.Number, "open", "reopened")
 				}
 			}
 			answer = map[string]any{"data": map[string]any{"setIssueStatus": map[string]string{"clientMutationId": ""}}}
@@ -666,16 +689,17 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			})
 		case r.Method == "PATCH" && len(parts) == 2 && parts[0] == "issues":
 			n, _ := strconv.Atoi(parts[1])
-			st.update(n, func(i *github.Issue) {
-				if state, ok := body["state"].(string); ok {
-					i.State, i.StateReason = state, body["state_reason"].(string)
-					if n == 7 && state == "closed" {
-						st.IssueStatusID = "option-Done"
-						if i.StateReason == "not_planned" {
-							st.IssueStatusID = "option-Not planned"
-						}
+			if state, ok := body["state"].(string); ok {
+				reason, _ := body["state_reason"].(string)
+				st.setIssueState(n, state, reason)
+				if n == 7 && state == "closed" {
+					st.IssueStatusID = "option-Done"
+					if reason == "not_planned" {
+						st.IssueStatusID = "option-Not planned"
 					}
 				}
+			}
+			st.update(n, func(i *github.Issue) {
 				if text, ok := body["body"].(string); ok {
 					i.Body = text
 				}
@@ -683,15 +707,6 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 					i.Type = &github.IssueType{Name: typ}
 				}
 			})
-			if state, ok := body["state"].(string); ok {
-				for _, subs := range st.SubIssues {
-					for k := range subs {
-						if subs[k].Number == n {
-							subs[k].State, subs[k].StateReason = state, body["state_reason"].(string)
-						}
-					}
-				}
-			}
 			answer = st.view(n)
 		case route == "graphql" && strings.Contains(body["query"].(string), "enqueuePullRequest"):
 			query := body["query"].(string)

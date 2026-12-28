@@ -14,10 +14,6 @@ import (
 // Commit abbreviations may come from SHA-1 or SHA-256 repositories.
 var metCommit = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
-func (a Attempt) closedMet() bool {
-	return a.Outcome == outcomeMet && a.Met != nil && a.Met.Closed
-}
-
 func (s *Kindling) checkMet(ctx context.Context, work string, claim metClaim, rec *Attempt) error {
 	rec.Met = &MetEvidence{Account: claim.Account, Refs: claim.Refs}
 	rec.Detail = oneLine(claim.Account, 300)
@@ -59,9 +55,7 @@ func (s *Kindling) checkMet(ctx context.Context, work string, claim metClaim, re
 	return ctx.Err()
 }
 
-func (s *Kindling) closeMet(ctx context.Context, o observed) error {
-	n := o.issue.Number
-	a := o.ledger.last()
+func metClosingBody(a *Attempt) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "The %s found that the default branch already meets this issue's Done-when, so kindling closes it with no change.\n\n%s\n\nMet by:\n",
 		a.Role, neutralise(a.Met.Account))
@@ -73,22 +67,14 @@ func (s *Kindling) closeMet(ctx context.Context, o observed) error {
 			fmt.Fprintf(&b, "- `%s`\n", ref)
 		}
 	}
+	return b.String()
+}
 
-	// The closing marker identifies the same comment on retry. Closing an
-	// already closed issue changes nothing, and a closed issue derives actNone.
-	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
+func (s *Kindling) closeMet(ctx context.Context, o observed) error {
+	n := o.issue.Number
+	a := o.ledger.last()
+	if err := s.publishClosing(ctx, n, metClosingBody(a), nil, &completion{Decision: a.Started}); err != nil {
 		return err
 	}
-	if err := s.gh.CloseIssue(ctx, n); err != nil {
-		return err
-	}
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
-		for i := range d.Ledger.Attempts {
-			attempt := &d.Ledger.Attempts[i]
-			if attempt.Outcome == outcomeMet && attempt.Met != nil && attempt.Started.Equal(a.Started) {
-				attempt.Met.Closed = true
-				break
-			}
-		}
-	})
+	return s.closeCompletedIssue(ctx, n)
 }

@@ -139,7 +139,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			f.edit(func(st *ghState) { st.ListIssues = true })
 			f.s.resync(context.Background())
 			scheduled := f.s.queue.any(func(n int) bool { return n == 7 }, false)
-			if failure != "close issues/7" && !scheduled {
+			if !scheduled {
 				t.Fatal("resync dropped the pending closure")
 			}
 			f.must()
@@ -309,7 +309,7 @@ func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	}
 	l := Ledger{Attempts: f.ledger()}
 	// The ledger also recognizes implementer entries as legacy design authors.
-	if a := l.lastAuthor(config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != outcomeStopped || a.Need == nil || a.Need.Kind != needPrerequisite {
+	if a := lastAuthorIn(l.sinceRelease(), config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != outcomeStopped || a.Need == nil || a.Need.Kind != needPrerequisite {
 		t.Errorf("last design author = %+v, want the original blocked author", a)
 	}
 }

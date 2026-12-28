@@ -717,7 +717,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	}
 	carried := pr.Reviews[0].Value
 	carried.Nits.Status = nitMade
-	push := donePush(1, 2, 1)
+	push := donePush(2, 3, 2)
 	push.Expected, push.Error = "old", "remote rejected"
 	push.Carry = &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."}
 	epic := issues.IssueRef{Repository: "o/r", Number: 30}
@@ -759,16 +759,23 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			CompletedEpicSplits: []epicSplit{completedSplit},
 			Ingest:              &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
 			Push:                push,
-			Ledger:              Ledger{Attempts: []Attempt{doneRow("", withStarted(start)), attempt}, Writers: map[string]string{"old": "one/a/low"}},
-			LedgerDisplay:       &ledgerDisplay,
-			Plans:               []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
-			Drafts:              []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
-			Statements:          []displayRecord[Statement]{{Value: statement, Display: published(107)}},
-			Requirements:        []displayRecord[time.Time]{{Value: start, Display: published(116)}},
-			PullRequests:        map[int]pullRequestRecords{70: pr},
-			Blocked:             new(published(108)),
-			Closing:             new(published(109)),
-			MovedRequirements:   &Closing{Moved: []int{41}},
+			Ledger: Ledger{
+				Attempts: []Attempt{
+					{Role: roleKindling, Outcome: outcomeCompleted, Completion: &completion{PR: 69}, Started: start.Add(-time.Minute)},
+					doneRow("", withStarted(start)), attempt,
+				},
+				Writers: map[string]string{"old": "one/a/low"},
+			},
+			LedgerDisplay:     &ledgerDisplay,
+			Plans:             []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
+			Drafts:            []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
+			Statements:        []displayRecord[Statement]{{Value: statement, Display: published(107)}},
+			Requirements:      []displayRecord[time.Time]{{Value: start, Display: published(116)}},
+			PullRequests:      map[int]pullRequestRecords{70: pr},
+			Blocked:           new(published(108)),
+			Closing:           new(published(109)),
+			Completing:        &pendingCompletion{completion: completion{Decision: start}, Reopened: 1},
+			MovedRequirements: &Closing{Moved: []int{41}},
 			ClosureAssessments: []displayRecord[closureResult]{{
 				Value: closureResult{
 					Verdict: "close", Reason: "Moved", Drafts: []draft{followUp},

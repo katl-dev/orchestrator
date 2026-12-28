@@ -59,8 +59,10 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 			if f.writes("POST issues") != 2 || st.Issue.State != "closed" || st.Writes[len(st.Writes)-1] != "PATCH issues/7" {
 				t.Errorf("grooming should reuse both filings and close last, state = %s, writes = %v", st.Issue.State, st.Writes)
 			}
-			if last := f.document().Ledger.last(); last.Outcome != outcomeGroomed || !slices.Equal(last.Filed, []int{a, b}) {
-				t.Errorf("last attempt = %+v, want grooming of #%d and #%d", last, a, b)
+			if !slices.ContainsFunc(f.ledger(), func(row Attempt) bool {
+				return row.Outcome == outcomeGroomed && slices.Equal(row.Filed, []int{a, b})
+			}) {
+				t.Errorf("ledger = %s, want grooming of #%d and #%d", f.outcomes(), a, b)
 			}
 			for _, i := range f.created() {
 				if !i.HasLabel("area/runner") {

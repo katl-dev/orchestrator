@@ -301,13 +301,24 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 	return nil
 }
 
-func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing) error {
-	marker, err := encodeMarker(kindClosing, Closing{})
-	if err != nil {
-		return err
+func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing, c *completion) error {
+	var marker string
+	var pending *pendingCompletion
+	if c == nil {
+		var err error
+		marker, err = encodeMarker(kindClosing, Closing{})
+		if err != nil {
+			return err
+		}
+	} else {
+		count, err := s.reopenCount(ctx, n)
+		if err != nil {
+			return err
+		}
+		pending = &pendingCompletion{completion: *c, Reopened: count}
+		marker = keyMarker(kindClosing, c.key())
 	}
 	if moved != nil {
-		marker = keyMarker(kindClosing, "obsolete")
 		if len(body)+len(marker)+len("\n\n\n") > maxCommentBody {
 			return refusal("The closing account exceeds GitHub's comment limit.")
 		}
@@ -315,6 +326,7 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 	var expected string
 	if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
 		d.MovedRequirements = moved
+		d.Completing = pending
 		if d.Closing != nil && d.Closing.Marker != marker {
 			d.Closing = nil
 		}

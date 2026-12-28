@@ -273,7 +273,7 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 // follow-ups are filed as one batch from the pull request. Each step finds its
 // own earlier effect: fileDrafts finds the issues by key and the parents and
 // links by reading GitHub, the closing comment is found by its marker, and a
-// closed issue with a closing account derives no further step.
+// recorded completion ends filing for this merge.
 func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Statement) error) error {
 	n := o.issue.Number
 	source, drafts := o.pr.Number, o.mergedDrafts()
@@ -379,11 +379,11 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 	for _, unfiled := range o.spreadUnfiled {
 		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
-	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), nil, &completion{PR: o.pr.Number}); err != nil {
 		return err
 	}
 	s.log.Info("closing merged issue", "issue", n, "pr", o.pr.Number, "drafts", len(stood))
-	return s.gh.CloseIssue(ctx, n)
+	return s.closeCompletedIssue(ctx, n)
 }
 
 // writeDrafts tells an attempt which drafts are in force and how its own

@@ -104,10 +104,10 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 		}
 	}
 	// The closing marker identifies the comment to update on a repeat.
-	if err := s.publishClosing(ctx, n, body.String(), nil); err != nil {
+	if err := s.publishClosing(ctx, n, body.String(), nil, &completion{PR: o.pr.Number}); err != nil {
 		return err
 	}
 	// Closing a closed issue changes nothing. Until this write the spike
 	// still blocks its dependants, including those with new links.
-	return s.gh.CloseIssue(ctx, n)
+	return s.closeCompletedIssue(ctx, n)
 }

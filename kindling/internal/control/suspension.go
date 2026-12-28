@@ -94,13 +94,14 @@ func (s *issueStore) takeSuspended(n int, resume bool) (*suspendedJob, error) {
 	return sj, err
 }
 
-func (s *issueStore) suspendedIssues(ctx context.Context) ([]int, error) {
+func (s *issueStore) interruptedIssues(ctx context.Context) ([]int, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	if s.db == nil {
 		return nil, errors.New("kindling store is closed")
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT number FROM issues WHERE json_type(document, '$.suspended') = 'object'")
+	rows, err := s.db.QueryContext(ctx, `SELECT number FROM issues
+		WHERE json_type(document, '$.suspended') = 'object' OR json_type(document, '$.completing') = 'object'`)
 	if err != nil {
 		return nil, err
 	}

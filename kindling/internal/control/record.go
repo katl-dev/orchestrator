@@ -179,6 +179,7 @@ const (
 	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
 	outcomeNoProgress    = "no_progress"    // author: the same failure twice in a row
 	outcomeMet           = "met"            // planner or implementer: Done-when met, evidence checked
+	outcomeCompleted     = "completed"      // kindling: the issue was closed for a merge or a decision
 	outcomeMetUnchecked  = "met_unchecked"  // planner or implementer: Done-when met, evidence unchecked
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
 	outcomePushFailed    = "push_failed"    // the runner's push of a checked head did not land
@@ -273,6 +274,7 @@ type Attempt struct {
 	Outcome        string               `json:"outcome"`
 	Detail         string               `json:"detail,omitempty"` // need summary, failure or deferral reason
 	Met            *MetEvidence         `json:"met,omitempty"`
+	Completion     *completion          `json:"completion,omitempty"`
 	Rounds         int                  `json:"rounds,omitempty"`
 	FixRounds      *int                 `json:"fix_rounds,omitempty"`    // further check-driven rounds, excluding result repairs
 	Plan           bool                 `json:"plan,omitempty"`          // reviewer: reviewed a plan, not a head, in an earlier ledger
@@ -421,7 +423,11 @@ type MetEvidence struct {
 	Account   string   `json:"account"`
 	Refs      []string `json:"refs"`
 	Unchecked string   `json:"unchecked,omitempty"`
-	Closed    bool     `json:"closed,omitempty"`
+	Closed    bool     `json:"closed,omitempty"` // legacy completion, kept for old ledgers
+}
+
+func (a Attempt) completedIssue() bool {
+	return a.Outcome == outcomeCompleted || a.Outcome == outcomeMet && a.Met != nil && a.Met.Closed
 }
 
 type modelUsage struct {
@@ -621,14 +627,20 @@ func (a *Attempt) unreleasedBlockers() []int {
 	})
 }
 
-// replan finds the decision behind the most recent completion, including
-// across a release, and the successful planner entry after that completion.
+// replan finds the active replan decision, including across a release, and
+// its successful planner entry. Closing the issue ends the replan.
 func (l Ledger) replan() (decision, planned *Attempt) {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
+		if a.completedIssue() {
+			break
+		}
 		if a.Replan != nil {
 			for j := i; j >= 0; j-- {
 				d := &l.Attempts[j]
+				if d.completedIssue() {
+					break
+				}
 				// An entry can be its own decision: kindling's plan before triage.
 				if d.Triage != nil && d.Started.Equal(a.Replan.TriageStarted) {
 					return d, planned
@@ -806,14 +818,14 @@ func readsReferences(role string) bool {
 	return config.Declared(role).ReadsReferences
 }
 
-// current begins after the last deferral, release, reopening of a met issue or
+// current begins after the last deferral, release, completion or
 // old hold, within the attempts sinceRelease returns. Profile choice and review
 // rounds start fresh after a deferral; the allowance does not (see
 // attemptAllowance).
 func (l Ledger) current() []Attempt {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
-		if attempts[i].Outcome == outcomeDeferred || attempts[i].closedMet() || attempts[i].Replan != nil && attempts[i].Purpose == purposeCeilingTriage {
+		if attempts[i].Outcome == outcomeDeferred || attempts[i].completedIssue() || attempts[i].Replan != nil && attempts[i].Purpose == purposeCeilingTriage {
 			return attempts[i+1:]
 		}
 	}
@@ -884,7 +896,8 @@ func (l Ledger) recordedPrerequisites() []int {
 
 // deferral returns the last deferral still waiting for an author and the
 // triager's or diagnoser's decision that led to it, when the ledger holds it.
-// A replan or a closure as met supersedes earlier guidance for the planner.
+// A replan supersedes earlier guidance for the planner. A completion ends
+// the deferral for every role.
 func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
@@ -892,7 +905,7 @@ func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 		if a.class().operatorStopped {
 			continue
 		}
-		if authored(*a, role) || role == config.RolePlanner && (a.Outcome == outcomeReplanned || a.closedMet()) {
+		if a.completedIssue() || authored(*a, role) || role == config.RolePlanner && a.Outcome == outcomeReplanned {
 			return nil, nil
 		}
 		if a.Outcome == outcomeDeferred {
@@ -1313,7 +1326,7 @@ func (l Ledger) owesCodeReview() bool {
 
 // followUpAttempts returns the attempts of an issue that is not a design whose
 // follow-ups are in force, oldest first: the latest implementer attempt in the
-// whole ledger, not only the current one, that pushed a head, which replaces
+// ledger after the last completion that pushed a head, which replaces
 // the set, then each fixer attempt that pushed a head after it, which adds to
 // it.
 func (l Ledger) followUpAttempts() []Attempt {
@@ -1321,7 +1334,8 @@ func (l Ledger) followUpAttempts() []Attempt {
 		return a.class().is(kindAuthor, kindMechanical) && a.Role == role && a.Outcome == outcomeDone && a.Head != ""
 	}
 	start := -1
-	for i := len(l.Attempts) - 1; i >= 0 && start < 0; i-- {
+	_, completed := l.lastCompletion()
+	for i := len(l.Attempts) - 1; i > completed && start < 0; i-- {
 		if pushed(l.Attempts[i], config.RoleImplementer) {
 			start = i
 		}
