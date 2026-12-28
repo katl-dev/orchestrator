@@ -327,6 +327,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil
 		f.Removal.Judged = f.Removal.Real
 		f.Removal.Handover = latestRebaseHandover(merge, pr.Number, pr.HeadOID) != nil
+		f.JourneyFix = item.journeyToFix(f.PR) != nil
 	}
 
 	read := r.issues.Issue
@@ -572,6 +573,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		if err := r.recordJourneyRuns(ctx, key, &row, &item, f.Attempts); err != nil {
 			return 0, err
 		}
+		f.JourneyFix = item.journeyToFix(f.PR) != nil
 	}
 	phase, rule := Compute(f)
 	role := ""
@@ -1005,6 +1007,7 @@ func nextRole(phase Phase, f Facts) string {
 }
 
 func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun, request *journeyRequest) (bool, error) {
+	author := role == implementer || role == debugger || role == investigator
 	profile, ok := r.budget.Choose(role, 0, nil, "")
 	if !ok {
 		r.leases.Withdraw(key.ID)
@@ -1029,7 +1032,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			grant.BriefPR, grant.BriefPRHead, grant.StartHead = request.PR, request.Head, request.Head
 		}
 	}
-	if role == implementer || role == debugger || role == investigator {
+	if author {
 		grant.WritesBranch, grant.Branch = true, Branch(item.Issue)
 		if f.PR != nil && !f.PR.Closed && !f.PR.Merged {
 			admitted, err := r.material.HeadAdmitted(ctx, key, grant.Branch, f.PR.Head)
@@ -1060,6 +1063,20 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		Grant: grant, Slots: map[string]int{"agent": 1},
 		Brief: brief, Generation: generation, P0: f.P0,
 	}
+	var journeyBrief string
+	if author && f.JourneyFix {
+		run := item.journeyToFix(f.PR)
+		text, record, err := r.journeyFixEvidence(ctx, *run, f.Attempts)
+		if err != nil {
+			return false, err
+		}
+		journeyBrief = text
+		job.Files = map[string][]byte{journeyRecordFile: record}
+		job.WholeFiles = []string{journeyRecordFile}
+		if rule != fixRule {
+			job.Brief += journeyBrief
+		}
+	}
 	if role == investigator {
 		c := resultContext(grant, cfg.Intake.RequiredSection)
 		job.ResultContext = &controlplane.ResultContext{
@@ -1072,7 +1089,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			return false, err
 		}
 		// Leave room in the sync reply for the lease's other fields.
-		limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief))
+		limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief)-apitransport.LeaseFilesSize(job.Files))
 		if removal := latestRealRemoval(merge, f.PR.Number, f.PR.Head); removal != nil {
 			if limit > 100 {
 				reason := evidencePrefix(removal.VerdictReason, limit/4)
@@ -1080,8 +1097,12 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				job.Brief += removal.jobEvidence(nil, nil, limit-len(reason)-32)
 			}
 		} else if removal := latestRebaseHandover(merge, f.PR.Number, f.PR.Head); removal != nil {
-			if attempt := findRemovalAttempt(f.Attempts, removal.RebaseGeneration, controlplane.KindRebase, "", removal.Head); attempt != nil && limit > 0 {
-				job.Brief += rebaseBrief(*attempt, limit)
+			if limit > 0 {
+				if attempt := findRemovalAttempt(f.Attempts, removal.RebaseGeneration, controlplane.KindRebase, "", removal.Head); attempt != nil {
+					job.Brief += rebaseBrief(*attempt, limit)
+				} else {
+					job.Brief += evidencePrefix(rebaseInstruction(defaultHead)+"\nNo mechanical rebase ran because this head needs a journey fix.\n", limit)
+				}
 			}
 		}
 	}
@@ -1089,7 +1110,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		r.leases.Withdraw(key.ID)
 		return true, nil
 	}
-	if rule == fixRule && (role == implementer || role == debugger || role == investigator) {
+	if rule == fixRule && author {
 		fixBrief, err := fixReviewBrief(f)
 		if err != nil {
 			return false, err
@@ -1104,9 +1125,16 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				fixBrief += "The same runner gate error remained after an earlier delivery.\n\n"
 			}
 			fixBrief += report.text
-			job.Files = report.files
+			if len(job.WholeFiles) == 0 {
+				job.Files = report.files
+			} else {
+				files := maps.Clone(report.files)
+				maps.Copy(files, job.Files)
+				job.Files = files
+			}
 			job.TrimFileTails = true
 		}
+		fixBrief += journeyBrief
 		job.Brief += fixBrief
 		if role == implementer && fixBrief != "" {
 			for _, attempt := range slices.Backward(f.Attempts) {
@@ -1125,6 +1153,9 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				break
 			}
 		}
+	}
+	if len(job.WholeFiles) != 0 && !apitransport.FitLeaseFiles(job.Files, nil, job.WholeFiles...) {
+		return false, fmt.Errorf("journey record and logs cannot fit the %d byte lease files limit", apitransport.MaxLeaseFilesSize)
 	}
 	// Want replaces demand by WorkItem. Sync consumes it once and checks that
 	// the grant still has the generation this brief was made for.
