@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
@@ -22,6 +23,67 @@ type resyncDuringRead struct {
 func (s resyncDuringRead) Issue(ctx context.Context, n int) (github.Issue, error) {
 	s.onRead(n)
 	return s.fakeSource.Issue(ctx, n)
+}
+
+type resyncDuringMaterial struct {
+	*fakeAdmitter
+	onRead func(int)
+}
+
+func (a resyncDuringMaterial) IssueMaterial(ctx context.Context, n int, readyLabel string) (admission.Material, error) {
+	material, err := a.fakeAdmitter.IssueMaterial(ctx, n, readyLabel)
+	a.onRead(n)
+	return material, err
+}
+
+// Reject an unfenced Write and a generation read after refreshing material.
+func TestScopeDoesNotAdmitFromSupersededGraph(t *testing.T) {
+	for _, tc := range []struct {
+		name, blockerRepo string
+		publishGraph      bool
+	}{
+		{name: "local blocker", blockerRepo: repository},
+		{name: "foreign blocker", blockerRepo: "elsewhere/repo", publishGraph: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := recordedStore(t, "")
+			const issue, blocker = 10, 11
+			source := &fakeSource{open: []github.Issue{
+				{Number: issue},
+				{Number: blocker, Labels: map[string]github.Attribution{"excluded": {}}},
+			}}
+			admitter := &fakeAdmitter{}
+			r := setupScope(store, source, admitter)
+			resynced := false
+			r.admitter = resyncDuringMaterial{fakeAdmitter: admitter, onRead: func(n int) {
+				if n != issue || resynced {
+					return
+				}
+				resynced = true
+				store.AwaitDependencyGraph()
+				source.open[0].BlockedBy = []github.IssueRef{{Number: blocker, Repository: tc.blockerRepo}}
+				// A complete graph has no waiting fact for a foreign blocker.
+				// With pending cleared, the generation check must reject the old view.
+				if tc.publishGraph && !store.ReplaceDependencies(store.DependencyGraphGeneration(), nil) {
+					t.Fatal("could not publish the newer graph")
+				}
+			}}
+			pass(t, r)
+			if item := workItem(t, store, issue); !resynced || item.Revision != 0 {
+				t.Fatalf("overlapping resync ran = %t, WorkItem = %+v", resynced, item)
+			}
+			pass(t, r)
+			if item := workItem(t, store, issue); item.Revision != 0 {
+				t.Fatalf("admitted with blocker still present: %+v", item)
+			}
+			store.AwaitDependencyGraph()
+			source.open[0].BlockedBy = nil
+			pass(t, r)
+			if item := workItem(t, store, issue); item.Revision != 1 || item.Phase != "admitted" {
+				t.Fatalf("WorkItem after link removal = %+v, want admitted at revision 1", item)
+			}
+		})
+	}
 }
 
 // Reject clearing the pending flag with a walk that overlapped a more recent

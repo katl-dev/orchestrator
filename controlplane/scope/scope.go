@@ -120,7 +120,7 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	if err != nil || !allowed {
 		return after, errors.Join(cleanupErr, err)
 	}
-	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, view, record, holds))
+	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, view, record, holds, generation))
 }
 
 type scopeIssueKind struct {
@@ -200,7 +200,7 @@ func (r reconciler) collect(ctx context.Context, cfg target.Config, open []githu
 	return scopeView{issues: scopeIssues, order: order, foreign: foreignBlockers, selected: selected, admissible: scoped.Admissible}, nil
 }
 
-func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView, record controlRecord, holds []decisions.HoldView) error {
+func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView, record controlRecord, holds []decisions.HoldView, generation uint64) error {
 	order := view.order
 	for i, issue := range view.issues {
 		_, inScope := slices.BinarySearch(view.admissible, issue.Number)
@@ -229,17 +229,20 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView
 	}
 
 	for _, ranked := range controlplane.WorkOrder(order) {
+		if r.store.DependencyWaiting(ranked.Number) {
+			continue
+		}
 		material, err := r.admitter.IssueMaterial(ctx, ranked.Number, cfg.Work.ReadyLabel)
 		if err != nil {
 			return fmt.Errorf("refresh admission of issue #%d: %w", ranked.Number, err)
 		}
-		if !material.Admitted || r.store.DependencyWaiting(ranked.Number) {
+		if !material.Admitted {
 			continue
 		}
-		// Write returns false once the admit checkpoint exists. Revision zero
-		// fences creation, so a concurrent or earlier WorkItem without that
-		// checkpoint returns ErrConflict and counts as already admitted.
-		_, err = r.store.Write(ctx, controlplane.IssueKey(ranked.Number), controlplane.Change{
+		// An existing admit checkpoint makes this a no-op. Revision zero fences
+		// creation when a WorkItem exists without that checkpoint. If a resync
+		// invalidates the graph at commit, its notification queues another pass.
+		_, err = r.store.AdmitIssue(ctx, ranked.Number, generation, controlplane.Change{
 			ExpectedRevision: 0,
 			Phase:            "admitted",
 			Data:             fmt.Appendf(nil, `{"issue":%d}`, ranked.Number),
