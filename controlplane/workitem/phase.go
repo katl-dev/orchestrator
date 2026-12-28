@@ -103,6 +103,7 @@ type Facts struct {
 	Replan                                     Replan
 	Queued                                     bool
 	Removal                                    Removal
+	JourneyFix                                 bool
 	DesignerDrafted                            bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
 	GateErrorRepeated                          bool
@@ -168,7 +169,7 @@ func Compute(f Facts) (Phase, int) {
 		return ToPlan, 13
 	case rs.phase != "":
 		return rs.phase, 14
-	case !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake):
+	case f.JourneyFix || !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake):
 		return ToFix, fixRule
 	case verdict == review.Approve && f.ChecksPassed:
 		if f.NitsSettled {

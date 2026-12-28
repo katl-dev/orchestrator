@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -521,6 +522,310 @@ const mixedJourneyVerdict = `{"judgements":[
 	{"surprise":"2","answer":"environment","reason":"The host logged a warning.","calls":[]}
 ],"cause":{"title":"Host warning","body":"The warning came from the host."}}`
 
+const blockingJourneyVerdict = `{"judgements":[
+	{"surprise":"1","answer":"real","reason":"The failing input reproduced the parser regression.","calls":["1"]},
+	{"surprise":"2","answer":"real","reason":"The unrelated warning is harmless.","calls":[]}
+],"cause":null}`
+
+func requireJourneyFixBrief(t *testing.T, brief, head string) {
+	t.Helper()
+	for _, want := range []string{
+		"## Failed journey on " + head, "### Surprise 1", "The parser stopped.",
+		"The failing input reproduced the parser regression.", "## Outcomes", "Input is accepted",
+		"## failed_state", "Read the parser status at call 1.", "/out/" + journeyRecordFile,
+	} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("fix brief lacks %q: %s", want, brief)
+		}
+	}
+	if strings.Contains(brief, "The unrelated warning is harmless.") {
+		t.Error("fix brief includes a nonblocking judgement")
+	}
+}
+
+func requireJourneyFixFile(t *testing.T, fix controlplane.LeaseGrant) {
+	t.Helper()
+	var calls []apitransport.WorldCall
+	if err := json.Unmarshal(fix.Files[journeyRecordFile], &calls); err != nil {
+		t.Fatalf("invalid journey record: %v", err)
+	}
+	if len(calls) == 0 || calls[0].Number != 1 || calls[0].Kind != "user" ||
+		!slices.Equal(fix.WholeFiles, []string{journeyRecordFile}) {
+		t.Fatalf("fix lease lacks a protected record of call 1: %+v", calls)
+	}
+}
+
+// Reject adding evidence only for rule 15 or rebasing away a judged head.
+func TestJourneyFixKeepsEvidenceAcrossCauses(t *testing.T) {
+	for _, cause := range []string{"passing checks", "failed CI", "failed_checks", "merge_conflict"} {
+		t.Run(cause, func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, true, journeyConfig, ciConfig)
+			f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "success"}}
+			if cause == "failed_checks" {
+				record := MergeRecord{PR: 42, Head: f.repo.prs[0].HeadOID}
+				if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, record, MergeQueued, "", "queued"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := f.startJourney()
+			f.endFailedJourney(runner)
+			if cause == "failed CI" {
+				f.repo.checkRuns[0].Conclusion = "failure"
+			}
+			if cause == "merge_conflict" {
+				f.addRemoval(MergeRemoval{
+					PR: 42, Head: runner.StartHead,
+					RemovalEvent: queue.RemovalEvent{ID: "conflict", Reason: cause},
+				})
+			}
+			f.pass()
+			judge := f.grant(journeyJudge, 2)
+			f.endReview(judge, blockingJourneyVerdict)
+			f.pass()
+			f.pass()
+			generation := int64(3)
+			var evidence []string
+			switch cause {
+			case "failed CI":
+				evidence = []string{"## Failed checks"}
+			case "failed_checks":
+				f.phase(Queued)
+				f.noRebaseOrModelGrant()
+				f.addRemoval(MergeRemoval{
+					PR: 42, Head: runner.StartHead,
+					Checks:       []FailedCheck{{ID: 11, Name: "merge tests", Conclusion: "failure"}},
+					RemovalEvent: queue.RemovalEvent{ID: "checks", Reason: cause},
+				})
+				f.pass() // The missing job log is recorded as unavailable.
+				f.pass()
+				mergeJudge := f.grant(journeyJudge, 3)
+				f.endReview(mergeJudge, `{"judgements":[{"surprise":"1","answer":"real","reason":"Merge tests reproduced the failure.","calls":[]}],"cause":null}`)
+				f.pass()
+				generation++
+				evidence = []string{"## Merge queue removal", "Merge tests reproduced the failure.", "merge tests"}
+			case "merge_conflict":
+				f.noRebaseOrModelGrant()
+				evidence = []string{"## Rebase onto " + defaultHead, "Rebase the branch onto this commit.", "No mechanical rebase ran"}
+			}
+			f.pass()
+			f.phase(ToFix)
+			grants := f.rebaseGrants()
+			if len(grants) != 1 || grants[0].Role != implementer || grants[0].Generation != generation || grants[0].StartHead != runner.StartHead {
+				t.Fatalf("grants = %+v, want implementer on %s at generation %d", grants, runner.StartHead, generation)
+			}
+			fix := grants[0]
+			requireJourneyFixBrief(t, fix.Brief, runner.StartHead)
+			requireJourneyFixFile(t, fix)
+			for _, want := range evidence {
+				if !strings.Contains(fix.Brief, want) {
+					t.Errorf("fix brief lacks %q: %s", want, fix.Brief)
+				}
+			}
+		})
+	}
+}
+
+// Reject losing the journey on resume, tailing its JSON, or mutating cached logs.
+func TestJourneyFixResumesWithEvidenceAndLargeCILog(t *testing.T) {
+	f := setupJourney(t, plannedJourney, true, journeyConfig, ciConfig)
+	author, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
+		WorkItem: f.key.ID, Runner: "worker", Role: implementer, Profile: "fixture/write/medium",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "earlier-implementer-session"
+	if _, applied, err := f.store.EndAttempt(t.Context(), author.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Session: session}); err != nil || !applied {
+		t.Fatalf("end author: %t, %v", applied, err)
+	}
+	if _, err := f.store.SettleApplied(t.Context(), author.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "success"}}
+	f.approveJourneyHead(1)
+	f.pass()
+	runner := f.journeyGrant(2)
+	f.recordJourneyCall(runner, apitransport.WorldCall{Number: 2, Kind: "user", Arguments: []string{strings.Repeat("input", 20000)}})
+	f.endFailedJourney(runner)
+	f.pass()
+	judge := f.grant(journeyJudge, 3)
+	f.endReview(judge, blockingJourneyVerdict)
+	f.pass()
+	f.repo.checkRuns[0].Conclusion = "failure"
+	const lastLine = "CI log ends here\n"
+	f.repo.jobLogs = map[int64][]byte{1: []byte(strings.Repeat("history\n", apitransport.MaxLeaseFilesSize/8) + lastLine)}
+	f.pass()
+	f.pass()
+	fix := f.grant(implementer, 4)
+	if fix.Resume != session {
+		t.Fatalf("resume = %q, want %q", fix.Resume, session)
+	}
+	requireJourneyFixBrief(t, fix.Brief, runner.StartHead)
+	requireJourneyFixBrief(t, fix.ResumeBrief, runner.StartHead)
+	requireJourneyFixFile(t, fix)
+	const logName = "ci-1-CI.log"
+	cached := f.ciReports[f.key.ID].files
+	log := fix.Files[logName]
+	if _, attached := cached[journeyRecordFile]; attached || len(cached) != 1 || len(cached[logName]) <= len(log) ||
+		!bytes.HasSuffix(log, []byte(lastLine)) || !fix.TrimFileTails || apitransport.LeaseFilesSize(fix.Files) > apitransport.MaxLeaseFilesSize {
+		t.Fatalf("log was not tailed independently of the cache: cached = %d bytes, lease = %d bytes", len(cached[logName]), len(log))
+	}
+}
+
+// Reject treating all real judgements or all blocking severities as defects.
+func TestJourneyFixRequiresBlockingReal(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict string
+		fix           bool
+	}{
+		{"nonblocking real", strings.Replace(blockingJourneyVerdict, `"answer":"real"`, `"answer":"flake"`, 1), false},
+		{"blocking flake", mixedJourneyVerdict, false},
+		{"blocking real", blockingJourneyVerdict, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, true, journeyConfig)
+			runner := f.startJourney()
+			f.endFailedJourney(runner)
+			f.pass()
+			judge := f.grant(journeyJudge, 2)
+			f.endReview(judge, tc.verdict)
+			f.pass()
+			f.pass()
+			cfg, _, _ := f.store.Target()
+			facts, err := f.observe(t.Context(), f.key, f.storedItem(), cfg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.ChecksPassed, facts.NitsSettled = true, true
+			pr, head := readyHead(facts)
+			if tc.fix {
+				if pr != 0 || head != "" {
+					t.Fatalf("judged head still ready: #%d %s", pr, head)
+				}
+				f.grant(implementer, 3)
+			} else {
+				if pr != 42 || head != runner.StartHead {
+					t.Fatalf("ready head = #%d %q, want #42 %q", pr, head, runner.StartHead)
+				}
+				f.noJourneyGrant()
+			}
+		})
+	}
+}
+
+// Reject skipping a newer result or letting an unrelated or unobserved run mask a defect.
+func TestJourneyFixUsesLatestResultForOpenPullRequest(t *testing.T) {
+	pr := PRFact{Number: 42, Head: "head"}
+	failed := journeyRun{
+		PR: pr.Number, Head: pr.Head, State: journeyFailed,
+		Judgements: []journeyJudgement{{Surprise: 1, Answer: "real", Blocking: true}},
+	}
+	item := itemRecord{JourneyRuns: []journeyRun{
+		failed,
+		{PR: pr.Number, Head: pr.Head, State: journeyPending},
+		{PR: pr.Number, Head: pr.Head, State: journeyError},
+		{PR: pr.Number, Head: "other-head", State: journeyPassed},
+		{PR: 43, Head: pr.Head, State: journeyPassed},
+	}}
+	if got := item.journeyToFix(&pr); got != &item.JourneyRuns[0] {
+		t.Fatalf("run to fix = %+v, want the latest result for this pull request and head", got)
+	}
+	for _, ended := range []PRFact{
+		{Number: pr.Number, Head: pr.Head, Closed: true},
+		{Number: pr.Number, Head: pr.Head, Merged: true},
+	} {
+		if got := item.journeyToFix(&ended); got != nil {
+			t.Fatalf("ended pull request selected a journey to fix: %+v", got)
+		}
+	}
+	for _, state := range []journeyState{journeyPassed, journeyFailed} {
+		item.JourneyRuns[1] = journeyRun{PR: pr.Number, Head: pr.Head, State: state}
+		if got := item.journeyToFix(&pr); got != nil {
+			t.Fatalf("older defect selected despite a newer %s result: %+v", state, got)
+		}
+	}
+}
+
+// Reject clearing the defect by replacing its spec or carrying it to the fixed head.
+func TestJourneyFixFollowsHead(t *testing.T) {
+	f := setupJourney(t, plannedJourney, true, journeyConfig)
+	runner := f.startJourney()
+	f.endFailedJourney(runner)
+	f.pass()
+	judge := f.grant(journeyJudge, 2)
+	f.endReview(judge, blockingJourneyVerdict)
+	f.pass()
+	f.selectJourneySpec(strings.Replace(plannedJourney, "Input is accepted", "The parser responds", 1), 3)
+	f.pass()
+	f.phase(ToFix)
+	fix := f.grant(implementer, 3)
+	requireJourneyFixBrief(t, fix.Brief, runner.StartHead)
+	push := controlplane.Push{AttemptID: fix.ID, Number: 1, Kind: controlplane.PushPassing, Commit: deliveryHead, Replaces: fix.StartHead, Environment: "shell"}
+	if _, move, err := f.store.RecordPush(t.Context(), push); err != nil || !move {
+		t.Fatalf("record fix push: %t, %v", move, err)
+	}
+	if err := f.store.RecordPushOutcome(t.Context(), fix.ID, push.Number, controlplane.PushMoved); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.branch, f.repo.prs[0].HeadOID = push.Commit, push.Commit
+	f.endReview(fix, implementerResult(deliverySummary, deliveryRisk))
+	f.pass()
+	f.approveJourneyHead(4)
+	f.pass()
+	f.phase(MakeNits)
+	next := f.journeyGrant(4)
+	if next.StartHead != push.Commit || len(next.Files) != 0 {
+		t.Fatalf("journey did not start cleanly on the delivered head: %+v", next)
+	}
+}
+
+// Reject preserving report order when an earlier surprise does not block.
+func TestJourneyFixPrioritizesBlockingCalls(t *testing.T) {
+	f := setupJourney(t, plannedJourney, true, journeyConfig)
+	runner := f.startJourney()
+	f.recordJourneyCall(runner, apitransport.WorldCall{Number: 2, Kind: "user"})
+	other := strings.Replace(journeyNonblocking, `"call":"1"`, `"call":"2"`, 1)
+	f.endJourney(runner, journeyReportBody(journeyFail, other+","+journeyBlocking, journeyFailedState))
+	f.pass()
+	f.pass()
+	judge := f.grant(journeyJudge, 2)
+	f.endReview(judge, `{"judgements":[
+		{"surprise":"1","answer":"real","reason":"The warning is unrelated.","calls":["2"]},
+		{"surprise":"2","answer":"real","reason":"The parser failed again.","calls":["1"]}
+	],"cause":null}`)
+	f.pass()
+	f.pass()
+	fix := f.grant(implementer, 3)
+	requireJourneyFixFile(t, fix)
+	if !strings.Contains(fix.Brief, "### Surprise 2") || strings.Contains(fix.Brief, "### Surprise 1") {
+		t.Fatalf("fix brief did not preserve the blocking surprise number: %s", fix.Brief)
+	}
+}
+
+// Reject using the facts from before the expired judge's verdict was recorded.
+func TestJourneyFixPrecedesRebaseWhenJudgeExpires(t *testing.T) {
+	f := setupJourney(t, plannedJourney, true, journeyConfig)
+	runner := f.startJourney()
+	f.endFailedJourney(runner)
+	f.pass()
+	judge := f.grant(journeyJudge, 2)
+	f.addRemoval(MergeRemoval{
+		PR: 42, Head: runner.StartHead,
+		RemovalEvent: queue.RemovalEvent{ID: "conflict", Reason: "merge_conflict"},
+	})
+	if _, err := f.store.ExpireAttempt(t.Context(), judge.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.noRebaseOrModelGrant()
+	f.pass()
+	fix := f.grant(implementer, 3)
+	if !strings.Contains(fix.Brief, invalidJudgeVerdict) || !strings.Contains(fix.Brief, "## Rebase onto "+defaultHead) {
+		t.Fatalf("expired judge's fix brief = %q", fix.Brief)
+	}
+	requireJourneyFixFile(t, fix)
+}
+
 // Reject letting CI or a queue rebase take the next attempt on the failed head.
 func TestJourneyJudgePrecedesHeadReplacement(t *testing.T) {
 	for _, reason := range []string{"CI failure", "merge_conflict"} {
@@ -728,8 +1033,12 @@ func TestJourneyJudgeRecordsVerdict(t *testing.T) {
 			}
 			restartPlanController(f.fixture)
 			f.pass()
-			f.noJourneyGrant()
-			f.requireAttempts(2)
+			if tc.name == "valid" {
+				f.noJourneyGrant()
+				f.requireAttempts(2)
+			} else {
+				f.grant(implementer, 3)
+			}
 		})
 	}
 }

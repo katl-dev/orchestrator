@@ -47,12 +47,15 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, iss
 			}) {
 				return nil
 			}
-			if removal.Reason == "merge_conflict" {
+			switch {
+			case removal.Reason != "merge_conflict":
+				return r.stepJudgedRemoval(ctx, key, row, record, i, issue, pr, attempts)
+			case f.JourneyFix && findRemovalAttempt(attempts, removal.RebaseGeneration, controlplane.KindRebase, "", removal.Head) == nil:
+				removal.Settled = "rebase-handover"
+			default:
 				return r.stepRebaseRemoval(ctx, key, row, record, i, issue, pr, attempts)
 			}
-			return r.stepJudgedRemoval(ctx, key, row, record, i, issue, pr, attempts)
-		}
-		if removal.Reason == "manual" {
+		} else if removal.Reason == "manual" {
 			if err := r.decideManualRemoval(ctx, removal); err != nil {
 				return err
 			}

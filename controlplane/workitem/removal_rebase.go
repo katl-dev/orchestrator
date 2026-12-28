@@ -112,10 +112,14 @@ func (r reconciler) settleRebaseAttempt(ctx context.Context, key controlplane.Ke
 	return err
 }
 
+func rebaseInstruction(onto string) string {
+	return fmt.Sprintf("\n## Rebase onto %s\n\nRebase the branch onto this commit.\n", onto)
+}
+
 func rebaseBrief(attempt controlplane.AttemptRecord, limit int) string {
 	var brief strings.Builder
 	rebase, _ := attempt.Rebase()
-	fmt.Fprintf(&brief, "\n## Rebase onto %s\n\nRebase the branch onto this commit.\n", rebase.Onto)
+	brief.WriteString(rebaseInstruction(rebase.Onto))
 	if result := attempt.RebaseResult; result != nil {
 		switch result.Status {
 		case "conflict":

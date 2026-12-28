@@ -49,6 +49,10 @@ type journeyJudgement struct {
 	Blocking bool   `json:"blocking"`
 }
 
+func (j journeyJudgement) blockingReal() bool {
+	return j.Blocking && j.Answer == "real"
+}
+
 type journeyReport struct {
 	Outcomes []struct {
 		Expected string   `json:"expected"`
@@ -104,6 +108,23 @@ func (item itemRecord) currentJourney(pr *PRFact) *journeyRun {
 		if run.PR == pr.Number && run.Head == pr.Head && run.Selection.Generation == item.Journey.Generation {
 			return &item.JourneyRuns[i]
 		}
+	}
+	return nil
+}
+
+func (item itemRecord) journeyToFix(pr *PRFact) *journeyRun {
+	if pr == nil || pr.Closed || pr.Merged {
+		return nil
+	}
+	// A replacement spec cannot clear a defect observed on this head.
+	for i, run := range slices.Backward(item.JourneyRuns) {
+		if run.PR != pr.Number || run.Head != pr.Head || run.State == journeyPending || run.State == journeyError {
+			continue
+		}
+		if slices.ContainsFunc(run.Judgements, journeyJudgement.blockingReal) {
+			return &item.JourneyRuns[i]
+		}
+		break
 	}
 	return nil
 }
@@ -359,20 +380,68 @@ func (run journeyRun) judgeBrief(report journeyReport, limited bool) (string, er
 		}
 		fmt.Fprintf(&brief, "\n## Surprise %d\n\n%s\n", i+1, field.CodeBlock(string(data)))
 	}
-	outcomes, err := json.MarshalIndent(report.Outcomes, "", "  ")
-	if err != nil {
+	if err := report.appendEvidence(&brief, limited); err != nil {
 		return "", err
-	}
-	fmt.Fprintf(&brief, "\n## Outcomes\n\n%s\n", field.CodeBlock(string(outcomes)))
-	if report.FailedState != nil {
-		fmt.Fprintf(&brief, "\n## failed_state\n\n%s\n", field.CodeBlock(*report.FailedState))
-	}
-	fmt.Fprintf(&brief, "\nRead the recorded calls at %s/%s. The file contains no standard input or output.\n", sandboxlayout.OutDir, journeyRecordFile)
-	if limited {
-		brief.WriteString("The calls file was limited. Some calls are summarized or omitted.\n")
 	}
 	brief.WriteString("The world was not kept. The hold has expired. Make no world calls.\n")
 	return brief.String(), nil
+}
+
+func (report journeyReport) appendEvidence(brief *strings.Builder, limited bool) error {
+	outcomes, err := json.MarshalIndent(report.Outcomes, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(brief, "\n## Outcomes\n\n%s\n", field.CodeBlock(string(outcomes)))
+	if report.FailedState != nil {
+		fmt.Fprintf(brief, "\n## failed_state\n\n%s\n", field.CodeBlock(*report.FailedState))
+	}
+	fmt.Fprintf(brief, "\nRead the recorded calls at %s/%s. The file contains no standard input or output.\n", sandboxlayout.OutDir, journeyRecordFile)
+	if limited {
+		brief.WriteString("The calls file was limited. Some calls are summarized or omitted.\n")
+	}
+	return nil
+}
+
+func (r reconciler) journeyFixEvidence(ctx context.Context, run journeyRun, attempts []controlplane.AttemptRecord) (string, []byte, error) {
+	report, runnerID, err := run.runnerReport(attempts)
+	if err != nil {
+		return "", nil, err
+	}
+	calls, err := r.store.AttemptWorldCalls(ctx, runnerID)
+	if err != nil {
+		return "", nil, err
+	}
+	var brief strings.Builder
+	fmt.Fprintf(&brief, "\n## Failed journey on %s\n", run.Head)
+	prioritized := report
+	prioritized.Surprises = report.Surprises[:0:0]
+	blocking := make([]bool, len(report.Surprises))
+	for _, j := range run.Judgements {
+		if !j.blockingReal() {
+			continue
+		}
+		i := j.Surprise - 1
+		surprise := report.Surprises[i]
+		data, err := json.MarshalIndent(surprise, "", "  ")
+		if err != nil {
+			return "", nil, err
+		}
+		fmt.Fprintf(&brief, "\n### Surprise %d\n\n%s\n\nJudge's reason:\n\n%s\n", j.Surprise, field.CodeBlock(string(data)), field.CodeBlock(j.Reason))
+		blocking[i] = true
+		prioritized.Surprises = append(prioritized.Surprises, surprise)
+	}
+	for i, surprise := range report.Surprises {
+		if !blocking[i] {
+			prioritized.Surprises = append(prioritized.Surprises, surprise)
+		}
+	}
+	ordered, cited := prioritized.journeyCalls(calls)
+	record, limited := journeyFile(ordered, cited)
+	if err := report.appendEvidence(&brief, limited); err != nil {
+		return "", nil, err
+	}
+	return brief.String(), record, nil
 }
 
 // journeyCalls groups the citations in a validated runner report before the
