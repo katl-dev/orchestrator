@@ -11,9 +11,10 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/target"
 )
 
-func (r reviewController) publishReviews(ctx context.Context, key controlplane.Key, f Facts) (time.Duration, error) {
+func (r reviewController) publishReviews(ctx context.Context, key controlplane.Key, f Facts, cfg target.Config) (time.Duration, error) {
 	item, err := r.store.Get(ctx, key)
 	if err != nil || item.Phase == controlplane.WorkItemDone {
 		return 0, err
@@ -57,7 +58,7 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 			conclude = current.Generation == rv.Generation
 		}
 		source := byGeneration[rv.CarriedFrom]
-		progress, err := r.publishReview(ctx, key, &row, &record, checkpoints, f, source, conclude)
+		progress, err := r.publishReview(ctx, key, &row, &record, checkpoints, f, source, conclude, cfg)
 		if errors.Is(err, controlplane.ErrConflict) {
 			r.store.Requeue(key)
 			return wait, publishErr
@@ -80,7 +81,7 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 	return wait, publishErr
 }
 
-func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*Review, f Facts, source *Review, conclude bool) (github.Progress, error) {
+func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*Review, f Facts, source *Review, conclude bool, cfg target.Config) (github.Progress, error) {
 	now := r.now()
 	rv := &record.Review
 	var progress github.Progress
@@ -105,7 +106,7 @@ func (r reviewController) publishReview(ctx context.Context, key controlplane.Ke
 			return progress, err
 		}
 		// KeepReview recovers a pending or submitted review by its attempt marker.
-		progress, err = r.repo.KeepReview(ctx, now, issues.ToolPrefix, rv.PR, rv.Reviewer, reviewOutput(*rv, found, checks), &rv.Post, github.Scope{
+		progress, err = r.repo.KeepReview(ctx, now, issues.ToolPrefix, rv.PR, rv.Reviewer, reviewOutput(cfg, *rv, found, checks), &rv.Post, github.Scope{
 			Save: func(ctx context.Context) error {
 				delayRefusedCreate(&rv.Post.Create, now)
 				if err := row.write(ctx, r.store, row.phase, record); err != nil {

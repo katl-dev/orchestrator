@@ -143,8 +143,11 @@ type draftFinding struct {
 // findingDraft renders one issue for the findings that a single change fixes.
 //
 // Deliberate duplication: renderReviewDraft in controlplane/workitem/review_followups.go
-// also builds drafts from verified findings. Join them once the control plane
-// renders grouped findings (#583).
+// also renders grouped findings, and its planReviewFollowups mirrors judgeReview
+// and duplicateCoverage. Kindling refuses an oversized draft, avoids author
+// keys and sets KindlingChange. The control plane splits to fit the body cap
+// and sets priority and defect. Join if Kindling needs to split groups or a
+// third caller renders grouped findings.
 //
 // Deliberate duplication: translateFollowUps in kindling/internal/control/template.go
 // preserves author-supplied draft text and metadata. This path builds the body

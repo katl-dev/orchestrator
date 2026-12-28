@@ -1,12 +1,15 @@
 package workitem
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
@@ -121,11 +124,9 @@ func reviewDrafts(cfg target.Config, rv Review, attempts []controlplane.AttemptR
 		return nil, err
 	}
 	var drafts []filing.Draft
-	for i, disposition := range rv.Dispositions {
-		if disposition != review.FollowUp && disposition != review.ArchitectureFollowUp || checks[i].Holds == "no" {
-			continue
-		}
-		drafts = append(drafts, renderReviewDraft(cfg, rv.Generation, i+1, found.Findings[i].verified(checks[i], disposition)))
+	planned, _ := planReviewFollowups(cfg, rv, found, checks)
+	for _, issue := range planned {
+		drafts = append(drafts, issue.draft)
 	}
 	if rv.Verdict == review.Approve && found.OpenDecision != "" {
 		drafts = append(drafts, renderReviewDecision(cfg, rv.Generation, found.OpenDecision))
@@ -133,23 +134,121 @@ func reviewDrafts(cfg target.Config, rv Review, attempts []controlplane.AttemptR
 	return drafts, nil
 }
 
-// Deliberate duplication: findingDraft in kindling/internal/control/review.go
-// also builds drafts from verified findings. Join them once the control plane
-// renders grouped findings (#583).
-func renderReviewDraft(cfg target.Config, generation int64, number int, f findingResult) filing.Draft {
-	var sites []string
-	for _, at := range siteLocations(append([]resultSite{f.At}, f.Elsewhere...)) {
-		sites = append(sites, github.RenderLocation(at))
+type plannedReviewIssue struct {
+	members   []int
+	splitFrom []int
+	draft     filing.Draft
+}
+
+type reviewDraftMember struct {
+	number  int
+	finding findingResult
+}
+
+func planReviewFollowups(cfg target.Config, rv Review, found reviewerResult, checks []checkedFinding) ([]plannedReviewIssue, map[int]int) {
+	var groups [][]reviewDraftMember
+	groupIndex := make(map[string]int)
+	represented := make(map[int]bool)
+	duplicates := make(map[int]int)
+	for i, disposition := range rv.Dispositions {
+		check := checks[i]
+		if check.Holds == "no" || (disposition != review.FollowUp && disposition != review.ArchitectureFollowUp) {
+			continue
+		}
+		number := i + 1
+		represented[number] = true
+		if cited, err := strconv.ParseUint(check.Duplicate, 10, strconv.IntSize-1); err == nil &&
+			int(cited) < number && represented[int(cited)] {
+			duplicates[number] = int(cited)
+			continue
+		}
+		group, exists := groupIndex[check.Group]
+		if !exists {
+			group = len(groups)
+			groups = append(groups, nil)
+			if strings.TrimSpace(check.Group) != "" {
+				groupIndex[check.Group] = group
+			}
+		}
+		groups[group] = append(groups[group], reviewDraftMember{
+			number: number, finding: found.Findings[i].verified(check, disposition),
+		})
 	}
-	criterion := fmt.Sprintf("**%s:** %s", cfg.Intake.RequiredSection, f.DoneWhen)
+	var planned []plannedReviewIssue
+	for _, group := range groups {
+		numbers := make([]int, len(group))
+		for i, member := range group {
+			numbers[i] = member.number
+		}
+		for start := 0; start < len(group); {
+			section, count := reviewDraftSection(cfg.Intake.RequiredSection, group[start:])
+			end := start + count
+			planned = append(planned, plannedReviewIssue{
+				members: numbers[start:end], splitFrom: slices.Concat(numbers[:start], numbers[end:]),
+				draft: renderReviewDraft(cfg, rv.Generation, section, group[start:end]),
+			})
+			start = end
+		}
+	}
+	slices.SortFunc(planned, func(a, b plannedReviewIssue) int { return cmp.Compare(a.members[0], b.members[0]) })
+	return planned, duplicates
+}
+
+// reviewDraftSection fits the longest prefix of members, preserving order.
+func reviewDraftSection(label string, members []reviewDraftMember) (string, int) {
+	var section strings.Builder
+	heading := field.Neutralise("**" + label + ":**\n")
+	section.WriteString(heading)
+	room := field.ProseCap - utf8.RuneCountInString(heading)
+	for i, member := range members {
+		f := member.finding
+		var locations []string
+		for _, at := range siteLocations(append([]resultSite{f.At}, f.Elsewhere...)) {
+			locations = append(locations, github.RenderLocation(at))
+		}
+		criterion := field.Neutralise("\n- " + strings.TrimSpace(f.DoneWhen))
+		const sitePrefix = " (Sites: "
+		sites := field.Neutralise(strings.Join(locations, ", "))
+		fixed := utf8.RuneCountInString(criterion) + len(sitePrefix) + len(")")
+		size := fixed + utf8.RuneCountInString(sites)
+		if size > room {
+			if i > 0 {
+				return section.String(), i
+			}
+			// A single member can overflow on sites alone. Keep its criterion.
+			section.WriteString(criterion + sitePrefix + reviewDraftExcerpt(sites, room-fixed) + ")")
+			return section.String(), 1
+		}
+		section.WriteString(criterion + sitePrefix + sites + ")")
+		room -= size
+	}
+	return section.String(), len(members)
+}
+
+// Deliberate duplication: findingDraft in kindling/internal/control/review.go
+// also renders grouped findings, and its judgeReview and duplicateCoverage
+// mirror planReviewFollowups. Here we split to fit the body cap and set priority
+// and defect. Kindling refuses an oversized draft, avoids author keys and sets
+// KindlingChange. Join if Kindling needs to split groups or a third caller
+// renders grouped findings.
+func renderReviewDraft(cfg target.Config, generation int64, section string, members []reviewDraftMember) filing.Draft {
+	var prose []string
+	var architecture, defect bool
+	for _, member := range members {
+		f := member.finding
+		prose = append(prose, f.Effect, f.Evidence)
+		architecture = architecture || f.Disposition == review.ArchitectureFollowUp
+		defect = defect || f.Question == string(review.Defect)
+	}
 	priority := cfg.Priority.FoundWorkOption()
-	if second := cfg.Priority.Option(2); f.Disposition == review.ArchitectureFollowUp && second != "" {
+	if second := cfg.Priority.Option(2); architecture && second != "" {
 		priority = second
 	}
+	first := members[0]
 	return filing.Draft{
-		Key: fmt.Sprintf("review-%d-finding-%d", generation, number), Title: reviewLine(f.Title),
-		Body: reviewDraftBody(criterion, "\n\nSites: "+strings.Join(sites, ", "), f.Effect, f.Evidence),
-		Kind: "task", Defect: f.Question == string(review.Defect), Priority: priority,
+		Key: fmt.Sprintf("review-%d-finding-%d", generation, first.number), Title: reviewLine(first.finding.Title),
+		Body: reviewDraftBody(section, prose...),
+		Kind: "task", Defect: defect, Priority: priority,
 	}
 }
 
@@ -159,36 +258,35 @@ func renderReviewDecision(cfg target.Config, generation int64, decision string) 
 	criterion := fmt.Sprintf("**%s:** A design records the decision and its reason.", cfg.Intake.RequiredSection)
 	return filing.Draft{
 		Key: fmt.Sprintf("review-%d-decision", generation), Title: reviewLine(title),
-		Body: reviewDraftBody(criterion, "", decision), Kind: "design", Priority: cfg.Priority.FoundWorkOption(),
+		Body: reviewDraftBody(field.Neutralise(criterion), decision), Kind: "design", Priority: cfg.Priority.FoundWorkOption(),
 	}
 }
 
-func reviewDraftBody(criterion, sites string, prose ...string) field.Prose {
-	// Reserve the acceptance section and its sites before excerpting evidence.
-	criterion = field.Neutralise(criterion)
-	sites = reviewDraftExcerpt(field.Neutralise(sites), field.ProseCap-len(criterion))
+func reviewDraftBody(section string, prose ...string) field.Prose {
+	// The section already fits. Share the remaining space across the quotes.
 	var body strings.Builder
 	const separator = "\n\n"
-	budget := (field.ProseCap - len(criterion) - len(sites)) / len(prose)
+	remaining := field.ProseCap - utf8.RuneCountInString(section)
+	budget := remaining/len(prose) - len(separator)
 	for _, value := range prose {
-		quote := "> " + strings.ReplaceAll(field.Neutralise(strings.TrimSpace(value)), "\n", "\n> ")
-		if budget > len("> …")+len(separator) {
-			body.WriteString(reviewDraftExcerpt(quote, budget-len(separator)))
+		value = strings.TrimSpace(value)
+		if value != "" && budget > utf8.RuneCountInString("> …") {
+			quote := "> " + strings.ReplaceAll(field.Neutralise(value), "\n", "\n> ")
+			body.WriteString(reviewDraftExcerpt(quote, budget))
 			body.WriteString(separator)
 		}
 	}
-	body.WriteString(criterion)
-	body.WriteString(sites)
+	body.WriteString(section)
 	return reviewProse(body.String())
 }
 
 func reviewDraftExcerpt(text string, limit int) string {
 	const ellipsis = "…"
-	if len(text) <= limit {
+	if utf8.RuneCountInString(text) <= limit {
 		return text
 	}
-	if limit < len(ellipsis) {
+	if limit <= 0 {
 		return ""
 	}
-	return strings.TrimRight(evidencePrefix(text, limit-len(ellipsis)), " \t\n") + ellipsis
+	return strings.TrimRight(string([]rune(text)[:limit-1]), " \t\n") + ellipsis
 }

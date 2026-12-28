@@ -85,7 +85,7 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 	if !wanted || stepErr != nil {
 		r.leases.WithdrawReview(key.ID)
 	}
-	after, postErr := r.publishReviews(ctx, key, f)
+	after, postErr := r.publishReviews(ctx, key, f, cfg)
 	filingAfter, filingErr := r.stepReviewFollowups(ctx, key, item.Issue, cfg, f.Attempts)
 	return controlplane.Sooner(controlplane.Sooner(interval, after), filingAfter), errors.Join(stepErr, postErr, filingErr)
 }

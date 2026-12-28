@@ -565,9 +565,21 @@ func TestKeepReviewDropsWholeSectionsForMaximumEdits(t *testing.T) {
 	for i := range finding.Edit {
 		finding.Edit[i] = edit
 	}
-	output := ReviewOutput{Verdict: review.Approve, Findings: make([]ReviewFinding, 30)}
+	output := ReviewOutput{
+		Verdict: review.Approve, Summary: reviewProse(t, "Review summary."), Findings: make([]ReviewFinding, 30),
+		FollowUps: []ReviewFollowUp{
+			{Finding: 1},
+			{Finding: 2, With: []int{3}, SplitFrom: []int{4}},
+			{Finding: 3, With: []int{2}, SplitFrom: []int{4}},
+			{Finding: 4, SplitFrom: []int{2, 3}},
+			{Finding: 5, Duplicate: 3},
+		},
+	}
 	for i := range output.Findings {
 		output.Findings[i] = finding
+	}
+	for _, followup := range output.FollowUps {
+		output.Findings[followup.Finding-1] = ReviewFinding{Disposition: review.FollowUp, At: at}
 	}
 	if p := f.advance(t, f.now, "large", output); !p.Done {
 		t.Fatalf("posting maximum edit lists = %+v", p)
@@ -575,6 +587,12 @@ func TestKeepReviewDropsWholeSectionsForMaximumEdits(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	body := f.reviews[0].Body
+	requireReviewOrder(t, body, "Review summary.", "### Follow-ups on merge",
+		"**Finding 1**\n\nWill be filed on its own.",
+		"**Finding 2**\n\nWill be filed in one issue with finding 3. Split from finding 4 to fit the issue body limit.",
+		"**Finding 4**\n\nWill be filed on its own. Split from finding 2, finding 3 to fit the issue body limit.",
+		"**Finding 5**\n\nWill not be filed because it duplicates finding 3.",
+		"### Finding 1 (follow-up)", "Sections left out: Finding")
 	if len(body) > TextLimit || !strings.Contains(body, "Sections left out: Finding") ||
 		!strings.Contains(body, "Finding 30 (nit).") || strings.Contains(body, "### Finding 30") ||
 		!strings.Contains(body, tabbed.Markdown()) {

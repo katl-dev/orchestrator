@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 type resultSite struct {
@@ -73,6 +74,7 @@ func readReviewer(a controlplane.AttemptRecord) (reviewerResult, error) {
 
 type checkedFinding struct {
 	Finding, Holds, Reason, Origin, Trigger, Consequence string
+	Duplicate, Group                                     string
 	Confirmed                                            []resultSite
 }
 
@@ -224,10 +226,22 @@ func (f findingResult) output(at field.Location, capped bool) github.ReviewFindi
 	return out
 }
 
-func reviewOutput(rv Review, found reviewerResult, checks []checkedFinding) github.ReviewOutput {
+func reviewOutput(cfg target.Config, rv Review, found reviewerResult, checks []checkedFinding) github.ReviewOutput {
 	output := github.ReviewOutput{
 		Verdict: rv.Verdict, Risky: rv.Risky, Summary: reviewProse(found.Summary), OpenDecision: reviewProse(found.OpenDecision),
 	}
+	planned, duplicates := planReviewFollowups(cfg, rv, found, checks)
+	for _, issue := range planned {
+		for i, number := range issue.members {
+			output.FollowUps = append(output.FollowUps, github.ReviewFollowUp{
+				Finding: number, With: slices.Concat(issue.members[:i], issue.members[i+1:]), SplitFrom: issue.splitFrom,
+			})
+		}
+	}
+	for number, duplicate := range duplicates {
+		output.FollowUps = append(output.FollowUps, github.ReviewFollowUp{Finding: number, Duplicate: duplicate})
+	}
+	slices.SortFunc(output.FollowUps, func(a, b github.ReviewFollowUp) int { return a.Finding - b.Finding })
 	for i, finding := range found.Findings {
 		at, _ := finding.At.location()
 		if checks[i].Holds == "no" {
