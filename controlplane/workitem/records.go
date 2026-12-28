@@ -45,6 +45,35 @@ type Review struct {
 	Post         github.ReviewRecord  `json:"post"`
 	Concluded    bool                 `json:"concluded,omitempty"`
 	CarriedFrom  int64                `json:"carried_from,omitempty"` // Generation of the direct review.
+
+	// Findings are in the reviewer's order, so entry i is finding i+1.
+	// An empty non-nil slice means the review had no findings. Nil means the
+	// record has no entries, as in an older review or a carried approval.
+	Findings []recordedFinding `json:"findings,omitzero"`
+}
+
+type recordedFinding struct {
+	Reported            reportedFindingFacts `json:"reported"`
+	ReportedDisposition review.Disposition   `json:"reported_disposition"`
+	Holds               bool                 `json:"holds"`
+	Checked             *checkedFindingFacts `json:"checked,omitempty"`
+	CheckedDisposition  review.Disposition   `json:"checked_disposition,omitempty"`
+}
+
+type reportedFindingFacts struct {
+	Question    review.Question    `json:"question"`
+	Origin      review.Origin      `json:"origin"`
+	Trigger     review.Trigger     `json:"trigger"`
+	Consequence review.Consequence `json:"consequence"`
+	HasEdit     bool               `json:"has_edit"`
+	Elsewhere   []resultSite       `json:"elsewhere"`
+}
+
+type checkedFindingFacts struct {
+	Origin      review.Origin      `json:"origin"`
+	Trigger     review.Trigger     `json:"trigger"`
+	Consequence review.Consequence `json:"consequence"`
+	Confirmed   []resultSite       `json:"confirmed"`
 }
 
 type triageDecision struct {

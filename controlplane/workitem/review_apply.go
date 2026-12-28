@@ -210,16 +210,32 @@ func (r reviewController) judgeReview(ctx context.Context, finder controlplane.A
 		Generation: finder.Generation, PR: finder.BriefPR, Head: finder.BriefPRHead,
 		Reviewer: finder.ID, Risky: finder.Role == riskyReviewer, Spike: finder.Role == spikeReviewer,
 		Dispositions: make([]review.Disposition, len(found.Findings)),
+		Findings:     make([]recordedFinding, len(found.Findings)),
 	}
 	for i, check := range checks {
+		f := found.Findings[i]
+		facts := f.facts()
+		entry := &rv.Findings[i]
+		entry.Reported = reportedFindingFacts{
+			Question: facts.Question, Origin: facts.Origin, Trigger: facts.Trigger,
+			Consequence: facts.Consequence, HasEdit: facts.HasEdit, Elsewhere: f.Elsewhere,
+		}
 		if check.Holds == "no" {
+			entry.ReportedDisposition = review.Decide(facts).Disposition
 			continue
 		}
-		f := found.Findings[i]
-		d := review.Judge(f.facts(), review.Check{
+		judgement := review.Judge(facts, review.Check{
 			Origin: review.Origin(check.Origin), Trigger: review.Trigger(check.Trigger),
 			Consequence: review.Consequence(check.Consequence), Confirmed: siteLocations(check.Confirmed),
-		}).Decided
+		})
+		entry.Holds = true
+		entry.Checked = &checkedFindingFacts{
+			Origin: judgement.Verified.Origin, Trigger: judgement.Verified.Trigger,
+			Consequence: judgement.Verified.Consequence, Confirmed: check.Confirmed,
+		}
+		entry.ReportedDisposition = judgement.Reported.Disposition
+		entry.CheckedDisposition = judgement.Decided.Disposition
+		d := judgement.Decided
 		if earlier.Generation != 0 && d.Disposition == review.Block {
 			carriesBlock := false
 			if f.Carries != nil {
