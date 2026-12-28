@@ -127,7 +127,7 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 		}
 	}
 	if st.Stalled {
-		_, _ = fmt.Fprintln(out, "\nStalled: no selected issue is ready and no job is running.")
+		_, _ = fmt.Fprintln(out, "\nIssue work is stalled: no selected issue is ready and no issue job is running.")
 	}
 	if len(st.DeadEnds) > 0 {
 		_, _ = fmt.Fprintln(out, "\nDead ends:")

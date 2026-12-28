@@ -358,9 +358,9 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 	}
 }
 
-// Reject per-waiter reports, divergent waiting reasons, and a stall that
-// persists when a selected task gets a pull request. The fake also records
-// every GitHub mutation.
+// Reject per-waiter reports, divergent waiting reasons, and clearing a stall
+// during a window review or keeping it after a selected task gets a pull
+// request. The fake also records every GitHub mutation.
 func TestResyncReportsStalledSelection(t *testing.T) {
 	f := priorityFixture(t, labelTask)
 	f.add(labelled(25, labelTask))
@@ -375,6 +375,21 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 		!slices.Equal(st.DeadEnds[0].Holds, []int{7, 25, 30}) {
 		t.Fatalf("stalled = %v, dead ends = %+v, want #13 holding #7, #25 and #30", st.Stalled, st.DeadEnds)
 	}
+
+	f.s.mu.Lock()
+	f.s.window = &job{Kind: "window-review", Started: time.Now()}
+	f.s.mu.Unlock()
+	withReview := f.s.snapshot()
+	if !withReview.Stalled {
+		t.Error("window review cleared the stalled selection")
+	}
+	if jobs := withReview.SlotlessJobs; len(jobs) != 1 || jobs[0].Number != 0 || jobs[0].Kind != "window-review" {
+		t.Errorf("jobs without a slot = %+v, want the window review", jobs)
+	}
+	f.s.mu.Lock()
+	f.s.window = nil
+	f.s.mu.Unlock()
+
 	for _, n := range []int{7, 25, 30} {
 		k := slices.IndexFunc(st.Issues, func(i IssueState) bool { return i.Number == n })
 		if k < 0 || !strings.Contains(st.Issues[k].Reason, "not worked: carries `kindling/skip`") {
