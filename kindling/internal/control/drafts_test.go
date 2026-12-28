@@ -161,12 +161,12 @@ func branchPushed(f *fixture) bool {
 	return exec.Command("git", "-C", f.repo.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branchName(7)).Run() == nil
 }
 
-// Reject dropping a draft-only review answer, keeping the rejection on its
-// new head, or filing the draft that the reviewer rejected.
+// Reject dropping a draft-only review answer that changes only filing priority,
+// keeping the rejection on its new head, or filing the rejected draft.
 func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
-	old := draft{Key: "deliver-leases", Kind: draftTask, Title: "Implement leases", Body: formBody("Implement the lease design.", "Workers get leases.")}
+	old := draft{Key: "deliver-leases", Kind: draftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
 	revised := old
-	revised.Body = formBody("Implement the lease design.", "A worker can renew its lease before it expires.")
+	revised.KindlingChange = true
 	f, designer := newDesign(t, designResult(t, old), designResult(t, revised))
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent, st.TrackPR = 40, true })
@@ -174,7 +174,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	cfg.Slots = 1
 	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
 	finding := blockingAt("docs/design.md", 1, groundDoneWhen, 0)
-	finding.Body = "Draft deliver-leases omits renewal."
+	finding.Body = "Draft deliver-leases should be marked as changing Kindling."
 	rejected := reviewResultJSON(outcomeChanges, finding)
 	fresh := blockingAt("docs/design.md", 1, groundDoneWhen, 0)
 	fresh.Body = "Draft deliver-leases omits expiry without renewal."
@@ -196,7 +196,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != first || answer.Outcome != outcomeChanges {
 		t.Fatalf("review = %+v, want a rejection on %s", answer, first)
 	}
-	briefHas(t, reviewer.specs[1].Brief, []string{"Drafts in force", old.Key, "Workers get leases."}, nil)
+	briefHas(t, reviewer.specs[1].Brief, []string{"Drafts in force", old.Key, `"kindling_change": false`}, nil)
 	// The designer needs both the findings and the failed CI jobs on this head.
 	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
 	step(actImplement)
@@ -212,7 +212,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	}
 	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
 	step(actReview)
-	briefHas(t, reviewer.specs[2].Brief, []string{"Drafts in force", old.Key, "A worker can renew its lease before it expires."}, []string{"Workers get leases."})
+	briefHas(t, reviewer.specs[2].Brief, []string{"Drafts in force", old.Key, `"kindling_change": true`}, []string{`"kindling_change": false`})
 	reviews := f.postedReviews()
 	last := reviews[len(reviews)-1]
 	if last.Verdict != outcomeApprove || len(last.Findings) != 1 || !last.Findings[0].Capped || last.Findings[0].Draft != nil {
@@ -230,6 +230,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	if len(created) != 1 || !strings.Contains(created[0].Body, revised.Body) || f.state().Issue.State != "closed" {
 		t.Fatalf("filed %+v, want only the revised draft and the design issue closed", created)
 	}
+	assertFiledPriority(t, created[0], "p1")
 }
 
 // Wrong implementations: drafts that are not recorded, drafts keyed to anything

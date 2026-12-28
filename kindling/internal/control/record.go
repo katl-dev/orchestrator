@@ -187,7 +187,7 @@ const (
 	outcomeVerified      = "verified"       // checker: verified the findings
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
-	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
+	outcomeDesign        = "design"         // reviewer: the fix needs a decision; a design's designer settles it, any other issue goes to triage
 	outcomeNotMechanical = "not_mechanical" // the mechanical job needs judgment
 	outcomeHolds         = "holds"          // rechecker: the review still applies to the rewritten head
 	outcomeStale         = "stale"          // rechecker: the rewrite could invalidate the review
