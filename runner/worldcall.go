@@ -288,6 +288,8 @@ type recordedWorldCall struct {
 	data []byte
 }
 
+var errCorruptWorldCall = errors.New("corrupt world call record")
+
 // An empty record may be left by a crash after claimWorldCall reserves its
 // number. Leave the reservation in place and skip it.
 func readWorldCalls(dir string) ([]recordedWorldCall, error) {
@@ -317,10 +319,10 @@ func readWorldCalls(dir string) ([]recordedWorldCall, error) {
 		}
 		var call apitransport.WorldCall
 		if err := json.Unmarshal(data, &call); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: parse call %d: %v", errCorruptWorldCall, number, err)
 		}
 		if call.Number != uint64(number) {
-			return nil, fmt.Errorf("world call %d has number %d", number, call.Number)
+			return nil, fmt.Errorf("%w: world call %d has number %d", errCorruptWorldCall, number, call.Number)
 		}
 		calls = append(calls, recordedWorldCall{call: call, data: data})
 	}

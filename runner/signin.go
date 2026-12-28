@@ -237,6 +237,23 @@ func (r *Runner) recordSignInMatches(a *attempt, where, location string, matches
 	}
 }
 
+func (r *Runner) screenWorldCall(a *attempt, record recordedWorldCall, patterns []signInPattern, scanErr error) ([]byte, error) {
+	call := record.call
+	matches := scanJSON(patterns, record.data)
+	// The outer JSON base64-encodes RawRequest, which can itself contain
+	// base64-encoded arguments.
+	matches = append(matches, scanJSON(patterns, call.RawRequest)...)
+	if scanErr == nil && len(matches) == 0 {
+		return record.data, nil
+	}
+	r.recordSignInMatches(a, credentialResult, fmt.Sprintf("world call %d", call.Number), matches)
+	// The remaining fields come from the lease and the validated world.
+	return json.Marshal(map[string]any{
+		"number": call.Number, "attempt": a.lease.GetAttemptId(), "purpose": target.PurposeJourney,
+		"kind": call.Kind, "withheld": true,
+	})
+}
+
 // screenEvent reports whether credential screening admits the event payload.
 func (r *Runner) screenEvent(a *attempt, kind string, data []byte) bool {
 	patterns, err := a.signIn.patterns()

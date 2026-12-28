@@ -18,12 +18,14 @@ const (
 )
 
 type runnerRecord struct {
-	Name        string         `json:"name"`
-	Build       string         `json:"build"`
-	Labels      []string       `json:"labels"`
-	FreeSlots   map[string]int `json:"free_slots"`
-	BuildQueued bool           `json:"build_queued"`
-	LastSync    time.Time      `json:"last_sync"`
+	Name                       string         `json:"name"`
+	Build                      string         `json:"build"`
+	Labels                     []string       `json:"labels"`
+	FreeSlots                  map[string]int `json:"free_slots"`
+	TotalSlots                 map[string]int `json:"total_slots,omitempty"`
+	BuildQueued                bool           `json:"build_queued"`
+	LastSync                   time.Time      `json:"last_sync"`
+	SupportsScreenedWorldCalls bool           `json:"supports_screened_world_calls,omitempty"`
 	// EnvironmentError is the runner's report that its default-branch shell
 	// does not realise. While it is set, no runner of the same system is leased work.
 	EnvironmentError string `json:"environment_error,omitempty"`
@@ -169,41 +171,51 @@ func (l *Leases) ReconcileRunner(ctx context.Context, key Key) (time.Duration, e
 // systemLabelPrefix starts the label by which a runner advertises its Nix system.
 const systemLabelPrefix = "system/"
 
-// environmentHeld reports whether a healthy runner reports that its
-// default-branch shell does not realise, for a system among labels. The hold
-// is derived from the runners' records, so a runner that is lost or reports no
-// error lifts it, and no runner needs a message to clear it.
-func (l *Leases) environmentHeld(ctx context.Context, labels []string) (bool, error) {
-	var systems []string
-	for _, label := range labels {
-		if strings.HasPrefix(label, systemLabelPrefix) {
-			systems = append(systems, label)
-		}
-	}
-	if len(systems) == 0 {
-		return false, nil
-	}
+func (l *Leases) healthyRunners(ctx context.Context) ([]runnerRecord, error) {
 	keys, err := l.store.List(ctx, Runner)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	var runners []runnerRecord
 	for _, key := range keys {
 		resource, err := l.store.Get(ctx, key)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if resource.Phase != runnerHealthy {
 			continue
 		}
 		var record runnerRecord
 		if err := json.Unmarshal(resource.Data, &record); err != nil {
-			return false, fmt.Errorf("decode runner %q: %w", key.ID, err)
+			return nil, fmt.Errorf("decode runner %q: %w", key.ID, err)
 		}
-		if record.EnvironmentError != "" && slices.ContainsFunc(record.Labels, func(label string) bool {
-			return slices.Contains(systems, label)
+		runners = append(runners, record)
+	}
+	return runners, nil
+}
+
+// environmentHeld reports whether a healthy runner reports that its
+// default-branch shell does not realise, for a system among labels. A runner
+// that is lost or reports no error lifts its hold.
+func environmentHeld(runners []runnerRecord, labels []string) bool {
+	for _, record := range runners {
+		if record.EnvironmentError != "" && slices.ContainsFunc(labels, func(label string) bool {
+			return strings.HasPrefix(label, systemLabelPrefix) && slices.Contains(record.Labels, label)
 		}) {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
+}
+
+// hasAlternativeRunner prefers a healthy, capable runner even when it is busy.
+func hasAlternativeRunner(runners []runnerRecord, job Job) bool {
+	for _, record := range runners {
+		if !slices.Contains(job.AvoidRunners, record.Name) &&
+			job.fits(record.Labels, record.TotalSlots, false, record.SupportsScreenedWorldCalls) &&
+			record.EnvironmentError == "" && !environmentHeld(runners, record.Labels) {
+			return true
+		}
+	}
+	return false
 }

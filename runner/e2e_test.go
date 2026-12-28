@@ -244,6 +244,10 @@ func (sys *leaseTestSystem) wantRole(t *testing.T, key controlplane.Key, role st
 
 func (sys *leaseTestSystem) wantRoleWithContext(t *testing.T, key controlplane.Key, role string, resultContext *controlplane.ResultContext) {
 	t.Helper()
+	var setup *target.UpSetup
+	if role == "journey-runner" {
+		setup = &target.UpSetup{Nodes: 1}
+	}
 	err := sys.leases.Want(controlplane.Job{
 		Grant:         controlplane.Grant{WorkItem: key.ID, Role: role, Profile: testProfile, StartHead: testRepo(t).main},
 		Slots:         map[string]int{"agent": 1},
@@ -251,6 +255,7 @@ func (sys *leaseTestSystem) wantRoleWithContext(t *testing.T, key controlplane.K
 		Brief:         "attempt brief",
 		P0:            true,
 		ResultContext: resultContext,
+		JourneySetup:  setup,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1173,33 +1178,63 @@ func (c *worldCallUploads) Upload(ctx context.Context, req *apiv1.UploadRequest,
 func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 	// Reject uploading development, reserved or other roles' records, sending
 	// the result before the record is acknowledged, and replaying stored bytes
-	// as duplicate calls after a lost response.
-	for _, role := range []string{"journey-runner", "reviewer"} {
-		t.Run(role, func(t *testing.T) {
+	// as duplicate calls after a lost response. Reject scanning only the outer
+	// JSON or skipping screening when a restarted runner has no live adapter.
+	for _, tc := range []struct {
+		name, role string
+		unstaged   bool
+	}{
+		{name: "journey", role: "journey-runner"},
+		{name: "unstaged after restart", role: "journey-runner", unstaged: true},
+		{name: "reviewer", role: "reviewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			sys := startLeaseSystem(t)
 			client := &worldCallUploads{APIClient: sys.client, dropResponse: true}
-			r := testRunner(t, runnerConfig(t, client, "a-token", buildHarness(t)))
-			sys.wantRole(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}, role)
+			harness := buildHarness(t).WithSignIn(signInFixturePath)
+			cfg := runnerConfig(t, client, "a-token", harness)
+			writeSignInFixture(t, cfg.Root, signInFixtureValue)
+			r := testRunner(t, cfg)
+			sys.wantRole(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}, tc.role)
 			ctx, cancel := r.apiContext(t.Context())
 			defer cancel()
 			granted, err := client.Sync(ctx, &apiv1.SyncRequest{
-				Labels: r.cfg.Labels, FreeSlots: map[string]int32{"agent": 1},
+				Labels: r.labels(), FreeSlots: map[string]int32{"agent": 1}, SupportsScreenedWorldCalls: true,
 			})
 			if err != nil || len(granted.GetGranted()) != 1 {
 				t.Fatalf("grant = %v (error %v)", granted, err)
 			}
 			lease := granted.GetGranted()[0]
 			id := lease.GetAttemptId()
-			a := &attempt{lease: lease, phase: started}
+			a := &attempt{lease: lease, phase: started, signIn: attemptSignIn{
+				declared: true, needs: agent.SandboxNeeds{CredentialPaths: []string{signInFixturePath}},
+			}}
 			if err := r.saveAttempt(a); err != nil {
 				t.Fatal(err)
 			}
+			if err := r.saveSignInPaths(a); err != nil {
+				t.Fatal(err)
+			}
+			r.restoreSignIn(a, agent.Profile{Harness: "test"}, harness)
 			r.attempts[id] = a
 			dir := r.layout.worldReportsDir(lease.GetWorkItem(), id)
+			// The client encodes each argument as base64. An interrupted
+			// request preserves that line without decoding the arguments.
+			line, err := json.Marshal([][]byte{[]byte("node"), []byte("status"), []byte(signInFixtureValue)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := apitransport.WorldCall{Number: 6, Purpose: target.PurposeJourney, Kind: "setup"}
+			readWorldRequest(bytes.NewReader(line), &refused)
+			if refused.Refusal == "" || !bytes.Equal(refused.RawRequest, line) {
+				t.Fatal("interrupted request did not keep the refused argument line")
+			}
 			calls := []apitransport.WorldCall{
 				{Number: 1, Purpose: target.PurposeJourney, Kind: "user", Arguments: []string{"status"}},
 				{Number: 2, Purpose: target.PurposeDevelop, Kind: "setup"},
 				{Number: 3, Purpose: target.PurposeJourney, Refusal: "unknown position"},
+				{Number: 5, Purpose: target.PurposeJourney, Kind: "user", Arguments: []string{signInFixtureValue}},
+				refused,
 				{Number: 10, Purpose: target.PurposeJourney, RawRequest: bytes.Repeat([]byte("x"), apitransport.MaxMessageSize)},
 			}
 			raw := make(map[int64][]byte)
@@ -1219,18 +1254,40 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 			if len(client.chunks) != 0 || a.worldCallsHeld {
 				t.Fatal("uploaded a world call record while the attempt was running")
 			}
-			// Exercise the upload of an ended attempt from its durable reports.
-			a.phase, a.result = ended, &apiv1.AttemptResult{
+			result := &apiv1.AttemptResult{
 				Kind: apitransport.KindRole, Outcome: "done", Body: []byte("{}"),
 			}
-			if err := r.saveAttempt(a); err != nil {
+			if tc.unstaged {
+				// Stand in for an ended attempt saved without a screened copy.
+				a.phase, a.result = ended, result
+				if err := r.saveAttempt(a); err != nil {
+					t.Fatal(err)
+				}
+				r = testRunner(t, cfg)
+				a = r.attempts[id]
+			} else if err := r.saveEndedAttempt(a, result); err != nil {
 				t.Fatal(err)
 			}
-			if role == "journey-runner" {
+			if tc.role == "journey-runner" {
+				expected := []apitransport.WorldCall{calls[0], calls[2]}
+				for _, call := range calls[3:5] {
+					expected = append(expected, apitransport.WorldCall{
+						Number: call.Number, Attempt: id, Purpose: target.PurposeJourney,
+						Kind: call.Kind, Withheld: true,
+					})
+				}
+				expected = append(expected, calls[5])
+				if !tc.unstaged {
+					// A token refresh before the first upload must not cause
+					// a restart to stage the raw record using only the new value.
+					writeSignInFixture(t, cfg.Root, "replacement-sign-in")
+					r = testRunner(t, cfg)
+					a = r.attempts[id]
+				}
 				assertCalls := func() {
 					t.Helper()
-					if got, err := sys.store.AttemptWorldCalls(t.Context(), id); err != nil || !reflect.DeepEqual(got, []apitransport.WorldCall{calls[0], calls[2], calls[3]}) {
-						t.Fatalf("stored %d calls, want 1, 3 and 10 whole (error %v)", len(got), err)
+					if got, err := sys.store.AttemptWorldCalls(t.Context(), id); err != nil || !reflect.DeepEqual(got, expected) {
+						t.Fatalf("stored %d calls, want the screened record (error %v)", len(got), err)
 					}
 				}
 				client.beforeResult = assertCalls
@@ -1255,14 +1312,25 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 					if chunk.GetOffset() == 0 {
 						numbers = append(numbers, chunk.GetNumber())
 					}
+					if bytes.Contains(chunk.GetData(), []byte(signInFixtureValue)) {
+						t.Fatal("uploaded a chunk containing the sign-in fixture")
+					}
+					if chunk.GetNumber() == 5 || chunk.GetNumber() == 6 {
+						var fields map[string]json.RawMessage
+						if err := json.Unmarshal(chunk.GetData(), &fields); err != nil || len(fields) != 5 ||
+							string(fields["withheld"]) != "true" {
+							t.Fatalf("uploaded call %d with more than its withheld form", chunk.GetNumber())
+						}
+						continue
+					}
 					data := raw[chunk.GetNumber()]
 					offset := chunk.GetOffset()
 					if chunk.GetSize() != int64(len(data)) || !bytes.Equal(chunk.GetData(), data[offset:offset+int64(len(chunk.GetData()))]) {
 						t.Fatalf("chunk for call %d at %d differs from its file", chunk.GetNumber(), offset)
 					}
 				}
-				if !slices.Equal(numbers, []int64{1, 1, 3, 10}) {
-					t.Fatalf("uploaded calls = %v, want 1 repeated, then 3 and 10", numbers)
+				if !slices.Equal(numbers, []int64{1, 1, 3, 5, 6, 10}) {
+					t.Fatalf("uploaded calls = %v, want 1 repeated, then 3, 5, 6 and 10", numbers)
 				}
 			} else {
 				if onlyReport(t, r).GetResult() == nil {
@@ -1290,7 +1358,7 @@ func TestRunnerSettlesJourneyWithUnreadableWorldCalls(t *testing.T) {
 	ctx, cancel := r.apiContext(t.Context())
 	defer cancel()
 	granted, err := client.Sync(ctx, &apiv1.SyncRequest{
-		Labels: r.cfg.Labels, FreeSlots: map[string]int32{"agent": 1},
+		Labels: r.labels(), FreeSlots: map[string]int32{"agent": 1}, SupportsScreenedWorldCalls: true,
 	})
 	if err != nil || len(granted.GetGranted()) != 1 {
 		t.Fatalf("grant = %v (error %v)", granted, err)
@@ -1333,6 +1401,83 @@ func TestRunnerSettlesJourneyWithUnreadableWorldCalls(t *testing.T) {
 	syncOnce(t, r)
 	if len(r.attempts) != 0 {
 		t.Fatal("runner retained the settled attempt")
+	}
+}
+
+// Reject freezing an empty record on a transient read failure, reporting
+// the result before the whole record is held, or blocking other uploads.
+func TestRunnerRetriesWorldCallRead(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		name := "original"
+		if staged {
+			name = "staged"
+		}
+		t.Run(name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			client := &worldCallUploads{APIClient: sys.client}
+			r := testRunner(t, runnerConfig(t, client, "a-token", buildHarness(t)))
+			sys.wantRole(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}, "journey-runner")
+			sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "2"})
+			ctx, cancel := r.apiContext(t.Context())
+			defer cancel()
+			reply, err := client.Sync(ctx, &apiv1.SyncRequest{
+				Labels: r.labels(), FreeSlots: map[string]int32{"agent": 2}, SupportsScreenedWorldCalls: true,
+			})
+			if err != nil || len(reply.GetGranted()) != 2 {
+				t.Fatalf("grants = %v (error %v)", reply, err)
+			}
+			journey, other := reply.GetGranted()[0], reply.GetGranted()[1]
+			if journey.GetRole() != "journey-runner" {
+				journey, other = other, journey
+			}
+			item, id := journey.GetWorkItem(), journey.GetAttemptId()
+			path := filepath.Join(r.layout.worldReportsDir(item, id), "1.json")
+			const record = "{\"number\":1,\"purpose\":\"journey\",\"kind\":\"user\",\"arguments\":[\"status\"]}\n"
+			if staged {
+				writeTestFile(t, path, record)
+			} else if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			result := &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "done", Body: []byte("{}")}
+			for _, lease := range []*apiv1.Lease{journey, other} {
+				a := &attempt{lease: lease, phase: started}
+				if err := r.saveAttempt(a); err != nil {
+					t.Fatal(err)
+				}
+				r.attempts[lease.GetAttemptId()] = a
+				if err := r.saveEndedAttempt(a, result); err != nil {
+					t.Fatal(err)
+				}
+				a.resultDeferred = true
+			}
+			if staged {
+				path = filepath.Join(r.layout.worldUploadDir(item, id), "1.json")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			uploadOnce(t, r)
+			a := r.attempts[id]
+			if len(client.chunks) != 0 || r.resultReady(a) {
+				t.Fatal("unreadable record sent chunks or released its result")
+			}
+			sys.check(t, id, measures.StateOpen)
+			sys.check(t, other.GetAttemptId(), measures.StateEnded)
+
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, path, record)
+			uploadOnce(t, r)
+			sys.check(t, id, measures.StateEnded)
+			if len(client.chunks) != 1 || client.chunks[0].GetNumber() != 1 ||
+				string(client.chunks[0].GetData()) != record {
+				t.Fatal("recovered upload did not send the whole call")
+			}
+		})
 	}
 }
 

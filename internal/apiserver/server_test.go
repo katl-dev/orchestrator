@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -578,14 +579,16 @@ func TestSyncDefersLeaseFilesThatFitAlone(t *testing.T) {
 	}
 }
 
-// Even a lease that needs trimming must wait if it would receive shorter
-// tails after another grant than it would receive alone.
+// Reject trimming a whole record or shortening tails to fit a lease after
+// another grant when it would get longer tails alone.
 func TestSyncTrimsLeaseFilesToFitAlone(t *testing.T) {
 	leases := controlplane.NewLeases(testSyncStore(t), controlplane.LeaseConfig{})
 	sync := syncWithLeases(t, leases)
+	const recordName = "calls.json"
 	files := map[string][]byte{
-		"build.log": append(bytes.Repeat([]byte("a"), apitransport.MaxLeaseFilesSize*2/5), 'x'),
-		"test.log":  append(bytes.Repeat([]byte("b"), apitransport.MaxLeaseFilesSize*2/5), 'y'),
+		"build.log": append(bytes.Repeat([]byte("a"), apitransport.MaxLeaseFilesSize/4), 'x'),
+		"test.log":  append(bytes.Repeat([]byte("b"), apitransport.MaxLeaseFilesSize/4), 'y'),
+		recordName:  []byte(`[{"number":1,"output":"` + strings.Repeat("c", apitransport.MaxLeaseFilesSize*2/5) + `"}]`),
 	}
 	brief := strings.Repeat("x", apitransport.MaxMessageSize*3/4)
 	if apitransport.LeaseFilesSize(files) > apitransport.MaxLeaseFilesSize ||
@@ -594,12 +597,19 @@ func TestSyncTrimsLeaseFilesToFitAlone(t *testing.T) {
 	}
 	queue := func(item, brief string, files map[string][]byte) {
 		t.Helper()
+		var whole []string
+		if files != nil {
+			whole = []string{recordName}
+		}
 		if err := leases.Want(controlplane.Job{
 			Grant: controlplane.Grant{WorkItem: item, Role: "author"},
-			Brief: brief, Files: files, TrimFileTails: true,
+			Brief: brief, Files: files, TrimFileTails: true, WholeFiles: whole,
 			Slots: map[string]int{"agent": 1},
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if len(whole) != 0 {
+			whole[0] = "test.log"
 		}
 	}
 	oneGrant := func(item string, slots int32) *apiv1.Lease {
@@ -622,6 +632,12 @@ func TestSyncTrimsLeaseFilesToFitAlone(t *testing.T) {
 	}
 	for name, original := range files {
 		tail := alone.GetFiles()[name]
+		if name == recordName {
+			if !bytes.Equal(tail, original) {
+				t.Fatal("trimmed the whole call record")
+			}
+			continue
+		}
 		if len(tail) == 0 || len(tail) >= len(original) || len(tail) != tailSize || !bytes.HasSuffix(original, tail) {
 			t.Fatalf("file %q did not retain a common tail: %d bytes of %d", name, len(tail), len(original))
 		}
@@ -638,6 +654,46 @@ func TestSyncTrimsLeaseFilesToFitAlone(t *testing.T) {
 		if !bytes.Equal(deferred.GetFiles()[name], tail) {
 			t.Fatalf("deferred file %q has %d bytes, want the same %d-byte tail as the grant alone", name, len(deferred.GetFiles()[name]), len(tail))
 		}
+	}
+}
+
+// Reject dropping a busy alternative's total slots or screening flag while
+// decoding a sync request. Its free slots alone cannot place the journey.
+func TestSyncUsesBusyJourneyRunnerCapacity(t *testing.T) {
+	leases := controlplane.NewLeases(testSyncStore(t), controlplane.LeaseConfig{})
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token", "b": "b-token"},
+		func() (*controlplane.Store, error) { return nil, nil }, func() *controlplane.Leases { return leases })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	sync := func(token string, req *apiv1.SyncRequest) []*apiv1.Lease {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		reply, err := client.Sync(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply.GetGranted()
+	}
+	busy := &apiv1.SyncRequest{
+		Labels: []string{"images"}, TotalSlots: map[string]int32{"vm": 2}, SupportsScreenedWorldCalls: true,
+	}
+	sync("b-token", busy)
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "journey-runner"}, JourneySetup: &target.UpSetup{Nodes: 2},
+		Slots: map[string]int{"vm": 2}, Labels: []string{"images"}, AvoidRunners: []string{"a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ready := proto.CloneOf(busy)
+	ready.FreeSlots = map[string]int32{"vm": 2}
+	if grants := sync("a-token", ready); len(grants) != 0 {
+		t.Fatalf("avoided runner got %d grants while a capable runner was busy", len(grants))
+	}
+	if grants := sync("b-token", ready); len(grants) != 1 || grants[0].GetJourneySetup().GetNodes() != 2 {
+		t.Fatalf("capable runner got %v, want one journey with two nodes", grants)
 	}
 }
 
