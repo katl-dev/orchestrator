@@ -219,7 +219,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(work, "partial.txt"), []byte("unfinished\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.ws.keep(ctx, work, 7); err != nil {
+			if err := f.s.ws.keep(ctx, work, 7, "origin/main"); err != nil {
 				t.Fatal(err)
 			}
 			base := f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")

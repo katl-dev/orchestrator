@@ -614,7 +614,7 @@ func TestRestoreKeptWork(t *testing.T) {
 	const ref = "refs/kindling/kept/issue-7"
 	var tree string
 	for i := range 2 {
-		if err := r.ws.keep(ctx, work, 7); err != nil {
+		if err := r.ws.keep(ctx, work, 7, base); err != nil {
 			t.Fatal(err)
 		}
 		got := r.run(r.ws.mirror(), "rev-parse", ref+"^{tree}")

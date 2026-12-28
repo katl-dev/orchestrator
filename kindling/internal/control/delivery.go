@@ -105,6 +105,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 
+	// A resumed worktree can already hold edits when cancellation arrives.
+	startingCommit, err := s.ws.head(context.WithoutCancel(ctx), d.work)
+	if err != nil {
+		s.log.Warn("record starting commit for kept work", "issue", n, "err", err)
+		startingCommit = "HEAD"
+	}
 	var unpublished string
 	pushed := false
 	var res roundsResult
@@ -120,14 +126,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		defer cancel()
 		var err error
 		if startingTree == "" {
-			err = s.ws.keep(keepCtx, d.work, n)
+			err = s.ws.keep(keepCtx, d.work, n, startingCommit)
 		} else {
 			var tree string
 			tree, err = s.ws.worktreeTree(keepCtx, d.work)
 			// When the prior work was available only as a patch, an unchanged
 			// checkout has nothing to replace that snapshot with.
 			if err == nil && tree != startingTree {
-				err = s.ws.keepTree(keepCtx, d.work, n, tree)
+				err = s.ws.keepTree(keepCtx, d.work, n, tree, startingCommit)
 			}
 		}
 		if err != nil {
@@ -383,8 +389,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		return record(err)
 	}
 	if unpublished != "" {
-		// The checked commit already holds the work and its starting parent.
-		// Snapshotting its checkout would produce an empty diff.
+		// Settlement drops kept work only when the ref names the pushed commit.
 		if err := s.ws.setKept(context.WithoutCancel(ctx), n, unpublished); err != nil {
 			s.log.Warn("keep work", "issue", n, "err", err)
 		}

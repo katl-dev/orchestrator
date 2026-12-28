@@ -31,7 +31,7 @@ func (f *fixture) keepUnfinished(rev string) string {
 		f.t.Fatal(err)
 	}
 	write(f.t, "unfinished.txt")(work)
-	if err := f.s.ws.keep(ctx, work, 7); err != nil {
+	if err := f.s.ws.keep(ctx, work, 7, rev); err != nil {
 		f.t.Fatal(err)
 	}
 	return f.keptCommit()
@@ -42,6 +42,123 @@ func stoppedResult() string {
 		Kind: needPrerequisite, Summary: "A dependency must land",
 		What: "The upstream API is missing", Why: "It belongs to another change",
 	}})
+}
+
+// Rejects snapshotting against the delivery's new HEAD, protecting only the
+// head lookup from cancellation, and losing new edits when an older patch
+// was available at launch.
+func TestInterruptedCommitKeepsWork(t *testing.T) {
+	for _, tc := range []struct {
+		name, blockAt        string
+		moveBase, olderPatch bool
+	}{
+		{name: "lookup", blockAt: "rev-parse"},
+		{name: "commit", blockAt: "commit"},
+		{name: "moved base", blockAt: "rev-parse", moveBase: true},
+		{name: "earlier patch", blockAt: "rev-parse", olderPatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nextScript := `test "$(cat delivery.txt)" = delivered
+test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
+			if tc.moveBase {
+				nextScript = "test ! -e delivery.txt"
+			}
+			f, h := setupReplanFixture(newSerialFiling(t), []string{replanDelivery, stoppedResult()},
+				"printf 'delivered\\n' > delivery.txt", nextScript)
+			f.seedReplan("", attemptRow(""))
+			if tc.olderPatch {
+				f.keepUnfinished("origin/main")
+				f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base before delivery")
+			}
+			gate := blockAfterCommit(t, tc.blockAt)
+			ctx := t.Context()
+			o, err := f.s.observe(ctx, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			interrupted, cancel := context.WithCancel(ctx)
+			finished := make(chan struct{})
+			var deliveryErr error
+			defer func() {
+				cancel()
+				<-finished
+			}()
+			go func() {
+				defer close(finished)
+				deliveryErr = f.s.implementJob(interrupted, o, action{kind: actImplement})
+			}()
+			waitSwitchMarker(t, gate, "ready")
+			cancel()
+			<-finished
+			if deliveryErr == nil {
+				t.Fatal("interrupted delivery returned success")
+			}
+			if branchPushed(f) || f.document().Push != nil {
+				t.Fatal("interrupted delivery started a push")
+			}
+
+			if tc.moveBase {
+				f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base after delivery")
+			}
+			if err := f.runAuthor(); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != outcomeStopped {
+				t.Fatalf("the next author did not finish its script: %d launches, ledger %q", len(h.specs), f.outcomes())
+			}
+			if tc.olderPatch {
+				briefHas(t, h.specs[0].Brief, []string{"/launch/kept.patch"}, nil)
+			}
+			if tc.moveBase {
+				patch, err := os.ReadFile(filepath.Join(h.specs[1].LaunchHostDir, "kept.patch"))
+				if err != nil || !strings.Contains(string(patch), "+++ b/delivery.txt\n") || !strings.Contains(string(patch), "+delivered\n") {
+					t.Fatalf("the next author received kept.patch = %q, err = %v", patch, err)
+				}
+			}
+		})
+	}
+}
+
+// blockAfterCommit runs a real commit and blocks once before returning from
+// commit or the following rev-parse. The marker lives outside the worktree.
+func blockAfterCommit(t *testing.T, blockAt string) string {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := t.TempDir()
+	const script = `#!/bin/sh
+gate=$KINDLING_TEST_COMMIT_GATE
+block() {
+	: > "$gate/ready" || exit $?
+	exec sleep 30
+}
+if [ ! -f "$gate/ready" ]; then
+	for arg do
+		case "$arg" in
+			commit)
+				"$KINDLING_TEST_GIT" "$@" || exit $?
+				: > "$gate/committed" || exit $?
+				if [ "$KINDLING_TEST_BLOCK_GIT" = commit ]; then block; fi
+				exit 0
+				;;
+			rev-parse)
+				if [ -f "$gate/committed" ]; then block; fi
+				;;
+		esac
+	done
+fi
+exec "$KINDLING_TEST_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(gate, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KINDLING_TEST_GIT", git)
+	t.Setenv("KINDLING_TEST_COMMIT_GATE", gate)
+	t.Setenv("KINDLING_TEST_BLOCK_GIT", blockAt)
+	t.Setenv("PATH", gate+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return gate
 }
 
 // stallKeptUpdate makes a selected kept-ref write or delete hold its lock
