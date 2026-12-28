@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1286,33 +1287,114 @@ func TestCeilingSplitWaitsForQueue(t *testing.T) {
 	}
 }
 
-// A response lost after a real write must replay with the same origin key,
-// including when the scope is already rewritten and the PR is already closed.
+// Restart at each split boundary with the same origin key, including after
+// recording completion when the split marker cleanup never took effect.
 func TestCeilingSplitLostWrites(t *testing.T) {
-	for _, failure := range []string{"PATCH issues/7", "POST issues", "POST issues/7/dependencies/blocked_by", "PATCH pulls/70"} {
-		t.Run(failure, func(t *testing.T) {
-			f, h := ceilingSplitFixture(t, true)
-			f.edit(func(st *ghState) { st.Lost, st.FailOn = true, failure })
-			if err := f.reconcile(); err == nil {
-				t.Fatal("expected a lost write response")
-			}
-			f.restartReplan()
-			f.replanStep(actUnblock)
-			d := f.document()
-			if len(f.created()) != 1 || f.writes("POST issues") != 1 || len(h.specs) != 2 ||
-				d.Ledger.ceilingRemainder() == nil || branchPushed(f) || f.state().PR.State != "closed" {
-				t.Fatalf("split did not settle: %v, ledger %s", f.state().Writes, f.outcomes())
-			}
-			completions := 0
-			for _, a := range d.Ledger.Attempts {
-				if a.Replan != nil {
-					completions++
+	for _, tc := range []struct {
+		name         string
+		failures     []string
+		lastLost     bool
+		checkReached func(*testing.T, *fixture, int)
+		next         actionKind
+	}{
+		{"PATCH issues/7", []string{"PATCH issues/7"}, true, nil, actUnblock},
+		{"POST issues", []string{"POST issues"}, true, nil, actUnblock},
+		{"POST issues/7/dependencies/blocked_by", []string{"POST issues/7/dependencies/blocked_by"}, true, nil, actUnblock},
+		{"PATCH pulls/70", []string{"PATCH pulls/70"}, true, nil, actUnblock},
+		{
+			name:     "after rewrite",
+			failures: []string{"POST issues/7/dependencies/blocked_by", "PATCH issues/7"},
+			lastLost: true,
+			checkReached: func(t *testing.T, f *fixture, priorAttempts int) {
+				st := f.state()
+				if !strings.Contains(st.Issue.Body, "The issue now covers the queue.") ||
+					!strings.Contains(st.Issue.Body, markerPrefix(kindSplit)) {
+					t.Fatalf("expected the replacement body with a pending split marker, got %q", st.Issue.Body)
 				}
+				if st.PR.State != "open" || f.writes("PATCH pulls/70") != 0 || !branchPushed(f) || len(f.ledger()) != priorAttempts {
+					t.Fatalf("interruption did not land before disposal and completion: writes %v, ledger %s", st.Writes, f.outcomes())
+				}
+			},
+			next: actUnblock,
+		},
+		{
+			name:     "after branch deletion",
+			failures: []string{"POST issues/7/comments"}, // blocked display follows disposal
+			lastLost: true,
+			checkReached: func(t *testing.T, f *fixture, priorAttempts int) {
+				st := f.state()
+				if st.PR.State != "closed" || branchPushed(f) || len(f.ledger()) != priorAttempts ||
+					!strings.Contains(st.Issue.Body, markerPrefix(kindSplit)) {
+					t.Fatalf("expected disposal with the split still pending: body %q, writes %v, ledger %s", st.Issue.Body, st.Writes, f.outcomes())
+				}
+			},
+			next: actUnblock,
+		},
+		{
+			name:     "after completion",
+			failures: []string{"POST issues/7/dependencies/blocked_by", "PATCH issues/7", "PATCH issues/7"},
+			lastLost: false, // the failed cleanup must leave the split marker in place
+			checkReached: func(t *testing.T, f *fixture, priorAttempts int) {
+				st, attempts := f.state(), f.ledger()
+				if len(attempts) != priorAttempts+1 || attempts[priorAttempts].Replan == nil ||
+					!strings.Contains(st.Issue.Body, markerPrefix(kindSplit)) {
+					t.Fatalf("expected a recorded completion with its split marker still present: body %q, ledger %s", st.Issue.Body, f.outcomes())
+				}
+			},
+			next: actWait,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := ceilingSplitFixture(t, true)
+			before := f.ledger()
+			triageStarted := before[len(before)-1].Started
+			for i, failure := range tc.failures {
+				last := i == len(tc.failures)-1
+				f.edit(func(st *ghState) { st.Lost, st.FailOn = !last || tc.lastLost, failure })
+				if err := f.reconcile(); err == nil || f.state().FailOn != "" {
+					t.Fatalf("expected an error from %s: %v, writes %v", failure, err, f.state().Writes)
+				}
+				if last && tc.checkReached != nil {
+					tc.checkReached(t, f, len(before))
+				}
+				f.restartReplan()
 			}
-			if completions != 1 {
-				t.Fatalf("completions = %d", completions)
+			if !f.resyncReplanScheduled() {
+				t.Fatal("resync dropped the source before finishing the split")
 			}
-			f.replanStep(actWait)
+			f.replanStep(tc.next)
+			if tc.next == actUnblock {
+				f.replanStep(actWait)
+			}
+
+			st, created := f.state(), f.created()
+			if len(created) != 1 || f.writes("POST issues") != 1 {
+				t.Fatalf("expected one part created, got %d, writes %v", len(created), st.Writes)
+			}
+			part := created[0].Number
+			if !slices.Equal(st.Edges[7], []int{part}) {
+				t.Fatalf("source dependencies %v, want only #%d", st.Edges[7], part)
+			}
+			d := f.document()
+			attempts := d.Ledger.Attempts
+			if len(attempts) != len(before)+1 || !reflect.DeepEqual(before, attempts[:len(before)]) {
+				t.Fatalf("expected the original ledger plus one completion, got %s", f.outcomes())
+			}
+			completion := attempts[len(before)]
+			if completion.Outcome != outcomeReplanned || completion.Purpose != purposeCeilingTriage || completion.Replan == nil ||
+				completion.Replan.SplitPart != part || !completion.Replan.TriageStarted.Equal(triageStarted) {
+				t.Fatalf("expected the ceiling split completion for #%d and triage %v, got %+v", part, triageStarted, completion)
+			}
+			if len(h.specs) != 2 {
+				t.Fatalf("expected only the diagnosis and triage grants, got %d model calls", len(h.specs))
+			}
+			if st.PR.State != "closed" || f.writes("PATCH pulls/70") != 1 || branchPushed(f) ||
+				len(f.commentsOn(70, markerPrefix(kindPRClose))) != 1 || len(f.commentsOn(7, markerPrefix(kindBlocked))) != 1 {
+				t.Fatalf("expected one closure, branch deletion, and blocked comment: writes %v", st.Writes)
+			}
+			if strings.Contains(st.Issue.Body, markerPrefix(kindSplit)) {
+				t.Fatalf("split marker remains after completion: %q", st.Issue.Body)
+			}
 		})
 	}
 }
