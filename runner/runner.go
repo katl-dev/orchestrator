@@ -163,10 +163,11 @@ type attempt struct {
 	// before a new listener can use that path.
 	serviceRelease <-chan error
 
-	// Preparation is kept in memory. After a restart, a waiting attempt
-	// prepares again using the evaluation cache.
+	// Preparation is kept in memory. A waiting attempt, including a parked
+	// repair, prepares again using the evaluation cache after a restart.
 	cancelPrepare  context.CancelFunc
 	prepared       *prepared
+	readRepair     *parkedRepair
 	rebased        string
 	firstConflict  *apiv1.RebaseResult
 	rebaseConflict *replayConflict
@@ -650,14 +651,17 @@ func (r *Runner) stop(ctx context.Context, id string) error {
 		return nil
 	}
 	if a.phase == waiting {
-		if a.cancelPrepare != nil {
+		// Finish replaying a completed turn before appending a terminal event.
+		if a.cancelPrepare != nil || a.replayingEvents {
 			if !a.stopRequested {
 				a.stopRequested = true
 				if err := r.saveAttempt(a); err != nil {
 					return err
 				}
 			}
-			a.cancelPrepare()
+			if a.cancelPrepare != nil {
+				a.cancelPrepare()
+			}
 			return nil
 		}
 		return r.finishAttempt(a, measures.OutcomeStopped)
@@ -736,7 +740,7 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			queued = append(queued, a)
 			continue
 		}
-		if a.phase == waiting && a.stopRequested && a.cancelPrepare == nil {
+		if a.phase == waiting && a.stopRequested && a.cancelPrepare == nil && !a.replayingEvents {
 			if err := r.finishAttempt(a, measures.OutcomeStopped); err != nil {
 				return err
 			}
@@ -853,7 +857,11 @@ func (a *attempt) prepareSlots() map[string]int32 {
 
 func (a *attempt) waitsForEvents() bool {
 	return a.eventsAcked < a.eventsTotal && (a.phase == started && a.delivery != nil && a.delivery.step == nextTurn ||
-		a.phase == waiting && a.rebaseTurn != nil)
+		a.waitingAfterTurn())
+}
+
+func (a *attempt) waitingAfterTurn() bool {
+	return a.phase == waiting && (a.rebaseTurn != nil || a.readRepair != nil)
 }
 
 // anyClaimed counts only the kinds a step needs; a zero entry needs nothing.

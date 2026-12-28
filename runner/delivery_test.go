@@ -1452,7 +1452,7 @@ func TestDeliveryReseedsCacheAfterReload(t *testing.T) {
 		"/bin/sh", "-c",
 		`test ! -e "$1" || { printf 'old cache entry\n' >&2; exit 1; }`, "refresh", stale,
 	}}
-	p := r.prepareAttempt(t.Context(), lease, nil)
+	p := r.prepareAttempt(t.Context(), lease, prepareInput{})
 	if p.err != nil {
 		t.Fatal(p.err)
 	}

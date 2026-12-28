@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -888,10 +889,12 @@ func TestPlannerWorkflowLeaseRequests(t *testing.T) {
 	}
 }
 
+const validDiagnosisResult = `{"action":"retry","cause":"The input was corrected.","evidence":"The recorded check now passes.","guidance":"Use the corrected input.","blocked_by":null,"draft":null,"mode":null,"mode_reason":null,"affected_attempts":null,"component":null,"fix_link":null,"statement":null}`
+
 // Even a resumable harness gets a fresh diagnosis repair with the original
 // evidence. An answer refused twice must end the grant without a third turn.
 func TestDiagnoserFreshRepair(t *testing.T) {
-	const valid = `{"action":"retry","cause":"The input was corrected.","evidence":"The recorded check now passes.","guidance":"Use the corrected input.","blocked_by":null,"draft":null,"mode":null,"mode_reason":null,"affected_attempts":null,"component":null,"fix_link":null,"statement":null}`
+	const valid = validDiagnosisResult
 	invalid := strings.Replace(valid, `"The recorded check now passes."`, "null", 1)
 	bin := buildHarnessExecutable(t)
 	for _, tc := range []struct {
@@ -948,6 +951,153 @@ func TestDiagnoserFreshRepair(t *testing.T) {
 			if err != nil || len(pushes) != 0 || record.WritesBranch || record.Session != "" {
 				t.Fatalf("diagnosis acquired a branch write or session: pushes %v, error %v, writes branch %t, session %q",
 					pushes, err, record.WritesBranch, record.Session)
+			}
+		})
+	}
+}
+
+type diagnosisRestartHarness struct {
+	*fake.Harness
+	repair *fake.Harness
+	brief  string
+}
+
+func (h diagnosisRestartHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	adapter := h.Harness
+	if spec.Brief != h.brief {
+		adapter = h.repair
+	}
+	launch, err := adapter.Prepare(spec)
+	if err != nil {
+		return launch, err
+	}
+	brief, err := json.Marshal(spec.Brief)
+	if err != nil {
+		return launch, err
+	}
+	// Pass the brief on stdin as an extra field. Playback ignores it.
+	launch.Stdin = bytes.Replace(launch.Stdin, []byte("{"), []byte(`{"Brief":`+string(brief)+`,`), 1)
+	return launch, nil
+}
+
+// Reject losing the repair on either restart, restarting from the first brief
+// while parked, truncating stderr, and launching a third turn after refusal.
+func TestDiagnoserRepairSurvivesRestart(t *testing.T) {
+	const brief = "Use the recorded check to diagnose the issue."
+	invalid := strings.Replace(validDiagnosisResult, `"The recorded check now passes."`, "null", 1)
+	problem := &roles.Invalid{Problems: []roles.Problem{{Path: "evidence", Message: "must be non-null"}}}
+	wantBrief := brief + "\n\n" + problem.RepairBrief()
+	bin := buildHarnessExecutable(t)
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		parked   bool
+		inRepair bool
+	}{
+		{name: "first turn"},
+		{name: "parked repair", parked: true},
+		{name: "repair turn", inRepair: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			firstRelease, repairRelease := filepath.Join(t.TempDir(), "first"), filepath.Join(t.TempDir(), "repair")
+			body, outcome := validDiagnosisResult, measures.OutcomeDone
+			if tc.inRepair {
+				body, outcome = invalid, measures.OutcomeFailed
+			}
+			first := resultScript(t, invalid)
+			if !tc.parked {
+				first = withFileRepairSession(first)
+			}
+			second := withFileRepairSession(resultScript(t, body))
+			harness := diagnosisRestartHarness{
+				Harness: fake.New(bin, first).WithPause(pauseAfter, firstRelease),
+				repair:  fake.New(bin, second).WithResume("repair", second).WithPause(pauseAfter, repairRelease),
+				brief:   brief,
+			}
+			cfg := runnerConfig(t, sys.client, "a-token", stderrHarness{Harness: harness, bash: bash})
+			r := testRunner(t, cfg)
+			units := r.units.(*processUnits)
+			if err := sys.leases.Want(controlplane.Job{
+				Grant: controlplane.Grant{WorkItem: washupWork.ID, Role: "diagnoser", Profile: testProfile, StartHead: testRepo(t).main},
+				Slots: map[string]int{"agent": 1}, Brief: brief,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			if err := r.sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			id := onlyReport(t, r).GetAttemptId()
+			unit := unitPrefix + id
+			logPath := r.layout.reports(washupWork.ID, id).log
+			waitUntil(t, "first turn to write stderr", func() bool {
+				data, err := os.ReadFile(logPath)
+				return err == nil && string(data) == fixtureLog
+			})
+			uploadOnce(t, r)
+			restart := func() {
+				t.Helper()
+				cancel()
+				waitForAttempts(t, r)
+				if err := r.db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				r = testRunner(t, cfg)
+				r.units = units
+				ctx, cancel = context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				if err := r.adopt(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restart()
+			writeTestFile(t, firstRelease, "release")
+			waitForAttempts(t, r)
+			if starts := units.startCount(unit); starts != 1 || onlyReport(t, r).GetResult() != nil {
+				t.Fatalf("first turn ended without a pending repair, starts = %d", starts)
+			}
+			if tc.parked {
+				// The first turn's final events are still unacknowledged here.
+				restart()
+				waitForAttempts(t, r)
+			}
+			if err := r.upload(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, "repair unit to start", func() bool {
+				state, err := units.state(t.Context(), unit)
+				return err == nil && state.Active && units.startCount(unit) == 2
+			})
+			var launch struct{ Brief string }
+			if err := json.NewDecoder(bytes.NewReader(units.stdin(unit))).Decode(&launch); err != nil {
+				t.Fatal(err)
+			}
+			if launch.Brief != wantBrief || slices.Contains(units.spec(unit).Argv, "-resume") {
+				t.Fatalf("repair did not start fresh with the expected brief: %q", launch.Brief)
+			}
+			if tc.inRepair {
+				restart()
+			}
+			writeTestFile(t, repairRelease, "release")
+			waitForAttempts(t, r)
+			checkStoredReviewResult(t, sys, r, id, body, outcome)
+			if starts := units.startCount(unit); starts != 2 {
+				t.Fatalf("got %d units under the diagnosis grant, want two", starts)
+			}
+			if record := sys.check(t, id, measures.StateEnded); record.Usage["model-a"].Input != 26 {
+				t.Fatalf("usage lost across repair: %+v", record.Usage)
+			}
+			wantLog := fixtureLog + fixtureLog
+			if data, err := os.ReadFile(logPath); err != nil || string(data) != wantLog {
+				t.Fatalf("local log = %q, want %q (error %v)", data, wantLog, err)
+			}
+			if data, err := sys.store.AttemptLog(t.Context(), id); err != nil || string(data) != wantLog {
+				t.Fatalf("uploaded log = %q, want %q (error %v)", data, wantLog, err)
 			}
 		})
 	}

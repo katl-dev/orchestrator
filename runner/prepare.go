@@ -47,6 +47,14 @@ type prepared struct {
 	resume         *agent.Session
 }
 
+// prepareInput carries the options for a preparation step. Rebase also needs
+// the live attempt to capture a model's resolution before replay continues.
+type prepareInput struct {
+	rebased       string
+	keepLog       bool
+	rebaseAttempt *attempt
+}
+
 // prepareOutcome is how the preparing step of an attempt ended.
 type prepareOutcome struct {
 	step  any
@@ -66,12 +74,16 @@ func (r *Runner) prepare(ctx context.Context, a *attempt) {
 	step, cancel := context.WithCancel(ctx)
 	a.cancelPrepare = cancel
 	slots, lease := a.prepareSlots(), proto.CloneOf(a.lease)
+	input := prepareInput{
+		rebased: a.rebased, keepLog: a.readRepair != nil,
+		rebaseAttempt: a,
+	}
 	for slot, count := range slots {
 		r.held[slot] += int(count)
 	}
 	r.running.Go(func() {
 		defer cancel()
-		outcome := r.prepareAttempt(step, lease, a)
+		outcome := r.prepareAttempt(step, lease, input)
 
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -185,13 +197,13 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 }
 
 // prepareAttempt runs a preparation step outside mu.
-func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, a *attempt) prepareOutcome {
+func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, input prepareInput) prepareOutcome {
 	kind, ok := kindOf(lease)
 	if !ok {
 		return prepareOutcome{err: fmt.Errorf("unknown lease kind %q", lease.GetKind())}
 	}
 	if kind.mirrorOnly {
-		return kind.prepare(r, ctx, lease, a)
+		return kind.prepare(r, ctx, lease, input)
 	}
 	// Finish any in-place release before a reopened item can write, including
 	// a log from a failed role lookup. The remover serializes with the drain.
@@ -204,7 +216,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, a *atte
 			r.layout.pruneReleasedWorktrees(ctx)
 		}
 	}
-	return kind.prepare(r, ctx, lease, a)
+	return kind.prepare(r, ctx, lease, input)
 }
 
 func validateEnvironmentPaths(lease *apiv1.Lease) error {
@@ -216,7 +228,7 @@ func validateEnvironmentPaths(lease *apiv1.Lease) error {
 	return nil
 }
 
-func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ *attempt) prepareOutcome {
+func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, input prepareInput) prepareOutcome {
 	p, err := r.prepareRole(lease)
 	if err != nil {
 		return prepareOutcome{err: err}
@@ -238,10 +250,12 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ *at
 	} else if err := r.prepareLaunch(p, p.brief, nil); err != nil {
 		return prepareOutcome{err: err, cause: apitransport.CauseExecution}
 	}
-	// A log left by an interrupted run of this step is not this run's. Nothing
-	// uploads a waiting attempt's log, so removing it makes the step safe to repeat.
-	if err := os.Remove(r.layout.reports(lease.GetWorkItem(), lease.GetAttemptId()).log); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return prepareOutcome{err: err}
+	// A parked repair keeps the first turn's log for the existing upload cursor.
+	// For an initial preparation, removing any stale log makes the step repeatable.
+	if !input.keepLog {
+		if err := os.Remove(r.layout.reports(lease.GetWorkItem(), lease.GetAttemptId()).log); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return prepareOutcome{err: err}
+		}
 	}
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
 	if timeout <= 0 {

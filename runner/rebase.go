@@ -43,11 +43,12 @@ type replayConflict struct {
 	messages            map[string][]string
 }
 
-func (r *Runner) prepareRebase(ctx context.Context, lease *apiv1.Lease, a *attempt) prepareOutcome {
+func (r *Runner) prepareRebase(ctx context.Context, lease *apiv1.Lease, input prepareInput) prepareOutcome {
+	a := input.rebaseAttempt
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
 	switch {
-	case a.rebased != "":
-		outcome := r.checkRebase(ctx, lease, a.rebased, timeout)
+	case input.rebased != "":
+		outcome := r.checkRebase(ctx, lease, input.rebased, timeout)
 		if step, ok := outcome.step.(rebaseStep); ok && step.result.GetStatus() == "environment" && a.firstConflict != nil {
 			return prepareOutcome{step: rebaseStep{result: a.firstConflict}}
 		}

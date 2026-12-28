@@ -602,7 +602,7 @@ func testJourneyWorldMounts(t *testing.T, role string, withWorld, expires bool) 
 			t.Fatal("starting attempt retained command access after handoff")
 		}
 	}
-	outcome := r.prepareAttempt(t.Context(), lease, nil)
+	outcome := r.prepareAttempt(t.Context(), lease, prepareInput{})
 	if outcome.err != nil {
 		t.Fatal(outcome.err)
 	}
@@ -725,7 +725,7 @@ func TestPrepareValidatesDeviceObjects(t *testing.T) {
 		// Each invalid configuration is a separate lease with its own event stream.
 		lease := worldLease(t, r, fmt.Sprintf("invalid-device-%d", i), filepath.Join(t.TempDir(), "clean"))
 		lease.Environment.Paths = []string{path}
-		outcome := r.prepareAttempt(t.Context(), lease, nil)
+		outcome := r.prepareAttempt(t.Context(), lease, prepareInput{})
 		if outcome.err == nil || !strings.Contains(outcome.err.Error(), "configuration error: environment.paths") {
 			t.Fatalf("device %q: preparation = %+v", path, outcome)
 		}
