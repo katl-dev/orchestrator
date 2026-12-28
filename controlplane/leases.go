@@ -466,7 +466,7 @@ func (l *Leases) reportPush(ctx context.Context, runner string, report PushRepor
 		return err
 	}
 	ack := PushAck{AttemptID: report.AttemptID, Number: report.Number}
-	if err != nil || record.Runner != runner || record.Generation != report.Generation {
+	if err != nil || !record.heldBy(runner, report.Generation) {
 		// The report is recorded nowhere and moves nothing.
 		answer.Stop = append(answer.Stop, report.AttemptID)
 		answer.PushAcks = append(answer.PushAcks, ack)
@@ -495,7 +495,7 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 	if err != nil && !errors.Is(err, ErrUnknownAttempt) {
 		return err
 	}
-	if err != nil || record.Runner != runner || record.Generation != report.Generation {
+	if err != nil || !record.heldBy(runner, report.Generation) {
 		answer.Stop = append(answer.Stop, report.ID)
 		answer.Acknowledged = append(answer.Acknowledged, report.ID)
 		return nil
