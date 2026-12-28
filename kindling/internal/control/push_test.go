@@ -137,7 +137,7 @@ func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 		}
 		d.Push = donePush(1, 4, 3)
 	})
-	if err := f.s.settlePush(7, false); err != nil {
+	if err := f.s.settlePush(context.Background(), 7, false); err != nil {
 		t.Fatal(err)
 	}
 	l := f.document().Ledger

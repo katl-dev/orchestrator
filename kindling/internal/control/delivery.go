@@ -110,16 +110,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	var res roundsResult
 	defer func() {
 		// A met result carries evidence only. Leave any prior snapshot intact.
-		if pushed || res.record.Outcome == outcomeMet {
+		// A checked commit is kept before its push, and settlement then owns
+		// the ref: writing it here could restore work that already landed.
+		if pushed || unpublished != "" || res.record.Outcome == outcomeMet {
 			return
 		}
 		keepCtx := context.WithoutCancel(ctx)
 		var err error
-		if unpublished != "" {
-			// The checked commit already holds the work and its starting
-			// parent. Snapshotting its checkout would produce an empty diff.
-			err = s.ws.setKept(keepCtx, n, unpublished)
-		} else if startingTree == "" {
+		if startingTree == "" {
 			err = s.ws.keep(keepCtx, d.work, n)
 		} else {
 			var tree string
@@ -382,6 +380,13 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if err != nil {
 		return record(err)
 	}
+	if unpublished != "" {
+		// The checked commit already holds the work and its starting parent.
+		// Snapshotting its checkout would produce an empty diff.
+		if err := s.ws.setKept(context.WithoutCancel(ctx), n, unpublished); err != nil {
+			s.log.Warn("keep work", "issue", n, "err", err)
+		}
+	}
 	head := unpublished
 	kept := o.applyingPlan() && o.pr != nil
 	if head == "" {
@@ -481,7 +486,7 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 			}
 			return err
 		}
-		if err := s.settlePush(n, true); err != nil {
+		if err := s.settlePush(ctx, n, true); err != nil {
 			return err
 		}
 	}
@@ -489,7 +494,23 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 	return s.publishPending(ctx, n)
 }
 
-func (s *Kindling) settlePush(n int, landed bool) error {
+// settlePush records whether the pending push reached the branch. Kept work
+// that landed is dropped first, so a failed drop leaves the push pending and
+// the next pass repeats the settlement. A repeat finds no ref.
+func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
+	if landed {
+		doc, err := s.store.load(n)
+		if err != nil {
+			return err
+		}
+		if p := doc.Push; p != nil {
+			// A rebase or an amendment can land while the ref holds a stopped
+			// author's unfinished work, which only its own commit may clear.
+			if err := s.ws.dropCommit(ctx, n, doc.Ledger.Attempts[p.Attempt].Head); err != nil {
+				return fmt.Errorf("drop delivered work: %w", err)
+			}
+		}
+	}
 	return s.store.edit(n, func(d *issueDocument) {
 		p := d.Push
 		if p == nil {

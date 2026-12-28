@@ -600,6 +600,18 @@ func (w *workspace) drop(ctx context.Context, n int) error {
 	return err
 }
 
+// dropCommit drops the kept work only while it is commit. A missing ref, or
+// one that names other work, is left as it is.
+func (w *workspace) dropCommit(ctx context.Context, n int, commit string) error {
+	ref := keptRef(n)
+	got, err := w.git(ctx, w.mirror(), nil, "for-each-ref", "--format=%(objectname)", ref)
+	if err != nil || got == "" || got != commit {
+		return err
+	}
+	_, err = w.git(ctx, w.mirror(), nil, "update-ref", "-d", ref, commit)
+	return err
+}
+
 // amend folds every uncommitted change in dir into its HEAD commit, keeping
 // the message, and returns the resulting HEAD.
 func (w *workspace) amend(ctx context.Context, dir string) (string, error) {
