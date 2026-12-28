@@ -53,6 +53,7 @@ func (r reconciler) stepCycleHolds(ctx context.Context, key controlplane.Key) (t
 			after = controlplane.Sooner(after, next)
 		}
 	}
+	// Skip GitHub reads while a resync is pending. Hold checks the cause at commit.
 	if fact.Raise != "" && r.decisions != nil && !r.store.DependencyGraphPending() {
 		// Scope may have observed a different representative before an
 		// earlier issue recorded its hold. The current hold wins.

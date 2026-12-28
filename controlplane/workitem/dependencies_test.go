@@ -47,6 +47,141 @@ func (*cycleGitHub) OpenPullRequest(_ context.Context, issue int) (int, error) {
 	return 0, nil
 }
 
+type cycleGraphGitHub struct {
+	*holdtest.GitHub
+	onLabels          func()
+	onOpenPullRequest func()
+	prReads           int
+}
+
+func (g *cycleGraphGitHub) Labels(ctx context.Context, number int) ([]string, error) {
+	if hook := g.onLabels; hook != nil {
+		g.onLabels = nil
+		hook()
+	}
+	return g.GitHub.Labels(ctx, number)
+}
+
+func (g *cycleGraphGitHub) OpenPullRequest(ctx context.Context, number int) (int, error) {
+	g.prReads++
+	// The first read checks for a manual label. The second records which PR
+	// would get the pointer when the escalation starts.
+	if g.prReads == 2 && g.onOpenPullRequest != nil {
+		g.onOpenPullRequest()
+	}
+	return g.GitHub.OpenPullRequest(ctx, number)
+}
+
+// Reject checking only before Hold's GitHub reads, testing only the pending
+// flag or graph generation, or guarding only the requested phase.
+func TestCycleHoldChecksGraphAtCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		await       bool
+		publish     bool
+		sameCycle   bool
+		manualLabel bool
+	}{
+		{name: "resolved", await: true, publish: true},
+		{name: "resolved in same generation", publish: true},
+		{name: "pending", await: true},
+		{name: "resolved with manual label", publish: true, manualLabel: true},
+		{name: "same cause republished", await: true, publish: true, sameCycle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store := fixtureStore(t)
+			key := controlplane.IssueKey(issueNumber)
+			const cause = "self-0"
+			graph := map[int]controlplane.DependencyFact{issueNumber: {
+				Waiting: true, Selected: true, Raise: cause,
+				Cycle: issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
+			}}
+			publish := func(facts map[int]controlplane.DependencyFact) {
+				t.Helper()
+				if !store.ReplaceDependencies(store.DependencyGraphGeneration(), facts) {
+					t.Fatal("dependency graph was refused")
+				}
+			}
+			publish(graph)
+			changed := false
+			changeGraph := func() {
+				changed = true
+				if tc.await {
+					store.AwaitDependencyGraph()
+				}
+				if tc.publish {
+					var facts map[int]controlplane.DependencyFact
+					if tc.sameCycle {
+						facts = graph
+					}
+					publish(facts)
+				}
+			}
+			gh := &cycleGraphGitHub{GitHub: holdtest.NewGitHub()}
+			if tc.manualLabel {
+				gh.IssueLabels[issueNumber] = []string{issues.ActionNeededLabel}
+				gh.onLabels = changeGraph
+			} else {
+				gh.onOpenPullRequest = changeGraph
+			}
+			now := time.Now()
+			service, err := decisions.New(store, gh, nil, decisions.Config{Prefix: issues.ToolPrefix, Now: func() time.Time { return now }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := &fakeRepository{state: "OPEN"}
+			r := newReconciler(store, controlplane.NewLeases(store, controlplane.LeaseConfig{}), nil, repo, repo, fakeMaterial(true), service)
+			pass := func() time.Duration {
+				t.Helper()
+				after, err := r.reconcile(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(max(after, time.Second))
+				return after
+			}
+			assertHold := func(want bool) {
+				t.Helper()
+				holds, err := decisions.ListHolds(ctx, store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !want {
+					if len(holds) != 0 || gh.LastID != 0 || gh.LabelAdds != 0 {
+						t.Fatalf("unexpected holds %v, posts %d, label adds %d", holds, gh.LastID, gh.LabelAdds)
+					}
+					return
+				}
+				if len(holds) != 1 || holds[0].Cause != cause || !holds[0].Active() ||
+					len(gh.Posted[issueNumber]) != 1 || !slices.Contains(gh.IssueLabels[issueNumber], issues.ActionNeededLabel) {
+					t.Fatalf("cycle hold missing: holds %v, comments %v, labels %v", holds, gh.Posted, gh.IssueLabels)
+				}
+			}
+			if after := pass(); !changed || after <= 0 {
+				t.Fatalf("first pass changed graph = %t, requeue delay = %s", changed, after)
+			}
+			if tc.sameCycle {
+				holds, err := decisions.ListHolds(ctx, store)
+				if err != nil || len(holds) != 1 || holds[0].Phase != "requested" || holds[0].Cause != cause {
+					t.Fatalf("republishing the same cause did not let the first pass record the hold: %v, %v", holds, err)
+				}
+			}
+			for range 12 {
+				pass()
+			}
+			assertHold(tc.sameCycle)
+			if !tc.publish {
+				publish(graph)
+				for range 12 {
+					pass()
+				}
+				assertHold(true)
+			}
+		})
+	}
+}
+
 // Reject recording an oversized statement that can never reach the labels.
 func TestLargeCycleHoldReachesLabel(t *testing.T) {
 	for _, tc := range []struct {

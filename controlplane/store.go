@@ -614,6 +614,10 @@ func (s *Store) StepRecorded(ctx context.Context, key Key, step string) (bool, e
 // Write commits the snapshot, its phase event and its step checkpoint together.
 // An already recorded step or an unchanged snapshot without a new step is a no-op.
 func (s *Store) Write(ctx context.Context, key Key, change Change) (bool, error) {
+	return s.write(ctx, key, change, nil)
+}
+
+func (s *Store) write(ctx context.Context, key Key, change Change, admit func() bool) (bool, error) {
 	if key.Kind == Attempt {
 		return false, errors.New("use GrantAttempt, ExpireAttempt, EndAttempt, SettleApplied or the push methods to change an attempt")
 	}
@@ -626,7 +630,7 @@ func (s *Store) Write(ctx context.Context, key Key, change Change) (bool, error)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	return s.commitChange(ctx, tx, key, change)
+	return s.commitChange(ctx, tx, key, change, admit)
 }
 
 // UpdateBudgetFromAttempts writes a budget snapshot using the attempt records
@@ -655,11 +659,11 @@ func (s *Store) UpdateBudgetFromAttempts(ctx context.Context, id string, update 
 	if err != nil || data == nil {
 		return err
 	}
-	_, err = s.commitChange(ctx, tx, key, Change{ExpectedRevision: row.Revision, Phase: row.Phase, Data: data})
+	_, err = s.commitChange(ctx, tx, key, Change{ExpectedRevision: row.Revision, Phase: row.Phase, Data: data}, nil)
 	return err
 }
 
-func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Change) (bool, error) {
+func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Change, admit func() bool) (bool, error) {
 	if len(change.Data) != 0 && !json.Valid(change.Data) {
 		return false, errors.New("resource data must be JSON")
 	}
@@ -710,12 +714,27 @@ func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Ch
 			return false, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	committed, err := s.commitIfAdmitted(tx, admit)
+	if !committed {
 		return false, err
 	}
 
 	s.notify(key)
 	return true, nil
+}
+
+// commitIfAdmitted checks admit under mu and keeps it held through commit.
+// The caller defers rollback and only notifies once this method returns.
+func (s *Store) commitIfAdmitted(tx *sql.Tx, admit func() bool) (bool, error) {
+	if admit != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !admit() {
+			return false, nil
+		}
+	}
+	err := tx.Commit()
+	return err == nil, err
 }
 
 // RecordEvent appends an observation in the resource's current phase.
