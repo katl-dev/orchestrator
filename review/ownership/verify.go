@@ -1,4 +1,5 @@
-package review
+// Package ownership verifies repairs against pinned Git trees.
+package ownership
 
 import (
 	"bytes"

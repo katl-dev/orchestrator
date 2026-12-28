@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/internal/testgit"
+	"github.com/katl-dev/orchestrator/review/ownership"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -44,15 +44,15 @@ func TestVerifyOwnershipRepair(t *testing.T) {
 	for _, tc := range []struct {
 		name, omit, addPath, addText, sourcePath string
 		wantOld, wantInline, wantOwner           int
-		want                                     review.RepairStatus
+		want                                     ownership.RepairStatus
 	}{
-		{name: "removed", wantOwner: 1, want: review.RepairPassed},
-		{name: "moved elsewhere", addPath: "moved.go", addText: oldCode, wantOld: 1, wantOwner: 1, want: review.RepairFailed},
-		{name: "surviving inline decision", addPath: "caller.go", addText: oldCaller, wantInline: 1, wantOwner: 1, want: review.RepairFailed},
-		{name: "missing owner", omit: "owner.go", want: review.RepairFailed},
-		{name: "wrong owner path", omit: "owner.go", addPath: "other.go", addText: ownerCode, wantOwner: 1, want: review.RepairFailed},
-		{name: "second owner", addPath: "generated.go", addText: "// Code generated. DO NOT EDIT.\n" + ownerCode, wantOwner: 2, want: review.RepairFailed},
-		{name: "wrong source path", sourcePath: "caller.go", wantOwner: 1, want: review.RepairFailed},
+		{name: "removed", wantOwner: 1, want: ownership.RepairPassed},
+		{name: "moved elsewhere", addPath: "moved.go", addText: oldCode, wantOld: 1, wantOwner: 1, want: ownership.RepairFailed},
+		{name: "surviving inline decision", addPath: "caller.go", addText: oldCaller, wantInline: 1, wantOwner: 1, want: ownership.RepairFailed},
+		{name: "missing owner", omit: "owner.go", want: ownership.RepairFailed},
+		{name: "wrong owner path", omit: "owner.go", addPath: "other.go", addText: ownerCode, wantOwner: 1, want: ownership.RepairFailed},
+		{name: "second owner", addPath: "generated.go", addText: "// Code generated. DO NOT EDIT.\n" + ownerCode, wantOwner: 2, want: ownership.RepairFailed},
+		{name: "wrong source path", sourcePath: "caller.go", wantOwner: 1, want: ownership.RepairFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write, remove, commit, git := testgit.New(t)
@@ -79,7 +79,7 @@ func TestVerifyOwnershipRepair(t *testing.T) {
 			if tc.sourcePath != "" {
 				repair.Retire[0].Path = tc.sourcePath
 			}
-			got, err := review.VerifyOwnershipRepair(git, repair, source, head, classify)
+			got, err := ownership.VerifyOwnershipRepair(git, repair, source, head, classify)
 			if err != nil || got.Status != tc.want || got.SourceRevision != source || got.Revision != head {
 				t.Fatalf("verification = %+v, %v, want %s at %s -> %s", got, err, tc.want, source, head)
 			}
@@ -92,7 +92,7 @@ func TestVerifyOwnershipRepair(t *testing.T) {
 				t.Fatalf("source citations = %+v", got.Source)
 			}
 			for i, retirement := range repair.Retire {
-				want := []review.MatchLocation{{Path: retirement.Path, Line: 2}}
+				want := []ownership.MatchLocation{{Path: retirement.Path, Line: 2}}
 				if i == 0 && tc.sourcePath != "" {
 					want = nil
 				}
@@ -116,15 +116,15 @@ func TestVerifyOwnershipRepairMatchLimit(t *testing.T) {
 	write("owner.go", newDefinition+" "+newDefinition+"\n")
 	write("a.go", strings.ToUpper(newDefinition)+"\n"+strings.Repeat(newDefinition+"\n", 9))
 	head := commit()
-	got, err := review.VerifyOwnershipRepair(git, repairEvidence(), source, head, classify)
-	if err != nil || got.Status != review.RepairFailed {
+	got, err := ownership.VerifyOwnershipRepair(git, repairEvidence(), source, head, classify)
+	if err != nil || got.Status != ownership.RepairFailed {
 		t.Fatalf("verification = %+v, %v", got, err)
 	}
-	var want []review.MatchLocation
+	var want []ownership.MatchLocation
 	for line := 2; line <= 10; line++ {
-		want = append(want, review.MatchLocation{Path: "a.go", Line: line})
+		want = append(want, ownership.MatchLocation{Path: "a.go", Line: line})
 	}
-	want = append(want, review.MatchLocation{Path: "owner.go", Line: 1})
+	want = append(want, ownership.MatchLocation{Path: "owner.go", Line: 1})
 	if found := got.Matches[newDefinition]; found.Count != 11 || !slices.Equal(found.Locations, want) {
 		t.Errorf("definition matches = %+v, want 11 occurrences with locations %v", found, want)
 	}
@@ -143,8 +143,8 @@ func TestVerifyOwnershipRepairUnavailable(t *testing.T) {
 	head := commit()
 	missing := strings.Repeat("0", len(source))
 	for _, revisions := range [][2]string{{missing, head}, {source, missing}} {
-		got, err := review.VerifyOwnershipRepair(git, repairEvidence(), revisions[0], revisions[1], classify)
-		if err == nil || got.Status != review.RepairUnavailable || got.SourceRevision != revisions[0] || got.Revision != revisions[1] {
+		got, err := ownership.VerifyOwnershipRepair(git, repairEvidence(), revisions[0], revisions[1], classify)
+		if err == nil || got.Status != ownership.RepairUnavailable || got.SourceRevision != revisions[0] || got.Revision != revisions[1] {
 			t.Errorf("verification = %+v, %v, want unavailable for %v", got, err, revisions)
 		}
 	}
@@ -159,8 +159,8 @@ func TestVerifyOwnershipRepairUnavailable(t *testing.T) {
 		}
 		return git(args...)
 	}
-	got, err := review.VerifyOwnershipRepair(read, repairEvidence(), source, head, classify)
-	if !errors.Is(err, readFailure) || got.Status != review.RepairUnavailable {
+	got, err := ownership.VerifyOwnershipRepair(read, repairEvidence(), source, head, classify)
+	if !errors.Is(err, readFailure) || got.Status != ownership.RepairUnavailable {
 		t.Errorf("verification = %+v, %v, want unavailable for missing blob", got, err)
 	}
 }
