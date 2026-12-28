@@ -37,6 +37,13 @@ func (s *Kindling) recordedIssue(ctx context.Context, n int) (github.Issue, erro
 	return issue, err
 }
 
+// splitPartDelivered uses GitHub's completed closure as evidence of delivery.
+// An open part, a part closed for another reason, and the zero issue returned
+// by recordedIssue for a missing part all count as undelivered.
+func splitPartDelivered(part github.Issue) bool {
+	return part.State == "closed" && part.StateReason == "completed"
+}
+
 func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
 	o, err := s.observeIssueState(ctx, v, doc)
 	if err != nil {
@@ -202,7 +209,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				}
 				splitParts[n] = part
 			}
-			if part.State == "closed" && part.StateReason == "completed" {
+			if splitPartDelivered(part) {
 				o.landedSplits++
 			}
 		}
