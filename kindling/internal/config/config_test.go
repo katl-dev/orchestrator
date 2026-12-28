@@ -589,7 +589,7 @@ func TestValidateSettings(t *testing.T) {
 		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
 		{
 			"blank family", "id = \"gpt-6.2-astra\"\nfamily = \"openai\"", "id = \"gpt-6.2-astra\"\nfamily = \" \"",
-			`role designer: profile codex/astra/high: model "gpt-6.2-astra" has no family`,
+			`role design-reviewer: profile codex/astra/medium: model "gpt-6.2-astra" has no family`,
 		},
 		{
 			"empty rechecker list",
@@ -648,7 +648,8 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 	for _, role := range roles {
 		// agent/roles.toml holds the roles of docs/design/roles.md, which has no
 		// diagnoser and no risk judge.
-		if slices.Contains(optionalRoles, role) {
+		// seter has no design reviewer.
+		if role == RoleDesignReviewer || slices.Contains(optionalRoles, role) {
 			continue
 		}
 		var want []string
@@ -657,6 +658,25 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 		}
 		if got := c.Roles[role].Profiles; !slices.Equal(got, want) {
 			t.Errorf("%s = %q, want %q", role, got, want)
+		}
+	}
+}
+
+// The design reviewer must not receive the code review criteria.
+func TestDesignReviewerInstructions(t *testing.T) {
+	c, err := Load("kindling.example.toml", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := c.Instructions[RoleDesignReviewer]
+	for _, want := range []string{"## Design criteria", "every question and Done-when", "the north star", "each point it\n   leaves undecided", "## Later rounds", "## Follow-ups"} {
+		if !strings.Contains(instructions, want) {
+			t.Errorf("design reviewer instructions missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"## What to look for", "## Scope"} {
+		if strings.Contains(instructions, unwanted) {
+			t.Errorf("design reviewer instructions contain %q", unwanted)
 		}
 	}
 }
@@ -773,7 +793,13 @@ func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for role, name := range map[string]string{RoleImplementer: "implementer", RoleReviewer: "reviewer", RoleRiskyReviewer: "reviewer", RoleChecker: "checker"} {
+	for role, name := range map[string]string{
+		RoleImplementer:    "implementer",
+		RoleReviewer:       "reviewer",
+		RoleDesignReviewer: "reviewer",
+		RoleRiskyReviewer:  "reviewer",
+		RoleChecker:        "checker",
+	} {
 		tmpl := c.Templates[role]
 		if tmpl == nil || tmpl.Role != name || len(tmpl.Schema()) == 0 {
 			t.Fatalf("%s did not load the %s template with a schema", role, name)

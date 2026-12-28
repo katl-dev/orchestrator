@@ -122,6 +122,7 @@ func newDesign(t *testing.T, results ...string) (*fixture, *designerHarness) {
 func setupDesign(f *fixture, results ...string) (*fixture, *designerHarness) {
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}}
+	f.s.config().Roles[config.RoleDesignReviewer] = f.s.config().Roles[config.RoleReviewer]
 	h := &designerHarness{dir: f.t.TempDir(), results: results}
 	f.fakeDelivery(h)
 	return f, h
@@ -158,6 +159,78 @@ func marshal(t *testing.T, v any) string {
 
 func branchPushed(f *fixture) bool {
 	return exec.Command("git", "-C", f.repo.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branchName(7)).Run() == nil
+}
+
+// Reject dropping a draft-only review answer that changes only filing priority,
+// keeping the rejection on its new head, or filing the rejected draft.
+func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
+	old := draft{Key: "deliver-leases", Kind: draftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
+	revised := old
+	revised.KindlingChange = true
+	f, designer := newDesign(t, designResult(t, old), designResult(t, revised))
+	f.addEpic(40)
+	f.edit(func(st *ghState) { st.Parent, st.TrackPR = 40, true })
+	cfg := f.s.config()
+	cfg.Slots = 1
+	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
+	finding := blockingAt("docs/design.md", 1, groundDoneWhen, 0)
+	finding.Body = "Draft deliver-leases should be marked as changing Kindling."
+	rejected := reviewResultJSON(outcomeChanges, finding)
+	fresh := blockingAt("docs/design.md", 1, groundDoneWhen, 0)
+	fresh.Body = "Draft deliver-leases omits expiry without renewal."
+	later := reviewResultJSON(outcomeChanges, fresh)
+	reviewer := &scriptedReviewer{results: []string{rejected, confirmReview(rejected), later, confirmReview(later)}}
+	f.s.harnesses["one"] = reviewer
+
+	step := func(want actionKind) {
+		t.Helper()
+		if act := f.next(); act.kind != want {
+			t.Fatalf("next = %s (%s), want %s; ledger %q", act.kind, act.reason, want, f.outcomes())
+		}
+		f.must()
+		f.s.jobs.Wait()
+	}
+	step(actImplement)
+	step(actReview)
+	first := f.state().PR.Head.SHA
+	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != first || answer.Outcome != outcomeChanges {
+		t.Fatalf("review = %+v, want a rejection on %s", answer, first)
+	}
+	briefHas(t, reviewer.specs[1].Brief, []string{"Drafts in force", old.Key, `"kindling_change": false`}, nil)
+	// The designer needs both the findings and the failed CI jobs on this head.
+	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+	step(actImplement)
+	briefHas(t, designer.readBrief(t, 2), []string{"## CI failures", "## Review findings", finding.Body, "Drafts in force", old.Key}, nil)
+	second := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	if second == first || f.repo.run(f.repo.origin, "rev-parse", second+"^") != first ||
+		f.repo.run(f.repo.origin, "rev-parse", second+"^{tree}") != f.repo.run(f.repo.origin, "rev-parse", first+"^{tree}") {
+		t.Fatalf("draft-only answer %s is not an empty commit on %s", second, first)
+	}
+	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "in_progress", "" })
+	if act := f.next(); act.kind != actWait {
+		t.Fatalf("draft-only head with pending CI = %+v, want wait", act)
+	}
+	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
+	step(actReview)
+	briefHas(t, reviewer.specs[2].Brief, []string{"Drafts in force", old.Key, `"kindling_change": true`}, []string{`"kindling_change": false`})
+	reviews := f.postedReviews()
+	last := reviews[len(reviews)-1]
+	if last.Verdict != outcomeApprove || len(last.Findings) != 1 || !last.Findings[0].Capped || last.Findings[0].Draft != nil {
+		t.Fatalf("later review = %+v, want approval with a visible follow-up and no review draft", last)
+	}
+	step(actMerge)
+	if st := f.state(); !merged(st) || st.MergedSHA != second {
+		t.Fatalf("merge guard = %s, want %s", st.MergedSHA, second)
+	}
+	f.edit(func(st *ghState) {
+		st.PR.State, st.PR.Merged, st.PR.Head.SHA = "closed", true, second
+	})
+	step(actFileDrafts)
+	created := f.created()
+	if len(created) != 1 || !strings.Contains(created[0].Body, revised.Body) || f.state().Issue.State != "closed" {
+		t.Fatalf("filed %+v, want only the revised draft and the design issue closed", created)
+	}
+	assertFiledPriority(t, created[0], "p1")
 }
 
 // Wrong implementations: drafts that are not recorded, drafts keyed to anything

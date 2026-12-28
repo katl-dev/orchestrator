@@ -11,7 +11,7 @@ import (
 )
 
 // Several reconciles of the same head must not add it twice, rewrite it or
-// squash it directly. A design change qualifies without a review.
+// squash it directly. An approved design also qualifies.
 func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -20,7 +20,7 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 	}{
 		{name: "up to date"},
 		{name: "behind", behind: 1},
-		{name: "unreviewed design", behind: 1, design: true},
+		{name: "approved design", behind: 1, design: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -28,7 +28,6 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 			f.s.config().Merge.Queue = true
 			if tt.design {
 				f.s.config().Issues.DesignLabel = "kind/design"
-				f.clearReviews()
 			}
 			f.edit(func(st *ghState) {
 				st.MergeQueueOn, st.Behind = true, tt.behind

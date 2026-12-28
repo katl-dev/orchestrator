@@ -139,6 +139,9 @@ func renderDrafts(role string, d attemptDrafts) string {
 		if len(dr.Blocks) != 0 {
 			fmt.Fprintf(&b, "- Blocks issues: %v\n", dr.Blocks)
 		}
+		if dr.KindlingChange {
+			b.WriteString("- Changes Kindling\n")
+		}
 		b.WriteByte('\n')
 	}
 	return b.String()

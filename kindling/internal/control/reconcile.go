@@ -752,9 +752,8 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 		}
 	}
 	request := ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope(), Change: o.change}
-	// A design change is merged unreviewed, so there is no reviewer to name.
-	approval := "not reviewed, as a design change"
-	if !o.design() && o.review != nil {
+	approval := "approved"
+	if o.review != nil {
 		approval = "approved by `" + o.review.Profile + "`"
 	}
 	paths := make([]string, len(o.own))

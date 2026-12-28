@@ -187,7 +187,7 @@ const (
 	outcomeVerified      = "verified"       // checker: verified the findings
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
-	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
+	outcomeDesign        = "design"         // reviewer: the fix needs a decision; a design's designer settles it, any other issue goes to triage
 	outcomeNotMechanical = "not_mechanical" // the mechanical job needs judgment
 	outcomeHolds         = "holds"          // rechecker: the review still applies to the rewritten head
 	outcomeStale         = "stale"          // rechecker: the rewrite could invalidate the review
@@ -459,6 +459,7 @@ const (
 	causeDrafts           = "drafts"
 	causeSpike            = "spike"
 	causeUnassignedDrafts = "unassigned-drafts"
+	causeDesignReview     = "design-review"
 )
 
 // ownsPath reports causes that already name the step only the maintainer can
@@ -466,7 +467,7 @@ const (
 // only the maintainer can act on here. Each caller handles harness failures itself.
 func ownsPath(cause string) bool {
 	switch cause {
-	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling:
+	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling, causeDesignReview:
 		return true
 	default:
 		return false

@@ -375,8 +375,8 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.risk.risky() && !o.spike() {
 				o.risk.judged, o.risk.unjudged = o.ledger.judgedRisk(pr.Head.SHA, o.planScope())
 			}
-			o.selectReview()
 		}
+		o.selectReview()
 	}
 	if !o.design() {
 		if err := s.observeArchitecture(ctx, &o, records); err != nil {
