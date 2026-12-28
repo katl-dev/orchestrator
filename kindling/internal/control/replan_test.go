@@ -122,6 +122,15 @@ func (f *fixture) restartReplan() {
 	f.reopenStore()
 }
 
+func (f *fixture) resyncReplanScheduled() bool {
+	f.edit(func(st *ghState) { st.ListIssues = true })
+	f.s.resync(context.Background())
+	scheduled := f.s.queue.any(func(n int) bool { return n == 7 }, false)
+	f.edit(func(st *ghState) { st.ListIssues = false })
+	f.s.queue = newQueue(f.s.before)
+	return scheduled
+}
+
 func briefHas(t *testing.T, brief string, present, absent []string) {
 	t.Helper()
 	for _, text := range present {
@@ -858,12 +867,7 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 			}
 
 			f.restartReplan()
-			f.edit(func(st *ghState) { st.ListIssues = true })
-			f.s.resync(context.Background())
-			scheduled := f.s.queue.any(func(n int) bool { return n == 7 }, false)
-			f.edit(func(st *ghState) { st.ListIssues = false })
-			f.s.queue = newQueue(f.s.before)
-			if !scheduled {
+			if !f.resyncReplanScheduled() {
 				t.Fatal("resync dropped the source before finishing the split")
 			}
 			f.replanStep(actUnblock)
