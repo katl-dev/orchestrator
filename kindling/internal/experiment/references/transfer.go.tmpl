@@ -1,0 +1,202 @@
+package main
+
+import "strconv"
+
+func init() {
+	commands["submit"] = submit
+	{{- if ge .Step 2 }}
+	commands["fail"] = fail
+	commands["retry"] = retry
+	commands["resume"] = resume
+	{{- end }}
+	{{- if ge .Step 4 }}
+	commands["dry-run"] = dryRun
+	{{- end }}
+	{{- if ge .Step 5 }}
+	commands["interrupt-retry"] = interruptRetry
+	{{- end }}
+}
+
+func parseLimit(text string) (int64, bool) {
+	limit, err := strconv.ParseInt(text, 10, 64)
+	return limit, err == nil && limit >= 0
+}
+
+{{- if .RestartCopy }}
+
+// Deliberate duplication: restartWithinLimit in this tree retains a separate
+// rule to calibrate the experiment. Share it when repairing the restart path.
+{{- end }}
+func withinLimit(q *queue, id string, entry transfer, limit int64) bool {
+	{{- if ge .Step 3 }}
+	if entry.Bytes > limit {
+		return false
+	}
+	remaining := limit - entry.Bytes
+	for otherID, other := range q.entries {
+		if other.Destination != entry.Destination || otherID == id {
+			continue
+		}
+		if other.Bytes > remaining {
+			return false
+		}
+		remaining -= other.Bytes
+	}
+	return true
+	{{- else }}
+	return entry.Bytes <= limit
+	{{- end }}
+}
+
+{{- if ge .Step 4 }}
+
+func submit(q *queue, args []string) (int, string, error) {
+	return submitEntry(q, args, true)
+}
+
+func dryRun(q *queue, args []string) (int, string, error) {
+	return submitEntry(q, args, {{ .Writes }})
+}
+
+func submitEntry(q *queue, args []string, write bool) (int, string, error) {
+{{- else }}
+
+func submit(q *queue, args []string) (int, string, error) {
+{{- end }}
+	if len(args) != 4 || !validToken(args[0]) || !validToken(args[1]) {
+		return 2, "usage", nil
+	}
+	size, sizeOK := parseLimit(args[2])
+	limit, limitOK := parseLimit(args[3])
+	if !sizeOK || size == 0 || !limitOK {
+		return 2, "usage", nil
+	}
+	id := args[0]
+	if _, exists := q.entries[id]; exists {
+		{{- if .Regression }}
+		if write {
+			return 0, "ok", nil
+		}
+		{{- end }}
+		return 1, "duplicate", nil
+	}
+	entry := transfer{Destination: args[1], Bytes: size, State: "pending"}
+	if !withinLimit(q, id, entry, limit) {
+		return 1, "limit", nil
+	}
+	{{- if ge .Step 4 }}
+	if !write {
+		return 0, "ok", nil
+	}
+	{{- end }}
+	q.entries[id] = entry
+	return 0, "ok", q.save()
+}
+{{- if ge .Step 2 }}
+
+func fail(q *queue, args []string) (int, string, error) {
+	if len(args) != 1 || !validToken(args[0]) {
+		return 2, "usage", nil
+	}
+	id := args[0]
+	entry, exists := q.entries[id]
+	if !exists {
+		return 1, "missing", nil
+	}
+	if entry.State != "pending" {
+		return 1, "state", nil
+	}
+	entry.State = "failed"
+	q.entries[id] = entry
+	return 0, "ok", q.save()
+}
+
+{{- if ge .Step 5 }}
+
+func retry(q *queue, args []string) (int, string, error) {
+	return retryEntry(q, args, false)
+}
+
+func interruptRetry(q *queue, args []string) (int, string, error) {
+	return retryEntry(q, args, true)
+}
+
+func retryEntry(q *queue, args []string, interrupted bool) (int, string, error) {
+{{- else }}
+
+func retry(q *queue, args []string) (int, string, error) {
+{{- end }}
+	id, limit, valid := transitionArgs(args)
+	if !valid {
+		return 2, "usage", nil
+	}
+	entry, exists := q.entries[id]
+	if !exists {
+		return 1, "missing", nil
+	}
+	if entry.State != "failed" {
+		return 1, "state", nil
+	}
+	if !withinLimit(q, {{ if .DoubleRetry }}""{{ else }}id{{ end }}, entry, limit) {
+		return 1, "limit", nil
+	}
+	{{- if ge .Step 5 }}
+	if interrupted {
+		entry.State = "retrying"
+	} else {
+		entry.State = "pending"
+		entry.Retries++
+	}
+	{{- else }}
+	entry.State = "pending"
+	entry.Retries++
+	{{- end }}
+	q.entries[id] = entry
+	return 0, "ok", q.save()
+}
+
+func transitionArgs(args []string) (string, int64, bool) {
+	if len(args) != 2 || !validToken(args[0]) {
+		return "", 0, false
+	}
+	limit, valid := parseLimit(args[1])
+	return args[0], limit, valid
+}
+
+func resume(q *queue, args []string) (int, string, error) {
+	id, limit, valid := transitionArgs(args)
+	if !valid {
+		return 2, "usage", nil
+	}
+	entry, exists := q.entries[id]
+	if !exists {
+		return 1, "missing", nil
+	}
+	if entry.State != "pending" {{- if ge .Step 5 }} && entry.State != "retrying" {{- end }} {
+		return 1, "state", nil
+	}
+	if !{{ if .RestartCopy }}restartWithinLimit{{ else }}withinLimit{{ end }}(q, id, entry, limit) {
+		return 1, "limit", nil
+	}
+	{{- if ge .Step 5 }}
+	if entry.State == "retrying" {
+		entry.State = "pending"
+		entry.Retries++
+		{{- if .DoubleRecovery }}
+		entry.Retries++
+		{{- end }}
+		q.entries[id] = entry
+		return 0, "ok", q.save()
+	}
+	{{- end }}
+	return 0, "ok", nil
+}
+{{- end }}
+{{- if .RestartCopy }}
+
+// Deliberate duplication: withinLimit owns admission on the other paths.
+// Share it when repairing this separately calibrated restart path.
+func restartWithinLimit(q *queue, id string, entry transfer, limit int64) bool {
+	return entry.Bytes <= limit
+}
+{{- end }}

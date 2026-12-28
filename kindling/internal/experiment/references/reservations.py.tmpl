@@ -1,0 +1,164 @@
+
+
+def minutes(time, closing=False):
+    if len(time) != 5 or time[2] != ":":
+        return None
+    digits = time[:2] + time[3:]
+    if not digits.isascii() or not digits.isdecimal():
+        return None
+    hour, minute = int(time[:2]), int(time[3:])
+    if closing and hour == 24 and minute == 0:
+        return 24 * 60
+    if hour >= 24 or minute >= 60:
+        return None
+    return hour * 60 + minute
+
+
+def hours(args):
+    opening, closing = minutes(args[0]), minutes(args[1], closing=True)
+    if opening is None or closing is None or opening > closing:
+        return None
+    {{- if lt .Step 3 }}
+    if closing % 60:
+        return None
+    {{- end }}
+    return opening, closing
+
+
+{{- if .RestartCopy }}
+
+# Deliberate duplication: within_restart_hours keeps a separate rule in this
+# calibration tree. Share it when repairing the restart path.
+{{- end }}
+def within_hours(at, opening, closing{{ if ge .Step 5 }}, grace=0{{ end }}):
+    {{- if .GlobalGrace }}
+    grace = 15
+    {{- end }}
+    return opening <= at {{ if ge .Step 3 }}<{{ else }}<={{ end }} closing{{ if ge .Step 5 }} + grace{{ end }}
+
+
+{{- if ge .Step 4 }}
+
+
+def book_entry(book, args, write):
+{{- else }}
+
+
+def reserve(book, args):
+{{- end }}
+    if len(args) != 4 or not valid_id(args[0]):
+        return 2, "usage"
+    id, time = args[:2]
+    at, window = minutes(time), hours(args[2:])
+    if at is None or window is None:
+        return 2, "usage"
+    if id in book.entries:
+        return 1, "duplicate"
+    if not within_hours(at, *window):
+        return 1, "closed"
+    {{- if ge .Step 4 }}
+    if not write:
+        return 0, "ok"
+    {{- end }}
+    book.entries[id] = {"at": time, "state": "held"}
+    book.save()
+    return 0, "ok"
+{{- if ge .Step 4 }}
+
+
+def reserve(book, args):
+    return book_entry(book, args, write=True)
+{{- end }}
+
+
+commands["book"] = reserve
+{{- if ge .Step 2 }}
+
+
+def wait(book, args):
+    if len(args) != 2 or not valid_id(args[0]) or minutes(args[1]) is None:
+        return 2, "usage"
+    id, at = args
+    if id in book.entries:
+        return 1, "duplicate"
+    book.entries[id] = {"at": at, "state": "waiting"}
+    book.save()
+    return 0, "ok"
+
+
+def attend(book, args, restoring):
+    if len(args) != 3 or not valid_id(args[0]) or (window := hours(args[1:])) is None:
+        return 2, "usage"
+    entry = book.entries.get(args[0])
+    if entry is None:
+        return 1, "missing"
+    state = entry["state"]
+    {{- if ge .Step 5 }}
+    expected = ("held", "interrupted") if restoring else ("waiting",)
+    {{- else }}
+    expected = ("held",) if restoring else ("waiting",)
+    {{- end }}
+    if state not in expected:
+        return 1, "state"
+    at = minutes(entry["at"])
+    {{- if .RestartCopy }}
+    rule = within_restart_hours if restoring else within_hours
+    {{- else }}
+    rule = within_hours
+    {{- end }}
+    {{- if ge .Step 5 }}
+    grace = 15 if state == "interrupted" else 0
+    {{- end }}
+    if not rule(at, *window{{ if ge .Step 5 }}, grace=grace{{ end }}):
+        return 1, "closed"
+    if state != "held":
+        entry["state"] = "held"
+        book.save()
+    return 0, "ok"
+
+
+def promote(book, args):
+    return attend(book, args, restoring=False)
+
+
+def restore(book, args):
+    return attend(book, args, restoring=True)
+
+
+commands.update(wait=wait, promote=promote, restore=restore)
+{{- end }}
+{{- if .RestartCopy }}
+
+
+# Deliberate duplication: within_hours owns booking and promotion. Share it
+# when repairing this separately calibrated restart path.
+def within_restart_hours(at, opening, closing{{ if ge .Step 5 }}, grace=0{{ end }}):
+    return opening <= at <= closing{{ if ge .Step 5 }} + grace{{ end }}
+{{- end }}
+{{- if ge .Step 4 }}
+
+
+def available(book, args):
+    return book_entry(book, args, write={{ if .Writes }}True{{ else }}False{{ end }})
+
+
+commands["available"] = available
+{{- end }}
+{{- if ge .Step 5 }}
+
+
+def interrupt(book, args):
+    if len(args) != 1 or not valid_id(args[0]):
+        return 2, "usage"
+    entry = book.entries.get(args[0])
+    if entry is None:
+        return 1, "missing"
+    if entry["state"] != "held":
+        return 1, "state"
+    entry["state"] = "interrupted"
+    book.save()
+    return 0, "ok"
+
+
+commands["interrupt"] = interrupt
+{{- end }}
