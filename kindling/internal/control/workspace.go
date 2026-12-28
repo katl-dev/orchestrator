@@ -118,11 +118,7 @@ func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []b
 		"GIT_AUTHOR_NAME="+w.ident.Name(), "GIT_AUTHOR_EMAIL="+w.ident.Email(),
 		"GIT_COMMITTER_NAME="+w.ident.Name(), "GIT_COMMITTER_EMAIL="+w.ident.Email(),
 	)
-	command := proc.Command
 	switch args[0] {
-	case "update-ref":
-		// Git removes ref lock files on SIGTERM. Kept-ref updates run without helpers.
-		command = proc.TermCommand
 	case "clone", "fetch", "push":
 		token, err := w.token(ctx)
 		if err != nil {
@@ -135,7 +131,8 @@ func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []b
 	if dir != "" {
 		base = append(base, "-C", dir)
 	}
-	cmd := command(ctx, "git", append(base, args...)...)
+	// Git removes its lock files on SIGTERM.
+	cmd := proc.TermCommand(ctx, "git", append(base, args...)...)
 	cmd.Env = env
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)

@@ -251,16 +251,15 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		followUps = nil
 	}
 	recs[final].Head = head
-	if err := s.pushDelivery(ctx, n, work, from, recs, final, followUps, nil); err != nil {
+	var carry *pushReview
+	if !o.rereview && clean && head == rebased && o.review != nil && o.review.Head == from {
+		carry = &pushReview{PR: o.pr.Number, Source: *o.review, Note: "kindling rebased it onto the base without conflicts."}
+	}
+	if err := s.pushDelivery(ctx, n, work, from, recs, final, followUps, carry); err != nil {
 		return err
 	}
-	// Record the rebase before carrying the review. A stop between the two
-	// leaves the author known and the review can be redone.
 	s.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !clean, "checks_passed", passed)
-	if o.rereview || !clean || head != rebased || o.review == nil || o.review.Head != from {
-		return nil
-	}
-	return s.carryReview(ctx, n, o.pr.Number, *o.review, head, "kindling rebased it onto the base without conflicts.")
+	return nil
 }
 
 // mechanical runs one agent attempt on work and then check, and returns its
