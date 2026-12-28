@@ -109,23 +109,24 @@ starts a fresh review cycle, even if the head stays the same.
 
 ## Cosmetic edits
 
-A nit is a cosmetic finding. It is one that a cheap model can make from the
-finding alone, with no judgment. Examples include a name, a wording, a misleading message or
-a missing comment. Use another Consequence if you cannot write out the edit
-in full. An edit that changes a value, a condition or a test's expectation is
-not cosmetic.
+A nit is a cosmetic finding. State what is wrong and where, such as unclear
+wording, a poor name or a missing comment. Changes to a value, a condition or
+a test's expectation are outside `cosmetic`.
 
-For a cosmetic finding, return every line the edit touches, including every
-reference in a rename. For a deletion, give the head line's text and an empty
-`replace` list. For an insertion, use `text: null` and give the lines to insert
-after the named line. For other findings, use `edit: null`.
+For a cosmetic finding, use `edit: null` or suggest the complete edit when
+easy to give. Include every line it touches, including every reference in a
+rename. For a deletion, give the head line's text and an empty `replace`
+list. For an insertion, use `text: null` and give the lines to insert after
+the named line. For other findings, use `edit: null`.
 
 Each quote and replacement supplies its own indentation. Give the complete
 line, including leading and trailing whitespace, and omit the line ending.
 Use JSON `\t` for a tab. The 4,000 Unicode code point cap counts whitespace
 too. Use `""` to quote a blank line and `[""]` to supply one blank replacement.
-A line that exceeds the cap or contains a forbidden character makes the full
-edit unrepresentable.
+Horizontal tab is the only control character allowed. If a line or list
+would exceed its limit or a line contains a forbidden character, keep the
+finding and its cosmetic consequence with `edit: null`. If a supplied edit
+is refused, correct the suggestion or return the full finding with `edit: null`.
 
 For example, to rename a local variable declared on line 10 and referenced
 only on lines 11 and 12, report the edit in this form.

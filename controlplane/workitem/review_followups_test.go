@@ -224,7 +224,6 @@ func TestReviewFollowupsUseVerifiedDispositions(t *testing.T) {
 	defect := string(result.Findings[0])
 	rule := strings.Replace(defect, `"question":"defect"`, `"question":"rule"`, 1)
 	nit := strings.Replace(defect, `"wrong_result"`, `"cosmetic"`, 1)
-	nit = strings.Replace(nit, `"edit":null`, `"edit":[{"at":{"path":"main.go","line":2},"text":null,"replace":["// note"]}]`, 1)
 	_, c := f.beginRound(1, `{"summary":"Review.","open_decision":null,"findings":[`+
 		strings.Join([]string{defect, nit, defect, rule, rule, rule}, ",")+`]}`)
 	block := strings.TrimSuffix(strings.TrimPrefix(confirmedBlock(), `{"checks":[`), `]}`)
@@ -239,6 +238,11 @@ func TestReviewFollowupsUseVerifiedDispositions(t *testing.T) {
 	}
 	f.endReview(c, `{"checks":[`+strings.Join(checks, ",")+`]}`)
 	f.reviewPass()
+	posts := f.repo.reviewPosts
+	if len(posts) != 1 || len(posts[0].Findings) != 6 || posts[0].Findings[1].Disposition != review.Nit ||
+		len(posts[0].Findings[1].Edit) != 0 {
+		t.Fatalf("want a published nit without line edits, got %+v", posts)
+	}
 	f.mergeReviewedPR()
 	r := f.recordReviewBatches()
 	f.reviewPass()

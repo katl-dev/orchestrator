@@ -98,9 +98,6 @@ var reviewerTemplate = func() *roles.Template {
 	if err != nil {
 		panic(err)
 	}
-	if err := tmpl.AllowNull("finding", "edit"); err != nil {
-		panic(err)
-	}
 	return tmpl
 }()
 

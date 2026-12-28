@@ -583,6 +583,7 @@ func TestValidateReviewer(t *testing.T) {
 		return lines[line-1], true
 	}}
 	wrongText := strings.Replace(lineEdit, `"return n"`, `"return m"`, 1)
+	invalidLine := strings.Replace(lineEdit, `"return count"`, `"return\ncount"`, 1)
 	insertion := strings.Replace(lineEdit, `"return n"`, `null`, 1)
 	carry := func(number string) string {
 		return strings.Replace(result, `"carries":null`, `"carries":"`+number+`"`, 1)
@@ -604,10 +605,12 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "tab in a title", result: strings.Replace(result, "Handle empty input", `Handle\tempty input`, 1), paths: []string{"findings[0].title"}},
 		{name: "121-character criterion", result: strings.Replace(result, "Empty input succeeds.", strings.Repeat("é", 121), 1), paths: []string{"findings[0].done_when"}},
 		{name: "cosmetic with an edit", result: reviewResult(withEdit(cosmetic, lineEdit))},
-		{name: "cosmetic with null edit", result: reviewResult(cosmetic), ctx: withHead, paths: []string{"findings[0].edit"}},
+		{name: "cosmetic with null edit without head data", result: reviewResult(cosmetic)},
+		{name: "cosmetic with null edit on reviewed head", result: reviewResult(cosmetic), ctx: withHead},
 		{name: "cosmetic with empty edit", result: reviewResult(withEdit(cosmetic, "[]")), ctx: withHead, paths: []string{"findings[0].edit"}},
 		{name: "cosmetic text matches trimmed head", result: reviewResult(withEdit(cosmetic, lineEdit)), ctx: withHead},
 		{name: "cosmetic text differs from head", result: reviewResult(withEdit(cosmetic, wrongText)), ctx: withHead, paths: []string{"findings[0].edit[0].text"}},
+		{name: "cosmetic with invalid replacement line", result: reviewResult(withEdit(cosmetic, invalidLine)), ctx: withHead, paths: []string{"findings[0].edit[0].replace[0]"}},
 		{name: "cosmetic text without head data", result: reviewResult(withEdit(cosmetic, wrongText))},
 		{name: "cosmetic line past end of file", result: reviewResult(withEdit(cosmetic, strings.Replace(lineEdit, `"line":2`, `"line":3`, 1))), ctx: withHead, paths: []string{"findings[0].edit[0].at"}},
 		{name: "cosmetic insertion after existing line", result: reviewResult(withEdit(cosmetic, insertion)), ctx: withHead},
@@ -620,7 +623,7 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "unknown property", result: strings.Replace(result, `"summary"`, `"unknown"`, 1), paths: []string{"summary", "unknown"}},
 		{name: "missing property", result: strings.Replace(result, `"summary":"The review.",`, "", 1), paths: []string{"summary"}},
 		{name: "noninteger location", result: strings.Replace(result, `"line":2`, `"line":2.0`, 1), paths: []string{"findings[0].at.line"}},
-		{name: "multiple problems in one refusal", result: strings.Replace(carry("1"), `"wrong_result"`, `"cosmetic"`, 1), paths: []string{"findings[0].edit", "findings[0].carries"}},
+		{name: "multiple problems in one refusal", result: withEdit(carry("1"), lineEdit), paths: []string{"findings[0].edit", "findings[0].carries"}},
 		{name: "multiple documents", result: result + " {}", paths: []string{"$"}},
 		{name: "malformed UTF-8", result: strings.Replace(result, "The review.", "\xff", 1), paths: []string{"$"}},
 	}
@@ -633,11 +636,7 @@ func TestValidateReviewer(t *testing.T) {
 				})
 			}
 			missingEdit := reviewResult(strings.Replace(cosmetic, `"edit":null,`, "", 1))
-			assertProblems(t, role.ValidateStored([]byte(missingEdit)), "findings[0].edit")
-			if err := role.AllowNull("finding", "edit"); err != nil {
-				t.Fatal(err)
-			}
-			assertProblems(t, role.Validate([]byte(reviewResult(withEdit(cosmetic, wrongText))), withHead), "findings[0].edit[0].text")
+			assertProblems(t, role.Validate([]byte(missingEdit), withHead), "findings[0].edit")
 			assertProblems(t, role.ValidateStoredUnder([]byte(missingEdit), withHead))
 		})
 	}
