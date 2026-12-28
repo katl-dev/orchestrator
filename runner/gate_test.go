@@ -272,9 +272,25 @@ exit 1`, true, false},
 	}
 }
 
-// Reject letting per-run paths or the head hide a repeated error, and losing
-// the diagnostic that distinguishes different errors.
+// Reject letting per-run paths, unit names or the head hide a repeated error,
+// and losing the diagnostic that distinguishes different errors.
 func TestHeadGateComparesMechanicalDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, extraLog, want string
+		host, releaseError   bool
+	}{
+		{name: "sandbox"},
+		{name: "host runtime", host: true, extraLog: `printf '%s\n' "$XDG_RUNTIME_DIR/podman.sock" >&2`, want: "<runtime>/podman.sock"},
+		{name: "unit manager", releaseError: true, want: "release unit " + checkPrefix + "<attempt>.service: manager unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertComparableGateErrors(t, tc.host, tc.releaseError, tc.extraLog, tc.want)
+		})
+	}
+}
+
+func assertComparableGateErrors(t *testing.T, host, releaseError bool, extraLog, extraWant string) {
+	t.Helper()
 	sys := startLeaseSystem(t)
 	repo := testRepo(t)
 	first := repo.commit(t, "first", map[string]string{"content": "first\n"})
@@ -284,13 +300,22 @@ func TestHeadGateComparesMechanicalDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := testRunner(t, gateRunnerConfig(t, sys))
+	r.currentUser = func() (*user.User, error) { return &user.User{Username: "runner"}, nil }
+	if releaseError {
+		r.units = gateReleaseErrorUnits{r.units}
+	}
 	run := func(head, diagnostic string) controlplane.RecordedGateResult {
 		t.Helper()
 		script := gateEvidenceScript + fmt.Sprintf(`
 head=$(%q rev-parse HEAD)
 printf 'worktree: %%s\nevidence: %%s\nhead: %%s\n%%s\n' "$PWD" "$evidence" "$head" %q >&2
-exit 2`, git, diagnostic)
-		if err := sys.store.RecordTarget(gateTarget(script, false, `[]`, "5s"), repo.main); err != nil {
+%s
+exit 2`, git, diagnostic, extraLog)
+		requires := `[]`
+		if host {
+			requires = `["null"]`
+		}
+		if err := sys.store.RecordTarget(gateTarget(script, host, requires, "5s"), repo.main); err != nil {
 			t.Fatal(err)
 		}
 		wantGate(t, sys, head)
@@ -306,7 +331,7 @@ exit 2`, git, diagnostic)
 		if result.Status != "error" || result.Head != head {
 			t.Fatalf("stored gate result = %+v, want an error on %s", result, head)
 		}
-		for _, want := range []string{"gate could not run.", "worktree: ", "evidence: <reports>/evidence", "head: <head>", diagnostic} {
+		for _, want := range []string{"gate could not run.", "worktree: ", "evidence: <reports>/evidence", "head: <head>", diagnostic, extraWant} {
 			if !strings.Contains(result.Error, want) {
 				t.Fatalf("gate error = %q, missing %q", result.Error, want)
 			}
@@ -322,6 +347,18 @@ exit 2`, git, diagnostic)
 	if a.AttemptID == b.AttemptID || b.AttemptID == c.AttemptID || a.Error != b.Error || b.Error == c.Error {
 		t.Fatalf("gate errors = %q, %q, %q, want the first two equal and the third different", a.Error, b.Error, c.Error)
 	}
+}
+
+type gateReleaseErrorUnits struct{ units }
+
+func (u gateReleaseErrorUnits) release(ctx context.Context, name string) error {
+	if err := u.units.release(ctx, name); err != nil {
+		return err
+	}
+	if strings.HasPrefix(name, checkPrefix) {
+		return fmt.Errorf("release unit %s.service: manager unavailable", name)
+	}
+	return nil
 }
 
 func TestGateDevicesMatchRequirements(t *testing.T) {
