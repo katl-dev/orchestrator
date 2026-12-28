@@ -146,11 +146,11 @@ func TestDevelopmentWorldRefusesClaimedSlots(t *testing.T) {
 	expectDevelopmentCall(t, f, 2, "open")
 	r.mu.Lock()
 	r.waiting = nil
-	r.keptVM["kept"] = keptSlots{vm: 1}
+	r.worldVM["kept"] = worldSlots{vm: 1}
 	r.mu.Unlock()
 	expectDevelopmentCall(t, f, 2, "open")
 	r.mu.Lock()
-	delete(r.keptVM, "kept")
+	delete(r.worldVM, "kept")
 	r.mu.Unlock()
 	expectDevelopmentCall(t, f, 2, "open", "--nodes", "2")
 	expectDevelopmentCall(t, f, 2, "open", "--nodes", "0")
@@ -159,6 +159,44 @@ func TestDevelopmentWorldRefusesClaimedSlots(t *testing.T) {
 	if got := f.units.startCount(checkPrefix + f.lease.AttemptId); got != 0 {
 		t.Fatalf("refused opens started %d builds", got)
 	}
+	f.finish(t)
+}
+
+func TestDevelopmentWorldRefusesSlotsHeldByPreparingJourney(t *testing.T) {
+	// Reject both granting the preparing journey's VM slot to a development
+	// world and counting its preparation reservation and world record twice.
+	f, cleanLog := developmentFixture(t, 0, 10*time.Second, developmentBuild)
+	r := f.r
+	r.mu.Lock()
+	r.cfg.Slots["build"] = 2
+	r.cfg.Slots["vm"] = 2
+	r.mu.Unlock()
+
+	lease := testLease("journey", f.lease.GetStartHead())
+	lease.WorkItem = "2"
+	lease.Role = "journey-runner"
+	lease.Slots["vm"] = 1
+	lease.JourneySetup = &apiv1.JourneySetup{Nodes: 1}
+	lease.JourneyTimeoutMillis = 10_000
+	lease.JourneyBuild = &apiv1.Command{Args: testWorldArgv(`printf '{"artifacts":[]}'`)}
+	unblock := filepath.Join(t.TempDir(), "unblock")
+	lease.JourneyUp = &apiv1.Command{Args: testWorldArgv(`
+while [[ ! -e "$1" ]]; do sleep .01; done
+exit 7
+`, unblock)}
+	lease.JourneyClean = &apiv1.Command{Args: testWorldArgv(worldCleanScript, cleanLog)}
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitUntil(t, "journey up to start", func() bool {
+		return f.units.startCount(vmPrefix+lease.GetAttemptId()) == 1
+	})
+	free := requestOnce(t, r).GetFreeSlots()
+	if free["vm"] != 1 || free["build"] != 1 {
+		t.Fatalf("free slots while journey boots = %v, want one vm and one build", free)
+	}
+	if got := expectDevelopmentCall(t, f, 2, "open", "--nodes", "2"); !strings.Contains(got, "no build or vm slots are free") {
+		t.Fatalf("development world refusal = %q, want slot diagnostic", got)
+	}
+	writeTestFile(t, unblock, "")
 	f.finish(t)
 }
 

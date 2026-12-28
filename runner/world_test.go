@@ -127,6 +127,18 @@ func assertWorldText(t *testing.T, path, want string) {
 	}
 }
 
+func assertFreeVMSlots(t *testing.T, r *Runner, want int32) {
+	t.Helper()
+	if got := requestOnce(t, r).GetFreeSlots()["vm"]; got != want {
+		t.Fatalf("reported free vm slots = %d, want %d", got, want)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.fits(map[string]int32{"vm": want}) || r.fits(map[string]int32{"vm": want + 1}) {
+		t.Fatalf("admission does not match %d free vm slots", want)
+	}
+}
+
 func acknowledgeWorldAttempt(t *testing.T, r *Runner, id string) {
 	t.Helper()
 	if err := r.receive(t.Context(), &apiv1.SyncResponse{Acknowledged: []string{id}}); err != nil {
@@ -500,24 +512,14 @@ func TestKeptWorldSurvivesAcknowledgementAndRestart(t *testing.T) {
 	if again, err := r.loadWorld(t.Context(), id); err != nil || !again.deadline.Equal(w.deadline) {
 		t.Fatalf("repeat changed deadline to %v, %v", again.deadline, err)
 	}
-	checkSlots := func(r *Runner, want int32) {
-		t.Helper()
-		req, err := r.request()
-		if err != nil || req.GetFreeSlots()["vm"] != want {
-			t.Fatalf("free slots = %v, %v, want %d vm", req.GetFreeSlots(), err, want)
-		}
-		if !r.fits(map[string]int32{"vm": want}) || r.fits(map[string]int32{"vm": want + 1}) {
-			t.Fatalf("admission does not match %d free vm slots", want)
-		}
-	}
-	checkSlots(r, 1)
+	assertFreeVMSlots(t, r, 1)
 	r.reserve(a, -1)
-	checkSlots(r, 1)
+	assertFreeVMSlots(t, r, 1)
 	acknowledgeWorldAttempt(t, r, lease.AttemptId)
-	checkSlots(r, 1)
+	assertFreeVMSlots(t, r, 1)
 	closeWorldRunner(t, r)
 	r = reopenWorldRunner(t, r)
-	checkSlots(r, 1)
+	assertFreeVMSlots(t, r, 1)
 	r.reconcileWorlds(t.Context())
 	startTestWorld(t, r, worldLease(t, r, "other", cleanLog), "other")
 	if err := r.releaseWorld(t.Context(), "other"); err != nil {
@@ -530,14 +532,14 @@ func TestKeptWorldSurvivesAcknowledgementAndRestart(t *testing.T) {
 	if err := r.releaseWorld(t.Context(), id); err == nil {
 		t.Fatal("clean succeeded before the fixture allowed it")
 	}
-	checkSlots(r, 1)
+	assertFreeVMSlots(t, r, 1)
 	closeWorldRunner(t, r)
 	r = reopenWorldRunner(t, r)
-	checkSlots(r, 1)
+	assertFreeVMSlots(t, r, 1)
 	writeTestFile(t, allowClean, "")
 	r.reconcileWorlds(t.Context())
 	assertWorldGone(t, r, id)
-	checkSlots(r, 3)
+	assertFreeVMSlots(t, r, 3)
 }
 
 func TestKeptWorldExpires(t *testing.T) {

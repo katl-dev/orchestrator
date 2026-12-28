@@ -21,7 +21,9 @@ import (
 func TestJourneyAttempt(t *testing.T) {
 	// Reject lazy world creation, accepting non-user or absent citations,
 	// rejecting valid results because of an empty call reservation, and
-	// disposing of a failed world before the judge can inspect it.
+	// disposing of a failed world before the judge can inspect it. Also reject
+	// freeing an unkept world's slots before cleanup, or making it block its
+	// own attempt when preparation resumes after restart.
 	binary := buildHarnessExecutable(t)
 	pass := func(call string) string {
 		return fmt.Sprintf(`{"outcomes":[{"expected":"Ready","status":"pass","calls":[%q],"observed":"Ready."}],"surprises":[],"failed_state":null}`, call)
@@ -31,8 +33,12 @@ func TestJourneyAttempt(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, outcome            string
 		keep, buildFail, upFail, empty bool
+		cleanRetry                     bool
+		restartWhileWaiting            bool
 	}{
 		{name: "pass", body: pass("3"), outcome: "done"},
+		{name: "passing journey with failed cleanup", body: pass("3"), outcome: "done", cleanRetry: true},
+		{name: "restart with ready world", body: pass("3"), outcome: "done", restartWhileWaiting: true},
 		{name: "setup citation", body: pass("1"), outcome: "failed"},
 		{name: "world citation", body: pass("2"), outcome: "failed"},
 		{name: "absent citation", body: pass("9"), outcome: "failed"},
@@ -88,8 +94,12 @@ printf '{"artifacts":["tool"]}'
 			if tc.upFail {
 				lease.JourneyUp.Args = testWorldArgv("exit 7")
 			}
-			cleanLog := filepath.Join(t.TempDir(), "clean")
+			dir := t.TempDir()
+			cleanLog, allowClean := filepath.Join(dir, "clean"), filepath.Join(dir, "allow-clean")
 			lease.JourneyClean = &apiv1.Command{Args: testWorldArgv(worldCleanScript, cleanLog)}
+			if tc.cleanRetry {
+				lease.JourneyClean.Args = testWorldArgv("[[ -f \"$2\" ]]\n"+worldCleanScript, cleanLog, allowClean)
+			}
 			u := r.units.(*processUnits)
 			id := lease.GetAttemptId()
 			r.units = &attemptStartObserver{units: u, beforeStart: func(string) {
@@ -97,9 +107,33 @@ printf '{"artifacts":["tool"]}'
 					t.Errorf("harness launched before ready world: %v", err)
 				}
 			}}
+			if tc.restartWhileWaiting {
+				r.held["agent"] = 1
+			}
 			receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+			if tc.restartWhileWaiting {
+				waitForAttempts(t, r)
+				a := r.attempts[id]
+				if a.phase != waiting || a.prepared == nil || u.startCount(unitPrefix+id) != 0 {
+					t.Fatal("journey did not prepare and wait for an agent slot")
+				}
+				assertFreeVMSlots(t, r, 0)
+				machineDigest := r.machineDigest
+				closeWorldRunner(t, r)
+				r = reopenWorldRunner(t, r)
+				// Adoption releases stale service paths before scheduling.
+				waitForAttempts(t, r)
+				// Resume scheduling with the other agent slot holder gone.
+				r.machineDigest = machineDigest
+				receiveOnce(t, r, &apiv1.SyncResponse{Renewed: []*apiv1.Renewal{{
+					AttemptId: id, TimeLeftMillis: lease.GetTimeLeftMillis(),
+				}}})
+			}
 			if !tc.buildFail && !tc.upFail {
 				waitFor(t, gate.started)
+				if got := u.startCount(vmPrefix + id); got != 1 {
+					t.Fatalf("journey up started %d times, want once", got)
+				}
 				order := u.startOrder()
 				buildPrefix := checkPrefix
 				if lease.JourneyBuild.GetHost() {
@@ -163,13 +197,29 @@ printf '{"artifacts":["tool"]}'
 				}
 			}
 			if tc.keep || tc.outcome == "failed" {
+				assertFreeVMSlots(t, r, 0)
 				if u.startCount(vmPrefix+id+".clean") != 0 {
 					t.Fatal("clean ran before the failed journey could be judged")
 				}
-			} else {
-				assertWorldText(t, cleanLog, "{\"live\":[]}\n")
-				assertWorldGone(t, r, id)
+				return
 			}
+			if tc.cleanRetry {
+				world, err := r.loadWorld(t.Context(), id)
+				if err != nil || !world.released || world.kept {
+					t.Fatalf("world after failed clean = %+v, %v", world, err)
+				}
+				assertFreeVMSlots(t, r, 0)
+				acknowledgeWorldAttempt(t, r, id)
+				assertFreeVMSlots(t, r, 0)
+				closeWorldRunner(t, r)
+				r = reopenWorldRunner(t, r)
+				assertFreeVMSlots(t, r, 0)
+				writeTestFile(t, allowClean, "")
+				r.reconcileWorlds(t.Context())
+				assertFreeVMSlots(t, r, 2)
+			}
+			assertWorldText(t, cleanLog, "{\"live\":[]}\n")
+			assertWorldGone(t, r, id)
 		})
 	}
 }

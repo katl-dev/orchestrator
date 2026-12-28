@@ -112,7 +112,7 @@ type Runner struct {
 	waiting      []*attempt
 	arrivals     uint64
 	held         map[string]int
-	keptVM       map[string]keptSlots
+	worldVM      map[string]worldSlots
 	developVM    map[string]*developmentWorld
 	running      sync.WaitGroup
 	pushing      sync.WaitGroup // The pusher, which ends only with Run.
@@ -189,7 +189,7 @@ type attempt struct {
 	deferredEvents  []*apiv1.AttemptEvent
 }
 
-type keptSlots struct {
+type worldSlots struct {
 	start string
 	vm    int
 }
@@ -252,7 +252,7 @@ func New(cfg Config) (_ *Runner, err error) {
 		serviceStops:      make(map[string]func()),
 		worldGate:         make(chan struct{}, 1),
 		worldCommands:     make(map[string]worldCommand),
-		keptVM:            make(map[string]keptSlots),
+		worldVM:           make(map[string]worldSlots),
 		developVM:         make(map[string]*developmentWorld),
 		credentialMatches: map[string]int64{credentialPush: 0, credentialResult: 0},
 		pendingMachines:   make(map[string][]byte),
@@ -290,7 +290,7 @@ func New(cfg Config) (_ *Runner, err error) {
 	}
 	if err := r.loadWorldSlots(); err != nil {
 		_ = r.db.Close()
-		return nil, fmt.Errorf("load kept world slots: %w", err)
+		return nil, fmt.Errorf("load world slots: %w", err)
 	}
 	return r, nil
 }
@@ -427,7 +427,7 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 		if a.phase == ended || a.waitsForEvents() {
 			continue
 		}
-		slots := a.waitingSlots()
+		slots := r.additionalSlots(a, a.waitingSlots())
 		for slot, count := range slots {
 			free[slot] = max(0, free[slot]-int(count))
 		}
@@ -701,8 +701,8 @@ func (r *Runner) enqueue(a *attempt) {
 // order, a lease without a place last, then by arrival. A step that cannot
 // start claims the kinds of slot it needs, and no lower-ranked step is given a
 // slot of a claimed kind, so a step that needs several slots is not starved
-// by steps that need one. An attempt that is preparing already holds its slot
-// and claims nothing.
+// by steps that need one. A preparing attempt already holds its preparation
+// slots. A waiting journey claims only capacity beyond its recorded world.
 func (r *Runner) startWaiting(ctx context.Context) error {
 	// An adopted unit can finish before the first sync. Wait for a machine
 	// snapshot before it can cause more target commands to start.
@@ -769,7 +769,7 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			continue
 		}
 		if a.prepared == nil {
-			slots := a.prepareSlots()
+			slots := r.additionalSlots(a, a.prepareSlots())
 			if int(slots["build"]) > r.cfg.Slots["build"] {
 				// No amount of waiting gives this runner a build slot.
 				if err := r.finishAttempt(a, measures.OutcomeFailed); err != nil {
@@ -791,7 +791,7 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			}
 			continue
 		}
-		slots := a.waitingSlots()
+		slots := r.additionalSlots(a, a.waitingSlots())
 		if r.fits(slots) && !anyClaimed(claimed, slots) {
 			if a.phase == started && a.delivery.step.usesBuild() {
 				if a.delivery.step == nextReload {
@@ -851,6 +851,33 @@ func (a *attempt) prepareSlots() map[string]int32 {
 	return nil
 }
 
+// additionalSlots runs with mu held. It copies the step's needs because
+// waitingSlots can return the lease's own map. Preparation and recorded
+// worlds already account for part or all of the attempt's VM need.
+func (r *Runner) additionalSlots(a *attempt, slots map[string]int32) map[string]int32 {
+	slots = maps.Clone(slots)
+	vm := slots["vm"]
+	if vm <= 0 {
+		return slots
+	}
+	needed := int(vm)
+	if a.cancelPrepare != nil {
+		needed = 0
+	} else {
+		for _, world := range r.worldVM {
+			if world.start == a.lease.GetAttemptId() {
+				needed = max(0, needed-world.vm)
+			}
+		}
+	}
+	if needed == 0 {
+		delete(slots, "vm")
+	} else {
+		slots["vm"] = int32(needed)
+	}
+	return slots
+}
+
 func (a *attempt) waitsForEvents() bool {
 	return a.eventsAcked < a.eventsTotal && (a.phase == started && a.delivery != nil && a.delivery.step == nextTurn ||
 		a.phase == waiting && a.rebaseTurn != nil)
@@ -873,17 +900,18 @@ func (r *Runner) reserve(a *attempt, direction int) {
 	a.reserved = direction > 0
 }
 
-// heldSlot runs with mu held. A starting attempt's reservation already
-// accounts for its kept world's VM slots while that reservation is active.
+// heldSlot runs with mu held. Recorded worlds occupy VM slots until teardown.
+// A journey world's slots are already in held while its starter is preparing
+// or running a turn.
 func (r *Runner) heldSlot(slot string) int {
 	held := r.held[slot]
 	if slot == "vm" {
 		for _, dev := range r.developVM {
 			held += dev.vm
 		}
-		for _, kept := range r.keptVM {
-			if a := r.attempts[kept.start]; a == nil || !a.reserved {
-				held += kept.vm
+		for _, world := range r.worldVM {
+			if a := r.attempts[world.start]; a == nil || (!a.reserved && a.cancelPrepare == nil) {
+				held += world.vm
 			}
 		}
 	}

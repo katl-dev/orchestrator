@@ -142,6 +142,9 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(developmentWorldsTable)
 	}
 	if err == nil {
+		_, err = db.Exec(journeyWorldsTable)
+	}
+	if err == nil {
 		_, err = db.Exec(attemptWorldRecordsTable)
 	}
 	if err == nil {
@@ -204,6 +207,13 @@ const developmentWorldsTable = `CREATE TABLE IF NOT EXISTS development_worlds (
 	vm_slots INTEGER NOT NULL
 )`
 
+// journeyWorldsTable stores VM counts separately because existing runner
+// databases keep their worlds table unchanged.
+const journeyWorldsTable = `CREATE TABLE IF NOT EXISTS journey_worlds (
+	world_id TEXT PRIMARY KEY NOT NULL,
+	vm_slots INTEGER NOT NULL
+)`
+
 // The mounted record directory belongs to the attempt and can outlive its
 // world. It is a table of its own because an existing runner.db is not migrated.
 const attemptWorldRecordsTable = `CREATE TABLE IF NOT EXISTS attempt_world_records (
@@ -243,9 +253,8 @@ func (r *Runner) loadWorldSlots() error {
 	for _, w := range worlds {
 		if w.develop {
 			r.developVM[w.id] = &developmentWorld{attempt: w.attempt, vm: w.vm}
-		}
-		if w.kept {
-			r.keptVM[w.id] = keptSlots{start: w.attempt, vm: w.vm}
+		} else {
+			r.worldVM[w.id] = worldSlots{start: w.attempt, vm: w.vm}
 		}
 	}
 	return nil
