@@ -287,8 +287,9 @@ func TestTrustedMain(t *testing.T) {
 	}
 }
 
-// Trying to finish an interrupted checkout in place gets stuck on the
-// leftover index lock. Recreating a complete checkout would disturb its readers.
+// Finishing an interrupted checkout in place gets stuck on the index lock.
+// Pruning alone leaves the locked registration in place. Recreating a complete
+// checkout would disturb its readers.
 func TestReviewCheckoutRecoversInterruptedCreation(t *testing.T) {
 	f := newTrustedFixture(t)
 	f.write("a.txt", "one\n")
@@ -310,11 +311,13 @@ func TestReviewCheckoutRecoversInterruptedCreation(t *testing.T) {
 		}
 	}
 	writeTestFile(t, filepath.Join(gitDir, "index.lock"), "")
+	writeTestFile(t, filepath.Join(gitDir, "locked"), "initializing")
 	if err := f.layout.ensureReviewCheckout(ctx, dir, commit); err != nil {
 		t.Fatal(err)
 	}
 	gitDir = strings.TrimSpace(fixtureGit(t, dir, "rev-parse", "--absolute-git-dir"))
 	assertRemovalAbsent(t, filepath.Join(gitDir, "index.lock"))
+	assertRemovalAbsent(t, filepath.Join(gitDir, "locked"))
 	marker := filepath.Join(gitDir, trustedSyncMarker)
 	if readTestFile(t, file) != "one\n" || readTestFile(t, marker) != commit {
 		t.Fatal("recreated checkout lacks the file or completion marker")
