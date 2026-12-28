@@ -341,6 +341,72 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	requireNext(t, f, actWait)
 }
 
+// A clock correction can reverse timestamps across a completion. A later
+// planner row alone also cannot make a stored plan from the old cycle current.
+func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
+	start := time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC)
+	oldPlan := Plan{Started: start.Add(2 * time.Hour), Text: "Old guidance"}
+	newPlan := Plan{Started: start, Text: "New guidance"}
+	oldPlanner := doneRow(config.RolePlanner, withStarted(oldPlan.Started))
+	newPlanner := doneRow(config.RolePlanner, withStarted(newPlan.Started))
+	earlyCompletion := Attempt{
+		Role: roleKindling, Outcome: outcomeCompleted, Completion: &completion{PR: 70}, Started: start.Add(time.Hour),
+	}
+	lateCompletion := earlyCompletion
+	lateCompletion.Started = start.Add(3 * time.Hour)
+
+	tests := []struct {
+		name     string
+		attempts []Attempt
+		plans    []Plan
+		wantPlan *Plan
+		wantNext actionKind
+	}{
+		{
+			name:     "completion retires a plan with a later timestamp",
+			attempts: []Attempt{oldPlanner, earlyCompletion},
+			plans:    []Plan{oldPlan},
+			wantNext: actPlan,
+		},
+		{
+			name:     "a new plan with an earlier timestamp stays current",
+			attempts: []Attempt{oldPlanner, lateCompletion, newPlanner},
+			plans:    []Plan{oldPlan, newPlan},
+			wantPlan: &newPlan,
+			wantNext: actImplement,
+		},
+		{
+			name:     "a planner row without its plan leaves the old plan retired",
+			attempts: []Attempt{oldPlanner, earlyCompletion, newPlanner},
+			plans:    []Plan{oldPlan},
+			wantNext: actPlan,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFiling(t)
+			f.record(tt.attempts...)
+			f.seed(func(d *issueDocument) {
+				for _, p := range tt.plans {
+					addRecord(&d.Plans, p, 7, keyMarker(kindPlan, timeKey(p.Started)), renderPlan(p))
+				}
+			})
+			o, err := f.s.observe(context.Background(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantPlan == nil {
+				if o.plan != nil {
+					t.Fatalf("observed plan = %+v, want none", o.plan)
+				}
+			} else if o.plan == nil || *o.plan != *tt.wantPlan {
+				t.Fatalf("observed plan = %+v, want %+v", o.plan, tt.wantPlan)
+			}
+			requireNext(t, f, tt.wantNext)
+		})
+	}
+}
+
 // An old closing account still establishes completion when a reopen event
 // proves the issue was closed before the first pass with the new store format.
 func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -45,8 +46,15 @@ func (l Ledger) afterCompletion() []Attempt {
 }
 
 func (l Ledger) supersededPlan(p *Plan) bool {
-	last, _ := l.lastCompletion()
-	return last != nil && !last.Started.Before(p.Started)
+	// Ledger order decides because the wall clock can move back between runs.
+	// Started only identifies the planner row that wrote the plan.
+	after := l.afterCompletion()
+	if len(after) == len(l.Attempts) {
+		return false // No completion.
+	}
+	return !slices.ContainsFunc(after, func(a Attempt) bool {
+		return authored(a, config.RolePlanner) && a.Outcome == outcomeDone && a.Started.Equal(p.Started)
+	})
 }
 
 func (l Ledger) completedPR(pr int) bool {
