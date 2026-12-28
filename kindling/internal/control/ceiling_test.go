@@ -574,6 +574,93 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 	}
 }
 
+// Reject recording a stale installation hold after a successful build, even
+// when the build does not start a switch. Other holds must still be raised.
+func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		deferSwitch bool
+	}{
+		{name: "switches"},
+		{name: "switch deferred", deferSwitch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := diagnosedBuildFixture(t)
+			merged := mergeCeilingFix(f, "legacy")
+			f.s.buildUpdate = func(context.Context, string) (string, error) {
+				return "", errors.New("start-up check: unknown settings")
+			}
+			now := time.Now()
+			for i, age := range []time.Duration{updateHoldAfter, 0} {
+				f.checkBuild()
+				f.s.jobs.Wait()
+				if len(f.s.updateFailures) != i+1 {
+					t.Fatal("checkBuild did not record the failed update")
+				}
+				f.s.updateFailures[i].at = now.Add(-age)
+				f.s.updateFailed = time.Now().Add(-updateRetry)
+			}
+
+			ctx := context.Background()
+			o, err := f.s.observe(ctx, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			act := derive(o, f.s.config().Limits)
+			if act.kind != actEscalate || !errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) || act.statement.Category != categoryInstallation {
+				t.Fatalf("next = %+v, recovery problem = %v, want an installation hold for failed updates", act, o.recoveryProblem)
+			}
+
+			f.s.buildUpdate = func(_ context.Context, commit string) (string, error) {
+				if tc.deferSwitch {
+					f.s.mu.Lock()
+					f.s.running[8] = &job{Kind: "implement"}
+					f.s.mu.Unlock()
+				}
+				return updateBinary(commit), nil
+			}
+			f.checkBuild()
+			f.s.jobs.Wait()
+			wantNext := updateBinary(merged)
+			if tc.deferSwitch {
+				wantNext = ""
+			}
+			if next, draining := f.s.Next(), f.s.snapshot().Draining; next != wantNext || draining != !tc.deferSwitch {
+				t.Fatalf("next binary = %q, draining = %t, want %q and %t", next, draining, wantNext, !tc.deferSwitch)
+			}
+
+			matchesIssue := func(n int) bool { return n == 7 }
+			if f.s.queue.any(matchesIssue, false) {
+				t.Fatal("issue was already queued before the hold")
+			}
+			rows := len(f.ledger())
+			if err := f.s.handOver(ctx, o, *act.statement); err != nil {
+				t.Fatal(err)
+			}
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			if got := len(f.ledger()); got != rows {
+				t.Fatalf("ledger rows = %d, want %d", got, rows)
+			}
+			if !f.s.queue.any(matchesIssue, false) {
+				t.Fatal("issue was not queued for another pass")
+			}
+			if tc.deferSwitch {
+				f.replanStep(actWait)
+				if !f.s.awaitingBuild[7] {
+					t.Fatal("the recovery wait did not make the update due")
+				}
+			}
+
+			other := ceilingHold(o, "The restricted triage is spent.")
+			if err := f.s.handOver(ctx, o, *other.statement); err != nil {
+				t.Fatal(err)
+			}
+			assertHeld(t, f)
+		})
+	}
+}
+
 // Reject replacing an unrelated fixer, buying a second author grant after a
 // failed replacement, or bypassing checks and review after a successful one.
 func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {

@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,10 +14,17 @@ import (
 
 // handOver records the hold and its statement before writing to GitHub.
 // The ledger and statement key identify a hold already recorded.
+// An update can succeed after observation, ending the reason for a new
+// failed-update installation hold.
 func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error {
 	n := o.issue.Number
+	var updateRecovered bool
 	if err := s.store.edit(n, func(d *issueDocument) {
 		if d.Ledger.escalated() || d.Ledger.raised() {
+			return
+		}
+		if st.Category == categoryInstallation && errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) && s.updateFailureRunEnded() {
+			updateRecovered = true
 			return
 		}
 		var raisedBy Attempt
@@ -42,6 +50,11 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error
 		d.Ledger.Attempts = append(d.Ledger.Attempts, hold)
 	}); err != nil {
 		return err
+	}
+	if updateRecovered {
+		s.log.Info("skipping installation hold after a successful kindling update", "issue", n)
+		s.queue.add(n)
+		return nil
 	}
 	return s.finishHold(ctx, o.issue, o.pr)
 }
