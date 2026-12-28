@@ -518,6 +518,20 @@ exit 1
 	f.finish(t)
 }
 
+func TestRequestRepliesAfterSlowAdmission(t *testing.T) {
+	// Reject a write deadline that starts before admission and turns a
+	// started request into an EOF before the client gets its number.
+	f := newRequestFixture(t, 0, 10*time.Second, func(_ *Runner, lease *apiv1.Lease) {
+		lease.Gates = []*apiv1.Gate{requestGate("slow", "exec sleep 30")}
+	})
+	f.r.mu.Lock()
+	time.AfterFunc(fixtureRequestWait+100*time.Millisecond, f.r.mu.Unlock)
+	if out := f.call(t, 0, "gate", "slow"); out != "1\nrequest 1 is still running\n" {
+		t.Fatalf("gate response = %q", out)
+	}
+	f.finish(t)
+}
+
 func TestRequestRefusalsAndDisconnectedWait(t *testing.T) {
 	// Reject allowing illegal operations, a second concurrent request, and
 	// cancelling a running operation when its first client closes.

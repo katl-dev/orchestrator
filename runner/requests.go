@@ -100,20 +100,23 @@ func (r *Runner) serveRequest(ctx context.Context, caller Caller, conn net.Conn)
 			wait = harness.Capabilities().RequestWait()
 		}
 	}
-	deadline := received.Add(wait)
-	if err := conn.SetWriteDeadline(deadline); err != nil {
-		r.mu.Unlock()
-		return
-	}
 	reply, run, started := r.handleRequest(ctx, a, args, legacy)
 	r.mu.Unlock()
+	// The timer and client bound the wait. Bound each stalled write separately
+	// so slow admission cannot use up the time to send a started request's number.
 	enc := json.NewEncoder(conn)
+	send := func(reply requestReply) error {
+		if err := conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout)); err != nil {
+			return err
+		}
+		return enc.Encode(reply)
+	}
 	if run == nil {
-		_ = enc.Encode(reply)
+		_ = send(reply)
 		return
 	}
 	if started {
-		if err := enc.Encode(requestReply{Text: fmt.Sprintf("%d\n", run.number)}); err != nil {
+		if err := send(requestReply{Text: fmt.Sprintf("%d\n", run.number)}); err != nil {
 			return
 		}
 	}
@@ -127,7 +130,7 @@ func (r *Runner) serveRequest(ctx context.Context, caller Caller, conn net.Conn)
 	case <-timer.C:
 		reply = requestReply{Text: fmt.Sprintf("request %d is still running\n", run.number), Final: true}
 	}
-	_ = enc.Encode(reply)
+	_ = send(reply)
 }
 
 // handleRequest checks and reserves everything in the same critical section.
