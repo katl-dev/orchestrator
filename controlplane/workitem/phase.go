@@ -181,6 +181,17 @@ func (f Facts) risky() bool {
 	return f.risk.risky(f.Plans)
 }
 
+func (f Facts) reviewerRole() string {
+	switch {
+	case f.Spike:
+		return spikeReviewer
+	case f.risky():
+		return riskyReviewer
+	default:
+		return reviewer
+	}
+}
+
 func (f Facts) planCycle() (current bool, cycle int64) {
 	plan := latestPlan(f.Plans)
 	current = plan.Generation != 0 &&
@@ -208,7 +219,7 @@ func busy(a controlplane.AttemptRecord) bool {
 }
 
 func (f Facts) reviewLimitReached(planGeneration int64) (Review, bool) {
-	count, last := rejectionCount(f.Reviews, f.Attempts, planGeneration)
+	count, last := rejectionCount(f.Reviews, f.Attempts, planGeneration, f.Spike)
 	return last, count > 0 && count >= f.ReviewRounds
 }
 
@@ -249,17 +260,18 @@ func (f Facts) verdictReview() Review {
 	if current.Generation == 0 && f.CarriedReview != nil {
 		current = *f.CarriedReview
 	}
-	if current.Risky != f.risky() {
+	role := f.reviewerRole()
+	if current.Spike != (role == spikeReviewer) || current.Risky != (role == riskyReviewer) {
 		return Review{}
 	}
 	return current
 }
 
-func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, planGeneration int64) (count int, last Review) {
+func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, planGeneration int64, spike bool) (count int, last Review) {
 	for _, r := range slices.SortedFunc(slices.Values(reviews), func(a, b Review) int {
 		return cmp.Compare(a.Generation, b.Generation)
 	}) {
-		if r.Verdict != review.Changes || r.Generation <= planGeneration {
+		if r.Spike != spike || r.Verdict != review.Changes || r.Generation <= planGeneration {
 			continue
 		}
 		if count == 0 || slices.ContainsFunc(attempts, func(a controlplane.AttemptRecord) bool {

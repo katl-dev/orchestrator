@@ -94,11 +94,14 @@ func readReviewChecks(a controlplane.AttemptRecord, findings int) ([]checkedFind
 	return ordered, nil
 }
 
-func earlierReview(f Facts) (Review, []findingResult, error) {
+func earlierReview(f Facts, role string) (Review, []findingResult, error) {
 	var earlier Review
 	plan := latestPlan(f.Plans).Generation
 	for _, rv := range f.Reviews {
-		if rv.PR == f.PR.Number && rv.Generation > max(plan, earlier.Generation) && rv.Head != f.PR.Head {
+		// Code and spike reviews judge different criteria. Start a fresh
+		// round across that boundary so earlier findings cannot cap it.
+		if rv.Spike == (role == spikeReviewer) && rv.PR == f.PR.Number &&
+			rv.Generation > max(plan, earlier.Generation) && rv.Head != f.PR.Head {
 			earlier = rv
 		}
 	}

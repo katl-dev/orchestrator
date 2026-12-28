@@ -108,6 +108,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"debugger":              authorWorkflowProblems,
 	"reviewer":              reviewerProblems,
 	"risky-change-reviewer": reviewerProblems,
+	"spike-reviewer":        reviewerProblems,
 	"checker":               checkerProblems,
 	"rechecker":             recheckerProblems,
 	"journey-runner":        journeyRunnerProblems,

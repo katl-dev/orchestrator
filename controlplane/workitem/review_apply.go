@@ -73,7 +73,7 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 	}
 	pr.Number, pr.Head = finder.BriefPR, finder.BriefPRHead
 	history.PR = &pr
-	earlier, previous, err := earlierReview(history)
+	earlier, previous, err := earlierReview(history, finder.Role)
 	if err != nil {
 		return false, err
 	}
@@ -154,7 +154,7 @@ func (r reviewController) applyRecheck(ctx context.Context, issue int, f Facts, 
 func reviewStillCurrent(f Facts, finder controlplane.AttemptRecord) bool {
 	return !f.IssueClosed && f.PR != nil && !f.PR.Closed && !f.PR.Merged &&
 		finder.BriefPR == f.PR.Number && finder.BriefPRHead == f.PR.Head &&
-		(finder.Role == riskyReviewer) == f.risky() && finder.Generation > latestPlan(f.Plans).Generation
+		finder.Role == f.reviewerRole() && finder.Generation > latestPlan(f.Plans).Generation
 }
 
 func (r reviewController) settleReview(ctx context.Context, a, finder controlplane.AttemptRecord) (bool, error) {
@@ -194,7 +194,7 @@ func (r reviewController) failReview(ctx context.Context, a controlplane.Attempt
 func (r reviewController) judgeReview(ctx context.Context, finder controlplane.AttemptRecord, earlier Review, previous []findingResult, found reviewerResult, checks []checkedFinding) (Review, error) {
 	rv := Review{
 		Generation: finder.Generation, PR: finder.BriefPR, Head: finder.BriefPRHead,
-		Reviewer: finder.ID, Risky: finder.Role == riskyReviewer,
+		Reviewer: finder.ID, Risky: finder.Role == riskyReviewer, Spike: finder.Role == spikeReviewer,
 		Dispositions: make([]review.Disposition, len(found.Findings)),
 	}
 	for i, check := range checks {

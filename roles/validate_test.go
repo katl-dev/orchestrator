@@ -624,7 +624,7 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "multiple documents", result: result + " {}", paths: []string{"$"}},
 		{name: "malformed UTF-8", result: strings.Replace(result, "The review.", "\xff", 1), paths: []string{"$"}},
 	}
-	for _, name := range []string{"reviewer", "risky-change-reviewer"} {
+	for _, name := range []string{"reviewer", "risky-change-reviewer", "spike-reviewer"} {
 		t.Run(name, func(t *testing.T) {
 			role := loadRole(t, name)
 			for _, tc := range cases {

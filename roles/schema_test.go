@@ -281,10 +281,10 @@ func TestDerivedFromTemplateText(t *testing.T) {
 	}
 	modified := strings.NewReplacer(
 		"list = 30", "list = 2",
-		`"other"]`, `"other", "aborted"]`,
 		"max = 2000", "max = 100",
 	).Replace(string(original))
-	role, err := Parse("reviewer", common, []byte(modified))
+	modifiedCommon := strings.Replace(string(common), `"cosmetic", "other"]`, `"cosmetic", "other", "aborted"]`, 1)
+	role, err := Parse("reviewer", []byte(modifiedCommon), []byte(modified))
 	if err != nil {
 		t.Fatal(err)
 	}

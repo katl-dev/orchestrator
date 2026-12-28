@@ -217,7 +217,7 @@ func TestNextRoleKeepsInvestigatorAfterFailures(t *testing.T) {
 func TestNextRoleTriagesSpikeAtReviewLimit(t *testing.T) {
 	f := Facts{
 		Spike: true, PR: &PRFact{Number: 42, Head: "a"}, ReviewRounds: 1,
-		Reviews: []Review{{Head: "a", Generation: 3, Verdict: review.Changes}},
+		Reviews: []Review{{Head: "a", Generation: 3, Verdict: review.Changes, Spike: true}},
 	}
 	phase, _ := Compute(f)
 	if got := nextRole(phase, f); got != triager {

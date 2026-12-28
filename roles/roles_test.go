@@ -81,7 +81,7 @@ func TestFinderAndCheckerInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"reviewer", "checker"} {
+	for _, name := range []string{"reviewer", "spike-reviewer", "checker"} {
 		body := loadRole(t, name).Body
 		for _, trigger := range []string{"ordinary", "untrusted", "operator", "coinciding", "none"} {
 			prefix := "- `" + trigger + "`: "
@@ -120,18 +120,22 @@ func TestReviewerNitDefinition(t *testing.T) {
 	}
 }
 
-// The risky reviewer must use the current review contract and instructions.
+// Every finder must use the current review contract and shared instructions.
 func TestRiskyChangeReviewerParity(t *testing.T) {
 	reviewer := loadRole(t, "reviewer")
 	risky := loadRole(t, "risky-change-reviewer")
-	if risky.Access != reviewer.Access || risky.Web != reviewer.Web ||
-		risky.DifferFromAuthor != reviewer.DifferFromAuthor ||
-		risky.AllowsWorlds() != reviewer.AllowsWorlds() ||
-		!slices.Equal(risky.Paths, reviewer.Paths) || !slices.Equal(risky.Credentials, reviewer.Credentials) {
-		t.Error("risky-change reviewer has different access or independence rules")
-	}
-	if !reflect.DeepEqual(risky.Result, reviewer.Result) || !reflect.DeepEqual(risky.groups, reviewer.groups) {
-		t.Error("risky-change reviewer has a different result contract")
+	spike := loadRole(t, "spike-reviewer")
+	for _, finder := range []*Template{risky, spike} {
+		if finder.Access != reviewer.Access || finder.Web != reviewer.Web ||
+			finder.DifferFromAuthor != reviewer.DifferFromAuthor ||
+			finder.AllowsWorlds() != reviewer.AllowsWorlds() ||
+			!slices.Equal(finder.Paths, reviewer.Paths) || !slices.Equal(finder.Credentials, reviewer.Credentials) {
+			t.Errorf("%s has different access or independence rules", finder.Role)
+		}
+		if finder.Limits != reviewer.Limits ||
+			!reflect.DeepEqual(finder.Result, reviewer.Result) || !reflect.DeepEqual(finder.groups, reviewer.groups) {
+			t.Errorf("%s has different limits or result contract", finder.Role)
+		}
 	}
 
 	const heading = "\n## "
@@ -142,6 +146,16 @@ func TestRiskyChangeReviewerParity(t *testing.T) {
 	}
 	if !slices.Equal(slices.Delete(riskySections, 1, 2), reviewerSections) {
 		t.Error("risky-change reviewer changed the shared review instructions")
+	}
+	spikeSections := strings.Split(spike.Body, heading)[1:]
+	for _, section := range reviewerSections {
+		title, _, _ := strings.Cut(section, "\n")
+		switch title {
+		case "Titles and criteria", "Later rounds", "Cosmetic edits":
+			if !slices.Contains(spikeSections, section) {
+				t.Errorf("spike reviewer changed or omitted %q", title)
+			}
+		}
 	}
 }
 

@@ -180,7 +180,7 @@ func TestRecheckNeedsEligibleApproval(t *testing.T) {
 				}
 				generation++
 			case "revoked head":
-				f.reviews.material = reviewAdmission{fakeMaterial: true, revoked: f.repo.prs[0].HeadOID}
+				f.reviews.material = reviewAdmission{materialSource: fakeMaterial(true), revoked: f.repo.prs[0].HeadOID}
 			case "risky rebase":
 				f.repo.prs[0].Labels = []string{"risk/change"}
 				want = riskyReviewer

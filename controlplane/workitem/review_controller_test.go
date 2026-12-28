@@ -11,8 +11,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/review"
 )
 
 type reviewFixture struct {
@@ -22,11 +25,21 @@ type reviewFixture struct {
 
 func setupReview(t *testing.T, config ...string) *reviewFixture {
 	t.Helper()
+	return setupReviewWithAgents(t, reviewAgents(), config...)
+}
+
+func reviewAgents() *agent.Config {
 	agents := fixtureAgents(false)
 	agents.Families = map[string]string{"plan-model": "first", "write-model": "first", "fallback-model": "second", "debug-model": "author"}
-	for _, role := range []string{reviewer, riskyReviewer, checker, rechecker} {
+	for _, role := range []string{reviewer, riskyReviewer, spikeReviewer, checker, rechecker} {
 		agents.Roles[role] = agents.Roles[planner]
 	}
+	agents.Roles[investigator] = agents.Roles[implementer]
+	return agents
+}
+
+func setupReviewWithAgents(t *testing.T, agents *agent.Config, config ...string) *reviewFixture {
+	t.Helper()
 	f := setupWithAgents(t, agents, config...)
 	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", BaseRef: "main", BaseOID: defaultHead, HeadOID: "head", Author: github.Actor{ID: botAccount}}}
 	return &reviewFixture{fixture: f, reviews: reviewController{f.reconciler}}
@@ -103,23 +116,32 @@ func TestReviewStartsForHeadClass(t *testing.T) {
 	}
 }
 
-// An exclusion in only one risk class would still review some spike reports.
-func TestReviewSkipsSpike(t *testing.T) {
-	for _, role := range []string{reviewer, riskyReviewer} {
-		t.Run(role, func(t *testing.T) {
+// Selecting the risk class first can give a spike report a code reviewer.
+func TestReviewStartsSpikeReviewer(t *testing.T) {
+	for _, risky := range []bool{false, true} {
+		t.Run(fmt.Sprintf("risky %t", risky), func(t *testing.T) {
 			f := setupReview(t, riskConfig)
-			if role == riskyReviewer {
+			if risky {
 				f.repo.prs[0].Labels = []string{"risk/change"}
 			}
 			f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+			head := f.repo.prs[0].HeadOID
+			f.reviews.material = reviewAdmission{materialSource: fakeMaterial(true), revoked: head}
 			f.reviewPass()
 			f.noGrant()
+			f.reviews.material = fakeMaterial(true)
+			f.reviewPass()
+			g := f.grant(spikeReviewer, 1)
+			if g.StartHead != head || string(g.Files["review.patch"]) != "+change" ||
+				!strings.Contains(g.Brief, "No Investigator result belongs to this head.") {
+				t.Fatalf("review grant lacks the report comparison or its authorship: %+v", g)
+			}
 		})
 	}
 }
 
-// Skipping just the reviewer selection would still let held findings start a checker.
-func TestReviewLeavesHeldResultOnSpike(t *testing.T) {
+// Held code findings would block the item or start a checker for the wrong criteria.
+func TestReviewSupersedesHeldCodeResultOnSpike(t *testing.T) {
 	f := setupReview(t)
 	f.reviewPass()
 	g := f.grant(reviewer, 1)
@@ -127,17 +149,137 @@ func TestReviewLeavesHeldResultOnSpike(t *testing.T) {
 	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
 	f.pass()
 	f.reviewPass()
-	f.requireState(g, measures.StateEnded)
+	f.requireState(g, measures.StateSettled)
 	f.noGrant()
+	f.reviewPass()
+	f.grant(spikeReviewer, 2)
 }
 
-// Returning without withdrawing demand would let the runner take the old review job.
+// Relabelling must replace any old demand, even when no spike profile can run.
 func TestReviewWithdrawsDemandForSpike(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured %t", configured), func(t *testing.T) {
+			agents := reviewAgents()
+			if !configured {
+				delete(agents.Roles, spikeReviewer)
+			}
+			f := setupReviewWithAgents(t, agents)
+			f.reviewPass()
+			f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+			f.reviewPass()
+			if configured {
+				f.grant(spikeReviewer, 1)
+			} else {
+				f.noGrant()
+			}
+		})
+	}
+}
+
+// A late code approval on the same head must not satisfy the spike criteria.
+func TestReviewCodeApprovalDoesNotCoverSpike(t *testing.T) {
 	f := setupReview(t)
 	f.reviewPass()
+	g := f.grant(reviewer, 1)
+	f.endReview(g, noReviewFindings)
 	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
 	f.reviewPass()
-	f.noGrant()
+	f.requireState(g, measures.StateSettled)
+	rounds, err := itemReviews(t.Context(), f.store, f.key)
+	if err != nil || len(rounds) != 1 || rounds[0].Verdict != review.Approve {
+		t.Fatalf("recorded code reviews = %+v (%v), want one approval", rounds, err)
+	}
+	facts := Facts{Spike: true, PR: &PRFact{Number: 42, Head: g.StartHead}, Reviews: rounds}
+	if verdict := facts.verdict(); verdict != "" {
+		t.Fatalf("a code approval gave the spike a %q verdict", verdict)
+	}
+	f.reviewPass()
+	f.grant(spikeReviewer, 2)
+}
+
+// Both judges need the result that belongs to the rebased head, the current
+// dependant links and the title admission decisions for those links.
+func TestReviewSpikeBriefAndFixRound(t *testing.T) {
+	f := setupReview(t)
+	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+	first := controlplane.Grant{
+		Role: investigator, Profile: "fixture/write/medium",
+		SpikeDependants: []controlplane.SpikeDependant{{Number: 12}, {Number: 13}},
+	}
+	f.pushReviewHead(first, "authored", spikeResult(spikeFollowUp))
+	latestFollowup := strings.Replace(spikeFollowUp, "fix-it", "other-report", 1)
+	f.pushReviewHead(first, "other", spikeResult(latestFollowup))
+	// The current branch was restored to the first report before its rebase.
+	f.repo.prs[0].HeadOID = "authored"
+	f.moveReviewHead(controlplane.RebaseRole, "rebased")
+
+	blockedBySpike := []github.IssueRef{{Number: issueNumber, Repository: "o/r"}}
+	f.repo.openIssues = []github.Issue{
+		{Number: 12, State: "OPEN", BlockedBy: blockedBySpike},
+		{Number: 14, State: "OPEN", BlockedBy: blockedBySpike},
+	}
+	client := materialClientWithIssues(t, map[int]string{
+		12: `{"number":12,"state":"OPEN","title":"Original dependant","body":"Wait.","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":7}}`,
+		14: `{"number":14,"state":"OPEN","title":"Unadmitted dependant title","body":"Wait.","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":8}}`,
+	})
+	f.reviews.material = reviewAdmission{materialSource: admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})}
+	checkBrief := func(g controlplane.LeaseGrant) {
+		t.Helper()
+		for _, want := range []string{
+			"\n## Investigation\n\n```\n{\n  \"answer\": \"answered\",\n  \"followups\": [",
+			`"key": "fix-it"`,
+			"- #12 Original dependant\n- #14 (title withheld) (linked after the Investigator's brief)\n",
+		} {
+			if !strings.Contains(g.Brief, want) {
+				t.Errorf("%s brief omits %q:\n%s", g.Role, want, g.Brief)
+			}
+		}
+		for _, absent := range []string{"other-report", "#13", "Unadmitted dependant title"} {
+			if strings.Contains(g.Brief, absent) {
+				t.Errorf("%s brief includes %q:\n%s", g.Role, absent, g.Brief)
+			}
+		}
+		if a := f.requireState(g, measures.StateOpen); a.WritesBranch || len(a.SpikeDependants) != 0 {
+			t.Fatalf("%s received Investigator grant fields: %+v", g.Role, a.Grant)
+		}
+		f.requireProfile(g, "alternate/plan/low", "fallback-model", agent.Price{Input: 4})
+	}
+
+	f.reviewPass()
+	g := f.grant(spikeReviewer, 4)
+	checkBrief(g)
+	const finding = `{"summary":"The source is missing.","findings":[{"question":"done_when","at":{"path":"docs/spikes/7-question.md","line":2},"origin":"change","trigger":"ordinary","consequence":"wrong_result","effect":"Readers cannot check the answer.","on_main":"There is no report yet.","elsewhere":[],"evidence":"The report omits its source.","edit":null,"title":"Cite the source for the answer","done_when":"The report quotes and dates its source.","carries":null}],"open_decision":null}`
+	const confirmation = `{"checks":[{"finding":"1","holds":"yes","reason":"The report omits its source.","origin":"change","trigger":"ordinary","consequence":"wrong_result","confirmed":[],"duplicate":null,"group":null}]}`
+	f.endReview(g, finding)
+	f.reviewPass()
+	c := f.grant(checker, 5)
+	checkBrief(c)
+	investigation := strings.Index(c.Brief, "## Investigation")
+	findings := strings.Index(c.Brief, "## Current review findings")
+	if investigation < 0 || findings <= investigation || !strings.Contains(c.Brief, "Cite the source for the answer") {
+		t.Fatalf("checker brief lacks the finding after the investigation:\n%s", c.Brief)
+	}
+	f.endReview(c, confirmation)
+	f.reviewPass()
+	f.pass()
+	f.phase(ToFix)
+	fix := f.grant(investigator, 6)
+	if !strings.Contains(fix.Brief, "Cite the source for the answer") {
+		t.Fatalf("Investigator fix brief lacks the spike finding:\n%s", fix.Brief)
+	}
+}
+
+// Independence is a preference. A report still gets reviewed if the
+// configured profiles are all from its Investigator's family.
+func TestReviewSpikeUsesSameFamilyWhenNeeded(t *testing.T) {
+	agents := reviewAgents()
+	agents.Roles[spikeReviewer] = agents.Roles[spikeReviewer][:1]
+	f := setupReviewWithAgents(t, agents)
+	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+	f.pushReviewHead(controlplane.Grant{Role: investigator, Profile: "fixture/write/medium"}, "authored", spikeResult())
+	f.reviewPass()
+	g := f.grant(spikeReviewer, 2)
+	f.requireProfile(g, "fixture/plan/high", "plan-model", agent.Price{Input: 1})
 }
 
 // A CI failure after the start of a review must not strand its findings.
@@ -295,7 +437,7 @@ func TestReviewLeavesForeignPullRequestAlone(t *testing.T) {
 }
 
 type reviewAdmission struct {
-	fakeMaterial
+	materialSource
 	revoked string
 }
 
@@ -315,7 +457,7 @@ func TestReviewRechecksEarlierHeadAdmission(t *testing.T) {
 	f.endReview(c, confirmedBlock())
 	f.reviewPass()
 	f.repo.prs[0].HeadOID = "next"
-	f.reviews.material = reviewAdmission{fakeMaterial: true, revoked: g.StartHead}
+	f.reviews.material = reviewAdmission{materialSource: fakeMaterial(true), revoked: g.StartHead}
 	f.reviewPass()
 	later := f.grant(reviewer, 3)
 	if _, exists := later.Files["earlier.patch"]; exists || slices.Contains(f.repo.patchBases, g.StartHead) {
@@ -333,12 +475,7 @@ func TestReviewRechecksEarlierHeadAdmission(t *testing.T) {
 
 func (f *reviewFixture) moveReviewHead(role, head string, turns ...controlplane.TurnGrant) {
 	f.t.Helper()
-	ctx := f.t.Context()
-	old := f.repo.prs[0].HeadOID
-	grant := controlplane.Grant{
-		Runner: "worker", WorkItem: f.key.ID, Role: role, WritesBranch: true,
-		Branch: Branch(issueNumber), StartHead: old,
-	}
+	grant := controlplane.Grant{Role: role}
 	switch role {
 	case controlplane.RebaseRole:
 		grant.Inputs = controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: defaultHead, Turns: turns}}
@@ -347,6 +484,15 @@ func (f *reviewFixture) moveReviewHead(role, head string, turns ...controlplane.
 	default:
 		grant.Profile = "fixture/write/medium"
 	}
+	f.pushReviewHead(grant, head, "", turns...)
+}
+
+func (f *reviewFixture) pushReviewHead(grant controlplane.Grant, head, body string, turns ...controlplane.TurnGrant) {
+	f.t.Helper()
+	ctx := f.t.Context()
+	old := f.repo.prs[0].HeadOID
+	grant.Runner, grant.WorkItem = "worker", f.key.ID
+	grant.WritesBranch, grant.Branch, grant.StartHead = true, Branch(issueNumber), old
 	a, err := f.store.GrantAttempt(ctx, grant)
 	if err != nil {
 		f.t.Fatal(err)
@@ -365,7 +511,8 @@ func (f *reviewFixture) moveReviewHead(role, head string, turns ...controlplane.
 	if err := f.store.RecordPushOutcome(ctx, a.ID, 1, controlplane.PushMoved); err != nil {
 		f.t.Fatal(err)
 	}
-	if _, apply, err := f.store.EndAttempt(ctx, a.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !apply {
+	result := controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: []byte(body)}
+	if _, apply, err := f.store.EndAttempt(ctx, a.ID, result); err != nil || !apply {
 		f.t.Fatalf("end author = %t (%v)", apply, err)
 	}
 	if _, err := f.store.SettleApplied(ctx, a.ID); err != nil {

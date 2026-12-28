@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
@@ -22,12 +24,13 @@ import (
 const (
 	reviewer      = "reviewer"
 	riskyReviewer = "risky-change-reviewer"
+	spikeReviewer = "spike-reviewer"
 	checker       = "checker"
 	rechecker     = "rechecker"
 )
 
 func isReviewerRole(role string) bool {
-	return role == reviewer || role == riskyReviewer
+	return role == reviewer || role == riskyReviewer || role == spikeReviewer
 }
 
 func isReviewRole(role string) bool {
@@ -83,9 +86,7 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 }
 
 func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config) (bool, error) {
-	// A code review must never approve a spike report for merge. The Spike
-	// reviewer judges the report and its follow-ups (docs/design/roles.md#independence).
-	if f.PR == nil || f.PR.Closed || f.PR.Merged || f.Spike {
+	if f.PR == nil || f.PR.Closed || f.PR.Merged {
 		return false, nil
 	}
 	owned, err := r.openedByApp(ctx, f.PR)
@@ -96,10 +97,7 @@ func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, 
 	if err != nil || !admitted {
 		return false, err
 	}
-	role := reviewer
-	if f.risky() {
-		role = riskyReviewer
-	}
+	role := f.reviewerRole()
 	attempts := f.Attempts
 	var held controlplane.AttemptRecord
 	for i, a := range attempts {
@@ -199,12 +197,18 @@ func (r reviewController) recheckSource(ctx context.Context, key controlplane.Ke
 }
 
 func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config, role, reviewAttempt string, current reviewerResult, recheck recheckInput) (bool, error) {
-	author := recheck.author
+	var author *controlplane.AttemptRecord
+	var authorProfile *string
 	var err error
-	if role != rechecker {
+	if role == rechecker {
+		authorProfile = recheck.author
+	} else {
 		author, err = r.reviewAuthor(ctx, f)
 		if err != nil {
 			return false, err
+		}
+		if author != nil && author.Profile != "" {
+			authorProfile = &author.Profile
 		}
 	}
 	var previous string
@@ -214,7 +218,7 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 			break
 		}
 	}
-	profile, ok := r.budget.Choose(role, 0, author, previous)
+	profile, ok := r.budget.Choose(role, 0, authorProfile, previous)
 	if !ok {
 		return false, nil
 	}
@@ -223,7 +227,7 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	if role == rechecker {
 		verified, err = verifiedReviewFindings(earlier, f.Attempts)
 	} else {
-		earlier, verified, err = earlierReview(f)
+		earlier, verified, err = earlierReview(f, f.reviewerRole())
 	}
 	if err != nil {
 		return false, err
@@ -237,6 +241,13 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	brief, admitted, err := r.brief(ctx, item, f, grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		return false, err
+	}
+	if f.Spike {
+		investigation, err := r.spikeReviewBrief(ctx, item.Issue, cfg.Work.ReadyLabel, author)
+		if err != nil {
+			return false, err
+		}
+		brief += investigation
 	}
 	brief += reviewFindingsBrief(earlier, verified, current)
 	var files map[string][]byte
@@ -259,7 +270,36 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	return err == nil, err
 }
 
-func (r reviewController) reviewAuthor(ctx context.Context, f Facts) (*string, error) {
+func (r reviewController) spikeReviewBrief(ctx context.Context, spike int, readyLabel string, author *controlplane.AttemptRecord) (string, error) {
+	dependants, err := r.spikeDependants(ctx, spike, readyLabel)
+	if err != nil {
+		return "", err
+	}
+	var brief strings.Builder
+	brief.WriteString("\n## Investigation\n\n")
+	if author != nil && author.Role == investigator && author.State == measures.StateSettled &&
+		author.Settlement == measures.SettlementApplied && author.Outcome == measures.OutcomeDone {
+		var result struct {
+			Answer    string          `json:"answer"`
+			Followups json.RawMessage `json:"followups"`
+		}
+		if err := json.Unmarshal(author.Result, &result); err != nil {
+			return "", fmt.Errorf("decode Investigator result for head: %w", err)
+		}
+		encoded, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			return "", fmt.Errorf("encode investigation brief: %w", err)
+		}
+		fmt.Fprintln(&brief, field.CodeBlock(string(encoded)))
+	} else {
+		brief.WriteString("No Investigator result belongs to this head.\n")
+		author = nil
+	}
+	appendSpikeDependants(&brief, dependants, author)
+	return brief.String(), nil
+}
+
+func (r reviewController) reviewAuthor(ctx context.Context, f Facts) (*controlplane.AttemptRecord, error) {
 	head := f.PR.Head
 	attempts := f.Attempts
 	for len(attempts) != 0 {
@@ -268,10 +308,7 @@ func (r reviewController) reviewAuthor(ctx context.Context, f Facts) (*string, e
 			return nil, err
 		}
 		if a.Role != controlplane.RebaseRole {
-			if a.Profile == "" {
-				return nil, nil
-			}
-			return &a.Profile, nil
+			return &a, nil
 		}
 		// A mechanical rebase inherits the author of the head it replaced.
 		head = push.Replaces

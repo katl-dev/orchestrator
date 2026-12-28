@@ -705,7 +705,7 @@ func TestPrepareAlignsReadOnlyWorktreeToTheStartHead(t *testing.T) {
 func TestPrepareReviewCheckoutAtLeaseHead(t *testing.T) {
 	r, _, repo := prepareFixture(t)
 	head := repo.commit(t, "delivery", map[string]string{"flake.lock": "{\"delivered\":true}\n"})
-	for _, role := range []string{"reviewer", "risky-change-reviewer", "checker", "rechecker"} {
+	for _, role := range []string{"reviewer", "risky-change-reviewer", "spike-reviewer", "checker", "rechecker"} {
 		for _, state := range []string{"dirty", "diverged", "older"} {
 			t.Run(role+"/"+state, func(t *testing.T) {
 				lease := testLease("attempt", head)

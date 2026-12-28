@@ -39,6 +39,7 @@ type Review struct {
 	Checker      string               `json:"checker,omitempty"`
 	Verdict      review.Verdict       `json:"verdict"`
 	Risky        bool                 `json:"risky"`
+	Spike        bool                 `json:"spike,omitempty"`
 	Dispositions []review.Disposition `json:"dispositions,omitempty"`
 	Capped       []int                `json:"capped,omitempty"`
 	Post         github.ReviewRecord  `json:"post"`

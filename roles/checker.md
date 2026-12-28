@@ -77,6 +77,11 @@ as context. In a later round, also check the finding it carries against the
 earlier review. Read the head and the material in the brief. You have no web
 tools. Run nothing.
 
+For a spike, verify findings against the report, its answer, the follow-ups
+and the open dependants in the brief. For a failed spike criterion use
+`origin: change`, `trigger: ordinary` and `consequence: wrong_result`.
+Do not repeat the experiments.
+
 Return one check for each finding, with the reason it holds or fails. Write
 `reason` on one line of at most 120 characters, with no control characters.
 Use one causal clause grounded in what you read and aim for about 80 characters.
