@@ -528,8 +528,7 @@ func remainderAction(o observed, act action, completion *Attempt, limits config.
 		return ceilingHold(o, fmt.Sprintf("Ceiling split part #%d is missing or did not close completed.", completion.Replan.SplitPart))
 	}
 	if o.replan == nil || !o.replan.Started.Equal(completion.Replan.TriageStarted) ||
-		closureScope(o.issue) != o.replan.TriageTarget.ReplacementScope ||
-		replacementBody(o.issue, o.replan.Triage.ReplacementBody) != o.issue.Body {
+		!holdsReplacement(o.issue, o.replan) {
 		return ceilingHold(o, "The recorded remainder scope changed.")
 	}
 	if len(o.blockedBy) > 0 {

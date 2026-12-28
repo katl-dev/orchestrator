@@ -558,7 +558,7 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt
 			if err := validateCeilingChoice(o, a); err != nil {
 				return err
 			}
-		} else if closureScope(o.issue) != target.ReplacementScope || replacementBody(o.issue, t.ReplacementBody) != o.issue.Body {
+		} else if !holdsReplacement(o.issue, a) {
 			return refusal("The source scope changed after ceiling triage.")
 		}
 	}
@@ -637,6 +637,14 @@ func (s *Kindling) checkStackBase(ctx context.Context, n, pr int) error {
 
 func replacementScope(text string) string {
 	return strings.TrimSpace(neutralise(text))
+}
+
+// holdsReplacement reports whether the issue already carries the decision's
+// replacement, including the controller markers that replacementBody keeps.
+// Replay and remainder delivery must accept the same form.
+func holdsReplacement(issue github.Issue, decision *Attempt) bool {
+	return closureScope(issue) == decision.TriageTarget.ReplacementScope &&
+		replacementBody(issue, decision.Triage.ReplacementBody) == issue.Body
 }
 
 func replacementBody(issue github.Issue, text string) string {
