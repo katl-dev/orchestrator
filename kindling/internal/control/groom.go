@@ -38,6 +38,11 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	}
 
 	areas := areaLabels(o.issue)
+	earlierReport := slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
+		return a.Completion != nil && a.Completion.PR != 0
+	})
+	// Keep the first report's legacy keys so an interrupted filing can
+	// finish across an upgrade. Later investigations own their own slugs.
 	drafts := make([]draft, len(inv.Followups))
 	for i, f := range inv.Followups {
 		var blocks []int
@@ -47,6 +52,9 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 			}
 		}
 		drafts[i] = followupDraft(f, areas, blocks)
+		if earlierReport {
+			drafts[i].OriginKey = "investigation-" + timeKey(inv.Started) + "-" + f.Key
+		}
 	}
 	// Filing finds earlier issues by origin key, checks for existing links
 	// before writing and reads each link back before returning.
@@ -60,11 +68,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	}
 
 	var body strings.Builder
-	fmt.Fprintf(&body, "**Investigation %s.** %s\n\n", inv.Answer, neutralise(inv.Detail))
-	if inv.Answer == "inconclusive" {
-		body.WriteString("The question stayed open.\n\n")
-	}
-	fmt.Fprintf(&body, "[Report](https://github.com/%s/blob/%s/%s) merged in #%d.\n", s.config().Repo, s.defaultBranch, inv.Report, o.pr.Number)
+	body.WriteString(groomClosingHeader(inv, o.pr.Number, s.config().Repo, s.defaultBranch))
 	var filed []int
 	if len(stood) > 0 {
 		body.WriteString("\nFollow-ups\n\n")
@@ -110,4 +114,14 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	// Closing a closed issue changes nothing. Until this write the spike
 	// still blocks its dependants, including those with new links.
 	return s.closeCompletedIssue(ctx, n)
+}
+
+func groomClosingHeader(inv *Attempt, pr int, repo, branch string) string {
+	var body strings.Builder
+	fmt.Fprintf(&body, "**Investigation %s.** %s\n\n", inv.Answer, neutralise(inv.Detail))
+	if inv.Answer == "inconclusive" {
+		body.WriteString("The question stayed open.\n\n")
+	}
+	fmt.Fprintf(&body, "[Report](https://github.com/%s/blob/%s/%s) merged in #%d.\n", repo, branch, inv.Report, pr)
+	return body.String()
 }

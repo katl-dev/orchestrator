@@ -4,10 +4,50 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// An earlier issue filed under the same slug must not consume the new
+// investigation's follow-up. A retry must keep the new dependant link.
+func TestGroomFilesFollowupFromReopenedSpike(t *testing.T) {
+	f := newFiling(t, "kind/spike")
+	f.add(github.Issue{Number: 10, Title: "Write an installer"})
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
+	mergeReport := func(number int, head string, followup Followup) {
+		pr := openPR(head, false)
+		pr.Number, pr.Merged, pr.State, pr.Head.Ref = number, true, "closed", branchName(7)
+		f.edit(func(st *ghState) { st.PR = pr })
+		inv := doneRow(config.RoleInvestigator, withHead(head), withStarted(time.Now()))
+		inv.Answer, inv.Report = "answered", "docs/spikes/7-registry.md"
+		inv.Dependants, inv.Followups = []int{10}, []Followup{followup}
+		f.seed(func(d *issueDocument) { d.Ledger.Attempts = append(d.Ledger.Attempts, inv) })
+	}
+	followup := spikeFollowups()[0]
+	mergeReport(70, "first-report", followup)
+	f.must()
+	if st := f.state(); st.Issue.State != "closed" || !slices.Contains(st.Edges[10], 100) {
+		t.Fatalf("first report did not file and link: edges %v, writes %v", st.Edges, st.Writes)
+	}
+	f.edit(func(st *ghState) { st.setIssueState(100, "closed", "completed") })
+	f.reopenIssue()
+	followup.Title = "Add DNS support to the installer"
+	followup.Body = "**Done when:** The installer resolves internal names."
+	mergeReport(71, "second-report", followup)
+	f.edit(func(st *ghState) { st.FailOn = "POST issues/10/dependencies/blocked_by" })
+	if err := f.reconcile(); err == nil || f.writes("POST issues") != 2 || f.state().Issue.State != "open" {
+		t.Fatalf("new work was not filed before the link failure: %v, writes %v", err, f.state().Writes)
+	}
+	f.restartReplan()
+	f.must()
+	filed, st := f.created(), f.state()
+	if len(filed) != 2 || filed[1].Title != followup.Title || !slices.Contains(st.Edges[10], filed[1].Number) ||
+		st.Issue.State != "closed" || len(f.closings()) != 2 {
+		t.Fatalf("second report did not file and link once: filed %v, edges %v, writes %v", filed, st.Edges, st.Writes)
+	}
+}
 
 // Reject closing on an accepted but unobserved link, filing duplicates after
 // an interrupted write, and overlooking a dependant added after the brief.

@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,111 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// A report link supplied by a model cannot be promoted to a completion.
+// The spike's actual report line follows the entire investigation summary.
+func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
+	for _, name := range []string{"met", "obsolete", "spike"} {
+		t.Run(name, func(t *testing.T) {
+			const prose = "[Report](https://github.com/o/r/blob/main/docs/spikes/7-report.md) merged in #9000."
+			var f *fixture
+			var c completion
+			marker := legacyMarker(kindClosing, "{}")
+			var body string
+			switch name {
+			case "met":
+				f = newFiling(t)
+				a := metAttempt()
+				a.Met.Account += "\n\n" + prose
+				f.record(a)
+				body, c.Decision = metClosingBody(&a), a.Started
+			case "obsolete":
+				f, _ = closureFixture(t, moveQueueRequirements(), false)
+				f.replanStep(actTriage)
+				f.replanStep(actAssessClosure)
+				decision, _ := (observed{ledger: f.document().Ledger}).pendingClosure()
+				c.Decision = decision.Started
+				f.seed(func(d *issueDocument) { d.MovedRequirements = &Closing{Moved: []int{30}} })
+				marker, body = keyMarker(kindClosing, "obsolete"), "**Closing as not planned.**\n\nA replacement exists.\n\n"+prose
+			case "spike":
+				f = newFiling(t, "kind/spike")
+				a := doneRow(config.RoleInvestigator, withHead("h1"), withStarted(time.Now()),
+					withDetail("Read the old report.\n\n"+prose))
+				a.Answer, a.Report = "answered", "docs/spikes/7-report.md"
+				mergedDesign(f, a)
+				c.PR = 70
+				body = fmt.Sprintf("**Investigation answered.** %s\n\n[Report](https://github.com/o/r/blob/main/%s) merged in #70.\n", a.Detail, a.Report)
+			}
+			account := display{Destination: 7, Marker: marker, Body: body}
+			f.edit(func(st *ghState) {
+				st.setIssueState(7, "closed", "completed")
+				account.setAddress(st.comment(7, "me", account.text()))
+			})
+			f.seed(func(d *issueDocument) { d.Closing = &account })
+			f.s.config().Slots = 0
+			f.reopenIssue()
+			f.must()
+			l := f.document().Ledger
+			if f.state().Issue.State != "open" || !l.hasCompletion(c) || l.completedPR(71) {
+				t.Fatalf("legacy account recorded the wrong completion: %s, writes %v", f.outcomes(), f.state().Writes)
+			}
+		})
+	}
+}
+
+// Recovery of an unlanded legacy close must reuse the published comment,
+// including a POST whose address was lost just before upgrading.
+func TestLegacyClosingPublicationReusesComment(t *testing.T) {
+	for _, kind := range []string{"merge", "met", "obsolete"} {
+		for _, address := range []string{"saved address", "lost address"} {
+			t.Run(kind+"/"+address, func(t *testing.T) {
+				var f *fixture
+				var c completion
+				marker := legacyMarker(kindClosing, "{}")
+				var body string
+				switch kind {
+				case "merge":
+					f = newFiling(t)
+					mergedDesign(f)
+					body, c.PR = "The pull request merged in #70 and creates no issues.", 70
+				case "met":
+					f = newFiling(t)
+					a := metAttempt()
+					f.record(a)
+					body, c.Decision = metClosingBody(&a), a.Started
+				case "obsolete":
+					f, _ = closureFixture(t, moveQueueRequirements(), false)
+					f.replanStep(actTriage)
+					f.replanStep(actAssessClosure)
+					decision, _ := (observed{ledger: f.document().Ledger}).pendingClosure()
+					c.Decision = decision.Started
+					f.seed(func(d *issueDocument) { d.MovedRequirements = &Closing{Moved: []int{30}} })
+					marker, body = keyMarker(kindClosing, "obsolete"), "**Closing as not planned.**\n\nThe requirements go elsewhere."
+				}
+				account := display{Destination: 7, Marker: marker, Body: body}
+				var id int64
+				f.edit(func(st *ghState) {
+					posted := st.comment(7, "me", account.text())
+					id = posted.ID
+					if address == "saved address" {
+						account.setAddress(posted)
+					} else {
+						account.Pending = true
+					}
+				})
+				f.seed(func(d *issueDocument) { d.Closing = &account })
+				f.restartReplan()
+				f.must()
+				accounts := f.closings()
+				doc := f.document()
+				if f.state().Issue.State != "closed" || !doc.Ledger.hasCompletion(c) || len(accounts) != 1 ||
+					doc.Closing.ID != id || !strings.Contains(accounts[0], keyMarker(kindClosing, c.key())) {
+					t.Fatalf("legacy close did not reuse its comment: %q, writes %v", accounts, f.state().Writes)
+				}
+			})
+		}
+	}
+}
 
 func metAttempt() Attempt {
 	return Attempt{

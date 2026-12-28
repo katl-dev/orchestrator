@@ -96,14 +96,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
-	if pending := doc.completionIntent(); pending != nil {
-		if err := s.recoverCompletion(ctx, v.Issue, pending); err != nil {
-			return err
-		}
-		doc, err = s.store.load(n)
-		if err != nil {
-			return err
-		}
+	if err := s.recoverCompletion(ctx, v, &doc); err != nil {
+		return err
 	}
 	if v.Issue.State != "open" && doc.Suspended != nil {
 		if _, err := s.store.takeSuspended(n, false); err != nil {

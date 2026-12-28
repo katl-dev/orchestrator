@@ -1334,17 +1334,17 @@ func (l Ledger) followUpAttempts() []Attempt {
 		return a.class().is(kindAuthor, kindMechanical) && a.Role == role && a.Outcome == outcomeDone && a.Head != ""
 	}
 	start := -1
-	_, completed := l.lastCompletion()
-	for i := len(l.Attempts) - 1; i > completed && start < 0; i-- {
-		if pushed(l.Attempts[i], config.RoleImplementer) {
+	attempts := l.afterCompletion()
+	for i := len(attempts) - 1; i >= 0 && start < 0; i-- {
+		if pushed(attempts[i], config.RoleImplementer) {
 			start = i
 		}
 	}
 	if start < 0 {
 		return nil
 	}
-	found := []Attempt{l.Attempts[start]}
-	for _, a := range l.Attempts[start+1:] {
+	found := []Attempt{attempts[start]}
+	for _, a := range attempts[start+1:] {
 		if pushed(a, config.RoleFixer) {
 			found = append(found, a)
 		}

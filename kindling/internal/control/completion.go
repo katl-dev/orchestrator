@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -38,6 +39,11 @@ func (l Ledger) lastCompletion() (*Attempt, int) {
 	return nil, -1
 }
 
+func (l Ledger) afterCompletion() []Attempt {
+	_, i := l.lastCompletion()
+	return l.Attempts[i+1:]
+}
+
 func (l Ledger) supersededPlan(p *Plan) bool {
 	last, _ := l.lastCompletion()
 	return last != nil && !last.Started.Before(p.Started)
@@ -49,6 +55,15 @@ func (l Ledger) completedPR(pr int) bool {
 	})
 }
 
+// An open issue starts a new cycle after its merged PR was completed.
+// Keep a newly observed merge visible so filing can still run.
+func (l Ledger) withoutCompletedPR(issue github.Issue, pr *github.PR) *github.PR {
+	if issue.State == "open" && pr != nil && pr.Merged && l.completedPR(pr.Number) {
+		return nil
+	}
+	return pr
+}
+
 func (l Ledger) hasCompletion(c completion) bool {
 	if c.PR != 0 {
 		return l.completedPR(c.PR)
@@ -58,55 +73,64 @@ func (l Ledger) hasCompletion(c completion) bool {
 	})
 }
 
-// Only the fixed lines in fileMerged and groom identify the PR in an old
-// closing account. The rest of the account can contain draft titles and links.
-var legacyMergedClosing = regexp.MustCompile(`(?m)(?:\AThe (?:pull request|design)|^\[Report\]\(https://github\.com/[^\n]+\)) merged in #([1-9][0-9]*)(?:[.,]| and creates no issues\.)`)
+// Only fileMerged writes this opening line. A report line can also occur
+// inside model prose and must match the header rendered for the observed PR.
+var legacyMergedClosing = regexp.MustCompile(`^The (?:pull request|design) merged in #([1-9][0-9]*)(?: and creates no issues\.|, and kindling filed the issues it creates:\n)`)
 
-func (d issueDocument) legacyCompletion() *pendingCompletion {
-	var c completion
-	for n, pr := range d.PullRequests {
-		if pr.LegacyClosingRecorded {
-			c.PR = max(c.PR, n)
-		}
-	}
-
+// legacyCompletion recovers a legacy record without GitHub writes. The bool
+// identifies records backed by the saved display, whose address can be reused.
+func (d issueDocument) legacyCompletion(pr *github.PR, repo, branch string) (*pendingCompletion, bool) {
 	// A current completion row consumes the old display. It cannot be an
 	// account of a decision that was taken in a later cycle.
-	legacyMarker, _ := encodeMarker(kindClosing, Closing{})
 	last, _ := d.Ledger.lastCompletion()
-	if d.Closing != nil && (last == nil || last.Outcome != outcomeCompleted) &&
-		(d.Closing.Marker == legacyMarker || d.Closing.Marker == keyMarker(kindClosing, "obsolete")) {
-		if match := legacyMergedClosing.FindStringSubmatch(d.Closing.Body); match != nil {
-			if pr, err := strconv.Atoi(match[1]); err == nil {
-				c.PR = max(c.PR, pr)
-			}
-		}
-		if c.PR == 0 {
-			a := d.Ledger.last()
-			switch {
-			case a != nil && a.Outcome == outcomeMet && a.Met != nil && !a.completedIssue() &&
-				(last == nil || d.Closing.Body != metClosingBody(last)):
-				// The same old display can survive a closed-met row and a
-				// reopen. In that case it still belongs to the prior decision.
-				c.Decision = a.Started
-			case d.MovedRequirements != nil:
-				if decision, _ := (observed{ledger: d.Ledger}).pendingClosure(); decision != nil {
-					c.Decision = decision.Started
-				}
-			}
+	if d.Closing != nil && (last == nil || last.Outcome != outcomeCompleted) {
+		c := d.legacyDisplayCompletion(pr, last, repo, branch)
+		if (c.PR != 0 || !c.Decision.IsZero()) && !d.Ledger.hasCompletion(c) {
+			return &pendingCompletion{completion: c}, true
 		}
 	}
-	if c.PR == 0 && c.Decision.IsZero() || d.Ledger.hasCompletion(c) {
-		return nil
+	var n int
+	for number, records := range d.PullRequests {
+		if records.LegacyClosingRecorded {
+			n = max(n, number)
+		}
 	}
-	return &pendingCompletion{completion: c}
+	if n != 0 && !d.Ledger.completedPR(n) {
+		return &pendingCompletion{completion: completion{PR: n}}, false
+	}
+	return nil, false
 }
 
-func (d issueDocument) completionIntent() *pendingCompletion {
-	if d.Completing != nil {
-		return d.Completing
+func (d issueDocument) legacyDisplayCompletion(pr *github.PR, last *Attempt, repo, branch string) completion {
+	legacyMarker, _ := encodeMarker(kindClosing, Closing{})
+	switch d.Closing.Marker {
+	case keyMarker(kindClosing, "obsolete"):
+		if d.MovedRequirements != nil {
+			if decision, _ := (observed{ledger: d.Ledger}).pendingClosure(); decision != nil {
+				return completion{Decision: decision.Started}
+			}
+		}
+	case legacyMarker:
+		body := d.Closing.Body
+		if match := legacyMergedClosing.FindStringSubmatch(body); match != nil {
+			if n, err := strconv.Atoi(match[1]); err == nil {
+				return completion{PR: n}
+			}
+		}
+		if pr != nil && pr.Merged {
+			if inv := d.Ledger.mergedInvestigation(pr.Head.SHA); inv != nil &&
+				strings.HasPrefix(body, groomClosingHeader(inv, pr.Number, repo, branch)) {
+				return completion{PR: pr.Number}
+			}
+		}
+		a := d.Ledger.last()
+		if a != nil && a.Outcome == outcomeMet && a.Met != nil && !a.completedIssue() &&
+			body == metClosingBody(a) && (last == nil || body != metClosingBody(last)) {
+			// An identical account can still belong to a prior closed-met row.
+			return completion{Decision: a.Started}
+		}
 	}
-	return d.legacyCompletion()
+	return completion{}
 }
 
 func (s *Kindling) reopenCount(ctx context.Context, n int) (int, error) {
@@ -123,23 +147,44 @@ func (s *Kindling) reopenCount(ctx context.Context, n int) (int, error) {
 	return count, nil
 }
 
-func (s *Kindling) recoverCompletion(ctx context.Context, issue github.Issue, pending *pendingCompletion) error {
-	landed := issue.State == "closed"
+func (s *Kindling) recoverCompletion(ctx context.Context, v github.Observation, doc *issueDocument) error {
+	pending, legacyDisplay := doc.Completing, false
+	if pending == nil {
+		pending, legacyDisplay = doc.legacyCompletion(v.PR, s.config().Repo, s.defaultBranch)
+	}
+	if pending == nil {
+		return nil
+	}
+	n := v.Issue.Number
+	landed := v.Issue.State == "closed"
 	if !landed {
-		count, err := s.reopenCount(ctx, issue.Number)
+		count, err := s.reopenCount(ctx, n)
 		if err != nil {
 			return err
 		}
 		landed = count > pending.Reopened
 	}
-	return s.store.settleCompletion(issue.Number, landed)
+	var err error
+	switch {
+	case !landed && legacyDisplay:
+		err = s.rekeyLegacyClosing(ctx, n, *doc.Closing, pending.completion)
+	default:
+		err = s.store.settleCompletion(n, landed, pending)
+	}
+	if err == nil {
+		*doc, err = s.store.load(n)
+	}
+	return err
 }
 
 // The intent is consumed in the same transaction as the row. A repeat can
 // only find the same completed PR or decision, so it adds no second row.
-func (s *issueStore) settleCompletion(n int, landed bool) error {
+func (s *issueStore) settleCompletion(n int, landed bool, recovered *pendingCompletion) error {
 	_, err := s.update(n, func(d *issueDocument) bool {
-		pending := d.completionIntent()
+		pending := d.Completing
+		if pending == nil {
+			pending = recovered
+		}
 		if pending == nil {
 			return false
 		}
@@ -169,5 +214,5 @@ func (s *Kindling) closeCompletedIssue(ctx context.Context, n int) error {
 	if err := s.gh.CloseIssue(ctx, n); err != nil {
 		return err
 	}
-	return s.store.settleCompletion(n, true)
+	return s.store.settleCompletion(n, true, nil)
 }

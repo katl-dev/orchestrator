@@ -226,6 +226,7 @@ func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt
 	if err != nil {
 		return err
 	}
+	live.PR = o.ledger.withoutCompletedPR(live.Issue, live.PR)
 	if held(live.Issue, live.PR) {
 		return fmt.Errorf("a maintainer hold arrived before the Requirement judge ran")
 	}
@@ -268,6 +269,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
+	v.PR = o.ledger.withoutCompletedPR(v.Issue, v.PR)
 	if held(v.Issue, v.PR) {
 		return s.recordHold(ctx, n)
 	}

@@ -160,16 +160,11 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			o.generation = mark.generation()
 		}
 	}
-	pr := v.PR
-	if pr != nil && pr.Merged {
-		switch {
-		case o.issue.State == "open" && doc.Ledger.completedPR(pr.Number):
-			pr = nil
-		case o.issue.State == "closed" && !o.spike():
-			o.closingRecorded, err = s.observeClosing(ctx, o.issue.Number, pr.Number, doc)
-			if err != nil {
-				return o, err
-			}
+	pr := o.ledger.withoutCompletedPR(o.issue, v.PR)
+	if pr != nil && pr.Merged && o.issue.State == "closed" && !o.spike() {
+		o.closingRecorded, err = s.observeClosing(ctx, o.issue.Number, pr, doc)
+		if err != nil {
+			return o, err
 		}
 	}
 	if o.spike() && pr != nil && pr.Merged {
@@ -798,12 +793,12 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 	return err
 }
 
-func (s *Kindling) observeClosing(ctx context.Context, n, pr int, doc issueDocument) (bool, error) {
-	if doc.Ledger.completedPR(pr) ||
-		doc.Completing != nil && doc.Completing.PR == pr {
+func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc issueDocument) (bool, error) {
+	if doc.Ledger.completedPR(pr.Number) ||
+		doc.Completing != nil && doc.Completing.PR == pr.Number {
 		return true, nil
 	}
-	if legacy := doc.legacyCompletion(); legacy != nil && legacy.PR == pr {
+	if legacy, _ := doc.legacyCompletion(pr, s.config().Repo, s.defaultBranch); legacy != nil && legacy.PR == pr.Number {
 		return true, nil
 	}
 	if last, _ := doc.Ledger.lastCompletion(); last != nil || doc.Closing != nil {
@@ -818,10 +813,10 @@ func (s *Kindling) observeClosing(ctx context.Context, n, pr int, doc issueDocum
 	var recorded bool
 	_, err = s.store.update(n, func(d *issueDocument) bool {
 		if last, _ := d.Ledger.lastCompletion(); last != nil || d.Closing != nil {
-			recorded = d.Ledger.completedPR(pr)
+			recorded = d.Ledger.completedPR(pr.Number)
 			return false
 		}
-		recorded = d.recordCompletion(completion{PR: pr})
+		recorded = d.recordCompletion(completion{PR: pr.Number})
 		return recorded
 	})
 	return recorded, err

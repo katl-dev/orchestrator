@@ -67,6 +67,26 @@ func recordRequirementStop(f *fixture, scope string) {
 	f.record(stoppedRow(config.RoleImplementer, splitRequirement(scope), withProfile("two/c/low"), withStarted(time.Now().Add(-time.Minute))))
 }
 
+// The retained merged PR must neither consume the judge grant as stale nor
+// prevent application of the answer for the reopened issue.
+func TestRequirementJudgmentAfterReopening(t *testing.T) {
+	f, h := requirementFixture(t, []string{requirementResult(t, requirementDecide)})
+	mergedDesign(f)
+	f.replanStep(actFileDrafts)
+	f.reopenIssue()
+	stop := stoppedRow(config.RoleImplementer, splitRequirement(requirementLocal),
+		withProfile("two/c/low"), withStarted(time.Now()))
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts = append(d.Ledger.Attempts, stop) })
+	f.replanStep(actJudgeRequirement)
+	f.replanStep(actApplyRequirement)
+
+	last := f.document().Ledger.last()
+	if len(h.specs) != 1 || last.Requirement.Inputs.PR != 0 || last.Requirement.Disposition != requirementDecide ||
+		len(f.commentsOn(7, markerPrefix(kindRequirement))) != 1 {
+		t.Fatalf("judgment on the reopened issue did not settle: %+v, writes %v", last, f.state().Writes)
+	}
+}
+
 // Replay the legacy stop from #754 and the rejection on #1105. Reject reading
 // the hold comment as authority, judging before both labels are removed,
 // losing the old options on release, or merging under the old review.

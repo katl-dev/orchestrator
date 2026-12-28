@@ -542,7 +542,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *Attempt, 
 	if current.State != "closed" || current.StateReason != "not_planned" {
 		return fmt.Errorf("issue #%d is not yet closed as not planned", n)
 	}
-	return s.store.settleCompletion(n, true)
+	return s.store.settleCompletion(n, true, nil)
 }
 
 func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *triageTarget) (bool, error) {

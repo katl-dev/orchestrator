@@ -301,6 +301,27 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 	return nil
 }
 
+func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old display, c completion) error {
+	if old.ID == 0 {
+		// The legacy POST may have landed without recording its address.
+		comments, err := s.gh.Comments(ctx, n)
+		if err != nil {
+			return err
+		}
+		expected := old.text()
+		i := slices.IndexFunc(comments, func(comment github.Comment) bool {
+			return s.trusts(comment.User.Login) && comment.Body == expected
+		})
+		if i >= 0 {
+			old.setAddress(comments[i])
+		}
+	}
+	old.Marker, old.Pending = keyMarker(kindClosing, c.key()), true
+	// Save the new key with the old address so publication retries edit the
+	// same comment even across a restart.
+	return s.store.edit(n, func(d *issueDocument) { d.Closing = &old })
+}
+
 func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing, c *completion) error {
 	var marker string
 	var pending *pendingCompletion
