@@ -272,6 +272,58 @@ exit 1`, true, false},
 	}
 }
 
+// Reject letting per-run paths or the head hide a repeated error, and losing
+// the diagnostic that distinguishes different errors.
+func TestHeadGateComparesMechanicalDiagnostics(t *testing.T) {
+	sys := startLeaseSystem(t)
+	repo := testRepo(t)
+	first := repo.commit(t, "first", map[string]string{"content": "first\n"})
+	second := repo.commit(t, "second", map[string]string{"content": "second\n"})
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testRunner(t, gateRunnerConfig(t, sys))
+	run := func(head, diagnostic string) controlplane.RecordedGateResult {
+		t.Helper()
+		script := gateEvidenceScript + fmt.Sprintf(`
+head=$(%q rev-parse HEAD)
+printf 'worktree: %%s\nevidence: %%s\nhead: %%s\n%%s\n' "$PWD" "$evidence" "$head" %q >&2
+exit 2`, git, diagnostic)
+		if err := sys.store.RecordTarget(gateTarget(script, false, `[]`, "5s"), repo.main); err != nil {
+			t.Fatal(err)
+		}
+		wantGate(t, sys, head)
+		syncOnce(t, r)
+		waitForAttempts(t, r)
+		uploadOnce(t, r)
+		syncOnce(t, r)
+		results := gateResults(t, sys)
+		if len(results) == 0 {
+			t.Fatal("gate stored no result")
+		}
+		result := results[len(results)-1]
+		if result.Status != "error" || result.Head != head {
+			t.Fatalf("stored gate result = %+v, want an error on %s", result, head)
+		}
+		for _, want := range []string{"gate could not run.", "worktree: ", "evidence: <reports>/evidence", "head: <head>", diagnostic} {
+			if !strings.Contains(result.Error, want) {
+				t.Fatalf("gate error = %q, missing %q", result.Error, want)
+			}
+		}
+		if _, err := sys.store.SettleApplied(t.Context(), result.AttemptID); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	a := run(first, "missing dependency")
+	b := run(second, "missing dependency")
+	c := run(second, "unsupported dependency version")
+	if a.AttemptID == b.AttemptID || b.AttemptID == c.AttemptID || a.Error != b.Error || b.Error == c.Error {
+		t.Fatalf("gate errors = %q, %q, %q, want the first two equal and the third different", a.Error, b.Error, c.Error)
+	}
+}
+
 func TestGateDevicesMatchRequirements(t *testing.T) {
 	paths := []string{"/dev/kvm", "/dev/null"}
 	if got := operationDevices(paths, []string{"kvm"}, false); !slices.Equal(got, []string{"/dev/kvm"}) {

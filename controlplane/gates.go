@@ -28,8 +28,9 @@ type GateResult struct {
 
 // RecordedGateResult is evidence from one lease on a WorkItem's head.
 type RecordedGateResult struct {
-	AttemptID string
-	Head      string
+	AttemptID  string
+	Head       string
+	Generation int64
 	GateRun
 	GateResult
 }
@@ -45,7 +46,7 @@ func (s *Store) GateResults(ctx context.Context, workItem string) ([]RecordedGat
 		gate, ok := record.Gate()
 		if ok && record.GateResult != nil && record.Settlement != measures.SettlementFenced {
 			results = append(results, RecordedGateResult{
-				AttemptID: record.ID, Head: record.StartHead, GateRun: *gate, GateResult: *record.GateResult,
+				AttemptID: record.ID, Head: record.StartHead, Generation: record.Generation, GateRun: *gate, GateResult: *record.GateResult,
 			})
 		}
 	}

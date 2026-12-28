@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const runnerGateTarget = `
@@ -299,8 +300,8 @@ func (f *runnerGateFixture) check(head, name, conclusion, summary, carry string)
 	})
 }
 
-// A runner pass satisfies the gate alongside CI, a failure starts one fix
-// with the holder's session and report, and errors keep waiting.
+// A runner pass satisfies the gate alongside CI. A failed check or a command
+// error starts one fix with the holder's session and the runner's report.
 func TestRunnerGateContributesToPhase(t *testing.T) {
 	for _, status := range []string{"pass", "fail", "error"} {
 		t.Run(status, func(t *testing.T) {
@@ -329,7 +330,7 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 			f.pass()
 			f.pass()
 			f.grant("", "")
-			if status == "fail" {
+			if status != "pass" {
 				phase(ToFix)
 				answer, err := f.leases.Sync(t.Context(), "worker", controlplane.SyncReport{
 					Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
@@ -338,9 +339,17 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 					t.Fatalf("fix grants = %+v, error %v", answer.Granted, err)
 				}
 				fix := answer.Granted[0]
-				if fix.Role != implementer || fix.Resume != "holder-session" || !strings.Contains(fix.ResumeBrief, "gate report") ||
-					!strings.Contains(fix.Brief, "gate report") {
+				want := "gate report"
+				if status == "error" {
+					want = "environment unavailable"
+				}
+				if fix.Role != implementer || fix.Resume != "holder-session" || fix.StartHead != initialGateHead {
 					t.Fatalf("fix grant = %+v", fix)
+				}
+				for _, brief := range []string{fix.Brief, fix.ResumeBrief} {
+					if !strings.Contains(brief, want) || strings.Contains(brief, "CI gate") {
+						t.Fatalf("fix brief = %q, want runner report %q", brief, want)
+					}
 				}
 				f.pass()
 				f.pass()
@@ -352,10 +361,6 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 				}
 				return
 			}
-			if status == "error" {
-				phase(WaitChecks)
-				return
-			}
 			phase(MakeNits)
 			f.changeAPI(func(api *runnerGateAPI) { api.head = firstGateHead })
 			approve(2, firstGateHead)
@@ -364,6 +369,105 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 			f.pass()
 			phase(MakeNits)
 			f.grant("", "")
+		})
+	}
+}
+
+// A delivery that publishes a new head with the same gate error must go to
+// the debugger instead of starting another implementer fix or rerunning a gate.
+func TestRunnerGateRepeatedErrorRoutesToDebugger(t *testing.T) {
+	f := setupRunnerGate(t, runnerGateWithSecond, "shell")
+	ctx := t.Context()
+	grantAuthor := func(role, head string) controlplane.LeaseGrant {
+		t.Helper()
+		answer, err := f.leases.Sync(ctx, "worker", controlplane.SyncReport{
+			Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+		})
+		if err != nil || len(answer.Granted) != 1 || answer.Granted[0].Role != role || answer.Granted[0].StartHead != head {
+			t.Fatalf("grants = %+v, error %v, want %s on %s", answer.Granted, err, role, head)
+		}
+		return answer.Granted[0]
+	}
+	f.run(initialGateHead, "vm", "error")
+	f.pass()
+	fix := grantAuthor(implementer, initialGateHead)
+	push := controlplane.Push{
+		AttemptID: fix.ID, Number: 1, Commit: firstGateHead, Replaces: initialGateHead,
+		Kind: controlplane.PushPassing, Environment: "shell",
+	}
+	if _, move, err := f.store.RecordPush(ctx, push); err != nil || !move {
+		t.Fatalf("record passing push: (%t, %v)", move, err)
+	}
+	if err := f.store.RecordPushOutcome(ctx, fix.ID, push.Number, controlplane.PushMoved); err != nil {
+		t.Fatal(err)
+	}
+	if _, apply, err := f.store.EndAttempt(ctx, fix.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !apply {
+		t.Fatalf("end author attempt = (%t, %v)", apply, err)
+	}
+	if _, err := f.store.SettleApplied(ctx, fix.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.changeAPI(func(api *runnerGateAPI) { api.head = firstGateHead })
+	f.run(firstGateHead, "vm", "error")
+	f.check(firstGateHead, "vm", "failure", "environment unavailable", "")
+	f.pass()
+	f.grant("", "")
+	debug := grantAuthor(debugger, firstGateHead)
+	for _, want := range []string{"## Failed checks", "The same runner gate error remained after an earlier delivery.", "environment unavailable"} {
+		if !strings.Contains(debug.Brief, want) {
+			t.Fatalf("debugger brief = %q, missing %q", debug.Brief, want)
+		}
+	}
+}
+
+// Reject comparing status alone, looking past an intervening result, or
+// treating work that did not deliver a fix as an answer to the gate error.
+func TestRunnerGateErrorRepeatRule(t *testing.T) {
+	definition := target.Gate{Command: []string{"vm"}}
+	first := controlplane.RecordedGateResult{
+		Generation: 2, GateRun: controlplane.GateRun{Name: "vm", Definition: definition},
+		GateResult: controlplane.GateResult{Status: "error", Error: "environment unavailable"},
+	}
+	current := first
+	current.Generation = 5
+	done := controlplane.AttemptRecord{
+		Grant: controlplane.Grant{Role: implementer}, Generation: 3,
+		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeDone,
+	}
+	rebase, failed, discovery, debug := done, done, done, done
+	rebase.Role = controlplane.RebaseRole
+	failed.Outcome = measures.OutcomeFailed
+	discovery.Result = json.RawMessage(`{"status":"workflow"}`)
+	debug.Role = debugger
+	intervening := func(status, diagnostic string, gate target.Gate) []controlplane.RecordedGateResult {
+		middle := first
+		middle.Generation, middle.Status, middle.Error, middle.Definition = 4, status, diagnostic, gate
+		return []controlplane.RecordedGateResult{first, middle, current}
+	}
+	consecutive := []controlplane.RecordedGateResult{first, current}
+	for _, tc := range []struct {
+		name    string
+		current controlplane.RecordedGateResult
+		results []controlplane.RecordedGateResult
+		author  controlplane.AttemptRecord
+		want    bool
+	}{
+		{"done delivery", current, consecutive, done, true},
+		{"done debugger delivery", current, consecutive, debug, true},
+		{"unchanged head", first, []controlplane.RecordedGateResult{first}, done, true},
+		{"earlier delivery in the same run of errors", current, intervening("error", first.Error, definition), done, true},
+		{"different diagnostic", current, intervening("error", "tool unavailable", definition), done, false},
+		{"different definition", current, intervening("error", first.Error, target.Gate{Command: []string{"other"}}), done, false},
+		{"intervening pass", current, intervening("pass", "", definition), done, false},
+		{"intervening fail", current, intervening("fail", "", definition), done, false},
+		{"only rebase", current, consecutive, rebase, false},
+		{"only failed author", current, consecutive, failed, false},
+		{"only workflow discovery", current, consecutive, discovery, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := gateErrorRepeated(tc.current, tc.results, []controlplane.AttemptRecord{tc.author}); got != tc.want {
+				t.Fatalf("repeated = %t, want %t", got, tc.want)
+			}
 		})
 	}
 }
@@ -938,8 +1042,8 @@ func TestRunnerGateNeedsAdmittedOpenHead(t *testing.T) {
 	})
 }
 
-// Reject hot retries, treating an error as no result and stopping the gate
-// walk after a failure.
+// Reject hot retries and leasing the next gate before the current error is
+// resolved. A pass under a new definition allows the next gate to run.
 func TestRunnerGateRetryAndNextGate(t *testing.T) {
 	cfg := runnerGateWithSecond
 	f := setupRunnerGate(t, cfg)
@@ -965,7 +1069,6 @@ func TestRunnerGateRetryAndNextGate(t *testing.T) {
 	f.finish(retry, "error")
 	f.pass()
 	f.check(initialGateHead, "vm", "failure", "environment unavailable", "")
-	f.run(initialGateHead, "zz", "pass")
 	f.pass()
 	f.grant("", "")
 
@@ -975,6 +1078,7 @@ func TestRunnerGateRetryAndNextGate(t *testing.T) {
 	}
 	f.run(initialGateHead, "vm", "pass")
 	f.check(initialGateHead, "vm", "success", "gate report", "")
+	f.run(initialGateHead, "zz", "pass")
 	f.pass()
 	f.grant("", "")
 }

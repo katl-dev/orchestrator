@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -180,12 +181,12 @@ func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg
 			}
 			result := ciGateResult{Gate: name, Result: ciWait}
 			if evidence, ok := gateResultOnHead(observed.gateResults, check, *f.PR, name, gate); ok {
-				switch evidence.Status {
-				case "pass":
-					result.Result = ciPass
-				case "fail":
-					result.Result, result.Attempt = ciFail, evidence.AttemptID
+				result.Result = runnerGateResult(evidence.GateResult)
+				if result.Result != ciPass {
+					result.Attempt = evidence.AttemptID
 				}
+				f.GateErrorRepeated = f.GateErrorRepeated || result.Result == ciError &&
+					gateErrorRepeated(evidence, observed.gateResults, f.Attempts)
 			}
 			results = append(results, result)
 			continue
@@ -277,6 +278,42 @@ func checkResult(conclusion string) ciResult {
 	}
 }
 
+func runnerGateResult(result controlplane.GateResult) ciResult {
+	switch result.Status {
+	case "pass":
+		return ciPass
+	case "fail":
+		return ciFail
+	default:
+		return ciError
+	}
+}
+
+func gateErrorRepeated(current controlplane.RecordedGateResult, results []controlplane.RecordedGateResult, attempts []controlplane.AttemptRecord) bool {
+	earliest := current.Generation
+	for _, result := range slices.Backward(results) {
+		if result.Name != current.Name || result.Generation >= current.Generation {
+			continue
+		}
+		if runnerGateResult(result.GateResult) != ciError || !sameGate(result.Definition, current.Definition) || result.Error != current.Error {
+			break
+		}
+		earliest = result.Generation
+	}
+	// A delivery can leave the head unchanged, in which case the gate still
+	// has its original evidence and the delivery is newer than that evidence.
+	for _, attempt := range slices.Backward(attempts) {
+		if attempt.Generation <= earliest {
+			break
+		}
+		if (attempt.Role == implementer || attempt.Role == debugger) && attempt.Outcome == measures.OutcomeDone &&
+			appliedAuthor(attempt) && !workflowDiscovery(attempt) {
+			return true
+		}
+	}
+	return false
+}
+
 func applyCheckFacts(f *Facts, gates []ciGateResult) {
 	f.ChecksPassed = true
 	f.ChecksFailed = false
@@ -313,14 +350,14 @@ func (r reconciler) failedChecks(ctx context.Context, id string, checks *headChe
 	reported := make(map[suiteKey]bool)
 	var failures []failedGate
 	for _, result := range checks.Gates {
+		if result.Attempt != "" {
+			failures = append(failures, failedGate{result: result})
+			continue
+		}
 		switch result.Result {
 		case ciError:
 			failures = append(failures, failedGate{result: result})
 		case ciFail:
-			if result.Attempt != "" {
-				failures = append(failures, failedGate{result: result})
-				continue
-			}
 			index := slices.IndexFunc(runs, func(run github.MergeCheckRun) bool { return run.ID == result.RunID })
 			if index < 0 {
 				return ciReport{}, fmt.Errorf("missing observation for check run %d", result.RunID)
@@ -364,11 +401,6 @@ func (r reconciler) failedChecks(ctx context.Context, id string, checks *headChe
 	var blocks []string
 	for _, failure := range failures {
 		gate := failure.result
-		if gate.Result == ciError {
-			operation := fmt.Sprintf("CI gate %q (check %q)", gate.Gate, gate.Check)
-			blocks = append(blocks, target.RenderError(operation, gate.Problem))
-			continue
-		}
 		if gate.Attempt != "" {
 			attempt, err := r.store.Attempt(ctx, gate.Attempt)
 			if err != nil {
@@ -379,6 +411,11 @@ func (r reconciler) failedChecks(ctx context.Context, id string, checks *headChe
 				return ciReport{}, err
 			}
 			blocks = append(blocks, fmt.Sprintf("Gate %s\n\n%s", gate.Gate, block))
+			continue
+		}
+		if gate.Result == ciError {
+			operation := fmt.Sprintf("CI gate %q (check %q)", gate.Gate, gate.Check)
+			blocks = append(blocks, target.RenderError(operation, gate.Problem))
 			continue
 		}
 		block, err := r.renderFailedGate(ctx, logCtx, failure, annotations, report.files)

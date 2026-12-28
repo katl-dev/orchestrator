@@ -37,7 +37,7 @@ func gateResultOnHead(results []controlplane.RecordedGateResult, check gateCheck
 			sawDirect = true
 			continue
 		}
-		if check.PR == pr.Number && result.AttemptID == check.AttemptID && result.Status == "pass" {
+		if check.PR == pr.Number && result.AttemptID == check.AttemptID && runnerGateResult(result.GateResult) == ciPass {
 			carried = result
 		}
 	}
@@ -58,7 +58,7 @@ func (r reconciler) carryGate(ctx context.Context, item controlplane.Key, pr PRF
 }
 
 func (r reconciler) canCarryGate(ctx context.Context, item controlplane.Key, pr PRFact, gate target.Gate, result controlplane.RecordedGateResult) (bool, error) {
-	if result.Head == pr.Head || result.Status != "pass" || !sameGate(result.Definition, gate) {
+	if result.Head == pr.Head || runnerGateResult(result.GateResult) != ciPass || !sameGate(result.Definition, gate) {
 		return false, nil
 	}
 	check, err := r.loadGateCheck(ctx, item, result.Head, result.Name)
