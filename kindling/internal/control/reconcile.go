@@ -797,7 +797,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer s.step(n, "updating GitHub")()
+	defer s.step(n, updatingGitHub)()
 	return s.publishPending(ctx, n)
 }
 

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // Reject a check that never reports its activity, or keeps reporting it after
@@ -64,6 +66,133 @@ func TestDeliveryCheckReportsAndRestoresActivity(t *testing.T) {
 		t.Fatal("check did not finish")
 	}
 	assertActivity("handling the agent's result")
+}
+
+type publicationGitHub struct {
+	fakeGitHub
+	recordWrite func(string)
+}
+
+func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodGet {
+		g.recordWrite(r.Method + " " + r.URL.Path)
+	}
+	return g.fakeGitHub.RoundTrip(r)
+}
+
+// Reject activity set only in pushDelivery or appendAttempt, which can label
+// ledger writes to issue 7 but miss the PR write. Also reject setting it after
+// the write, only on create, or without restoring the previous activity.
+func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
+	const reviewPost = "POST /repos/o/r/issues/70/comments"
+	ensurePR := func(ctx context.Context, s *Kindling, o observed) error {
+		return s.ensurePR(ctx, o, "Deliver change", "Delivery summary", "")
+	}
+	for _, tc := range []struct {
+		name       string
+		request    string
+		createPR   bool
+		seedReview bool
+		publish    func(context.Context, *Kindling, observed) error
+	}{
+		{
+			name: "create PR", request: "POST /repos/o/r/pulls", createPR: true,
+			publish: ensurePR,
+		},
+		{
+			name: "edit PR", request: "PATCH /repos/o/r/pulls/70",
+			publish: ensurePR,
+		},
+		{
+			name: "record review", request: reviewPost,
+			publish: func(ctx context.Context, s *Kindling, o observed) error {
+				return s.recordReview(ctx, o.issue.Number, o.pr.Number, *o.review)
+			},
+		},
+		{
+			name: "carry review", request: reviewPost,
+			publish: func(ctx context.Context, s *Kindling, o observed) error {
+				return s.carryReview(ctx, o.issue.Number, o.pr.Number, *o.review, "rebased", "Review still applies.")
+			},
+		},
+		{
+			name: "record scout", request: reviewPost,
+			publish: func(ctx context.Context, s *Kindling, o observed) error {
+				return s.recordScout(ctx, o.issue.Number, o.pr.Number, scoutReport{Started: time.Now(), Head: o.pr.Head.SHA})
+			},
+		},
+		{
+			name: "record architecture", request: reviewPost,
+			publish: func(ctx context.Context, s *Kindling, o observed) error {
+				return s.recordArchitecture(ctx, o.issue.Number, o.pr.Number, Attempt{Started: time.Now(), Head: o.pr.Head.SHA})
+			},
+		},
+		{
+			name: "drop nits", request: "PATCH /repos/o/r/issues/comments/1", seedReview: true,
+			publish: func(ctx context.Context, s *Kindling, o observed) error {
+				return s.dropNits(ctx, o, "The edit did not pass checks.")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			s, ctx := f.s, t.Context()
+			s.config().Slots = 1
+			o := observed{issue: openIssue()}
+			n := o.issue.Number
+			if !tc.createPR {
+				o.pr = openPR("original", true)
+				o.pr.Head.Ref = branchName(n)
+				f.edit(func(st *ghState) { st.PR = o.pr })
+				o.review = &Review{Head: o.pr.Head.SHA, Verdict: outcomeApprove}
+			}
+			if tc.seedReview {
+				o.review.Nits.Status = nitPending
+				if err := s.recordReview(ctx, n, o.pr.Number, *o.review); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			activity := func() string {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.jobActivityLocked(n, s.statusJobLocked(n), s.holders[n])
+			}
+			writes := make(map[string]string)
+			transport := publicationGitHub{
+				fakeGitHub:  fakeGitHub{file: f.file, origin: f.repo.origin},
+				recordWrite: func(request string) { writes[request] = activity() },
+			}
+			gh, err := github.New("o/r", testApp(t), transport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.gh = gh
+
+			var publishErr error
+			var after string
+			startJob(t, s, ctx, n, func(ctx context.Context) error {
+				s.noteAttempt(n, nil)
+				publishErr = tc.publish(ctx, s, o)
+				after = activity()
+				return publishErr
+			})
+			s.jobs.Wait()
+			if publishErr != nil {
+				t.Fatal(publishErr)
+			}
+			got, ok := writes[tc.request]
+			if !ok {
+				t.Fatalf("missing %s in writes: %v", tc.request, writes)
+			}
+			if want := "updating GitHub"; got != want {
+				t.Errorf("activity during %s = %q, want %q", tc.request, got, want)
+			}
+			if want := "handling the agent's result"; after != want {
+				t.Errorf("activity after publication = %q, want %q", after, want)
+			}
+		})
+	}
 }
 
 // A retry that leaves its checkout unchanged must still pass the earlier

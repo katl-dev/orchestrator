@@ -80,6 +80,13 @@ func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDoc
 	return s.publishPending(ctx, n)
 }
 
+// recordJobDisplay reports activity for publications by the issue's own job.
+// Other publishers can record on an issue whose job is doing separate work.
+func (s *Kindling) recordJobDisplay(ctx context.Context, n int, edit func(*issueDocument)) error {
+	defer s.step(n, updatingGitHub)()
+	return s.recordDisplay(ctx, n, edit)
+}
+
 func (s *Kindling) publishPending(ctx context.Context, n int) error {
 	return s.publishDisplays(ctx, n, (*issueDocument).displays)
 }
@@ -171,7 +178,7 @@ func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review, recove
 		key = timeKey(recovery[0].Started)
 	}
 	marker := keyMarker(kindReview, key)
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
 		// A bounded recovery cannot repeat a verdict if publication is
 		// interrupted. The attempt identities and review key are durable together.
 		for _, a := range recovery {
@@ -192,7 +199,7 @@ func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, he
 		key = timeKey(recovery[0].Started)
 	}
 	marker := keyMarker(kindReview, key)
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
 		for _, a := range recovery {
 			d.completeAttempt(n, a)
 		}
@@ -242,7 +249,7 @@ func (d *issueDocument) dropNits(pr int, source Review, reason string) {
 // The attempt's marker deduplicates each report in addRecord and on GitHub
 // when publish retries a comment whose address was not yet stored.
 func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutReport) error {
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
 		d.editPR(pr, func(p *pullRequestRecords) {
 			addRecord(&p.Scouts, report, pr, keyMarker(kindScout, timeKey(report.Started)), renderScoutReport(report))
 		})
@@ -251,7 +258,7 @@ func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutRepor
 
 // addRecord deduplicates a repeated pass by the attempt's start-time marker.
 func (s *Kindling) recordArchitecture(ctx context.Context, n, pr int, attempts ...Attempt) error {
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
 		d.editPR(pr, func(p *pullRequestRecords) {
 			for _, a := range attempts {
 				addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a))
