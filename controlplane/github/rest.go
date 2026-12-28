@@ -56,7 +56,7 @@ func (c *Client) restJSON(ctx context.Context, method, target string, body, resu
 
 var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// Deliberate duplication: list in kindling/internal/github/github.go also
+// Deliberate duplication: readPages in kindling/internal/github/github.go also
 // follows Link headers. Share the traversal when both clients use one transport.
 func (c *Client) restPages(first string, maxPages int, read func(string) (string, error)) error {
 	seen := make(map[string]bool)
