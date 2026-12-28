@@ -365,9 +365,10 @@ directly.
 Status spells out dependency cycles. A selected issue is ready for this
 report when it has no hold, is not a parent (an epic with a sub-issue) and either
 has an open pull request or has no open blockers. Status marks the selection stalled when it contains
-at least one issue, none are ready, and no job is running. Kindling warns
-when a dead end or cycle appears or changes, and each time the selection
-stalls. The report uses GitHub reads only.
+at least one issue, none are ready, and no issue job is running. A window review
+can run while the selection remains stalled. Kindling warns when a dead end or
+cycle appears or changes, and each time the selection stalls. The report uses
+GitHub reads only.
 
 The designer writes a design in place of the implementer: its
 attempts are limited by `limits.attempts`, escalated and resumed like the
