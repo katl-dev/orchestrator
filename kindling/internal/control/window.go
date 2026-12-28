@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -174,12 +175,8 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 		return err
 	}
 	git := s.historyGit(ctx)
-	shallow, err := git("rev-parse", "--is-shallow-repository")
-	if err != nil {
+	if err := gitdiff.RequireFullHistory(git); err != nil {
 		return err
-	}
-	if strings.TrimSpace(string(shallow)) == "true" {
-		return fmt.Errorf("spread history is shallow")
 	}
 	raw, err := git("rev-list", "--first-parent", s.defaultRef())
 	if err != nil {
