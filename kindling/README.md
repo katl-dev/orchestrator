@@ -313,6 +313,9 @@ gains no split credit. A reopened part blocks again. A missing or
 unsuccessfully closed part, refused decision or exhausted remainder allowance
 raises Action needed with the recorded evidence.
 Kindling does not diagnose that hold again.
+If the remainder planner reports a need or an unverifiable `met` claim,
+Kindling includes it in the Action needed statement. A verified `met` claim
+closes the issue with its evidence.
 
 At the outer cap Kindling lets the bounded
 attempt already in flight settle, grants no further attempt,

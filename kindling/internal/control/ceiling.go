@@ -212,7 +212,7 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		return act
 	}
 	if remainder := o.ledger.ceilingRemainder(); remainder != nil {
-		return remainderAction(o, act, remainder)
+		return remainderAction(o, act, remainder, limits)
 	}
 	if decision := o.ledger.ceilingTriage(); decision != nil {
 		return ceilingHold(o, "The restricted triage is spent. "+decision.Detail)
@@ -514,7 +514,7 @@ func (o observed) rejectedAttempts() []Attempt {
 
 // A completion and the current part state, independent of ordinary split
 // credits, admit delivery of the smaller scope.
-func remainderAction(o observed, act action, completion *Attempt) action {
+func remainderAction(o observed, act action, completion *Attempt, limits config.Limits) action {
 	part := o.remainderPart
 	if part.State == "open" {
 		return action{kind: actWait, reason: fmt.Sprintf("waiting for ceiling split part #%d", part.Number)}
@@ -535,7 +535,13 @@ func remainderAction(o observed, act action, completion *Attempt) action {
 	}
 	switch act.kind {
 	case actTriage, actPlanStop, actDiagnose, actEscalate, actUnblock:
-		return ceilingHold(o, "The bounded remainder delivery stopped: "+act.reason)
+		reason := act.reason
+		if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
+			if stop := step(o, limits); stop.statement != nil {
+				reason = stop.statement.Blocks
+			}
+		}
+		return ceilingHold(o, "The bounded remainder delivery stopped: "+reason)
 	case actPlan:
 		if o.ledger.remainderRuns(config.RolePlanner) >= 1 {
 			return ceilingHold(o, "The remainder planner grant is spent.")

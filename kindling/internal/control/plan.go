@@ -45,8 +45,6 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		switch err := json.Unmarshal(run.result, &result); {
 		case err != nil:
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		case ceilingRemainder && (result.Status != "plan" || !issues.SameOutcome(result.ExcludedOutcome, o.replan.Triage.MovedOutcome)):
-			rec.Outcome, rec.Detail = outcomeFailed, "The replacement plan must exclude the recorded moved outcome."
 		case result.Status == outcomeStopped:
 			problems := validateNeed(rec.Role, result.Need)
 			if len(problems) == 0 {
@@ -57,6 +55,8 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 			return nil, s.checkMet(ctx, work, result.Met, &rec)
 		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
 			rec.Outcome, rec.Detail = outcomeFailed, "returned no plan"
+		case ceilingRemainder && !issues.SameOutcome(result.ExcludedOutcome, o.replan.Triage.MovedOutcome):
+			rec.Outcome, rec.Detail = outcomeFailed, "The replacement plan must exclude the recorded moved outcome."
 		default:
 			rec.Outcome = outcomeDone
 		}
