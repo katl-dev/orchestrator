@@ -759,21 +759,47 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 
 // spreadRevisions walks the deliveries back in ledger order. A rewrite
 // names its source head. An unrecorded head or a delivery without From
-// follows the previous delivery.
+// follows the previous delivery or restore. A restore abandons the nit
+// delivery, and its Head is the predecessor of what follows, even when
+// no delivery recorded that head.
 func spreadRevisions(attempts []Attempt, from, head string) []string {
-	revisions := []string{head}
+	var rows []*Attempt
+	for i := range attempts {
+		a := &attempts[i]
+		switch {
+		case a.Outcome == outcomeRestored:
+			for j, previous := range slices.Backward(rows) {
+				if previous.Outcome != outcomeRestored && previous.Head == a.From {
+					rows = rows[:j]
+					break
+				}
+			}
+			rows = append(rows, a)
+		case spreadDelivery(*a):
+			rows = append(rows, a)
+		}
+	}
+
 	deliveries := map[string]int{}
-	for _, a := range attempts {
-		if spreadDelivery(a) {
+	for _, a := range rows {
+		if a.Outcome != outcomeRestored {
 			deliveries[a.Head]++
 		}
 	}
+	revisions := []string{head}
 	seekDelivery := deliveries[head] == 0
-	for _, a := range slices.Backward(attempts) {
+	for _, a := range slices.Backward(rows) {
 		if head == from {
 			break
 		}
-		if !spreadDelivery(a) {
+		if a.Outcome == outcomeRestored {
+			if seekDelivery {
+				if a.Head != head {
+					head = a.Head
+					revisions = append(revisions, head)
+				}
+				seekDelivery = deliveries[head] == 0
+			}
 			continue
 		}
 		deliveries[a.Head]--

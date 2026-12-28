@@ -495,9 +495,8 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	}
 }
 
-// A nit can invalidate one site and leave an otherwise qualifying decision.
-// A clean rebase must carry the nit exclusion with the surviving identity.
-func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
+func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, Attempt, string) {
+	t.Helper()
 	f, h, _, files := authorSpreadFixture(t, 100)
 	files["d.go"] += "func documentRole() {}\n"
 	a := f.repo.commit(decisionBranch, files, "extend a fourth role list")
@@ -518,17 +517,133 @@ func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
 	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID == c.ID || len(got.Discarded) != 1 {
 		t.Fatalf("expected a qualifying but excluded decision after the nit: %+v", got)
 	}
-	nitID := got.Identities[0].ID
+	return f, files, nit, got.Identities[0].ID
+}
 
+// A nit can invalidate one site and leave an otherwise qualifying decision.
+// A clean rebase must carry the nit exclusion with the surviving identity.
+func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
+	f, _, nit, nitID := nitExcludedDecision(t)
 	f.repo.commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
 	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
 	f.repo.run(f.repo.origin, "rebase", "main")
 	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
 	f.repo.run(f.repo.origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(nit.Head, rebased))
-	got = spreadObserve(t, f).spreadHead
+	got := spreadObserve(t, f).spreadHead
 	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID != nitID {
 		t.Fatalf("rebasing the nit reopened the author decision: %+v", got)
+	}
+}
+
+func recordNitRestore(f *fixture, nit Attempt) {
+	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, nit.From)
+	recordSpreadHead(f, kindlingRow(outcomeRestored, withFrom(nit.Head), withHead(nit.From)))
+}
+
+// Walking the abandoned nit would retire both judgments before reaching a
+// later delivery or maintainer push from the restored head.
+func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
+	f, h, _, files := authorSpreadFixture(t, 100)
+	for _, path := range []string{"a.go", "b.go", "c.go", "d.go"} {
+		files[path] = strings.Replace(files[path], "resolveOld", "resolveNew", 1)
+	}
+	a := f.repo.commit(decisionBranch, files, "switch all callers and register the role")
+	recordSpreadHead(f, decisionDelivery(a, files, threeDecisionFiles()...))
+	o := spreadObserve(t, f)
+	var repeatID, decisionID string
+	var answers []roles.SpreadAnswer
+	for _, c := range o.spreadHead.Candidates {
+		switch c.Kind {
+		case spread.RepeatedEdit:
+			repeatID = c.ID
+		case spread.AuthorDecision:
+			decisionID = c.ID
+		}
+		answers = append(answers, answerSpread(c, "leave"))
+	}
+	if repeatID == "" || decisionID == "" || len(answers) != 2 {
+		t.Fatalf("expected one repeated edit and one author decision: %+v", o.spreadHead)
+	}
+	runSpreadJudgment(t, f, h, o, answers)
+
+	fixed := strings.Replace(files["a.go"], "resolveNew", "resolveExplicit", 1)
+	fixed = strings.Replace(fixed, "newRole", "explicitRole", 1)
+	nit := implemented(f.repo.commit(decisionBranch, map[string]string{"a.go": fixed}, "make the resolver and role names explicit"), 0)
+	nit.From, nit.Nit = a, true
+	recordSpreadHead(f, nit)
+	if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
+		t.Fatalf("nit still has a qualifying identity: %+v", got)
+	}
+	recordNitRestore(f, nit)
+
+	pushed := f.repo.commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
+	f.edit(func(st *ghState) { st.PR.Head.SHA = pushed })
+	got := spreadObserve(t, f).spreadHead
+	if len(got.Identities) != 1 || got.Identities[0].ID != repeatID || len(got.Candidates) != 0 {
+		t.Errorf("maintainer push reopened the repeated edit: %+v", got)
+	}
+
+	// Take the delivery route from the same restored head and ledger.
+	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, a)
+	c := f.repo.commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
+	recordSpreadHead(f, decisionDelivery(c, files, threeDecisionFiles()...))
+	got = spreadObserve(t, f).spreadHead
+	if !spreadIDs(got)[decisionID] || len(got.Candidates) != 0 {
+		t.Errorf("delivery reopened the approved decision: %+v", got)
+	}
+}
+
+// The abandoned nit's three-site exclusion cannot settle a later delivery.
+func TestDecisionSpreadDiscardsExclusionAfterNitRestore(t *testing.T) {
+	f, files, nit, nitID := nitExcludedDecision(t)
+	recordNitRestore(f, nit)
+	c := f.repo.commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
+	recordSpreadHead(f, decisionDelivery(c, files, threeDecisionFiles()...))
+	got := spreadObserve(t, f).spreadHead
+	if len(got.Candidates) != 1 || got.Candidates[0].ID != nitID {
+		t.Fatalf("expected a fresh judgment on the three-site decision: %+v", got)
+	}
+}
+
+// A judgment on the recorded delivery rejects walking the abandoned nit.
+// One on the unrecorded approved head also rejects simply dropping the nit.
+func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
+	for _, judgeApproved := range []bool{false, true} {
+		name := "judged recorded delivery"
+		if judgeApproved {
+			name = "judged unrecorded approved head"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := &scriptedReviewer{}
+			f, _, old := spreadFixture(t, h, false, 100)
+			o := spreadObserve(t, f)
+			a := f.repo.commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
+			if judgeApproved {
+				f.edit(func(st *ghState) { st.PR.Head.SHA = a })
+				o = spreadObserve(t, f)
+			}
+			if len(o.spreadHead.Candidates) != 1 || o.spreadHead.Candidates[0].Kind != spread.RepeatedEdit {
+				t.Fatalf("expected one repeated edit before the nit: %+v", o.spreadHead)
+			}
+			candidate := o.spreadHead.Candidates[0]
+			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(candidate, "leave")})
+
+			nit := implemented(f.repo.commit(decisionBranch, map[string]string{"a.go": old["a.go"]}, "keep the original caller"), 0)
+			nit.From, nit.Nit = a, true
+			recordSpreadHead(f, nit)
+			if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
+				t.Fatalf("nit still has a repeated edit: %+v", got)
+			}
+			recordNitRestore(f, nit)
+
+			c := f.repo.commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
+			recordSpreadHead(f, implemented(c, 0))
+			got := spreadObserve(t, f).spreadHead
+			if len(got.Identities) != 1 || got.Identities[0].ID != candidate.ID || len(got.Candidates) != 0 {
+				t.Fatalf("delivery reopened the repeated edit: %+v", got)
+			}
+		})
 	}
 }
 
