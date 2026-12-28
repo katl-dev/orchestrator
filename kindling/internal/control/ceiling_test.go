@@ -1056,10 +1056,13 @@ func TestCeilingBelowLimit(t *testing.T) {
 	}
 }
 
-// Reject overriding a direct hold with a ceiling diagnosis, or skipping the
-// diagnosis for a stop that has no path of its own.
+// Direct holds take precedence over the queue wait. Escalations that would
+// lead to ceiling diagnosis wait for the queue to dispose of the entry first.
 func TestCeilingActionOwnsPath(t *testing.T) {
-	o := observed{issue: openIssue()}
+	o := observed{
+		issue: openIssue(), pr: openPR("h1", false),
+		mergeQueue: github.MergeQueueState{Queued: true},
+	}
 	o.spend.outcome = issues.AtCeiling
 	for _, cause := range []string{causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling, causeHarness} {
 		act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: cause}}
@@ -1067,6 +1070,13 @@ func TestCeilingActionOwnsPath(t *testing.T) {
 			t.Errorf("ceilingAction for %q = %+v, want unchanged escalation", cause, got)
 		}
 	}
+	for _, cause := range []string{causeRefused, causeDelivery} {
+		act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: cause}}
+		if got := ceilingAction(o, act, spendLimits()); got.kind != actWait || got.waitStage != "Queued" {
+			t.Errorf("ceilingAction for %q = %+v, want a queue wait", cause, got)
+		}
+	}
+	o.mergeQueue.Queued = false
 	act := action{kind: actEscalate, reason: "original stop", statement: &Statement{Cause: causeBudget}}
 	if got := ceilingAction(o, act, spendLimits()); got.kind != actDiagnose {
 		t.Errorf("ceilingAction for %q = %+v, want diagnosis", causeBudget, got)
@@ -1254,6 +1264,28 @@ func ceilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, 
 	return f, h
 }
 
+// A guard only on diagnosis would still let a recorded split dispose of a
+// queued pull request.
+func TestCeilingSplitWaitsForQueue(t *testing.T) {
+	f, h := ceilingSplitFixture(t, true)
+	f.s.config().Merge.Queue = true
+	f.edit(func(st *ghState) {
+		st.MergeQueueOn, st.Queued = true, true
+		st.CIConclusion = "failure"
+	})
+
+	f.replanStep(actWait)
+	if len(f.created()) != 0 || len(h.specs) != 2 || f.state().PR.State != "open" || !branchPushed(f) {
+		t.Fatalf("queued split changed work: %d harness calls, writes %v", len(h.specs), f.state().Writes)
+	}
+
+	f.edit(func(st *ghState) { st.Queued = false })
+	f.replanStep(actUnblock)
+	if len(f.created()) != 1 || f.state().PR.State != "closed" || branchPushed(f) {
+		t.Fatalf("split did not settle after queue removal: %v", f.state().Writes)
+	}
+}
+
 // A response lost after a real write must replay with the same origin key,
 // including when the scope is already rewritten and the PR is already closed.
 func TestCeilingSplitLostWrites(t *testing.T) {
@@ -1337,6 +1369,48 @@ func TestCeilingReadyPR(t *testing.T) {
 	f.replanStep(actMerge)
 	if len(h.specs) != 0 || !merged(f.state()) {
 		t.Fatalf("ready PR did not merge mechanically: %v", f.state().Writes)
+	}
+}
+
+// Failed head CI must neither hide a live queue entry nor keep the issue
+// waiting after GitHub removes the entry.
+func TestCeilingQueuedPRWithFailedCI(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		behind int
+	}{
+		{name: "up to date"},
+		{name: "behind", behind: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, h := diagnosisFixture(t)
+			f.s.config().Limits = spendLimits()
+			f.s.config().Merge.Queue = true
+			f.approvedPR(write(t, "ready.txt"))
+			f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+			f.edit(func(st *ghState) {
+				st.MergeQueueOn, st.Queued = true, true
+				st.CIConclusion, st.Behind = "failure", tt.behind
+			})
+			attempts := len(f.ledger())
+
+			f.must()
+			f.s.jobs.Wait()
+			if status := f.s.status[7]; status.Action != "wait" || status.Reason != "PR #70 is in the merge queue" {
+				t.Errorf("status = %+v, want a wait in the merge queue", status)
+			}
+			if len(h.specs) != 0 || len(f.ledger()) != attempts {
+				t.Errorf("queued PR consumed an attempt: %d harness calls, ledger %q", len(h.specs), f.outcomes())
+			}
+			if f.state().PR.State != "open" || !branchPushed(f) {
+				t.Errorf("queued PR or branch was disposed of: %v", f.state().Writes)
+			}
+
+			f.edit(func(st *ghState) { st.Queued = false })
+			if got := f.next(); got.kind != actDiagnose {
+				t.Errorf("after queue removal: next = %s (%s), want diagnosis", got.kind, got.reason)
+			}
+		})
 	}
 }
 
