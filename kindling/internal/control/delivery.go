@@ -620,20 +620,32 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	var failures strings.Builder
-	if act.fix.group {
-		failures.WriteString(mergeGroupEvidence + "\n\n")
+	sj, resuming := s.resumedWork(n)
+	brief := sj.Brief
+	// A base move can hide the jobs that prompted the fix. Use their original
+	// brief when the checkpoint has one, including for a fresh session.
+	if !resuming || brief == "" {
+		var failures strings.Builder
+		if act.fix.group {
+			failures.WriteString(mergeGroupEvidence + "\n\n")
+		}
+		for _, job := range act.fix.ci {
+			fmt.Fprintf(&failures, "### %s: %s\n\n%s\n\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
+		}
+		if unloadable != "" {
+			failures.WriteString(unloadable + "\n\n")
+		}
+		brief, err = s.checkFixBrief(ctx, o, failures.String())
+		if err != nil {
+			return err
+		}
 	}
-	for _, job := range act.fix.ci {
-		fmt.Fprintf(&failures, "### %s: %s\n\n%s\n\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
+	s.mu.Lock()
+	if j := s.running[n]; j != nil {
+		j.snapshot.Brief = brief
 	}
-	if unloadable != "" {
-		failures.WriteString(unloadable + "\n\n")
-	}
-	brief, err := s.checkFixBrief(ctx, o, failures.String())
-	if err != nil {
-		return err
-	}
+	s.mu.Unlock()
+
 	rec, drafts, err := s.mechanical(ctx, o, config.RoleFixer, head, env, work, brief, false, nil, func() (bool, string, error) {
 		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
 			return false, report, err
