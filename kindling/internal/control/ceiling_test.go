@@ -1120,6 +1120,68 @@ func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
 	}
 }
 
+// Reject binding recovery to a failed intermediate head through either the
+// resolver's or clean rebase's row, including through an earlier delivery.
+func TestCeilingRecoveryHoldsUndeliveredRebaseHead(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		conflict      bool
+		priorDelivery bool
+	}{
+		{name: "resolved conflict", conflict: true},
+		{name: "clean rebase"},
+		{name: "after a delivered rebase", priorDelivery: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const done = `{"status":"done","drafts":[]}`
+			results, scripts := []string{done}, []string{"touch repaired"}
+			if tc.conflict {
+				results = append(results, done)
+				scripts = append([]string{"printf 'resolved\n' > old-pr.txt"}, scripts...)
+			}
+			f, h, original, _ := ceilingRebaseFixture(t, config.RoleImplementer, "legacy", results, scripts...)
+			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
+			if tc.conflict {
+				conflictCeilingBase(f)
+			} else {
+				f.edit(func(st *ghState) {
+					st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(true), "clean"
+				})
+			}
+			branch := branchName(7)
+			if tc.priorDelivery {
+				passingBase := f.repo.commit("main", map[string]string{"repaired": ""}, "advance base with passing checks")
+				f.replanStep(actRebase)
+				if first := f.repo.run(f.repo.origin, "rev-parse", branch); first == original || len(h.specs) != 0 {
+					t.Fatalf("first rebase head = %s after %d launches, want a clean delivery from %s", first, len(h.specs), original)
+				}
+				f.repo.run(f.repo.origin, "revert", "--no-edit", passingBase)
+			}
+			f.replanStep(actRebase)
+			pushed := f.repo.run(f.repo.origin, "rev-parse", branch)
+			fixer := f.lastAttempt(config.RoleFixer)
+			if fixer.Head != pushed || fixer.From == "" || fixer.From == pushed {
+				t.Fatalf("fixer = %+v, want a rewrite from the intermediate commit to %s", fixer, pushed)
+			}
+			f.edit(func(st *ghState) {
+				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, ""
+				st.CIStatus = "in_progress"
+			})
+			if next := f.next(); next.kind != actWait || next.waitStage != "Running CI" {
+				t.Fatalf("next on delivered head = %+v, want to wait for CI", next)
+			}
+
+			// The intermediate commit exists in the mirror but was never pushed.
+			f.repo.run(f.s.ws.mirror(), "push", "--force", f.repo.origin, fixer.From+":refs/heads/"+branch)
+			f.replanStep(actEscalate)
+			assertVerifiedRecoveryHold(t, f, "The interrupted head or plan changed before recovery.")
+			if len(h.specs) != len(results) {
+				t.Fatalf("got %d launches, want %d", len(h.specs), len(results))
+			}
+		})
+	}
+}
+
 // Reject holding the head Kindling just edited, or skipping restoration
 // when the nit edit fails CI after a recovery rebase cleared the failure.
 func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {

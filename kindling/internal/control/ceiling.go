@@ -268,9 +268,17 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		headChanged := f.Head != "" && head != f.Head
 		moved := false
 		if headChanged && head != "" {
+			// A rebase repair's start stays in the rewrite chain even when
+			// only the fixer's final head was pushed. A standalone CI fixer
+			// runs here only as the diagnosed replacement, whose success
+			// returns above.
+			undelivered := slices.ContainsFunc(grants, func(a Attempt) bool {
+				return a.Role == config.RoleFixer && a.class().is(kindMechanical) && a.rewrote() &&
+					a.From == head && a.Head != head
+			})
 			// Recovery starts from a verified rebase of the interrupted head.
 			// Its descendants can include nit edits delivered in the usual way.
-			moved = slices.ContainsFunc(grants, func(a Attempt) bool {
+			moved = !undelivered && slices.ContainsFunc(grants, func(a Attempt) bool {
 				return a.From == f.Head && a.Head != f.Head && !a.Nit && a.rewrote() &&
 					(a.Head == head || afterDeferral.rewriteOf(head, a.Head))
 			})
