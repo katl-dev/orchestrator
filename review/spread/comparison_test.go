@@ -1,0 +1,186 @@
+package spread
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Reject searching for the old replacement text, using paths outside the
+// original cohort, and dropping a member renamed by the correction.
+func TestSpreadCorrectionTracksOriginalHeadPaths(t *testing.T) {
+	write, remove, commit, git := movementRepo(t)
+	settings := Defaults()
+	settings.Window, settings.Stride = 2, 1
+	settings.TestCount, settings.TogetherCount = 2, 2
+	classify := func(p string) Class {
+		if strings.HasSuffix(p, ".go") {
+			return Code
+		}
+		return Other
+	}
+	files := []string{"a.go", "b.go", "c.go", "d.go"}
+	for _, p := range files {
+		write(p, p+" call(1)\n")
+	}
+	write("other.go", "other call(2)\n")
+	commit()
+	for _, p := range files {
+		write(p, p+" call(2)\n")
+	}
+	commit()
+	write("note", "first window")
+	findingEnd := commit()
+
+	remove("d.go")
+	write("renamed.go", "d.go call(2)\n")
+	commit()
+	for _, p := range []string{"a.go", "b.go", "c.go", "other.go"} {
+		write(p, p+" call(3)\n")
+	}
+	commit()
+	for _, p := range []string{"a.go", "b.go", "c.go", "renamed.go"} {
+		if p == "renamed.go" {
+			write(p, "d.go call(2, flag)\n")
+		} else {
+			write(p, p+" call(3, flag)\n")
+		}
+	}
+	afterEnd := commit()
+	window := func(end string) Window {
+		t.Helper()
+		changes, err := ReadWindow(git, end, settings.Window, classify)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := MeasureWindow(changes, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	raw, err := git("rev-list", "--first-parent", afterEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, after := window(findingEnd), window(afterEnd)
+	for _, tc := range []struct {
+		kind  CandidateKind
+		after int
+	}{{RepeatedEdit, 1}, {AuthorDecision, 2}} {
+		f := Finding{Revision: findingEnd, Key: headKey(findingEnd, files), Head: tc.kind}
+		result, err := CompareCorrection(git, classify, strings.Fields(string(raw)), before, after, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Before.Measure == nil || result.Before.Measure.Count != 1 ||
+			result.After.Measure == nil || result.After.Measure.Count != tc.after ||
+			result.After.Affected.Changes != tc.after || result.After.Whole.Changes != 2 ||
+			result.After.Whole.Cost.Dollars.Known != 0 || result.After.Whole.Cost.Dollars.Total != 2 ||
+			!slices.ContainsFunc(result.After.Names, func(n ComparedName) bool {
+				return n.Original.Path == "d.go" && n.AtEnd.Name.Path == "renamed.go" && n.AtEnd.Name.State == Live
+			}) {
+			t.Fatalf("%s comparison: %+v", tc.kind, result)
+		}
+	}
+}
+
+// Reject reinstating the same path after a deletion and using it as evidence
+// that the originally reported obligation still reaches that file.
+func TestSpreadCorrectionReportsMissingPaths(t *testing.T) {
+	write, remove, commit, git := movementRepo(t)
+	write("a.go", "a\n")
+	commit()
+	write("a.go", "b\n")
+	commit()
+	write("a.go", "c\n")
+	beforeEnd := commit()
+	remove("a.go")
+	commit()
+	write("a.go", "a new and unrelated file\n")
+	commit()
+	write("a.go", "more unrelated work\n")
+	afterEnd := commit()
+
+	settings := Defaults()
+	settings.Window, settings.Stride = 2, 1
+	settings.TestCount, settings.TogetherCount = 2, 2
+	classify := func(string) Class { return Code }
+	read := func(end string) Window {
+		t.Helper()
+		changes, err := ReadWindow(git, end, 2, classify)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := MeasureWindow(changes, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	raw, err := git("rev-list", "--first-parent", afterEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Finding{Revision: beforeEnd, Key: Key{Measure: Hot, Path: "a.go"}}
+	c, err := CompareCorrection(git, classify, strings.Fields(string(raw)), read(beforeEnd), read(afterEnd), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Before.Measure == nil || c.Before.Measure.Count != 2 || c.After.Measure != nil ||
+		len(c.After.Names) != 1 || c.After.Names[0].AtEnd.Name.State != Retired ||
+		c.After.Affected.Changes != 0 || c.After.Whole.Changes != 2 {
+		t.Fatalf("missing path comparison: %+v", c)
+	}
+}
+
+// Reject requiring the original gain set to be rediscovered in the after
+// window before measuring its remaining support.
+func TestSpreadCorrectionMeasuresOriginalGainSet(t *testing.T) {
+	write, _, commit, git := movementRepo(t)
+	files := []string{"a.go", "b.go", "c.go"}
+	var members []Name
+	for _, p := range files {
+		write(p, p+"\n")
+		members = append(members, Name{Path: p})
+	}
+	commit()
+	grow := func(lines string) string {
+		for _, p := range files {
+			write(p, p+"\n"+lines)
+		}
+		return commit()
+	}
+	grow("first\n")
+	grow("first\nsecond\n")
+	write("note", "before\n")
+	beforeEnd := commit()
+	grow("first\nsecond\ncorrection\n")
+	grow("first\nsecond\ncorrection\none later\n")
+	write("note", "after one\n")
+	commit()
+	write("note", "after two\n")
+	afterEnd := commit()
+
+	settings := scopeSettings(3)
+	settings.HotPercent = 100
+	before, after := scopeWindow(t, git, beforeEnd, settings), scopeWindow(t, git, afterEnd, settings)
+	key := (Key{Measure: GainSet}).WithMembers(members)
+	signal := before.Observation(key)
+	if !signal.Qualifies() || slices.ContainsFunc(after.Signals, func(s Signal) bool { return s.Key == key }) {
+		t.Fatal("fixture must qualify the original set and leave it undiscovered after correction")
+	}
+	raw, err := git("rev-list", "--first-parent", afterEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := CompareCorrection(git, testClass, strings.Fields(string(raw)), before, after, before.Finding(signal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Before.Measure == nil || result.Before.Measure.Count != 2 ||
+		result.After.Measure == nil || result.After.Measure.Count != 1 || result.After.Affected.Changes != 1 ||
+		!slices.Contains(result.After.Notes, "below threshold") {
+		t.Fatalf("original gain set missing below threshold: %+v", result)
+	}
+}

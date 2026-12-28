@@ -3,12 +3,15 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // printStatus shows running jobs, started issues and dependency stalls.
@@ -91,6 +94,9 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 	} else {
 		_, _ = fmt.Fprintln(out, "\nArchitectural review: no scout reports yet")
 	}
+	if st.Spread != nil {
+		printSpreadStatus(out, st.Repo, *st.Spread, verbose)
+	}
 	if verbose {
 		// Each open epic is a heading, even with no issue in the table, followed by
 		// its issues in the snapshot's order; issues under no epic come last.
@@ -151,6 +157,227 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 		}
 	}
 	return printMeasures(out, st.Measures)
+}
+
+func printSpreadStatus(out io.Writer, repo string, status control.SpreadStatus, verbose bool) {
+	if status.End != "" {
+		_, _ = fmt.Fprintf(out, "\nSpread window %s (%d changes), %s\n", status.End, status.Changes, status.Review)
+		if status.Gap {
+			_, _ = fmt.Fprintln(out, "  first-parent history gap")
+		}
+		printSpreadFiles(out, "  ", status.Files)
+		if status.Coverage == nil {
+			_, _ = fmt.Fprintln(out, "  window cost coverage unknown")
+		} else {
+			printSpreadCost(out, "  window", *status.Coverage)
+		}
+		for _, kind := range slices.Sorted(maps.Keys(status.Qualifying)) {
+			_, _ = fmt.Fprintf(out, "  %s: %d qualifying\n", kind, status.Qualifying[kind])
+		}
+		for _, m := range status.Measurements {
+			_, _ = fmt.Fprintf(out, "  %s, support %d\n", spreadSignal(m.Signal, status.End), m.Support)
+			if m.Cost.Support.Dollars.Total+m.Cost.Rest.Dollars.Total > 0 {
+				printSpreadCost(out, "    supporting changes", m.Cost.Support)
+				printSpreadCost(out, "    rest of window", m.Cost.Rest)
+			}
+		}
+		printSpreadMovement(out, status.Movement, verbose)
+		o := status.Omissions
+		_, _ = fmt.Fprintf(out, "  %d deferred candidates, evidence omitted: %d changes, %d paths, %d members, %d hunks, %d lines, %d unavailable paths\n",
+			status.Deferred, o.Changes, o.Paths, o.Members, o.Hunks, o.Lines, o.Unavailable)
+		_, _ = fmt.Fprintf(out, "  window reviews: %d, $%.2f recorded, %d with inexact spend\n", status.Reviews, status.ReviewSpend, status.InexactReviews)
+	}
+	if status.Detail != "" {
+		_, _ = fmt.Fprintf(out, "  %s\n", status.Detail)
+	}
+	labels := map[string]string{}
+	for _, m := range status.Measurements {
+		labels[m.ID] = spreadKeyText(m.Signal.Key, status.End)
+	}
+	for _, a := range status.Answers {
+		var candidates []string
+		for _, citation := range a.Candidates {
+			if label := labels[citation.Candidate]; label != "" {
+				candidates = append(candidates, label)
+			}
+		}
+		_, _ = fmt.Fprintf(out, "  %s %s: %s\n", a.Decision, strings.Join(candidates, ", "), a.Reason)
+	}
+	for _, reason := range status.Unfiled {
+		_, _ = fmt.Fprintf(out, "  unfiled: %s\n", reason)
+	}
+	for _, d := range status.Decisions {
+		title := spreadKeyText(d.Key, status.End)
+		if d.Issue > 0 {
+			_, _ = fmt.Fprintf(out, "  %s covered by #%d %s\n", title, d.Issue, issues.URL(repo, d.Issue))
+		} else if d.RetryAfter > 0 {
+			_, _ = fmt.Fprintf(out, "  %s unjudged, retry at step %d: %s\n", title, d.RetryAfter, d.Reason)
+		} else {
+			_, _ = fmt.Fprintf(out, "  %s left at %s, revisit at %s: %s\n", title, spreadLevel(d.Judged), spreadLevel(d.Next), d.Reason)
+		}
+	}
+	for _, c := range status.Corrections {
+		f := c.Finding
+		label := spreadKeyText(f.Key, f.Revision)
+		if f.Head != "" {
+			label = string(f.Head) + " " + label
+		}
+		_, _ = fmt.Fprintf(out, "  correction #%d %s, %s: %s\n", c.Issue, issues.URL(repo, c.Issue), label, c.State)
+		if c.SourcePR != 0 {
+			_, _ = fmt.Fprintf(out, "    finding from PR #%d\n", c.SourcePR)
+		}
+		if len(c.Tasks) > 0 || len(c.PullRequests) > 0 {
+			_, _ = fmt.Fprintf(out, "    implementation issues %v, merged PRs %v\n", c.Tasks, c.PullRequests)
+		}
+		if c.First != "" {
+			_, _ = fmt.Fprintf(out, "    correction commits %s through %s excluded\n", c.First, c.Last)
+		}
+		if c.Detail != "" {
+			_, _ = fmt.Fprintf(out, "    %s\n", c.Detail)
+		}
+		if c.Want > 0 && c.Have < c.Want {
+			_, _ = fmt.Fprintf(out, "    after window filling: %d/%d changes\n", c.Have, c.Want)
+		}
+		if c.Result != nil {
+			printSpreadSide(out, "before", c.Result.Before)
+			printSpreadSide(out, "after", c.Result.After)
+		}
+	}
+}
+
+func printSpreadMovement(out io.Writer, movement []control.SpreadMovement, verbose bool) {
+	if len(movement) == 0 {
+		return
+	}
+	var moves, splits, edits int
+	for _, change := range movement {
+		moves += len(change.Moves)
+		splits += len(change.Splits)
+		for _, edit := range change.NameEdits {
+			edits += edit.Lines
+		}
+	}
+	_, _ = fmt.Fprintf(out, "  structural work: %d moves, %d splits, %d edits following names\n", moves, splits, edits)
+	if !verbose {
+		return
+	}
+	for _, change := range movement {
+		for _, m := range change.Moves {
+			_, _ = fmt.Fprintf(out, "    %s move %q -> %q\n", change.Commit, m.From, m.To)
+		}
+		for _, split := range change.Splits {
+			_, _ = fmt.Fprintf(out, "    %s split %q -> %q\n", change.Commit, split.Source, split.Destinations)
+		}
+		for _, edit := range change.NameEdits {
+			_, _ = fmt.Fprintf(out, "    %s %d edits following names in %q\n", change.Commit, edit.Lines, edit.Path)
+		}
+	}
+}
+
+func spreadLevel(l spread.Level) string {
+	if l.Denominator > 0 {
+		percent := float64(l.Count) / float64(l.Denominator) * 100
+		if l.Percent > 0 {
+			percent *= float64(l.Percent) / 100
+		}
+		return fmt.Sprintf("%g%%", percent)
+	}
+	return fmt.Sprint(l.Count)
+}
+
+func spreadKeyText(key spread.Key, end string) string {
+	var parts []string
+	if key.Measure != "" {
+		parts = append(parts, string(key.Measure))
+	}
+	if key.Class != "" {
+		parts = append(parts, string(key.Class))
+	}
+	for _, name := range key.Names(end) {
+		parts = append(parts, fmt.Sprintf("%q", name.Path))
+	}
+	return strings.Join(parts, " ")
+}
+
+func spreadSignal(s spread.Signal, end string) string {
+	value := fmt.Sprint(s.Count)
+	if s.Denominator > 0 || s.Key.Measure == spread.Together || s.Key.Measure == spread.CoupledUnits {
+		value = fmt.Sprintf("%d/%d", s.Count, s.Denominator)
+	}
+	if s.Key.Measure == spread.CoupledUnits {
+		value += fmt.Sprintf(" and %d/%d", s.Count, s.OtherDenominator)
+	}
+	floor := fmt.Sprint(s.Threshold)
+	switch s.Key.Measure {
+	case spread.Hot, spread.UnitShare, spread.Together, spread.CoupledUnits:
+		floor += "%"
+	case spread.HeadRepeatSupport, spread.HeadDecisionSupport:
+		floor += " original paths"
+	}
+	if s.CountThreshold > 0 {
+		floor += fmt.Sprintf(" and %d joint changes", s.CountThreshold)
+	}
+	name := spreadKeyText(s.Key, end)
+	return fmt.Sprintf("%s = %s (floor %s)", name, value, floor)
+}
+
+func printSpreadSide(out io.Writer, label string, side spread.ComparisonSide) {
+	_, _ = fmt.Fprintf(out, "    %s window %s\n", label, side.End)
+	if side.Measure != nil {
+		_, _ = fmt.Fprintf(out, "      original measure %s, support %d\n", spreadSignal(*side.Measure, side.End), side.Support)
+		if side.Measure.Key.Measure == spread.SeparateGroups {
+			_, _ = fmt.Fprintf(out, "      original groups %d and %d changes, %d overlapping\n", side.GroupSupport[0], side.GroupSupport[1], side.GroupSupport[2])
+		}
+	}
+	for _, note := range side.Notes {
+		_, _ = fmt.Fprintf(out, "      %s\n", note)
+	}
+	printSpreadCohort(out, "      whole window", side.Whole)
+	printSpreadCohort(out, "      affected cohort", side.Affected)
+	for _, row := range side.Names {
+		current := row.AtEnd.Name
+		_, _ = fmt.Fprintf(out, "      %q at %s -> %q at %s\n", row.Original.Path, row.Original.Revision, current.Path, current.Revision)
+		switch current.State {
+		case spread.Lost:
+			_, _ = fmt.Fprintln(out, "        path continuity unknown")
+		case spread.Retired:
+			_, _ = fmt.Fprintln(out, "        original path missing or split")
+		}
+		printSpreadCohort(out, "        path support", row.Support)
+		for _, part := range row.Parts {
+			printSpreadCohort(out, fmt.Sprintf("        part %q", part.Name.Path), part.Cohort)
+		}
+	}
+}
+
+func printSpreadCohort(out io.Writer, label string, cohort spread.Cohort) {
+	if cohort.Changes == 0 {
+		_, _ = fmt.Fprintf(out, "%s: empty cohort\n", label)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "%s: %d changes\n", label, cohort.Changes)
+	printSpreadFiles(out, "        ", cohort.Files)
+	printSpreadCost(out, label, cohort.Cost)
+}
+
+func printSpreadFiles(out io.Writer, indent string, files map[spread.Class][2]int) {
+	for _, class := range []spread.Class{spread.Total, spread.Code, spread.Tests, spread.Docs, spread.Other, spread.Maintenance} {
+		if d, ok := files[class]; ok {
+			_, _ = fmt.Fprintf(out, "%s%s files per change: median %d, p90 %d\n", indent, class, d[0], d[1])
+		}
+	}
+}
+
+func printSpreadCost(out io.Writer, label string, cost spread.CohortCost) {
+	median := func(m spread.Median, prefix string) string {
+		value := "unknown"
+		if m.Value != nil {
+			value = fmt.Sprintf("%s%.2f", prefix, *m.Value)
+		}
+		return fmt.Sprintf("%s (%d/%d known)", value, m.Known, m.Total)
+	}
+	_, _ = fmt.Fprintf(out, "%s cost: median spend %s, attempts %s, fix rounds %s, $%.2f recorded, %d inexact attempts\n",
+		label, median(cost.Dollars, "$"), median(cost.Attempts, ""), median(cost.FixRounds, ""), cost.RecordedDollars, cost.InexactAttempts)
 }
 
 func printMeasures(out io.Writer, m control.Measures) error {

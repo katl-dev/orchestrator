@@ -1,0 +1,215 @@
+package control
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
+)
+
+func correctionPR(number int, commit, branch string) github.PR {
+	p := openPR("checked-head", false)
+	p.Number, p.State, p.Merged, p.MergeCommitSHA = number, "closed", true, commit
+	p.Base.Ref, p.Head.Ref = "main", branch
+	return *p
+}
+
+// Reject using the crossing's window as the baseline, counting the correction,
+// deciding with three later steps, or rejudging in the comparison's evaluation.
+func TestWindowCorrectionStatus(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.windowStep("unclassified", 1)
+	f.windowStep("unclassified", 2)
+	f.windowStep("a.go", 1)
+	f.windowStep("a.go", 2)
+	h.results = []string{hotAnswers(map[string]string{"a.go": "issue"})}
+	f.windowPass()
+	doc := f.windowDoc()
+	id := doc.Dispositions[windowKey(hotKey("a.go"))].Correction
+	issue := doc.Corrections[id].Issue
+	if issue == 0 {
+		t.Fatal("finding did not bind to its filed issue")
+	}
+
+	immediatelyBefore := f.windowStep("a.go", 3)
+	f.windowPass()
+	correction := f.windowStep("a.go", 4)
+	f.edit(func(st *ghState) {
+		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, correction, "manual-correction"))
+		st.RenderedWork = map[string]any{"closedByPullRequestsReferences": map[string]any{
+			"nodes": []any{map[string]any{"number": 91, "repository": map[string]any{"nameWithOwner": "o/r"}}},
+		}}
+	})
+	f.reserveSpread()
+	for i := range 3 {
+		f.windowStep("unclassified", 10+i)
+		f.reserveSpread()
+		if f.windowDoc().Pending != nil {
+			t.Fatal("covered key reserved while the after window filled")
+		}
+	}
+	f.reopenStore()
+	status := f.s.snapshot().Spread
+	if status == nil || len(status.Corrections) != 1 {
+		t.Fatalf("correction absent from restarted status: %+v", status)
+	}
+	c := status.Corrections[0]
+	if c.State != correctionFilling || c.Have != 3 || c.Want != 4 || c.Result != nil || c.First != correction {
+		t.Fatalf("premature comparison: %+v", c)
+	}
+	if len(h.specs) != 1 {
+		t.Fatal("covered key rejudged while the after window filled")
+	}
+
+	afterEnd := f.windowStep("a.go", 5)
+	f.reserveSpread()
+	f.reopenStore()
+	status = f.s.snapshot().Spread
+	c = status.Corrections[0]
+	if status.End != afterEnd || status.Review != "no findings" || status.Coverage == nil ||
+		status.Coverage.Dollars.Known != 0 || status.Coverage.Dollars.Total != 4 {
+		t.Fatalf("empty latest evaluation lost on restart: %+v", status)
+	}
+	if c.State != correctionCompared || c.Result == nil || c.Result.Before.End != immediatelyBefore ||
+		c.Result.After.End != afterEnd || c.Result.Before.Measure.Count != 3 ||
+		c.Result.After.Measure.Count != 1 || c.Result.After.Measure.Denominator != 4 ||
+		!slices.Contains(c.Result.After.Notes, "below threshold") {
+		t.Fatalf("wrong comparison: %+v, result %+v", c, c.Result)
+	}
+
+	// The earlier answer required 3/4 to revisit from its judged level of
+	// 2/4. A new crossing at 2/4 after comparison must still be eligible.
+	f.windowStep("a.go", 6)
+	f.reserveSpread()
+	doc = f.windowDoc()
+	if doc.Pending == nil || len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("a.go") ||
+		len(doc.Corrections) != 1 || doc.Corrections[id].Result.After.End != afterEnd {
+		t.Fatalf("comparison repeated or correction did not release its key: %+v", doc)
+	}
+}
+
+// Reject treating an issue's close (or an off-default work branch merge) as
+// correction evidence, and reject clearing the filed level on an unmatched close.
+func TestWindowUnmatchedCorrection(t *testing.T) {
+	f := windowFixture(t, &scriptedReviewer{})
+	f.windowStep("unclassified", 1)
+	f.windowStep("unclassified", 2)
+	f.windowStep("a.go", 1)
+	end := f.windowStep("a.go", 2)
+	f.reserveSpread()
+	id := windowKey(hotKey("a.go"))
+	binding := windowCorrectionID(end, id)
+	f.add(github.Issue{Number: 90, State: "closed"})
+	f.edit(func(st *ghState) {
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "off-default", branchName(90)))
+	})
+	if err := f.s.store.editSpread(func(d *spreadDocument) {
+		d.Pending = nil
+		k := d.Dispositions[id]
+		k.Judge(d.Summaries[end].Selected[0].Level(), d.Settings, "filed")
+		k.Issue = 90
+		d.Dispositions[id] = k
+		answer := windowAnswer(hotKey("a.go"), "issue")
+		d.bind(spreadReviewKey(answer, end), 90)
+		summary := d.Summaries[end]
+		summary.Findings = nil
+		summary.Answers = []roles.SpreadAnswer{answer}
+		d.Summaries[end] = summary
+		d.ImportedWindowCorrections = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.windowStep("unclassified", 3)
+	f.reserveSpread()
+	doc := f.windowDoc()
+	k, c := doc.Dispositions[id], doc.Corrections[binding]
+	if doc.Pending != nil || k.Issue != 0 || k.Next.Percent != 150 || c.State != correctionUnmatched || c.Result != nil {
+		t.Fatalf("unmatched close did not retain revisit threshold: %+v %+v", k, c)
+	}
+}
+
+// Reject comparing a design merge, skipping a matched draft, or treating a
+// closed but unmerged task as completed implementation.
+func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
+	f := windowFixture(t, &scriptedReviewer{})
+	now := time.Unix(1, 0).UTC()
+	f.add(github.Issue{Number: 90, State: "closed"})
+	f.add(github.Issue{Number: 91, State: "closed"})
+	f.add(github.Issue{Number: 92, State: "open"})
+	if err := f.s.store.edit(90, func(d *issueDocument) {
+		d.Ledger.Attempts = []Attempt{{Role: config.RoleDesigner, Head: "checked-head", Outcome: outcomeDone, Started: now}}
+		d.addAttemptDrafts(90, d.Ledger.Attempts[0], []draft{{Key: "first", Kind: draftTask}, {Key: "second", Kind: draftTask}})
+		d.Filed = map[int]map[string]int{90: {"first": 91, "second": 92}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(st *ghState) {
+		st.OtherPRs = []github.PR{correctionPR(101, "design", branchName(90)), correctionPR(102, "first", branchName(91))}
+	})
+	check := func(state string, first, last int) correctionRange {
+		t.Helper()
+		s := correctionScan{s: f.s, positions: map[string]int{"last": 0, "first": 2, "design": 3}, issues: map[int]github.Issue{}, merges: map[int][]github.PR{}}
+		r, err := s.rangeFor(context.Background(), 90)
+		if err != nil || r.state != state || r.first != first || r.last != last || !slices.Equal(r.tasks, []int{91, 92}) {
+			t.Fatalf("range = %+v, %v", r, err)
+		}
+		return r
+	}
+	check(correctionOpen, 2, 2)
+	f.edit(func(st *ghState) { st.update(92, func(i *github.Issue) { i.State = "closed" }) })
+	if r := check(correctionUnmatched, 2, 2); r.detail != "partial implementation" {
+		t.Fatalf("partial range %+v", r)
+	}
+	f.edit(func(st *ghState) {
+		st.OtherPRs = append(st.OtherPRs, correctionPR(103, "last", branchName(92)))
+	})
+	if r := check("", 2, 0); !slices.Equal(r.prs, []int{102, 103}) {
+		t.Fatalf("wrong correction PRs: %+v", r)
+	}
+}
+
+// Reject following only window findings and using current head paths in place
+// of the merge-pinned membership kept with the filed review.
+func TestWindowTracksHeadCorrection(t *testing.T) {
+	f := windowFixture(t, &scriptedReviewer{})
+	for i := range 4 {
+		f.windowStep("unclassified", i)
+	}
+	original := f.windowStep("source.go", 1)
+	key := (spread.Key{}).WithMembers([]spread.Name{{Path: "source.go"}})
+	if err := f.s.store.edit(90, func(d *issueDocument) {
+		d.Filed = map[int]map[string]int{91: {"spread-original": 92}}
+		d.SpreadMerges = map[int]spreadMerge{91: {
+			Revision: original,
+			Cohorts:  map[string][]spread.HeadIdentity{"spread-original": {{Kind: spread.RepeatedEdit, ID: "original", Key: key}}},
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.add(github.Issue{Number: 92, State: "closed"})
+	merge := f.windowStep("source.go", 2)
+	f.edit(func(st *ghState) {
+		st.OtherPRs = []github.PR{correctionPR(93, merge, branchName(92))}
+	})
+	f.reserveSpread()
+	for i := range 4 {
+		f.windowStep("unclassified", i+10)
+		f.reserveSpread()
+	}
+	status := f.s.snapshot().Spread
+	if status == nil || len(status.Corrections) != 1 {
+		t.Fatalf("head correction absent from status: %+v", status)
+	}
+	c := status.Corrections[0]
+	if c.Issue != 92 || c.SourcePR != 91 || c.State != correctionCompared || c.Result == nil ||
+		c.Result.Before.End != original || c.Result.After.Measure == nil || c.Result.After.Measure.Key.Measure != spread.HeadRepeatSupport {
+		t.Fatalf("incorrect head comparison: %+v", c)
+	}
+}

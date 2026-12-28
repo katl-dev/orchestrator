@@ -63,15 +63,19 @@ func (s *Kindling) historyGit(ctx context.Context) func(...string) ([]byte, erro
 }
 
 func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, settings spread.Settings, paths config.Architecture) (spread.Window, error) {
-	changes, err := spread.ReadWindow(s.historyGit(ctx), end, settings.Window, paths.Classify)
-	if err != nil {
-		return spread.Window{}, err
-	}
 	// Attribute costs to every pinned step, including those whose shared
 	// spread classification leaves no edits. Read all pages, including PRs
 	// older than the window that claimed an earlier portion of a reopened
 	// issue's ledger.
 	prs, err := s.gh.MergedPRs(ctx)
+	if err != nil {
+		return spread.Window{}, err
+	}
+	return s.measureHistoryWithPRs(ctx, end, settings, paths, prs)
+}
+
+func (s *Kindling) measureHistoryWithPRs(ctx context.Context, end string, settings spread.Settings, paths config.Architecture, prs []github.PR) (spread.Window, error) {
+	changes, err := spread.ReadWindow(s.historyGit(ctx), end, settings.Window, paths.Classify)
 	if err != nil {
 		return spread.Window{}, err
 	}
@@ -124,6 +128,15 @@ func (s *Kindling) windowTranslation(ctx context.Context, doc spreadDocument, en
 type mergeBoundary struct {
 	pr    github.PR
 	issue int
+}
+
+func spendCoverage(a Attempt) (unknown, inexact bool) {
+	unknown = a.Outcome == outcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
+	inexact = unknown || a.CostUnverified
+	for _, usage := range a.Usage {
+		inexact = inexact || usage.FallbackModel != ""
+	}
+	return unknown, inexact
 }
 
 func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo string, store *issueStore) error {
@@ -199,11 +212,7 @@ func mergeCost(ledger Ledger, assigned func(started time.Time) bool) spread.Cost
 		seen[a.Started.UTC()] = true
 		attempts++
 		result.RecordedDollars += a.Cost
-		unknown := a.Outcome == outcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
-		inexact := unknown || a.CostUnverified
-		for _, usage := range a.Usage {
-			inexact = inexact || usage.FallbackModel != ""
-		}
+		unknown, inexact := spendCoverage(a)
 		if inexact {
 			result.InexactAttempts++
 		}

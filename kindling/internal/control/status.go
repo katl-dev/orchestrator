@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // IssueState is what the API reports for one issue.
@@ -118,6 +120,7 @@ func (s *Kindling) logIfIdle() {
 type Status struct {
 	Measures     Measures          `json:"measures"`
 	Architecture ArchitectureStats `json:"architecture"`
+	Spread       *SpreadStatus     `json:"spread,omitempty"`
 	Repo         string            `json:"repo"`
 	Build        string            `json:"build,omitempty"`
 	Behind       string            `json:"behind,omitempty"`
@@ -132,6 +135,145 @@ type Status struct {
 	Stalled      bool              `json:"stalled"`
 	DeadEnds     []DeadEndState    `json:"dead_ends"`
 	Cycles       []CycleState      `json:"cycles"`
+}
+
+type SpreadStatus struct {
+	End                     string
+	Changes, Deferred       int
+	Gap                     bool
+	Files                   map[spread.Class][2]int
+	Coverage                *spread.CohortCost
+	Qualifying              map[spread.Measure]int
+	Measurements            []SpreadMeasurement
+	Omissions               SpreadOmissions
+	Movement                []SpreadMovement
+	Review, Detail          string
+	Answers                 []roles.SpreadAnswer
+	Unfiled                 []string
+	Decisions               []SpreadDecision
+	Reviews, InexactReviews int
+	ReviewSpend             float64
+	Corrections             []SpreadCorrection
+}
+
+type SpreadMeasurement struct {
+	ID      string
+	Signal  spread.Signal
+	Support int
+	Cost    spread.CostComparison
+}
+
+func spreadMeasurementRow(w spread.Window, signal spread.Signal) SpreadMeasurement {
+	row := SpreadMeasurement{ID: windowKey(signal.Key), Support: len(signal.Support), Cost: w.CompareCost(signal)}
+	signal.Support, signal.Groups = nil, nil
+	row.Signal = signal
+	return row
+}
+
+type SpreadOmissions struct {
+	Members, Changes, Paths, Hunks, Lines, Unavailable int
+}
+
+type SpreadMovement struct {
+	Commit    string
+	Moves     []spread.Move
+	Splits    []spread.Split
+	NameEdits []spread.NameEdit
+}
+
+func spreadOmissions(excerpts []spread.WindowEvidence) SpreadOmissions {
+	var o SpreadOmissions
+	for _, e := range excerpts {
+		o.Members += e.OmittedMembers
+		if e.Groups != nil {
+			o.Members += e.Groups.First.OmittedMembers + e.Groups.Second.OmittedMembers
+		}
+		o.Changes += e.OmittedChanges
+		for _, ch := range e.Changes {
+			o.Paths += ch.OmittedPaths
+			for _, p := range ch.Paths {
+				o.Hunks += p.OmittedHunks
+				o.Lines += p.OmittedLines
+				if p.LastHunk != nil {
+					o.Lines += p.LastHunk.OmittedLines
+				}
+				if p.Unavailable {
+					o.Unavailable++
+				}
+			}
+		}
+	}
+	return o
+}
+
+type SpreadDecision struct {
+	Key spread.Key
+	spread.Disposition
+}
+
+func (s *Kindling) spreadStatus() *SpreadStatus {
+	if s.store == nil {
+		return nil
+	}
+	doc, err := s.store.loadSpread()
+	if err != nil {
+		return &SpreadStatus{Detail: "spread record unavailable"}
+	}
+	if doc.Cursor == "" && len(doc.Corrections) == 0 {
+		return nil
+	}
+	w := doc.Summaries[doc.Cursor]
+	status := &SpreadStatus{
+		End: doc.Cursor, Changes: w.Settings.Window, Deferred: w.Deferred, Gap: w.Gap,
+		Files: w.Files, Coverage: w.Coverage, Qualifying: w.Qualifying,
+		Measurements: w.Measurements, Omissions: w.Omissions, Answers: w.Answers, Movement: w.Movement,
+		Review: "no findings",
+	}
+	if len(status.Measurements) == 0 {
+		for _, signal := range w.Selected {
+			status.Measurements = append(status.Measurements, SpreadMeasurement{ID: windowKey(signal.Key), Signal: signal})
+		}
+	}
+	if w.Attempt != nil {
+		status.Review, status.Detail = w.Attempt.Outcome, windowReason(w.Attempt.Detail)
+	}
+	if p := doc.Pending; p != nil && p.End == doc.Cursor {
+		status.Review = "pending review"
+		status.Detail = windowReason(p.UndispatchedErr)
+		if p.Validated {
+			status.Review, status.Answers = "pending filing", p.Answers
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(w.Unfiled)) {
+		status.Unfiled = append(status.Unfiled, windowReason(w.Unfiled[key]))
+	}
+	for _, key := range slices.Sorted(maps.Keys(doc.Dispositions)) {
+		d := doc.Dispositions[key]
+		if d.Issue != 0 || d.Reason != "" {
+			d.Reason = windowReason(d.Reason)
+			status.Decisions = append(status.Decisions, SpreadDecision{Key: d.Key, Disposition: d.Disposition})
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(doc.Corrections)) {
+		status.Corrections = append(status.Corrections, doc.Corrections[key])
+	}
+	addSpend := func(a *Attempt) {
+		if a == nil || a.Started.IsZero() {
+			return
+		}
+		status.Reviews++
+		status.ReviewSpend += a.Cost
+		if _, inexact := spendCoverage(*a); inexact {
+			status.InexactReviews++
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(doc.Summaries)) {
+		addSpend(doc.Summaries[key].Attempt)
+	}
+	if p := doc.Pending; p != nil && doc.Summaries[p.End].Attempt == nil {
+		addSpend(p.Attempt)
+	}
+	return status
 }
 
 type ArchitectureStats struct {
@@ -170,10 +312,11 @@ func architectureStats(doc issueDocument) ArchitectureStats {
 }
 
 func (s *Kindling) snapshot() Status {
+	spread := s.spreadStatus()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := Status{Repo: cfg.Repo, Behind: s.behind, Warnings: cfg.Warnings, Slots: cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
+	st := Status{Repo: cfg.Repo, Behind: s.behind, Warnings: cfg.Warnings, Slots: cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced, Spread: spread}
 	if len(cfg.Self.Sources) != 0 {
 		st.Build = s.buildWarning
 	}

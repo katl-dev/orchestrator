@@ -226,28 +226,7 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 	if selected != nil {
 		result.Candidates = slices.DeleteFunc(result.Candidates, func(c Candidate) bool { return !selectedDecisions[c.ID] })
 	}
-	groups := map[Edit]map[string]Site{}
-	for _, hunk := range change.hunks {
-		if hunk.Old.Path == "" || !eligible[hunk.New.Path] {
-			continue
-		}
-		for site := range pairedLines(hunk.Hunk) {
-			if hunk.old[site.OldLine].removed || hunk.new[site.NewLine].removed {
-				continue
-			}
-			edit, ok := replacement(site.Before, site.After)
-			if !ok {
-				continue
-			}
-			if groups[edit] == nil {
-				groups[edit] = map[string]Site{}
-			}
-			// Keep the first occurrence in patch order for each path.
-			if _, seen := groups[edit][site.Path]; !seen {
-				groups[edit][site.Path] = site
-			}
-		}
-	}
+	groups := repeatedSites(change, func(path string) bool { return eligible[path] })
 	for edit, sites := range groups {
 		if len(sites) < settings.RepeatFiles {
 			continue
@@ -380,6 +359,32 @@ func fitString(s string, limit int) (kept string, omittedBytes int) {
 	})
 	end := boundaries[max(0, firstTooLarge-1)]
 	return s[:end], len(s) - end
+}
+
+func repeatedSites(change treeChange, eligible func(string) bool) map[Edit]map[string]Site {
+	groups := map[Edit]map[string]Site{}
+	for _, hunk := range change.hunks {
+		if hunk.Old.Path == "" || !eligible(hunk.New.Path) {
+			continue
+		}
+		for site := range pairedLines(hunk.Hunk) {
+			if hunk.old[site.OldLine].removed || hunk.new[site.NewLine].removed {
+				continue
+			}
+			edit, ok := replacement(site.Before, site.After)
+			if !ok {
+				continue
+			}
+			if groups[edit] == nil {
+				groups[edit] = map[string]Site{}
+			}
+			// Keep the first occurrence in patch order for each path.
+			if _, seen := groups[edit][site.Path]; !seen {
+				groups[edit][site.Path] = site
+			}
+		}
+	}
+	return groups
 }
 
 // pairedLines pairs each deletion run only with its following addition run.

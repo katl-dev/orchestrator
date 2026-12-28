@@ -504,6 +504,25 @@ qualified in the latest window and gain a code file on the head.
 Kindling checks author decision groups against the checked head and judges them alongside repeated edits.
 It rechecks author decisions at the merge commit before filing a correction.
 
+`kindling status -config kindling/kindling.toml` shows the latest measured
+window, including windows that selected no review. The window, review
+decisions and coverage survive a restart. The report includes files per
+change, qualifying measures, known cost and round coverage, window-review
+spend, deferred candidates and omitted evidence. Use `-v` to list the paths
+involved in moves, splits and edits that followed a name.
+
+Standing issues are linked from this report. Once a correction merges on the
+default branch, the report shows how many changes have filled its after
+window. For a design, Kindling follows its filed or matched implementation
+tasks and uses the first and last task merges as the boundaries. The
+comparison excludes the correction span, reports the original measure on
+both windows, and shows costs and spread for the affected cohort and for
+each whole window. Missing paths, history gaps, empty cohorts and closes
+without a matching merge appear explicitly. A comparison records evidence
+and leaves the verdict to the reader. A still-qualifying window finding can
+be selected again on the evaluation after its comparison. A close without a
+correction follows the ordinary revisit threshold from the filed level.
+
 | Setting | Default | Meaning |
 | --- | ---: | --- |
 | `repeat_files` | 4 | Distinct paths with the same replacement on a head |
