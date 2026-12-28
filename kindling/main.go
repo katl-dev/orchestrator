@@ -18,7 +18,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -263,13 +262,12 @@ func status(configPath string, verbose bool) error {
 		return err
 	}
 	fetch := func() (control.Status, error) {
-		var st control.Status
 		resp, err := c.Get("http://kindling/status")
 		if err != nil {
-			return st, err
+			return control.Status{}, err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		return st, json.NewDecoder(resp.Body).Decode(&st)
+		return control.DecodeStatus(resp.Body)
 	}
 	st, err := awaitSynced(fetch, os.Stderr, time.Second)
 	if err != nil {

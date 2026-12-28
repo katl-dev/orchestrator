@@ -306,7 +306,9 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 
 	evidencePath := filepath.Join(reports, id+".environment.json")
 	evidenceCtx, stopEvidence := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
+	restore := s.step(n, "launching the agent")
 	evidence, err := s.recordExecution(evidenceCtx, env, work, cache, evidencePath, l.Executable, l.Version)
+	restore()
 	stopEvidence()
 	if err != nil {
 		return agentRun{}, err
@@ -531,6 +533,14 @@ func (s *Kindling) box(n int, env sandbox.Env, work string, write, network bool)
 // runCommand runs one of the target repository's commands in its environment
 // and returns whether it passed and a capped report of its output.
 func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
+	switch name {
+	case "prepare", "refresh":
+		defer s.step(n, "preparing the environment")()
+	case "fix":
+		defer s.step(n, "running fix commands")()
+	case "check":
+		defer s.step(n, "running checks")()
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
 	box, cache, err := s.box(n, env, work, true, network)

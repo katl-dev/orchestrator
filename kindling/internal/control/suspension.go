@@ -188,6 +188,7 @@ func (s *Kindling) jobCheckout(ctx context.Context, n int, rev string) (string, 
 	if sj, ok := s.resumedWork(n); ok {
 		return sj.Work, nil
 	}
+	defer s.step(n, "checking out the worktree")()
 	if err := s.ws.sync(ctx); err != nil {
 		return "", err
 	}

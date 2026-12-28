@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
@@ -135,6 +136,115 @@ func TestSlotsUsedExcludesSlotlessJob(t *testing.T) {
 
 	if got := s.snapshot().SlotsUsed; got != 0 {
 		t.Errorf("slots used %d with only a slotless job running, want 0", got)
+	}
+}
+
+// Reject building slot rows from running jobs or issue status, omitting the
+// window review, and listing a waiting job in the slot table.
+func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
+	s := slotFixture(4)
+	start := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	last := start.Add(-time.Minute)
+	s.setRanksLocked(map[int]rankKey{1: {number: 1, priority: p0}})
+	s.queue.add(1)
+	s.mu.Lock()
+	s.running[7] = &job{Kind: "implement", Started: start}
+	s.running[9] = &job{Kind: "implement", Started: start}
+	s.running[12] = &job{Kind: "rebase", Started: start, step: "rebasing"}
+	s.window = &job{Kind: "window-review", Started: start}
+	s.holdLocked(9)
+	s.holdLocked(windowJob)
+	s.holdLocked(7)
+	s.claims = append(s.claims, &claim{n: 12, ctx: t.Context(), granted: make(chan struct{})})
+	s.grantLocked()
+	s.mu.Unlock()
+
+	s.noteAttempt(7, &Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
+	s.noteAttempt(windowJob, &Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
+	defer s.step(9, "running checks")()
+	s.setStatus(observed{issue: github.Issue{Number: 7}, ledger: Ledger{Attempts: []Attempt{
+		{Role: config.RolePlanner, Outcome: "done", Started: last, Cost: 1.5},
+	}}}, action{kind: actImplement})
+
+	st := s.snapshot()
+	wantSlots := []SlotState{
+		{State: "held", Job: &JobState{Number: 7, Kind: "implement", Activity: "implementer (one/a/low)", Role: config.RoleImplementer, Profile: "one/a/low", Started: start, Spend: 1.5, Last: "planner done", LastAt: last}},
+		{State: "held", Job: &JobState{Number: 9, Kind: "implement", Activity: "running checks", Started: start}},
+		{State: "held", Job: &JobState{Kind: "window-review", Activity: config.RoleArchitecture + " (two/c/low)", Role: config.RoleArchitecture, Profile: "two/c/low", Started: start}},
+		{State: "free"},
+	}
+	wantSlotless := []JobState{{Number: 12, Kind: "rebase", Activity: "waiting for a slot", Started: start}}
+	if st.Slots != 4 || st.SlotsUsed != 3 || !reflect.DeepEqual(st.SlotRows, wantSlots) || !reflect.DeepEqual(st.SlotlessJobs, wantSlotless) {
+		t.Fatalf("status of %d/%d slots: rows %+v, jobs without a slot %+v", st.SlotsUsed, st.Slots, st.SlotRows, st.SlotlessJobs)
+	}
+}
+
+// A paused holder keeps its yield reason when it claims another slot. Reducing
+// capacity keeps occupied rows visible and does not report p0 demand.
+func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+	}{
+		{"p0", "yielding to a p0"},
+		{"reload", "yielding to a lower slot limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := slotFixture(2)
+			s.setRanksLocked(map[int]rankKey{
+				1: {number: 1, priority: p1},
+				2: {number: 2, priority: p2},
+				3: {number: 3, priority: p0},
+			})
+			s.mu.Lock()
+			s.running[1] = &job{Kind: "implement"}
+			s.running[2] = &job{Kind: "implement"}
+			s.holdLocked(1)
+			s.holdLocked(2)
+			s.mu.Unlock()
+
+			child, stop := context.WithCancelCause(t.Context())
+			defer stop(nil)
+			if err := s.beginTurn(child, 2, stop, false); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			if tc.name == "reload" {
+				cfg := *s.config()
+				cfg.Slots = 1
+				s.cfg.Store(&cfg)
+			} else {
+				s.running[3] = &job{Kind: "implement"}
+				s.claims = append(s.claims, &claim{n: 3, ctx: t.Context(), granted: make(chan struct{})})
+			}
+			s.grantLocked()
+			s.mu.Unlock()
+			if !errors.Is(context.Cause(child), errSlotInterrupted) {
+				t.Fatal("yield did not interrupt the turn")
+			}
+			st := s.snapshot()
+			if len(st.SlotRows) != 2 || st.SlotRows[1].State != tc.reason || st.SlotRows[1].Job == nil ||
+				st.SlotRows[1].Job.Number != 2 || st.SlotRows[1].Job.Activity != "preparing the job" {
+				t.Fatalf("before the yield, got slot rows %+v", st.SlotRows)
+			}
+
+			s.endTurn(2)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- s.beginTurn(ctx, 2, nil, false) }()
+			defer func() {
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Errorf("canceling the paused job's slot claim returned %v, want context.Canceled", err)
+				}
+			}()
+			eventually(t, "the paused job to claim a slot", func() bool { return s.claimCount() == 1 })
+			st = s.snapshot()
+			want := []JobState{{Number: 2, Kind: "implement", Activity: "waiting for a slot after " + tc.reason}}
+			if len(st.SlotRows) != st.Slots || !reflect.DeepEqual(st.SlotlessJobs, want) {
+				t.Fatalf("after the yield, got slot rows %+v and jobs without a slot %+v", st.SlotRows, st.SlotlessJobs)
+			}
+		})
 	}
 }
 
@@ -584,7 +694,7 @@ func TestQueuedIssueThatHasNotAskedHoldsNoSlotBack(t *testing.T) {
 			case tc.running:
 				defer holdSlot(t, s, 1)()
 			case tc.last >= 0:
-				s.setStatus(observed{issue: github.Issue{Number: 1}}, action{kind: tc.last}, nil)
+				s.setStatus(observed{issue: github.Issue{Number: 1}}, action{kind: tc.last})
 			}
 			s.queue.add(1)
 

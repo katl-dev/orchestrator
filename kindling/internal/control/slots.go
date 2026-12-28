@@ -9,10 +9,11 @@ import (
 
 // A holder has no child to cancel during setup, checks and GitHub writes.
 type slotHolder struct {
-	held       bool
-	cancel     context.CancelCauseFunc
-	yielding   bool
-	switchable bool
+	held        bool
+	cancel      context.CancelCauseFunc
+	yielding    bool
+	yieldReason string // retained while a paused holder waits to reclaim a slot
+	switchable  bool
 }
 
 type claim struct {
@@ -71,6 +72,7 @@ func (s *Kindling) holdLocked(n int) {
 		s.holders[n] = h
 	}
 	h.held = true
+	h.yieldReason = ""
 	s.held++
 }
 
@@ -221,19 +223,20 @@ func (s *Kindling) grantLocked() {
 	if s.switching {
 		return
 	}
-	needed := s.held - s.config().Slots
+	p0Demand := 0
 	if !s.draining {
 		for n := range s.waiting {
 			if s.rank(n).priority == p0 {
-				needed++
+				p0Demand++
 			}
 		}
 	}
 	for _, c := range s.claims {
 		if c.ctx.Err() == nil && s.rank(c.n).priority == p0 {
-			needed++
+			p0Demand++
 		}
 	}
+	needed := s.held - s.config().Slots + p0Demand
 	for _, h := range s.holders {
 		if h.yielding {
 			needed--
@@ -256,6 +259,10 @@ func (s *Kindling) grantLocked() {
 			break
 		}
 		victim.yielding = true
+		victim.yieldReason = "yielding to a lower slot limit"
+		if p0Demand > 0 {
+			victim.yieldReason = "yielding to a p0"
+		}
 		if victim.cancel != nil {
 			// Only the harness process group stops. The owning job releases
 			// its slot at a safe boundary after the child has been reaped.

@@ -10,16 +10,19 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
 )
 
-// The job type is unexported, so the snapshot is built the way main receives it.
+// Reject mixing slotless jobs into the slot table, omitting free slots or the
+// window review, or substituting role and profile for the API's activity.
 func TestPrintStatus(t *testing.T) {
-	now := time.Now()
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	var st control.Status
-	err := json.Unmarshal([]byte(`{"repo":"o/r","slots":3,"slots_used":1,"issues":[
-		{"number":7,"title":"running one","action":"implement","reason":"no pull request","spend":1.5,"job":{
-			"kind":"implement","started":"`+now.Add(-5*time.Minute).Format(time.RFC3339Nano)+`",
-			"role":"implementer","profile":"c/opus/high"},
-			"last":"reviewer changes: missing a test","last_at":"`+now.Add(-90*time.Second).Format(time.RFC3339Nano)+`"},
-		{"number":9,"title":"blocked one","action":"wait","reason":"blocked by #7"}]}`), &st)
+	err := json.Unmarshal([]byte(`{"repo":"o/r","slots":4,"slots_used":3,"slot_rows":[
+		{"state":"held","job":{"number":7,"kind":"implement","activity":"implementer (one/a/low)",
+			"started":"2026-12-27T09:55:00Z","spend":1.5,"last":"reviewer changes: missing a test","last_at":"2026-12-27T09:58:30Z"}},
+		{"state":"held","job":{"number":9,"kind":"implement","activity":"running checks","started":"2026-12-27T09:56:00Z"}},
+		{"state":"held","job":{"number":0,"kind":"window-review","activity":"architecture (two/c/low)","started":"2026-12-27T09:57:00Z"}},
+		{"state":"free"}],"slotless_jobs":[
+		{"number":12,"kind":"rebase","activity":"waiting for a slot","started":"2026-12-27T09:58:00Z"}],"issues":[
+		{"number":13,"title":"blocked one","action":"wait","reason":"blocked by #7"}]}`), &st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,13 +31,21 @@ func TestPrintStatus(t *testing.T) {
 	if err := printStatus(&def, st, false, now); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"1 of 3 slots in use", "#7", "implementer (c/opus/high)", "$1.50", "reviewer changes: missing a test (2m0s ago)", "https://github.com/o/r/issues/7"} {
-		if !strings.Contains(def.String(), want) {
-			t.Errorf("default output lacks %q:\n%s", want, def.String())
-		}
-	}
-	if strings.Contains(def.String(), "#9") {
-		t.Errorf("default output lists an issue with no job:\n%s", def.String())
+	tables, _, _ := strings.Cut(def.String(), "\nArchitectural review:")
+	const want = `o/r: 3 of 4 slots in use
+
+STATE ISSUE JOB ACTIVITY RUNNING SPEND LAST RESULT LINK
+held #7 implement implementer (one/a/low) 5m0s $1.50 reviewer changes: missing a test (2m0s ago) https://github.com/o/r/issues/7
+held #9 implement running checks 4m0s $0.00 - https://github.com/o/r/issues/9
+held window review window-review architecture (two/c/low) 3m0s - - -
+free - - - - - - -
+
+jobs without a slot
+ISSUE JOB ACTIVITY RUNNING SPEND LAST RESULT LINK
+#12 rebase waiting for a slot 2m0s $0.00 - https://github.com/o/r/issues/12
+`
+	if got := withoutColumnPadding(tables); got != want {
+		t.Errorf("default tables:\n%s\nwant:\n%s", got, want)
 	}
 
 	var full bytes.Buffer
@@ -43,6 +54,50 @@ func TestPrintStatus(t *testing.T) {
 	}
 	if !strings.Contains(full.String(), "blocked by #7") {
 		t.Errorf("verbose output lacks the idle issue:\n%s", full.String())
+	}
+}
+
+func withoutColumnPadding(table string) string {
+	lines := strings.Split(table, "\n")
+	for i, line := range lines {
+		lines[i] = strings.Join(strings.Fields(line), " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Reject dropping issue jobs from an older service or assigning them slots
+// based on the older service's aggregate count.
+func TestPrintStatusFromOlderService(t *testing.T) {
+	const legacy = `{"repo":"o/r","synced":true,"slots":3,"slots_used":1,"issues":[
+		{"number":7,"spend":1.5,"last":"planner done","last_at":"2026-12-27T09:54:00Z",
+			"job":{"kind":"implement","role":"implementer","profile":"one/a/low","started":"2026-12-27T09:55:00Z"}},
+		{"number":9,"job":{"kind":"rebase","started":"2026-12-27T09:57:00Z"}},
+		{"number":12,"action":"wait","reason":"CI running","started":true,"pr":14}]}`
+	st, err := control.DecodeStatus(strings.NewReader(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	if err := printStatus(&out, st, false, now); err != nil {
+		t.Fatal(err)
+	}
+	tables, _, _ := strings.Cut(out.String(), "\nArchitectural review:")
+	const want = `o/r: 1 of 3 slots in use
+
+Slot details are unavailable from this Kindling service.
+
+running issue jobs
+ISSUE JOB ACTIVITY RUNNING SPEND LAST RESULT LINK
+#7 implement implementer (one/a/low) 5m0s $1.50 planner done (6m0s ago) https://github.com/o/r/issues/7
+#9 rebase activity unavailable 3m0s $0.00 - https://github.com/o/r/issues/9
+
+in progress (a pull request or recorded attempts):
+ISSUE PR ACTION SPEND REASON
+#12 #14 wait $0.00 CI running
+`
+	if got := withoutColumnPadding(tables); got != want {
+		t.Errorf("status from older service:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -63,13 +118,17 @@ func TestPrintStatusStartsWithBuildWarning(t *testing.T) {
 	}
 }
 
-// Work that waits on CI or review has no job but is still in progress, and an
-// issue that never started is not.
+// Reject omitting work waiting on CI, including unstarted work, or sorting by
+// issue number alone. Wait rows go last, including after an unblock action.
 func TestPrintStatusListsStartedWork(t *testing.T) {
 	var st control.Status
-	err := json.Unmarshal([]byte(`{"repo":"o/r","slots":3,"issues":[
-		{"number":7,"title":"waiting on CI","action":"wait","reason":"CI running on abc","started":true,"pr":31,"spend":2},
-		{"number":9,"title":"not started","action":"implement","reason":"no pull request"}]}`), &st)
+	err := json.Unmarshal([]byte(`{"repo":"o/r","slots":1,"slot_rows":[{"state":"free"}],"slotless_jobs":[],"issues":[
+		{"number":1,"action":"wait","reason":"CI running on abc","started":true,"pr":31,"spend":2},
+		{"number":2,"action":"unblock","reason":"apply decision","started":true},
+		{"number":3,"action":"implement","reason":"no pull request"},
+		{"number":8,"action":"wait","reason":"pending review","started":true},
+		{"number":9,"action":"implement","reason":"fix the head","started":true},
+		{"number":7,"action":"implement","reason":"resume work","started":true}]}`), &st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +138,22 @@ func TestPrintStatusListsStartedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, want := range []string{"nothing running", "#7", "#31", "CI running on abc"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, out.String())
-		}
-	}
-	if strings.Contains(out.String(), "#9") {
-		t.Errorf("output lists an issue that has not started:\n%s", out.String())
+	tables, _, _ := strings.Cut(out.String(), "\nArchitectural review:")
+	const want = `o/r: 0 of 1 slots in use
+
+STATE ISSUE JOB ACTIVITY RUNNING SPEND LAST RESULT LINK
+free - - - - - - -
+
+in progress (a pull request or recorded attempts):
+ISSUE PR ACTION SPEND REASON
+#7 - implement $0.00 resume work
+#9 - implement $0.00 fix the head
+#2 - unblock $0.00 apply decision
+#1 #31 wait $2.00 CI running on abc
+#8 - wait $0.00 pending review
+`
+	if got := withoutColumnPadding(tables); got != want {
+		t.Errorf("default tables:\n%s\nwant:\n%s", got, want)
 	}
 }
 

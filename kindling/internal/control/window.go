@@ -540,6 +540,15 @@ func validateWindow(p *windowReview, raw json.RawMessage) (windowResult, []draft
 }
 
 func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
+	s.mu.Lock()
+	s.window = &job{Kind: "window-review", Started: time.Now()}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.window = nil
+	}()
+
 	p := doc.Pending
 	if p.Validated {
 		return s.fileWindow(ctx, doc)
@@ -690,6 +699,7 @@ func (s *Kindling) failWindow(rec Attempt) error {
 }
 
 func (s *Kindling) fileWindow(ctx context.Context, doc spreadDocument) error {
+	defer s.step(windowJob, "filing the window review")()
 	p := doc.Pending
 	if !p.Validated {
 		return nil

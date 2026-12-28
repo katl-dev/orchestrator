@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -14,7 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-// printStatus shows running jobs, started issues and dependency stalls.
+// printStatus shows slots, running jobs, started issues and dependency stalls.
 // Verbose mode adds every issue kindling tracks.
 func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) error {
 	if st.Build != "" {
@@ -31,37 +32,10 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 		_, _ = fmt.Fprintln(out, "draining: running jobs finish, then kindling exits")
 	}
 
-	var running []control.IssueState
-	for _, is := range st.Issues {
-		if is.Job != nil {
-			running = append(running, is)
-		}
+	if err := printJobs(out, st, now); err != nil {
+		return err
 	}
-	slices.SortFunc(running, func(a, b control.IssueState) int { return a.Number - b.Number })
 
-	_, _ = fmt.Fprintln(out)
-	if len(running) == 0 {
-		_, _ = fmt.Fprintln(out, "nothing running")
-	} else {
-		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ISSUE\tJOB\tROLE\tRUNNING\tSPEND\tLAST RESULT\tLINK")
-		for _, is := range running {
-			j := is.Job
-			role := "-"
-			if j.Role != "" {
-				role = j.Role + " (" + j.Profile + ")"
-			}
-			last := "-"
-			if is.Last != "" {
-				last = fmt.Sprintf("%s (%s ago)", truncate(is.Last, 60), age(now, is.LastAt))
-			}
-			_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t%s\t$%.2f\t%s\t%s\n", is.Number, j.Kind, role,
-				age(now, j.Started), is.Spend, last, issues.URL(st.Repo, is.Number))
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
-	}
 	// Started work waits on CI, review or the maintainer between jobs, so it is
 	// listed whether or not a job runs.
 	var started []control.IssueState
@@ -70,7 +44,18 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			started = append(started, is)
 		}
 	}
-	slices.SortFunc(started, func(a, b control.IssueState) int { return a.Number - b.Number })
+	slices.SortFunc(started, func(a, b control.IssueState) int {
+		if a.Waiting() != b.Waiting() {
+			if a.Waiting() {
+				return 1
+			}
+			return -1
+		}
+		if order := cmp.Compare(a.Action, b.Action); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Number, b.Number)
+	})
 	if len(started) > 0 {
 		_, _ = fmt.Fprintln(out)
 		_, _ = fmt.Fprintln(out, "in progress (a pull request or recorded attempts):")
@@ -437,6 +422,52 @@ func printSpreadCost(out io.Writer, label string, cost spread.CohortCost) {
 	}
 	_, _ = fmt.Fprintf(out, "%s cost: median spend %s, attempts %s, fix rounds %s, $%.2f recorded, %d inexact attempts\n",
 		label, median(cost.Dollars, "$"), median(cost.Attempts, ""), median(cost.FixRounds, ""), cost.RecordedDollars, cost.InexactAttempts)
+}
+
+func printJobs(out io.Writer, st control.Status, now time.Time) error {
+	const columns = "ISSUE\tJOB\tACTIVITY\tRUNNING\tSPEND\tLAST RESULT\tLINK"
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	heading, jobs := "jobs without a slot", st.SlotlessJobs
+	if st.SlotRows == nil {
+		_, _ = fmt.Fprintln(w, "\nSlot details are unavailable from this Kindling service.")
+		heading, jobs = "running issue jobs", st.LegacyJobs
+	} else {
+		_, _ = fmt.Fprintln(w, "\nSTATE\t"+columns)
+		for _, slot := range st.SlotRows {
+			_, _ = fmt.Fprint(w, slot.State+"\t")
+			if slot.Job == nil {
+				_, _ = fmt.Fprintln(w, "-\t-\t-\t-\t-\t-\t-")
+				continue
+			}
+			printJob(w, st.Repo, *slot.Job, now)
+		}
+	}
+	if err := w.Flush(); err != nil || len(jobs) == 0 {
+		return err
+	}
+	_, _ = fmt.Fprintln(w, "\n"+heading)
+	_, _ = fmt.Fprintln(w, columns)
+	for _, job := range jobs {
+		printJob(w, st.Repo, job, now)
+	}
+	return w.Flush()
+}
+
+func printJob(w io.Writer, repo string, job control.JobState, now time.Time) {
+	issue, spend, last, link := "window review", "-", "-", "-"
+	if job.Number != 0 {
+		issue = fmt.Sprintf("#%d", job.Number)
+		spend = fmt.Sprintf("$%.2f", job.Spend)
+		link = issues.URL(repo, job.Number)
+		if job.Last != "" {
+			last = fmt.Sprintf("%s (%s ago)", truncate(job.Last, 60), age(now, job.LastAt))
+		}
+	}
+	running := "-"
+	if !job.Started.IsZero() {
+		running = age(now, job.Started)
+	}
+	_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", issue, job.Kind, job.Activity, running, spend, last, link)
 }
 
 func printMeasures(out io.Writer, m control.Measures) error {
