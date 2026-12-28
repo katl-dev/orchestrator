@@ -101,6 +101,12 @@ func openState(path string) (*sql.DB, error) {
 		)`)
 	}
 	if err == nil {
+		_, err = db.Exec(rebaseTurnsTable)
+	}
+	if err == nil {
+		_, err = db.Exec(rebaseUsageTable)
+	}
+	if err == nil {
 		// Only the launch's declared paths survive a restart. The values
 		// and the history of refreshes live in memory.
 		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS attempt_signins (
@@ -327,7 +333,104 @@ func (r *Runner) loadAttempts() error {
 			r.enqueue(a)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	return r.loadRebaseState()
+}
+
+func (r *Runner) loadRebaseState() error {
+	rows, err := r.db.Query(`SELECT attempt_id, role, original, conflicted, git_dir, status, tree, repair, session, prior_final
+		FROM rebase_turns ORDER BY rowid`)
+	if err != nil {
+		return err
+	}
+	defer func(rows *sql.Rows) { _ = rows.Close() }(rows)
+	for rows.Next() {
+		var id string
+		turn := &rebaseTurn{}
+		if err := rows.Scan(&id, &turn.role, &turn.original, &turn.conflicted, &turn.gitDir, &turn.status,
+			&turn.tree, &turn.repair, &turn.session, &turn.priorFinal); err != nil {
+			return err
+		}
+		a := r.attempts[id]
+		if a == nil {
+			return fmt.Errorf("rebase turn for unknown attempt %s", id)
+		}
+		a.rememberRebaseTurn(turn)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	rows, err = r.db.Query("SELECT attempt_id, usage FROM rebase_usage")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		var data []byte
+		if err := rows.Scan(&id, &data); err != nil {
+			return err
+		}
+		a := r.attempts[id]
+		if a == nil {
+			return fmt.Errorf("rebase usage for unknown attempt %s", id)
+		}
+		usage := &apiv1.TurnUsage{}
+		if err := proto.Unmarshal(data, usage); err != nil {
+			return err
+		}
+		a.rememberTurnUsage(usage)
+	}
 	return rows.Err()
+}
+
+// A conflicting original commit has one row per granted role even when its
+// rewritten parent and marker labels change during replay.
+const rebaseTurnsTable = `CREATE TABLE IF NOT EXISTS rebase_turns (
+	attempt_id TEXT NOT NULL,
+	role TEXT NOT NULL,
+	original TEXT NOT NULL,
+	conflicted TEXT NOT NULL,
+	git_dir TEXT NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('running', 'resolved', 'handed-over')),
+	tree TEXT NOT NULL,
+	repair TEXT NOT NULL,
+	session TEXT NOT NULL,
+	prior_final INTEGER NOT NULL,
+	PRIMARY KEY (attempt_id, role, original)
+)`
+
+const rebaseUsageTable = `CREATE TABLE IF NOT EXISTS rebase_usage (
+	attempt_id TEXT NOT NULL,
+	role TEXT NOT NULL,
+	usage BLOB NOT NULL,
+	PRIMARY KEY (attempt_id, role)
+)`
+
+func writeRebaseTurn(db stateWriter, id string, turn *rebaseTurn) error {
+	_, err := db.Exec(`INSERT INTO rebase_turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(attempt_id, role, original) DO UPDATE SET status=excluded.status,
+			tree=excluded.tree, repair=excluded.repair, session=excluded.session, prior_final=excluded.prior_final`,
+		id, turn.role, turn.original, turn.conflicted, turn.gitDir, turn.status, turn.tree, turn.repair, turn.session, turn.priorFinal)
+	return err
+}
+
+func writeRebaseUsage(db stateWriter, id string, usage *apiv1.TurnUsage) error {
+	data, err := proto.Marshal(usage)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO rebase_usage VALUES (?, ?, ?)
+		ON CONFLICT(attempt_id, role) DO UPDATE SET usage=excluded.usage`, id, usage.GetRole(), data)
+	return err
 }
 
 // saveSignInPaths records only the paths. Repeating it replaces the
@@ -344,7 +447,7 @@ func (r *Runner) saveSignInPaths(a *attempt) error {
 
 // saveDeliveryTurn runs under mu before starting the unit. Repeating the
 // write for the same event base keeps the same replay inputs.
-func (r *Runner) saveDeliveryTurn(id string, turn *deliveryTurn) error {
+func saveDeliveryTurn(db stateWriter, id string, turn *deliveryTurn) error {
 	var resume string
 	if turn.resume != nil {
 		resume = string(*turn.resume)
@@ -353,7 +456,7 @@ func (r *Runner) saveDeliveryTurn(id string, turn *deliveryTurn) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.db.Exec(`INSERT INTO delivery_turns VALUES (?, ?, ?, ?)
+	_, err = db.Exec(`INSERT INTO delivery_turns VALUES (?, ?, ?, ?)
 		ON CONFLICT(attempt_id) DO UPDATE SET events_base=excluded.events_base,
 			resume=excluded.resume, usage_base=excluded.usage_base`, id, turn.eventsBase, resume, usage)
 	return err
@@ -509,6 +612,8 @@ func (r *Runner) forgetAttempt(id string) error {
 		"DELETE FROM attempts WHERE id = ?",
 		"DELETE FROM round_files WHERE attempt_id = ?",
 		"DELETE FROM delivery_turns WHERE attempt_id = ?",
+		"DELETE FROM rebase_turns WHERE attempt_id = ?",
+		"DELETE FROM rebase_usage WHERE attempt_id = ?",
 		"DELETE FROM attempt_signins WHERE attempt_id = ?",
 		"DELETE FROM runner_events WHERE attempt_id = ?",
 		"DELETE FROM attempt_world_records WHERE attempt_id = ?",

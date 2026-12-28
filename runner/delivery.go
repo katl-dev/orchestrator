@@ -451,7 +451,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 		return outcome
 	}
 	scan, cancelScan := context.WithTimeout(ctx, timeout)
-	listing, err := r.scanCandidate(scan, a, candidate)
+	listing, err := r.scanCandidate(scan, a, lease.GetStartHead(), candidate)
 	cancelScan()
 	if err != nil {
 		// Deliberate duplication: screenRoundReport in signin.go also renders

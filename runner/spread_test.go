@@ -372,7 +372,7 @@ func TestSpreadLeaseRejectsMalformedOrMismatchedInput(t *testing.T) {
 			got := r.prepareSpread(t.Context(), &apiv1.Lease{
 				AttemptId: pushTestAttempt, WorkItem: req.ID(), StartHead: tc.head,
 				ConfigCommit: req.ConfigCommit, SpreadRequest: tc.data,
-			}, "")
+			}, nil)
 			if got.err == nil || got.step != nil {
 				t.Fatalf("accepted invalid lease: %+v", got)
 			}

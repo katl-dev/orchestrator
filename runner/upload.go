@@ -102,10 +102,10 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 		r.mu.Unlock()
 	}
 
-	// A waiting attempt is still preparing: a log on disk is a leftover of an
-	// interrupted run, and its failure is not yet recorded.
+	// The first preparation has no recorded log. A rebase waiting after
+	// a turn can still send that turn's durable log prefix.
 	r.mu.Lock()
-	preparing := a.phase == waiting
+	preparing := a.phase == waiting && a.rebaseTurn == nil
 	r.mu.Unlock()
 	if a.reportable() && !preparing {
 		if err := r.uploadLog(ctx, a, request, r.layout.reports(a.lease.GetWorkItem(), id).log); err != nil {
@@ -365,9 +365,9 @@ func (r *Runner) uploadLog(ctx context.Context, a *attempt, request *apiv1.Uploa
 		end := info.Size()
 		r.mu.Lock()
 		offset := a.logAcked
-		// An ended attempt can still have log bytes from an interrupted
-		// Prepare on disk. Its result records how many bytes may be sent.
-		if a.phase == ended {
+		// Outside a running turn the durable total bounds the log prefix,
+		// including when an interrupted preparation left more bytes on disk.
+		if a.phase != started {
 			end = min(end, a.logTotal)
 		}
 		r.mu.Unlock()

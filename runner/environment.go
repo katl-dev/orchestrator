@@ -118,15 +118,27 @@ func (r *Runner) commitTree(ctx context.Context, commit string) (string, error) 
 // worktreeGitArgs resolves the runner-owned metadata before a worker can edit
 // its worktree. Subsequent Git commands do not discover a repository there.
 func (r *Runner) worktreeGitArgs(ctx context.Context, worktree string) ([]string, error) {
-	dir, err := runGit(ctx, "-C", worktree, "rev-parse", "--absolute-git-dir")
+	dir, err := r.linkedGitDir(ctx, worktree)
 	if err != nil {
 		return nil, err
 	}
+	return worktreeGitAt(worktree, dir), nil
+}
+
+func (r *Runner) linkedGitDir(ctx context.Context, worktree string) (string, error) {
+	dir, err := runGit(ctx, "-C", worktree, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
 	rel, err := filepath.Rel(filepath.Join(r.layout.mirror(), "worktrees"), dir)
 	if err != nil || !pathname.ValidComponent(rel) {
-		return nil, errors.New("the worktree has no linked metadata in the runner mirror")
+		return "", errors.New("the worktree has no linked metadata in the runner mirror")
 	}
-	return []string{"-C", worktree, "--git-dir", dir, "--work-tree", worktree}, nil
+	return dir, nil
+}
+
+func worktreeGitAt(worktree, gitDir string) []string {
+	return []string{"-C", worktree, "--git-dir", gitDir, "--work-tree", worktree}
 }
 
 // Deliberate duplication: worktreeTree in kindling/internal/control/workspace.go

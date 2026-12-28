@@ -165,9 +165,16 @@ type attempt struct {
 
 	// Preparation is kept in memory. After a restart, a waiting attempt
 	// prepares again using the evaluation cache.
-	cancelPrepare   context.CancelFunc
-	prepared        *prepared
-	rebased         string
+	cancelPrepare  context.CancelFunc
+	prepared       *prepared
+	rebased        string
+	firstConflict  *apiv1.RebaseResult
+	rebaseConflict *replayConflict
+	rebaseHandover *apiv1.RebaseResult
+
+	rebaseTurn      *rebaseTurn // The last rebase model turn, including on adoption.
+	rebaseTurns     map[rebaseTurnKey]*rebaseTurn
+	turnUsage       map[string]*apiv1.TurnUsage
 	delivery        *deliveryJob  // Present only in the process driving the loop.
 	turn            *deliveryTurn // Durable inputs for decoding the latest turn.
 	clock           *turnClock    // In-memory timing for the current turn.
@@ -432,7 +439,7 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 	for _, id := range slices.Sorted(maps.Keys(r.attempts)) {
 		a := r.attempts[id]
 		req.Attempts = append(req.Attempts, &apiv1.AttemptReport{
-			AttemptId: id, Generation: a.lease.GetGeneration(),
+			AttemptId: id, Generation: a.lease.GetGeneration(), Turns: a.rebaseUsageReports(),
 		})
 	}
 	req.WorkItems = items
@@ -812,7 +819,7 @@ func (a *attempt) runningCommandStep() bool {
 }
 
 func (a *attempt) waitingSlots() map[string]int32 {
-	slots := a.lease.GetSlots()
+	slots := a.turnLease().GetSlots()
 	if a.prepared == nil && a.phase == waiting {
 		var preparation map[string]int32
 		if a.cancelPrepare == nil {
@@ -844,7 +851,8 @@ func (a *attempt) prepareSlots() map[string]int32 {
 }
 
 func (a *attempt) waitsForEvents() bool {
-	return a.phase == started && a.delivery.step == nextTurn && a.eventsAcked < a.eventsTotal
+	return a.eventsAcked < a.eventsTotal && (a.phase == started && a.delivery != nil && a.delivery.step == nextTurn ||
+		a.phase == waiting && a.rebaseTurn != nil)
 }
 
 // anyClaimed counts only the kinds a step needs; a zero entry needs nothing.
@@ -858,7 +866,7 @@ func anyClaimed(claimed map[string]bool, slots map[string]int32) bool {
 }
 
 func (r *Runner) reserve(a *attempt, direction int) {
-	for slot, count := range a.lease.GetSlots() {
+	for slot, count := range a.turnLease().GetSlots() {
 		r.held[slot] += direction * int(count)
 	}
 	a.reserved = direction > 0

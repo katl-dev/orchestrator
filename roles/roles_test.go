@@ -421,3 +421,20 @@ func TestDevelopmentWorldRoleInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestResolverReason(t *testing.T) {
+	template := loadRole(t, "resolver")
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"status":"resolved","reason":null}`, true},
+		{`{"status":"resolved","reason":"extra"}`, false},
+		{`{"status":"judgment","reason":"Both sides changed the same policy"}`, true},
+		{`{"status":"judgment","reason":null}`, false},
+	} {
+		if err := template.Validate([]byte(tc.body), Context{}); (err == nil) != tc.valid {
+			t.Errorf("%s: %v, want valid = %t", tc.body, err, tc.valid)
+		}
+	}
+}

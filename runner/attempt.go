@@ -43,13 +43,13 @@ func (r *Runner) attemptHarness(lease *apiv1.Lease) (agent.Profile, agent.Harnes
 
 // startAttempt launches the prepared attempt in a sandbox with mu held.
 func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
-	lease, p := a.lease, a.prepared
+	lease, p := a.turnLease(), a.prepared
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
 
 	files := r.layout.reports(item, id)
 	var turn *deliveryTurn
-	if a.delivery != nil {
-		turn = &deliveryTurn{eventsBase: a.eventsTotal, resume: p.resume, usageBase: a.usageLatest}
+	if a.delivery != nil || p.rebaseTurn != nil {
+		turn = &deliveryTurn{eventsBase: a.eventsTotal, resume: p.resume, usageBase: a.latestTurnUsage()}
 		files.stream = turn.streamPath(files.stream)
 	}
 	scratch := r.layout.scratchDir(item, id)
@@ -155,15 +155,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	if err := r.saveSignInPaths(a); err != nil {
 		return err
 	}
-	if turn != nil {
-		if err := r.saveDeliveryTurn(id, turn); err != nil {
-			return err
-		}
-		a.turn = turn
-		a.delivery.step = runningTurn
-	}
-	a.phase = started
-	if err := r.saveAttempt(a); err != nil {
+	if err := r.recordStartedTurn(a, turn); err != nil {
 		r.removeServices(id)
 		return err
 	}
@@ -361,10 +353,11 @@ func (r *Runner) adopt(ctx context.Context) error {
 	}
 
 	for _, a := range r.attempts {
+		lease := a.turnLease()
 		services := ""
 		var limits roles.Limits
 		if a.phase == started {
-			role, err := r.loadRole(a.lease.GetRole())
+			role, err := r.loadRole(lease.GetRole())
 			if err != nil {
 				return err
 			}
@@ -373,22 +366,22 @@ func (r *Runner) adopt(ctx context.Context) error {
 				a.turn = &deliveryTurn{}
 			}
 			if role.AllowsRequests() {
-				if err := os.MkdirAll(r.layout.requestsDir(a.lease), 0o700); err != nil {
+				if err := os.MkdirAll(r.layout.requestsDir(lease), 0o700); err != nil {
 					return err
 				}
 			}
-			services, err = r.startServices(ctx, a.lease, role)
+			services, err = r.startServices(ctx, lease, role)
 			if err != nil {
 				return err
 			}
 		}
 		if services == "" {
-			release := r.removeServices(a.lease.GetAttemptId())
+			release := r.removeServices(lease.GetAttemptId())
 			if a.phase == waiting {
 				a.serviceRelease = release
 			}
 		}
-		replay := a.phase == ended && a.eventsAcked < a.eventsTotal
+		replay := (a.phase == ended || a.phase == waiting && a.rebaseTurn != nil) && a.eventsAcked < a.eventsTotal
 		if replay {
 			stored, err := r.storedRunnerEvents(a.lease.GetAttemptId(), a.eventsAcked)
 			if err != nil {
@@ -400,21 +393,29 @@ func (r *Runner) adopt(ctx context.Context) error {
 				for _, event := range stored {
 					a.appendEvent(event)
 				}
-				continue
+				if a.phase == ended {
+					continue
+				}
+				// A waiting rebase still needs sign-in screening before it
+				// can capture the resolution. The stream is fully replayed.
+				replay = false
 			}
 		}
-		if a.phase != started && !replay {
+		if a.phase != started && !replay && a.rebaseTurn == nil {
 			continue
 		}
-		profile, harness, model, err := r.attemptHarness(a.lease)
+		profile, harness, model, err := r.attemptHarness(lease)
 		if err != nil {
 			return err
 		}
 		r.restoreSignIn(a, profile, harness)
+		if a.phase != started && !replay {
+			continue
+		}
 		if !replay {
 			r.reserve(a, 1)
 			if a.stopRequested {
-				if err := r.units.stop(ctx, unitPrefix+a.lease.GetAttemptId()); err != nil {
+				if err := r.units.stop(ctx, unitPrefix+lease.GetAttemptId()); err != nil {
 					return err
 				}
 			}
@@ -443,7 +444,7 @@ func (r *Runner) pauseTurn(attemptID string) *turnHold {
 
 // watch starts with mu held. Decoding and file polling run outside it.
 func (r *Runner) watch(ctx context.Context, a *attempt, harness agent.Harness, model string, replay bool) {
-	latest, turn, clock := a.usageLatest, a.turn, a.clock
+	latest, turn, clock := a.latestTurnUsage(), a.turn, a.clock
 	a.eventSequence = 0
 	if turn != nil {
 		a.eventSequence = turn.eventsBase
@@ -518,7 +519,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		files.stream = turn.streamPath(files.stream)
 	}
 	r.mu.Lock()
-	adopted := a.replayingEvents
+	adopted, roleName := a.replayingEvents, a.turnLease().GetRole()
 	r.mu.Unlock()
 	var stored []*apiv1.AttemptEvent
 	if adopted {
@@ -531,7 +532,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	// A crash after the turn event was written can leave the attempt started.
 	// In that case the durable event already closes this turn.
 	var recordedTiming turnEvent
-	turnRecorded := slices.ContainsFunc(stored, func(event *apiv1.AttemptEvent) bool {
+	recordedTurn := slices.IndexFunc(stored, func(event *apiv1.AttemptEvent) bool {
 		if event.Kind != apitransport.EventTurn {
 			return false
 		}
@@ -640,8 +641,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			cost := agent.Cost(prices, total.Tokens)
 			if cost-lastCost >= r.cfg.UsageStep {
 				lastCost = cost
-				a.usageLatest = encodeUsage(total, max(a.usageLatest.GetSequence(), a.usageHeld)+1)
-				writeErr = r.saveAttempt(a)
+				writeErr = r.saveRunningUsage(a, total)
 				return writeErr
 			}
 		}
@@ -701,7 +701,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		for range release {
 		}
 	}
-	if a.lease.GetRole() == "journey-runner" && decodeErr == nil && end == agent.EndDone && !follow.failed && !resultWithheld {
+	if roleName == "journey-runner" && decodeErr == nil && end == agent.EndDone && !follow.failed && !resultWithheld {
 		r.disposeJourneyWorld(ctx, a, result.GetBody())
 	}
 	// The unit has exited and released its scratch. Record the result even
@@ -739,7 +739,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			cause = apitransport.CauseTimeout
 			result.Outcome = string(measures.OutcomeStopped)
 		}
-		if decodeErr == nil {
+		if decodeErr == nil && (a.rebaseTurn == nil || !follow.failed) {
 			switch end {
 			case agent.EndDone, agent.EndFailed, agent.EndLimit, agent.EndTimeout, agent.EndUnavailable:
 				result.UsageFinal = len(usage.Tokens) != 0
@@ -755,7 +755,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 				result.Outcome = string(measures.OutcomeFailed)
 			}
 		}
-		slog.Info("turn ended", "attempt", id, "role", a.lease.GetRole(),
+		slog.Info("turn ended", "attempt", id, "role", roleName,
 			"runtime", timing.runtime, "request_time", timing.requestTime, "limit_reached", limitReached)
 		if a.stopRequested || limitReached {
 			cause = apitransport.CauseTimeout
@@ -765,7 +765,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			result.Outcome = string(measures.OutcomeStopped)
 			result.UsageFinal = false
 		}
-		if !turnRecorded {
+		if recordedTurn < 0 {
 			if err := r.runnerEvent(r.db, a, apitransport.EventTurn, turnEvent{
 				RuntimeMillis: timing.runtime.Milliseconds(), RequestMillis: timing.requestTime.Milliseconds(),
 				LimitReached: limitReached, Cause: cause,
@@ -778,20 +778,26 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		if turn != nil {
 			total = turn.totalUsage(usage)
 		}
-		result.Usage = encodeTokens(total.Tokens)
-		result.UsageSequence = max(a.usageLatest.GetSequence(), a.usageHeld) + 1
-		role, err := r.loadRole(a.lease.GetRole())
-		if err != nil {
-			slog.Warn("could not load the result template", "attempt", id)
-			if cause != "" {
-				err = r.endWithCause(a, result, cause)
-			} else {
-				err = r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
-			}
-		} else if role.Access == agent.ReadOnly {
-			err = r.readTurnEnded(a, result, session, total, cause)
+		var err error
+		if a.rebaseTurn != nil {
+			err = r.rebaseTurnEnded(a, result, session, total)
 		} else {
-			err = r.deliveryTurnEnded(ctx, a, result, session, total, cause)
+			result.Usage = encodeTokens(total.Tokens)
+			result.UsageSequence = max(a.usageLatest.GetSequence(), a.usageHeld) + 1
+			role, loadErr := r.loadRole(roleName)
+			switch {
+			case loadErr != nil:
+				slog.Warn("could not load the result template", "attempt", id)
+				if cause != "" {
+					err = r.endWithCause(a, result, cause)
+				} else {
+					err = r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+				}
+			case role.Access == agent.ReadOnly:
+				err = r.readTurnEnded(a, result, session, total, cause)
+			default:
+				err = r.deliveryTurnEnded(ctx, a, result, session, total, cause)
+			}
 		}
 		if err != nil {
 			return err

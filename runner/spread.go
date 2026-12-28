@@ -17,7 +17,7 @@ import (
 
 const spreadReadTimeout = 2 * time.Minute
 
-func (r *Runner) prepareSpread(ctx context.Context, lease *apiv1.Lease, _ string) prepareOutcome {
+func (r *Runner) prepareSpread(ctx context.Context, lease *apiv1.Lease, _ *attempt) prepareOutcome {
 	read, err := spreadread.Decode(lease.GetSpreadRequest())
 	if err != nil {
 		return prepareOutcome{err: err}

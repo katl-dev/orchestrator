@@ -279,7 +279,7 @@ func TestDiskReconcileHoldsReviewThroughCheckerAndRelease(t *testing.T) {
 
 	checker := testLease("check", lease.GetStartHead())
 	checker.Role, checker.WorkItem = "checker", lease.GetWorkItem()
-	outcome := r.prepareAttempt(ctx, checker, "")
+	outcome := r.prepareAttempt(ctx, checker, nil)
 	if outcome.err != nil {
 		t.Fatal(outcome.err)
 	}
@@ -333,7 +333,7 @@ func TestPrepareReviewReleasesOlderUnusedCheckouts(t *testing.T) {
 	}
 	r.attempts[active.GetAttemptId()] = &attempt{lease: active, phase: started}
 	newLease := testLease("new", latest)
-	outcome := r.prepareAttempt(ctx, newLease, "")
+	outcome := r.prepareAttempt(ctx, newLease, nil)
 	if outcome.err != nil {
 		t.Fatal(outcome.err)
 	}
@@ -342,7 +342,7 @@ func TestPrepareReviewReleasesOlderUnusedCheckouts(t *testing.T) {
 		t.Fatal("preparing another head removed the checkout of a started review")
 	}
 	r.attempts[active.GetAttemptId()].phase = ended
-	if outcome := r.prepareAttempt(ctx, newLease, ""); outcome.err != nil {
+	if outcome := r.prepareAttempt(ctx, newLease, nil); outcome.err != nil {
 		t.Fatal(outcome.err)
 	}
 	assertRemovalAbsent(t, older)
