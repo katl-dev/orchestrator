@@ -197,6 +197,10 @@ type removalIntake struct {
 	creates    int
 }
 
+func (*removalIntake) Workflows(context.Context, int) (filing.IssueWorkflows, error) {
+	return filing.IssueWorkflows{}, nil
+}
+
 func (f *removalIntake) File(_ context.Context, batch filing.Batch) (filing.Result, time.Duration, error) {
 	if len(batch.Drafts) != 1 || batch.Source != 42 || batch.Home != issueNumber ||
 		batch.Drafts[0].Kind != "task" || !batch.Drafts[0].Defect {

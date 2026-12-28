@@ -32,6 +32,10 @@ func (r *reviewBatchRecorder) File(_ context.Context, batch filing.Batch) (filin
 	return filing.Result{State: r.state}, r.after, r.err
 }
 
+func (*reviewBatchRecorder) Workflows(context.Context, int) (filing.IssueWorkflows, error) {
+	return filing.IssueWorkflows{}, nil
+}
+
 func (f *reviewFixture) recordReviewBatches() *reviewBatchRecorder {
 	r := &reviewBatchRecorder{state: filing.Filed}
 	f.reviews.filer = r

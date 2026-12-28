@@ -61,11 +61,7 @@ func authorStop(a controlplane.AttemptRecord) bool {
 }
 
 func validateStop(a controlplane.AttemptRecord) (typedNeed, error) {
-	template, err := roles.Load(a.Role)
-	if err != nil {
-		return typedNeed{}, err
-	}
-	if err := template.ValidateStored(a.Result); err != nil {
+	if _, err := validateStoredResult(a); err != nil {
 		return typedNeed{}, err
 	}
 	var result stoppedResult
