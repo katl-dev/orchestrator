@@ -247,8 +247,8 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, input
 		if err := validateDeliveryLease(lease); err != nil {
 			return prepareOutcome{err: err}
 		}
-	} else if err := r.prepareLaunch(p, p.brief, nil); err != nil {
-		return prepareOutcome{err: err, cause: apitransport.CauseExecution}
+	} else if cause, err := r.prepareLaunch(p, p.brief, nil); err != nil {
+		return prepareOutcome{err: err, cause: cause}
 	}
 	// A parked repair keeps the first turn's log for the existing upload cursor.
 	// For an initial preparation, removing any stale log makes the step repeatable.
@@ -347,8 +347,8 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, input
 			session := agent.Session(lease.GetResumeSession())
 			brief, resume = lease.GetResumeBrief(), &session
 		}
-		if err := r.prepareLaunch(p, brief, resume); err != nil {
-			return prepareOutcome{err: err, cause: apitransport.CauseExecution}
+		if cause, err := r.prepareLaunch(p, brief, resume); err != nil {
+			return prepareOutcome{err: err, cause: cause}
 		}
 	}
 	if err := r.prepareHarnessClosure(ctx, p, timeout); err != nil {
@@ -460,7 +460,8 @@ func (r *Runner) prepareRole(lease *apiv1.Lease) (*prepared, error) {
 	return &prepared{profile: profile, harness: harness, harnessName: profile.Harness, model: model, role: tmpl, launchDir: dir}, nil
 }
 
-func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session) error {
+// prepareLaunch owns the failure cause, which callers pass on when settling a turn.
+func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session) (apitransport.TerminalCause, error) {
 	spec := agent.Spec{
 		Profile:        p.profile,
 		ModelID:        p.model,
@@ -483,13 +484,13 @@ func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session)
 	}
 	launch, err := p.harness.Prepare(spec)
 	if err != nil {
-		return err
+		return apitransport.CauseExecution, err
 	}
 	if len(launch.Argv) == 0 {
-		return errors.New("the adapter returned no command")
+		return apitransport.CauseExecution, errors.New("the adapter returned no command")
 	}
 	p.launch, p.resume = launch, resume
-	return nil
+	return "", nil
 }
 
 func validateDeliveryLease(lease *apiv1.Lease) error {

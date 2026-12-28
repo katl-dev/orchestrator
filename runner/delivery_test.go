@@ -719,18 +719,95 @@ func (h reloadFallbackHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	return h.Harness.Prepare(spec)
 }
 
-// A rejected launch after a reload is execution failure even though there
-// was no answer from the next turn.
-func TestDeliveryClassifiesLaunchFailureAfterShellReload(t *testing.T) {
-	script := environmentStopScript([]string{"bash"}, "no-resume-script", nil)
-	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 1, "exit 2", "")
-	f.round(t)
-	f.round(t)
-	id := f.p.lease.GetAttemptId()
-	result := onlyReport(t, f.p.r).GetResult()
-	evidence, err := f.sys.store.AttemptEvidence(t.Context(), id)
-	if err != nil || evidence.Cause != apitransport.CauseExecution || result.GetOutcome() != "failed" {
-		t.Fatalf("reload launch result = %v, evidence = %+v, %v", result, evidence, err)
+type failLaunchHarness struct {
+	agent.Harness
+	failAt   int
+	prepares int
+	err      error
+}
+
+func (h *failLaunchHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	h.prepares++
+	if h.prepares == h.failAt {
+		return agent.Launch{}, h.err
+	}
+	return h.Harness.Prepare(spec)
+}
+
+// Dropping the launch cause or settling with a blank result loses the
+// execution classification or the usage of the turn that requested another.
+func TestClassifiesLaunchPreparationFailures(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	invalidReview := strings.Replace(reviewerBody("null"), "flake.lock", "missing.go", 1)
+	invalidDelivery := bytes.Replace(workerScript(deliveryBody, passingCheck, true, "repair", 7),
+		[]byte(`"risks":[]`), []byte(`"risks":["Input contains <!--."]`), 1)
+	for _, turn := range []struct {
+		name      string
+		script    []byte
+		readOnly  bool
+		buildStep bool
+		starts    int
+		input     int64
+	}{
+		{name: "initial read-only", readOnly: true},
+		{name: "initial delivery"},
+		{name: "read-only repair", script: withFileRepairSession(resultScript(t, invalidReview)), readOnly: true, starts: 1, input: 13},
+		{name: "delivery repair", script: invalidDelivery, starts: 1, input: 7},
+		{name: "delivery fix", script: workerScript(deliveryBody, failureReport(0, "unit-a"), false, "fix", 7), buildStep: true, starts: 1, input: 7},
+		{name: "delivery reload", script: environmentStopScript([]string{"bash"}, "reload", nil), buildStep: true, starts: 1, input: 7},
+	} {
+		for _, failure := range []struct {
+			name, diagnostic string
+			err              error
+		}{
+			{name: "adapter error", diagnostic: "fixture adapter could not prepare", err: errors.New("fixture adapter could not prepare")},
+			{name: "empty command", diagnostic: "the adapter returned no command"},
+		} {
+			t.Run(turn.name+"/"+failure.name, func(t *testing.T) {
+				fakeHarness := fake.New(bin, turn.script)
+				h := &failLaunchHarness{Harness: fakeHarness, failAt: turn.starts + 1, err: failure.err}
+				var r *Runner
+				var sys *leaseTestSystem
+				if turn.readOnly {
+					sys = startLeaseSystem(t)
+					harness := &readFileHarness{Harness: fakeHarness}
+					h.Harness = harness
+					r = testRunner(t, runnerConfig(t, sys.client, "a-token", h))
+					harness.runner = r
+					sys.wantRole(t, washupWork, "reviewer")
+					if err := r.sync(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					waitForAttempts(t, r)
+				} else {
+					f := startDelivery(t, h, 2, checkEditedFile, "")
+					r, sys = f.p.r, f.sys
+					if turn.buildStep {
+						f.round(t)
+					}
+				}
+				id := onlyReport(t, r).GetAttemptId()
+				uploadOnce(t, r)
+				report := onlyReport(t, r)
+				syncOnce(t, r)
+				result := sys.check(t, id, measures.StateEnded)
+				evidence, err := sys.store.AttemptEvidence(t.Context(), id)
+				if err != nil || evidence.Cause != apitransport.CauseExecution || result.Outcome != measures.OutcomeFailed {
+					t.Fatalf("launch result = %+v, evidence = %+v, error = %v", result, evidence, err)
+				}
+				if starts := r.units.(*processUnits).startCount(unitPrefix + id); starts != turn.starts || h.prepares != h.failAt {
+					t.Fatalf("launches prepared = %d, started = %d, want %d and %d", h.prepares, starts, h.failAt, turn.starts)
+				}
+				if turn.starts == 0 {
+					log, err := sys.store.AttemptLog(t.Context(), id)
+					if err != nil || !strings.Contains(string(log), "prepare failed: "+failure.diagnostic) {
+						t.Fatalf("attempt log = %q, error = %v, want prepare failure with %q", log, err, failure.diagnostic)
+					}
+				} else if input := report.GetResult().GetUsage()["model-a"].GetInput(); input != turn.input {
+					t.Fatalf("first turn input = %d, want %d", input, turn.input)
+				}
+			})
+		}
 	}
 }
 
