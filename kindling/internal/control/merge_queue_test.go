@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -143,7 +144,6 @@ func TestReconcileRequeuesWithoutCurrentMergeGroupFailure(t *testing.T) {
 		otherPR         bool
 		conclusion      string
 	}{
-		{name: "cancelled", conclusion: "cancelled"},
 		{name: "entry predates head", entryBeforeHead: true, conclusion: "failure"},
 		{name: "run predates entry", beforeEntry: true, conclusion: "failure"},
 		{name: "run on another pull request", otherPR: true, conclusion: "failure"},
@@ -177,6 +177,242 @@ func TestReconcileRequeuesWithoutCurrentMergeGroupFailure(t *testing.T) {
 	}
 }
 
+// A continued interruption can reuse the group SHA, but must wait on the
+// same cause after the one free requeue. Before that requeue, seeing the same
+// entry again, even after a restart, spends no additional retry.
+func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
+	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
+	head := f.state().PR.Head.SHA
+	attempts := len(f.ledger())
+	f.edit(func(st *ghState) {
+		interruptedWithSummary(st, "cancelled", dependentSummary)
+	})
+	group := f.state().MergeGroupRuns[0].HeadSHA
+
+	f.must()
+	records := f.document().PullRequests[70].Interruptions
+	if st := f.state(); st.Enqueued != 0 || len(st.Others) != 1 || len(records) != 1 {
+		t.Fatalf("first interruption = %+v, writes = %q", records, st.Writes)
+	}
+	cause := records[0].Cause
+	issue, ok := f.state().find(cause)
+	if !ok || !issue.HasLabel(labelBug) {
+		t.Fatalf("cause issue = %+v, want a bug", issue)
+	}
+	for _, want := range []string{"PR #70", group, "[Checks](https://github.com/o/r/actions/runs/78/job/42) (cancelled)", "Failure annotations could not be read", doneWhenHeading} {
+		if !strings.Contains(issue.Body, want) {
+			t.Errorf("cause issue lacks %q:\n%s", want, issue.Body)
+		}
+	}
+
+	f.reopenStore()
+	f.must()
+	if st := f.state(); st.Enqueued != 1 || !st.Queued || st.MergeGroupReads != 1 || len(st.Others) != 1 ||
+		len(f.document().PullRequests[70].Interruptions) != 1 || st.PR.Head.SHA != head {
+		t.Fatalf("first retry read %d groups and made these writes: %q", st.MergeGroupReads, st.Writes)
+	}
+	f.edit(secondInterruption)
+	f.reopenStore()
+	f.must()
+	records = f.document().PullRequests[70].Interruptions
+	if len(records) != 2 || records[1].Head != head || records[1].Group != group || records[1].Cause != cause ||
+		records[1].Added.Equal(records[0].Added) {
+		t.Fatalf("second interruption = %+v, want a fresh entry for the same head, group and cause", records)
+	}
+	f.edit(func(st *ghState) { st.BehindHeads = map[string]int{group: 1} })
+	f.reopenStore()
+	f.must()
+	if got := f.s.status[7]; got.Action != "wait" || !strings.Contains(got.Reason, fmt.Sprintf("#%d", cause)) {
+		t.Errorf("status = %+v, want wait on cause #%d", got, cause)
+	}
+	if st := f.state(); st.Enqueued != 1 || st.MergeGroupReads != 2 || len(st.Others) != 1 || len(st.Edges[7]) != 0 {
+		t.Fatalf("waiting read %d groups and made these writes: %q", st.MergeGroupReads, st.Writes)
+	}
+	causeWork := observed{issue: issue}
+	f.s.noteLane(&causeWork)
+	if causeWork.openPRs != 0 || f.s.lane[7].inLane {
+		t.Error("the waiting pull request still counts against the merge lane or the open-PR limit")
+	}
+	waiting, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting.asked = true
+	if got := derive(waiting, f.s.config().Limits); got.kind != actImplement {
+		t.Errorf("next step with a maintainer change request = %+v, want an implementer fix", got)
+	}
+
+	f.edit(func(st *ghState) { st.update(cause, func(i *github.Issue) { i.State = "closed" }) })
+	f.must()
+	f.must()
+	f.s.jobs.Wait()
+	if st := f.state(); st.Enqueued != 2 || !st.Queued || st.PR.Head.SHA != head || len(st.Others) != 1 {
+		t.Errorf("settled cause writes = %q, want a single retry of the unchanged head", st.Writes)
+	}
+	if h.calls != 0 || len(f.ledger()) != attempts {
+		t.Errorf("harness calls = %d, ledger = %+v, want no new model attempt", h.calls, f.ledger())
+	}
+}
+
+// A lost response to filing must reuse the exact issue even if it closed.
+// Also reject treating timed_out as a real failure or skipping approval
+// checks for a retry of a change to Kindling.
+func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T) {
+	f := newFixture(t)
+	f.s.config().Merge.Queue = true
+	f.approvedPR(write(t, "kindling/README.md"))
+	f.edit(func(st *ghState) {
+		removedWithMergeGroup(st, "timed_out")
+		st.FailOn, st.Lost = "POST issues", true
+		st.Annotations = map[int64][]string{42: {"The job has exceeded the maximum execution time"}}
+	})
+	if err := f.reconcile(); err == nil {
+		t.Fatal("issue creation response should have been lost")
+	}
+	st := f.state()
+	if len(st.Others) != 1 || len(f.document().PullRequests[70].Interruptions) != 0 {
+		t.Fatalf("lost response writes = %q, want one issue and no record yet", st.Writes)
+	}
+	var cause int
+	for n, issue := range st.Others {
+		cause = n
+		if !strings.Contains(issue.Issue.Body, "exceeded the maximum execution time") {
+			t.Errorf("cause lacks the annotation:\n%s", issue.Issue.Body)
+		}
+	}
+	f.edit(func(st *ghState) { st.update(cause, func(i *github.Issue) { i.State = "closed" }) })
+	f.must()
+	requireNext(t, f, actAskMerge)
+	records := f.document().PullRequests[70].Interruptions
+	if st := f.state(); st.Enqueued != 0 || len(st.Others) != 1 || len(records) != 1 || records[0].Cause != cause {
+		t.Errorf("retry of filing = %+v, writes = %q", records, st.Writes)
+	}
+}
+
+func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
+	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
+	marker, err := encodeMarker(kindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(st *ghState) {
+		interruptedWithSummary(st, "cancelled", dependentSummary)
+		st.Issue.User.Login = "me"
+		st.Issue.Body += "\n\n" + marker
+	})
+	f.must()
+	f.must()
+	records := f.document().PullRequests[70].Interruptions
+	if st := f.state(); st.Enqueued != 1 || len(records) != 1 || records[0].Cause != st.Issue.Number {
+		t.Fatalf("writes = %q, records = %+v, want one retry of the cause's own PR", st.Writes, records)
+	}
+	f.edit(func(st *ghState) {
+		secondInterruption(st)
+		st.MergeGroupRuns[1].Jobs = st.MergeGroupRuns[1].Jobs[:1]
+	})
+	f.must()
+	f.s.jobs.Wait()
+	if st := f.state(); st.Enqueued != 1 || st.Queued || h.calls != 1 {
+		t.Fatalf("repeat writes = %q, harness calls = %d, want one fix", st.Writes, h.calls)
+	}
+	if brief := h.readBrief(t, 1); !strings.Contains(brief, "Interrupted jobs") || !strings.Contains(brief, "Checks") {
+		t.Errorf("brief omits interruption evidence:\n%s", brief)
+	}
+}
+
+func TestReconcileRetriesMergeGroupWorkflowRead(t *testing.T) {
+	f := newFixture(t)
+	f.s.config().Merge.Queue = true
+	f.approvedPR(write(t, "change.md"))
+	f.edit(func(st *ghState) {
+		interruptedWithSummary(st, "cancelled", dependentSummary)
+		st.FailOn = "GET contents/.github/workflows/ci.yml"
+	})
+	if err := f.reconcile(); err == nil {
+		t.Fatal("transient workflow read failure should retry the pass")
+	}
+	f.must()
+	requireNext(t, f, actQueue)
+}
+
+// A failed job is real when safe dependency evidence is missing, including
+// when a job with needs can run an action or call another workflow.
+func TestReconcileFixesUnknownMergeGroupFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name, workflow string
+	}{
+		{"workflow not found", ""},
+		{"invalid workflow", "jobs: ["},
+		{"ambiguous name", dependentSummary + "  other:\n    name: CI\n"},
+		{"expression name", strings.Replace(dependentSummary, "name: CI", "name: ${{ inputs.summary }}", 1)},
+		{"no needs path", strings.Replace(dependentSummary, "needs: [middle]", "needs: []", 1)},
+		{"alias names an unrelated job", `jobs:
+  checks:
+    name: Checks
+  middle:
+    needs: &checks other
+  other: {}
+  result:
+    name: CI
+    needs: *checks
+`},
+		{"uses step", dependentSummary + "    steps:\n      - uses: actions/checkout@v7\n"},
+		{"reusable workflow", dependentSummary + "    uses: ./.github/workflows/other.yml\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, h := mergeGroupFixFixture(t, config.RoleImplementer)
+			f.edit(func(st *ghState) { interruptedWithSummary(st, "cancelled", tt.workflow) })
+			f.must()
+			f.s.jobs.Wait()
+
+			if st := f.state(); st.Enqueued != 0 || len(st.Others) != 0 || h.calls != 1 {
+				t.Fatalf("writes = %q, harness calls = %d, want one fix", st.Writes, h.calls)
+			}
+			brief := h.readBrief(t, 1)
+			for _, want := range []string{"CI: failure", "(cancelled)", "Failure annotations could not be read"} {
+				if !strings.Contains(brief, want) {
+					t.Errorf("brief lacks %q:\n%s", want, brief)
+				}
+			}
+		})
+	}
+}
+
+const dependentSummary = `jobs:
+  checks:
+    name: Checks
+  middle:
+    needs: checks
+  result:
+    name: CI
+    needs: [middle]
+`
+
+func interruptedWithSummary(st *ghState, conclusion, workflow string) {
+	removedWithMergeGroup(st, conclusion)
+	run := &st.MergeGroupRuns[0]
+	const path = ".github/workflows/ci.yml"
+	run.Path = path + "@refs/heads/main"
+	run.Jobs[0].Name = "Checks"
+	run.Jobs[0].URL = "https://github.com/o/r/actions/runs/78/job/42"
+	run.Jobs = append(run.Jobs, github.Job{ID: 43, Name: "CI", Status: "completed", Conclusion: "failure"})
+	if workflow != "" {
+		st.Workflows = map[string]map[string]string{run.HeadSHA: {path: workflow}}
+	}
+}
+
+func secondInterruption(st *ghState) {
+	st.Queued = false
+	run := st.MergeGroupRuns[0]
+	run.ID++
+	run.CreatedAt = st.QueueAdded.Add(time.Minute)
+	run.Jobs = append([]github.Job(nil), run.Jobs...)
+	for i := range run.Jobs {
+		run.Jobs[i].ID += 10
+	}
+	st.MergeGroupRuns = append(st.MergeGroupRuns, run)
+}
+
 // The failing group jobs must reach the right role's brief even when the
 // approved head passed its own CI and is behind the default branch.
 func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
@@ -184,10 +420,13 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			f, h := mergeGroupFixFixture(t, role)
 			f.edit(func(st *ghState) {
-				removedWithMergeGroup(st, "failure")
+				interruptedWithSummary(st, "timed_out", dependentSummary+"  integration:\n    name: Group integration\n")
+				st.MergeGroupRuns[0].Jobs = append(st.MergeGroupRuns[0].Jobs,
+					github.Job{ID: 44, Name: "Group integration", Status: "completed", Conclusion: "failure"})
 				st.Behind = 1
 				st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 0}
 				st.MainLog = "integration mismatch"
+				st.Annotations = map[int64][]string{42: {"the checks reached their time limit"}}
 			})
 
 			f.must()
@@ -203,7 +442,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 				t.Errorf("last attempt = %+v, want done %s fix", a, role)
 			}
 			brief := h.readBrief(t, 1)
-			for _, want := range []string{"Group integration: failure", "integration mismatch", "jobs ran in the merge queue", "pull requests queued ahead of it"} {
+			for _, want := range []string{"Group integration: failure", "CI: failure", "integration mismatch", "jobs ran in the merge queue", "pull requests queued ahead of it", "(timed_out)", "the checks reached their time limit"} {
 				if !strings.Contains(brief, want) {
 					t.Errorf("fix brief lacks %q:\n%s", want, brief)
 				}

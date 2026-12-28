@@ -733,14 +733,31 @@ behind keeps its head and its review. A conflict still goes through the usual
 rebase and review process. The squash commit message follows the repository's
 squash-merge setting.
 
-If GitHub removes a pull request after its current head's merge group fails,
-kindling compares the tested group commit with the default branch. If the
-group is behind, kindling adds the pull request again when it qualifies, at
-most once per default-branch head. If the group is up to date or the run lacks
-a group commit SHA, kindling sends the failing jobs to the implementer, or to
-the fixer for a design issue without outstanding findings. A designer with
-outstanding findings gets both the failed jobs and the findings. After other
-removals, kindling adds the pull request again when it qualifies.
+If GitHub removes a pull request after its current head's merge group has
+failed or interrupted jobs, kindling compares the tested group commit with
+the default branch. If the group is behind, kindling adds the pull request
+again when it qualifies, at most once per default-branch head. Otherwise,
+kindling handles the jobs as follows.
+
+- A cancelled or timed-out job counts as an interruption. A failed job
+  counts as dependent when its workflow at the tested commit shows that
+  its `needs` lead to an interrupted job in the same run, and it uses
+  neither a reusable workflow nor a `uses` step. Kindling matches jobs
+  by a unique literal name, or by job ID when the workflow omits the name.
+  If it cannot establish the dependency, the failure counts as real.
+- When the group has interruptions and no real failure, kindling files
+  or finds an issue for the cause. It records the queue entry and adds
+  the unchanged head again when it qualifies. After a second interruption
+  of that head, `kindling status` names the cause issue and
+  kindling waits for it to close before adding the head again. Kindling
+  sends a repeat interruption of the cause issue's own pull request to
+  its author so the issue can be fixed.
+- A real failure goes to the implementer, or to the fixer for a design
+  issue, with both failed and interrupted jobs in the brief. The brief
+  and the cause issue include failure annotations when the App can read
+  them from GitHub Checks.
+
+After other removals, kindling adds the pull request again when it qualifies.
 
 `self.maintainer_merges` and `kindling/action-needed` also apply to queueing.
 To stop an already queued pull request, remove it in GitHub and label its issue

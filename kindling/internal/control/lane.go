@@ -55,17 +55,17 @@ func (o observed) carriesRebasedReview(head string) bool {
 // laneEntry is o's place in the merge order, false without an open pull request.
 // The lane holds the owned pull requests that are approved, do not conflict
 // and whose CI has not failed, pending included. It leaves out pull requests
-// waiting on their issue's open prerequisites.
+// waiting on their issue's open prerequisites or a merge-group interruption.
 func (o observed) laneEntry() (laneEntry, bool) {
 	if o.pr == nil || o.pr.State != "open" || o.pr.Merged {
 		return laneEntry{}, false
 	}
-	owned := o.owned() && !o.waitsOnBlockers()
+	owned := o.owned() && !o.waitsOnBlockers() && o.waitForInterruption == 0
 	resolvingScope := o.ledger.scopeDiagnosis() != nil && o.ledger.ceilingRemainder() == nil
 	return laneEntry{
 		pr:      o.pr.Number,
 		owned:   owned,
-		inLane:  owned && !resolvingScope && !o.conflict && o.ci != ciFailure && o.approved() && !o.waitsOnBlockers(),
+		inLane:  owned && !resolvingScope && !o.conflict && o.ci != ciFailure && o.approved(),
 		behind:  o.behind,
 		overlap: o.overlap,
 	}, true

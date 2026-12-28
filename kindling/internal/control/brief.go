@@ -206,7 +206,7 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 			b.WriteString("\nThe review's comments on lines of the diff are not shown here. Read them with the tracker's `read_issue` tool, passing `reviews`.\n")
 		}
 	}
-	if len(fix.ci) > 0 || fix.repair != nil {
+	if len(fix.ci) > 0 || len(fix.interrupted) > 0 || fix.repair != nil {
 		b.WriteString("\n## CI failures\n")
 		if fix.group {
 			b.WriteString("\n" + mergeGroupEvidence + "\n")
@@ -214,6 +214,7 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 		for _, job := range fix.ci {
 			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
 		}
+		s.writeInterruptedJobs(ctx, b, fix.interrupted)
 		if r := fix.repair; r != nil {
 			fmt.Fprintf(b, "\nKindling rebased this head onto the default branch and ran the checks. The fixer's repair ended %s: %s. Its edits were discarded and the rebase was pushed as it was.\n", r.Outcome, neutralise(r.Detail))
 		}
@@ -231,6 +232,24 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 		}
 	}
 	return nil
+}
+
+func (s *Kindling) writeInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job) {
+	if len(jobs) == 0 {
+		return
+	}
+	b.WriteString("\n### Interrupted jobs\n")
+	for _, job := range jobs {
+		fmt.Fprintf(b, "\n- [%s](%s) (%s)\n", neutralise(job.Name), job.URL, job.Conclusion)
+		messages, err := s.gh.FailureAnnotations(ctx, job.ID)
+		switch {
+		case err != nil:
+			b.WriteString("  Failure annotations could not be read.\n")
+		case len(messages) > 0:
+			message := neutralise(logTail(strings.Join(messages, "\n")))
+			fmt.Fprintf(b, "\n  ```\n  %s\n  ```\n", strings.ReplaceAll(message, "\n", "\n  "))
+		}
+	}
 }
 
 func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.Builder, o observed) error {

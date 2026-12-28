@@ -30,7 +30,7 @@ func prStage(o observed, act action) string {
 		return "Blocked"
 	case actAskMerge:
 		return "Needs approval"
-	case actMerge, actQueue:
+	case actMerge, actQueue, actRecordInterruption:
 		return "Ready to merge"
 	case actRebase:
 		if o.conflict {

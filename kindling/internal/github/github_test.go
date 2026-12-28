@@ -206,8 +206,8 @@ func TestMergeGroupJobsSelectsNewestRunsForEntry(t *testing.T) {
 			}
 			// Return even the out-of-window run so the client's date check is tested.
 			return jsonResponse(200, `{"workflow_runs":[
-  {"id":43,"workflow_id":8,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","head_sha":"newest-group","created_at":"2026-12-01T11:34:56Z"},
-  {"id":42,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","head_sha":"earlier-group","created_at":"2026-12-01T11:35:10Z"},
+  {"id":43,"workflow_id":8,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","head_sha":"newest-group","path":".github/workflows/docs.yml","created_at":"2026-12-01T11:34:56Z"},
+  {"id":42,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","head_sha":"earlier-group","path":".github/workflows/ci.yml@refs/heads/main","created_at":"2026-12-01T11:35:10Z"},
   {"id":39,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0246ace0","created_at":"2026-12-01T11:34:56Z"},
   {"id":48,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-700-0123abcd","head_sha":"other-pr","created_at":"2026-12-01T11:35:20Z"},
   {"id":41,"workflow_id":6,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T11:34:55Z"},
@@ -225,16 +225,47 @@ func TestMergeGroupJobsSelectsNewestRunsForEntry(t *testing.T) {
 		}
 	})
 
-	jobs, groupSHA, err := c.MergeGroupJobs(context.Background(), "main", 70, since)
+	runs, groupSHA, err := c.MergeGroupJobs(context.Background(), "main", 70, since)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(jobs) != 2 || !slices.ContainsFunc(jobs, func(j Job) bool { return j.Name == "checks" && j.Conclusion == "success" }) ||
-		!slices.ContainsFunc(jobs, func(j Job) bool { return j.Name == "docs" && j.Conclusion == "success" }) {
-		t.Errorf("merge-group jobs = %+v, want successful checks and docs", jobs)
+	if len(runs) != 2 {
+		t.Fatalf("merge-group runs = %+v, want two", runs)
+	}
+	if run := runs[0]; run.ID != 42 || run.HeadSHA != "earlier-group" || run.Path != ".github/workflows/ci.yml" ||
+		len(run.Jobs) != 1 || run.Jobs[0].Name != "checks" || run.Jobs[0].Conclusion != "success" {
+		t.Errorf("first merge-group run = %+v, want checks from its own workflow revision", run)
+	}
+	if run := runs[1]; run.ID != 43 || run.HeadSHA != "newest-group" || run.Path != ".github/workflows/docs.yml" ||
+		len(run.Jobs) != 1 || run.Jobs[0].Name != "docs" || run.Jobs[0].Conclusion != "success" {
+		t.Errorf("second merge-group run = %+v, want docs from its own workflow revision", run)
 	}
 	if groupSHA != "newest-group" {
 		t.Errorf("merge-group head SHA = %q, want newest-group", groupSHA)
+	}
+}
+
+func TestFailureAnnotationsReadsAllFailureMessages(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.RequestURI() {
+		case "/repos/o/r/check-runs/42/annotations?per_page=100":
+			return jsonResponse(200, `[{"annotation_level":"warning","message":"warning"},{"annotation_level":"failure","message":"time limit reached"}]`,
+				http.Header{"Link": {`<https://api.github.com/repos/o/r/check-runs/42/annotations?page=2>; rel="next"`}})
+		case "/repos/o/r/check-runs/42/annotations?page=2":
+			return jsonResponse(200, `[{"annotation_level":"failure","message":"job interrupted"}]`, nil)
+		case "/repos/o/r/check-runs/43/annotations?per_page=100":
+			return jsonResponse(403, `{"message":"Resource not accessible by integration"}`, nil)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			return jsonResponse(404, `{"message":"Not Found"}`, nil)
+		}
+	})
+	messages, err := c.FailureAnnotations(context.Background(), 42)
+	if err != nil || !slices.Equal(messages, []string{"time limit reached", "job interrupted"}) {
+		t.Errorf("annotations = %q, %v", messages, err)
+	}
+	if _, err := c.FailureAnnotations(context.Background(), 43); !IsRefused(err) {
+		t.Errorf("annotation error = %v, want refusal", err)
 	}
 }
 
