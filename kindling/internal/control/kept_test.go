@@ -198,6 +198,41 @@ func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 	}
 }
 
+// Rejects reading the pending push's head from the last ledger row or the
+// last row in the pending span.
+func TestLandedPushUsesLinkedAttempt(t *testing.T) {
+	f := newFixture(t)
+	head := f.approvedPR(write(t, "file.txt"))
+	previous := f.repo.run(f.repo.origin, "rev-parse", head+"^")
+	const linked = 1
+	f.seed(func(d *issueDocument) {
+		d.Ledger.Attempts = []Attempt{
+			implemented(previous, 1),
+			kindlingRow(outcomePushing, withHead(head), withFrom(previous)),
+			failedRow(config.RoleFixer, "repair failed", withHead("failed-fixer-head")),
+		}
+		d.Push = donePush(1, 3, linked)
+		d.Push.Outcome = outcomeRebased
+	})
+	f.repo.fetch()
+	if err := f.s.ws.setKept(context.Background(), 7, head); err != nil {
+		t.Fatal(err)
+	}
+
+	f.must()
+	f.s.jobs.Wait()
+	doc := f.document()
+	if got := doc.Ledger.Attempts[linked].Outcome; got != outcomeRebased {
+		t.Errorf("settled outcome = %s, want %s", got, outcomeRebased)
+	}
+	if got := f.keptCommit(); got != "" {
+		t.Errorf("delivered work is still kept as %s", got)
+	}
+	if doc.Push != nil {
+		t.Error("the settled push is still pending")
+	}
+}
+
 // Rejects dropping the kept work whatever the settlement finds.
 func TestMissedPushKeepsWork(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "kept")

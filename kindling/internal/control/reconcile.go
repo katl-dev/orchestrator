@@ -70,8 +70,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if selected != nil && !selected[n] {
 		return s.reconcileUnselected(ctx, v, doc, membership.refusedHomes[n])
 	}
-	if doc.Push != nil {
-		head := doc.Ledger.Attempts[doc.Push.Attempt].Head
+	if head, pending := doc.pendingHead(); pending {
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
 		if err := s.settlePush(ctx, n, landed); err != nil {
 			return err

@@ -505,10 +505,10 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 		if err != nil {
 			return err
 		}
-		if p := doc.Push; p != nil {
+		if head, pending := doc.pendingHead(); pending {
 			// A rebase or an amendment can land while the ref holds a stopped
 			// author's unfinished work, which only its own commit may clear.
-			if err := s.ws.dropCommit(ctx, n, doc.Ledger.Attempts[p.Attempt].Head); err != nil {
+			if err := s.ws.dropCommit(ctx, n, head); err != nil {
 				return fmt.Errorf("drop delivered work: %w", err)
 			}
 		}
