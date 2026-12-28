@@ -6,22 +6,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const batchPrefix = "batch/"
 
 // Batch is the brief data for one read-only ask attempt.
 type Batch struct {
-	ID      string
-	Kind    string
-	Context string
-	Items   []BatchItem
+	ID       string
+	Kind     string
+	Context  string
+	Items    []BatchItem
+	Deadline time.Time // Latest deadline among the sealed members.
 }
 
 type BatchItem struct {
@@ -134,10 +136,20 @@ func (d *Decisions) stepBatch(ctx context.Context, key controlplane.Key, row con
 		return 0, err
 	}
 	switch batchRow.Phase {
-	case "sealed":
-		return nextPass, d.dispatch(ctx, batchKey, batchRow, &batch)
-	case "dispatched":
-		result, ended, err := d.asker.Result(ctx, batchKey.ID)
+	case "sealed", "dispatched":
+		brief, err := d.batchBrief(ctx, batchKey.ID, batch)
+		if err != nil {
+			return 0, err
+		}
+		if batchRow.Phase == "sealed" {
+			// Send deduplicates by the sealed batch ID if it succeeds before
+			// the dispatch checkpoint can be committed.
+			if err := d.asker.Send(ctx, brief); err != nil {
+				return 0, err
+			}
+			return nextPass, d.write(ctx, batchKey, batchRow, "dispatched", "dispatched", "dispatch", &batch)
+		}
+		result, ended, err := d.asker.Result(ctx, brief)
 		if err != nil {
 			return 0, err
 		}
@@ -153,27 +165,24 @@ func (d *Decisions) stepBatch(ctx context.Context, key controlplane.Key, row con
 	}
 }
 
-func (d *Decisions) dispatch(ctx context.Context, key controlplane.Key, row controlplane.Resource, batch *batchRecord) error {
-	brief := Batch{ID: key.ID, Kind: batch.Kind, Context: batch.Context}
+func (d *Decisions) batchBrief(ctx context.Context, id string, batch batchRecord) (Batch, error) {
+	brief := Batch{ID: id, Kind: batch.Kind, Context: batch.Context}
 	for _, member := range batch.Members {
 		var record decisionRecord
 		memberKey := controlplane.Key{Kind: controlplane.Decision, ID: member.Key}
 		memberRow, err := d.load(ctx, memberKey, &record)
 		if err != nil {
-			return err
+			return Batch{}, err
 		}
 		if memberRow.Revision == 0 {
-			return fmt.Errorf("batch %q member %q is missing", key.ID, member.Key)
+			return Batch{}, fmt.Errorf("batch %q member %q is missing", id, member.Key)
 		}
 		brief.Items = append(brief.Items, BatchItem{Key: member.Key, Position: member.Position, Question: record.Question})
+		if deadline := record.deadline(); deadline.After(brief.Deadline) {
+			brief.Deadline = deadline
+		}
 	}
-
-	// The Asker deduplicates by the sealed batch ID if a send succeeds
-	// before the dispatch checkpoint can be committed.
-	if err := d.asker.Send(ctx, brief); err != nil {
-		return err
-	}
-	return d.write(ctx, key, row, "dispatched", "dispatched", "dispatch", batch)
+	return brief, nil
 }
 
 type batchResult struct {
@@ -181,7 +190,7 @@ type batchResult struct {
 }
 
 type itemAnswer struct {
-	Item   int    `json:"item"`
+	Item   string `json:"item"`
 	Answer string `json:"answer"`
 	Reason string `json:"reason"`
 }
@@ -215,20 +224,19 @@ func usableAnswer(raw []byte, position int, q Question) (itemAnswer, bool) {
 	}
 	var answer itemAnswer
 	matches := 0
+	itemPosition := strconv.Itoa(position)
 	for _, item := range result.Answers {
-		if item.Item == position {
+		if item.Item == itemPosition {
 			answer = item
 			matches++
 		}
 	}
 	allowed := slices.Contains(q.Options, answer.Answer) || (answer.Answer == "maintainer" && q.Escalation != "")
-	return answer, matches == 1 && allowed && validLine(answer.Reason)
+	return answer, matches == 1 && allowed && validLine(answer.Answer) && validLine(answer.Reason)
 }
 
 // validLine enforces the Line field in docs/design/delivery.md#what-a-result-may-cause.
 func validLine(line string) bool {
-	return strings.TrimSpace(line) != "" && utf8.RuneCountInString(line) <= 120 &&
-		strings.IndexFunc(line, func(r rune) bool {
-			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
-		}) < 0
+	_, err := field.NewLine(line, field.LineCap)
+	return err == nil && roles.DecisionLineProblem(line) == ""
 }

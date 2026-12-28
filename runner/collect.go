@@ -175,9 +175,9 @@ func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, sessi
 	return nil
 }
 
-// Triager and Diagnoser are asks, so even their repair turns start fresh.
+// Triager, Diagnoser and Decision are asks, so even their repair turns start fresh.
 func freshReadRepair(role string) bool {
-	return role == "triager" || role == "diagnoser"
+	return role == "triager" || role == "diagnoser" || role == roles.DecisionRole
 }
 
 func (r *Runner) prepareReadRepair(p *prepared, repairBrief string, session *agent.Session) error {

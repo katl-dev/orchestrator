@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/ask"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
@@ -259,6 +260,34 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	return run(ctx, cfg, log, net.Listen)
 }
 
+func newDecisionServices(store *controlplane.Store, cfg Config, cache *github.Cache, log *slog.Logger) (*decisions.Decisions, *budget.Budget, *controlplane.Leases, error) {
+	var holds *decisions.Decisions
+	var budgetConfig budget.Config
+	if cache != nil {
+		service, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
+		if err != nil {
+			log.Error("start decisions service", "error", err)
+		} else {
+			holds = service
+			budgetConfig.Cap = workitem.SpendCap(store, cache)
+		}
+	}
+	pacing, err := budget.New(store, cfg.agents, holds, budgetConfig)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	active := controlplane.NewLeases(store, controlplane.LeaseConfig{
+		ControlPlaneBuild: cfg.Build,
+		WorldHold:         cfg.worldHold,
+		Admit:             pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
+		Rate: pacing.UsageRate,
+	})
+	if holds != nil {
+		holds.SetAsker(ask.New(store, active, pacing))
+	}
+	return holds, pacing, active, nil
+}
+
 func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network, address string) (net.Listener, error)) (err error) {
 	ready := readiness{reason: errors.New("store not checked yet")}
 	var leases atomic.Pointer[controlplane.Leases]
@@ -358,29 +387,12 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 		if store == nil {
 			return
 		}
-		var holds *decisions.Decisions
-		var budgetConfig budget.Config
-		if cache != nil {
-			service, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
-			if err != nil {
-				log.Error("start decisions service", "error", err)
-			} else {
-				holds = service
-				budgetConfig.Cap = workitem.SpendCap(store, cache)
-			}
-		}
-		pacing, err := budget.New(store, cfg.agents, holds, budgetConfig)
+		holds, pacing, active, err := newDecisionServices(store, cfg, cache, log)
 		if err != nil {
 			ready.set(nil, err)
 			controllerDone <- err
 			return
 		}
-		active := controlplane.NewLeases(store, controlplane.LeaseConfig{
-			ControlPlaneBuild: cfg.Build,
-			WorldHold:         cfg.worldHold,
-			Admit:             pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
-			Rate: pacing.UsageRate,
-		})
 		controller, err := controlplane.NewRunnerController(store, active)
 		if err != nil {
 			ready.set(nil, err)

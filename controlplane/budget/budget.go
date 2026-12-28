@@ -167,6 +167,11 @@ func (b *Budget) Admits(grant controlplane.Grant) bool {
 	if b.last.blocked[grant.WorkItem] {
 		return false
 	}
+	for _, issue := range grant.Charged {
+		if b.last.blocked[strconv.Itoa(issue)] {
+			return false
+		}
+	}
 	profileSpent := func(raw string) bool {
 		profile, err := agent.ParseProfile(raw)
 		return err == nil && b.profileState(profile) == spent

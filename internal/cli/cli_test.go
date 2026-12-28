@@ -70,11 +70,11 @@ func (a *fakeAsker) Send(_ context.Context, b decisions.Batch) error {
 	return nil
 }
 
-func (a *fakeAsker) Result(_ context.Context, batch string) (json.RawMessage, bool, error) {
-	if batch == "" || batch != a.sent {
+func (a *fakeAsker) Result(_ context.Context, batch decisions.Batch) (json.RawMessage, bool, error) {
+	if batch.ID == "" || batch.ID != a.sent {
 		return nil, false, errors.New("batch was not sent")
 	}
-	return json.RawMessage(`{"answers":[{"item":1,"answer":"maintainer","reason":"Requires external access."}]}`), true, nil
+	return json.RawMessage(`{"answers":[{"item":"1","answer":"maintainer","reason":"Requires external access."}]}`), true, nil
 }
 
 type fixture struct {

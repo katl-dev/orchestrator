@@ -37,7 +37,7 @@ type LeaseConfig struct {
 	RecordReading func(context.Context, string, time.Time, agent.PlanUsage) error
 }
 
-// Job describes the demand for one WorkItem's next attempt. P0 and Order are
+// Job describes the demand for an attempt. P0 and Order are
 // the Top and Place that WorkOrder gives its item.
 type Job struct {
 	Grant
@@ -46,6 +46,8 @@ type Job struct {
 	// Generation binds a brief assembled from earlier attempts to the next
 	// grant it was prepared for. Zero permits any generation.
 	Generation int64
+	// Expires is the deadline for granting queued demand. Zero has no deadline.
+	Expires time.Time
 
 	// Resume is opaque and can be used only on Holder. Brief remains the
 	// full context for a fresh turn when the session cannot be resumed.
@@ -659,6 +661,11 @@ func (l *Leases) assembleLease(job Job, cfg target.Config, commit string, resume
 }
 
 func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {
+	for key, job := range l.demand {
+		if !job.Expires.IsZero() && !now.Before(job.Expires) {
+			delete(l.demand, key)
+		}
+	}
 	if len(l.demand) == 0 {
 		return nil
 	}

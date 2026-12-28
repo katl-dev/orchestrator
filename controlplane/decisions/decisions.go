@@ -1,6 +1,5 @@
 // Package decisions reconciles Decisions and Approvals on behalf of the
-// controllers that ask for them. A batch row records one ask attempt until
-// the control plane has attempt records (#137).
+// controllers that ask for them.
 package decisions
 
 import (
@@ -36,7 +35,7 @@ type Asker interface {
 	// Send is idempotent per batch ID.
 	Send(ctx context.Context, b Batch) error
 	// Result returns a nil result if the attempt ended without one.
-	Result(ctx context.Context, id string) (result json.RawMessage, ended bool, err error)
+	Result(ctx context.Context, b Batch) (result json.RawMessage, ended bool, err error)
 }
 
 const (
@@ -79,6 +78,13 @@ func New(store *controlplane.Store, gh GitHub, asker Asker, cfg Config) (*Decisi
 		cfg.Now = time.Now
 	}
 	return &Decisions{store: store, gh: gh, asker: asker, cfg: cfg}, nil
+}
+
+// SetAsker wires the attempt dispatcher into this Decisions service.
+func (d *Decisions) SetAsker(asker Asker) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.asker = asker
 }
 
 type Question struct {
@@ -168,15 +174,15 @@ func (q Question) validate() error {
 }
 
 func (d *Decisions) Settle(ctx context.Context, q Question) (outcome Outcome, after time.Duration, err error) {
-	if d.asker == nil {
-		return Outcome{}, 0, errors.New("settling a decision requires an asker")
-	}
 	if err := q.validate(); err != nil {
 		return Outcome{}, 0, err
 	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.asker == nil {
+		return Outcome{}, 0, errors.New("settling a decision requires an asker")
+	}
 	key := controlplane.Key{Kind: controlplane.Decision, ID: fmt.Sprintf("%d/%s/%s", q.Target, q.Rule, q.Cause)}
 	var record decisionRecord
 	row, err := d.load(ctx, key, &record)

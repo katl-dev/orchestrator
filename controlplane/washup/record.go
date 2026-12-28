@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Record holds the window and its sections in the order used by the washup.
@@ -74,7 +75,12 @@ func Build(ctx context.Context, store *controlplane.Store, milestones map[int]gi
 		if !inside(a.Granted) && !inside(a.Ended) {
 			continue
 		}
-		number, err := strconv.Atoi(a.WorkItem)
+		workItem := a.WorkItem
+		if a.Role == roles.DecisionRole && len(a.Charged) != 0 {
+			// Count the lease once. Spend is still apportioned across Charged.
+			workItem = strconv.Itoa(a.Charged[0])
+		}
+		number, err := strconv.Atoi(workItem)
 		if err != nil || number <= 0 {
 			return Record{}, fmt.Errorf("attempt %q has invalid issue WorkItem %q", a.ID, a.WorkItem)
 		}

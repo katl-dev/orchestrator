@@ -891,12 +891,23 @@ func TestPlannerWorkflowLeaseRequests(t *testing.T) {
 
 const validDiagnosisResult = `{"action":"retry","cause":"The input was corrected.","evidence":"The recorded check now passes.","guidance":"Use the corrected input.","blocked_by":null,"draft":null,"mode":null,"mode_reason":null,"affected_attempts":null,"component":null,"fix_link":null,"statement":null}`
 
-// Even a resumable harness gets a fresh diagnosis repair with the original
+// Even a resumable harness gets a fresh ask repair with the original
 // evidence. An answer refused twice must end the grant without a third turn.
 func TestDiagnoserFreshRepair(t *testing.T) {
-	const valid = validDiagnosisResult
-	invalid := strings.Replace(valid, `"The recorded check now passes."`, "null", 1)
 	bin := buildHarnessExecutable(t)
+	t.Run("diagnoser", func(t *testing.T) {
+		invalid := strings.Replace(validDiagnosisResult, `"The recorded check now passes."`, "null", 1)
+		testFreshAskRepair(t, bin, "diagnoser", validDiagnosisResult, invalid, "evidence: must be non-null", measures.StateEnded)
+	})
+	t.Run(roles.DecisionRole, func(t *testing.T) {
+		const valid = `{"answers":[{"item":"1","answer":"continue","reason":"The checks passed."}]}`
+		invalid := strings.Replace(valid, `"The checks passed."`, `" "`, 1)
+		testFreshAskRepair(t, bin, roles.DecisionRole, valid, invalid, "answers[0].reason: must not be blank", measures.StateSettled)
+	})
+}
+
+func testFreshAskRepair(t *testing.T, bin, role, valid, invalid, complaint string, state measures.State) {
+	t.Helper()
 	for _, tc := range []struct {
 		name    string
 		second  string
@@ -920,24 +931,24 @@ func TestDiagnoserFreshRepair(t *testing.T) {
 			}
 			r := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
 			harness.runner = r
-			sys.wantRole(t, washupWork, "diagnoser")
+			sys.wantRole(t, washupWork, role)
 			if err := r.sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			waitForAttempts(t, r)
 			id := onlyReport(t, r).GetAttemptId()
 			if onlyReport(t, r).GetResult() != nil || len(harness.specs) != 2 {
-				t.Fatalf("first invalid diagnosis ended the attempt or prepared %d turns", len(harness.specs))
+				t.Fatalf("first invalid answer ended the attempt or prepared %d turns", len(harness.specs))
 			}
 			repair := harness.specs[1]
 			if !strings.Contains(repair.Brief, "attempt brief") ||
-				!strings.Contains(repair.Brief, "evidence: must be non-null") {
+				!strings.Contains(repair.Brief, complaint) {
 				t.Fatalf("repair lacks original brief or validation complaint: %q", repair.Brief)
 			}
 			for _, spec := range harness.specs {
 				if spec.Resume != nil || spec.Web || spec.Access != agent.ReadOnly ||
 					spec.Dirs[0].Access != agent.ReadOnly || spec.RunnerCommands {
-					t.Fatalf("diagnosis granted unexpected access or session: %+v", spec)
+					t.Fatalf("ask granted unexpected access or session: %+v", spec)
 				}
 			}
 			uploadOnce(t, r)
@@ -945,11 +956,15 @@ func TestDiagnoserFreshRepair(t *testing.T) {
 			if starts := r.units.(*processUnits).startCount(unitPrefix + id); len(harness.specs) != 2 || starts != 2 {
 				t.Fatalf("prepared %d turns and started %d, want two of each", len(harness.specs), starts)
 			}
-			checkStoredReviewResult(t, sys, r, id, tc.second, tc.outcome)
-			record := sys.check(t, id, measures.StateEnded)
+			uploadOnce(t, r)
+			syncOnce(t, r)
+			record := sys.check(t, id, state)
+			if record.Outcome != tc.outcome || string(record.Result) != tc.second {
+				t.Fatalf("stored result = %s %s, want %s %s", record.Outcome, record.Result, tc.outcome, tc.second)
+			}
 			pushes, err := sys.store.Pushes(t.Context(), id)
 			if err != nil || len(pushes) != 0 || record.WritesBranch || record.Session != "" {
-				t.Fatalf("diagnosis acquired a branch write or session: pushes %v, error %v, writes branch %t, session %q",
+				t.Fatalf("ask acquired a branch write or session: pushes %v, error %v, writes branch %t, session %q",
 					pushes, err, record.WritesBranch, record.Session)
 			}
 		})
