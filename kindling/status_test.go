@@ -10,6 +10,46 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
 )
 
+// Reject reordering the path, printing full titles, or printing a table for a
+// cycle.
+func TestPrintCriticalPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path control.CriticalPath
+		want string
+	}{
+		{
+			name: "path",
+			path: control.CriticalPath{Path: []control.IssueState{
+				{Number: 25, Title: "1234567890123456789012345678901234567890extra", Action: "none", Reason: "not worked"},
+				{Number: 12, Title: "Target", Action: "wait", Reason: "blocked by #25"},
+			}},
+			want: "ISSUE  TITLE                                     ACTION  REASON\n" +
+				"#25    123456789012345678901234567890123456789…  none    not worked\n" +
+				"#12    Target                                    wait    blocked by #25\n",
+		},
+		{
+			name: "cycle",
+			path: control.CriticalPath{Cycles: []control.CycleState{
+				{Text: "#3 waits for #5; #5 waits for #3"},
+				{Text: "#7 waits for #7"},
+			}},
+			want: "#12 has no critical path because of a dependency cycle\n" +
+				"#3 waits for #5; #5 waits for #3\n#7 waits for #7\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := printCriticalPath(&out, 12, tc.path); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != tc.want {
+				t.Errorf("output = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Reject mixing slotless jobs into the slot table, omitting free slots or the
 // window review, or substituting role and profile for the API's activity.
 func TestPrintStatus(t *testing.T) {

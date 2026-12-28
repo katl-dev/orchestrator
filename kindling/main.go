@@ -12,6 +12,7 @@
 //	kindling mounts -config kindling.toml  print the host paths a run needs, as systemd unit settings
 //	kindling pin -config kindling.toml  make this binary the one the user service starts and print the path to start it by
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
+//	kindling critical-path <issue> -config kindling.toml  print the longest chain of open work leading to an issue
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 //	kindling reload -config kindling.toml  ask the running kindling to read its configuration file again
 //
@@ -20,6 +21,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -29,6 +31,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,9 +53,18 @@ func main() {
 	fs.String("config", "kindling.toml", "configuration file (uses non-empty KINDLING_CONFIG if -config is omitted)")
 	verbose := fs.Bool("v", false, "run: log every observation, not only what kindling does; status: list every issue, not only the running jobs")
 	fs.BoolVar(verbose, "verbose", false, "same as -v")
-	_ = fs.Parse(os.Args[2:])
+	var issue int
+	var err error
+	if cmd == "critical-path" {
+		issue, err = parseCriticalPathIssue(fs, os.Args[2:])
+	} else {
+		err = fs.Parse(os.Args[2:])
+	}
 
-	configPath, err := resolveConfigPath(fs)
+	var configPath string
+	if err == nil {
+		configPath, err = resolveConfigPath(fs)
+	}
 	if err == nil {
 		switch cmd {
 		case "run":
@@ -65,6 +77,8 @@ func main() {
 			err = pin(configPath)
 		case "status":
 			err = status(configPath, *verbose)
+		case "critical-path":
+			err = criticalPath(configPath, issue)
 		case "resync":
 			err = resync(configPath)
 		case "reload":
@@ -77,6 +91,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kindling:", err)
 		os.Exit(1)
 	}
+}
+
+func parseCriticalPathIssue(fs *flag.FlagSet, args []string) (int, error) {
+	if err := fs.Parse(args); err != nil {
+		return 0, err
+	}
+	number := fs.Arg(0)
+	issue, err := strconv.Atoi(number)
+	if err != nil || issue <= 0 {
+		return 0, fmt.Errorf("critical-path needs a positive issue number")
+	}
+	// Parse stops at the issue number. Reuse this FlagSet so flags on either
+	// side count as explicit when choosing the instance.
+	if err := fs.Parse(fs.Args()[1:]); err != nil {
+		return 0, err
+	}
+	if fs.NArg() != 0 {
+		return 0, fmt.Errorf("critical-path takes exactly one issue number")
+	}
+	return issue, nil
 }
 
 func resolveConfigPath(fs *flag.FlagSet) (string, error) {
@@ -101,6 +135,7 @@ func resolveConfigPath(fs *flag.FlagSet) (string, error) {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: kindling run|check|mounts|pin|status|resync|reload [-v] [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "       kindling critical-path <issue> [-config kindling.toml]")
 	fmt.Fprintln(os.Stderr, "Without -config, use a non-empty KINDLING_CONFIG or default to kindling.toml.")
 	os.Exit(2)
 }
@@ -281,11 +316,7 @@ func client(configPath string) (*http.Client, error) {
 	}, nil
 }
 
-func status(configPath string, verbose bool) error {
-	c, err := client(configPath)
-	if err != nil {
-		return err
-	}
+func awaitStatus(c *http.Client) (control.Status, error) {
 	fetch := func() (control.Status, error) {
 		resp, err := c.Get("http://kindling/status")
 		if err != nil {
@@ -294,11 +325,39 @@ func status(configPath string, verbose bool) error {
 		defer func() { _ = resp.Body.Close() }()
 		return control.DecodeStatus(resp.Body)
 	}
-	st, err := awaitSynced(fetch, os.Stderr, time.Second)
+	return awaitSynced(fetch, os.Stderr, time.Second)
+}
+
+func status(configPath string, verbose bool) error {
+	c, err := client(configPath)
+	if err != nil {
+		return err
+	}
+	st, err := awaitStatus(c)
 	if err != nil {
 		return err
 	}
 	return printStatus(os.Stdout, st, verbose, time.Now())
+}
+
+func criticalPath(configPath string, issue int) error {
+	c, err := client(configPath)
+	if err != nil {
+		return err
+	}
+	if _, err := awaitStatus(c); err != nil {
+		return err
+	}
+	body, err := request(c, http.MethodGet, fmt.Sprintf("critical-path/%d", issue), http.StatusOK)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	var path control.CriticalPath
+	if err := json.NewDecoder(body).Decode(&path); err != nil {
+		return err
+	}
+	return printCriticalPath(os.Stdout, issue, path)
 }
 
 func resync(configPath string) error {
@@ -317,14 +376,28 @@ func post(configPath, action string, want int) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.Post("http://kindling/"+action, "", nil)
+	body, err := request(c, http.MethodPost, action, want)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != want {
-		return fmt.Errorf("%s: %s: %s", action, resp.Status, strings.TrimSpace(string(body)))
-	}
+	_ = body.Close()
 	return nil
+}
+
+// request returns the response body on success. The caller closes it.
+func request(c *http.Client, method, path string, want int) (io.ReadCloser, error) {
+	req, err := http.NewRequest(method, "http://kindling/"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != want {
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("%s: %s: %s", path, resp.Status, strings.TrimSpace(string(body)))
+	}
+	return resp.Body, nil
 }

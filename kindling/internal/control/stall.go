@@ -117,12 +117,25 @@ func (d DeadEndState) Line() string {
 		d.Number, d.Title, d.Reason, issueRefs(d.Holds), d.Action)
 }
 
-// CycleState describes a dependency cycle among selected issues.
+// CycleState describes a dependency cycle.
 type CycleState struct {
 	Members []int  `json:"members"`
 	Text    string `json:"text"`
 
 	key string
+}
+
+func renderCycle(cycle issues.Cycle[int64], nodes map[int64]github.Issue, relation string) CycleState {
+	members := make([]int, 0, len(cycle.Members))
+	for _, id := range cycle.Members {
+		members = append(members, nodes[id].Number)
+	}
+	slices.Sort(members)
+	lines := make([]string, 0, len(cycle.Edges))
+	for _, e := range cycle.Edges {
+		lines = append(lines, fmt.Sprintf("#%d %s #%d", nodes[e[0]].Number, relation, nodes[e[1]].Number))
+	}
+	return CycleState{Members: members, Text: strings.Join(lines, "; ")}
 }
 
 type stallReport struct {
@@ -207,13 +220,9 @@ func (s *Kindling) stallsOf(chosen []github.Issue, local map[int]github.Issue, b
 		return cmp.Compare(a.id, b.id)
 	})
 	for _, cycle := range found.Cycles {
-		lines := make([]string, 0, len(cycle.Edges))
-		for _, e := range cycle.Edges {
-			lines = append(lines, fmt.Sprintf("#%d is blocked by #%d", nodes[e[0]].Number, nodes[e[1]].Number))
-		}
-		r.cycles = append(r.cycles, CycleState{
-			Members: numbers(cycle.Members), Text: strings.Join(lines, "; "), key: fmt.Sprint("cycle:", cycle.Members),
-		})
+		row := renderCycle(cycle, nodes, "is blocked by")
+		row.key = fmt.Sprint("cycle:", cycle.Members)
+		r.cycles = append(r.cycles, row)
 	}
 	slices.SortFunc(r.cycles, func(a, b CycleState) int { return cmp.Compare(a.Members[0], b.Members[0]) })
 	return r

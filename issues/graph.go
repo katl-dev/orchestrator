@@ -85,6 +85,54 @@ type Cycle[K cmp.Ordered] struct {
 	Edges   [][2]K `json:"edges"`   // internal {issue, blocker} pairs, sorted by issue then blocker
 }
 
+// LongestChain returns the longest chain of blockers, first work first and
+// target last. Equally long branches favor the first blocker in the given
+// order. If any cycle is reachable from target, it returns cycles instead.
+func LongestChain[K cmp.Ordered](target K, blockers map[K][]K) ([]K, []Cycle[K]) {
+	reachable := map[K][]K{}
+	var collect func(K)
+	collect = func(n K) {
+		if _, seen := reachable[n]; seen {
+			return
+		}
+		reachable[n] = blockers[n]
+		for _, b := range blockers[n] {
+			collect(b)
+		}
+	}
+	collect(target)
+	if cycles := dependencyCycles(reachable); len(cycles) > 0 {
+		return nil, cycles
+	}
+
+	type step struct {
+		length  int
+		blocker K
+	}
+	best := make(map[K]step, len(reachable))
+	var length func(K) int
+	length = func(n K) int {
+		if found, ok := best[n]; ok {
+			return found.length
+		}
+		longest := step{length: 1}
+		for _, b := range reachable[n] {
+			if candidate := 1 + length(b); candidate > longest.length {
+				longest = step{length: candidate, blocker: b}
+			}
+		}
+		best[n] = longest
+		return longest.length
+	}
+	chain := make([]K, length(target))
+	n := target
+	for i := len(chain) - 1; i >= 0; i-- {
+		chain[i] = n
+		n = best[n].blocker
+	}
+	return chain, nil
+}
+
 // Stalls holds the cycles and dead ends in a dependency graph.
 type Stalls[K cmp.Ordered] struct {
 	Cycles   []Cycle[K]   // sorted by first member

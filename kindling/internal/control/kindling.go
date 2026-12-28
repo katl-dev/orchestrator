@@ -143,6 +143,7 @@ type Kindling struct {
 	stalls        stallReport       // the last complete dependency report
 	loggedStalls  map[string]string // rendered warnings by issue or cycle identity
 	stalledLogged bool
+	waitGraph     *waitGraph // the last complete wait graph, guarded by mu
 
 	resyncMu sync.Mutex // serializes graph reads through publication
 

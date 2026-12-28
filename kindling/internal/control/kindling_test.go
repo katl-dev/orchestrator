@@ -325,7 +325,9 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 		t.Fatal("synced before the first resync chose anything")
 	}
 
-	s.awaitFirstSync([]github.Issue{one, two})
+	s.mu.Lock()
+	s.awaitFirstSyncLocked([]github.Issue{one, two})
+	s.mu.Unlock()
 	s.reconciled(1)
 	if s.snapshot().Synced {
 		t.Fatal("synced with #2 not yet reconciled")
@@ -336,7 +338,9 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 	}
 
 	s = &Kindling{queue: newQueue(nil), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
-	s.awaitFirstSync(nil)
+	s.mu.Lock()
+	s.awaitFirstSyncLocked(nil)
+	s.mu.Unlock()
 	if !s.snapshot().Synced {
 		t.Error("a resync that queued nothing leaves kindling unsynced for ever")
 	}
