@@ -270,6 +270,131 @@ func TestRequirementStaleApplication(t *testing.T) {
 	}
 }
 
+// Reject retrying without the saved options or proceeding with the already
+// approved head while the released requirement stop is still live.
+func TestReleasedRequirementRetries(t *testing.T) {
+	f, _ := requirementFixture(t, nil)
+	head := f.approvedPR(write(t, "split.txt"))
+	f.seedReview(Review{Head: head, Verdict: outcomeApprove, Profile: "two/d/low"})
+	requireNext(t, f, actMerge)
+	recordRequirementStop(f, "")
+	f.replanStep(actEscalate)
+	f.removeLabel(labelActionNeeded)
+	f.edit(func(st *ghState) { st.PR.Labels = nil })
+	f.replanStep(actRelease)
+	released := f.ledger()
+	started := released[len(released)-1].Started
+	next := withStarted(started.Add(time.Second))
+	failed := failedRow(config.RoleImplementer, "harness failed", next)
+	timeout := endedRow(config.RoleImplementer, outcomeTimeout, next)
+	need := splitRequirement(requirementLocal)
+	timeout.Need = &need
+
+	for _, tc := range []struct {
+		name string
+		rows []Attempt
+	}{
+		{"failed", []Attempt{failed}},
+		{"timeout with need", []Attempt{timeout}},
+		{"checks failed", []Attempt{endedRow(config.RoleImplementer, outcomeChecksFailed, next)}},
+		{"operator stop then failure", []Attempt{
+			operatorStoppedRow(config.RoleImplementer, next),
+			failedRow(config.RoleImplementer, "harness failed", withStarted(started.Add(2*time.Second))),
+		}},
+		{"later harness release", harnessReleaseRows(started)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.record(append(released, tc.rows...)...)
+			o, err := f.s.observe(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			act := derive(o, f.s.config().Limits)
+			if act.kind != actImplement || !act.freshAuthor {
+				t.Fatalf("want a fresh implementer after release, got %+v", act)
+			}
+			brief, err := f.s.implementBrief(t.Context(), o, act.fix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			briefHas(t, brief, []string{"Saved requirement stop", splitConflict, splitOptions}, nil)
+		})
+	}
+
+	t.Run("done without changes proceeds to merge", func(t *testing.T) {
+		f.record(append(released, endedRow(config.RoleImplementer, outcomeNoChanges, next))...)
+		requireNext(t, f, actMerge)
+	})
+}
+
+func harnessReleaseRows(after time.Time) []Attempt {
+	failed := after.Add(2 * time.Second)
+	return []Attempt{
+		failedRow(config.RoleImplementer, "harness failed", withStarted(after.Add(time.Second))),
+		failedRow(config.RoleImplementer, "harness failed", withStarted(failed)),
+		kindlingRow(outcomeEscalated, withStarted(after.Add(3*time.Second)), func(a *Attempt) {
+			a.Statement = &Statement{Cause: causeHarness, Raised: failed}
+		}),
+		kindlingRow(outcomeReleased, withStarted(after.Add(4*time.Second))),
+	}
+}
+
+// Reject reviving a settled stop and letting a finished replacement plan
+// consume the implementer's saved stop.
+func TestReleasedRequirementSettles(t *testing.T) {
+	started := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	released := []Attempt{
+		stoppedRow(config.RoleImplementer, splitRequirement(""), withStarted(started)),
+		kindlingRow(outcomeEscalated, withStarted(started.Add(time.Second)), func(a *Attempt) {
+			a.Statement = &Statement{Cause: causeNeed, Raised: started}
+		}),
+		kindlingRow(outcomeReleased, withStarted(started.Add(2*time.Second))),
+	}
+	restated := started.Add(3 * time.Second)
+	next := withStarted(restated)
+	applied := started.Add(4 * time.Second)
+	judged := []Attempt{
+		stoppedRow(config.RoleImplementer, splitRequirement(requirementLocal), next),
+		doneRow(config.RoleRequirementJudge, withStarted(applied), func(a *Attempt) {
+			a.Requirement = &requirementJudgment{Stop: restated, Disposition: requirementDecide, Applied: applied}
+		}),
+	}
+
+	for _, tc := range []struct {
+		name     string
+		stopRole string
+		rows     []Attempt
+		live     bool
+	}{
+		{"implementer delivers", config.RoleImplementer, []Attempt{doneRow(config.RoleImplementer, next)}, false},
+		{"implementer stops", config.RoleImplementer, []Attempt{stoppedRow(config.RoleImplementer, Need{Kind: needDesign}, next)}, false},
+		{"planner stops", config.RoleImplementer, []Attempt{stoppedRow(config.RolePlanner, splitRequirement(requirementLocal), next)}, false},
+		{"planner finds work met", config.RoleImplementer, []Attempt{endedRow(config.RolePlanner, outcomeMet, next)}, false},
+		{"implementer reports unchecked met", config.RoleImplementer, []Attempt{endedRow(config.RoleImplementer, outcomeMetUnchecked, next)}, false},
+		{"implementer finishes without changes", config.RoleImplementer, []Attempt{endedRow(config.RoleImplementer, outcomeNoChanges, next)}, false},
+		{"implementer fails then finishes without changes", config.RoleImplementer, []Attempt{
+			failedRow(config.RoleImplementer, "harness failed", next),
+			endedRow(config.RoleImplementer, outcomeNoChanges, withStarted(applied)),
+		}, false},
+		{"planner finishes its own job", config.RolePlanner, []Attempt{doneRow(config.RolePlanner, next)}, false},
+		{"planner finishes a replacement plan", config.RoleImplementer, []Attempt{doneRow(config.RolePlanner, next)}, true},
+		{"accepted judgment then harness release", config.RoleImplementer, append(judged, harnessReleaseRows(applied)...), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Ledger{Attempts: append(released, tc.rows...)}
+			l.Attempts[0].Role = tc.stopRole
+			stop := l.releasedRequirement()
+			if tc.live {
+				if stop == nil || !stop.Started.Equal(started) {
+					t.Fatalf("want the original saved stop, got %+v", stop)
+				}
+			} else if stop != nil {
+				t.Fatalf("settled stop resurfaced: %+v", stop)
+			}
+		})
+	}
+}
+
 func TestRequirementInterruptedGrantSurvivesRestart(t *testing.T) {
 	f, h := requirementFixture(t, nil)
 	recordRequirementStop(f, requirementLocal)

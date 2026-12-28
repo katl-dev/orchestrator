@@ -1263,8 +1263,10 @@ raises Action needed with the original conflict.
 For this repository's rollout, use #754 as the first requirement stop.
 Once the build with the judge is running and the issue's prerequisites
 permit delivery, remove `kindling/action-needed` from both #754 and #1105.
-Kindling stays idle while either label is present. After release the author
-sees the saved conflict and options. If it still blocks delivery, the author
+Kindling stays idle while either label is present. After release, every
+author attempt sees the saved conflict and options until an author finishes,
+with or without a change, or stops again with a need. A finished plan settles
+only a planner's stop. If the conflict still blocks delivery, the author
 returns a fresh scoped need. The release supplies no choice about admission.
 
 Before a decision merges, you can add `kindling/action-needed` to the issue
