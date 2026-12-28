@@ -23,6 +23,17 @@ func (s *Store) Dependencies(number int) DependencyFact {
 	return s.dependencies[number]
 }
 
+// AdmitIssue commits admission only while Scope's graph generation is current
+// and the issue has no dependency wait. False without error means the step was
+// already recorded or the graph no longer supports admission. A later Scope
+// pass decides again.
+func (s *Store) AdmitIssue(ctx context.Context, number int, generation uint64, change Change) (bool, error) {
+	return s.write(ctx, IssueKey(number), change, func() bool {
+		waiting, _ := s.dependencyWaitLocked(number)
+		return generation == s.dependencyGeneration && !waiting
+	})
+}
+
 // WriteIfDependencyRaise is like Write, with a no-op if the graph is pending
 // or the issue's published raise no longer matches cause at commit.
 func (s *Store) WriteIfDependencyRaise(ctx context.Context, key Key, change Change, number int, cause string) (bool, error) {
