@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -691,6 +692,36 @@ func TestWindowMissingHistory(t *testing.T) {
 	}
 	if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || len(h.specs) != 0 {
 		t.Fatalf("missing history spent a crossing: %+v", p)
+	}
+}
+
+// Reject trusting a shallow mirror with enough visible commits to fill a
+// window, and reporting its refusal without the shared history error.
+func TestWindowShallowHistory(t *testing.T) {
+	ctx := context.Background()
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	for i := range 6 {
+		f.windowStep("a.go", i)
+	}
+	ws := f.s.ws
+	if err := ws.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mirror := ws.mirror()
+	// Four changes and their base are visible at depth five.
+	if _, err := ws.git(ctx, mirror, nil, "fetch", "--depth=5", "origin"); err != nil {
+		t.Fatal(err)
+	}
+	shallow, err := ws.git(ctx, mirror, nil, "rev-parse", "--is-shallow-repository")
+	if err != nil || shallow != "true" {
+		t.Fatalf("shallow mirror setup = %q, %v, want true", shallow, err)
+	}
+	if err := f.s.reconcileSpreadWindow(ctx); !errors.Is(err, gitdiff.ErrIncompleteHistory) {
+		t.Fatalf("reconcileSpreadWindow = %v, want %v", err, gitdiff.ErrIncompleteHistory)
+	}
+	if doc := f.windowDoc(); doc.Cursor != "" || doc.Pending != nil || len(h.specs) != 0 {
+		t.Fatalf("shallow history reserved work: cursor %q, pending %+v, specs %d", doc.Cursor, doc.Pending, len(h.specs))
 	}
 }
 
