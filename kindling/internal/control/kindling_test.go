@@ -313,6 +313,41 @@ func TestStatusMarksStartedWork(t *testing.T) {
 	}
 }
 
+// Reject exposing every observed blocker during a CI wait, and keeping
+// blocker numbers after an issue has left the selection.
+func TestStatusReportsCurrentBlockers(t *testing.T) {
+	s := &Kindling{cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}}
+	blocker := github.Issue{Number: 42, Title: "Blocker"}
+	blocked := observed{issue: openIssue(), blockedBy: []int{blocker.Number}}
+	s.setStatus(blocked, derive(blocked, config.Limits{}))
+	blocked.blockedBy[0] = 50 // The status owns the numbers from the recorded decision.
+	s.setBlocked(github.Issue{Number: 8}, []github.Issue{blocker}, nil, nil)
+
+	ci := observed{issue: github.Issue{Number: 9, State: "open"}, pr: openPR("abc", false), ci: ciPending, blockedBy: []int{blocker.Number}}
+	s.setStatus(ci, derive(ci, config.Limits{}))
+
+	st := s.snapshot()
+	if len(st.Issues) != 3 {
+		t.Fatalf("status has %d issues, want 3", len(st.Issues))
+	}
+	for _, is := range st.Issues {
+		if is.Number == ci.issue.Number {
+			if is.Reason != "CI running on abc" || len(is.BlockedBy) != 0 {
+				t.Errorf("CI wait has reason %q and blockers %v", is.Reason, is.BlockedBy)
+			}
+		} else if !slices.Equal(is.BlockedBy, []int{blocker.Number}) {
+			t.Errorf("#%d blockers = %v, want [%d]", is.Number, is.BlockedBy, blocker.Number)
+		}
+	}
+
+	s.finishUnselected(nil)
+	for _, is := range s.snapshot().Issues {
+		if len(is.BlockedBy) != 0 {
+			t.Errorf("#%d still lists blockers %v after leaving the selection", is.Number, is.BlockedBy)
+		}
+	}
+}
+
 // A restarted kindling is synced only once its first resync is done and every
 // issue that resync queued has been reconciled; a status read before then must
 // not pass for the whole picture.

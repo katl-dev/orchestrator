@@ -264,7 +264,7 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 			return hold
 		}
 		if len(o.blockedBy) > 0 {
-			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+			return awaitBlockers(o)
 		}
 		if o.needsBuild != nil {
 			return awaitBuild(*o.needsBuild)
@@ -326,7 +326,7 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		return act
 	}
 	if ceilingNeedsModel(act) && len(o.blockedBy) > 0 {
-		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		return awaitBlockers(o)
 	}
 	blockedMerge := d != nil && d.Purpose == purposeCeilingDiagnosis && (act.kind == actMerge || act.kind == actQueue || act.kind == actAskMerge)
 	if !ceilingNeedsModel(act) && act.kind != actEscalate && !blockedMerge {
@@ -581,7 +581,7 @@ func remainderAction(o observed, act action, completion *Attempt, limits config.
 		return ceilingHold(o, "The recorded remainder scope changed.")
 	}
 	if len(o.blockedBy) > 0 {
-		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		return awaitBlockers(o)
 	}
 	if o.plan != nil && o.plan.ExcludedOutcome != o.replan.Triage.MovedOutcome {
 		return ceilingHold(o, "The replacement plan does not exclude the moved outcome.")

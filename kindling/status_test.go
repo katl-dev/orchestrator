@@ -118,6 +118,85 @@ func TestPrintStatusStartsWithBuildWarning(t *testing.T) {
 	}
 }
 
+// Reject grouping by reason text, counting duplicate or unstarted waits, and
+// hiding the only mention of an unshared blocker.
+func TestPrintStatusSummarizesSharedBlockers(t *testing.T) {
+	const input = `{"repo":"o/r","slot_rows":[],"issues":[
+		{"number":19,"action":"wait","reason":"blocked by #61","started":true,"blocked_by":[61,61]},
+		{"number":8,"action":"wait","reason":"blocked by #42, #50","started":true,"blocked_by":[42,50]},
+		{"number":3,"action":"wait","reason":"CI running on abc","started":true},
+		{"number":6,"action":"wait","reason":"blocked by #42 (Title), not worked: held","started":true,"pr":31,"spend":2,"blocked_by":[42]},
+		{"number":12,"action":"implement","reason":"resume work","started":true},
+		{"number":4,"action":"wait","reason":"blocked by #42","blocked_by":[42]},
+		{"number":5,"action":"wait","reason":"blocked by #42","started":true,"blocked_by":[42,42]}]}`
+	st, err := control.DecodeStatus(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := printStatus(&out, st, false, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	const want = `o/r: 0 of 0 slots in use
+
+STATE  ISSUE  JOB  ACTIVITY  RUNNING  SPEND  LAST RESULT  LINK
+
+in progress (a pull request or recorded attempts):
+  ISSUE  PR  ACTION     SPEND  REASON
+  #12    -   implement  $0.00  resume work
+  #3     -   wait       $0.00  CI running on abc
+  #8     -   wait       $0.00  blocked by #42, #50
+  #19    -   wait       $0.00  blocked by #61
+
+started issues waiting on a shared blocker:
+  #42 holds up 3: #5, #6 (PR #31), #8
+
+Architectural review: no scout reports yet
+merged since start: none
+`
+	if got := out.String(); got != want {
+		t.Errorf("status:\n%s\nwant:\n%s", got, want)
+	}
+
+	out.Reset()
+	if err := printStatus(&out, st, true, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(withoutColumnPadding(out.String()), "#6 wait $2.00 blocked by #42 (Title), not worked: held\n") {
+		t.Errorf("verbose status lacks the summarized issue's spend and reason:\n%s", &out)
+	}
+}
+
+// Reject assigning an issue to just one shared blocker or printing an empty
+// table after every row has been summarized.
+func TestPrintStatusOmitsTableWhenAllStartedIssuesAreSummarized(t *testing.T) {
+	const input = `{"repo":"o/r","slot_rows":[],"issues":[
+		{"number":8,"action":"wait","reason":"blocked by #50, #42","started":true,"blocked_by":[50,42]},
+		{"number":5,"action":"wait","reason":"blocked by #42, #50","started":true,"blocked_by":[42,50]}]}`
+	st, err := control.DecodeStatus(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := printStatus(&out, st, false, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	const want = `o/r: 0 of 0 slots in use
+
+STATE  ISSUE  JOB  ACTIVITY  RUNNING  SPEND  LAST RESULT  LINK
+
+started issues waiting on a shared blocker:
+  #42 holds up 2: #5, #8
+  #50 holds up 2: #5, #8
+
+Architectural review: no scout reports yet
+merged since start: none
+`
+	if got := out.String(); got != want {
+		t.Errorf("status:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // Reject omitting work waiting on CI, including unstarted work, or sorting by
 // issue number alone. Wait rows go last, including after an unblock action.
 func TestPrintStatusListsStartedWork(t *testing.T) {

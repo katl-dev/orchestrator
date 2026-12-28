@@ -35,6 +35,8 @@ type IssueState struct {
 	Reason  string  `json:"reason"`
 	Spend   float64 `json:"spend"`
 	Epic    int     `json:"epic,omitempty"` // the nearest open epic above the issue
+	// BlockedBy lists the open blockers the current action is waiting on.
+	BlockedBy []int `json:"blocked_by,omitempty"`
 	// Last is the result of the issue's latest ledger entry, LastAt when it began.
 	Last    string    `json:"last,omitempty"`
 	LastAt  time.Time `json:"last_at,omitzero"`
@@ -75,9 +77,13 @@ func (s *Kindling) setStatus(o observed, act action) bool {
 		}
 	}
 	changed := !seen || prev.Action != act.kind.String() || prev.Reason != act.reason
+	var blockedBy []int
+	if act.waitOnBlockers {
+		blockedBy = slices.Clone(o.blockedBy)
+	}
 	s.status[o.issue.Number] = IssueState{
 		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
-		Started: o.pr != nil || len(o.ledger.Attempts) > 0, PR: prNumber(o.pr),
+		Started: o.pr != nil || len(o.ledger.Attempts) > 0, PR: prNumber(o.pr), BlockedBy: blockedBy,
 		architecture: o.architectureStats, Spend: o.ledger.totalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
@@ -493,6 +499,7 @@ func (s *Kindling) snapshot() Status {
 	}
 	for _, is := range s.status {
 		is.Epic = s.epicOf[is.Number]
+		is.BlockedBy = slices.Clone(is.BlockedBy)
 		st.Issues = append(st.Issues, is)
 		st.Architecture.ScoutRuns += is.architecture.ScoutRuns
 		st.Architecture.EmptyScoutRuns += is.architecture.EmptyScoutRuns

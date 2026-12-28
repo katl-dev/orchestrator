@@ -215,13 +215,14 @@ func (k actionKind) String() string {
 }
 
 type action struct {
-	kind          actionKind
-	waitStage     string
-	scout         *scoutInput
-	reason        string
-	followClosure bool
-	fix           *fixInput // actImplement or actFix on an existing PR
-	final         bool      // final triage: existing within the cap, or maintainer
+	kind           actionKind
+	waitStage      string
+	scout          *scoutInput
+	reason         string
+	waitOnBlockers bool
+	followClosure  bool
+	fix            *fixInput // actImplement or actFix on an existing PR
+	final          bool      // final triage: existing within the cap, or maintainer
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated   bool
@@ -389,7 +390,7 @@ func deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actApplyClosure, reason: assessment.Detail}
 	// A merged pull request's issue waits only on a blocker its diagnosis linked.
 	case o.pr != nil && o.pr.Merged && len(o.blockedBy) > 0:
-		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		return awaitBlockers(o)
 	case o.pr != nil && o.pr.Merged && o.needsBuild != nil:
 		return awaitBuild(*o.needsBuild)
 	// A merged pull request is filed after the holds, so a hold on it is recorded and
@@ -427,7 +428,7 @@ func deriveNext(o observed, limits config.Limits) action {
 	case last != nil && last.Role == config.RoleTriager:
 		return triaged(o, limits)
 	case o.waitsOnBlockers():
-		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		return awaitBlockers(o)
 	case o.prerequisiteToLink(limits) != nil:
 		return action{kind: actUnblock, reason: "link named prerequisites"}
 	case o.needsBuild != nil:
@@ -470,6 +471,10 @@ func (o observed) closureRefused() bool {
 func awaitBuild(need rebuildNeed) action {
 	return action{kind: actWait, waitStage: "Waiting for build", reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
 		shortSHA(need.merged), need.blocker, shortSHA(need.built))}
+}
+
+func awaitBlockers(o observed) action {
+	return action{kind: actWait, waitOnBlockers: true, reason: "blocked by " + issueRefs(o.blockedBy)}
 }
 
 // filing decides an issue whose pull request merged: its drafts are filed and
@@ -696,7 +701,7 @@ func step(o observed, limits config.Limits) action {
 	// their links, this gives triage the reason the issue stopped.
 	if len(o.namedOpen) > 0 {
 		if len(o.blockedBy) > 0 {
-			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+			return awaitBlockers(o)
 		}
 		reason := "the maintainer released the hold while " + issueRefs(o.namedOpen) + ", which the stop names, remained open"
 		return escalation(causeStopped, reason, reason)
@@ -704,7 +709,7 @@ func step(o observed, limits config.Limits) action {
 
 	if o.replan != nil {
 		if o.replan.Triage.Action == triageSplit && len(o.blockedBy) > 0 {
-			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+			return awaitBlockers(o)
 		}
 		if !o.planInForce() {
 			return plan(o, limits)
@@ -735,7 +740,7 @@ func step(o observed, limits config.Limits) action {
 			return action{kind: actOpenPR, reason: "branch holds a finished attempt"}
 		}
 		if len(o.blockedBy) > 0 {
-			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+			return awaitBlockers(o)
 		}
 		if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped &&
 			last.Need != nil && last.Need.Kind == needHandover && authored(*last, o.authorRole()) {

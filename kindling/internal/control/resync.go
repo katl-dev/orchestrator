@@ -718,7 +718,7 @@ func (s *Kindling) finishUnselected(selected map[int]bool) {
 	for n, st := range s.status {
 		if !selected[n] && s.running[n] == nil && (st.Action != actNone.String() || st.Reason == reasonActionNeeded) {
 			st.Action, st.Reason, st.Updated = actNone.String(), "no longer open and selected", time.Now()
-			st.Started, st.PR = false, 0
+			st.Started, st.PR, st.BlockedBy = false, 0, nil
 			s.status[n] = st
 		}
 	}
@@ -734,11 +734,15 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	if prev := s.status[i.Number]; prev.Reason != reason {
 		s.log.Debug("blocked", "issue", i.Number, "reason", reason)
 	}
+	blockedBy := make([]int, len(blockers))
+	for j, blocker := range blockers {
+		blockedBy[j] = blocker.Number
+	}
 	s.status[i.Number] = IssueState{
 		Number: i.Number, Title: i.Title, Action: actWait.String(),
 		Started: s.status[i.Number].Started, PR: s.status[i.Number].PR,
-		Reason: reason,
-		Spend:  s.status[i.Number].Spend, Updated: time.Now(),
+		Reason: reason, BlockedBy: blockedBy,
+		Spend: s.status[i.Number].Spend, Updated: time.Now(),
 	}
 	return true
 }
