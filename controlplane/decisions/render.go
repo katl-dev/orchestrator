@@ -133,6 +133,9 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 	case HoldStop:
 		heading, reason, steps = r.Heading, r.Why, r.Steps
 		release = "to resume work after addressing the stop"
+	case HoldReleaseIssue:
+		heading, reason, steps = r.Heading, r.Why, r.Steps
+		release = "to permit one more lookup and, if it finds nothing, one more create"
 	case HoldDependencyCycle:
 		heading = "open dependency cycle"
 		reason = "The issues wait on one another. Only the maintainer can judge which requirements still hold."

@@ -406,6 +406,9 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 		if err := cfg.Release.validate(); err != nil {
 			return err
 		}
+		if cfg.Scope.Milestone == "" {
+			return fmt.Errorf("scope.milestone is required with release configuration")
+		}
 	}
 	if err := cfg.validateLabels(); err != nil {
 		return err

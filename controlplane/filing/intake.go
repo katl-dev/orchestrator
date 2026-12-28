@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -210,6 +211,10 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 	if err != nil {
 		return nil, err
 	}
+	skipRelease, err := release.IssueSkipper(ctx, p.filer.store, app)
+	if err != nil {
+		return nil, err
+	}
 	skip := map[int]bool{p.batch.Source: true, p.batch.Home: true}
 	if strings.EqualFold(parent.Repository, p.filer.store.Identity().Repository) {
 		skip[parent.Number] = true
@@ -224,7 +229,7 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 
 	var corpus []issues.Issue
 	for _, issue := range found {
-		if skip[issue.Number] {
+		if skip[issue.Number] || skipRelease(issue) {
 			continue
 		}
 		facts := labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type)

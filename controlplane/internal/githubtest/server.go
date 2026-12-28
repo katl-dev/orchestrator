@@ -27,14 +27,22 @@ type PostedIssue struct {
 	Number      int
 	Title, Body string
 	Labels      []string
+	Milestone   int
 	Fields      []github.IssueFieldValue `json:"issue_field_values"`
 }
 
 type TestIssue struct {
 	PostedIssue
-	AuthorID          int
-	State, IssueType  string
-	Updated, ClosedAt time.Time
+	AuthorID                      int
+	State, StateReason, IssueType string
+	Updated, ClosedAt             time.Time
+}
+
+type TestMilestone struct {
+	Number int
+	Title  string
+	Due    time.Time `json:"due_on"`
+	Closed bool      `json:"-"`
 }
 
 type TestComment struct {
@@ -55,6 +63,8 @@ type Server struct {
 	Parents            map[int]github.IssueRef
 	Comments           map[int][]TestComment
 	Labels             map[int]string
+	LabelActors        map[int]int
+	Milestones         []TestMilestone
 	Writes             []string
 	Lookups            []time.Time
 	Created            []PostedIssue
@@ -81,7 +91,7 @@ func New(t *testing.T) (*Server, *github.Client) {
 	t.Helper()
 	api := &Server{
 		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
-		Comments: make(map[int][]TestComment), Labels: make(map[int]string),
+		Comments: make(map[int][]TestComment), Labels: make(map[int]string), LabelActors: make(map[int]int),
 		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
 	}
 	server := httptest.NewServer(api)
@@ -121,6 +131,8 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			g.reply(w, []map[string]string{{"name": "area/Core"}})
 		}
+	case "/repos/o/r/milestones":
+		g.milestones(w, r)
 	case "/repos/o/r/issues":
 		if r.Method == http.MethodPost {
 			g.createIssue(w, r)
@@ -171,6 +183,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 					"number": n, "issueFieldValues": map[string]any{"nodes": values},
 					"blockedBy": g.blockerPage(n, ""), "labels": map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
 					"title": issue.Title, "body": issue.Body, "state": issue.State, "author": actor(issue.AuthorID),
+					"stateReason": strings.ToUpper(issue.StateReason), "milestone": g.issueMilestone(issue), "timelineItems": g.timeline(n),
 				}
 				break
 			}
@@ -199,6 +212,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 				nodes = append(nodes, map[string]any{
 					"number": issue.Number, "title": issue.Title, "body": issue.Body,
 					"state": issue.State, "author": actor(issue.AuthorID),
+					"stateReason": strings.ToUpper(issue.StateReason), "milestone": g.issueMilestone(issue),
 					"updatedAt": issue.Updated, "closedAt": issue.ClosedAt,
 					"issueType": map[string]string{"name": issue.IssueType}, "issueFieldValues": map[string]any{"nodes": []any{}},
 				})
@@ -278,6 +292,65 @@ func actor(ID int) map[string]any {
 	return map[string]any{"__typename": kind, "databaseId": ID}
 }
 
+func (g *Server) issueMilestone(issue TestIssue) *TestMilestone {
+	for _, m := range g.Milestones {
+		if m.Number == issue.Milestone {
+			return &m
+		}
+	}
+	return nil
+}
+
+func (g *Server) timeline(n int) map[string]any {
+	var nodes []map[string]any
+	if label := g.Labels[n]; label != "" && g.LabelActors[n] > 0 {
+		nodes = append(nodes, map[string]any{
+			"label": map[string]string{"name": label},
+			"actor": actor(g.LabelActors[n]), "createdAt": time.Unix(1, 0).UTC(),
+		})
+	}
+	return map[string]any{"nodes": nodes, "totalCount": len(nodes)}
+}
+
+func (g *Server) milestones(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		var milestone TestMilestone
+		g.decode(r, &milestone)
+		for _, existing := range g.Milestones {
+			if existing.Title == milestone.Title {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			milestone.Number = max(milestone.Number, existing.Number)
+		}
+		milestone.Number++
+		g.Milestones = append(g.Milestones, milestone)
+		g.wrote("milestone")
+		g.reply(w, milestone)
+		return
+	}
+	if r.Method != http.MethodGet || r.URL.Query().Get("state") != "open" {
+		g.T.Errorf("invalid milestone list request %s %s", r.Method, r.URL)
+	}
+	open := make([]TestMilestone, 0, len(g.Milestones))
+	for _, milestone := range g.Milestones {
+		if !milestone.Closed {
+			open = append(open, milestone)
+		}
+	}
+	if g.PageSize > 0 {
+		start, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		end := min(len(open), start+g.PageSize)
+		if end < len(open) {
+			query := r.URL.Query()
+			query.Set("after", strconv.Itoa(end))
+			w.Header().Set("Link", "<"+g.URL+r.URL.Path+"?"+query.Encode()+">; rel=\"next\"")
+		}
+		open = open[start:end]
+	}
+	g.reply(w, open)
+}
+
 func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 	var issue PostedIssue
 	g.decode(r, &issue)
@@ -287,7 +360,7 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if len(g.IssueOutcomes) != 0 {
 		outcome, g.IssueOutcomes = g.IssueOutcomes[0], g.IssueOutcomes[1:]
 	}
-	if outcome != "missing" {
+	if outcome != "missing" && outcome != "timeout" && outcome != "refused" {
 		g.FieldValues[issue.Number] = map[string]string{"Other": "small"}
 		for _, value := range issue.Fields {
 			if value.FieldID != 8000 {
@@ -302,6 +375,10 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 	switch outcome {
 	case "missing":
 		w.WriteHeader(http.StatusInternalServerError)
+	case "timeout":
+		w.WriteHeader(http.StatusGatewayTimeout)
+	case "refused":
+		w.WriteHeader(http.StatusForbidden)
 	case "closed":
 		g.Issues = append(g.Issues, TestIssue{PostedIssue: issue, AuthorID: AppID, State: "CLOSED"})
 		w.WriteHeader(http.StatusInternalServerError)
@@ -313,23 +390,29 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 
 func (g *Server) lookupIssues(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	since, err := time.Parse(time.RFC3339, query.Get("since"))
-	if err != nil || query.Get("state") != "all" || query.Get("creator") != "seter[bot]" {
+	milestone, _ := strconv.Atoi(query.Get("milestone"))
+	if query.Get("state") != "all" || query.Get("creator") != "seter[bot]" {
 		g.T.Errorf("invalid lookup query %s", r.URL.RawQuery)
 	}
-	g.Lookups = append(g.Lookups, since)
+	if milestone == 0 {
+		since, err := time.Parse(time.RFC3339, query.Get("since"))
+		if err != nil {
+			g.T.Errorf("invalid lookup time %s", r.URL.RawQuery)
+		}
+		g.Lookups = append(g.Lookups, since)
+	}
 	var rows []map[string]any
 	// Include another account's results even when the creator filter was
 	// supplied. The client must enforce the author check itself.
 	ordered := slices.Clone(g.Issues)
 	slices.SortFunc(ordered, func(a, b TestIssue) int { return cmp.Compare(b.Number, a.Number) })
 	for _, issue := range ordered {
-		if g.HideIssueLookup && issue.AuthorID == AppID {
+		if milestone != 0 && issue.Milestone != milestone || g.HideIssueLookup && issue.AuthorID == AppID {
 			continue
 		}
 		rows = append(rows, map[string]any{
 			"number": issue.Number, "body": issue.Body, "state": issue.State,
-			"user": map[string]int{"id": issue.AuthorID},
+			"state_reason": issue.StateReason, "user": map[string]int{"id": issue.AuthorID},
 		})
 	}
 	g.reply(w, rows)
@@ -381,7 +464,11 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		g.wrote(fmt.Sprintf("link-%d-%d", n, blocker))
 		g.reply(w, nil)
 	case "PATCH ":
-		var request struct{ State string }
+		var request struct {
+			State       string
+			StateReason string `json:"state_reason"`
+			DuplicateID int    `json:"duplicate_issue_id"`
+		}
 		g.decode(r, &request)
 		if request.State != "closed" {
 			g.T.Errorf("unexpected issue state %q", request.State)
@@ -389,9 +476,14 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		for i := range g.Issues {
 			if g.Issues[i].Number == n {
 				g.Issues[i].State = "CLOSED"
+				g.Issues[i].StateReason = request.StateReason
 			}
 		}
-		g.wrote(fmt.Sprintf("close-%d", n))
+		if request.StateReason == "duplicate" {
+			g.wrote(fmt.Sprintf("duplicate-%d-of-%d", n, request.DuplicateID-1000))
+		} else {
+			g.wrote(fmt.Sprintf("close-%d", n))
+		}
 		g.reply(w, nil)
 	case "GET ":
 		g.reply(w, map[string]int{"id": 1000 + n})
@@ -456,6 +548,7 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			g.Labels[n] = request.Labels[0]
+			g.LabelActors[n] = AppID
 			g.wrote(fmt.Sprintf("label-%d", n))
 		}
 		var Labels []map[string]string

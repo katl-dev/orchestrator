@@ -282,6 +282,17 @@ func (c *Client) AppAccountID(ctx context.Context) (int64, error) {
 	return id, err
 }
 
+// AppLogin returns the App's bot login, as used in GitHub issue searches.
+func (c *Client) AppLogin(ctx context.Context) (string, error) {
+	_, slug, err := c.appAccount(ctx)
+	if err != nil {
+		return "", err
+	}
+	return appLogin(slug), nil
+}
+
+func appLogin(slug string) string { return slug + "[bot]" }
+
 func (c *Client) appAccount(ctx context.Context) (int64, string, error) {
 	select {
 	case c.accountLookup <- struct{}{}:
@@ -302,7 +313,7 @@ func (c *Client) appAccount(ctx context.Context) (int64, string, error) {
 	// The user lookup is not an App endpoint: it takes the installation token,
 	// which the client's transport attaches.
 	var bot struct{ ID int64 }
-	target := c.baseURL + "/users/" + url.PathEscape(app.Slug+"[bot]")
+	target := c.baseURL + "/users/" + url.PathEscape(appLogin(app.Slug))
 	if err := c.getJSON(ctx, target, &bot); err != nil {
 		return 0, "", err
 	}

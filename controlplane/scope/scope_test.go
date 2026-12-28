@@ -2,6 +2,7 @@ package scope
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -120,8 +123,8 @@ func openStore(t *testing.T) *controlplane.Store {
 func recordedStore(t *testing.T, extra string) *controlplane.Store {
 	t.Helper()
 	store := configuredStore(t, extra)
-	record := controlRecord{Issue: github.KeyedCreate{ObjectID: controlNumber, IntentAt: testNow}}
-	if err := record.save(t.Context(), store, "", "control issue checkpointed"); err != nil {
+	record := control.Record{Issue: github.KeyedCreate{ObjectID: controlNumber, IntentAt: testNow}}
+	if err := record.Save(t.Context(), store, "", "control issue checkpointed"); err != nil {
 		t.Fatal(err)
 	}
 	return store
@@ -487,6 +490,43 @@ func TestScopeDoesNotAdmitTwice(t *testing.T) {
 	}
 	if !slices.Equal(admitter.freshReads, []int{1}) {
 		t.Fatalf("fresh reads = %v, want only #1 once", admitter.freshReads)
+	}
+}
+
+// Reject admitting a release issue with an edited body or a marked App
+// issue with no checkpoint, while still admitting another author's issue.
+func TestScopeSkipsReleaseIssues(t *testing.T) {
+	store := recordedStore(t, "[scope]\nmilestone = \"next-release\"\n")
+	rec := release.Record{Key: "4-0", Milestone: 4, Issue: github.KeyedCreate{ObjectID: 1}}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Write(t.Context(), controlplane.Key{Kind: controlplane.Release, ID: rec.Key}, controlplane.Change{
+		Phase: string(release.Planning), Data: data,
+		Cause: "release issue checkpointed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	milestone := github.Milestone{Number: 4, Title: "next-release"}
+	body := issues.Marker(issues.ToolPrefix, "release-issue", "4-0")
+	admitter := &fakeAdmitter{}
+	r := setupScope(store, &fakeSource{open: []github.Issue{
+		{Number: 1, Milestone: milestone, Author: github.Actor{ID: appID}, Body: "Edited release plan."},
+		{Number: 2, Milestone: milestone, Author: github.Actor{ID: appID}, Body: body},
+		{Number: 3, Milestone: milestone, Author: github.Actor{ID: maintainerID}, Body: body},
+	}}, admitter)
+	pass(t, r)
+	if !slices.Equal(admitter.freshReads, []int{3}) {
+		t.Fatalf("fresh admission reads = %v, want only the maintainer's #3", admitter.freshReads)
+	}
+	for _, n := range []int{1, 2} {
+		if item := workItem(t, store, n); item.Revision != 0 {
+			t.Errorf("Scope made a WorkItem for release issue #%d: %+v", n, item)
+		}
+	}
+	if item := workItem(t, store, 3); item.Phase != "admitted" {
+		t.Errorf("Scope did not admit the maintainer's issue: %+v", item)
 	}
 }
 

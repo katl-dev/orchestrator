@@ -58,7 +58,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 			if rec.Priority != "" {
 				fields = append(fields, rec.priorityValue())
 			}
-			return p.filer.gh.CreateIssue(ctx, rec.Write.Title, rec.Write.Body, rec.Labels, fields)
+			return p.filer.gh.CreateIssue(ctx, rec.Write.Title, rec.Write.Body, 0, rec.Labels, fields)
 		},
 		Save: func(ctx context.Context) error {
 			rec.checkpointStanding()

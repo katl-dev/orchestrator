@@ -60,6 +60,9 @@ type Key struct {
 // ScopeKey identifies the repository-wide admission pass.
 var ScopeKey = Key{Kind: Scope, ID: "scope"}
 
+// ReleaseKey identifies the pass that opens a release. It has no stored row.
+var ReleaseKey = Key{Kind: Release, ID: "open"}
+
 // IssueKey identifies the WorkItem for the given issue number.
 func IssueKey(n int) Key { return Key{Kind: WorkItem, ID: strconv.Itoa(n)} }
 
@@ -941,8 +944,14 @@ func (s *Store) resyncKeys(ctx context.Context, kind Kind) ([]Key, error) {
 		return []Key{ScopeKey}, nil
 	}
 	keys, err := s.keys(ctx, kind)
-	if err != nil || kind != WorkItem {
-		return keys, err
+	if err != nil {
+		return nil, err
+	}
+	if kind == Release {
+		return append(keys, ReleaseKey), nil
+	}
+	if kind != WorkItem {
+		return keys, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT json_extract(a.data, '$.work_item')

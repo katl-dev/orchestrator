@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,14 +23,15 @@ type IssueFieldValue struct {
 // CreateIssue opens an issue and returns its repository issue number.
 // The caller uses the keyed issue lookup to detect a repeat and verifies any
 // supplied field values with a live read after creation.
-func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string, fields []IssueFieldValue) (int64, error) {
+func (c *Client) CreateIssue(ctx context.Context, title, body string, milestone int, labels []string, fields []IssueFieldValue) (int64, error) {
 	var result struct{ Number int64 }
 	request := struct {
-		Title  string            `json:"title"`
-		Body   string            `json:"body"`
-		Labels []string          `json:"labels,omitempty"`
-		Fields []IssueFieldValue `json:"issue_field_values,omitempty"`
-	}{Title: title, Body: body, Labels: labels, Fields: fields}
+		Title     string            `json:"title"`
+		Body      string            `json:"body"`
+		Milestone int               `json:"milestone,omitempty"`
+		Labels    []string          `json:"labels,omitempty"`
+		Fields    []IssueFieldValue `json:"issue_field_values,omitempty"`
+	}{Title: title, Body: body, Milestone: milestone, Labels: labels, Fields: fields}
 	_, err := c.restJSON(ctx, http.MethodPost, c.issuesURL(), request, &result)
 	return result.Number, err
 }
@@ -152,19 +154,26 @@ func (c *Client) AddSubIssue(ctx context.Context, parent IssueRef, child int) er
 // AppIssuesSince lists the App's issues, including closed ones, updated since
 // the given time. The returned snapshots carry the fields used in keyed lookup.
 func (c *Client) AppIssuesSince(ctx context.Context, since time.Time) ([]Issue, error) {
+	return c.appIssues(ctx, url.Values{"since": {since.UTC().Format(time.RFC3339)}})
+}
+
+// AppIssuesInMilestone lists the App's open and closed issues in a milestone.
+func (c *Client) AppIssuesInMilestone(ctx context.Context, milestone int) ([]Issue, error) {
+	return c.appIssues(ctx, url.Values{"milestone": {strconv.Itoa(milestone)}})
+}
+
+func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, error) {
 	id, slug, err := c.appAccount(ctx)
 	if err != nil {
 		return nil, err
 	}
-	query := url.Values{
-		"state":    {"all"},
-		"since":    {since.UTC().Format(time.RFC3339)},
-		"creator":  {slug + "[bot]"},
-		"per_page": {"100"},
-	}
+	query.Set("state", "all")
+	query.Set("creator", appLogin(slug))
+	query.Set("per_page", "100")
 	type issueRow struct {
 		Number      int
 		Body, State string
+		StateReason string `json:"state_reason"`
 		User        struct{ ID int64 }
 		PullRequest json.RawMessage `json:"pull_request"`
 	}
@@ -173,7 +182,7 @@ func (c *Client) AppIssuesSince(ctx context.Context, since time.Time) ([]Issue, 
 		if item.PullRequest == nil && item.User.ID == id {
 			result = append(result, Issue{
 				Number: item.Number, Body: item.Body, State: strings.ToUpper(item.State),
-				Author: Actor{ID: id, Bot: true},
+				StateReason: strings.ToUpper(item.StateReason), Author: Actor{ID: id, Bot: true},
 			})
 		}
 		return true

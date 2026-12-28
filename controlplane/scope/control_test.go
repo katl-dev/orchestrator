@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -50,7 +51,7 @@ func (f *fakeControlGitHub) AppIssuesSince(_ context.Context, since time.Time) (
 	return f.lookup, f.lookupError
 }
 
-func (f *fakeControlGitHub) CreateIssue(_ context.Context, title, body string, _ []string, _ []github.IssueFieldValue) (int64, error) {
+func (f *fakeControlGitHub) CreateIssue(_ context.Context, title, body string, _ int, _ []string, _ []github.IssueFieldValue) (int64, error) {
 	n := controlNumber + len(f.created)
 	issue := markedIssue(n)
 	issue.Title, issue.Body = title, body
@@ -98,9 +99,9 @@ func (f *fakeControlGitHub) CreateComment(_ context.Context, _ int, body string)
 	return id, f.commentError
 }
 
-func scopeRecord(t *testing.T, store *controlplane.Store) controlRecord {
+func scopeRecord(t *testing.T, store *controlplane.Store) control.Record {
 	t.Helper()
-	record, err := readControl(t.Context(), store)
+	record, err := control.Read(t.Context(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
