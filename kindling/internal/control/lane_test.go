@@ -391,7 +391,9 @@ func TestOpenPullRequestCap(t *testing.T) {
 
 // Reject relying only on reconciled pull requests or on first-sync completion
 // for the cap, leaving a disproved count in place, and replacing a known entry
-// with less specific information from the list.
+// with less specific information from the list. Reject keeping a deselected
+// pull request in the cap or merge order, even when a pass is still in flight,
+// and failing to count the pull request again when its issue is reselected.
 func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 	const ordinaryPath = "docs/change.md"
 	setup := func(t *testing.T, path string) *fixture {
@@ -411,6 +413,19 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 	}
 	holdPR := func(st *ghState) {
 		st.OtherPRs[0].Labels = []github.Label{{Name: labelActionNeeded}}
+	}
+	skipPRIssue := func(f *fixture, skip bool) {
+		f.edit(func(st *ghState) {
+			other := st.Others[12]
+			if skip {
+				other.Issue.Labels = append(other.Issue.Labels, github.Label{Name: "kindling/skip"})
+			} else {
+				other.Issue.Labels = slices.DeleteFunc(other.Issue.Labels, func(label github.Label) bool {
+					return label.Name == "kindling/skip"
+				})
+			}
+			st.Others[12] = other
+		})
 	}
 	checkTask := func(t *testing.T, f *fixture, capped bool) {
 		t.Helper()
@@ -507,6 +522,60 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f.s.resync(t.Context())
 		f.must()
 		checkTask(t, f, false)
+	})
+	t.Run("deselection frees capacity until reselection", func(t *testing.T) {
+		f := setup(t, ordinaryPath)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		reconcileNext := func(want int) {
+			t.Helper()
+			got, ok := f.s.queue.get(ctx)
+			if !ok || got != want {
+				t.Fatalf("dequeued issue #%d, want #%d", got, want)
+			}
+			if err := f.reconcileQueued(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.s.resync(ctx)
+		reconcileNext(12)
+		reconcileNext(7)
+		checkTask(t, f, true)
+
+		skipPRIssue(f, true)
+		f.s.resync(ctx)
+		reconcileNext(7)
+		checkTask(t, f, false)
+
+		skipPRIssue(f, false)
+		f.s.resync(ctx)
+		f.must()
+		checkTask(t, f, true)
+	})
+	t.Run("deselection clears the merge order", func(t *testing.T) {
+		f := setup(t, ordinaryPath)
+		f.s.resync(t.Context())
+		older := lanePR(12)
+		newer := lanePR(7, func(o *observed) { o.pr.Number = 83 })
+		f.s.noteLane(&older)
+		f.s.noteLane(&newer)
+		if newer.laneAhead != 82 || newer.openPRs != 1 {
+			t.Fatalf("PR #83 has PR #%d ahead and %d other open PRs, want #82 and 1", newer.laneAhead, newer.openPRs)
+		}
+
+		skipPRIssue(f, true)
+		f.s.resync(t.Context())
+		f.s.noteLane(&newer)
+		if newer.laneAhead != 0 || newer.openPRs != 0 {
+			t.Fatalf("after deselection, PR #83 has laneAhead = %d and openPRs = %d, want both 0", newer.laneAhead, newer.openPRs)
+		}
+		t.Run("pass in flight cannot restore the entry", func(t *testing.T) {
+			f.s.noteLane(&older)
+			f.s.noteLane(&newer)
+			if newer.laneAhead != 0 || newer.openPRs != 0 {
+				t.Fatalf("after the late pass, PR #83 has laneAhead = %d and openPRs = %d, want both 0", newer.laneAhead, newer.openPRs)
+			}
+		})
 	})
 }
 

@@ -425,7 +425,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	if len(unreadableLineage) == 0 {
 		s.recordStalls(report)
 	}
-	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] })
+	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] || !selected[n] })
 	// Count listed pull requests before queuing any issue, so a fresh task
 	// sees the cap even if its pass finishes first. The pull request's pass
 	// corrects the count, and an entry it already recorded takes precedence.

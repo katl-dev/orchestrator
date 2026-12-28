@@ -92,7 +92,7 @@ func (s *Kindling) noteLane(o *observed) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.lane[n]
-	if !open {
+	if !open || (s.selected != nil && !s.selected[n]) {
 		delete(s.lane, n)
 		delete(s.listedPRs, n)
 	} else {
