@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const leaseTestTarget = `[commands]
@@ -64,6 +65,11 @@ func TestWantRefusesInvalidLeaseFiles(t *testing.T) {
 	}
 	if err := leases.Want(job); err == nil {
 		t.Error("accepted lease files one byte over the limit")
+	}
+	job.Files = map[string][]byte{name: nil}
+	job.WholeFiles = []string{"unknown.json"}
+	if err := leases.Want(job); err == nil {
+		t.Error("accepted a whole file that is missing from the lease")
 	}
 	if grants := syncRunner(t, leases, "worker", SyncReport{}).Granted; len(grants) != 0 {
 		t.Fatalf("rejected demand yielded %d grants", len(grants))
@@ -946,5 +952,114 @@ func TestLeaseCheckerWithHeldReview(t *testing.T) {
 				t.Fatalf("granted checker despite busy item: %+v", grants)
 			}
 		})
+	}
+}
+
+// Reject skipping an avoided runner based on free slots, a lost runner, or
+// an alternative unable to meet any of the journey's placement requirements.
+func TestLeaseAvoidRunners(t *testing.T) {
+	for _, tc := range []string{"eligible", "busy", "too-small", "wrong-label", "lost", "absent", "failed-nix", "unreported-total", "environment-held", "no-screening", "also-avoided"} {
+		t.Run(tc, func(t *testing.T) {
+			leases, offset := testLeases(t)
+			report := SyncReport{
+				Labels: []string{"images", "system/other"}, SupportsScreenedWorldCalls: true,
+				FreeSlots: map[string]int{"vm": 2}, TotalSlots: map[string]int{"vm": 2},
+			}
+			avoid := []string{"r1"}
+			switch tc {
+			case "busy":
+				report.FreeSlots = nil
+				report.BuildQueued = true
+			case "too-small":
+				report.FreeSlots, report.TotalSlots = nil, map[string]int{"vm": 1}
+			case "wrong-label":
+				report.Labels = []string{"system/other"}
+			case "failed-nix":
+				report.FreeSlots, report.TotalSlots = nil, nil
+			case "unreported-total":
+				report.TotalSlots = nil
+			case "environment-held":
+				syncRunner(t, leases, "r3", SyncReport{Labels: []string{"system/other"}, EnvironmentError: "default shell failed"})
+			case "no-screening":
+				report.SupportsScreenedWorldCalls = false
+			case "also-avoided":
+				avoid = append(avoid, "r2")
+			}
+			if tc != "absent" {
+				syncRunner(t, leases, "r2", report)
+			}
+			if tc == "lost" {
+				*offset += 24 * time.Hour
+				if _, err := leases.ReconcileRunner(t.Context(), Key{Kind: Runner, ID: "r2"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			wantJob(t, leases, Job{
+				Grant: Grant{WorkItem: "1", Role: "journey-runner"}, JourneySetup: &target.UpSetup{Nodes: 2},
+				Labels: []string{"images"}, Slots: map[string]int{"vm": 2}, Build: true, AvoidRunners: avoid,
+			})
+			avoid[0] = "different-runner"
+			capable := SyncReport{
+				Labels: []string{"images", "system/local"}, SupportsScreenedWorldCalls: true,
+				FreeSlots: map[string]int{"vm": 2}, TotalSlots: map[string]int{"vm": 2},
+			}
+			result := syncRunner(t, leases, "r1", capable)
+			if tc == "eligible" || tc == "busy" {
+				if len(result.Granted) != 0 {
+					t.Fatalf("avoided runner got %+v", result.Granted)
+				}
+				oneGrant(t, syncRunner(t, leases, "r2", capable))
+			} else {
+				oneGrant(t, result)
+			}
+		})
+	}
+}
+
+// Reject retaining the caller's setup, dropping a journey on resync, or
+// replacing its harness label with the new configuration's labels.
+func TestJourneyDemandResolvesAgainstCurrentConfiguration(t *testing.T) {
+	leases, _ := testLeases(t)
+	setup := target.UpSetup{Nodes: 2, Config: "one control plane"}
+	job := Job{Grant: Grant{WorkItem: "1", Role: "journey-runner", Profile: "test/m/default"}}
+	if err := leases.Want(job); err == nil {
+		t.Fatal("accepted a journey without a setup")
+	}
+	job.JourneySetup = &setup
+	wrongRole := job
+	wrongRole.Role = "reviewer"
+	if err := leases.Want(wrongRole); err == nil {
+		t.Fatal("accepted a setup on a reviewer job")
+	}
+	wantJob(t, leases, job)
+	setup.Nodes, setup.Config = 1, "changed"
+	config := leaseTestTarget + `
+[journeys]
+up = ["bring-up"]
+requires = ["images"]
+timeout = "1m"
+`
+	if err := leases.store.RecordTarget([]byte(config), "updated"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		report SyncReport
+	}{
+		{"old labels", SyncReport{Labels: []string{"test"}, SupportsScreenedWorldCalls: true}},
+		{"no harness", SyncReport{Labels: []string{"images"}, SupportsScreenedWorldCalls: true}},
+		{"no screening", SyncReport{Labels: []string{"test", "images"}}},
+	} {
+		if grants := syncRunner(t, leases, tc.name, tc.report).Granted; len(grants) != 0 {
+			t.Fatalf("%s runner got %+v", tc.name, grants)
+		}
+	}
+	grant := oneGrant(t, syncRunner(t, leases, "capable", SyncReport{
+		Labels: []string{"test", "images"}, SupportsScreenedWorldCalls: true,
+	}))
+	if grant.ConfigCommit != "updated" || !slices.Equal(grant.Journeys.Up, []string{"bring-up"}) ||
+		grant.JourneySetup == nil || *grant.JourneySetup != (target.UpSetup{Nodes: 2, Config: "one control plane"}) {
+		t.Fatalf("journey grant = %+v, setup = %+v", grant, grant.JourneySetup)
 	}
 }

@@ -55,3 +55,25 @@ func TestFitLeaseFilesKeepsMaximalCommonTail(t *testing.T) {
 		t.Fatal("two larger tails still fit the budget")
 	}
 }
+
+// Reject trimming structured evidence to fit alongside a log tail, or
+// changing any file when the whole record alone exceeds the budget.
+func TestFitLeaseFilesKeepsWholeRecord(t *testing.T) {
+	const name = "journey-record.json"
+	record := []byte(`[{"number":1,"output":"` + strings.Repeat("x", 64) + `"}]`)
+	log := []byte(strings.Repeat("history\n", 32) + "build end\n")
+	files := map[string][]byte{name: record, "build.log": log}
+	if FitLeaseFiles(files, func(candidate map[string][]byte) bool {
+		return LeaseFilesSize(candidate) < len(record)
+	}, name) || string(files[name]) != string(record) || string(files["build.log"]) != string(log) {
+		t.Fatal("an oversized whole record should leave all files intact")
+	}
+	if !FitLeaseFiles(files, func(candidate map[string][]byte) bool {
+		return LeaseFilesSize(candidate) < 160
+	}, name) {
+		t.Fatal("lease files did not fit")
+	}
+	if string(files[name]) != string(record) || !strings.HasSuffix(string(files["build.log"]), "build end\n") {
+		t.Fatalf("lease kept %q and %q", files[name], files["build.log"])
+	}
+}

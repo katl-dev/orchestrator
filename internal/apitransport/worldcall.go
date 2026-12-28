@@ -19,4 +19,5 @@ type WorldCall struct {
 	TimedOut   bool       `json:"timed_out"`
 	Refusal    string     `json:"refusal,omitempty"`
 	Error      string     `json:"error,omitempty"`
+	Withheld   bool       `json:"withheld,omitempty"`
 }

@@ -166,7 +166,10 @@ func init() {
 				}
 				return nil
 			},
-			resolve: func(*Leases, *Job, target.Config, string, SyncReport) (bool, bool) {
+			resolve: func(_ *Leases, job *Job, cfg target.Config, _ string, _ SyncReport) (bool, bool) {
+				if isJourneyRunner(*job) {
+					job.Labels = append(slices.Clone(job.Labels), cfg.Journeys.Requires...)
+				}
 				return false, false
 			},
 			lease:    roleLease,
@@ -345,6 +348,10 @@ func resolveMechanical(job *Job, cfg target.Config, report SyncReport) bool {
 	return true
 }
 
+func isJourneyRunner(job Job) bool {
+	return job.Kind() == KindRole && job.Role == "journey-runner"
+}
+
 func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume bool) {
 	lease.Inputs = RoleInputs{}
 	lease.Role, lease.Profile, lease.Brief = job.Role, job.Profile, job.Brief
@@ -357,6 +364,7 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 	lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
 	lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 	lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
+	lease.JourneySetup = job.JourneySetup
 	lease.WorldHold = l.cfg.WorldHold
 	// Reply admission can shorten tails on this candidate without
 	// changing the files in queued demand.
@@ -375,6 +383,7 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 		lease.ResultContext = &facts
 	}
 	lease.TrimFileTails = job.TrimFileTails
+	lease.WholeFiles = job.WholeFiles
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 		gate := cfg.Gates[name]
 		if len(gate.Command) != 0 {

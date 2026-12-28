@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -37,8 +38,9 @@ func LeaseFilesSize(files map[string][]byte) int {
 
 // FitLeaseFiles retains the longest common tail within the file cap and, when
 // provided, the caller's size check for the enclosing message. It leaves short
-// files whole and changes the map only if every nonempty file can retain bytes.
-func FitLeaseFiles(files map[string][]byte, fitsMessage func(map[string][]byte) bool) bool {
+// files and any named whole files intact. It changes the map only if every
+// nonempty file can retain bytes.
+func FitLeaseFiles(files map[string][]byte, fitsMessage func(map[string][]byte) bool, whole ...string) bool {
 	fits := func(candidate map[string][]byte) bool {
 		return LeaseFilesSize(candidate) <= MaxLeaseFilesSize && (fitsMessage == nil || fitsMessage(candidate))
 	}
@@ -48,7 +50,10 @@ func FitLeaseFiles(files map[string][]byte, fitsMessage func(map[string][]byte) 
 	tails := make(map[string][]byte, len(files))
 	tooLarge := func(keep int) bool {
 		for name, file := range files {
-			tails[name] = file[max(0, len(file)-keep):]
+			tails[name] = file
+			if !slices.Contains(whole, name) {
+				tails[name] = file[max(0, len(file)-keep):]
+			}
 		}
 		return !fits(tails)
 	}
@@ -57,7 +62,7 @@ func FitLeaseFiles(files map[string][]byte, fitsMessage func(map[string][]byte) 
 	}
 	limit := sort.Search(MaxLeaseFilesSize, tooLarge) - 1
 	for name, file := range files {
-		if len(file) > limit {
+		if len(file) > limit && !slices.Contains(whole, name) {
 			files[name] = bytes.Clone(file[len(file)-limit:])
 		}
 	}

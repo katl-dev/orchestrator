@@ -319,6 +319,8 @@ func TestDefaultBranchTimeoutReportsEnvironmentError(t *testing.T) {
 	}
 }
 
+// Reject advertising any capacity before Nix is ready, or discounting
+// occupied slots from the configured capacity used for journey retries.
 func TestNixConfigurationGatesCapacity(t *testing.T) {
 	for name, config := range map[string]string{
 		"sandbox off":       `{"sandbox":{"value":false},"accept-flake-config":{"value":false},"system":{"value":"x86_64-linux"}}`,
@@ -333,13 +335,20 @@ func TestNixConfigurationGatesCapacity(t *testing.T) {
 			fake.config = config
 			r.nix = fake.run
 			r.checkNix(t.Context())
-			if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 0 || slots["build"] != 0 {
-				t.Fatalf("slots = %v, want none while Nix is misconfigured", slots)
+			req := requestOnce(t, r)
+			if slots := req.GetFreeSlots(); slots["agent"] != 0 || slots["build"] != 0 || len(req.GetTotalSlots()) != 0 {
+				t.Fatalf("free slots = %v, total slots = %v, want no capacity while Nix is misconfigured", slots, req.GetTotalSlots())
 			}
 			fake.config = nixConfigOK
 			r.checkNix(t.Context())
 			if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 || slots["build"] != 1 {
 				t.Fatalf("slots = %v, want one of each once the configuration passes", slots)
+			}
+			r.held["agent"] = 1
+			req = requestOnce(t, r)
+			if req.GetFreeSlots()["agent"] != 0 || req.GetTotalSlots()["agent"] != 1 || req.GetTotalSlots()["build"] != 1 ||
+				!req.GetSupportsScreenedWorldCalls() {
+				t.Fatalf("free slots = %v, total slots = %v, screening = %t", req.GetFreeSlots(), req.GetTotalSlots(), req.GetSupportsScreenedWorldCalls())
 			}
 		})
 	}

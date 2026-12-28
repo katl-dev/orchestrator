@@ -52,13 +52,15 @@ type Job struct {
 	readyAt                     time.Time
 	awaitingRefresh             bool
 
-	Brief  string
-	Labels []string
-	Slots  map[string]int
-	Build  bool
-	P0     bool
-	Order  int64
-	Rounds int
+	Brief        string
+	Labels       []string
+	AvoidRunners []string
+	JourneySetup *target.UpSetup
+	Slots        map[string]int
+	Build        bool
+	P0           bool
+	Order        int64
+	Rounds       int
 
 	// Files are inputs to the first turn. Callers must not change their bytes
 	// after passing the job to Want.
@@ -66,6 +68,8 @@ type Job struct {
 
 	// TrimFileTails allows sync to shorten diagnostic files to fit the reply.
 	TrimFileTails bool
+	// WholeFiles names structured inputs that must remain intact.
+	WholeFiles []string
 
 	// ResultContext is optional and applies only to model jobs.
 	ResultContext *ResultContext
@@ -92,16 +96,18 @@ type ResultContext struct {
 
 // SyncReport holds the runner's available capacity and outstanding attempts.
 type SyncReport struct {
-	Build            string
-	Labels           []string
-	FreeSlots        map[string]int
-	BuildQueued      bool
-	SupportsGateBase bool
-	SupportsSpread   bool
-	Attempts         []AttemptReport
-	WorkItems        []string // Work items the runner holds a directory for.
-	Pushes           []PushReport
-	Readings         []PlanUsageReading
+	Build                      string
+	Labels                     []string
+	FreeSlots                  map[string]int
+	TotalSlots                 map[string]int
+	BuildQueued                bool
+	SupportsGateBase           bool
+	SupportsSpread             bool
+	SupportsScreenedWorldCalls bool
+	Attempts                   []AttemptReport
+	WorkItems                  []string // Work items the runner holds a directory for.
+	Pushes                     []PushReport
+	Readings                   []PlanUsageReading
 	// EnvironmentError is set while the runner's default-branch shell does not realise.
 	EnvironmentError  string
 	RemovalFailures   []RemovalFailure
@@ -199,6 +205,7 @@ type LeaseGrant struct {
 	Files        map[string][]byte
 
 	TrimFileTails bool
+	WholeFiles    []string
 	ResultContext *ResultContext
 }
 
@@ -251,10 +258,18 @@ func (l *Leases) Want(job Job) error {
 	if err != nil || !posted {
 		return err
 	}
+	if isJourneyRunner(job) != (job.JourneySetup != nil) {
+		return errors.New("journey setup is required exactly for a journey-runner job")
+	}
+	if job.JourneySetup != nil {
+		setup := *job.JourneySetup
+		job.JourneySetup = &setup
+	}
 	if job.Rounds < 0 || job.Rounds > math.MaxInt32 {
 		return fmt.Errorf("invalid round limit %d", job.Rounds)
 	}
 	job.Labels = slices.Clone(job.Labels)
+	job.AvoidRunners = slices.Clone(job.AvoidRunners)
 	if job.Profile != "" {
 		profile, err := agent.ParseProfile(job.Profile)
 		if err != nil {
@@ -277,7 +292,13 @@ func (l *Leases) Want(job Job) error {
 	if err := apitransport.ValidateLeaseFiles(job.Files); err != nil {
 		return err
 	}
+	for _, name := range job.WholeFiles {
+		if _, ok := job.Files[name]; !ok {
+			return fmt.Errorf("whole lease file %q is missing from Files", name)
+		}
+	}
 	job.Files = maps.Clone(job.Files)
+	job.WholeFiles = slices.Clone(job.WholeFiles)
 	if job.ResultContext != nil {
 		resultContext := *job.ResultContext
 		resultContext.Elsewhere = slices.Clone(resultContext.Elsewhere)
@@ -352,12 +373,13 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	now := l.cfg.Now()
 	if err := l.register(ctx, runnerRecord{
 		Name: runner, Build: report.Build, Labels: report.Labels,
-		FreeSlots: report.FreeSlots, BuildQueued: report.BuildQueued, LastSync: now.UTC(),
-		EnvironmentError:  report.EnvironmentError,
-		RemovalFailures:   report.RemovalFailures,
-		DiskBytes:         report.DiskBytes,
-		DiskOrphans:       report.DiskOrphans,
-		CredentialMatches: report.CredentialMatches,
+		FreeSlots: report.FreeSlots, TotalSlots: report.TotalSlots, BuildQueued: report.BuildQueued, LastSync: now.UTC(),
+		SupportsScreenedWorldCalls: report.SupportsScreenedWorldCalls,
+		EnvironmentError:           report.EnvironmentError,
+		RemovalFailures:            report.RemovalFailures,
+		DiskBytes:                  report.DiskBytes,
+		DiskOrphans:                report.DiskOrphans,
+		CredentialMatches:          report.CredentialMatches,
 	}); err != nil {
 		return SyncAnswer{}, err
 	}
@@ -635,21 +657,21 @@ func (l *Leases) assembleLease(job Job, cfg target.Config, commit string, resume
 }
 
 func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {
+	if len(l.demand) == 0 {
+		return nil
+	}
 	cfg, commit, configured := l.store.Target()
 	if !configured {
 		return nil
 	}
 	// A default-branch shell that does not realise fails every attempt of its
 	// system the same way, so no work goes to that system until it realises.
-	held, err := l.environmentHeld(ctx, report.Labels)
+	runners, err := l.healthyRunners(ctx)
 	if err != nil {
 		return err
 	}
+	held := environmentHeld(runners, report.Labels)
 	free := maps.Clone(report.FreeSlots)
-	labels := make(map[string]bool, len(report.Labels))
-	for _, label := range report.Labels {
-		labels[label] = true
-	}
 	jobs := slices.SortedFunc(maps.Values(l.demand), func(a, b Job) int {
 		if a.P0 != b.P0 {
 			if a.P0 {
@@ -698,7 +720,10 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		if waiting && runner != job.Holder {
 			continue
 		}
-		if !job.fits(labels, free, report.BuildQueued) {
+		if !job.fits(report.Labels, free, report.BuildQueued, report.SupportsScreenedWorldCalls) {
+			continue
+		}
+		if slices.Contains(job.AvoidRunners, runner) && hasAlternativeRunner(runners, job) {
 			continue
 		}
 		// Sync holds the lease mutex across this read and grant. All dispatches
@@ -762,17 +787,17 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	return nil
 }
 
-func (job Job) fits(labels map[string]bool, free map[string]int, buildQueued bool) bool {
-	if job.Build && buildQueued {
+func (job Job) fits(labels []string, slots map[string]int, buildQueued, screensWorldCalls bool) bool {
+	if job.Build && buildQueued || isJourneyRunner(job) && !screensWorldCalls {
 		return false
 	}
 	for _, label := range job.Labels {
-		if !labels[label] {
+		if !slices.Contains(labels, label) {
 			return false
 		}
 	}
 	for slot, count := range job.Slots {
-		if count > free[slot] {
+		if count > slots[slot] {
 			return false
 		}
 	}

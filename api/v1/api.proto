@@ -118,6 +118,10 @@ message SyncRequest {
   bool supports_gate_base = 16;
   // The runner can read pinned spread measurements from its mirror.
   bool supports_spread = 17;
+  // Configured capacity while able to run jobs, including occupied slots.
+  map<string, int32> total_slots = 18;
+  // The runner screens journey call records for model sign-in before upload.
+  bool supports_screened_world_calls = 19;
 }
 
 message MachineRecord {

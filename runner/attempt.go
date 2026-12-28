@@ -283,6 +283,11 @@ func (r *Runner) saveEndedAttempt(a *attempt, result *apiv1.AttemptResult) error
 }
 
 func (r *Runner) saveEndedReport(a *attempt, result *apiv1.AttemptResult, report apitransport.TerminalReport) error {
+	if a.lease.GetRole() == "journey-runner" && a.reportable() {
+		if err := r.stageWorldCalls(a); err != nil {
+			slog.Warn("stage world call record", "attempt", a.lease.GetAttemptId(), "err", err)
+		}
+	}
 	updated := *a
 	updated.phase, updated.result = ended, result
 	if report.Cause != "" && a.lease.GetKind() == apitransport.KindRole {

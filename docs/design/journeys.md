@@ -119,7 +119,7 @@ The agent's own sandbox has the Agent profile's network ([runner.md](runner.md#w
 1. `real`, and it blocks the change: a fix round on the same work item, with the record and the judge's reason in the brief.
 2. `real`, and it does not block: a follow-up issue holding the recorded calls.
 3. `flake`, on a surprise that blocks: the journey runs once more in a fresh world from the same spec, with the surprise among its things to try. A second surprise at the same step is `real` whatever the judge said. A `flake` on a surprise that does not block files a flake issue and the journey passes on its other outcomes.
-4. `environment`: the journey runs again, on another runner where one has the labels, and the machine's fault is filed as an issue.
+4. `environment`: the journey runs again, preferring another healthy runner with the required labels and enough configured slots, even while those slots are busy. The machine's fault is filed as an issue.
 5. A `real` surprise that a VM test could catch becomes an issue for that VM test, with the recorded calls, written by a later job.
 
 **No replay by the runner.** The runner does not replay recorded calls in a second world. For a stateful journey that cuts power and wipes disks, a replay is a second world whose outcome turns on timing, and comparing its output with the first needs judgement that a mechanical diff does not have. Repeating the step in the kept world, and running the journey again after a judge's `flake` on a blocking surprise, cost one world where it decides something.

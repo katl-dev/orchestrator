@@ -393,15 +393,23 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list held work items: %w", err)
 	}
+	canRun := r.units != nil && r.nixReady && r.cfg.Slots["build"] > 0
 	free := make(map[string]int, len(r.cfg.Slots))
 	for slot, total := range r.cfg.Slots {
 		free[slot] = 0
-		if r.units != nil && r.nixReady && r.cfg.Slots["build"] > 0 {
+		if canRun {
 			free[slot] = total - r.heldSlot(slot)
 		}
 	}
 	req := &apiv1.SyncRequest{
 		Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError(), SupportsGateBase: true, SupportsSpread: true,
+		SupportsScreenedWorldCalls: true,
+	}
+	if canRun {
+		req.TotalSlots = make(map[string]int32, len(r.cfg.Slots))
+		for slot, count := range r.cfg.Slots {
+			req.TotalSlots[slot] = int32(min(count, math.MaxInt32))
+		}
 	}
 	req.RemovalFailures, req.DiskBytes = r.layout.removalStatus()
 	maps.Copy(req.DiskBytes, r.diskBytes)

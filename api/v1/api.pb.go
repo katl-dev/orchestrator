@@ -502,8 +502,12 @@ type SyncRequest struct {
 	SupportsGateBase bool `protobuf:"varint,16,opt,name=supports_gate_base,json=supportsGateBase,proto3" json:"supports_gate_base,omitempty"`
 	// The runner can read pinned spread measurements from its mirror.
 	SupportsSpread bool `protobuf:"varint,17,opt,name=supports_spread,json=supportsSpread,proto3" json:"supports_spread,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Configured capacity while able to run jobs, including occupied slots.
+	TotalSlots map[string]int32 `protobuf:"bytes,18,rep,name=total_slots,json=totalSlots,proto3" json:"total_slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// The runner screens journey call records for model sign-in before upload.
+	SupportsScreenedWorldCalls bool `protobuf:"varint,19,opt,name=supports_screened_world_calls,json=supportsScreenedWorldCalls,proto3" json:"supports_screened_world_calls,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *SyncRequest) Reset() {
@@ -651,6 +655,20 @@ func (x *SyncRequest) GetSupportsGateBase() bool {
 func (x *SyncRequest) GetSupportsSpread() bool {
 	if x != nil {
 		return x.SupportsSpread
+	}
+	return false
+}
+
+func (x *SyncRequest) GetTotalSlots() map[string]int32 {
+	if x != nil {
+		return x.TotalSlots
+	}
+	return nil
+}
+
+func (x *SyncRequest) GetSupportsScreenedWorldCalls() bool {
+	if x != nil {
+		return x.SupportsScreenedWorldCalls
 	}
 	return false
 }
@@ -4742,7 +4760,7 @@ type ResultContext_Finding struct {
 
 func (x *ResultContext_Finding) Reset() {
 	*x = ResultContext_Finding{}
-	mi := &file_api_v1_api_proto_msgTypes[69]
+	mi := &file_api_v1_api_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4754,7 +4772,7 @@ func (x *ResultContext_Finding) String() string {
 func (*ResultContext_Finding) ProtoMessage() {}
 
 func (x *ResultContext_Finding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[69]
+	mi := &file_api_v1_api_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4787,7 +4805,7 @@ type ResultContext_Finding_Site struct {
 
 func (x *ResultContext_Finding_Site) Reset() {
 	*x = ResultContext_Finding_Site{}
-	mi := &file_api_v1_api_proto_msgTypes[70]
+	mi := &file_api_v1_api_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4799,7 +4817,7 @@ func (x *ResultContext_Finding_Site) String() string {
 func (*ResultContext_Finding_Site) ProtoMessage() {}
 
 func (x *ResultContext_Finding_Site) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[70]
+	mi := &file_api_v1_api_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4870,7 +4888,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\fall_comments\x18\x04 \x01(\bR\vallComments\x12\x18\n" +
 	"\areviews\x18\x05 \x01(\bR\areviews\"'\n" +
 	"\x11ReadIssueResponse\x12\x12\n" +
-	"\x04text\x18\x01 \x01(\tR\x04text\"\xba\t\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\"\x8b\v\n" +
 	"\vSyncRequest\x12\x14\n" +
 	"\x05build\x18\x01 \x01(\tR\x05build\x12\x16\n" +
 	"\x06labels\x18\x02 \x03(\tR\x06labels\x12J\n" +
@@ -4894,7 +4912,10 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x0fmachine_records\x18\x0e \x03(\v2\x1e.orchestrator.v1.MachineRecordR\x0emachineRecords\x12P\n" +
 	"\fdisk_orphans\x18\x0f \x03(\v2-.orchestrator.v1.SyncRequest.DiskOrphansEntryR\vdiskOrphans\x12,\n" +
 	"\x12supports_gate_base\x18\x10 \x01(\bR\x10supportsGateBase\x12'\n" +
-	"\x0fsupports_spread\x18\x11 \x01(\bR\x0esupportsSpread\x1a<\n" +
+	"\x0fsupports_spread\x18\x11 \x01(\bR\x0esupportsSpread\x12M\n" +
+	"\vtotal_slots\x18\x12 \x03(\v2,.orchestrator.v1.SyncRequest.TotalSlotsEntryR\n" +
+	"totalSlots\x12A\n" +
+	"\x1dsupports_screened_world_calls\x18\x13 \x01(\bR\x1asupportsScreenedWorldCalls\x1a<\n" +
 	"\x0eFreeSlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a<\n" +
@@ -4906,7 +4927,10 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a>\n" +
 	"\x10DiskOrphansEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"?\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a=\n" +
+	"\x0fTotalSlotsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"?\n" +
 	"\rMachineRecord\x12\x16\n" +
 	"\x06digest\x18\x01 \x01(\tR\x06digest\x12\x16\n" +
 	"\x06record\x18\x02 \x01(\fR\x06record\"Z\n" +
@@ -5343,7 +5367,7 @@ func file_api_v1_api_proto_rawDescGZIP() []byte {
 	return file_api_v1_api_proto_rawDescData
 }
 
-var file_api_v1_api_proto_msgTypes = make([]protoimpl.MessageInfo, 75)
+var file_api_v1_api_proto_msgTypes = make([]protoimpl.MessageInfo, 76)
 var file_api_v1_api_proto_goTypes = []any{
 	(*PingRequest)(nil),                // 0: orchestrator.v1.PingRequest
 	(*PingResponse)(nil),               // 1: orchestrator.v1.PingResponse
@@ -5410,17 +5434,18 @@ var file_api_v1_api_proto_goTypes = []any{
 	nil,                                // 62: orchestrator.v1.SyncRequest.DiskBytesEntry
 	nil,                                // 63: orchestrator.v1.SyncRequest.CredentialMatchesEntry
 	nil,                                // 64: orchestrator.v1.SyncRequest.DiskOrphansEntry
-	nil,                                // 65: orchestrator.v1.AttemptResult.UsageEntry
-	nil,                                // 66: orchestrator.v1.SyncResponse.UsageSequenceEntry
-	nil,                                // 67: orchestrator.v1.Lease.SlotsEntry
-	nil,                                // 68: orchestrator.v1.Lease.FilesEntry
-	(*ResultContext_Finding)(nil),      // 69: orchestrator.v1.ResultContext.Finding
-	(*ResultContext_Finding_Site)(nil), // 70: orchestrator.v1.ResultContext.Finding.Site
-	nil,                                // 71: orchestrator.v1.RoundFiles.FilesEntry
-	nil,                                // 72: orchestrator.v1.TokensByModel.TokensEntry
-	nil,                                // 73: orchestrator.v1.UsageSnapshot.UsageEntry
-	nil,                                // 74: orchestrator.v1.UsageSnapshot.LoadsEntry
-	(*timestamppb.Timestamp)(nil),      // 75: google.protobuf.Timestamp
+	nil,                                // 65: orchestrator.v1.SyncRequest.TotalSlotsEntry
+	nil,                                // 66: orchestrator.v1.AttemptResult.UsageEntry
+	nil,                                // 67: orchestrator.v1.SyncResponse.UsageSequenceEntry
+	nil,                                // 68: orchestrator.v1.Lease.SlotsEntry
+	nil,                                // 69: orchestrator.v1.Lease.FilesEntry
+	(*ResultContext_Finding)(nil),      // 70: orchestrator.v1.ResultContext.Finding
+	(*ResultContext_Finding_Site)(nil), // 71: orchestrator.v1.ResultContext.Finding.Site
+	nil,                                // 72: orchestrator.v1.RoundFiles.FilesEntry
+	nil,                                // 73: orchestrator.v1.TokensByModel.TokensEntry
+	nil,                                // 74: orchestrator.v1.UsageSnapshot.UsageEntry
+	nil,                                // 75: orchestrator.v1.UsageSnapshot.LoadsEntry
+	(*timestamppb.Timestamp)(nil),      // 76: google.protobuf.Timestamp
 }
 var file_api_v1_api_proto_depIdxs = []int32{
 	61, // 0: orchestrator.v1.SyncRequest.free_slots:type_name -> orchestrator.v1.SyncRequest.FreeSlotsEntry
@@ -5432,103 +5457,104 @@ var file_api_v1_api_proto_depIdxs = []int32{
 	63, // 6: orchestrator.v1.SyncRequest.credential_matches:type_name -> orchestrator.v1.SyncRequest.CredentialMatchesEntry
 	9,  // 7: orchestrator.v1.SyncRequest.machine_records:type_name -> orchestrator.v1.MachineRecord
 	64, // 8: orchestrator.v1.SyncRequest.disk_orphans:type_name -> orchestrator.v1.SyncRequest.DiskOrphansEntry
-	75, // 9: orchestrator.v1.PlanUsageReading.observed_at:type_name -> google.protobuf.Timestamp
-	13, // 10: orchestrator.v1.PlanUsageReading.limits:type_name -> orchestrator.v1.PlanUsageLimit
-	75, // 11: orchestrator.v1.PlanUsageLimit.resets_at:type_name -> google.protobuf.Timestamp
-	16, // 12: orchestrator.v1.AttemptReport.result:type_name -> orchestrator.v1.AttemptResult
-	15, // 13: orchestrator.v1.AttemptReport.turns:type_name -> orchestrator.v1.TurnUsage
-	42, // 14: orchestrator.v1.TurnUsage.usage:type_name -> orchestrator.v1.UsageSnapshot
-	65, // 15: orchestrator.v1.AttemptResult.usage:type_name -> orchestrator.v1.AttemptResult.UsageEntry
-	18, // 16: orchestrator.v1.AttemptResult.gate:type_name -> orchestrator.v1.GateResult
-	19, // 17: orchestrator.v1.AttemptResult.rebase:type_name -> orchestrator.v1.RebaseResult
-	17, // 18: orchestrator.v1.AttemptResult.spread:type_name -> orchestrator.v1.SpreadResult
-	20, // 19: orchestrator.v1.RebaseResult.conflicts:type_name -> orchestrator.v1.RebaseConflict
-	25, // 20: orchestrator.v1.SyncResponse.granted:type_name -> orchestrator.v1.Lease
-	33, // 21: orchestrator.v1.SyncResponse.renewed:type_name -> orchestrator.v1.Renewal
-	66, // 22: orchestrator.v1.SyncResponse.usage_sequence:type_name -> orchestrator.v1.SyncResponse.UsageSequenceEntry
-	23, // 23: orchestrator.v1.SyncResponse.pushes_acknowledged:type_name -> orchestrator.v1.PushAck
-	24, // 24: orchestrator.v1.SyncResponse.push_token:type_name -> orchestrator.v1.PushToken
-	32, // 25: orchestrator.v1.SyncResponse.environment:type_name -> orchestrator.v1.Environment
-	67, // 26: orchestrator.v1.Lease.slots:type_name -> orchestrator.v1.Lease.SlotsEntry
-	29, // 27: orchestrator.v1.Lease.prepare:type_name -> orchestrator.v1.Command
-	29, // 28: orchestrator.v1.Lease.refresh:type_name -> orchestrator.v1.Command
-	29, // 29: orchestrator.v1.Lease.fix:type_name -> orchestrator.v1.Command
-	29, // 30: orchestrator.v1.Lease.context:type_name -> orchestrator.v1.Command
-	29, // 31: orchestrator.v1.Lease.focused:type_name -> orchestrator.v1.Command
-	29, // 32: orchestrator.v1.Lease.check:type_name -> orchestrator.v1.Command
-	32, // 33: orchestrator.v1.Lease.environment:type_name -> orchestrator.v1.Environment
-	30, // 34: orchestrator.v1.Lease.gates:type_name -> orchestrator.v1.Gate
-	29, // 35: orchestrator.v1.Lease.journey_build:type_name -> orchestrator.v1.Command
-	29, // 36: orchestrator.v1.Lease.journey_up:type_name -> orchestrator.v1.Command
-	29, // 37: orchestrator.v1.Lease.journey_clean:type_name -> orchestrator.v1.Command
-	68, // 38: orchestrator.v1.Lease.files:type_name -> orchestrator.v1.Lease.FilesEntry
-	27, // 39: orchestrator.v1.Lease.journey_setup:type_name -> orchestrator.v1.JourneySetup
-	30, // 40: orchestrator.v1.Lease.run_gate:type_name -> orchestrator.v1.Gate
-	28, // 41: orchestrator.v1.Lease.result_context:type_name -> orchestrator.v1.ResultContext
-	26, // 42: orchestrator.v1.Lease.rebase_turns:type_name -> orchestrator.v1.RebaseTurn
-	69, // 43: orchestrator.v1.ResultContext.elsewhere:type_name -> orchestrator.v1.ResultContext.Finding
-	29, // 44: orchestrator.v1.Gate.command:type_name -> orchestrator.v1.Command
-	31, // 45: orchestrator.v1.Gate.request:type_name -> orchestrator.v1.GateRequest
-	37, // 46: orchestrator.v1.UploadRequest.events:type_name -> orchestrator.v1.EventBatch
-	39, // 47: orchestrator.v1.UploadRequest.log:type_name -> orchestrator.v1.LogChunk
-	42, // 48: orchestrator.v1.UploadRequest.usage:type_name -> orchestrator.v1.UsageSnapshot
-	35, // 49: orchestrator.v1.UploadRequest.round_files:type_name -> orchestrator.v1.RoundFiles
-	16, // 50: orchestrator.v1.UploadRequest.result:type_name -> orchestrator.v1.AttemptResult
-	36, // 51: orchestrator.v1.UploadRequest.command_result:type_name -> orchestrator.v1.CommandResult
-	40, // 52: orchestrator.v1.UploadRequest.world_call:type_name -> orchestrator.v1.WorldCallChunk
-	71, // 53: orchestrator.v1.RoundFiles.files:type_name -> orchestrator.v1.RoundFiles.FilesEntry
-	38, // 54: orchestrator.v1.EventBatch.events:type_name -> orchestrator.v1.AttemptEvent
-	72, // 55: orchestrator.v1.TokensByModel.tokens:type_name -> orchestrator.v1.TokensByModel.TokensEntry
-	73, // 56: orchestrator.v1.UsageSnapshot.usage:type_name -> orchestrator.v1.UsageSnapshot.UsageEntry
-	74, // 57: orchestrator.v1.UsageSnapshot.loads:type_name -> orchestrator.v1.UsageSnapshot.LoadsEntry
-	49, // 58: orchestrator.v1.ListDecisionsResponse.decisions:type_name -> orchestrator.v1.Decision
-	75, // 59: orchestrator.v1.Decision.deadline:type_name -> google.protobuf.Timestamp
-	53, // 60: orchestrator.v1.ListApprovalsResponse.approvals:type_name -> orchestrator.v1.Approval
-	57, // 61: orchestrator.v1.ListAttemptsResponse.attempts:type_name -> orchestrator.v1.Attempt
-	75, // 62: orchestrator.v1.Attempt.granted:type_name -> google.protobuf.Timestamp
-	75, // 63: orchestrator.v1.Attempt.ended:type_name -> google.protobuf.Timestamp
-	60, // 64: orchestrator.v1.ListEventsResponse.events:type_name -> orchestrator.v1.Event
-	75, // 65: orchestrator.v1.Event.recorded_at:type_name -> google.protobuf.Timestamp
-	21, // 66: orchestrator.v1.AttemptResult.UsageEntry.value:type_name -> orchestrator.v1.Tokens
-	70, // 67: orchestrator.v1.ResultContext.Finding.sites:type_name -> orchestrator.v1.ResultContext.Finding.Site
-	21, // 68: orchestrator.v1.TokensByModel.TokensEntry.value:type_name -> orchestrator.v1.Tokens
-	21, // 69: orchestrator.v1.UsageSnapshot.UsageEntry.value:type_name -> orchestrator.v1.Tokens
-	41, // 70: orchestrator.v1.UsageSnapshot.LoadsEntry.value:type_name -> orchestrator.v1.TokensByModel
-	0,  // 71: orchestrator.v1.API.Ping:input_type -> orchestrator.v1.PingRequest
-	8,  // 72: orchestrator.v1.API.Sync:input_type -> orchestrator.v1.SyncRequest
-	34, // 73: orchestrator.v1.API.Upload:input_type -> orchestrator.v1.UploadRequest
-	2,  // 74: orchestrator.v1.API.ReadDiff:input_type -> orchestrator.v1.ReadDiffRequest
-	4,  // 75: orchestrator.v1.API.SearchIssues:input_type -> orchestrator.v1.SearchIssuesRequest
-	6,  // 76: orchestrator.v1.API.ReadIssue:input_type -> orchestrator.v1.ReadIssueRequest
-	44, // 77: orchestrator.v1.API.ListDecisions:input_type -> orchestrator.v1.ListDecisionsRequest
-	46, // 78: orchestrator.v1.API.GetDecision:input_type -> orchestrator.v1.GetDecisionRequest
-	47, // 79: orchestrator.v1.API.AnswerDecision:input_type -> orchestrator.v1.AnswerDecisionRequest
-	48, // 80: orchestrator.v1.API.RecordChoice:input_type -> orchestrator.v1.RecordChoiceRequest
-	50, // 81: orchestrator.v1.API.ListApprovals:input_type -> orchestrator.v1.ListApprovalsRequest
-	52, // 82: orchestrator.v1.API.GetApproval:input_type -> orchestrator.v1.GetApprovalRequest
-	54, // 83: orchestrator.v1.API.ListAttempts:input_type -> orchestrator.v1.ListAttemptsRequest
-	56, // 84: orchestrator.v1.API.GetAttempt:input_type -> orchestrator.v1.GetAttemptRequest
-	58, // 85: orchestrator.v1.API.ListEvents:input_type -> orchestrator.v1.ListEventsRequest
-	1,  // 86: orchestrator.v1.API.Ping:output_type -> orchestrator.v1.PingResponse
-	22, // 87: orchestrator.v1.API.Sync:output_type -> orchestrator.v1.SyncResponse
-	43, // 88: orchestrator.v1.API.Upload:output_type -> orchestrator.v1.UploadResponse
-	3,  // 89: orchestrator.v1.API.ReadDiff:output_type -> orchestrator.v1.ReadDiffResponse
-	5,  // 90: orchestrator.v1.API.SearchIssues:output_type -> orchestrator.v1.SearchIssuesResponse
-	7,  // 91: orchestrator.v1.API.ReadIssue:output_type -> orchestrator.v1.ReadIssueResponse
-	45, // 92: orchestrator.v1.API.ListDecisions:output_type -> orchestrator.v1.ListDecisionsResponse
-	49, // 93: orchestrator.v1.API.GetDecision:output_type -> orchestrator.v1.Decision
-	49, // 94: orchestrator.v1.API.AnswerDecision:output_type -> orchestrator.v1.Decision
-	49, // 95: orchestrator.v1.API.RecordChoice:output_type -> orchestrator.v1.Decision
-	51, // 96: orchestrator.v1.API.ListApprovals:output_type -> orchestrator.v1.ListApprovalsResponse
-	53, // 97: orchestrator.v1.API.GetApproval:output_type -> orchestrator.v1.Approval
-	55, // 98: orchestrator.v1.API.ListAttempts:output_type -> orchestrator.v1.ListAttemptsResponse
-	57, // 99: orchestrator.v1.API.GetAttempt:output_type -> orchestrator.v1.Attempt
-	59, // 100: orchestrator.v1.API.ListEvents:output_type -> orchestrator.v1.ListEventsResponse
-	86, // [86:101] is the sub-list for method output_type
-	71, // [71:86] is the sub-list for method input_type
-	71, // [71:71] is the sub-list for extension type_name
-	71, // [71:71] is the sub-list for extension extendee
-	0,  // [0:71] is the sub-list for field type_name
+	65, // 9: orchestrator.v1.SyncRequest.total_slots:type_name -> orchestrator.v1.SyncRequest.TotalSlotsEntry
+	76, // 10: orchestrator.v1.PlanUsageReading.observed_at:type_name -> google.protobuf.Timestamp
+	13, // 11: orchestrator.v1.PlanUsageReading.limits:type_name -> orchestrator.v1.PlanUsageLimit
+	76, // 12: orchestrator.v1.PlanUsageLimit.resets_at:type_name -> google.protobuf.Timestamp
+	16, // 13: orchestrator.v1.AttemptReport.result:type_name -> orchestrator.v1.AttemptResult
+	15, // 14: orchestrator.v1.AttemptReport.turns:type_name -> orchestrator.v1.TurnUsage
+	42, // 15: orchestrator.v1.TurnUsage.usage:type_name -> orchestrator.v1.UsageSnapshot
+	66, // 16: orchestrator.v1.AttemptResult.usage:type_name -> orchestrator.v1.AttemptResult.UsageEntry
+	18, // 17: orchestrator.v1.AttemptResult.gate:type_name -> orchestrator.v1.GateResult
+	19, // 18: orchestrator.v1.AttemptResult.rebase:type_name -> orchestrator.v1.RebaseResult
+	17, // 19: orchestrator.v1.AttemptResult.spread:type_name -> orchestrator.v1.SpreadResult
+	20, // 20: orchestrator.v1.RebaseResult.conflicts:type_name -> orchestrator.v1.RebaseConflict
+	25, // 21: orchestrator.v1.SyncResponse.granted:type_name -> orchestrator.v1.Lease
+	33, // 22: orchestrator.v1.SyncResponse.renewed:type_name -> orchestrator.v1.Renewal
+	67, // 23: orchestrator.v1.SyncResponse.usage_sequence:type_name -> orchestrator.v1.SyncResponse.UsageSequenceEntry
+	23, // 24: orchestrator.v1.SyncResponse.pushes_acknowledged:type_name -> orchestrator.v1.PushAck
+	24, // 25: orchestrator.v1.SyncResponse.push_token:type_name -> orchestrator.v1.PushToken
+	32, // 26: orchestrator.v1.SyncResponse.environment:type_name -> orchestrator.v1.Environment
+	68, // 27: orchestrator.v1.Lease.slots:type_name -> orchestrator.v1.Lease.SlotsEntry
+	29, // 28: orchestrator.v1.Lease.prepare:type_name -> orchestrator.v1.Command
+	29, // 29: orchestrator.v1.Lease.refresh:type_name -> orchestrator.v1.Command
+	29, // 30: orchestrator.v1.Lease.fix:type_name -> orchestrator.v1.Command
+	29, // 31: orchestrator.v1.Lease.context:type_name -> orchestrator.v1.Command
+	29, // 32: orchestrator.v1.Lease.focused:type_name -> orchestrator.v1.Command
+	29, // 33: orchestrator.v1.Lease.check:type_name -> orchestrator.v1.Command
+	32, // 34: orchestrator.v1.Lease.environment:type_name -> orchestrator.v1.Environment
+	30, // 35: orchestrator.v1.Lease.gates:type_name -> orchestrator.v1.Gate
+	29, // 36: orchestrator.v1.Lease.journey_build:type_name -> orchestrator.v1.Command
+	29, // 37: orchestrator.v1.Lease.journey_up:type_name -> orchestrator.v1.Command
+	29, // 38: orchestrator.v1.Lease.journey_clean:type_name -> orchestrator.v1.Command
+	69, // 39: orchestrator.v1.Lease.files:type_name -> orchestrator.v1.Lease.FilesEntry
+	27, // 40: orchestrator.v1.Lease.journey_setup:type_name -> orchestrator.v1.JourneySetup
+	30, // 41: orchestrator.v1.Lease.run_gate:type_name -> orchestrator.v1.Gate
+	28, // 42: orchestrator.v1.Lease.result_context:type_name -> orchestrator.v1.ResultContext
+	26, // 43: orchestrator.v1.Lease.rebase_turns:type_name -> orchestrator.v1.RebaseTurn
+	70, // 44: orchestrator.v1.ResultContext.elsewhere:type_name -> orchestrator.v1.ResultContext.Finding
+	29, // 45: orchestrator.v1.Gate.command:type_name -> orchestrator.v1.Command
+	31, // 46: orchestrator.v1.Gate.request:type_name -> orchestrator.v1.GateRequest
+	37, // 47: orchestrator.v1.UploadRequest.events:type_name -> orchestrator.v1.EventBatch
+	39, // 48: orchestrator.v1.UploadRequest.log:type_name -> orchestrator.v1.LogChunk
+	42, // 49: orchestrator.v1.UploadRequest.usage:type_name -> orchestrator.v1.UsageSnapshot
+	35, // 50: orchestrator.v1.UploadRequest.round_files:type_name -> orchestrator.v1.RoundFiles
+	16, // 51: orchestrator.v1.UploadRequest.result:type_name -> orchestrator.v1.AttemptResult
+	36, // 52: orchestrator.v1.UploadRequest.command_result:type_name -> orchestrator.v1.CommandResult
+	40, // 53: orchestrator.v1.UploadRequest.world_call:type_name -> orchestrator.v1.WorldCallChunk
+	72, // 54: orchestrator.v1.RoundFiles.files:type_name -> orchestrator.v1.RoundFiles.FilesEntry
+	38, // 55: orchestrator.v1.EventBatch.events:type_name -> orchestrator.v1.AttemptEvent
+	73, // 56: orchestrator.v1.TokensByModel.tokens:type_name -> orchestrator.v1.TokensByModel.TokensEntry
+	74, // 57: orchestrator.v1.UsageSnapshot.usage:type_name -> orchestrator.v1.UsageSnapshot.UsageEntry
+	75, // 58: orchestrator.v1.UsageSnapshot.loads:type_name -> orchestrator.v1.UsageSnapshot.LoadsEntry
+	49, // 59: orchestrator.v1.ListDecisionsResponse.decisions:type_name -> orchestrator.v1.Decision
+	76, // 60: orchestrator.v1.Decision.deadline:type_name -> google.protobuf.Timestamp
+	53, // 61: orchestrator.v1.ListApprovalsResponse.approvals:type_name -> orchestrator.v1.Approval
+	57, // 62: orchestrator.v1.ListAttemptsResponse.attempts:type_name -> orchestrator.v1.Attempt
+	76, // 63: orchestrator.v1.Attempt.granted:type_name -> google.protobuf.Timestamp
+	76, // 64: orchestrator.v1.Attempt.ended:type_name -> google.protobuf.Timestamp
+	60, // 65: orchestrator.v1.ListEventsResponse.events:type_name -> orchestrator.v1.Event
+	76, // 66: orchestrator.v1.Event.recorded_at:type_name -> google.protobuf.Timestamp
+	21, // 67: orchestrator.v1.AttemptResult.UsageEntry.value:type_name -> orchestrator.v1.Tokens
+	71, // 68: orchestrator.v1.ResultContext.Finding.sites:type_name -> orchestrator.v1.ResultContext.Finding.Site
+	21, // 69: orchestrator.v1.TokensByModel.TokensEntry.value:type_name -> orchestrator.v1.Tokens
+	21, // 70: orchestrator.v1.UsageSnapshot.UsageEntry.value:type_name -> orchestrator.v1.Tokens
+	41, // 71: orchestrator.v1.UsageSnapshot.LoadsEntry.value:type_name -> orchestrator.v1.TokensByModel
+	0,  // 72: orchestrator.v1.API.Ping:input_type -> orchestrator.v1.PingRequest
+	8,  // 73: orchestrator.v1.API.Sync:input_type -> orchestrator.v1.SyncRequest
+	34, // 74: orchestrator.v1.API.Upload:input_type -> orchestrator.v1.UploadRequest
+	2,  // 75: orchestrator.v1.API.ReadDiff:input_type -> orchestrator.v1.ReadDiffRequest
+	4,  // 76: orchestrator.v1.API.SearchIssues:input_type -> orchestrator.v1.SearchIssuesRequest
+	6,  // 77: orchestrator.v1.API.ReadIssue:input_type -> orchestrator.v1.ReadIssueRequest
+	44, // 78: orchestrator.v1.API.ListDecisions:input_type -> orchestrator.v1.ListDecisionsRequest
+	46, // 79: orchestrator.v1.API.GetDecision:input_type -> orchestrator.v1.GetDecisionRequest
+	47, // 80: orchestrator.v1.API.AnswerDecision:input_type -> orchestrator.v1.AnswerDecisionRequest
+	48, // 81: orchestrator.v1.API.RecordChoice:input_type -> orchestrator.v1.RecordChoiceRequest
+	50, // 82: orchestrator.v1.API.ListApprovals:input_type -> orchestrator.v1.ListApprovalsRequest
+	52, // 83: orchestrator.v1.API.GetApproval:input_type -> orchestrator.v1.GetApprovalRequest
+	54, // 84: orchestrator.v1.API.ListAttempts:input_type -> orchestrator.v1.ListAttemptsRequest
+	56, // 85: orchestrator.v1.API.GetAttempt:input_type -> orchestrator.v1.GetAttemptRequest
+	58, // 86: orchestrator.v1.API.ListEvents:input_type -> orchestrator.v1.ListEventsRequest
+	1,  // 87: orchestrator.v1.API.Ping:output_type -> orchestrator.v1.PingResponse
+	22, // 88: orchestrator.v1.API.Sync:output_type -> orchestrator.v1.SyncResponse
+	43, // 89: orchestrator.v1.API.Upload:output_type -> orchestrator.v1.UploadResponse
+	3,  // 90: orchestrator.v1.API.ReadDiff:output_type -> orchestrator.v1.ReadDiffResponse
+	5,  // 91: orchestrator.v1.API.SearchIssues:output_type -> orchestrator.v1.SearchIssuesResponse
+	7,  // 92: orchestrator.v1.API.ReadIssue:output_type -> orchestrator.v1.ReadIssueResponse
+	45, // 93: orchestrator.v1.API.ListDecisions:output_type -> orchestrator.v1.ListDecisionsResponse
+	49, // 94: orchestrator.v1.API.GetDecision:output_type -> orchestrator.v1.Decision
+	49, // 95: orchestrator.v1.API.AnswerDecision:output_type -> orchestrator.v1.Decision
+	49, // 96: orchestrator.v1.API.RecordChoice:output_type -> orchestrator.v1.Decision
+	51, // 97: orchestrator.v1.API.ListApprovals:output_type -> orchestrator.v1.ListApprovalsResponse
+	53, // 98: orchestrator.v1.API.GetApproval:output_type -> orchestrator.v1.Approval
+	55, // 99: orchestrator.v1.API.ListAttempts:output_type -> orchestrator.v1.ListAttemptsResponse
+	57, // 100: orchestrator.v1.API.GetAttempt:output_type -> orchestrator.v1.Attempt
+	59, // 101: orchestrator.v1.API.ListEvents:output_type -> orchestrator.v1.ListEventsResponse
+	87, // [87:102] is the sub-list for method output_type
+	72, // [72:87] is the sub-list for method input_type
+	72, // [72:72] is the sub-list for extension type_name
+	72, // [72:72] is the sub-list for extension extendee
+	0,  // [0:72] is the sub-list for field type_name
 }
 
 func init() { file_api_v1_api_proto_init() }
@@ -5551,7 +5577,7 @@ func file_api_v1_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_v1_api_proto_rawDesc), len(file_api_v1_api_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   75,
+			NumMessages:   76,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
