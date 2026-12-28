@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -92,6 +93,7 @@ type ResultContext struct {
 	SpikeDependants  []int
 	SpikeFiledByLoop bool
 	RequiredSection  string
+	Architecture     *roles.ArchitectureContext
 }
 
 // SyncReport holds the runner's available capacity and outstanding attempts.

@@ -81,7 +81,7 @@ An entry of a result or a group is a **field**, which has a type, or a **group**
 | --- | --- | --- |
 | `name` | Both | The property name in the JSON document, in snake case |
 | `type` | Field | One of `Choice`, `Issue reference`, `Location`, `Line`, `Edit line`, `Prose`, `File` and `Commit message`, as [delivery.md](delivery.md#what-a-result-may-cause) names them. There is no other |
-| `group` | Group | The group whose fields it holds |
+| `group` | Group | The group whose fields it holds. The architecture template references `spread_answer` for the answer group shared with Kindling |
 | `values` | Choice | Its values, the only valid ones |
 | `file` | File | The file's name in the output folder, unique in the template |
 | `max` | Line, Edit line, Prose, File | A length cap below the type's. It can lower the cap and never raise it |
@@ -472,8 +472,7 @@ A forced choice between the author's options would preserve a false dilemma. An 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
 | Scout | [Profiles](#profiles); the next after a miss on the same pull request | Review, for a head that adds code outside tests | Up to fifteen candidates: a part of the change, and the places that already do something like it, each with what it does, what it is used for, its callers and how it differs. No judgment |
-| Architecture reviewer on a head | [Profiles](#profiles), the first whose family differs from the author's when one can run | Review, before correctness review, on candidates from the scout or code | Check the claimed owner against the routes, diff and scout sites. Up to ten instances with [repair or shared test evidence](#decisions-and-owners), risk, cost and a decision of `leave`, `consolidate` or `issue`. For [repeated edits and decisions](delivery.md#repeated-edits-on-a-head), one answer each, `leave` or `issue` |
-| Architecture reviewer over merged changes | The same list, first available as there is no single author | Review, on a [crossing](delivery.md#one-judgment-per-crossing), independently of delivery and washup | [One answer per measured candidate](delivery.md#what-the-reviewer-decides), `leave` or `issue` |
+| Architecture | [Profiles](#profiles). On a head prefer a family that differs from the author's. Over merged changes use the first available profile | Review, before correctness review on a head or on a [window crossing](delivery.md#one-judgment-per-crossing) independently of delivery and washup | For a head, check the claimed owner against the routes, diff and scout sites. Return up to ten separate instances with [repair or shared test evidence](#decisions-and-owners), risk, cost and a decision of `leave`, `consolidate` or `issue`. In either mode give [one answer per measured candidate](delivery.md#what-the-reviewer-decides), `leave` or `issue` ([template](../../roles/architecture.md)) |
 
 The correctness reviewers stop weighing duplication and treat this result as settled.
 

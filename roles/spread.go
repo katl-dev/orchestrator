@@ -1,5 +1,23 @@
 package roles
 
+// SpreadMeasure identifies the evidence rule for a measured signal.
+type SpreadMeasure string
+
+const (
+	MaxSpreadCandidates                 = 5
+	SpreadWide            SpreadMeasure = "wide"
+	SpreadHot             SpreadMeasure = "hot"
+	SpreadTogether        SpreadMeasure = "together"
+	SpreadTestMaintenance SpreadMeasure = "test_maintenance"
+	SpreadUnitShare       SpreadMeasure = "unit_share"
+	SpreadUnitGrowth      SpreadMeasure = "unit_growth"
+	SpreadSeparateGroups  SpreadMeasure = "separate_groups"
+	SpreadCoupledUnits    SpreadMeasure = "coupled_units"
+	SpreadGainSet         SpreadMeasure = "gain_set"
+	SpreadFirstSide                     = "first"
+	SpreadSecondSide                    = "second"
+)
+
 // SpreadAnswer is one judgment over evidence supplied by code. Candidate and
 // evidence identifiers are opaque Lines, so the same contract serves head and
 // window reviews.

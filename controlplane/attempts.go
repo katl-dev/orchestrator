@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/internal/spreadread"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // ErrUnknownAttempt means the store holds no lease with that attempt ID.
@@ -555,6 +557,15 @@ func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult,
 		return AttemptRecord{}, false, err
 	}
 	apply := fenceAdmits(facts)
+	if record.Role == roles.ArchitectureRole {
+		if result.Outcome == measures.OutcomeDone || result.Outcome == measures.OutcomeStopped {
+			if err := validateArchitectureReport(record, result); err != nil {
+				slog.Warn("refused architectural judgment", "attempt", id, "error", err)
+				result.Outcome, result.Need = measures.OutcomeFailed, ""
+			}
+		}
+		result.Verdict = ""
+	}
 	record.Outcome = result.Outcome
 	record.Need = result.Need
 	record.Verdict = result.Verdict

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -295,6 +297,28 @@ func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.Resul
 			finding.Sites = append(finding.Sites, &apiv1.ResultContext_Finding_Site{Path: site.Path(), Line: int64(site.Line())})
 		}
 		encoded.Elsewhere[i] = finding
+	}
+	if context := resultContext.Architecture; context != nil {
+		encoded.Architecture = &apiv1.ResultContext_Architecture{Window: context.Window}
+		for _, candidate := range context.Candidates {
+			wire := &apiv1.ResultContext_Architecture_Candidate{
+				Id: candidate.ID, Measure: string(candidate.Measure), Sites: candidate.Sites,
+			}
+			if len(candidate.WindowSites) != 0 {
+				wire.WindowSites = make(map[string]*apiv1.ResultContext_Architecture_Candidate_WindowSite, len(candidate.WindowSites))
+				for id, site := range candidate.WindowSites {
+					wire.WindowSites[id] = &apiv1.ResultContext_Architecture_Candidate_WindowSite{
+						Commit: site.Commit, Path: site.Path, File: site.File, Side: site.Side,
+					}
+				}
+			}
+			for _, number := range slices.Sorted(maps.Keys(candidate.Matches)) {
+				if candidate.Matches[number] {
+					wire.Matches = append(wire.Matches, int64(number))
+				}
+			}
+			encoded.Architecture.Candidates = append(encoded.Architecture.Candidates, wire)
+		}
 	}
 	return encoded
 }

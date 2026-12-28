@@ -147,7 +147,8 @@ func checkoutHeadLine(dir string) func(string, int) (string, bool) {
 }
 
 func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
-	if a.prepared != nil && a.delivery == nil && (session != nil || freshReadRepair(a.prepared.role.Role)) {
+	if a.prepared != nil && a.delivery == nil &&
+		(session != nil || freshReadRepair(a.prepared.role.Role) || a.prepared.role.Role == roles.ArchitectureRole) {
 		return r.scheduleReadRepair(a, result, session, usage, invalid)
 	}
 	return r.refuseResult(a, result, invalid)
@@ -228,6 +229,36 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 		if key == "" {
 			return roles.Context{}, fmt.Errorf("follow_up_keys[%d] is empty", i)
 		}
+	}
+	if architecture := message.GetArchitecture(); architecture != nil {
+		context := &roles.ArchitectureContext{Window: architecture.GetWindow()}
+		for i, candidate := range architecture.GetCandidates() {
+			evidence := roles.SpreadEvidence{
+				ID: candidate.GetId(), Measure: roles.SpreadMeasure(candidate.GetMeasure()), Sites: candidate.GetSites(),
+			}
+			if sites := candidate.GetWindowSites(); len(sites) != 0 {
+				evidence.WindowSites = make(map[string]roles.SpreadEvidenceSite, len(sites))
+				for id, site := range sites {
+					evidence.WindowSites[id] = roles.SpreadEvidenceSite{
+						Commit: site.GetCommit(), Path: site.GetPath(), File: site.GetFile(), Side: site.GetSide(),
+					}
+				}
+			}
+			if matches := candidate.GetMatches(); len(matches) != 0 {
+				evidence.Matches = make(map[int]bool, len(matches))
+				for _, number := range matches {
+					if number <= 0 || number > math.MaxInt {
+						return roles.Context{}, fmt.Errorf("architecture.candidates[%d] has an invalid match", i)
+					}
+					evidence.Matches[int(number)] = true
+				}
+			}
+			context.Candidates = append(context.Candidates, evidence)
+		}
+		if err := context.Validate(); err != nil {
+			return roles.Context{}, err
+		}
+		resultContext.Architecture = context
 	}
 	return resultContext, nil
 }

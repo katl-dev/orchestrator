@@ -86,7 +86,7 @@ func (t *Template) objectSchema(entries []Entry) map[string]any {
 		}
 		properties.Write(schemaJSON(entry.Name))
 		properties.WriteByte(':')
-		properties.Write(schemaJSON(t.entrySchema(entry)))
+		properties.Write(t.entrySchema(entry))
 		required = append(required, entry.Name)
 	}
 	properties.WriteByte('}')
@@ -96,7 +96,10 @@ func (t *Template) objectSchema(entries []Entry) map[string]any {
 	}
 }
 
-func (t *Template) entrySchema(e Entry) map[string]any {
+func (t *Template) entrySchema(e Entry) json.RawMessage {
+	if e.Group == spreadAnswerGroup {
+		return spreadAnswerSchema(e)
+	}
 	kind := e.kind()
 	schema := map[string]any{"type": kind}
 	switch kind {
@@ -132,7 +135,7 @@ func (t *Template) entrySchema(e Entry) map[string]any {
 	if description := e.description(); description != "" {
 		schema["description"] = description
 	}
-	return schema
+	return schemaJSON(schema)
 }
 
 func (e Entry) description() string {

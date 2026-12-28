@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -31,7 +32,10 @@ type KindInputs interface {
 }
 
 // RoleInputs identifies a lease that runs a role.
-type RoleInputs struct{}
+type RoleInputs struct {
+	Architecture    *roles.ArchitectureContext `json:"architecture,omitempty"`
+	RequiredSection string                     `json:"required_section,omitempty"`
+}
 
 // RebaseInputs identifies the new base and the model turns the lease may run.
 type RebaseInputs struct {
@@ -155,6 +159,17 @@ func init() {
 		KindSpread: spreadLeaseKind(),
 		KindRole: {
 			want: func(_ *Leases, job *Job) (bool, error) {
+				if job.Role == roles.ArchitectureRole {
+					if job.ResultContext == nil {
+						return false, errors.New("architecture review requires a result context")
+					}
+					context := *job.ResultContext
+					context.Architecture = context.Architecture.Clone()
+					job.ResultContext = &context
+					job.Inputs = LeaseInputs{RoleInputs{
+						Architecture: context.Architecture, RequiredSection: context.RequiredSection,
+					}}
+				}
 				return true, validateGrant(job.Grant)
 			},
 			validate: func(g Grant) error {
@@ -163,6 +178,13 @@ func init() {
 				}
 				if g.Role == "" {
 					return errors.New("attempt grant requires a WorkItem and a role or gate")
+				}
+				if g.Role == roles.ArchitectureRole {
+					if g.WritesBranch || g.StartHead == "" {
+						return errors.New("architecture review requires a pinned read-only checkout")
+					}
+					inputs, _ := g.Inputs.KindInputs.(RoleInputs)
+					return inputs.Architecture.Validate()
 				}
 				return nil
 			},
@@ -370,6 +392,9 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 	// changing the files in queued demand.
 	lease.Files = maps.Clone(job.Files)
 	lease.ResultContext = job.ResultContext
+	if inputs, ok := job.Inputs.KindInputs.(RoleInputs); ok && inputs.Architecture != nil {
+		lease.ResultContext = &ResultContext{Architecture: inputs.Architecture, RequiredSection: inputs.RequiredSection}
+	}
 	if job.Role == "planner" && (lease.ResultContext == nil || lease.ResultContext.RequestKind == "") {
 		facts := ResultContext{}
 		if lease.ResultContext != nil {
