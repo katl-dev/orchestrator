@@ -49,7 +49,7 @@ start=$("$kindling" pin -config "$config")
 
 exec systemd-run --user --unit=kindling --description=kindling \
 	--working-directory=/ \
-	--setenv=PATH --setenv=NIX_CACHE_HOME="$cache" \
+	--setenv=PATH --setenv=NIX_CACHE_HOME="$cache" --setenv=KINDLING_CONFIG="$config" \
 	--property=UnsetEnvironment=SSH_AUTH_SOCK \
 	--property=ProtectHome=tmpfs --property=PrivateTmp=yes \
 	--property=NoNewPrivileges=yes \

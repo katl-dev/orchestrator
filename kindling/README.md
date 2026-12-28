@@ -37,6 +37,13 @@ cp kindling/internal/config/kindling.example.toml kindling/kindling.toml   # ign
 kindling run -config kindling/kindling.toml
 ```
 
+Every command that takes `-config` uses `KINDLING_CONFIG` when the flag is
+omitted and the variable is non-empty. An explicit `-config` wins. With neither
+set, the default is `kindling.toml` in the working directory. Use an absolute
+path for `KINDLING_CONFIG` so it works from any directory. Kindling commands
+resolve a relative path against their working directory, and
+`kindling/systemd-run` resolves it against the checkout root.
+
 When editing the copied config, see [Reference repositories](#reference-repositories) to give the planner and designer a local checkout of katl.
 
 The role instructions are part of the binary unless `roles.<role>.instructions`
@@ -65,7 +72,8 @@ To run it as the user service `kindling.service` instead, which outlives the
 terminal and logs to the journal, run `kindling/systemd-run` from a shell that
 has the tools below on `PATH`. It passes its arguments to `kindling run` and
 reads the configuration from `$KINDLING_CONFIG`, by default
-`kindling/kindling.toml`. Follow it with `journalctl --user -u kindling -f`;
+`kindling/kindling.toml`. It sets `KINDLING_CONFIG` to the resolved absolute
+path in the service. Follow it with `journalctl --user -u kindling -f`;
 `systemctl --user stop kindling` drains it, as the first signal below does. The
 service starts kindling again a minute after it fails, on the build it last
 switched to.
