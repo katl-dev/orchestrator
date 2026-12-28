@@ -18,6 +18,37 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
+// Reject killing Git before it can release the index lock it holds during add.
+func TestCancelledStageReleasesIndexLock(t *testing.T) {
+	r := newGitRepo(t)
+	ctx := t.Context()
+	work, err := r.ws.checkout(ctx, 7, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := r.run(work, "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+	const marker = "filter-stalled"
+	r.run(work, "config", "filter.stall.clean", "sh -c ': > "+marker+"; exec sleep 30'")
+	if err := os.WriteFile(filepath.Join(work, ".gitattributes"), []byte("a.txt filter=stall\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write(t, "a.txt")(work)
+	cancelGitAt(t, filepath.Join(work, marker), func() {
+		if _, err := os.Stat(lock); err != nil {
+			t.Fatalf("Git did not take the index lock before running the filter: %v", err)
+		}
+	}, func(ctx context.Context) error {
+		return r.ws.stage(ctx, work, "")
+	})
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("index lock after cancellation: stat returned %v, want no lock", err)
+	}
+	r.run(work, "config", "--unset", "filter.stall.clean")
+	if err := r.ws.stage(ctx, work, ""); err != nil {
+		t.Fatalf("stage after cancellation: %v", err)
+	}
+}
+
 // Reject a lock that ignores cancellation or leaves the zero value unusable.
 func TestLockMirrorHonoursContext(t *testing.T) {
 	var w workspace

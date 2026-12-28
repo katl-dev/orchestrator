@@ -449,9 +449,10 @@ func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, r
 }
 
 // pushDelivery records the checked batch, including the author's complete
-// decision account, before its leased push. A repeat settles the original row
-// from GitHub's exact branch or PR head. An unchanged kept PR only needs the
-// durable plan application before its PR edit.
+// decision account, before its leased push. Reconcile settles the original row
+// from the observed branch or PR head, retrying an interrupted push if its lease
+// still holds. An unchanged kept PR only needs the durable plan application
+// before its PR edit.
 func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected string, batch []Attempt, final int, drafts []draft, carry *pushReview) error {
 	a := batch[final]
 	if err := s.store.edit(n, func(d *issueDocument) {
@@ -474,10 +475,25 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 		return err
 	}
 	if !a.Unchanged {
-		restore := s.step(n, "pushing")
-		err := s.ws.push(ctx, work, branchName(n), expected, a.Head)
-		restore()
-		if err != nil {
+		if err := s.pushPending(ctx, n, work, expected, a.Head); err != nil {
+			return err
+		}
+	}
+	defer s.step(n, updatingGitHub)()
+	return s.publishPending(ctx, n)
+}
+
+// pushPending makes the leased push of the pending head from dir and settles
+// it as landed. It saves a push error only while ctx is live: a cancelled or
+// timed-out push leaves no error, so a later pass may repeat it. A saved error
+// means Git or GitHub answered, and the next pass settles from a fresh
+// observation instead of repeating.
+func (s *Kindling) pushPending(ctx context.Context, n int, dir, expected, head string) error {
+	restore := s.step(n, "pushing")
+	err := s.ws.push(ctx, dir, branchName(n), expected, head)
+	restore()
+	if err != nil {
+		if ctx.Err() == nil {
 			// Repeating this write only overwrites the pending push's error field.
 			if storeErr := s.store.edit(n, func(d *issueDocument) {
 				if d.Push != nil {
@@ -486,14 +502,10 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 			}); storeErr != nil {
 				s.log.Error("record push error", "issue", n, "err", storeErr)
 			}
-			return err
 		}
-		if err := s.settlePush(ctx, n, true); err != nil {
-			return err
-		}
+		return err
 	}
-	defer s.step(n, updatingGitHub)()
-	return s.publishPending(ctx, n)
+	return s.settlePush(ctx, n, true)
 }
 
 // settlePush records whether the pending push reached the branch. Kept work

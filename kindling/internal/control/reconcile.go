@@ -16,6 +16,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
+const repeatPushTimeout = time.Minute
+
 // reconcile takes at most one step for an issue. It never waits on a job: a
 // job runs in its own goroutine and requeues the issue when it ends.
 func (s *Kindling) reconcile(ctx context.Context, n int) error {
@@ -71,7 +73,22 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.reconcileUnselected(ctx, v, doc, membership.refusedHomes[n])
 	}
 	if head, pending := doc.pendingHead(); pending {
+		// The recorded head on the branch or PR means the push landed. The
+		// lease on Expected prevents a repeat from overwriting another head.
+		// A saved error means GitHub or Git answered, so observe and settle.
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
+		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
+			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
+			err := s.pushPending(pushCtx, n, s.ws.mirror(), doc.Push.Expected, head)
+			cancel()
+			if err != nil {
+				return err
+			}
+			// Observe the new head before publishing or taking another step.
+			s.queue.add(n)
+			keepClaim = true
+			return nil
+		}
 		if err := s.settlePush(ctx, n, landed); err != nil {
 			return err
 		}

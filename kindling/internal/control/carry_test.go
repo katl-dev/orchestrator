@@ -9,6 +9,58 @@ import (
 	"time"
 )
 
+// Reject carrying the review only after the original rebase job pushes.
+func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
+	f := newSerialFixture(t)
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Slots = 1
+	h := &scriptedReviewer{}
+	f.fakeDelivery(h)
+	from := f.approvedPR(write(t, "file.txt"))
+	f.clearReviews()
+	source := Review{Head: from, Profile: "two/d/low", Verdict: outcomeApprove, Summary: "The queue change preserves work."}
+	f.seedReview(source)
+	f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
+	f.edit(func(st *ghState) { st.Behind, st.TrackPR = 1, true })
+
+	o, err := f.s.observe(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.review == nil || o.review.Head != from || o.rereview {
+		t.Fatalf("rebase setup did not select the review of %s: %+v", from, o.review)
+	}
+	marker, log := f.stallPush(false)
+	cancelGitAt(t, marker, nil, func(ctx context.Context) error {
+		return f.s.rebaseJob(ctx, o, action{})
+	})
+	doc := f.document()
+	head, pending := doc.pendingHead()
+	if !pending || doc.Push.Carry == nil || head == from || f.issueBranchHead() != from {
+		t.Fatalf("interrupted rebase did not stage a review and a new head: push = %+v, head = %q", doc.Push, head)
+	}
+
+	t.Setenv("KINDLING_TEST_PUSH_STALL", "")
+	f.reopenStore()
+	f.must()
+	if got := f.issueBranchHead(); got != head || f.document().Push != nil {
+		t.Fatalf("recovered branch = %q, want settled rebase at %s", got, head)
+	}
+	f.edit(func(st *ghState) { st.Behind, st.CIStatus = 0, "in_progress" })
+	f.must()
+	f.s.jobs.Wait()
+
+	reviews := f.document().PullRequests[70].Reviews
+	if len(reviews) != 2 || len(h.specs) != 0 {
+		t.Fatalf("got %d review records and %d agent launches, want original and carried reviews only", len(reviews), len(h.specs))
+	}
+	carried := reviews[1]
+	if carried.Value.Head != head || carried.Value.Verdict != source.Verdict || carried.Display.URL == "" {
+		t.Fatalf("carried record = %+v, want published %s review at %s", carried, source.Verdict, head)
+	}
+	requirePushes(t, log, head, 2)
+}
+
 func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()

@@ -713,6 +713,49 @@ exec "$KINDLING_TEST_GIT" "$@"
 	return snapshot
 }
 
+// stallPush logs each offered refspec and stalls until the caller cancels Git.
+// Unsetting the stall marker lets later pushes go through while still logging.
+func (f *fixture) stallPush(land bool) (marker, log string) {
+	t := f.t
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, state := t.TempDir(), t.TempDir()
+	marker = filepath.Join(state, "push-stalled")
+	log = filepath.Join(state, "push-log")
+	const stall = `#!/bin/sh
+log_push() {
+	while [ "$#" -gt 0 ] && [ "$1" != push ]; do
+		shift
+	done
+	[ "$#" -gt 0 ] || return 1
+	printf '%s\n' "$3" >> "$KINDLING_TEST_PUSH_LOG" || exit 1
+}
+if log_push "$@" && [ -n "$KINDLING_TEST_PUSH_STALL" ]; then
+	if [ "$KINDLING_TEST_PUSH_LAND" = yes ]; then
+		"$KINDLING_TEST_GIT" "$@" || exit $?
+	fi
+	: > "$KINDLING_TEST_PUSH_STALL" || exit 1
+	exec sleep 30
+fi
+exec "$KINDLING_TEST_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stall), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KINDLING_TEST_GIT", git)
+	t.Setenv("KINDLING_TEST_PUSH_STALL", marker)
+	t.Setenv("KINDLING_TEST_PUSH_LOG", log)
+	t.Setenv("KINDLING_TEST_PUSH_LAND", "")
+	if land {
+		t.Setenv("KINDLING_TEST_PUSH_LAND", "yes")
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return marker, log
+}
+
 // A lost close response must leave one closure, one explanation and no
 // branch. The next author must start on the default branch and open a new PR.
 func TestReplanCloseRecoversLostResponse(t *testing.T) {

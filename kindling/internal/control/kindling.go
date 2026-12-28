@@ -454,8 +454,8 @@ func admittedAuthors(self string, trusted []string) []string {
 }
 
 // Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
-// stop: it is the context of every job, so cancelling it kills them. Drain lets
-// them finish. One kindling per state directory: the
+// stop: cancelling it cancels in-flight jobs and passes. Drain lets them
+// finish. One kindling per state directory: the
 // lock file holds a flock for the process's lifetime, so a second kindling fails
 // to start instead of doubling every side effect.
 func (s *Kindling) Run(ctx context.Context) error {
@@ -604,10 +604,9 @@ func (s *Kindling) retrySoon(n int, err error) {
 	time.AfterFunc(d+rand.N(d/2), func() { s.queue.add(n) })
 }
 
-// finish waits for the jobs in flight. After a drain they complete. After the
-// hard stop their children are killed, so they end at once, and a job that
-// ignores its context is abandoned after a grace period; the next run
-// recovers whatever a job left half done from GitHub and the store.
+// finish waits for the jobs in flight. A drain lets them complete. A hard stop
+// cancels their contexts and gives them time to exit. The next run recovers
+// whatever a job left half done from GitHub and the store.
 func (s *Kindling) finish(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() { s.jobs.Wait(); close(done) }()

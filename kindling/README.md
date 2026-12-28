@@ -202,11 +202,14 @@ and says it is draining. A job that ends while draining is not requeued.
 A drain for a newer build stops jobs before their next turn or check
 ([Running a newer build](#running-a-newer-build)).
 
-A second signal cancels the jobs and kills each child's process group. Kindling
-records each interrupted attempt as `stopped` with the spend its harness
-reported. An operator stop consumes no attempt allowance, but its recorded
-cost counts toward the spend allowance. Children run in their own
-process groups, so a terminal's Ctrl+C reaches kindling alone.
+A second signal cancels the jobs. Git command groups receive SIGTERM so Git
+can remove its locks, and other children's process groups are killed. If Git
+does not exit within five seconds, it is killed. The operator removes any Git
+lock that remains before restarting. Kindling records each interrupted attempt
+as `stopped` with the spend its harness reported. An operator stop consumes no
+attempt allowance, but its recorded cost counts toward the spend allowance.
+Children run in their own process groups, so a terminal's Ctrl+C reaches
+kindling alone.
 
 After a crash, startup records each attempt still running in the store as
 `abandoned`. Its checkpointed spend is retained and marked incomplete, and
