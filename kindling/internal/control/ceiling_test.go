@@ -1962,6 +1962,75 @@ func (g *splitEditGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	return g.fakeGitHub.RoundTrip(r)
 }
 
+// Reject accepting an edited replacement on either path, including a title
+// change missed by the body check or an extra marker missed by the scope check.
+func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
+	rewrittenBody := replacementScope(replanDecision(triageSplit, "").ReplacementBody)
+	marker, err := encodeMarker(kindStatement, Statement{Summary: "Unrelated statement."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := []struct {
+		name  string
+		apply func(*github.Issue)
+	}{
+		{"body text", func(i *github.Issue) {
+			editedBody := replacementScope(formBody("Third version.", "A different outcome."))
+			i.Body = strings.Replace(i.Body, rewrittenBody, editedBody, 1)
+		}},
+		{"title only", func(i *github.Issue) { i.Title += " (edited)" }},
+		{"marker only", func(i *github.Issue) { i.Body += "\n\n" + marker }},
+	}
+	for _, caller := range []string{"replay", "remainder"} {
+		for _, edit := range edits {
+			t.Run(caller+"/"+edit.name, func(t *testing.T) {
+				replay := caller == "replay"
+				f, h := ceilingSplitFixture(t, replay)
+				if replay {
+					f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
+					if err := f.reconcile(); err == nil {
+						t.Fatal("expected a lost write response")
+					}
+				} else {
+					f.replanStep(actUnblock)
+					filed := f.created()
+					if len(filed) != 1 {
+						t.Fatalf("filed %d parts, want one", len(filed))
+					}
+					f.edit(func(st *ghState) {
+						st.update(filed[0].Number, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+					})
+				}
+				if body := f.issue(7).Body; stripMarkers(body) != rewrittenBody {
+					t.Fatalf("issue body before edit = %q, want rewritten body %q", body, rewrittenBody)
+				}
+				f.edit(func(st *ghState) { edit.apply(&st.Issue) })
+				if replay {
+					f.restartReplan()
+					f.replanStep(actUnblock)
+					d := f.document()
+					if last := d.Ledger.last(); last == nil || last.Outcome != outcomeRefused || last.Detail != "The source scope changed after ceiling triage." {
+						t.Fatalf("last attempt = %+v, want changed-scope refusal", last)
+					}
+					if d.Ledger.ceilingRemainder() != nil {
+						t.Fatal("replay recorded a remainder completion after the edit")
+					}
+				}
+				f.replanStep(actEscalate)
+				assertHeld(t, f)
+				if !replay {
+					if statements := f.statements(); len(statements) != 1 || !strings.Contains(statements[0], "The recorded remainder scope changed.") {
+						t.Fatalf("statements = %q, want changed-scope hold", statements)
+					}
+				}
+				if len(h.specs) != 2 {
+					t.Fatalf("model calls = %d, want only diagnosis and triage", len(h.specs))
+				}
+			})
+		}
+	}
+}
+
 func TestCeilingClosureStands(t *testing.T) {
 	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t),
 		marshal(t, closureResult{Verdict: closureStands, Reason: "The issue still needs work."}))
