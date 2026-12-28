@@ -1221,7 +1221,23 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	if !f.document().Ledger.escalated() {
 		t.Fatalf("recorded release despite fresh hold: %s", f.outcomes())
 	}
+	// Reject skipping a late pull request hold during an unselected home's
+	// resync or reconciliation. Its label still holds the drafts after closure.
+	f.addOpenPR()
+	f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
 	f.removeLabel(labelActionNeeded)
+	f.drain()
+	f.s.resync(ctx)
+	if f.s.selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("expected the unselected home to be queued to record the PR hold: %v", f.s.selected)
+	}
+	f.must()
+	f.closePR()
+	f.must()
+	if !f.document().Ledger.escalated() {
+		t.Fatalf("recorded release despite the labelled closed pull request: %s", f.outcomes())
+	}
+	f.removePRLabel(labelActionNeeded)
 	f.must()
 	if f.document().Ledger.last().Outcome != outcomeReleased {
 		t.Fatalf("expected recorded release: %s", f.outcomes())

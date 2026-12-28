@@ -47,6 +47,9 @@ type observed struct {
 	conflict    bool     // the open PR conflicts with its base
 	behind      bool     // the open PR's head lacks commits the default branch has
 	labelCopies []string // labels kindling recorded as its copies on pr
+	// recordedPRHeld says the pull request of the recorded hold still carries
+	// kindling/action-needed, even if it is closed or merged.
+	recordedPRHeld bool
 	// laneAhead is the pull request this one waits behind to be rebased, or
 	// zero: it is in the merge lane and another lane member goes first.
 	laneAhead int
@@ -306,7 +309,18 @@ func (o observed) prerequisiteToLink(limits config.Limits) *Attempt {
 	return stop
 }
 
-func (o observed) held() bool { return held(o.issue, o.pr) }
+// held reports whether a label holds the issue. The recorded pull request only
+// keeps a hold in force; its label starts none once it is closed.
+func (o observed) held() bool { return o.recordedPRHeld || held(o.issue, o.pr) }
+
+// openPRHeld reports whether the open pull request itself carries the label.
+func (o observed) openPRHeld() bool { return held(github.Issue{}, o.pr) }
+
+// needsHoldPR records a late or replacement PR without dropping a PR whose
+// label still holds the issue.
+func (o observed) needsHoldPR() bool {
+	return o.ledger.escalated() && o.openPRHeld() && o.ledger.last().PR != o.pr.Number && !o.recordedPRHeld
+}
 
 func escalation(cause, reason string, facts ...string) action {
 	st := fixedStatement(cause, facts...)
@@ -372,7 +386,7 @@ func deriveNext(o observed, limits config.Limits) action {
 	case o.issue.State != "open" && (isEpic(o.issue) || !o.unfinishedFiling()):
 		return action{kind: actNone, reason: "issue closed"}
 	// While either label is set, kindling only completes the hold record.
-	case o.held() && !o.ledger.escalated():
+	case o.held() && (!o.ledger.escalated() || o.needsHoldPR()):
 		return action{kind: actRecordHold, reason: "labelled " + labelActionNeeded}
 	case o.held():
 		return action{kind: actNone, reason: reasonActionNeeded}

@@ -213,7 +213,7 @@ func (f *fixture) pointers() []github.Comment {
 
 func (f *fixture) removePRLabel(name string) {
 	f.edit(func(st *ghState) {
-		st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool { return l.Name == name })
+		st.PR.Labels = st.dropLabel(st.PR.Number, st.PR.Labels, name, "a")
 	})
 }
 
@@ -232,7 +232,7 @@ func (f *fixture) closePR() {
 
 func (f *fixture) removeLabel(name string) {
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool { return l.Name == name })
+		st.Issue.Labels = st.dropLabel(st.Issue.Number, st.Issue.Labels, name, "a")
 	})
 }
 

@@ -271,7 +271,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	}
 	v.PR = o.ledger.withoutCompletedPR(v.Issue, v.PR)
 	if held(v.Issue, v.PR) {
-		return s.recordHold(ctx, n)
+		return s.recordHold(ctx, observed{issue: v.Issue, pr: v.PR})
 	}
 	if v.Issue.State != "open" || v.PR != nil && v.PR.Merged {
 		return nil
@@ -486,8 +486,15 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l Ledger
 	if o.pr != nil && o.pr.State == "open" && !o.pr.Merged {
 		numbers = append(numbers, o.pr.Number)
 	}
+	// The hold's recorded PR kept it in force even after closing.
+	if hold.PR != 0 && !slices.Contains(numbers, hold.PR) {
+		numbers = append(numbers, hold.PR)
+	}
 	for _, n := range numbers {
 		events, err := s.gh.IssueEvents(ctx, n)
+		if n == hold.PR && github.IsNotFound(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
