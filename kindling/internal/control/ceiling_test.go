@@ -1801,6 +1801,76 @@ func TestCeilingRemainderBounds(t *testing.T) {
 	}
 }
 
+// Reject a second read of the ceiling part that discards or contradicts the first.
+func TestCeilingRemainderObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		atLimit bool
+		missing bool
+	}{
+		{name: "completed below the triage limit"},
+		{name: "completed at the triage limit", atLimit: true},
+		{name: "missing below the triage limit", missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := ceilingSplitFixture(t, false)
+			f.replanStep(actUnblock)
+			part := f.created()[0].Number
+			if tc.atLimit {
+				f.s.config().Limits.Triages = 1
+			}
+			f.edit(func(st *ghState) {
+				if tc.missing {
+					delete(st.Others, part)
+				} else {
+					st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+				}
+			})
+
+			var reads int
+			partNumber := fmt.Sprint(part)
+			transport := drainGitHub{
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				readIssue: func(n string) {
+					if n != partNumber {
+						return
+					}
+					reads++
+					if reads >= 2 {
+						f.edit(func(st *ghState) { st.FailOn = "GET issues/" + partNumber })
+					}
+				},
+			}
+			gh, err := github.New("o/r", testApp(t), transport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.s.gh = gh
+
+			o, err := f.s.observe(t.Context(), 7)
+			if err != nil {
+				t.Fatalf("observe after %d part reads: %v", reads, err)
+			}
+			if reads != 1 {
+				t.Errorf("read part #%d %d times, want once", part, reads)
+			}
+			if tc.missing {
+				if !reflect.DeepEqual(o.remainderPart, github.Issue{}) {
+					t.Errorf("remainder part = %+v, want zero issue", o.remainderPart)
+				}
+			} else if got := o.remainderPart; got.Number != part || got.State != "closed" || got.StateReason != "completed" {
+				t.Errorf("remainder part = #%d %s/%s, want #%d closed/completed", got.Number, got.State, got.StateReason, part)
+			}
+			if len(o.blockedBy) != 0 {
+				t.Errorf("blockers = %v, want none", o.blockedBy)
+			}
+			if tc.atLimit && o.landedSplits != 0 {
+				t.Errorf("landed splits = %d, want no credit for a ceiling split", o.landedSplits)
+			}
+		})
+	}
+}
+
 // Accepting stopped results in the planner is insufficient if the bounded
 // route drops their details. A met claim must also pass evidence verification.
 func TestCeilingRemainderPlannerResult(t *testing.T) {

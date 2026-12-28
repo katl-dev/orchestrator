@@ -183,24 +183,31 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	if pr != nil && (pr.State == "open" || pr.Merged) {
 		o.pr = pr
 	}
-	var splitParts map[int]github.Issue
+	recordedIssues := make(map[int]github.Issue)
+	// Within a pass, the ceiling, credit and blocker decisions use one
+	// observation of each recorded issue.
+	readRecordedIssue := func(n int) (github.Issue, error) {
+		if issue, ok := recordedIssues[n]; ok {
+			return issue, nil
+		}
+		issue, err := s.recordedIssue(ctx, n)
+		if err == nil {
+			recordedIssues[n] = issue
+		}
+		return issue, err
+	}
 	if completion := o.ledger.ceilingRemainder(); completion != nil && completion.Replan.SplitPart > 0 && o.issue.State == "open" && !o.held() && (o.pr == nil || !o.pr.Merged) {
-		part, err := s.recordedIssue(ctx, completion.Replan.SplitPart)
+		part, err := readRecordedIssue(completion.Replan.SplitPart)
 		if err != nil {
 			return o, fmt.Errorf("observe ceiling split part #%d: %w", completion.Replan.SplitPart, err)
 		}
 		o.remainderPart = part
 	}
 	if o.issue.State == "open" && !o.held() && o.generation < maxTriageGeneration && o.ledger.triages() >= s.config().Limits.Triages {
-		splitParts = make(map[int]github.Issue)
 		for _, n := range o.ledger.splitParts() {
-			part, read := splitParts[n]
-			if !read {
-				part, err = s.recordedIssue(ctx, n)
-				if err != nil {
-					return o, fmt.Errorf("observe split part #%d: %w", n, err)
-				}
-				splitParts[n] = part
+			part, err := readRecordedIssue(n)
+			if err != nil {
+				return o, fmt.Errorf("observe split part #%d: %w", n, err)
 			}
 			if part.State == "closed" && part.StateReason == "completed" {
 				o.landedSplits++
@@ -244,13 +251,9 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			if slices.Contains(o.blockedBy, n) {
 				continue
 			}
-			// Reuse a split part's observation to save a request.
-			b, read := splitParts[n]
-			if !read {
-				b, err = s.recordedIssue(ctx, n)
-				if err != nil {
-					return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
-				}
+			b, err := readRecordedIssue(n)
+			if err != nil {
+				return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
 			}
 			if b.State == "open" {
 				o.blockedBy = append(o.blockedBy, n)
