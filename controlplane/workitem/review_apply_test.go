@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -66,19 +67,108 @@ func TestReviewAppliesConfirmedBlock(t *testing.T) {
 	}
 }
 
-// Dropping refuted findings before publication loses the checker's reason
-// and renumbers the findings that follow.
+// Recording only the verified fields or only one disposition loses the
+// correction. Locations must retain their paths and lines through storage.
+func TestReviewRecordsFindingCorrections(t *testing.T) {
+	noElsewhere := strings.Replace(foundDefect, `[{"path":"main.go","line":3},{"path":"runner.go","line":1}]`, "[]", 1)
+	for _, tc := range []struct {
+		name, found, checks                     string
+		reported, checked                       review.Trigger
+		reportedDisposition, checkedDisposition review.Disposition
+		elsewhere, confirmed                    []resultSite
+	}{
+		{
+			name: "overturned block", found: strings.Replace(noElsewhere, `"operator"`, `"ordinary"`, 1),
+			checks:   strings.Replace(confirmedBlock(), `"ordinary"`, `"operator"`, 1),
+			reported: review.Ordinary, checked: review.Operator,
+			reportedDisposition: review.Block, checkedDisposition: review.FollowUp,
+			elsewhere: []resultSite{}, confirmed: []resultSite{},
+		},
+		{
+			name: "promoted follow-up", found: noElsewhere, checks: confirmedBlock(),
+			reported: review.Operator, checked: review.Ordinary,
+			reportedDisposition: review.FollowUp, checkedDisposition: review.Block,
+			elsewhere: []resultSite{}, confirmed: []resultSite{},
+		},
+		{
+			name: "corrected sites", found: foundDefect, checks: confirmedDefect,
+			reported: review.Operator, checked: review.Ordinary,
+			reportedDisposition: review.ArchitectureFollowUp, checkedDisposition: review.ArchitectureFollowUp,
+			elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
+			confirmed: []resultSite{{Path: "main.go", Line: 3}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupReview(t)
+			_, c := f.beginRound(1, tc.found)
+			f.endReview(c, tc.checks)
+			f.reviewPass()
+
+			want := []recordedFinding{{
+				Reported: reportedFindingFacts{
+					Question: review.Defect, Origin: review.Change, Trigger: tc.reported,
+					Consequence: review.WrongResult, Elsewhere: tc.elsewhere,
+				},
+				ReportedDisposition: tc.reportedDisposition,
+				Holds:               true,
+				Checked: &checkedFindingFacts{
+					Origin: review.Change, Trigger: tc.checked, Consequence: review.WrongResult, Confirmed: tc.confirmed,
+				},
+				CheckedDisposition: tc.checkedDisposition,
+			}}
+			rounds := f.recordedRounds()
+			if len(rounds) != 1 || !reflect.DeepEqual(rounds[0].Findings, want) {
+				t.Fatalf("recorded rounds = %+v, want findings %+v", rounds, want)
+			}
+		})
+	}
+}
+
+// Dropping the first finding, or pairing checks by result order, assigns
+// the wrong number or correction to the finding that follows.
 func TestReviewPostsRefutedFinding(t *testing.T) {
 	f := setupReview(t)
-	_, c := f.beginRound(1, foundDefect)
-	f.endReview(c, `{"checks":[`+refutedDefect+`]}`)
+	first := `{"question":"contract","at":{"path":"main.go","line":2},"origin":"change",
+		"trigger":"ordinary","consequence":"data_loss","effect":"An item is lost.","on_main":"The item is kept.",
+		"elsewhere":[],"evidence":"Empty input drops an item.","edit":null,"title":"Keep items on empty input",
+		"done_when":"Empty input keeps all items.","carries":null}`
+	found := strings.Replace(foundDefect, `"findings":[`, `"findings":[`+first+",", 1)
+	_, c := f.beginRound(1, found)
+	secondCheck := strings.Replace(confirmedDefect, `"finding":"1"`, `"finding":"2"`, 1)
+	f.endReview(c, strings.TrimSuffix(secondCheck, "]}")+","+refutedDefect+"]}")
 	f.reviewPass()
-	rounds := f.recordedRounds()
-	if len(rounds) != 1 || rounds[0].Verdict != review.Approve || !slices.Equal(rounds[0].Dispositions, []review.Disposition{""}) {
-		t.Fatalf("recorded rounds = %+v", rounds)
+
+	want := []recordedFinding{
+		{
+			Reported: reportedFindingFacts{
+				Question: review.Contract, Origin: review.Change, Trigger: review.Ordinary,
+				Consequence: review.DataLoss, Elsewhere: []resultSite{},
+			},
+			ReportedDisposition: review.Block,
+		},
+		{
+			Reported: reportedFindingFacts{
+				Question: review.Defect, Origin: review.Change, Trigger: review.Operator, Consequence: review.WrongResult,
+				Elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
+			},
+			ReportedDisposition: review.ArchitectureFollowUp,
+			Holds:               true,
+			Checked: &checkedFindingFacts{
+				Origin: review.Change, Trigger: review.Ordinary, Consequence: review.WrongResult,
+				Confirmed: []resultSite{{Path: "main.go", Line: 3}},
+			},
+			CheckedDisposition: review.ArchitectureFollowUp,
+		},
 	}
-	if posts := f.repo.reviewPosts; len(posts) != 1 || len(posts[0].Findings) != 1 ||
-		!posts[0].Findings[0].Refuted || posts[0].Findings[0].Reason.Markdown() != "The caller accepts empty input." {
+	rounds := f.recordedRounds()
+	if len(rounds) != 1 || rounds[0].Verdict != review.Approve ||
+		!slices.Equal(rounds[0].Dispositions, []review.Disposition{"", review.ArchitectureFollowUp}) ||
+		!reflect.DeepEqual(rounds[0].Findings, want) {
+		t.Fatalf("recorded rounds = %+v, want findings %+v", rounds, want)
+	}
+	if posts := f.repo.reviewPosts; len(posts) != 1 || len(posts[0].Findings) != 2 ||
+		!posts[0].Findings[0].Refuted || posts[0].Findings[0].Reason.Markdown() != "The caller accepts empty input." ||
+		posts[0].Findings[1].Disposition != review.ArchitectureFollowUp {
 		t.Fatalf("review posts = %+v", posts)
 	}
 }
@@ -99,7 +189,12 @@ func TestReviewCapsLaterRoundByCarriedDisposition(t *testing.T) {
 			f.reviewPass()
 
 			f.repo.prs[0].HeadOID = "next"
-			_, c = f.beginRound(3, strings.Replace(foundDefect, `"carries":null`, `"carries":"1"`, 1))
+			later := strings.NewReplacer(
+				`"carries":null`, `"carries":"1"`,
+				`"trigger":"operator"`, `"trigger":"ordinary"`,
+				`[{"path":"main.go","line":3},{"path":"runner.go","line":1}]`, "[]",
+			).Replace(foundDefect)
+			_, c = f.beginRound(3, later)
 			f.endReview(c, confirmedBlock())
 			f.reviewPass()
 			rounds := f.recordedRounds()
@@ -109,6 +204,56 @@ func TestReviewCapsLaterRoundByCarriedDisposition(t *testing.T) {
 				slices.Contains(rounds[1].Capped, 1) != capped || (f.repo.reviewLineReads == 1) != capped ||
 				f.repo.reviewPosts[1].Findings[0].Capped != capped {
 				t.Fatalf("rounds = %+v, comparison calls = %d, want cap %t", rounds, f.repo.reviewLineReads, capped)
+			}
+			if entries := rounds[1].Findings; len(entries) != 1 ||
+				entries[0].ReportedDisposition != review.Block || entries[0].CheckedDisposition != review.Block {
+				t.Fatalf("later round findings = %+v, want both dispositions before the cap", entries)
+			}
+		})
+	}
+}
+
+// Omitting empty slices or filling in absent entries on load would make
+// a new review with no findings indistinguishable from a legacy record.
+func TestReviewDistinguishesNoFindingsFromNoEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "no findings"},
+		{name: "legacy record", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupReview(t)
+			ctx := t.Context()
+			f.reviewPass()
+			g := f.grant(reviewer, 1)
+			f.endReview(g, noReviewFindings)
+			if tc.legacy {
+				if err := RecordReview(ctx, f.store, issueNumber, Review{
+					Generation: g.Generation, PR: 42, Head: g.StartHead, Reviewer: g.ID,
+					Verdict: review.Approve, Post: github.ReviewRecord{Head: g.StartHead, Plan: "0"},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			postFailure := errors.New("GitHub review unavailable")
+			f.repo.reviewPostErr = postFailure
+			if _, err := f.reviews.reconcile(ctx, f.key); !errors.Is(err, postFailure) {
+				t.Fatalf("reconcile after posting refused = %v", err)
+			}
+			rounds := f.recordedRounds()
+			if len(rounds) != 1 || rounds[0].Post.Submitted ||
+				len(rounds[0].Findings) != 0 || (rounds[0].Findings == nil) != tc.legacy {
+				t.Fatalf("before publication, rounds = %#v", rounds)
+			}
+			f.repo.reviewPostErr = nil
+			f.reviewPass()
+			rounds = f.recordedRounds()
+			if len(rounds) != 1 || !rounds[0].Post.Submitted || !rounds[0].Concluded ||
+				len(rounds[0].Findings) != 0 || (rounds[0].Findings == nil) != tc.legacy {
+				t.Fatalf("after publication, rounds = %#v", rounds)
 			}
 		})
 	}
@@ -160,9 +305,23 @@ func TestReviewRestartBetweenRecordSettlementAndPost(t *testing.T) {
 	ctx := t.Context()
 	g, c := f.beginRound(1, foundDefect)
 	f.endReview(c, confirmedBlock())
+	// These dispositions differ from the current rule's architecture
+	// follow-up and block, so rejudging during settlement or posting fails.
+	entries := []recordedFinding{{
+		Reported: reportedFindingFacts{
+			Question: review.Defect, Origin: review.Change, Trigger: review.Operator, Consequence: review.WrongResult,
+			Elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
+		},
+		ReportedDisposition: review.Block,
+		Holds:               true,
+		Checked: &checkedFindingFacts{
+			Origin: review.Change, Trigger: review.Ordinary, Consequence: review.WrongResult, Confirmed: []resultSite{},
+		},
+		CheckedDisposition: review.FollowUp,
+	}}
 	if err := RecordReview(ctx, f.store, issueNumber, Review{
 		Generation: g.Generation, PR: 42, Head: g.StartHead, Reviewer: g.ID, Checker: c.ID,
-		Verdict: review.Changes, Dispositions: []review.Disposition{review.Block},
+		Verdict: review.Changes, Dispositions: []review.Disposition{review.Block}, Findings: entries,
 		Post: github.ReviewRecord{Head: g.StartHead, Plan: "0"},
 	}); err != nil {
 		t.Fatal(err)
@@ -183,6 +342,9 @@ func TestReviewRestartBetweenRecordSettlementAndPost(t *testing.T) {
 	}
 	f.requireState(c, measures.StateSettled)
 	f.requireState(g, measures.StateSettled)
+	if rounds := f.recordedRounds(); len(rounds) != 1 || !reflect.DeepEqual(rounds[0].Findings, entries) {
+		t.Fatalf("after settlement, rounds = %+v, want findings %+v", rounds, entries)
+	}
 	if len(f.repo.reviewPosts) != 0 {
 		t.Fatal("settling the recorded round posted a review")
 	}
@@ -202,12 +364,15 @@ func TestReviewRestartBetweenRecordSettlementAndPost(t *testing.T) {
 	}
 	f.reviews = reviewController{f.reconciler}
 	f.repo.reviewCheckErr = nil
-	f.reviewPass()
-	f.reviewPass()
-	rounds := f.recordedRounds()
-	if len(rounds) != 1 || !rounds[0].Post.Submitted || !rounds[0].Concluded ||
-		len(f.repo.reviewPosts) != 2 || len(f.repo.reviewChecks) != 2 {
-		t.Fatalf("rounds = %+v, post calls = %d, check calls = %d", rounds, len(f.repo.reviewPosts), len(f.repo.reviewChecks))
+	for range 2 {
+		f.reviewPass()
+		rounds := f.recordedRounds()
+		if len(rounds) != 1 || !rounds[0].Post.Submitted || !rounds[0].Concluded ||
+			!reflect.DeepEqual(rounds[0].Findings, entries) ||
+			len(f.repo.reviewPosts) != 2 || len(f.repo.reviewChecks) != 2 {
+			t.Fatalf("rounds = %+v, want findings %+v, post calls = %d, check calls = %d",
+				rounds, entries, len(f.repo.reviewPosts), len(f.repo.reviewChecks))
+		}
 	}
 }
 
@@ -379,6 +544,10 @@ func TestReviewPreservesBlankLineEditQuote(t *testing.T) {
 	f.endReview(c, strings.Replace(confirmedBlock(), `"wrong_result"`, `"cosmetic"`, 1))
 	f.reviewPass()
 
+	if rounds := f.recordedRounds(); len(rounds) != 1 || len(rounds[0].Findings) != 1 ||
+		!rounds[0].Findings[0].Reported.HasEdit {
+		t.Fatalf("recorded rounds = %+v, want a finding with an edit", rounds)
+	}
 	posts := f.repo.reviewPosts
 	if len(posts) != 1 || len(posts[0].Findings) != 1 || posts[0].Findings[0].Disposition != review.Nit {
 		t.Fatalf("posted reviews = %+v", posts)
