@@ -897,17 +897,20 @@ configuration while `self.update` is on. A change that adds a role or removes a
 setting needs no edit ([Running it](#running-it)). A change whose new setting has
 no default fails the check until you add it.
 
-The installed copy stays as you installed it. `kindling/systemd-run` points
-`<state_dir>/update/current` at that copy and starts the service through the link,
-and each update that passes its check moves the link to the new build. The
-service therefore starts the newest checked build again after a failure. A start
-by hand runs the installed copy, which then updates itself. It refuses a store
+The installed copy stays as you installed it. The service starts through the link
+`<state_dir>/update/current`, and each update that passes its check moves the
+link to the new build. The service therefore starts the newest checked build
+again after a failure, and `kindling/systemd-run` starts it again after a stop
+or a reboot. The script points the link at the installed copy when the link
+leads to no build, or when you pass `--installed` as its first argument, which
+you do after installing a build by hand. A start by hand runs the installed copy, which then updates itself. It refuses a store
 that a newer build has moved to another format, and `nix profile upgrade kindling`
 from a current checkout replaces it.
 
 With `self.update` off, update your checkout to the default branch, run
-`nix profile upgrade kindling`, and restart kindling as
-[Running it](#running-it) describes.
+`nix profile upgrade kindling`, stop kindling, and start it again as
+[Running it](#running-it) describes, passing `--installed` to
+`kindling/systemd-run` if it runs as the service.
 
 Kindling develops the repository it is built from, so a fix that triage files to
 unblock an issue can merge without unblocking anything until you run a build
