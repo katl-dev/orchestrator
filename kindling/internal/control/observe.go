@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -566,7 +567,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 							return nil, err
 						}
 						if message != "" {
-							return nil, fmt.Errorf("%w: %s", errRecoveryUpdateFailed, message)
+							return nil, fmt.Errorf("%w:\n\n%s", errRecoveryUpdateFailed, field.CodeBlock(message))
 						}
 					case len(self.Rebuild) == 0:
 						return nil, errRecoveryInstallation

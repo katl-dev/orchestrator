@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -507,7 +508,10 @@ func TestCeilingDiagnosedFixOffDefaultBranch(t *testing.T) {
 
 // Reject using elapsed time since a lone failure or failed builds from
 // before the fix as evidence that the corrected build keeps failing.
+// Reject letting a fence in the diagnostic swallow the release instructions
+// or rewriting the diagnostic to avoid that.
 func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
+	const output = "\n```\n## Build details"
 	for _, tc := range []struct {
 		name          string
 		before, after []time.Duration
@@ -525,7 +529,7 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 			builds := 0
 			f.s.buildUpdate = func(context.Context, string) (string, error) {
 				builds++
-				return "", fmt.Errorf("start-up check %d: unknown settings", builds)
+				return "", fmt.Errorf("start-up check %d: unknown settings%s", builds, output)
 			}
 			now := time.Now()
 			fail := func(age time.Duration) {
@@ -546,7 +550,7 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				}
 			}
 			mergeCeilingFix(f, "legacy")
-			f.repo.commit("main", map[string]string{"kindling/later.go": "package main\n"}, "change kindling after the fix")
+			commit := f.repo.commit("main", map[string]string{"kindling/later.go": "package main\n"}, "change kindling after the fix")
 			for _, age := range tc.after {
 				fail(age)
 			}
@@ -570,6 +574,33 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				"Installation: ", "Kindling's own update keeps failing", "start-up check 3: unknown settings",
 				"Correct the cause of the update error", "Then release the issue.",
 			}, []string{"no running build or rebuild procedure can be identified"})
+
+			wantDiagnostic := fmt.Sprintf("the update to %s failed and is retried after %s: start-up check 3: unknown settings%s\n", shortSHA(commit), updateRetry, output)
+			var block strings.Builder
+			var prose []string
+			foundDiagnostic := false
+			for line := range field.MarkdownLines(statements[0]) {
+				switch {
+				case line.Fence == "":
+					prose = append(prose, line.Text)
+				case line.Opener:
+					block.Reset()
+				case line.Closer:
+					if block.String() == wantDiagnostic {
+						foundDiagnostic = true
+					}
+				default:
+					block.WriteString(line.Text)
+				}
+			}
+			if !foundDiagnostic {
+				t.Errorf("statement has no fenced block containing the literal diagnostic %q:\n%s", wantDiagnostic, statements[0])
+			}
+			for _, prefix := range []string{"**Why the orchestrator cannot resolve it.**", "**What to do.**", "**Then** remove"} {
+				if !slices.ContainsFunc(prose, func(line string) bool { return strings.HasPrefix(line, prefix) }) {
+					t.Errorf("statement has no unfenced line beginning with %q:\n%s", prefix, statements[0])
+				}
+			}
 		})
 	}
 }
