@@ -338,6 +338,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	}
 	res, err = r.run(Attempt{
 		Role: o.authorRole(), Profile: d.profile, EnvID: env.ID, Started: started, PlanStarted: o.planScope(), Resumed: d.resume != "",
+		ContinuesCodeHead: o.pr != nil && !o.spike() && !o.designReview(),
 	}, first, d.resume)
 	rec := res.record
 	// Once a model has run, every way out records the attempt, so its spend

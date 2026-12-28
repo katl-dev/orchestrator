@@ -270,7 +270,7 @@ func (s *Kindling) recordArchitecture(ctx context.Context, n, pr int, attempts .
 // The ledger can be committed before its PR display. Recover that display
 // before taking another step, including on heads with a correctness verdict.
 func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, doc issueDocument) error {
-	if o.pr == nil || o.design() || o.issue.State != "open" {
+	if o.pr == nil || o.designReview() || o.issue.State != "open" {
 		return nil
 	}
 	head, scope, pr := o.pr.Head.SHA, o.planScope(), o.pr.Number

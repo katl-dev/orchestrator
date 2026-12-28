@@ -308,6 +308,8 @@ type Attempt struct {
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
 	PR        int        `json:"pr,omitempty"`        // pull request the hold labels or the architecture attempt reviews
 
+	ContinuesCodeHead bool `json:"continues_code_head,omitempty"` // author continued a head that owes code review
+
 	// Decisions is the complete implementer account, including an empty list.
 	// Nil is also readable for attempts recorded before the account existed.
 	Decisions       []roles.DecisionGroup   `json:"decisions,omitzero"`
@@ -1291,6 +1293,22 @@ func (l Ledger) lastDesigned() *Attempt {
 		}
 	}
 	return nil
+}
+
+// owesCodeReview reads the latest delivered author's requirement across the
+// whole ledger. A maintainer's commit can break the head's rewrite chain.
+func (l Ledger) owesCodeReview() bool {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		a := &l.Attempts[i]
+		if a.Outcome != outcomeDone || a.Head == "" || !a.class().is(kindAuthor) ||
+			(a.Role != config.RoleImplementer && a.Role != config.RoleDesigner) {
+			continue
+		}
+		// Designers had their own role before launches recorded turns. Treat
+		// an implementer row without turns as a legacy designer row.
+		return a.ContinuesCodeHead || a.Role == config.RoleImplementer && len(a.Turns) > 0
+	}
+	return false
 }
 
 // followUpAttempts returns the attempts of an issue that is not a design whose

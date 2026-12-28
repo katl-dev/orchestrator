@@ -255,9 +255,11 @@ func (o observed) authorRole() string {
 	return o.author
 }
 
-// design reports whether the issue is a design issue, whose change merges
-// without a review once it is green.
+// design reports whether the issue is labelled as a design and uses the designer.
 func (o observed) design() bool { return o.authorRole() == config.RoleDesigner }
+
+// designReview reports whether a design can use the design reviewer alone.
+func (o observed) designReview() bool { return o.design() && !o.ledger.owesCodeReview() }
 
 func (o observed) spike() bool { return o.authorRole() == config.RoleInvestigator }
 
@@ -705,7 +707,7 @@ func step(o observed, limits config.Limits) action {
 	n, onlyArchRefusals := o.ledger.trailingHarnessFailures()
 	// Incomplete architecture can fall through to correctness review only
 	// when there is a pull request eligible for that review.
-	skipRefusals := onlyArchRefusals && o.pr != nil && !o.design()
+	skipRefusals := onlyArchRefusals && o.pr != nil && !o.designReview()
 	if n >= maxHarnessFailures && !skipRefusals {
 		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
 		if o.ledger.last().Refused {
@@ -826,13 +828,13 @@ func step(o observed, limits config.Limits) action {
 	case !reviewed && o.carriesRebasedReview(head):
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
 	}
-	if !o.design() {
+	if !o.designReview() {
 		if act := architectureStep(o, head); act.kind != actNone {
 			return act
 		}
 	}
 	switch {
-	case !o.design() && !reviewed && o.risk.unjudged:
+	case !o.designReview() && !reviewed && o.risk.unjudged:
 		return action{kind: actJudgeRisk, reason: "judge the risk of " + shortSHA(head)}
 	case !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}

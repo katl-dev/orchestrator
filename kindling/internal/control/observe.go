@@ -365,7 +365,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				return o, err
 			}
 		}
-		if !o.design() {
+		if !o.designReview() {
 			o.risk.label = risk != "" && (o.issue.HasLabel(risk) || pr.HasLabel(risk))
 			if len(s.config().Risk.Paths) > 0 {
 				if o.risk.paths, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
@@ -378,14 +378,14 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 		o.selectReview()
 	}
-	if !o.design() {
+	if !o.designReview() {
 		if err := s.observeArchitecture(ctx, &o, records); err != nil {
 			return o, err
 		}
 	}
 	if pr.State == "open" {
 		facts := o.spreadHead
-		if o.design() || o.spike() {
+		if o.designReview() || o.spike() {
 			facts, err = s.measureSpread(ctx, o, nil)
 			if err != nil {
 				// These roles do not owe a spread review. Missing
