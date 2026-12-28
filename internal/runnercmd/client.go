@@ -15,6 +15,8 @@ import (
 // or a removal child. Both binaries can be mounted under the client's name.
 func Helper(argv0 string, args []string, stdin *os.File, stdout, stderr io.Writer) (int, bool) {
 	switch filepath.Base(argv0) {
+	case sandboxlayout.TrackerCommand:
+		return runnerclient.Tracker(context.Background(), stdin, stdout, stderr), true
 	case sandboxlayout.WorldCommand:
 		return runnerclient.World(args, stdin, stdout, stderr), true
 	case "request":
@@ -22,6 +24,8 @@ func Helper(argv0 string, args []string, stdin *os.File, stdout, stderr io.Write
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case sandboxlayout.TrackerCommand:
+			return runnerclient.Tracker(context.Background(), stdin, stdout, stderr), true
 		case sandboxlayout.WorldCommand:
 			return runnerclient.World(args[1:], stdin, stdout, stderr), true
 		case "request":

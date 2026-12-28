@@ -247,6 +247,7 @@ func TestAttemptServices(t *testing.T) {
 	main := testRepo(t).main
 	a, b := testLease("first", main), testLease("second", main)
 	a.Role, b.Role = "checker", "checker"
+	a.Generation, b.Generation = 2, 3
 	b.WorkItem, b.Profile = "2", "another/m/default"
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{a, b}})
 	t.Cleanup(func() {
@@ -264,7 +265,7 @@ func TestAttemptServices(t *testing.T) {
 		lease         *apiv1.Lease
 	}{{firstPath, "second", a}, {secondPath, "first", b}} {
 		assertServiceEcho(t, call.path, call.payload)
-		want := Caller{Attempt: call.lease.GetAttemptId(), WorkItem: call.lease.GetWorkItem(), Role: call.lease.GetRole()}
+		want := Caller{Attempt: call.lease.GetAttemptId(), WorkItem: call.lease.GetWorkItem(), Role: call.lease.GetRole(), Generation: call.lease.GetGeneration()}
 		if got := waitFor(t, callers); got != want {
 			t.Errorf("service caller = %+v, want %+v", got, want)
 		}
@@ -318,6 +319,7 @@ func TestAttemptWithoutServices(t *testing.T) {
 			cfg := runnerConfig(t, &uploadClient{}, "a-token", gate)
 			cfg.Root, cfg.Services = servicesRoot(t), tc.services
 			r := testRunner(t, cfg)
+			delete(r.cfg.Services, sandboxlayout.TrackerCommand)
 			lease := testLease("attempt", testRepo(t).main)
 			lease.Role = tc.role
 			receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
@@ -375,7 +377,8 @@ func TestAttemptServicesAfterRestart(t *testing.T) {
 	units := a.units.(*processUnits)
 	stop := runInBackground(t, a)
 	waitUntil(t, "first event batch", func() bool { return client.events.Load() == 1 })
-	id := onlyReport(t, a).GetAttemptId()
+	report := onlyReport(t, a)
+	id := report.GetAttemptId()
 	path := boundSocket(t, units, id)
 	dir, err := os.Stat(filepath.Dir(path))
 	if err != nil {
@@ -415,8 +418,8 @@ func TestAttemptServicesAfterRestart(t *testing.T) {
 		t.Fatalf("adoption replaced the mounted directory: %v", err)
 	}
 	assertServiceEcho(t, path, "adopted")
-	if caller := waitFor(t, callers); caller.Attempt != id || caller.Role != "checker" {
-		t.Errorf("adopted service caller = %+v, want checker attempt %s", caller, id)
+	if caller := waitFor(t, callers); caller.Attempt != id || caller.Role != "checker" || caller.Generation != report.GetGeneration() {
+		t.Errorf("adopted service caller = %+v, want checker attempt %s generation %d", caller, id, report.GetGeneration())
 	}
 	if starts := units.startCount(unitPrefix + id); starts != 1 {
 		t.Errorf("unit started %d times after adoption, want 1", starts)

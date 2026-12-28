@@ -37,6 +37,7 @@ type Service struct {
 // Caller identifies the attempt whose socket accepted a service call.
 type Caller struct {
 	Attempt, WorkItem, Role string
+	Generation              int64
 	worldRecords            string
 	worlds                  bool
 }
@@ -55,7 +56,7 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 	}
 
 	id := lease.GetAttemptId()
-	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole()}
+	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole(), Generation: lease.GetGeneration()}
 	if role.AllowsWorlds() {
 		caller.worlds = true
 		caller.worldRecords = r.layout.worldReportsDir(caller.WorkItem, id)

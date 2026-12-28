@@ -21,6 +21,7 @@ const (
 	RequestWaitEnv = "SETER_REQUEST_WAIT"
 	WorldDir       = "/world"
 	WorldCommand   = "world"
+	TrackerCommand = "tracker"
 
 	ServicesDir    = "/run/seter"
 	ServicesSocket = ServicesDir + "/services.sock"

@@ -95,6 +95,23 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"--tools", tools,
 	}
 	argv = append(argv, isolatedConfigFlags()...)
+	if server := spec.ToolServer; server != nil {
+		if len(server.Command) == 0 {
+			return agent.Launch{}, fmt.Errorf("tool server command is required")
+		}
+		type stdioServer struct {
+			Type    string   `json:"type"`
+			Command string   `json:"command"`
+			Args    []string `json:"args,omitempty"`
+		}
+		config, err := json.Marshal(map[string]map[string]stdioServer{
+			"mcpServers": {server.Name: {Type: "stdio", Command: server.Command[0], Args: server.Command[1:]}},
+		})
+		if err != nil {
+			return agent.Launch{}, fmt.Errorf("encode Claude Code MCP config: %w", err)
+		}
+		argv = append(argv, "--mcp-config", string(config))
+	}
 	argv = append(argv, "--no-chrome")
 	if spec.Resume != nil {
 		if *spec.Resume == "" {

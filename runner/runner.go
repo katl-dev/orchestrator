@@ -257,6 +257,7 @@ func New(cfg Config) (_ *Runner, err error) {
 	}
 	r.cfg.Services[sandboxlayout.WorldCommand] = Service{Uses: servesWorld, Serve: r.serveWorld}
 	r.cfg.Services[requestService] = Service{Uses: (*roles.Template).AllowsRequests, Serve: r.serveRequest}
+	r.cfg.Services[sandboxlayout.TrackerCommand] = Service{Uses: func(*roles.Template) bool { return true }, Serve: r.serveTracker}
 	r.observeMachine = r.readMachine
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}

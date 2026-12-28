@@ -87,6 +87,9 @@ func Start(src Source, render func(login, text string) (string, bool), log *slog
 		src: src, render: render, log: log, items: map[int]github.Issue{},
 	}
 
+	// Deliberate duplication: internal/runnerclient/tracker.go declares the
+	// same tools and schemas. Share these declarations when Kindling launches
+	// attempts through that client.
 	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "tracker", Version: "1"}, nil)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "search_issues",

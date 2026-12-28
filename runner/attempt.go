@@ -129,10 +129,10 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		Mirror: mirror, Launch: p.launchDir, Out: out, Services: services,
 		Harness: p.harnessClosure, SignIns: signIns,
 		ExtraEnv: p.launch.Env, CacheVariable: cacheVariable,
+		RunnerBin: r.executable, RunnerCommands: []string{sandboxlayout.TrackerCommand},
 	}
 	if records != "" {
-		box.RunnerBin = r.executable
-		box.RunnerCommands = []string{sandboxlayout.WorldCommand}
+		box.RunnerCommands = append(box.RunnerCommands, sandboxlayout.WorldCommand)
 		box.WorldRecords = records
 	}
 	if p.role.AllowsRequests() {

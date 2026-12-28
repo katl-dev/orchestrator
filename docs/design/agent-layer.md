@@ -74,9 +74,18 @@ type Spec struct {
 	Dirs         []Dir           // worktree and report folders, each read-only or read-write
 	Access       Access          // ReadOnly or Write
 	RunnerCommands bool          // local commands that connect to the attempt services socket
+	ToolServer    *ToolServer    // the only tool server to declare, or nil
 	ResultSchema json.RawMessage // JSON Schema the result must satisfy
 	Web          bool            // the harness's own web search and fetch are on; off unless the role template asks
 	Resume       *Session        // reference from the previous End event, nil starts a fresh session
+}
+
+// ToolServer declares a stdio MCP server that the harness starts as a child.
+type ToolServer struct {
+	Name           string
+	Command        []string // argv as seen by the process, including the executable
+	Tools          []string
+	MaxResultBytes int
 }
 
 type Harness interface {
@@ -101,6 +110,8 @@ type Launch struct {
 	Needs     SandboxNeeds // credential paths and network destinations the harness requires
 }
 ```
+
+The runner declares the tracker server to every attempt role, including judging roles. Standalone attempts leave `ToolServer` nil. The harness starts the client inside the runner sandbox and each tracker call goes through the attempt's Unix socket.
 
 After writing `Stdin`, the runner keeps stdin open for up to `StdinHold` or until the process exits, with zero closing it immediately.
 
@@ -236,7 +247,7 @@ The `families` table maps each model ID to its model family, and a model a role 
 
 ### Instructions
 
-Role instructions are written once, harness-neutral, in the role's template in this repository; the target repository contributes its own agent guidance file and the commands its target configuration names ([target-repository.md](target-repository.md#the-file)), and does not hold the templates, because an attempt writes it ([roles.md](roles.md#where-a-template-lives)). `Instructions`, `ResultSchema`, `Access`, `Web` and the output folder in `Dirs` are derived from the template ([roles.md](roles.md#what-code-derives-from-it)). The adapter decides how its harness receives them: an instruction file in the launch folder, a prompt prefix or a flag. Commands an agent may call, such as the target repository's focused check ([target-repository.md](target-repository.md#the-focused-check)), are plain executables in the worktree or the commit's environment, which every harness can run and which add nothing to the request prefix. The tracker tools are the exception: an MCP server the adapter declares to its harness, served from outside the sandbox ([delivery.md](delivery.md#tracker-context)).
+Role instructions are written once, harness-neutral, in the role's template in this repository; the target repository contributes its own agent guidance file and the commands its target configuration names ([target-repository.md](target-repository.md#the-file)), and does not hold the templates, because an attempt writes it ([roles.md](roles.md#where-a-template-lives)). `Instructions`, `ResultSchema`, `Access`, `Web` and the output folder in `Dirs` are derived from the template ([roles.md](roles.md#what-code-derives-from-it)). The adapter decides how its harness receives them: an instruction file in the launch folder, a prompt prefix or a flag. Commands an agent may call, such as the target repository's focused check ([target-repository.md](target-repository.md#the-focused-check)), are plain executables in the worktree or the commit's environment, which every harness can run and which add nothing to the request prefix. The adapter declares the tracker tools as an MCP server that the harness starts inside the sandbox. The server forwards calls through the attempt's Unix socket to the runner, which serves tracker reads outside the sandbox ([delivery.md](delivery.md#tracker-context)).
 
 ### Harness notes
 
@@ -247,6 +258,8 @@ Behaviour specific to one harness is recorded here, with its adapter, and nowher
 The adapter uses print mode with verbose streaming JSON. The runner supplies the absolute sandbox path to the CLI, launches it from one fixed folder per role and passes the worktree and report folders as extra directories. The role instructions extend the system prompt and the brief arrives on stdin. Disabling Git instructions and excluding dynamic sections from the system prompt helps preserve the shared prefix. [CLI reference](https://code.claude.com/docs/en/cli-reference), [headless mode](https://code.claude.com/docs/en/headless).
 
 The `--tools` list excludes `WebSearch` and `WebFetch` on fresh and resumed attempts, which is established behaviour. These built-in tools return text nobody admitted through the model API. Proposed: when `Spec.Web` is set, which a role template does for a role that writes a change, the list includes them ([delivery.md](delivery.md#equipped-attempts)).
+
+The adapter keeps `--strict-mcp-config` on fresh and resumed launches. It passes the declared stdio server as inline JSON with `--mcp-config`. The built-in tool list omits `ToolSearch`, so the MCP tools load up front. Claude Code saves tool results above 50,000 characters in its configuration directory and gives the agent the path to read.
 
 | Capability | Claude Code adapter |
 | --- | --- |
@@ -271,6 +284,8 @@ The adapter prepares `codex exec` in the role's launch directory with an explici
 
 The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts, which disables the provider-side web search tool, including its page retrieval actions, and `-c 'web_search="live"'` instead when `Spec.Web` is set ([delivery.md](delivery.md#equipped-attempts)).
 Every launch also passes `-c features.hosted_search_policy=false` to guard against a change to the built-in default, because enabling the feature in Codex 0.172.0 lets `disabled` defer to the search mode the host supplies ([spike #178](../spikes/178-codex-resume-web-search.md#3-the-hosted_search_policy-feature-can-make-disabled-defer-to-the-host)).
+
+The adapter ignores user configuration and disables apps and plugins on every attempt launch. Models that route web search through the apps connector therefore lose web search. When a tool server is declared, the adapter passes its command and arguments in `mcp_servers` overrides before any `resume` subcommand. It approves the server's tools without a prompt and sets their output token limit to `MaxResultBytes / 4` so the default limit does not cut large diffs short. A server failure lets the attempt continue.
 
 | Capability | Codex adapter |
 | --- | --- |
