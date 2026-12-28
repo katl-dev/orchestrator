@@ -19,8 +19,8 @@ import (
 // reconcile takes at most one step for an issue. It never waits on a job: a
 // job runs in its own goroutine and requeues the issue when it ends.
 func (s *Kindling) reconcile(ctx context.Context, n int) error {
-	requestedSlot := false
-	defer func() { s.endPass(n, requestedSlot) }()
+	var requestedSlot, keepClaim bool
+	defer func() { s.endPass(n, requestedSlot, keepClaim) }()
 
 	s.mu.Lock()
 	selected := s.selected
@@ -172,6 +172,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if act.kind != actNone && act.kind != actWait && s.dependencyWrites.Load() != dependencyWrites {
 		s.log.Debug("requeue after dependency link write", "issue", n)
 		s.queue.add(n)
+		keepClaim = true
 		return nil
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
@@ -431,15 +432,18 @@ func (s *Kindling) familyRelation(writer *string, profile string) (relation, aut
 }
 
 // endPass updates which issues contend for slots. A finished job and a pass
-// that asked for no slot stop contending. The dispatcher keeps the issue
-// current until it has settled the pass result.
-func (s *Kindling) endPass(n int, requestedSlot bool) {
+// that asked for no slot stop contending. A pass that queues a repeat before
+// it knows the issue's next step leaves any existing claim as it found it.
+// The dispatcher keeps the issue current until it has settled the pass result.
+func (s *Kindling) endPass(n int, requestedSlot, keepClaim bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !requestedSlot {
-		delete(s.waiting, n)
+	if !keepClaim {
+		if !requestedSlot {
+			delete(s.waiting, n)
+		}
+		delete(s.returning, n)
 	}
-	delete(s.returning, n)
 	s.grantLocked()
 }
 
@@ -543,7 +547,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		// the next run reads the issue's state from GitHub and the store.
 		requeue := !s.draining && (err == nil || errors.Is(err, errSpendCap) || errors.Is(err, errCeilingReobserve))
 		if requeue {
-			// Until its next pass ends the issue contends for a free slot, the
+			// Until its next step is known the issue contends for a free slot, the
 			// one it frees included, so that started work goes on to its next
 			// job unless a better-ranked issue waits.
 			s.returning[n] = true

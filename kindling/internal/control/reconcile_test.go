@@ -127,8 +127,53 @@ func (g *dependencyObservationGitHub) RoundTrip(r *http.Request) (*http.Response
 	return resp, err
 }
 
+func newDependencyObservationFixture(t *testing.T, task, blocked int, method, path string, lost bool) *fixture {
+	t.Helper()
+	f := newFiling(t, "kind/design")
+	s := f.s
+	a := designDone("h1")
+	mergedDesign(f, a)
+	ready := openIssue("kindling", labelTask)
+	ready.Number, ready.Title = task, "Waiting issue"
+	f.add(ready)
+	if blocked != task {
+		f.addEpic(blocked)
+	}
+	d := leaseDraft()
+	d.Blocks = []int{blocked}
+	f.postDrafts(a.Started, d)
+	if lost {
+		f.edit(func(st *ghState) {
+			st.FailOn, st.Lost = fmt.Sprintf("POST issues/%d/dependencies/blocked_by", blocked), true
+		})
+	}
+
+	transport := &dependencyObservationGitHub{
+		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+		method:     method,
+		path:       path,
+		afterDependency: func() {
+			err := s.reconcile(t.Context(), 7)
+			if lost {
+				if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+					t.Fatalf("filing with lost response returned %v, want HTTP 500", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	gh, err := github.New("o/r", testApp(t), transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.gh = gh
+	return f
+}
+
 // Reject admitting work from an old dependency read, tracking changes only
-// against the directly blocked issue, or ignoring writes with lost responses.
+// against the directly blocked issue, ignoring writes with lost responses, or
+// keeping a slot claim once the fresh pass finds the issue blocked.
 func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 	const task = 50
 	for _, tc := range []struct {
@@ -142,46 +187,13 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 		{name: "lost response", blocked: task, method: http.MethodGet, path: "/repos/o/r/issues/50", lost: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFiling(t, "kind/design")
+			f := newDependencyObservationFixture(t, task, tc.blocked, tc.method, tc.path, tc.lost)
 			s := f.s
-			a := designDone("h1")
-			mergedDesign(f, a)
-			ready := openIssue("kindling", labelTask)
-			ready.Number, ready.Title = task, "Waiting issue"
-			f.add(ready)
+			s.returning[task] = true
 			if tc.blocked != task {
-				f.addEpic(tc.blocked)
 				f.edit(func(st *ghState) { st.Parents = map[int]int{task: tc.blocked} })
 			}
-			d := leaseDraft()
-			d.Blocks = []int{tc.blocked}
-			f.postDrafts(a.Started, d)
-			if tc.lost {
-				f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/50/dependencies/blocked_by", true })
-			}
-
 			ctx := t.Context()
-			transport := &dependencyObservationGitHub{
-				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
-				method:     tc.method,
-				path:       tc.path,
-				afterDependency: func() {
-					err := s.reconcile(ctx, 7)
-					if tc.lost {
-						if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
-							t.Fatalf("filing with lost response returned %v, want HTTP 500", err)
-						}
-					} else if err != nil {
-						t.Fatal(err)
-					}
-				},
-			}
-			gh, err := github.New("o/r", testApp(t), transport, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.gh = gh
-
 			if err := s.reconcile(ctx, task); err != nil {
 				t.Fatal(err)
 			}
@@ -193,7 +205,7 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			queued := s.queue.any(func(n int) bool { return n == task }, false)
+			queued := s.queued(task)
 			if !queued || s.waiting[task] || s.running[task] != nil || len(doc.Ledger.Attempts) != 0 {
 				t.Fatalf("stale pass left queued=%t, slot wait=%t, job=%v, attempts=%d", queued, s.waiting[task], s.running[task], len(doc.Ledger.Attempts))
 			}
@@ -205,8 +217,57 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := fmt.Sprintf("blocked by #%d", made[0].Number)
-			if status := s.status[task]; status.Reason != want || s.waiting[task] {
-				t.Fatalf("fresh pass has status %+v and slot wait=%t, want %q", status, s.waiting[task], want)
+			if status := s.status[task]; status.Reason != want || s.waiting[task] || s.returning[task] {
+				t.Fatalf("fresh pass has status %+v, waiting=%t, returning=%t, want %q and no claim", status, s.waiting[task], s.returning[task], want)
+			}
+		})
+	}
+}
+
+// Reject dropping either kind of claim on a repeat or creating a claim for
+// an issue that had none.
+func TestReconcileKeepsSlotClaimAfterInterveningDependencyLink(t *testing.T) {
+	const task, waiter, unrelated = 50, 60, 30
+	for _, tc := range []struct {
+		name               string
+		returning, waiting bool
+	}{
+		{name: "returning", returning: true},
+		{name: "waiting", waiting: true},
+		{name: "no claim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDependencyObservationFixture(t, task, unrelated, http.MethodGet, "/repos/o/r/issues/50", false)
+			s := f.s
+			s.config().Slots = 1
+			s.setRanksLocked(map[int]rankKey{task: {number: task}, waiter: {number: waiter}})
+			s.waiting[waiter] = true
+			if tc.returning {
+				s.returning[task] = true
+			}
+			if tc.waiting {
+				s.waiting[task] = true
+			}
+
+			if err := s.reconcile(t.Context(), task); err != nil {
+				t.Fatal(err)
+			}
+			if queued, running := s.queued(task), s.jobRunning(task); !queued || running {
+				t.Fatalf("stale pass left task queued=%t, job running=%t", queued, running)
+			}
+			if status, shown := s.status[task]; shown {
+				t.Fatalf("stale pass published status %+v", status)
+			}
+
+			// The lower-ranked waiter can ask before the task's repeat runs.
+			finish := make(chan struct{})
+			defer close(finish)
+			wantWaiter := !tc.returning && !tc.waiting
+			if started := ask(t, s, waiter, finish); started != wantWaiter {
+				t.Fatalf("lower-ranked waiter started=%t, want %t", started, wantWaiter)
+			}
+			if !wantWaiter && !ask(t, s, task, finish) {
+				t.Fatal("task did not take the slot it kept through the repeat")
 			}
 		})
 	}
