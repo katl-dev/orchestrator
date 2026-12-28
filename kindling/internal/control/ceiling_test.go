@@ -1352,6 +1352,90 @@ func TestCeilingRemainderBounds(t *testing.T) {
 	}
 }
 
+// Accepting stopped results in the planner is insufficient if the bounded
+// route drops their details. A met claim must also pass evidence verification.
+func TestCeilingRemainderPlannerResult(t *testing.T) {
+	const (
+		summary = "The remainder needs a decision"
+		what    = "The queue contract needs clarification."
+		why     = "The current design leaves retry ordering open."
+		state   = "The original issue still needs to report retries."
+		do      = "Choose the retry order and record it on the issue."
+		account = "The default branch already reports retries."
+	)
+	for _, tc := range []struct {
+		name string
+		need Need
+		ref  string
+		next actionKind
+		want []string
+	}{
+		{name: "design", need: Need{Kind: needDesign}, next: actEscalate},
+		{name: "split", need: Need{Kind: needSplit, State: state}, next: actEscalate, want: []string{state}},
+		{name: "prerequisite", need: Need{Kind: needPrerequisite, Issue: 42}, next: actEscalate, want: []string{"#42"}},
+		{name: "maintainer", need: Need{Kind: needMaintainer, Category: "outside", Do: do}, next: actEscalate, want: []string{do}},
+		{name: "unchecked met", ref: "missing.txt", next: actEscalate, want: []string{"could not verify path"}},
+		{name: "verified met", ref: "a.txt", next: actCloseMet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var result plannerResult
+			want := tc.want
+			if tc.ref != "" {
+				result = plannerResult{Status: outcomeMet, Met: metClaim{Account: account, Refs: []string{tc.ref}}}
+				want = append(want, account, tc.ref)
+			} else {
+				need := tc.need
+				need.Summary, need.What, need.Why = summary, what, why
+				result = plannerResult{Status: outcomeStopped, Need: need}
+				want = append(want, summary, what, why)
+			}
+
+			f, h := ceilingSplitFixture(t, false, marshal(t, result))
+			f.add(github.Issue{Number: 42, Title: "Decide retry ordering"})
+			f.replanStep(actUnblock)
+			part := f.created()[0].Number
+			f.edit(func(st *ghState) {
+				st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+			})
+			f.replanStep(actPlan)
+			f.restartReplan()
+			f.replanStep(tc.next)
+			f.restartReplan()
+			f.must()
+
+			comments := f.statements()
+			if tc.next == actCloseMet {
+				issue := f.state().Issue
+				if issue.State != "closed" || issue.StateReason != "completed" {
+					t.Errorf("issue is %s as %q, want closed as completed", issue.State, issue.StateReason)
+				}
+				assertNoStatements(t, f)
+				assertNotHeld(t, f)
+				comments = f.closings()
+			} else {
+				assertHeld(t, f)
+				if issue := f.state().Issue; issue.State != "open" {
+					t.Errorf("held issue is %s, want open", issue.State)
+				}
+			}
+			if len(comments) != 1 {
+				t.Fatalf("result comments = %q, want one", comments)
+			}
+			for _, evidence := range want {
+				if !strings.Contains(comments[0], evidence) {
+					t.Errorf("result comment omits %q: %s", evidence, comments[0])
+				}
+			}
+			calls := len(h.specs)
+			filed := f.writes("POST issues")
+			links := f.writes("POST issues/7/dependencies/blocked_by")
+			if calls != 3 || filed != 1 || links != 1 {
+				t.Errorf("model calls, issue creates, and blocker links = %d, %d, %d, want 3, 1, 1", calls, filed, links)
+			}
+		})
+	}
+}
+
 // At the ordinary filing bound, a closure assessment may account for work
 // already delivered or transferred to existing issues but cannot file drafts.
 func TestCeilingClosureFilingBound(t *testing.T) {

@@ -634,8 +634,9 @@ func step(o observed, limits config.Limits) action {
 		switch {
 		case last.Outcome == outcomeStopped && last.Need != nil:
 			n := last.Need
+			named := n.namedIssues(o.issue.Number)
 			reason := fmt.Sprintf("the %s stopped (%s): %s", last.Role, n.Kind, n.Summary)
-			if n.Kind == needPrerequisite && len(n.namedIssues(o.issue.Number)) == 0 {
+			if n.Kind == needPrerequisite && len(named) == 0 {
 				reason += " (the need named no prerequisite issue to link)"
 			}
 			switch {
@@ -645,7 +646,14 @@ func step(o observed, limits config.Limits) action {
 				}}
 			case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needSplit ||
 				n.Kind == needHandover && n.Suggest != "retry":
-				stop := escalation(causeStopped, reason, reason+"\n\n"+n.What+"\n\n"+n.Why)
+				blocks := reason + "\n\n" + n.What + "\n\n" + n.Why
+				if n.State != "" {
+					blocks += "\n\n" + n.State
+				}
+				if len(named) > 0 {
+					blocks += "\n\nThe need names " + issueRefs(named) + "."
+				}
+				stop := escalation(causeStopped, reason, blocks)
 				if n.Kind == needHandover && authored(*last, o.authorRole()) {
 					return planFirst(o, limits, stop)
 				}
