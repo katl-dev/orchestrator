@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,9 @@ type SpreadCorrection struct {
 	Have, Want          int
 	Result              *spread.Comparison
 	UnseenMerges        []string `json:",omitempty"`
+	DesignPR            int      `json:",omitempty"`
+	OpenTasks           []int    `json:",omitempty"`
+	UnfiledTasks        int      `json:",omitempty"`
 }
 
 func (c SpreadCorrection) settled() bool {
@@ -89,6 +93,9 @@ type correctionRange struct {
 	state, detail string
 	tasks, prs    []int
 	unseenMerges  []string
+	designPR      int
+	openTasks     []int
+	unfiledTasks  int
 }
 
 func (r *correctionRange) closedIncomplete(detail string) {
@@ -169,18 +176,28 @@ func (scan *correctionScan) mergedWork(ctx context.Context, n int) ([]github.PR,
 	return prs, nil
 }
 
-func (scan *correctionScan) defaultMerge(prs []github.PR) (at int, latest github.PR, unseen []string) {
-	at = -1
+type correctionMerge struct {
+	at int
+	pr github.PR
+}
+
+func (scan *correctionScan) defaultMerges(prs []github.PR) (merges []correctionMerge, unseen []string) {
+	seen := map[int]bool{}
 	for _, pr := range prs {
+		if seen[pr.Number] || pr.Base.Ref != scan.s.defaultBranch || pr.MergeCommitSHA == "" {
+			continue
+		}
+		seen[pr.Number] = true
 		if i, ok := scan.positions[pr.MergeCommitSHA]; ok {
-			if at < 0 || i < at {
-				at, latest = i, pr
-			}
-		} else if pr.Base.Ref == scan.s.defaultBranch && pr.MergeCommitSHA != "" {
+			merges = append(merges, correctionMerge{at: i, pr: pr})
+		} else {
 			unseen = append(unseen, pr.MergeCommitSHA)
 		}
 	}
-	return at, latest, unseen
+	slices.SortFunc(merges, func(a, b correctionMerge) int {
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.pr.Number, b.pr.Number))
+	})
+	return merges, unseen
 }
 
 func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRange, error) {
@@ -193,25 +210,29 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 		result.state, result.detail = correctionMissing, "standing issue unavailable"
 		return result, nil
 	}
+	doc, err := scan.s.store.load(n)
+	if err != nil {
+		return result, err
+	}
+	design := doc.Ledger.lastDesigned() != nil || i.HasLabel(scan.s.config().Issues.DesignLabel)
 	if i.State != "closed" {
 		result.state = correctionOpen
-		return result, nil
+		if !design {
+			return result, nil
+		}
 	}
 	prs, err := scan.mergedWork(ctx, n)
 	if err != nil {
 		return result, err
 	}
-	at, pr, unseen := scan.defaultMerge(prs)
-	doc, err := scan.s.store.load(n)
-	if err != nil {
-		return result, err
-	}
-	if doc.Ledger.lastDesigned() == nil && !i.HasLabel(scan.s.config().Issues.DesignLabel) {
-		if at < 0 {
+	merges, unseen := scan.defaultMerges(prs)
+	if !design {
+		if len(merges) == 0 {
 			result.unseenMerges = unseen
 			result.closedIncomplete("no matching merge on the default branch")
 		} else {
-			result.first, result.last, result.prs = at, at, []int{pr.Number}
+			m := merges[0]
+			result.first, result.last, result.prs = m.at, m.at, []int{m.pr.Number}
 		}
 		return result, nil
 	}
@@ -219,8 +240,20 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 	// Use the same authored draft set as filing, and resolve each origin key
 	// via the design's filing record so matched tasks count as implementation.
 	drafts := doc.draftsInForce()
-	if at >= 0 {
-		if merged, _, _ := doc.mergedAuthorDrafts(pr.Head.SHA, config.RoleDesigner); merged != nil {
+	documentation := map[int]bool{}
+	for _, m := range merges {
+		pr := m.pr
+		merged, _, _ := doc.mergedAuthorDrafts(pr.Head.SHA, config.RoleDesigner)
+		branch, managed := prIssue(pr, scan.s.gh.Repo)
+		if merged == nil && (!managed || branch != n) {
+			continue
+		}
+		documentation[pr.Number] = true
+		if result.designPR != 0 {
+			continue
+		}
+		result.designPR = pr.Number
+		if merged != nil {
 			drafts = merged
 		}
 	}
@@ -234,11 +267,13 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 				result.tasks = append(result.tasks, task)
 			} else {
 				missing = true
+				result.unfiledTasks++
 			}
 		}
 	}
 	slices.Sort(result.tasks)
 	result.tasks = slices.Compact(result.tasks)
+	implementation := map[int]int{}
 	for _, task := range result.tasks {
 		issue, err := scan.issue(ctx, task)
 		if err != nil {
@@ -250,27 +285,34 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 		}
 		if issue.State != "closed" {
 			result.state, result.detail = correctionOpen, "implementation tasks still open"
-			continue
+			result.openTasks = append(result.openTasks, task)
 		}
 		prs, err := scan.mergedWork(ctx, task)
 		if err != nil {
 			return result, err
 		}
-		at, pr, unseen := scan.defaultMerge(prs)
-		if at < 0 {
+		merges, unseen := scan.defaultMerges(prs)
+		result.unseenMerges = append(result.unseenMerges, unseen...)
+		merges = slices.DeleteFunc(merges, func(m correctionMerge) bool { return documentation[m.pr.Number] })
+		if len(merges) == 0 {
 			missing = true
-			result.unseenMerges = append(result.unseenMerges, unseen...)
 			continue
 		}
-		result.first = max(result.first, at)
+		result.first = max(result.first, merges[len(merges)-1].at)
 		if result.last < 0 {
-			result.last = at
+			result.last = merges[0].at
 		} else {
-			result.last = min(result.last, at)
+			result.last = min(result.last, merges[0].at)
 		}
-		result.prs = append(result.prs, pr.Number)
+		for _, m := range merges {
+			implementation[m.pr.Number] = m.at
+		}
 	}
-	if result.state == "" && (missing || len(result.tasks) == 0) {
+	result.prs = slices.Collect(maps.Keys(implementation))
+	slices.SortFunc(result.prs, func(a, b int) int {
+		return cmp.Or(cmp.Compare(implementation[b], implementation[a]), cmp.Compare(a, b))
+	})
+	if result.state == "" && (missing || len(result.tasks) == 0 || len(result.unseenMerges) > 0) {
 		detail := "missing implementation"
 		if result.first >= 0 {
 			detail = "partial implementation"
@@ -411,6 +453,7 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 			c.UnseenMerges = nil
 		}
 		c.State, c.Detail, c.Tasks, c.PullRequests = r.state, r.detail, r.tasks, r.prs
+		c.DesignPR, c.OpenTasks, c.UnfiledTasks = r.designPR, r.openTasks, r.unfiledTasks
 		c.First, c.Last, c.Have, c.Want = "", "", 0, 0
 		if c.State == "" {
 			c.First, c.Last = history[r.first], history[r.last]

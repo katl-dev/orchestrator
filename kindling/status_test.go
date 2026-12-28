@@ -165,16 +165,26 @@ func TestPrintStatusSpreadEvidence(t *testing.T) {
 		"End":"window-end","Changes":4,"Review":"no findings","Reviews":2,"ReviewSpend":1.5,"InexactReviews":1,
 		"Files":{"total":[2,4]},"Coverage":{"Dollars":{"Total":4}},
 		"Deferred":1,"Omissions":{"Paths":2},
+		"Measurements":[
+			{"Signal":{"Key":{"Measure":"separate_groups","Path":"unit","Unit":true},"Count":2,"Threshold":2},"GroupSupport":[2,3,0],"Support":5},
+			{"Signal":{"Key":{"Measure":"gain_set","Members":"a.go\u0000\u0000b.go\u0000\u0000c.go\u0000"},"Count":2,"Denominator":4,"Threshold":2,"MemberGains":[2,3,2]},"Support":2}
+		],
 		"Decisions":[{"Key":{"Measure":"hot","Path":"a.go"},
 			"Judged":{"Count":42,"Denominator":300},"Next":{"Count":1,"Denominator":3},"Reason":"necessary work"}],
 		"Corrections":[
-			{"Issue":19,"State":"filling","Have":3,"Want":4,"First":"merge","Last":"merge"},
+			{"Issue":19,"State":"filling","Have":3,"Want":4,"First":"merge","Last":"merge","DesignPR":31,"Tasks":[32,33],"PullRequests":[34,35]},
 			{"Issue":20,"State":"waiting for default-branch history"},
 			{"Issue":21,"State":"closed without correction","Detail":"no matching merge on the default branch"},
 			{"Issue":22,"State":"missing evidence","Detail":"insufficient first-parent history before correction"},
 			{"Issue":24,"State":"compared","Finding":{"Key":{"Measure":"hot","Path":"a.go"}},
 			 "Result":{"Before":{"End":"before","Measure":{"Key":{"Measure":"hot","Path":"a.go"},"Count":3,"Denominator":4,"Threshold":50},"Support":3},
-			 "After":{"End":"after","Notes":["original measure incomparable"],"Names":[{"Original":{"Path":"a.go"},"AtEnd":{"Name":{"Path":"a.go","State":"retired"}}}]}}}
+			 "Movement":[{"Commit":"split-merge","Splits":[{"Source":"a.go","Destinations":["left/a.go","right/b.go"]}]}],
+			 "After":{"End":"after","Notes":["original measure incomparable"],"Names":[
+				{"Original":{"Path":"missing.go"},"AtEnd":{"Name":{"Path":"missing.go","State":"retired"}}},
+				{"Original":{"Path":"a.go"},"AtEnd":{"Name":{"Path":"a.go","State":"retired"}},"Support":{"Changes":2},"Parts":[
+					{"Name":{"Path":"left/a.go"},"Changes":1},{"Name":{"Path":"right/b.go"},"Changes":2}
+				]}
+			 ]}}}
 		]
 	}}`), &st)
 	if err != nil {
@@ -188,13 +198,26 @@ func TestPrintStatusSpreadEvidence(t *testing.T) {
 		"Spread window window-end (4 changes), no findings", "median 2, p90 4",
 		"median spend unknown (0/4 known)", "window reviews: 2", "$1.50 recorded", "2 paths",
 		"left at 14%, revisit at 33.33%",
+		"groups 2 and 3 changes, 0 overlapping", "\"b.go\" gained in 3 eligible changes",
+		"design documentation merged in PR #31", "implementation issues [32 33], merged PRs [34 35]",
 		"after window filling: 3/4 changes", "waiting for default-branch history",
 		"closed without correction", "missing evidence", "insufficient first-parent history before correction",
 		"https://github.com/o/r/issues/21", "original measure hot \"a.go\" = 3/4 (floor 50%)",
 		"original measure incomparable", "original path missing or split", "affected cohort: empty cohort",
+		"structural work: 0 moves, 1 splits", "split cohort union: 2 changes", "part \"left/a.go\": 1 changes",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "path support: empty cohort") || strings.Contains(out.String(), "split-merge split") {
+		t.Fatalf("missing path displayed as an empty observation or movement details shown without verbosity:\n%s", out.String())
+	}
+	out.Reset()
+	if err := printStatus(&out, st, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "split-merge split \"a.go\"") {
+		t.Fatalf("verbose status lacks split detail:\n%s", out.String())
 	}
 }

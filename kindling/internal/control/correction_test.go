@@ -40,7 +40,8 @@ func TestWindowCorrectionStatus(t *testing.T) {
 
 	immediatelyBefore := f.windowStep("a.go", 3)
 	f.windowPass()
-	correction := f.windowStep("a.go", 4)
+	f.repo.run(f.repo.origin, "mv", "a.go", "renamed.go")
+	correction := f.repo.commit("main", nil, "move the affected file")
 	f.edit(func(st *ghState) {
 		st.update(issue, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, correction, "manual-correction"))
@@ -50,7 +51,11 @@ func TestWindowCorrectionStatus(t *testing.T) {
 	})
 	f.reserveSpread()
 	for i := range 3 {
-		f.windowStep("unclassified", 10+i)
+		if i == 1 {
+			f.windowStep("renamed.go", 4)
+		} else {
+			f.windowStep("unclassified", 10+i)
+		}
 		f.reserveSpread()
 		if f.windowDoc().Pending != nil {
 			t.Fatal("covered key reserved while the after window filled")
@@ -69,7 +74,7 @@ func TestWindowCorrectionStatus(t *testing.T) {
 		t.Fatal("covered key rejudged while the after window filled")
 	}
 
-	afterEnd := f.windowStep("a.go", 5)
+	afterEnd := f.windowStep("renamed.go", 5)
 	f.reserveSpread()
 	f.reopenStore()
 	status = f.s.snapshot().Spread
@@ -80,17 +85,17 @@ func TestWindowCorrectionStatus(t *testing.T) {
 	}
 	if c.State != correctionCompared || c.Result == nil || c.Result.Before.End != immediatelyBefore ||
 		c.Result.After.End != afterEnd || c.Result.Before.Measure.Count != 3 ||
-		c.Result.After.Measure.Count != 1 || c.Result.After.Measure.Denominator != 4 ||
-		!slices.Contains(c.Result.After.Notes, "below threshold") {
+		c.Result.After.Measure.Key != hotKey("renamed.go") || c.Result.After.Measure.Count != 2 || c.Result.After.Measure.Denominator != 4 ||
+		f.windowDoc().Pending != nil {
 		t.Fatalf("wrong comparison: %+v, result %+v", c, c.Result)
 	}
 
 	// The earlier answer required 3/4 to revisit from its judged level of
 	// 2/4. A new crossing at 2/4 after comparison must still be eligible.
-	f.windowStep("a.go", 6)
+	f.windowStep("unclassified", 20)
 	f.reserveSpread()
 	doc = f.windowDoc()
-	if doc.Pending == nil || len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("a.go") ||
+	if doc.Pending == nil || len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("renamed.go") ||
 		len(doc.Corrections) != 1 || doc.Corrections[id].Result.After.End != afterEnd {
 		t.Fatalf("comparison repeated or correction did not release its key: %+v", doc)
 	}
@@ -178,6 +183,86 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	positions["last"] = 0
 	if r := check("", 2, 0); !slices.Equal(r.prs, []int{102, 103}) {
 		t.Fatalf("wrong correction PRs: %+v", r)
+	}
+}
+
+// Reject treating the documentation PR as implementation, anchoring the
+// comparison at the newest merge of the first task, or forgetting matched
+// tasks and evidence progress when Kindling restarts.
+func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		name := "partial"
+		if complete {
+			name = "complete"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, id, design := filedHotWindow(t)
+			const firstTask, matchedTask = 91, 92
+			f.add(github.Issue{Number: firstTask, State: "open"})
+			f.add(github.Issue{Number: matchedTask, State: "open"})
+			if err := f.s.store.edit(design, func(d *issueDocument) {
+				a := Attempt{Role: config.RoleDesigner, Head: "checked-head", Outcome: outcomeDone, Started: time.Unix(1, 0).UTC()}
+				d.Ledger.Attempts = append(d.Ledger.Attempts, a)
+				d.addAttemptDrafts(design, a, []draft{{Key: "first", Kind: draftTask}, {Key: "matched", Kind: draftTask}})
+				d.Filed = map[int]map[string]int{design: {"first": firstTask, "matched": matchedTask}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			docs := f.windowStep("design.md", 1)
+			f.edit(func(st *ghState) {
+				st.OtherPRs = []github.PR{correctionPR(101, docs, branchName(design))}
+			})
+			f.reserveSpread()
+			f.reopenStore()
+			c := f.s.snapshot().Spread.Corrections[0]
+			if c.State != correctionOpen || c.DesignPR != 101 || c.First != "" ||
+				!slices.Equal(c.OpenTasks, []int{firstTask, matchedTask}) {
+				t.Fatalf("documentation merge started comparison: %+v", c)
+			}
+			first := f.windowStep("a.go", 20)
+			fix := f.windowStep("a.go", 21)
+			last := f.windowStep("a.go", 22)
+			f.edit(func(st *ghState) {
+				for _, n := range []int{design, firstTask, matchedTask} {
+					st.update(n, func(i *github.Issue) { i.State = "closed" })
+				}
+				st.OtherPRs = append(st.OtherPRs,
+					correctionPR(102, first, branchName(firstTask)),
+					correctionPR(103, fix, branchName(firstTask)))
+				// A closing link to the documentation PR supplies no work for the task.
+				st.ClosingPRs = map[int][]int{matchedTask: {101}}
+				if complete {
+					st.OtherPRs = append(st.OtherPRs, correctionPR(104, last, "manual-implementation"))
+					st.ClosingPRs[matchedTask] = append(st.ClosingPRs[matchedTask], 104)
+				}
+			})
+			for range 3 {
+				f.reserveSpread()
+			}
+			f.reopenStore()
+			c = f.s.snapshot().Spread.Corrections[0]
+			if !complete {
+				if c.State != correctionUnmatched || c.Detail != "partial implementation" || c.First != "" || c.Result != nil {
+					t.Fatalf("closed task resolved only by the documentation merge: %+v", c)
+				}
+				return
+			}
+			if c.State != correctionFilling || c.Have != 0 || c.Want != 4 || c.First != first || c.Last != last ||
+				!slices.Equal(c.Tasks, []int{firstTask, matchedTask}) || !slices.Equal(c.PullRequests, []int{102, 103, 104}) {
+				t.Fatalf("wrong implementation boundaries: %+v", c)
+			}
+			var after string
+			for i := range 4 {
+				after = f.windowStep("a.go", 30+i)
+				f.reserveSpread()
+			}
+			f.reopenStore()
+			c = f.s.snapshot().Spread.Corrections[0]
+			if c.State != correctionCompared || c.Result == nil || c.Result.Before.End != docs || c.Result.After.End != after ||
+				f.windowDoc().Dispositions[windowKey(hotKey("a.go"))].Correction == id {
+				t.Fatalf("wrong persisted comparison: %+v", c)
+			}
+		})
 	}
 }
 

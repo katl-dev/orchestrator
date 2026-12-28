@@ -146,7 +146,7 @@ type SpreadStatus struct {
 	Qualifying              map[spread.Measure]int
 	Measurements            []SpreadMeasurement
 	Omissions               SpreadOmissions
-	Movement                []SpreadMovement
+	Movement                []spread.Movement
 	Review, Detail          string
 	Answers                 []roles.SpreadAnswer
 	Unfiled                 []string
@@ -157,14 +157,19 @@ type SpreadStatus struct {
 }
 
 type SpreadMeasurement struct {
-	ID      string
-	Signal  spread.Signal
-	Support int
-	Cost    spread.CostComparison
+	ID           string
+	Signal       spread.Signal
+	Support      int
+	Cost         spread.CostComparison
+	GroupSupport *[3]int `json:",omitempty"`
 }
 
 func spreadMeasurementRow(w spread.Window, signal spread.Signal) SpreadMeasurement {
 	row := SpreadMeasurement{ID: windowKey(signal.Key), Support: len(signal.Support), Cost: w.CompareCost(signal)}
+	if signal.Groups != nil {
+		counts := signal.Groups.SupportCounts()
+		row.GroupSupport = &counts
+	}
 	signal.Support, signal.Groups = nil, nil
 	row.Signal = signal
 	return row
@@ -172,13 +177,6 @@ func spreadMeasurementRow(w spread.Window, signal spread.Signal) SpreadMeasureme
 
 type SpreadOmissions struct {
 	Members, Changes, Paths, Hunks, Lines, Unavailable int
-}
-
-type SpreadMovement struct {
-	Commit    string
-	Moves     []spread.Move
-	Splits    []spread.Split
-	NameEdits []spread.NameEdit
 }
 
 func spreadOmissions(excerpts []spread.WindowEvidence) SpreadOmissions {

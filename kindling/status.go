@@ -176,12 +176,16 @@ func printSpreadStatus(out io.Writer, repo string, status control.SpreadStatus, 
 		}
 		for _, m := range status.Measurements {
 			_, _ = fmt.Fprintf(out, "  %s, support %d\n", spreadSignal(m.Signal, status.End), m.Support)
+			if m.GroupSupport != nil {
+				printSpreadGroupSupport(out, "    groups", *m.GroupSupport)
+			}
+			printSpreadMemberGains(out, "    ", m.Signal, status.End)
 			if m.Cost.Support.Dollars.Total+m.Cost.Rest.Dollars.Total > 0 {
 				printSpreadCost(out, "    supporting changes", m.Cost.Support)
 				printSpreadCost(out, "    rest of window", m.Cost.Rest)
 			}
 		}
-		printSpreadMovement(out, status.Movement, verbose)
+		printSpreadMovement(out, "  ", status.Movement, verbose)
 		o := status.Omissions
 		_, _ = fmt.Fprintf(out, "  %d deferred candidates, evidence omitted: %d changes, %d paths, %d members, %d hunks, %d lines, %d unavailable paths\n",
 			status.Deferred, o.Changes, o.Paths, o.Members, o.Hunks, o.Lines, o.Unavailable)
@@ -230,8 +234,17 @@ func printSpreadStatus(out io.Writer, repo string, status control.SpreadStatus, 
 		if c.SourcePR != 0 {
 			_, _ = fmt.Fprintf(out, "    finding from PR #%d\n", c.SourcePR)
 		}
+		if c.DesignPR != 0 {
+			_, _ = fmt.Fprintf(out, "    design documentation merged in PR #%d\n", c.DesignPR)
+		}
 		if len(c.Tasks) > 0 || len(c.PullRequests) > 0 {
 			_, _ = fmt.Fprintf(out, "    implementation issues %v, merged PRs %v\n", c.Tasks, c.PullRequests)
+		}
+		if len(c.OpenTasks) > 0 {
+			_, _ = fmt.Fprintf(out, "    open implementation issues %v\n", c.OpenTasks)
+		}
+		if c.UnfiledTasks > 0 {
+			_, _ = fmt.Fprintf(out, "    %d implementation drafts without issue numbers\n", c.UnfiledTasks)
 		}
 		if c.First != "" {
 			_, _ = fmt.Fprintf(out, "    correction commits %s through %s excluded\n", c.First, c.Last)
@@ -243,13 +256,14 @@ func printSpreadStatus(out io.Writer, repo string, status control.SpreadStatus, 
 			_, _ = fmt.Fprintf(out, "    after window filling: %d/%d changes\n", c.Have, c.Want)
 		}
 		if c.Result != nil {
+			printSpreadMovement(out, "    ", c.Result.Movement, verbose)
 			printSpreadSide(out, "before", c.Result.Before)
 			printSpreadSide(out, "after", c.Result.After)
 		}
 	}
 }
 
-func printSpreadMovement(out io.Writer, movement []control.SpreadMovement, verbose bool) {
+func printSpreadMovement(out io.Writer, indent string, movement []spread.Movement, verbose bool) {
 	if len(movement) == 0 {
 		return
 	}
@@ -261,19 +275,22 @@ func printSpreadMovement(out io.Writer, movement []control.SpreadMovement, verbo
 			edits += edit.Lines
 		}
 	}
-	_, _ = fmt.Fprintf(out, "  structural work: %d moves, %d splits, %d edits following names\n", moves, splits, edits)
+	_, _ = fmt.Fprintf(out, "%sstructural work: %d moves, %d splits, %d edits following names\n", indent, moves, splits, edits)
 	if !verbose {
 		return
 	}
 	for _, change := range movement {
+		for _, dir := range change.Directories {
+			_, _ = fmt.Fprintf(out, "%s  %s directory move %q -> %q\n", indent, change.Commit, dir.From, dir.To)
+		}
 		for _, m := range change.Moves {
-			_, _ = fmt.Fprintf(out, "    %s move %q -> %q\n", change.Commit, m.From, m.To)
+			_, _ = fmt.Fprintf(out, "%s  %s move %q -> %q\n", indent, change.Commit, m.From, m.To)
 		}
 		for _, split := range change.Splits {
-			_, _ = fmt.Fprintf(out, "    %s split %q -> %q\n", change.Commit, split.Source, split.Destinations)
+			_, _ = fmt.Fprintf(out, "%s  %s split %q -> %q\n", indent, change.Commit, split.Source, split.Destinations)
 		}
 		for _, edit := range change.NameEdits {
-			_, _ = fmt.Fprintf(out, "    %s %d edits following names in %q\n", change.Commit, edit.Lines, edit.Path)
+			_, _ = fmt.Fprintf(out, "%s  %s %d edits following names in %q\n", indent, change.Commit, edit.Lines, edit.Path)
 		}
 	}
 }
@@ -330,14 +347,18 @@ func printSpreadSide(out io.Writer, label string, side spread.ComparisonSide) {
 	if side.Measure != nil {
 		_, _ = fmt.Fprintf(out, "      original measure %s, support %d\n", spreadSignal(*side.Measure, side.End), side.Support)
 		if side.Measure.Key.Measure == spread.SeparateGroups {
-			_, _ = fmt.Fprintf(out, "      original groups %d and %d changes, %d overlapping\n", side.GroupSupport[0], side.GroupSupport[1], side.GroupSupport[2])
+			printSpreadGroupSupport(out, "      original groups", side.GroupSupport)
 		}
+		printSpreadMemberGains(out, "      ", *side.Measure, side.End)
 	}
 	for _, note := range side.Notes {
 		_, _ = fmt.Fprintf(out, "      %s\n", note)
 	}
 	printSpreadCohort(out, "      whole window", side.Whole)
 	printSpreadCohort(out, "      affected cohort", side.Affected)
+	if side.MeasureCohort != nil {
+		printSpreadCohort(out, "      original measure support", *side.MeasureCohort)
+	}
 	for _, row := range side.Names {
 		current := row.AtEnd.Name
 		_, _ = fmt.Fprintf(out, "      %q at %s -> %q at %s\n", row.Original.Path, row.Original.Revision, current.Path, current.Revision)
@@ -347,9 +368,43 @@ func printSpreadSide(out io.Writer, label string, side spread.ComparisonSide) {
 		case spread.Retired:
 			_, _ = fmt.Fprintln(out, "        original path missing or split")
 		}
-		printSpreadCohort(out, "        path support", row.Support)
+		switch {
+		case row.Original.Unit:
+			printSpreadCohort(out, "        original unit files", row.Support)
+		case len(row.Parts) > 0:
+			printSpreadCohort(out, "        split cohort union", row.Support)
+			if row.Source != nil {
+				printSpreadCohort(out, "        source before split", *row.Source)
+			}
+		case current.State == spread.Live || row.Support.Changes > 0:
+			printSpreadCohort(out, "        path support", row.Support)
+		}
 		for _, part := range row.Parts {
-			printSpreadCohort(out, fmt.Sprintf("        part %q", part.Name.Path), part.Cohort)
+			label := fmt.Sprintf("        part %q", part.Name.Path)
+			switch part.Name.State {
+			case spread.Lost:
+				_, _ = fmt.Fprintf(out, "%s continuity unknown\n", label)
+			case spread.Retired:
+				_, _ = fmt.Fprintf(out, "%s missing at window end\n", label)
+			}
+			if part.Name.State == spread.Live || part.Changes > 0 {
+				printSpreadCohort(out, label, part.Cohort)
+			}
+		}
+	}
+}
+
+func printSpreadGroupSupport(out io.Writer, label string, counts [3]int) {
+	_, _ = fmt.Fprintf(out, "%s %d and %d changes, %d overlapping\n", label, counts[0], counts[1], counts[2])
+}
+
+func printSpreadMemberGains(out io.Writer, indent string, signal spread.Signal, end string) {
+	if signal.Key.Measure != spread.GainSet {
+		return
+	}
+	for i, name := range signal.Key.Names(end) {
+		if i < len(signal.MemberGains) {
+			_, _ = fmt.Fprintf(out, "%s%q gained in %d eligible changes\n", indent, name.Path, signal.MemberGains[i])
 		}
 	}
 }
