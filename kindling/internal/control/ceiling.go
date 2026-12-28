@@ -193,7 +193,8 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	}
 	switch act.kind {
-	case actRelease, actRecordHold, actNone, actOpenPR:
+	case actRelease, actRecordHold, actNone, actOpenPR, actAssessEpicSplit:
+		// Grouping a full epic finishes a recorded filing without starting a new delivery step.
 		return act
 	case actUnblock:
 		if o.ledger.ceilingRemainder() == nil {
