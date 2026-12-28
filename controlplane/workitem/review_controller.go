@@ -242,12 +242,17 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	if err != nil || !admitted {
 		return false, err
 	}
-	if f.Spike {
-		investigation, err := r.spikeReviewBrief(ctx, item.Issue, cfg.Work.ReadyLabel, author)
+	var investigation *spikeInvestigation
+	if role == spikeReviewer || role == checker && f.Spike {
+		investigation, err = readSpikeInvestigation(author)
 		if err != nil {
 			return false, err
 		}
-		brief += investigation
+		section, err := r.spikeReviewBrief(ctx, item.Issue, cfg.Work.ReadyLabel, author, investigation)
+		if err != nil {
+			return false, err
+		}
+		brief += section
 	}
 	brief += reviewFindingsBrief(earlier, verified, current)
 	var files map[string][]byte
@@ -260,7 +265,7 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 		if err != nil {
 			return false, err
 		}
-		resultContext = reviewResultContext(role, earlier, verified, current)
+		resultContext = reviewResultContext(role, earlier, verified, current, investigation)
 	}
 	err = r.leases.Want(controlplane.Job{
 		Grant: grant, Owner: controlplane.Review, P0: f.P0, Generation: generation,
@@ -270,23 +275,15 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	return err == nil, err
 }
 
-func (r reviewController) spikeReviewBrief(ctx context.Context, spike int, readyLabel string, author *controlplane.AttemptRecord) (string, error) {
+func (r reviewController) spikeReviewBrief(ctx context.Context, spike int, readyLabel string, author *controlplane.AttemptRecord, investigation *spikeInvestigation) (string, error) {
 	dependants, err := r.spikeDependants(ctx, spike, readyLabel)
 	if err != nil {
 		return "", err
 	}
 	var brief strings.Builder
 	brief.WriteString("\n## Investigation\n\n")
-	if author != nil && author.Role == investigator && author.State == measures.StateSettled &&
-		author.Settlement == measures.SettlementApplied && author.Outcome == measures.OutcomeDone {
-		var result struct {
-			Answer    string          `json:"answer"`
-			Followups json.RawMessage `json:"followups"`
-		}
-		if err := json.Unmarshal(author.Result, &result); err != nil {
-			return "", fmt.Errorf("decode Investigator result for head: %w", err)
-		}
-		encoded, err := json.MarshalIndent(result, "", "  ")
+	if investigation != nil {
+		encoded, err := json.MarshalIndent(investigation, "", "  ")
 		if err != nil {
 			return "", fmt.Errorf("encode investigation brief: %w", err)
 		}

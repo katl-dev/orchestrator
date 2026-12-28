@@ -249,7 +249,7 @@ func TestReviewSpikeBriefAndFixRound(t *testing.T) {
 	g := f.grant(spikeReviewer, 4)
 	checkBrief(g)
 	const finding = `{"summary":"The source is missing.","findings":[{"question":"done_when","at":{"path":"docs/spikes/7-question.md","line":2},"origin":"change","trigger":"ordinary","consequence":"wrong_result","effect":"Readers cannot check the answer.","on_main":"There is no report yet.","elsewhere":[],"evidence":"The report omits its source.","edit":null,"title":"Cite the source for the answer","done_when":"The report quotes and dates its source.","carries":null}],"open_decision":null}`
-	const confirmation = `{"checks":[{"finding":"1","holds":"yes","reason":"The report omits its source.","origin":"change","trigger":"ordinary","consequence":"wrong_result","confirmed":[],"duplicate":null,"group":null}]}`
+	const confirmation = `{"checks":[{"finding":"1","holds":"yes","reason":"The report omits its source.","origin":"change","trigger":"ordinary","consequence":"wrong_result","confirmed":[],"duplicate":"fix-it","group":null}]}`
 	f.endReview(g, finding)
 	f.reviewPass()
 	c := f.grant(checker, 5)
@@ -259,8 +259,16 @@ func TestReviewSpikeBriefAndFixRound(t *testing.T) {
 	if investigation < 0 || findings <= investigation || !strings.Contains(c.Brief, "Cite the source for the answer") {
 		t.Fatalf("checker brief lacks the finding after the investigation:\n%s", c.Brief)
 	}
+	// Both validations must accept a duplicate reference to the cited
+	// Investigator follow-up, using only the keys that belong to this head.
+	if c.ResultContext == nil || !slices.Equal(c.ResultContext.FollowUpKeys, []string{"fix-it"}) {
+		t.Errorf("checker context does not carry the briefed follow-up key: %+v", c.ResultContext)
+	}
 	f.endReview(c, confirmation)
 	f.reviewPass()
+	if attempt := f.requireState(c, measures.StateSettled); attempt.Outcome != measures.OutcomeDone || attempt.Settlement != measures.SettlementApplied {
+		t.Fatalf("checker did not settle its duplicate reference: %+v", attempt)
+	}
 	f.pass()
 	f.phase(ToFix)
 	fix := f.grant(investigator, 6)
