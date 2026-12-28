@@ -3,6 +3,7 @@ package workitem
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -297,5 +298,93 @@ func TestReviewReusesCheckForNewRoundOnSameHead(t *testing.T) {
 	if !slices.Equal(f.repo.reviewCheckIDs, []int64{0, 1}) ||
 		!strings.Contains(f.repo.reviewChecks[1].Summary, f.repo.ReviewHTMLURL(42, 2)) {
 		t.Fatalf("check inputs = %v and %+v", f.repo.reviewCheckIDs, f.repo.reviewChecks)
+	}
+}
+
+// Reject publishing an old verdict for a current head after a replan or a
+// replacement pull request. The original review still belongs in its history.
+func TestReviewPublicationSkipsSupersededVerdictOnCurrentHead(t *testing.T) {
+	for _, scenario := range []string{"replacement plan", "replacement PR"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := setupReview(t)
+			ctx := t.Context()
+			found := strings.Replace(foundDefect, `"open_decision":null`, `"open_decision":"Which inputs must the parser accept?"`, 1)
+			g, c := f.beginRound(1, found)
+			f.endReview(c, confirmedBlock())
+			postFailure := errors.New("GitHub review unavailable")
+			f.repo.reviewPostErr = postFailure
+			if _, err := f.reviews.reconcile(ctx, f.key); !errors.Is(err, postFailure) {
+				t.Fatalf("initial review publication = %v, want %v", err, postFailure)
+			}
+			f.pass()
+			f.phase(ToPlan)
+
+			switch scenario {
+			case "replacement plan":
+				if err := RecordPlan(ctx, f.store, issueNumber, Plan{Generation: c.Generation + 1, Head: g.StartHead, Text: "Accept empty inputs."}); err != nil {
+					t.Fatal(err)
+				}
+			case "replacement PR":
+				old := &f.repo.prs[0]
+				next := *old
+				old.State = "CLOSED"
+				next.Number++
+				f.repo.prs = append(f.repo.prs, next)
+			}
+			f.repo.reviewPostErr = nil
+			f.reviewPass()
+			rounds := f.recordedRounds()
+			if len(rounds) != 1 || rounds[0].Verdict != review.Design || !rounds[0].Post.Submitted ||
+				rounds[0].Concluded || len(f.repo.reviewChecks) != 0 {
+				t.Fatalf("superseded rounds = %+v, published checks = %+v", rounds, f.repo.reviewChecks)
+			}
+		})
+	}
+}
+
+// A refutation with no explanation cannot remove the finding from the verdict.
+func TestReviewRejectsBlankRefutationReason(t *testing.T) {
+	for _, reason := range []string{"", "   "} {
+		t.Run(fmt.Sprintf("reason %q", reason), func(t *testing.T) {
+			f := setupReview(t)
+			g, c := f.beginRound(1, foundDefect)
+			refuted := strings.Replace(refutedDefect, "The caller accepts empty input.", reason, 1)
+			f.endReview(c, `{"checks":[`+refuted+`]}`)
+			f.reviewPass()
+			if a := f.requireState(c, measures.StateSettled); a.Outcome != measures.OutcomeFailed {
+				t.Fatalf("checker outcome = %s, want failed", a.Outcome)
+			}
+			f.requireState(g, measures.StateEnded)
+			if len(f.recordedRounds()) != 0 || len(f.repo.reviewPosts) != 0 {
+				t.Fatal("published a review based on an unexplained refutation")
+			}
+			f.reviewPass()
+			retry := f.requireState(f.grant(checker, 3), measures.StateOpen)
+			if retry.ReviewAttempt != g.ID {
+				t.Fatalf("checker retry names %q, want %q", retry.ReviewAttempt, g.ID)
+			}
+		})
+	}
+}
+
+// A reported empty quote must survive conversion into the posted review.
+func TestReviewPreservesBlankLineEditQuote(t *testing.T) {
+	f := setupReview(t)
+	found := strings.Replace(foundDefect, `"wrong_result"`, `"cosmetic"`, 1)
+	found = strings.Replace(found, `"edit":null`, `"edit":[
+		{"at":{"path":"main.go","line":2},"text":null,"replace":["// note"]},
+		{"at":{"path":"main.go","line":2},"text":"","replace":[]}
+	]`, 1)
+	_, c := f.beginRound(1, found)
+	f.endReview(c, strings.Replace(confirmedBlock(), `"wrong_result"`, `"cosmetic"`, 1))
+	f.reviewPass()
+
+	posts := f.repo.reviewPosts
+	if len(posts) != 1 || len(posts[0].Findings) != 1 || posts[0].Findings[0].Disposition != review.Nit {
+		t.Fatalf("posted reviews = %+v", posts)
+	}
+	edits := posts[0].Findings[0].Edit
+	if len(edits) != 2 || edits[0].Before != nil || edits[1].Before == nil || edits[1].Before.Markdown() != "" {
+		t.Fatalf("insert and blank-line deletion did not retain distinct quotes: %+v", edits)
 	}
 }

@@ -43,7 +43,7 @@ type ReviewFinding struct {
 
 type ReviewLineEdit struct {
 	At      field.Location
-	Before  field.EditLine
+	Before  *field.EditLine // Nil inserts after At. An empty quote represents a blank line.
 	Replace []field.EditLine
 }
 
@@ -132,8 +132,12 @@ func (f ReviewFinding) section() reviewSection {
 	for index, edit := range f.Edit {
 		label := fmt.Sprintf("Edit %d", index+1)
 		section.add(label+" location", renderReviewLocation(edit.At))
-		if before := edit.Before.Markdown(); before != "" {
-			section.add(label+" before", field.CodeBlock(before))
+		if edit.Before != nil {
+			before := "Blank line."
+			if text := edit.Before.Markdown(); text != "" {
+				before = field.CodeBlock(text)
+			}
+			section.add(label+" before", before)
 		}
 		for line, replacement := range edit.Replace {
 			section.add(fmt.Sprintf("%s replacement line %d", label, line+1), field.CodeBlock(replacement.Markdown()))

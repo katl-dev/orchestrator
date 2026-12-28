@@ -752,10 +752,7 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 	var invalid *roles.Invalid
 	switch {
 	case errors.As(err, &invalid):
-		for _, problem := range invalid.Problems {
-			slog.Warn("rejected attempt result", "role", attempt.Role, "attempt", attempt.ID, "path", problem.LogPath())
-		}
-		_, err := r.store.SettleFailed(ctx, attempt.ID)
+		_, err := r.settleInvalidResult(ctx, attempt, invalid)
 		return 0, err
 	case errors.Is(err, controlplane.ErrConflict):
 		r.store.Requeue(key)
@@ -769,6 +766,13 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 	}
 	_, err = r.store.SettleApplied(ctx, attempt.ID)
 	return after, err
+}
+
+func (r reconciler) settleInvalidResult(ctx context.Context, attempt controlplane.AttemptRecord, invalid *roles.Invalid) (bool, error) {
+	for _, problem := range invalid.Problems {
+		slog.Warn("rejected attempt result", "role", attempt.Role, "attempt", attempt.ID, "path", problem.LogPath())
+	}
+	return r.store.SettleFailed(ctx, attempt.ID)
 }
 
 func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane.AttemptRecord, f Facts) (triageDecision, error) {

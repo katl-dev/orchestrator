@@ -30,6 +30,9 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 		}
 	}
 
+	// Include any round just recorded by applyReviews in the same pass.
+	f.Reviews = rounds
+	current := f.verdictReview().Generation
 	var wait time.Duration
 	var publishErr error
 	for i := range rounds {
@@ -43,7 +46,11 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 			return wait, errors.Join(publishErr, err)
 		}
 		*rv = record.Review
-		progress, err := r.publishReview(ctx, key, &row, &record, checkpoints, f, latest[rv.Head] == rv.Generation)
+		conclude := latest[rv.Head] == rv.Generation
+		if f.PR != nil && f.PR.Head == rv.Head {
+			conclude = current == rv.Generation
+		}
+		progress, err := r.publishReview(ctx, key, &row, &record, checkpoints, f, conclude)
 		if errors.Is(err, controlplane.ErrConflict) {
 			r.store.Requeue(key)
 			break
@@ -56,7 +63,7 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 	return wait, publishErr
 }
 
-func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*Review, f Facts, latest bool) (github.Progress, error) {
+func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*Review, f Facts, conclude bool) (github.Progress, error) {
 	now := r.now()
 	rv := &record.Review
 	var progress github.Progress
@@ -105,7 +112,7 @@ func (r reviewController) publishReview(ctx context.Context, key controlplane.Ke
 		}
 	}
 
-	if !latest || (f.PR != nil && f.PR.Head == rv.Head && rv.Risky != f.risky()) {
+	if !conclude {
 		return progress, nil
 	}
 	publication, err := r.loadGatePublication(ctx, rv.Head, issues.ReviewCheckName(issues.ToolPrefix))

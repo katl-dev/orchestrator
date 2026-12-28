@@ -62,7 +62,7 @@ func (c *Client) LineAdded(ctx context.Context, earlier, head string, at field.L
 	}
 	for _, file := range comparison.Files {
 		if file.Filename == at.Path() {
-			return lineInPatch(file.Patch, at.Line()), nil
+			return lineInPatch(file, at.Line()), nil
 		}
 	}
 	if comparison.Files != nil && len(comparison.Files) < ComparisonFileLimit {
@@ -71,20 +71,23 @@ func (c *Client) LineAdded(ctx context.Context, earlier, head string, at field.L
 	return review.DiffUnreadable, nil
 }
 
-func lineInPatch(patch string, line int) review.Added {
+func lineInPatch(file ComparedFile, line int) review.Added {
 	found, added := false, false
-	for hunk := range gitdiff.Hunks(patch) {
+	additions, deletions := 0, 0
+	for hunk := range gitdiff.Hunks(file.Patch) {
 		found = true
 		oldCount, newCount := 0, 0
 		for _, text := range hunk.Lines {
 			switch text[0] {
 			case '+':
+				additions++
 				added = added || hunk.New.Line+newCount == line
 				newCount++
 			case ' ':
 				newCount++
 				oldCount++
 			case '-':
+				deletions++
 				oldCount++
 			case '\\':
 				// No-newline marker.
@@ -96,8 +99,9 @@ func lineInPatch(patch string, line int) review.Added {
 			return review.DiffUnreadable
 		}
 	}
+	// Even complete hunks can be followed by missing hunks.
 	switch {
-	case !found:
+	case !found || additions != file.Additions || deletions != file.Deletions:
 		return review.DiffUnreadable
 	case added:
 		return review.OnAddedLine

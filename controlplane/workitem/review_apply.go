@@ -55,7 +55,7 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 		if !ok || !isReviewerRole(finder.Role) || finder.Generation >= a.Generation ||
 			finder.Outcome != measures.OutcomeDone || finder.EnvironmentError != "" ||
 			finder.BriefPR != a.BriefPR || finder.BriefPRHead != a.BriefPRHead {
-			return r.failReview(ctx, a, errors.New("checker does not name its reviewer"))
+			return r.failReview(ctx, a)
 		}
 	}
 	if slices.ContainsFunc(f.Reviews, func(rv Review) bool { return rv.Generation == finder.Generation }) {
@@ -79,7 +79,7 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 	}
 	found, err := readReviewer(finder)
 	if err != nil {
-		return r.failReview(ctx, a, err)
+		return r.failReview(ctx, a)
 	}
 
 	var checks []checkedFinding
@@ -89,7 +89,7 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 		}
 		checks, err = readReviewChecks(a, len(found.Findings))
 		if err != nil {
-			return r.failReview(ctx, a, err)
+			return r.failReview(ctx, a)
 		}
 	}
 	if a.Role != checker && len(found.Findings) != 0 {
@@ -148,20 +148,13 @@ func validateStoredReview(a controlplane.AttemptRecord, c *controlplane.ResultCo
 func (r reviewController) rejectInvalidReview(ctx context.Context, a controlplane.AttemptRecord, err error) (bool, error) {
 	var invalid *roles.Invalid
 	if errors.As(err, &invalid) {
-		return r.failReview(ctx, a, err)
+		return r.settleInvalidResult(ctx, a, invalid)
 	}
 	return false, err
 }
 
-func (r reviewController) failReview(ctx context.Context, a controlplane.AttemptRecord, reason error) (bool, error) {
-	var invalid *roles.Invalid
-	if errors.As(reason, &invalid) {
-		for _, problem := range invalid.Problems {
-			slog.Warn("rejected review result", "role", a.Role, "attempt", a.ID, "path", problem.LogPath())
-		}
-	} else {
-		slog.Warn("cannot decode review result", "role", a.Role, "attempt", a.ID)
-	}
+func (r reviewController) failReview(ctx context.Context, a controlplane.AttemptRecord) (bool, error) {
+	slog.Warn("cannot decode review result", "role", a.Role, "attempt", a.ID)
 	return r.store.SettleFailed(ctx, a.ID)
 }
 

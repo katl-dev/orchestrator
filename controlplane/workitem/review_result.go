@@ -208,7 +208,8 @@ func (f findingResult) output(at field.Location, capped bool) github.ReviewFindi
 		location, _ := edit.At.location()
 		e := github.ReviewLineEdit{At: location}
 		if edit.Text != nil {
-			e.Before, _ = field.NewEditLine(*edit.Text, field.ProseCap)
+			before, _ := field.NewEditLine(*edit.Text, field.ProseCap)
+			e.Before = &before
 		}
 		for _, replacement := range edit.Replace {
 			line, _ := field.NewEditLine(replacement, field.ProseCap)

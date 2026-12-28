@@ -557,7 +557,7 @@ func TestKeepReviewDropsWholeSectionsForMaximumEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edit := ReviewLineEdit{At: at, Before: tabbed, Replace: make([]field.EditLine, 20)}
+	edit := ReviewLineEdit{At: at, Before: &tabbed, Replace: make([]field.EditLine, 20)}
 	for i := range edit.Replace {
 		edit.Replace[i] = tabbed
 	}
@@ -614,4 +614,39 @@ func TestKeepReviewRendersRefutedFindingOnlyInBody(t *testing.T) {
 	}
 	requireReviewOrder(t, got.Body, "Review summary.", "Open question.", "Finding 1 (block)", "Did not hold", "Finding 2", "src/live.go:10",
 		reason.Markdown(), "Finding 3 (follow-up)", "not on a line added since the earlier review")
+}
+
+// An empty quote replaces or deletes a blank line. A missing quote inserts
+// after the line, even when the replacement text is the same.
+func TestKeepReviewRendersBlankLineEdits(t *testing.T) {
+	f := newReviewFixture(t)
+	at := reviewLocation(t, "src/no-patch", 1)
+	blank, err := field.NewEditLine("", field.ProseCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := field.NewEditLine("// note", field.ProseCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := ReviewOutput{Verdict: review.Approve, Findings: []ReviewFinding{{
+		Disposition: review.Nit, At: at,
+		Edit: []ReviewLineEdit{
+			{At: at, Replace: []field.EditLine{replacement}},
+			{At: at, Before: &blank, Replace: []field.EditLine{replacement}},
+			{At: at, Before: &blank},
+		},
+	}}}
+	if p := f.advance(t, f.now, "blank-edits", output); !p.Done {
+		t.Fatalf("posting edits = %+v", p)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body := f.reviews[0].Body
+	requireReviewOrder(t, body, "Edit 1 location", "Edit 1 replacement line 1",
+		"Edit 2 location", "Edit 2 before", "Blank line.", "Edit 2 replacement line 1",
+		"Edit 3 location", "Edit 3 before", "Blank line.")
+	if strings.Contains(body, "Edit 1 before") || strings.Contains(body, "Edit 3 replacement") {
+		t.Fatalf("insert or deletion rendered as a replacement: %s", body)
+	}
 }
