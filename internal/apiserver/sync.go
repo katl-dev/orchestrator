@@ -78,18 +78,14 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 			Digest: record.GetDigest(), Record: record.GetRecord(),
 		})
 	}
-	remaining := apitransport.MaxMessageSize
+	limit := apitransport.MaxMessageSize
 	if req.GetPushWanted() {
-		remaining -= pushTokenReserve
+		limit -= pushTokenReserve
 	}
-	var alone int
-	firstGrant := true
 	report.AdmitGrant = func(answer controlplane.SyncAnswer, grant *controlplane.LeaseGrant) bool {
-		if firstGrant {
-			remaining -= proto.Size(encodeAnswer(answer))
-			alone = remaining
-			firstGrant = false
-		}
+		remaining := limit - proto.Size(encodeAnswer(answer))
+		answer.Granted = nil
+		alone := limit - proto.Size(encodeAnswer(answer))
 		encoded := encodeLease(*grant)
 		reply := &apiv1.SyncResponse{Granted: []*apiv1.Lease{encoded}}
 		size := proto.Size(reply)
@@ -110,7 +106,6 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 				return false
 			}
 		}
-		remaining -= size
 		return true
 	}
 	answer, err := leases.Sync(ctx, runner, report)
