@@ -421,6 +421,55 @@ func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
 	}
 }
 
+func TestSyncKeepsReplySpaceAfterGrantRejectedAtCommit(t *testing.T) {
+	store := testSyncStore(t)
+	const blockedIssue = 1
+	blockedItem := controlplane.IssueKey(blockedIssue).ID
+	var published atomic.Bool
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{
+		Admit: func(grant controlplane.Grant) bool {
+			if grant.WorkItem == blockedItem {
+				// Publish the blocker after the early check so it takes effect at commit.
+				published.Store(store.ReplaceDependencies(store.DependencyGraphGeneration(), map[int]controlplane.DependencyFact{
+					blockedIssue: {Waiting: true},
+				}))
+			}
+			return true
+		},
+	})
+	sync := syncWithLeases(t, leases)
+	brief := queueLargeSyncBriefs(t, leases)
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "4", Role: "author"},
+		Brief: brief,
+		Slots: map[string]int{"agent": 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reply := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 5}})
+	if !published.Load() {
+		t.Fatal("blocker for item 1 was not published during grant admission")
+	}
+	var items []string
+	for _, lease := range reply.GetGranted() {
+		items = append(items, lease.GetWorkItem())
+	}
+	if !slices.Equal(items, []string{"0", "2", "3"}) {
+		t.Fatalf("first reply granted %v, want [0 2 3]", items)
+	}
+	if size := proto.Size(reply); size > apitransport.MaxMessageSize {
+		t.Fatalf("first reply size = %d, limit %d", size, apitransport.MaxMessageSize)
+	}
+	if attempts, err := store.WorkItemAttempts(t.Context(), blockedItem); err != nil || len(attempts) != 0 {
+		t.Fatalf("attempts for item 1 = %v, error = %v", attempts, err)
+	}
+	second := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 1}}).GetGranted()
+	if len(second) != 1 || second[0].GetWorkItem() != "4" || second[0].GetGeneration() != 1 {
+		t.Fatalf("second reply granted %d leases, want only item 4 at generation 1", len(second))
+	}
+}
+
 // Queued context must be independent of the caller's slices, and an empty
 // finding must keep its position in the wire representation.
 func TestSyncCarriesLeaseResultContext(t *testing.T) {

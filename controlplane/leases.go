@@ -117,8 +117,9 @@ type SyncReport struct {
 	DiskOrphans       map[string]int64
 	CredentialMatches map[string]int64
 	MachineRecords    []MachineReport
-	// AdmitGrant may reserve space for a candidate in the encoded reply.
-	// The answer includes every report decision and previously admitted grant.
+	// AdmitGrant reports whether a candidate fits beside the answer, which holds
+	// every report decision and committed grant. An accepted candidate can still
+	// be rejected at commit, so count it as granted only once it appears in the answer.
 	// It may shorten the candidate's files when TrimFileTails is set.
 	AdmitGrant func(SyncAnswer, *LeaseGrant) bool
 }
