@@ -40,6 +40,7 @@ type journeyRun struct {
 	State           journeyState       `json:"state"`
 	JudgeGeneration int64              `json:"judge_generation,omitempty"`
 	Judgements      []journeyJudgement `json:"judgements,omitempty"`
+	Filing          string             `json:"filing,omitempty"`
 }
 
 type journeyJudgement struct {
@@ -53,6 +54,14 @@ func (j journeyJudgement) blockingReal() bool {
 	return j.Blocking && j.Answer == "real"
 }
 
+func (j journeyJudgement) nonblockingReal() bool {
+	return !j.Blocking && j.Answer == "real"
+}
+
+func (j journeyJudgement) environment() bool {
+	return j.Answer == "environment"
+}
+
 type journeyReport struct {
 	Outcomes []struct {
 		Expected string   `json:"expected"`
@@ -60,16 +69,18 @@ type journeyReport struct {
 		Observed string   `json:"observed"`
 		Calls    []string `json:"calls"`
 	} `json:"outcomes"`
-	Surprises []struct {
-		Call       *string  `json:"call"`
-		Observed   string   `json:"observed"`
-		Expected   string   `json:"expected"`
-		Severity   string   `json:"severity"`
-		Explains   []string `json:"explains"`
-		Repeated   string   `json:"repeated"`
-		Reproduced *string  `json:"reproduced"`
-	} `json:"surprises"`
-	FailedState *string `json:"failed_state"`
+	Surprises   []journeySurprise `json:"surprises"`
+	FailedState *string           `json:"failed_state"`
+}
+
+type journeySurprise struct {
+	Call       *string  `json:"call"`
+	Observed   string   `json:"observed"`
+	Expected   string   `json:"expected"`
+	Severity   string   `json:"severity"`
+	Explains   []string `json:"explains"`
+	Repeated   string   `json:"repeated"`
+	Reproduced *string  `json:"reproduced"`
 }
 
 func (run journeyRun) matches(attempt controlplane.AttemptRecord) bool {
@@ -132,7 +143,7 @@ func (item itemRecord) journeyToFix(pr *PRFact) *journeyRun {
 func (r reconciler) journeyItem(ctx context.Context, key controlplane.Key) (itemRecord, controlplane.Resource, error) {
 	row, err := r.store.Get(ctx, key)
 	var item itemRecord
-	if err == nil {
+	if err == nil && row.Revision != 0 {
 		err = json.Unmarshal(row.Data, &item)
 	}
 	return item, row, err
@@ -156,21 +167,39 @@ func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item 
 	run := item.currentJourney(f.PR)
 	if run != nil {
 		switch run.State {
-		case journeyPassed, journeyFailed:
+		case journeyPassed:
 			return nil
+		case journeyFailed:
+			if !run.issuesStand() || !slices.ContainsFunc(run.Judgements, journeyJudgement.environment) ||
+				slices.ContainsFunc(run.Judgements, journeyJudgement.blockingReal) {
+				return nil
+			}
 		case journeyPending:
 			if slices.ContainsFunc(f.Attempts, run.matches) {
 				return nil
 			}
 		}
 	}
-	errorsOnHead := 0
+	failuresOnHead := 0
+	var avoid []string
 	for _, earlier := range item.JourneyRuns {
-		if earlier.Head == f.PR.Head && earlier.State == journeyError {
-			errorsOnHead++
+		if earlier.Head != f.PR.Head {
+			continue
+		}
+		environment := slices.ContainsFunc(earlier.Judgements, journeyJudgement.environment)
+		if earlier.State == journeyError || environment {
+			failuresOnHead++
+		}
+		if environment {
+			if i := slices.IndexFunc(f.Attempts, earlier.matches); i >= 0 {
+				runner := f.Attempts[i].Runner
+				if runner != "" && !slices.Contains(avoid, runner) {
+					avoid = append(avoid, runner)
+				}
+			}
 		}
 	}
-	if errorsOnHead >= 3 {
+	if failuresOnHead >= 3 {
 		return nil
 	}
 	if run == nil || run.State != journeyPending {
@@ -214,7 +243,7 @@ func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item 
 			Profile: profile.String(), Rates: r.budget.Rates(profile),
 		},
 		Generation: run.Generation, Brief: brief.String(), JourneySetup: &setup,
-		Slots: map[string]int{"agent": 1, "vm": setup.Nodes}, P0: f.P0,
+		Slots: map[string]int{"agent": 1, "vm": setup.Nodes}, AvoidRunners: avoid, P0: f.P0,
 	})
 }
 
@@ -279,14 +308,12 @@ func (r reconciler) journeyResultState(ctx context.Context, run journeyRun, atte
 	}
 	// Deliberate duplication: runner.disposeJourneyWorld applies the same
 	// failure rule to keep the world. Share it when a third reader needs it.
-	failed := len(report.Surprises) != 0
 	for i, outcome := range report.Outcomes {
 		if outcome.Expected != expect[i] {
 			return journeyError, nil
 		}
-		failed = failed || outcome.Status != "pass"
 	}
-	if failed {
+	if len(report.Surprises) != 0 || !report.allPassed() {
 		return journeyFailed, nil
 	}
 	return journeyPassed, nil
@@ -306,14 +333,24 @@ func (r reconciler) settleJourneyRun(ctx context.Context, key controlplane.Key, 
 	return err
 }
 
-func (run journeyRun) runnerReport(attempts []controlplane.AttemptRecord) (journeyReport, string, error) {
+func (report journeyReport) allPassed() bool {
+	for _, outcome := range report.Outcomes {
+		if outcome.Status != "pass" {
+			return false
+		}
+	}
+	return true
+}
+
+func (run journeyRun) runnerReport(attempts []controlplane.AttemptRecord) (journeyReport, controlplane.AttemptRecord, error) {
 	var report journeyReport
 	i := slices.IndexFunc(attempts, run.matches)
 	if i < 0 {
-		return report, "", errors.New("journey runner attempt missing")
+		return report, controlplane.AttemptRecord{}, errors.New("journey runner attempt missing")
 	}
-	err := json.Unmarshal(attempts[i].Result, &report)
-	return report, attempts[i].ID, err
+	attempt := attempts[i]
+	err := json.Unmarshal(attempt.Result, &report)
+	return report, attempt, err
 }
 
 func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.Key, f Facts, phase Phase) error {
@@ -338,11 +375,11 @@ func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.K
 	if !ok {
 		return nil
 	}
-	report, runnerID, err := run.runnerReport(f.Attempts)
+	report, runner, err := run.runnerReport(f.Attempts)
 	if err != nil {
 		return err
 	}
-	calls, err := r.store.AttemptWorldCalls(ctx, runnerID)
+	calls, err := r.store.AttemptWorldCalls(ctx, runner.ID)
 	if err != nil {
 		return err
 	}
@@ -404,11 +441,11 @@ func (report journeyReport) appendEvidence(brief *strings.Builder, limited bool)
 }
 
 func (r reconciler) journeyFixEvidence(ctx context.Context, run journeyRun, attempts []controlplane.AttemptRecord) (string, []byte, error) {
-	report, runnerID, err := run.runnerReport(attempts)
+	report, runner, err := run.runnerReport(attempts)
 	if err != nil {
 		return "", nil, err
 	}
-	calls, err := r.store.AttemptWorldCalls(ctx, runnerID)
+	calls, err := r.store.AttemptWorldCalls(ctx, runner.ID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -447,6 +484,11 @@ func (r reconciler) journeyFixEvidence(ctx context.Context, run journeyRun, atte
 // journeyCalls groups the citations in a validated runner report before the
 // uncited calls. Outcome references in explains are one-based.
 func (report journeyReport) journeyCalls(calls []apitransport.WorldCall) ([]apitransport.WorldCall, int) {
+	return report.selectJourneyCalls(calls, report.Surprises, true)
+}
+
+// Select direct surprise calls first, then calls from the outcomes they explain.
+func (report journeyReport) selectJourneyCalls(calls []apitransport.WorldCall, surprises []journeySurprise, includeOthers bool) ([]apitransport.WorldCall, int) {
 	byNumber := make(map[uint64]apitransport.WorldCall, len(calls))
 	for _, call := range calls {
 		byNumber[call.Number] = call
@@ -462,18 +504,21 @@ func (report journeyReport) journeyCalls(calls []apitransport.WorldCall) ([]apit
 		number, _ := strconv.ParseUint(text, 10, 64)
 		add(number)
 	}
-	for _, surprise := range report.Surprises {
+	for _, surprise := range surprises {
 		if surprise.Call != nil {
 			cite(*surprise.Call)
 		}
 	}
-	for _, surprise := range report.Surprises {
+	for _, surprise := range surprises {
 		for _, explained := range surprise.Explains {
 			n, _ := strconv.Atoi(explained)
 			for _, number := range report.Outcomes[n-1].Calls {
 				cite(number)
 			}
 		}
+	}
+	if !includeOthers {
+		return ordered, len(ordered)
 	}
 	for _, outcome := range report.Outcomes {
 		for _, number := range outcome.Calls {
@@ -523,7 +568,26 @@ func journeyFile(calls []apitransport.WorldCall, cited int) ([]byte, bool) {
 
 func journeyCallLine(call apitransport.WorldCall) string {
 	status, _ := json.Marshal(call.ExitStatus)
-	return fmt.Sprintf("Call %d (%q %q): %q %q, exit %s", call.Number, call.Position, call.Kind, call.Tool, call.Arguments, status)
+	var line strings.Builder
+	fmt.Fprintf(&line, "%s (%q %q", journeyCallLabel(call), call.Position, call.Kind)
+	if call.TimedOut {
+		fmt.Fprintf(&line, ", %q", "timed out")
+	}
+	if call.Refusal != "" {
+		fmt.Fprintf(&line, ", refusal %q", call.Refusal)
+	}
+	if call.Error != "" {
+		fmt.Fprintf(&line, ", error %q", call.Error)
+	}
+	if call.Withheld {
+		fmt.Fprintf(&line, ", %q", "withheld")
+	}
+	fmt.Fprintf(&line, "): %q %q, exit %s", call.Tool, call.Arguments, status)
+	return line.String()
+}
+
+func journeyCallLabel(call apitransport.WorldCall) string {
+	return fmt.Sprintf("Call %d", call.Number)
 }
 
 func (run *journeyRun) recordJudgement(report journeyReport, attempt controlplane.AttemptRecord) {

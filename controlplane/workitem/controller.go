@@ -125,16 +125,16 @@ func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacin
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	holdAfter, holdErr := r.stepRemovalHolds(ctx, key)
 	filingAfter, filingErr := r.stepRemovalFilings(ctx, key)
-	holdAfter = controlplane.Sooner(holdAfter, filingAfter)
+	journeyAfter, journeyErr := r.stepJourneyFilings(ctx, key)
 	cycleAfter, cycleErr := r.stepCycleHolds(ctx, key)
 	after, err := r.step(ctx, key)
 	// Posting is independent of dispatch and uses any plan just recorded by step.
 	postAfter, postErr := r.postPlans(ctx, key)
 	evidenceAfter, evidenceErr := r.publishEvidence(ctx, key)
-	for _, next := range []time.Duration{holdAfter, cycleAfter, postAfter, evidenceAfter} {
+	for _, next := range []time.Duration{holdAfter, filingAfter, journeyAfter, cycleAfter, postAfter, evidenceAfter} {
 		after = controlplane.Sooner(after, next)
 	}
-	return after, errors.Join(holdErr, filingErr, cycleErr, err, postErr, evidenceErr)
+	return after, errors.Join(holdErr, filingErr, journeyErr, cycleErr, err, postErr, evidenceErr)
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {

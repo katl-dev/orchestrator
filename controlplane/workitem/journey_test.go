@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
@@ -40,11 +41,18 @@ func setupJourney(t *testing.T, spec string, marked bool, config ...string) *rev
 	agents.Roles[journeyRunner] = []agent.Profile{{Harness: "fixture", Model: "plan", Effort: "low"}}
 	agents.Roles["journey-runner-exploratory"] = []agent.Profile{{Harness: "fixture", Model: "write", Effort: "medium"}}
 	f := setupReviewWithAgents(t, agents, append([]string{journeyLabels}, config...)...)
+	f.filer = &journeyBatchRecorder{state: filing.Filed}
 	if marked {
 		f.repo.prs[0].Labels = []string{"workflow"}
 	}
 	f.selectJourneySpec(spec, 1)
 	return f
+}
+
+func (f *reviewFixture) restartJourneyController() {
+	filer := f.filer
+	restartPlanController(f.fixture)
+	f.filer = filer
 }
 
 func (f *reviewFixture) selectJourneySpec(spec string, gen int64) {
@@ -463,7 +471,7 @@ func TestJourneyRunRestarts(t *testing.T) {
 			f.pass()
 			if point == "intent" {
 				before := f.requireJourneyRuns(journeyPending)[0]
-				restartPlanController(f.fixture)
+				f.restartJourneyController()
 				f.pass()
 				if after := f.requireJourneyRuns(journeyPending)[0]; after.Generation != before.Generation {
 					t.Fatalf("restart changed generation from %d to %d", before.Generation, after.Generation)
@@ -471,7 +479,7 @@ func TestJourneyRunRestarts(t *testing.T) {
 			}
 			g := f.journeyGrant(1)
 			if point == "grant" {
-				restartPlanController(f.fixture)
+				f.restartJourneyController()
 				f.pass()
 				f.noJourneyGrant()
 			}
@@ -486,7 +494,7 @@ func TestJourneyRunRestarts(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.requireJourneyRuns(journeyError)
-				restartPlanController(f.fixture)
+				f.restartJourneyController()
 				f.pass()
 				if a := f.requireState(g, measures.StateSettled); a.Outcome != measures.OutcomeFailed {
 					t.Fatalf("restart accepted invalid report: %+v", a)
@@ -707,7 +715,11 @@ func TestJourneyFixRequiresBlockingReal(t *testing.T) {
 				if pr != 42 || head != runner.StartHead {
 					t.Fatalf("ready head = #%d %q, want #42 %q", pr, head, runner.StartHead)
 				}
-				f.noJourneyGrant()
+				if tc.verdict == mixedJourneyVerdict {
+					f.journeyGrant(3)
+				} else {
+					f.noJourneyGrant()
+				}
 			}
 		})
 	}
@@ -1031,11 +1043,10 @@ func TestJourneyJudgeRecordsVerdict(t *testing.T) {
 					t.Fatalf("settlement = %s, want applied", a.Settlement)
 				}
 			}
-			restartPlanController(f.fixture)
+			f.restartJourneyController()
 			f.pass()
 			if tc.name == "valid" {
-				f.noJourneyGrant()
-				f.requireAttempts(2)
+				f.journeyGrant(3)
 			} else {
 				f.grant(implementer, 3)
 			}
@@ -1052,7 +1063,7 @@ func TestJourneyJudgeRestarts(t *testing.T) {
 			f.pass()
 			intent := f.requireJourneyRuns(journeyFailed)[0].JudgeGeneration
 			if point == "intent" {
-				restartPlanController(f.fixture)
+				f.restartJourneyController()
 				f.pass()
 				if got := f.requireJourneyRuns(journeyFailed)[0].JudgeGeneration; got != intent {
 					t.Fatalf("intent generation changed from %d to %d", intent, got)
@@ -1060,7 +1071,7 @@ func TestJourneyJudgeRestarts(t *testing.T) {
 			}
 			judge := f.grant(journeyJudge, 2)
 			if point == "grant" {
-				restartPlanController(f.fixture)
+				f.restartJourneyController()
 				f.pass()
 				f.noJourneyGrant()
 			}
@@ -1077,16 +1088,15 @@ func TestJourneyJudgeRestarts(t *testing.T) {
 					t.Fatalf("verdict not persisted before restart: %+v", run)
 				}
 				f.requireState(judge, measures.StateEnded)
-				restartPlanController(f.fixture)
+				f.restartJourneyController()
 			}
 			f.pass()
 			f.requireState(judge, measures.StateSettled)
-			if run := f.requireJourneyRuns(journeyFailed)[0]; len(run.Judgements) != 2 {
+			if run := f.storedItem().JourneyRuns[0]; run.State != journeyFailed || len(run.Judgements) != 2 {
 				t.Fatalf("restart lost judgements: %+v", run)
 			}
 			f.pass()
-			f.noJourneyGrant()
-			f.requireAttempts(2)
+			f.journeyGrant(3)
 		})
 	}
 }
