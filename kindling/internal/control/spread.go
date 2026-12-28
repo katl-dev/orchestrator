@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -89,20 +91,42 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	preamble := clipSpreadContext(b.String())
 	b.Reset()
 	b.WriteString(preamble)
-	allowance := (spread.MaxEvidenceBytes - b.Len()) / len(o.spreadHead.Candidates)
-	for _, c := range o.spreadHead.Candidates {
+	candidates := o.spreadHead.Candidates
+	remaining := spread.MaxEvidenceBytes - b.Len()
+	// Keep room to identify each ranked match even if its excerpt is short.
+	const minimumMatchBytes = 80
+	type candidateSpace struct {
+		numbers []int
+		needed  int
+	}
+	spaces := make([]candidateSpace, len(candidates))
+	spare := remaining
+	for i, c := range candidates {
 		query := issues.Text{Title: "Repeated edit " + c.Edit.Before + " " + c.Edit.After, Body: strings.Join(c.Paths, " ")}
 		if c.Kind == spread.AuthorDecision {
 			query.Title = c.Decision
 		}
 		numbers := spreadMatches(scorer, corpus, query, nil)
+		var whole strings.Builder
+		writeSpreadCandidate(&whole, c, math.MaxInt)
+		needed := whole.Len() + minimumMatchBytes*len(numbers)
+		spaces[i] = candidateSpace{numbers: numbers, needed: needed}
+		spare -= needed
+	}
+	// Deliberate duplication: spread.wholeHeadAllowances uses the same
+	// whole-first allocation for JSON. Share the allocation if another
+	// evidence format needs it. Here the charges reserve issue match labels.
+	equalAllowance := remaining / len(candidates)
+	for i, c := range candidates {
+		space := spaces[i]
+		allowance := equalAllowance
+		if spare >= 0 {
+			allowance = space.needed + spare/len(candidates)
+		}
 		start := b.Len()
-		// Keep room to identify each ranked match, even when the excerpts
-		// have to be very short.
-		const minimumMatchBytes = 80
-		candidateBudget := allowance - minimumMatchBytes*len(numbers)
+		candidateBudget := allowance - minimumMatchBytes*len(space.numbers)
 		e := writeSpreadCandidate(&b, c, candidateBudget)
-		writeSpreadMatches(&b, corpus, numbers, &e, allowance-(b.Len()-start))
+		writeSpreadMatches(&b, corpus, space.numbers, &e, allowance-(b.Len()-start))
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
@@ -316,19 +340,22 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 			}
 		}
 	}
-	paths := spreadPaths(a, candidates)
-	return renderSpreadDraft(a, spreadKey(a, pr), fmt.Sprintf("%s:%s\nAffected paths: %s", heading, evidence.String(), strings.Join(paths, ", ")))
+	return renderSpreadDraft(a, spreadKey(a, pr), heading+":"+evidence.String(), spreadPaths(a, candidates)...)
 }
 
-func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string) (draft, error) {
+func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...string) (draft, error) {
 	c := a.Correction
-	body := fmt.Sprintf("%s\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
-		evidence, a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
+	details := fmt.Sprintf("\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
+		a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
 	if c.PlanningReason != "" {
-		body += "\n\nPlanning: " + c.PlanningReason
+		details += "\n\nPlanning: " + c.PlanningReason
 	}
-	prefix := field.Neutralise(body) + "\n\n"
-	body = prefix + doneWhenHeading + " " + field.Neutralise(c.Acceptance)
+	evidence = field.Neutralise(evidence)
+	details = field.Neutralise(details) + "\n\n"
+	acceptance := doneWhenHeading + " " + field.Neutralise(c.Acceptance)
+	room := field.ProseCap - utf8.RuneCountInString(evidence+details+acceptance)
+	prefix := evidence + spreadDraftPathLine(paths, room) + details
+	body := prefix + acceptance
 	sectionPrefix, _, ok := issues.SectionWithPrefix(body, doneWhenName)
 	title := field.Neutralise(c.Title)
 	_, titleErr := field.NewLine(title, field.LineCap)
@@ -336,10 +363,48 @@ func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string) (draft, error
 	if len(body) > maxDraftBody || titleErr != nil || bodyErr != nil || !ok || sectionPrefix != prefix {
 		return draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
 	}
+	kindlingChange := mentionsKindling(title, body) || slices.ContainsFunc(paths, func(path string) bool {
+		return mentionsKindling("", path)
+	})
 	return draft{
 		Key: key, Title: title, Body: body, Kind: c.Kind,
-		KindlingChange: mentionsKindling(c.Title, body), NoPlan: c.Planning == "direct",
+		KindlingChange: kindlingChange, NoPlan: c.Planning == "direct",
 	}, nil
+}
+
+// The path list is supplemental to the cited sites and uses only the space
+// left after the evidence and correction. Keep whole paths and mark omissions.
+func spreadDraftPathLine(paths []string, room int) string {
+	const label, separator = "\nAffected paths: ", ", "
+	if len(paths) == 0 || room <= len(label) {
+		return ""
+	}
+	line := label + field.Neutralise(strings.Join(paths, separator))
+	if utf8.RuneCountInString(line) <= room {
+		return line
+	}
+	remaining := room - len(label) - len(fmt.Sprintf(" (%d more paths omitted)", len(paths)))
+	var kept []string
+	for _, path := range paths {
+		path = field.Neutralise(path)
+		cost := utf8.RuneCountInString(path)
+		if len(kept) > 0 {
+			cost += len(separator)
+		}
+		if cost > remaining {
+			break
+		}
+		kept = append(kept, path)
+		remaining -= cost
+	}
+	if len(kept) > 0 {
+		return fmt.Sprintf("%s%s (%d more paths omitted)", label, strings.Join(kept, separator), len(paths)-len(kept))
+	}
+	line = fmt.Sprintf("%s%d paths omitted", label, len(paths))
+	if len(line) <= room {
+		return line
+	}
+	return ""
 }
 
 func writeSpreadAnswers(b *strings.Builder, a Attempt) {

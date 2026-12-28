@@ -23,6 +23,9 @@ const (
 	evidenceBytes = 64 * 1024
 )
 
+// Reserve space for the brief's evidence labels and omission messages.
+const headEvidenceLabelBytes = 256
+
 // Edit is the ordered replacement after removing common outer text.
 type Edit struct {
 	Before, After string
@@ -254,8 +257,16 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 		result.Candidates = result.Candidates[:maxCandidates]
 	}
 	count := len(result.Candidates)
+	if count == 0 {
+		return result, nil
+	}
+	equalAllowance := evidenceAllowance(count)
+	var wholeAllowances []int
+	if selected == nil {
+		wholeAllowances = wholeHeadAllowances(result.Candidates, sitesByID, count*equalAllowance)
+	}
 	admitted := result.Candidates[:0]
-	for _, candidate := range result.Candidates {
+	for index, candidate := range result.Candidates {
 		candidate.Number = len(admitted) + 1
 		if selected != nil && candidate.Kind == AuthorDecision {
 			// Filing chooses replacements for discarded citations from every
@@ -267,26 +278,34 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 			continue
 		}
 		// Keep counts and identity first, then edit text, sites and path names.
-		allowance := evidenceAllowance(count)
-		fullEdit, fullPaths := candidate.Edit, candidate.Paths
-		candidate.Edit.Before, candidate.OmittedBeforeBytes = fitString(fullEdit.Before, allowance/4)
-		candidate.Edit.After, candidate.OmittedAfterBytes = fitString(fullEdit.After, allowance/4)
-		if candidate.Kind == AuthorDecision {
-			candidate.Decision, candidate.OmittedAfterBytes = fitString(candidate.Decision, allowance/4)
+		allowance := equalAllowance
+		if wholeAllowances != nil {
+			allowance = wholeAllowances[index]
+		} else {
+			candidate.Edit.Before, candidate.OmittedBeforeBytes = fitString(candidate.Edit.Before, allowance/4)
+			candidate.Edit.After, candidate.OmittedAfterBytes = fitString(candidate.Edit.After, allowance/4)
+			if candidate.Kind == AuthorDecision {
+				candidate.Decision, candidate.OmittedAfterBytes = fitString(candidate.Decision, allowance/4)
+			}
 		}
-		candidate.Paths = nil
-		candidate.OmittedPaths = candidate.FileCount
-		candidate.OmittedSites = candidate.FileCount
-		// Reserve room for the brief's evidence labels and omission messages.
-		budget := newElementBudget(allowance-256, candidate)
+		fullPaths := candidate.Paths
+		candidate = candidateEvidenceBase(candidate)
+		budget := newElementBudget(allowance-headEvidenceLabelBytes, candidate)
 		for i, path := range fullPaths {
 			places := maxSites - len(candidate.Sites)
 			if places == 0 {
 				break
 			}
 			site := sitesByID[candidate.ID][path]
-			if clipped, ok := fitSite(site, budget.remaining/min(places, len(fullPaths)-i)); ok && budget.admit(clipped) {
-				candidate.Sites = append(candidate.Sites, clipped)
+			if wholeAllowances == nil {
+				var ok bool
+				site, ok = fitSite(site, budget.remaining/min(places, len(fullPaths)-i))
+				if !ok {
+					continue
+				}
+			}
+			if budget.admit(site) {
+				candidate.Sites = append(candidate.Sites, site)
 			}
 		}
 		if selected == nil && len(candidate.Sites) < 2 {
@@ -305,6 +324,40 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 	}
 	result.Candidates = admitted
 	return result, nil
+}
+
+func candidateEvidenceBase(candidate Candidate) Candidate {
+	candidate.Paths = nil
+	candidate.OmittedPaths = candidate.FileCount
+	candidate.OmittedSites = candidate.FileCount
+	return candidate
+}
+
+// Deliberate duplication: Kindling's spreadBrief uses the same whole-first
+// allocation for rendered text. Share the allocation if another evidence
+// format needs it. JSON charges here include the cited paths and label reserve.
+func wholeHeadAllowances(candidates []Candidate, sitesByID map[string]map[string]Site, remaining int) []int {
+	allowances := make([]int, len(candidates))
+	for i, candidate := range candidates {
+		candidate.Number = i + 1
+		budget := newElementBudget(remaining-headEvidenceLabelBytes, candidateEvidenceBase(candidate))
+		if budget.overdrawn() {
+			return nil
+		}
+		// Other path names take only the space left after the cited sites.
+		for _, path := range candidate.Paths[:min(maxSites, len(candidate.Paths))] {
+			if !budget.admit(sitesByID[candidate.ID][path]) || !budget.admit(path) {
+				return nil
+			}
+		}
+		allowances[i] = remaining - budget.remaining
+		remaining = budget.remaining
+	}
+	spare := remaining / len(candidates)
+	for i := range allowances {
+		allowances[i] += spare
+	}
+	return allowances
 }
 
 func fitSite(site Site, allowance int) (Site, bool) {

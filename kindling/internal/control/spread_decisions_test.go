@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -670,6 +671,135 @@ func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
 		t.Fatalf("restored identity did not demand fresh judgment: %+v", o.spreadHead)
 	}
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
+}
+
+// Reject clipping during measurement or rendering, sharing spare space only
+// with later candidates, and reserving full match excerpts ahead of sites.
+func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
+	for _, withMatches := range []bool{false, true} {
+		t.Run(fmt.Sprintf("matches=%t", withMatches), func(t *testing.T) {
+			f, _, old := spreadFixture(t, &scriptedReviewer{}, false, 100)
+			files := map[string]string{}
+			var lines []string
+			for _, name := range []string{"a", "b", "c", "d"} {
+				path := name + ".go"
+				before := fmt.Sprintf("var %s = choose(previousResolver, %q)", name, strings.Repeat("x", 6000))
+				after := strings.Replace(before, "previousResolver", "nextResolver", 1)
+				old[path] = "package fixture\n\n" + before + "\n"
+				files[path] = "package fixture\n\n" + after + "\n"
+				lines = append(lines, before, after)
+			}
+			for path, line := range map[string]string{
+				"a.go": `var roles = []string{"newRole"}`,
+				"b.go": "const dispatchNewRole = 1",
+				"c.go": "func registerNewRole() {}",
+			} {
+				files[path] += line + "\n"
+				lines = append(lines, line)
+			}
+			f.repo.commit("main", old, "lengthen existing callers")
+			f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, "main")
+			head := f.repo.commit(decisionBranch, files, "change callers and extend roles")
+			f.record()
+			recordSpreadHead(f, decisionDelivery(head, files, threeDecisionFiles()...))
+			const matchesPerCandidate = 5
+			matchText := []struct{ title, body string }{
+				{"Repeated edit previous next", strings.Repeat("Review the repeated edit in a.go b.go c.go d.go.\n", 50)},
+				{"Extend role registration and dispatch", strings.Repeat("Extend role registration and dispatch.\n", 60)},
+			}
+			if withMatches {
+				for i, match := range matchText {
+					for j := range matchesPerCandidate {
+						f.add(github.Issue{Number: 90 + i*matchesPerCandidate + j, Title: match.title, Body: match.body})
+					}
+				}
+			}
+			o := spreadObserve(t, f)
+			candidates := o.spreadHead.Candidates
+			if len(candidates) != 2 || candidates[0].Kind != spread.RepeatedEdit || candidates[1].Kind != spread.AuthorDecision {
+				t.Fatalf("expected a wide repeated edit followed by an author decision, got %d candidates", len(candidates))
+			}
+			brief, evidence, err := f.s.spreadBrief(t.Context(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(brief) > spread.MaxEvidenceBytes || strings.Contains(brief, "bytes omitted") {
+				t.Fatalf("brief is %d bytes or has clipped candidate text", len(brief))
+			}
+			for i, line := range lines {
+				quoted, err := json.Marshal(line)
+				if err != nil || !strings.Contains(brief, string(quoted)) {
+					t.Fatalf("brief is missing full quoted line %d, error %v", i+1, err)
+				}
+			}
+			if !withMatches {
+				if len(brief)+len(matchText)*matchesPerCandidate*2000 <= spread.MaxEvidenceBytes {
+					t.Fatal("fixture leaves room for full match excerpts")
+				}
+				return
+			}
+			if len(evidence) != len(matchText) {
+				t.Fatalf("want evidence for both candidates, got %d", len(evidence))
+			}
+			for i, e := range evidence {
+				for j := range matchesPerCandidate {
+					number := 90 + i*matchesPerCandidate + j
+					if !e.Matches[number] || !strings.Contains(brief, fmt.Sprintf("Possible coverage #%d:", number)) {
+						t.Errorf("candidate %d is missing match #%d, offered %v", i+1, number, e.Matches)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Reject refusing a correction solely because the measured path list does
+// not fit beside its cited evidence and acceptance criterion.
+func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
+	h := &scriptedReviewer{}
+	f, _, before := spreadFixture(t, h, false, 1000)
+	after := map[string]string{}
+	for _, path := range []string{"a.go", "b.go", "c.go", "d.go"} {
+		after[path] = strings.Replace(before[path], "resolveOld", "resolveNew", 1)
+	}
+	const wideFiles = 110
+	line := fmt.Sprintf("var role = registerLegacy(%q)", strings.Repeat("x", 3000))
+	for i := range wideFiles {
+		path := fmt.Sprintf("roles/registration_%016d.go", i)
+		before[path] = "package fixture\n\n" + line + "\n"
+		after[path] = strings.Replace(before[path], "registerLegacy", "registerCurrent", 1)
+	}
+	f.repo.commit("main", before, "add legacy role registrations")
+	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, "main")
+	head := f.repo.commit(decisionBranch, after, "switch role registrations and resolvers")
+	recordSpreadHead(f, implemented(head, 0))
+	o := spreadObserve(t, f)
+	candidates := o.spreadHead.Candidates
+	if len(candidates) != 2 || len(candidates[0].Paths) != wideFiles || len(strings.Join(candidates[0].Paths, ", ")) <= field.ProseCap {
+		t.Fatal("expected two candidates and a measured path list larger than the draft body cap")
+	}
+	wide := candidates[0]
+	answer := spreadIssue(wide)
+	d, err := spreadDraft(answer, candidates, o.pr.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer, answerSpread(candidates[1], "leave")})
+	squashSpreadHead(t, f)
+	created := f.created()
+	if len(created) != 1 || !strings.Contains(created[0].Body, d.Body) {
+		t.Fatalf("expected the judged correction to file once, got %d issues", len(created))
+	}
+	body := created[0].Body
+	for _, site := range wide.Sites[:2] {
+		if !strings.Contains(body, fmt.Sprintf("%s:%d:", quoteSpread(site.Path), site.NewLine)) {
+			t.Errorf("filed correction lost cited site %s", site.Path)
+		}
+	}
+	if !strings.Contains(body, "Affected paths: "+wide.Paths[0]) || !strings.Contains(body, "more paths omitted)") ||
+		!strings.Contains(body, doneWhenHeading+" "+answer.Correction.Acceptance) {
+		t.Fatal("filed correction lost the path summary or acceptance criterion")
+	}
 }
 
 // The actual brief rendering shares the JSON budget. Long leading evidence
