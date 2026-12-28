@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -285,6 +287,95 @@ func TestHeadGateComparesMechanicalDiagnostics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertComparableGateErrors(t, tc.host, tc.releaseError, tc.extraLog, tc.want)
+		})
+	}
+}
+
+// Reject retaining attempt IDs in scratch errors, including when removal
+// reports a path through the resolved runner root.
+func TestHeadGateComparesScratchErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile sandbox.Profile
+		cause   string
+	}{
+		{name: "check creation", profile: sandbox.Check, cause: "permission denied"},
+		{name: "fetch removal under symlinked root", profile: sandbox.Fetch, cause: "mount table unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.profile == sandbox.Check && os.Geteuid() == 0 {
+				t.Skip("root can create scratch under a directory with mode 0500")
+			}
+			cfg := gateRunnerConfig(t, startLeaseSystem(t))
+			var prepare *apiv1.Command
+			if tc.profile == sandbox.Fetch {
+				link := filepath.Join(t.TempDir(), "runner")
+				if err := os.Symlink(cfg.Root, link); err != nil {
+					t.Fatal(err)
+				}
+				cfg.Root = link
+				prepare = &apiv1.Command{Args: []string{"/bin/true"}}
+			}
+			r := testRunner(t, cfg)
+			if err := r.layout.ensureMirror(t.Context(), cfg.Remote); err != nil {
+				t.Fatal(err)
+			}
+
+			const item = "1"
+			if tc.profile == sandbox.Check {
+				if err := os.MkdirAll(r.layout.workDir(item), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(r.layout.workDir(item), "tmp"), 0o500); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.layout.mountinfo = func() (string, error) { return "", errors.New(tc.cause) }
+			}
+
+			gate := &apiv1.Gate{
+				Name: gateTestName, Command: &apiv1.Command{Args: []string{"/bin/true"}},
+				TimeoutMillis: 5000,
+			}
+			var diagnostics [2]string
+			for i, id := range []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} {
+				if tc.profile == sandbox.Fetch {
+					scratch := r.layout.scratchDir(item, string(tc.profile)+"-"+id)
+					if err := os.MkdirAll(scratch, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				lease := &apiv1.Lease{
+					AttemptId: id, WorkItem: item, StartHead: testRepo(t).main,
+					CommandTimeoutMillis: 10000, Prepare: prepare, RunGate: gate,
+				}
+				var outcome prepareOutcome
+				if tc.profile == sandbox.Fetch {
+					// Git resolves the symlink when inspecting linked metadata.
+					// Exercise Fetch and its diagnostic without the checkout.
+					_, _, err := r.targetCommandIn(t.Context(), lease, sandbox.Fetch, "gate-prepare",
+						lease.GetPrepare(), nil, sandbox.Env{}, "")
+					if err == nil {
+						t.Fatal("Fetch unexpectedly prepared its scratch directory")
+					}
+					outcome = r.gateError(t.Context(), lease, "", "", err)
+				} else {
+					outcome = r.runHeadGate(t.Context(), lease, sandbox.Env{}, nil)
+				}
+				result, ok := outcome.step.(*apiv1.GateResult)
+				if outcome.err != nil || !ok || result.GetStatus() != "error" {
+					t.Fatalf("gate outcome = %+v, want an error GateResult", outcome)
+				}
+				diagnostics[i] = result.GetError()
+			}
+			if diagnostics[0] != diagnostics[1] {
+				t.Fatalf("gate errors differ across attempts:\n%s\n%s", diagnostics[0], diagnostics[1])
+			}
+			for _, want := range []string{"tmp/" + string(tc.profile) + "-<attempt>", tc.cause} {
+				if !strings.Contains(diagnostics[0], want) {
+					t.Errorf("gate error = %q, missing %q", diagnostics[0], want)
+				}
+			}
 		})
 	}
 }
