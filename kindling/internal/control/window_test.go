@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -76,80 +75,67 @@ func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
 
 func hotKey(path string) spread.Key { return spread.Key{Measure: spread.Hot, Path: path} }
 
-// Reject admitting any of the five unit and gain-set measures or dropping
-// or reordering any of the existing measures.
-func TestWindowSignals(t *testing.T) {
-	var signals, want []spread.Signal
-	for i, tc := range []struct {
-		measure spread.Measure
-		keep    bool
+// Reject excluding unit or gain-set keys from selection, giving them places of
+// their own, or saving their supports with the levels.
+func TestWindowScopeSignalsCompete(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		hotPercent int
+		paths      []string
+		want       []spread.Measure
+		deferred   int
 	}{
-		{spread.UnitShare, false},
-		{spread.Wide, true},
-		{spread.UnitGrowth, false},
-		{spread.Hot, true},
-		{spread.SeparateGroups, false},
-		{spread.Together, true},
-		{spread.CoupledUnits, false},
-		{spread.TestMaintenance, true},
-		{spread.GainSet, false},
+		{
+			"unit share", 50,
+			[]string{"unit/a.go", "unit/b.go", "unit/c.go", "unit/d.go", "unit/e.go"},
+			[]spread.Measure{spread.UnitShare, spread.Hot, spread.Hot, spread.Hot, spread.Hot},
+			1,
+		},
+		{
+			"gain set", 75,
+			[]string{"unit/a.go", "unit/b.go", "unit/c.go"},
+			[]spread.Measure{spread.UnitShare, spread.GainSet},
+			0,
+		},
 	} {
-		signal := spread.Signal{Key: spread.Key{Measure: tc.measure}, Count: i + 1}
-		signals = append(signals, signal)
-		if tc.keep {
-			want = append(want, signal)
-		}
-	}
-	if got := windowSignals(signals); !reflect.DeepEqual(got, want) {
-		t.Fatalf("window signals = %+v, want %+v", got, want)
-	}
-}
-
-// Reject filtering after selection: a qualifying unit would consume one of
-// the five places needed by hot paths or inflate the deferred count.
-func TestWindowExcludesUnitCrossings(t *testing.T) {
-	h := &scriptedReviewer{}
-	f := windowFixture(t, h)
-	f.configure(func(c *config.Config) {
-		c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
-	})
-	f.windowStep("unit/other1.go", 1)
-	f.windowStep("unit/other2.go", 2)
-	paths := []string{"unit/a.go", "unit/b.go", "unit/c.go", "unit/d.go", "unit/e.go"}
-	for i := range 2 {
-		files := map[string]string{}
-		for _, path := range paths {
-			files[path] = fmt.Sprintf("var a = %d\n", i)
-		}
-		f.repo.commit("main", files, "hot crossings in one unit")
-	}
-	var answers []roles.SpreadAnswer
-	for _, path := range paths {
-		answers = append(answers, windowAnswer(hotKey(path), "leave"))
-	}
-	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: answers}))
-	f.windowPass()
-	doc := f.windowDoc()
-	w, err := f.s.measurePinnedHistory(context.Background(), doc.Cursor, doc.Settings, doc.Paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(w.Signals, func(s spread.Signal) bool {
-		return s.Key.Measure == spread.UnitShare && s.Key.Path == "unit" && s.Qualifies()
-	}) {
-		t.Fatalf("expected a qualifying unit share, got %+v", w.Signals)
-	}
-	summary := doc.Summaries[doc.Cursor]
-	if len(summary.Selected) != len(paths) || summary.Deferred != 0 {
-		t.Fatalf("selected %+v, deferred %d, want five hot paths and no overflow", summary.Selected, summary.Deferred)
-	}
-	for _, path := range paths {
-		if !slices.ContainsFunc(summary.Selected, func(s spread.Signal) bool { return s.Key == hotKey(path) }) {
-			t.Errorf("hot path %s missing from selection %+v", path, summary.Selected)
-		}
-	}
-	if doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
-		t.Fatalf("window judgment did not complete: %+v", doc)
+		t.Run(tc.name, func(t *testing.T) {
+			f := windowFixture(t, &scriptedReviewer{})
+			f.configure(func(c *config.Config) {
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
+				c.Spread.HotPercent = tc.hotPercent
+			})
+			f.windowStep("unclassified", 1)
+			f.windowStep("unclassified", 2)
+			text := ""
+			for i := range 2 {
+				files := map[string]string{}
+				text += fmt.Sprintf("addition %d\n", i)
+				for _, path := range tc.paths {
+					files[path] = path + "\n" + text
+				}
+				f.repo.commit("main", files, "extend the unit")
+			}
+			f.reserveSpread()
+			doc := f.windowDoc()
+			summary := doc.Summaries[doc.Cursor]
+			var got []spread.Measure
+			for _, signal := range summary.Selected {
+				got = append(got, signal.Key.Measure)
+				if signal.Support != nil || signal.Groups != nil {
+					t.Errorf("saved support with %+v", signal)
+				}
+			}
+			if !slices.Equal(got, tc.want) || summary.Deferred != tc.deferred {
+				t.Fatalf("selected %v with %d deferred, want %v and %d", got, summary.Deferred, tc.want, tc.deferred)
+			}
+			if len(summary.Units) != 1 || summary.Units[0].Key.Path != "unit" || summary.Units[0].Count != 2 {
+				t.Fatalf("unit rows = %+v", summary.Units)
+			}
+			if _, evidence, err := f.s.windowBrief(ctx, doc); err != nil || len(evidence) != len(tc.want) {
+				t.Fatalf("brief evidence %+v, error %v", evidence, err)
+			}
+		})
 	}
 }
 
@@ -677,9 +663,12 @@ func TestWindowUndispatchedEndIsSpent(t *testing.T) {
 	if got := doc.Dispositions[windowKey(hotKey("a.go"))].RetryAfter; got != doc.Sequence+doc.Settings.Window {
 		t.Fatalf("retry after %d, want %d", got, doc.Sequence+doc.Settings.Window)
 	}
+	// The missing cursor is a history gap. The path's failure stays with its
+	// unresolved name, so the later end judges the path afresh.
 	end := f.windowStep("b.go", 5)
+	h.results = []string{hotAnswers(map[string]string{"a.go": "leave"})}
 	f.windowPass()
-	if doc := f.windowDoc(); doc.Cursor != end || doc.Sequence <= doc.Summaries[missing].Sequence || len(h.specs) != 0 {
+	if doc := f.windowDoc(); doc.Cursor != end || doc.Sequence <= doc.Summaries[missing].Sequence || len(h.specs) != 1 || !doc.Summaries[end].Gap {
 		t.Fatalf("later end did not evaluate: %+v, specs %d", doc, len(h.specs))
 	}
 }
@@ -718,8 +707,8 @@ func TestWindowUndispatchedShellIsSpent(t *testing.T) {
 }
 
 func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
-	for _, busy := range []bool{false, true} {
-		t.Run(fmt.Sprint(busy), func(t *testing.T) {
+	for _, state := range []string{"failed", "busy", "missing history"} {
+		t.Run(state, func(t *testing.T) {
 			h := &scriptedReviewer{results: []string{"{}"}, scripts: []string{"sleep 60"}}
 			f := windowFixture(t, h)
 			for i := range 4 {
@@ -729,13 +718,21 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 			f.approvedPR(write(t, "change.md"))
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if busy {
+			switch state {
+			case "missing history":
+				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.s.reconcileSpreadWindow(ctx); err == nil {
+					t.Fatal("missing history accepted")
+				}
+			case "busy":
 				f.s.startSpreadWindow(ctx)
 				eventually(t, "window attempt started", func() bool {
 					p := f.windowDoc().Pending
 					return p != nil && p.Attempt != nil
 				})
-			} else {
+			default:
 				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture} }); err != nil {
 					t.Fatal(err)
 				}

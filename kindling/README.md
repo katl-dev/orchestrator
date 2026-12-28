@@ -499,6 +499,8 @@ The measurement uses the `[architecture]` path groups, with tests taking
 precedence over documentation, then code. The repeated-edit floor counts
 distinct code and test paths together. The defaults also configure the
 default-branch window measures.
+An architecture review that is already due is also shown the units that
+qualified in the latest window and gain a code file on the head.
 Kindling checks author decision groups against the checked head and judges them alongside repeated edits.
 It rechecks author decisions at the merge commit before filing a correction.
 

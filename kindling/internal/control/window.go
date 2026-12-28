@@ -23,19 +23,22 @@ const windowJob = -1
 const windowDispatchLimit = 3
 
 type spreadDocument struct {
-	Cursor       string
-	Sequence     int
-	Settings     spread.Settings
-	Paths        config.Architecture
-	Dispositions map[string]windowDisposition
-	Pending      *windowReview
-	Summaries    map[string]windowSummary
-	Filed        map[string]int
+	Cursor           string
+	Sequence         int
+	Settings         spread.Settings
+	Paths            config.Architecture
+	Dispositions     map[string]windowDisposition
+	Pending          *windowReview
+	Summaries        map[string]windowSummary
+	Filed            map[string]int
+	CheckLegacyPaths bool `json:",omitempty"`
 }
 
 type windowDisposition struct {
-	Key spread.Key
+	Key spread.Key // names are relative to the document's cursor
 	spread.Disposition
+	// Related holds the successors of the key's split names, as evidence.
+	Related []spread.Name `json:",omitempty"`
 }
 
 type windowSummary struct {
@@ -44,6 +47,7 @@ type windowSummary struct {
 	Paths    config.Architecture
 	Files    map[spread.Class][2]int // median, p90
 	Selected []spread.Signal
+	Units    []spread.Signal `json:",omitempty"` // all qualifying unit levels
 	Deferred int
 	Gap      bool
 	Attempt  *Attempt
@@ -131,6 +135,9 @@ func (s *Kindling) reconcileSpreadWindow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The cursor stays at a pending review's end until it settles. A delayed
+	// answer therefore applies to the keys it was asked about, and the next
+	// advance carries the result over any later moves.
 	if doc.Pending != nil {
 		return s.resumeWindow(ctx, doc)
 	}
@@ -175,10 +182,14 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	if gap {
 		s.log.Warn("spread history lost its cursor", "cursor", doc.Cursor, "end", end)
 	}
+	paths := windowPaths(cfg.Architecture)
 	if _, seen := doc.Summaries[end]; seen {
+		names, err := s.windowTranslation(ctx, doc, end, steps, gap, paths, nil)
+		if err != nil {
+			return err
+		}
 		return s.store.editSpread(func(d *spreadDocument) {
-			d.Cursor = end
-			d.Sequence += steps
+			d.advance(end, steps, names)
 			if gap {
 				summary := d.Summaries[end]
 				summary.Gap = true
@@ -186,8 +197,11 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 			}
 		})
 	}
-	paths := windowPaths(cfg.Architecture)
 	w, err := s.measurePinnedHistory(ctx, end, cfg.Spread, paths)
+	if err != nil {
+		return err
+	}
+	names, err := s.windowTranslation(ctx, doc, end, steps, gap, paths, w.Changes)
 	if err != nil {
 		return err
 	}
@@ -199,57 +213,109 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	for _, i := range all {
 		open[i.Number] = i.State == "open" && i.PullRequest == nil
 	}
-	state := map[spread.Key]spread.Disposition{}
-	reset := doc.Settings.Window != cfg.Spread.Window ||
-		!slices.Equal(doc.Paths.Code, paths.Code) ||
-		!slices.Equal(doc.Paths.Tests, paths.Tests) ||
-		!slices.Equal(doc.Paths.Docs, paths.Docs)
-	for _, k := range doc.Dispositions {
-		d := k.Disposition
-		if reset {
-			d = spread.Disposition{Issue: d.Issue}
-		}
-		state[k.Key] = d
-	}
-	sequence := doc.Sequence + steps
-	selected, deferred := spread.SelectCrossings(windowSignals(w.Signals), state, func(n int) bool { return open[n] }, sequence)
-	dispositions := map[string]windowDisposition{}
-	for k, d := range state {
-		dispositions[windowKey(k)] = windowDisposition{Key: k, Disposition: d}
-	}
-	summary := windowSummary{Sequence: sequence, Settings: cfg.Spread, Paths: paths, Deferred: deferred, Gap: gap, Files: map[spread.Class][2]int{}}
-	for class, dist := range w.Files {
-		summary.Files[class] = [2]int{dist.Median, dist.P90}
-	}
-	for i := range selected {
-		selected[i].Support = nil
-	}
-	summary.Selected = selected
-	// End, settings and selection become visible atomically before dispatch.
+	// The cursor, the names relative to it and the selection become visible
+	// atomically before dispatch.
 	return s.store.editSpread(func(d *spreadDocument) {
-		d.Cursor, d.Sequence, d.Settings, d.Paths = end, sequence, cfg.Spread, paths
-		d.Dispositions = dispositions
+		reset := d.Settings.Window != cfg.Spread.Window || !samePathClasses(d.Paths, paths)
+		d.advance(end, steps, names)
+		d.Settings, d.Paths = cfg.Spread, paths
+		state := map[spread.Key]spread.Disposition{}
+		for _, k := range d.Dispositions {
+			if reset && k.Key.Active() {
+				k.Disposition = spread.Disposition{Issue: k.Issue}
+			}
+			state[k.Key] = k.Disposition
+		}
+		selected, deferred := spread.SelectCrossings(w.Signals, state, func(n int) bool { return open[n] }, d.Sequence)
+		for key, disposition := range state {
+			id := windowKey(key)
+			k := d.Dispositions[id]
+			k.Key, k.Disposition = key, disposition
+			d.Dispositions[id] = k
+		}
+		summary := windowSummary{Sequence: d.Sequence, Settings: cfg.Spread, Paths: paths, Deferred: deferred, Gap: gap, Files: map[spread.Class][2]int{}}
+		for class, dist := range w.Files {
+			summary.Files[class] = [2]int{dist.Median, dist.P90}
+		}
+		summary.Selected = windowLevels(selected)
+		for _, signal := range windowLevels(w.Signals) {
+			if signal.Key.Unit {
+				summary.Units = append(summary.Units, signal)
+			}
+		}
 		if d.Summaries == nil {
 			d.Summaries = map[string]windowSummary{}
 		}
 		d.Summaries[end] = summary
 		if len(selected) > 0 {
-			d.Pending = &windowReview{End: end, Selected: selected}
+			d.Pending = &windowReview{End: end, Selected: summary.Selected}
 		}
 	})
 }
 
-// Admitting unit and gain-set keys to selection belongs to #1124.
-func windowSignals(signals []spread.Signal) []spread.Signal {
-	var eligible []spread.Signal
-	for _, signal := range signals {
-		switch signal.Key.Measure {
-		case spread.UnitShare, spread.UnitGrowth, spread.SeparateGroups, spread.CoupledUnits, spread.GainSet:
+// advance moves the cursor and every stored name together. Dispositions keep
+// their level, answer, eligible end, failure and standing issue under the
+// translated key. A key with an ended name stays under its last revision,
+// outside selection, so a reused path starts fresh. Its successors are
+// evidence and inherit nothing.
+func (d *spreadDocument) advance(end string, steps int, names spread.Translation) {
+	carried := make(map[string]windowDisposition, len(d.Dispositions))
+	for _, k := range d.Dispositions {
+		key, links := names.TranslateKey(k.Key, d.Cursor)
+		var related []spread.Name
+		for _, name := range k.Related {
+			link := names.Follow(name)
+			related = append(append(related, link.Name), link.Successors...)
+		}
+		for _, link := range links {
+			related = append(related, link.Successors...)
+		}
+		k.Key, k.Related = key, nil
+		for _, name := range related {
+			if !slices.Contains(k.Related, name) {
+				k.Related = append(k.Related, name)
+			}
+		}
+		carried[windowKey(key)] = k
+	}
+	d.Dispositions, d.Cursor = carried, end
+	d.Sequence += steps
+	d.CheckLegacyPaths = false
+}
+
+// relatedIssues finds standing issues whose identity ended at a split now
+// covering one of the key's files, or was lost with the same path in a
+// history gap. They are offered as matches and never count as coverage.
+func (d spreadDocument) relatedIssues(key spread.Key, end string) []int {
+	var numbers []int
+	current := key.Names(end)
+	for _, k := range d.Dispositions {
+		if k.Issue == 0 || k.Key.Active() {
 			continue
 		}
-		eligible = append(eligible, signal)
+		matches := func(n spread.Name) bool {
+			return slices.ContainsFunc(current, func(c spread.Name) bool { return c.Path == n.Path && c.Unit == n.Unit })
+		}
+		if slices.ContainsFunc(k.Key.Names(d.Cursor), func(n spread.Name) bool { return n.State == spread.Lost && matches(n) }) ||
+			slices.ContainsFunc(k.Related, func(n spread.Name) bool { return n.State != spread.Retired && matches(n) }) {
+			numbers = append(numbers, k.Issue)
+		}
 	}
-	return eligible
+	slices.Sort(numbers)
+	return slices.Compact(numbers)
+}
+
+// windowLevels drops the support, which is rebuilt from the pinned history.
+func windowLevels(signals []spread.Signal) []spread.Signal {
+	levels := slices.Clone(signals)
+	for i := range levels {
+		levels[i].Support, levels[i].Groups = nil, nil
+	}
+	return levels
+}
+
+func samePathClasses(a, b config.Architecture) bool {
+	return slices.Equal(a.Code, b.Code) && slices.Equal(a.Tests, b.Tests) && slices.Equal(a.Docs, b.Docs)
 }
 
 func windowPaths(paths config.Architecture) config.Architecture {
@@ -340,8 +406,13 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 		data, _ := json.Marshal(excerpts[i])
 		b.Write(data)
 		b.WriteByte('\n')
-		query := issues.Text{Title: fmt.Sprintf("%s %s spread", c.Key.Measure, c.Key.Class), Body: c.Key.Path + " " + c.Key.Companion}
-		writeSpreadMatches(&b, scorer, corpus, query, &e)
+		var paths []string
+		for _, name := range c.Key.Names(p.End) {
+			paths = append(paths, name.Path)
+		}
+		query := issues.Text{Title: fmt.Sprintf("%s %s spread", c.Key.Measure, c.Key.Class), Body: strings.Join(paths, " ")}
+		numbers := spreadMatches(scorer, corpus, query, doc.relatedIssues(c.Key, p.End))
+		writeSpreadMatches(&b, corpus, numbers, &e, -1)
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
