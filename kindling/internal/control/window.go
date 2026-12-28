@@ -448,19 +448,13 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 	var evidence []spread.Evidence
 	for i, c := range selected {
 		id := windowKey(c.Key)
-		e := spread.Evidence{
-			ID: id, Measure: c.Key.Measure, Sites: map[string]string{}, Matches: map[int]bool{},
-			WindowSites: map[string]roles.SpreadEvidenceSite{},
-		}
+		e := excerpts[i].Citations()
+		e.ID, e.Measure = id, c.Key.Measure
 		previous := doc.Dispositions[id].Disposition
 		fmt.Fprintf(&b, "\nCandidate %d %s: %+v\nPrevious: {Judged:%+v Next:%+v EligibleSince:%d RetryAfter:%d Issue:%d Reason:%s}\n",
 			i+1, id, windowDisplayKey(c.Key), previous.Judged, previous.Next, previous.EligibleSince, previous.RetryAfter, previous.Issue, windowReason(previous.Reason))
 		for _, change := range excerpts[i].Changes {
-			e.Sites[change.ID] = change.Commit
 			fmt.Fprintf(&b, "Evidence %s: %s\n", change.ID, change.Commit)
-			for _, path := range change.Paths {
-				e.WindowSites[path.ID] = path.Citation(change.Commit)
-			}
 		}
 		data, _ := json.Marshal(excerpts[i])
 		b.Write(data)
