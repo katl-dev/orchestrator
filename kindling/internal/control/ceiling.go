@@ -271,6 +271,9 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		if act.kind == actWait {
 			return act
 		}
+		if resume := o.suspendedReplacement(); resume.kind != actNone && resume.kind != act.kind {
+			return resume
+		}
 		role := o.faultRole(*f)
 		if recoveryRole(o, act) == role && role != "" && (!started || role == config.RoleReviewer && act.kind == actReview) {
 			act.recovery = true
@@ -490,6 +493,29 @@ func (o observed) continuesSuspended(act action) bool {
 	default:
 		return ceilingNeedsModel(act) && o.suspended.Kind == act.kind.String()
 	}
+}
+
+// Finish a granted replacement on its retained head before work introduced
+// by a base move. The checkpoint supplies the brief and inputs on resume.
+func (o observed) suspendedReplacement() action {
+	suspended := o.suspended
+	if suspended == nil || len(suspended.Attempts) == 0 ||
+		suspended.Attempts[0].Attempt.Purpose != purposeCeilingRecovery ||
+		o.pr == nil || suspended.Expected != o.pr.Head.SHA {
+		return action{}
+	}
+	act := action{recovery: true, reason: "continue the replacement interrupted by a build switch"}
+	switch suspended.Kind {
+	case actImplement.String():
+		act.kind, act.fix = actImplement, &fixInput{head: o.pr.Head.SHA}
+	case actFix.String():
+		act.kind, act.fix = actFix, &fixInput{head: o.pr.Head.SHA}
+	case actRebase.String():
+		act.kind, act.escalated = actRebase, true
+	default:
+		return action{}
+	}
+	return act
 }
 
 // A checker and its reviewer are one rejected review of this head.

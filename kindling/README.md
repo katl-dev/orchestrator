@@ -1110,7 +1110,9 @@ attempt's `maintainer` need, drafts with no recorded author and a closure under 
 changes kindling, the issue waits for a build that contains it once it
 merges. When ceiling recovery is due, Kindling first rebases a kept pull
 request if the ordinary rebase rule calls for it. It uses the recorded rebase
-to continue recovery on the new head. If recovery still stops, the Action
+to continue recovery on the new head. If a build switch interrupts a replacement,
+Kindling finishes it on the retained worktree first while the pull request head
+still matches, then rebases if needed. If recovery still stops, the Action
 needed statement names the installed fix and the reason for the stop. Remove
 the Action needed labels as described above to continue work.
 

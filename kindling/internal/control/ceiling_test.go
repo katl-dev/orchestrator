@@ -812,6 +812,110 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 	}
 }
 
+// Reject replacing a suspended author job with a resolver or discarding a
+// suspended author rebase when the conflict clears. A foreign head still holds.
+func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		kind        actionKind
+		below       bool
+		foreignHead bool
+	}{
+		{name: "author at ceiling", kind: actImplement},
+		{name: "author below ceiling", kind: actImplement, below: true},
+		{name: "escalated rebase with conflict gone", kind: actRebase},
+		{name: "foreign head", kind: actImplement, foreignHead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const role = config.RoleImplementer
+			results := []string{replanDelivery}
+			scripts := []string{"printf finished > replacement.txt\n" + holdChild}
+			if tc.kind == actRebase {
+				unresolved := marshal(t, implementerResult{Status: outcomeStopped, Need: Need{
+					Kind: needDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+				}})
+				results = append([]string{unresolved}, results...)
+				scripts = []string{"", "printf resolved > old-pr.txt\n" + scripts[0]}
+			}
+			f, h, head, build := ceilingRebaseFixture(t, role, "legacy", results, scripts...)
+			h.reported = []int{len(results) - 1}
+			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f replacement.txt"}
+			t.Cleanup(f.s.jobs.Wait)
+			if tc.kind == actRebase {
+				conflictCeilingBase(f)
+				f.replanStep(actRebase)
+			}
+			if next := f.next(); next.kind != tc.kind || !next.recovery || next.escalated != (tc.kind == actRebase) {
+				t.Fatalf("before switch = %+v, want recovery %s", next, tc.kind)
+			}
+			before := f.document().Ledger
+			f.must()
+			work := f.s.ws.issueWorktree(7)
+			waitSwitchMarker(t, work, "ready")
+			f.s.drainForSwitch()
+			releaseSwitchChild(t, work)
+			f.s.jobs.Wait()
+			entry := assertSuspended(t, f, before)
+
+			f.restartReplan()
+			t.Cleanup(f.s.jobs.Wait)
+			f.s.setBuildCommit(build)
+			if tc.below {
+				f.seed(func(d *issueDocument) {
+					d.Ledger.Ceiling = &issueCeiling{Dollars: d.recordedSpend() + 1}
+				})
+			}
+			if tc.kind == actRebase {
+				f.repo.run(f.repo.origin, "revert", "--no-edit", "HEAD")
+				f.edit(func(st *ghState) {
+					st.Behind, st.PR.Mergeable, st.PR.MergeableState = 2, new(true), "clean"
+					st.CIConclusion = "success"
+				})
+			} else {
+				conflictCeilingBase(f)
+			}
+			if tc.foreignHead {
+				f.repo.commit(branchName(7), map[string]string{"foreign.txt": "foreign edit\n"}, "advance the PR head")
+				f.replanStep(actEscalate)
+				assertVerifiedRecoveryHold(t, f, "The interrupted head or plan changed before recovery.")
+				if len(h.specs) != len(results) {
+					t.Fatalf("foreign head launched another turn: %d launches", len(h.specs))
+				}
+				return
+			}
+
+			if next := f.next(); next.kind != tc.kind || !next.recovery || next.escalated != (tc.kind == actRebase) {
+				t.Fatalf("after base move = %+v, want suspended recovery %s", next, tc.kind)
+			}
+			f.must()
+			f.s.jobs.Wait()
+			doc := f.document()
+			pushed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			settled := 0
+			for _, a := range doc.Ledger.Attempts {
+				if a.Started.Equal(entry.Attempt.Started) {
+					settled++
+					if a.Outcome != outcomeDone || a.Head != pushed || pushed == head {
+						t.Fatalf("suspended attempt = %+v, want delivery to the new head %s", a, pushed)
+					}
+				}
+			}
+			_, grants := doc.Ledger.ceilingFault()
+			if settled != 1 || doc.Suspended != nil || !oneCeilingReplacement(grants, role) || len(h.specs) != len(results) {
+				t.Fatalf("expected one completed replacement and %d launches, got %d settlements, %d launches and ledger %q",
+					len(results), settled, len(h.specs), f.outcomes())
+			}
+			assertNotHeld(t, f)
+			assertNoStatements(t, f)
+			if tc.kind == actImplement {
+				if next := f.next(); next.kind != actRebase || next.recovery || next.escalated {
+					t.Fatalf("after delivery = %+v, want ordinary rebase", next)
+				}
+			}
+		})
+	}
+}
+
 // Reject accepting a foreign push even after Kindling delivered a rebase,
 // or treating nits alone as evidence of a recovery rebase.
 func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
