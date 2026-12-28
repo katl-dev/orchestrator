@@ -436,7 +436,9 @@ func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (crea
 	if err := d.pruneWorktrees(ctx); err != nil {
 		return false, err
 	}
-	if _, err := runGit(ctx, "--git-dir", mirror, "worktree", "add", "--detach", "--", dir, commit); err != nil {
+	// An interrupted add can leave a locked registration that prune skips.
+	// Git needs --force twice to replace it when the checkout directory is missing.
+	if _, err := runGit(ctx, "--git-dir", mirror, "worktree", "add", "--detach", "--force", "--force", "--", dir, commit); err != nil {
 		return false, err
 	}
 	return true, nil
