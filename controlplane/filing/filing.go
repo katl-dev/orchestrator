@@ -53,7 +53,27 @@ func New(store *controlplane.Store, gh *github.Client, cache *github.Cache, admi
 type Batch struct {
 	Source int
 	Home   int // The issue whose parent the drafts inherit and where holds go.
-	Drafts []Draft
+	// Investigation scopes a spike's batch to the attempt that delivered its report.
+	Investigation string
+	Drafts        []Draft
+}
+
+func (b Batch) id() string {
+	source := strconv.Itoa(b.Source)
+	if b.Investigation != "" {
+		return source + "-" + b.Investigation
+	}
+	return source
+}
+
+func batchSource(id string) (int, error) {
+	source, investigation, scoped := strings.Cut(id, "-")
+	number, err := strconv.Atoi(source)
+	if err != nil || number <= 0 || strconv.Itoa(number) != source ||
+		scoped && (investigation == "" || strings.ContainsAny(investigation, "/ \t\r\n")) {
+		return 0, fmt.Errorf("invalid filing batch ID %q", id)
+	}
+	return number, nil
 }
 
 type Draft struct {
@@ -139,7 +159,11 @@ func (f *Filer) File(ctx context.Context, batch Batch) (Result, time.Duration, e
 	if batch.Source <= 0 || batch.Home <= 0 {
 		return Result{}, 0, errors.New("filing requires positive source and home numbers")
 	}
-	key := controlplane.Key{Kind: controlplane.Filing, ID: strconv.Itoa(batch.Source)}
+	id := batch.id()
+	if _, err := batchSource(id); err != nil {
+		return Result{}, 0, err
+	}
+	key := controlplane.Key{Kind: controlplane.Filing, ID: id}
 	row, err := f.store.Get(ctx, key)
 	if err != nil {
 		return Result{}, 0, err
@@ -214,23 +238,22 @@ func (p *pass) markerKey(key string) string {
 	return originMarkerKey(p.key.ID, key)
 }
 
-// originMarkerKey encodes a canonical positive source ID and a valid draft key.
-// Its inverse is parseOriginMarkerKey, and the two must change together.
-func originMarkerKey(source, key string) string {
-	return source + "/" + key
+// originMarkerKey joins the batch ID and the draft key for parseOriginMarkerKey.
+func originMarkerKey(batchID, key string) string {
+	return batchID + "/" + key
 }
 
-// parseOriginMarkerKey is the inverse of originMarkerKey and must change with it.
-func parseOriginMarkerKey(marker string) (source, key string, ok bool) {
-	source, key, ok = strings.Cut(marker, "/")
+// parseOriginMarkerKey checks the full identity before intake uses its source.
+func parseOriginMarkerKey(marker string) (batchID, key string, source int, ok bool) {
+	batchID, key, ok = strings.Cut(marker, "/")
 	if !ok || !issues.ValidDraftKey(key) {
-		return "", "", false
+		return "", "", 0, false
 	}
-	number, err := strconv.Atoi(source)
-	if err != nil || number <= 0 || strconv.Itoa(number) != source {
-		return "", "", false
+	source, err := batchSource(batchID)
+	if err != nil {
+		return "", "", 0, false
 	}
-	return source, key, true
+	return batchID, key, source, true
 }
 
 func (p *pass) activeState() State {
@@ -282,7 +305,7 @@ func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {
 	gate := p.Hold
 	state, after, err := p.filer.gates.Hold(ctx, decisions.HoldRequest{
 		Number: p.batch.Home, Category: decisions.HoldFiling,
-		Cause: fmt.Sprintf("%d-%d", p.batch.Source, p.HoldSequence),
+		Cause: fmt.Sprintf("%s-%d", p.key.ID, p.HoldSequence),
 		What:  gate.What, Unconfirmed: gate.DraftKey != "",
 	})
 	if err != nil || state != decisions.Released {

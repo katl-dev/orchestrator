@@ -55,6 +55,20 @@ func TestFilingWorkflowSkipsUnrelatedRecords(t *testing.T) {
 	checkOriginal(t, f, 7, 1, Draft{Key: "original"})
 }
 
+// Rejects treating an investigation-scoped filing ID as malformed when
+// looking up the original filing of either an ordinary issue or a follow-up.
+func TestFilingWorkflowLookupIncludesSpikeBatches(t *testing.T) {
+	f := setup(t, 0)
+	ordinary := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
+	ordinary.Workflow = operatorWorkflow("seter logs")
+	followup := makeDraft(t, strings.Repeat("a", 64), "Log archival", "Rotated journal files are compressed.")
+	f.until(batch(ordinary), filed)
+	f.until(Batch{Source: home, Home: home, Investigation: "attempt-id", Drafts: []Draft{followup}}, filed)
+	f.reopen(0)
+	checkOriginal(t, f, 100, source, ordinary)
+	checkOriginal(t, f, 101, home, followup)
+}
+
 // Rejects marking every task, dropping area or defect labels, tying the
 // workflow to planning mode, or losing an unmarked workflow at filing.
 func TestFilingWorkflowCreatesWithConfiguredLabels(t *testing.T) {
@@ -81,10 +95,10 @@ func TestFilingWorkflowCreatesWithConfiguredLabels(t *testing.T) {
 			for i, draft := range b.Drafts {
 				checkOriginal(t, f, result.Issues[i], source, draft)
 			}
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
 			wantLabels := [][]string{{"task", "area/Core"}, {"bug"}, {"task", issues.NoPlanLabel}, {"task", issues.NoPlanLabel}}
-			for i, got := range f.api.created {
+			for i, got := range f.api.Created {
 				draft := b.Drafts[i]
 				wantBody := draft.Body.Markdown()
 				if draft.Workflow != nil {
@@ -144,8 +158,8 @@ func TestFilingWorkflowIntakeMatches(t *testing.T) {
 			}
 			if tc.closed {
 				checkOriginal(t, f, want, source, draft)
-				if !strings.Contains(f.api.created[0].Body, "Resembles closed issue #21.") || !slices.Contains(f.api.created[0].Labels, "operator-change") {
-					t.Fatalf("closed resemblance = %+v", f.api.created)
+				if !strings.Contains(f.api.Created[0].Body, "Resembles closed issue #21.") || !slices.Contains(f.api.Created[0].Labels, "operator-change") {
+					t.Fatalf("closed resemblance = %+v", f.api.Created)
 				}
 				return
 			}
@@ -153,12 +167,12 @@ func TestFilingWorkflowIntakeMatches(t *testing.T) {
 			if err != nil || got.Original != nil || len(got.Proposals) != 1 || got.Proposals[0].Source != source || got.Proposals[0].Key != draft.Key || got.Proposals[0].Workflow == nil || *got.Proposals[0].Workflow != *draft.Workflow {
 				t.Fatalf("proposal = %+v, %v", got, err)
 			}
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
-			if !slices.Equal(f.api.writes, []string{"comment-21"}) || len(f.api.comments[21]) != 1 ||
-				!strings.Contains(f.api.comments[21][0].body, draft.Workflow.Markdown()+draft.Body.Markdown()) ||
-				f.api.issues[0].Body != existing.Body.Markdown() {
-				t.Fatalf("matched issue writes = %v, comments = %+v", f.api.writes, f.api.comments)
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
+			if !slices.Equal(f.api.Writes, []string{"comment-21"}) || len(f.api.Comments[21]) != 1 ||
+				!strings.Contains(f.api.Comments[21][0].Body, draft.Workflow.Markdown()+draft.Body.Markdown()) ||
+				f.api.Issues[0].Body != existing.Body.Markdown() {
+				t.Fatalf("matched issue writes = %v, comments = %+v", f.api.Writes, f.api.Comments)
 			}
 		})
 	}
@@ -191,10 +205,10 @@ func TestFilingRejectsMalformedWorkflowBatch(t *testing.T) {
 			last.Workflow = operatorWorkflow("seter logs")
 			tc.edit(&last)
 			f.until(batch(first, last), func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
-			if !slices.Equal(f.api.writes, []string{"comment-7", "label-7"}) {
-				t.Fatalf("partial filing: %v", f.api.writes)
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
+			if !slices.Equal(f.api.Writes, []string{"comment-7", "label-7"}) {
+				t.Fatalf("partial filing: %v", f.api.Writes)
 			}
 		})
 	}
@@ -214,10 +228,10 @@ func TestFilingRefusesOversizedAssembledBody(t *testing.T) {
 		last.Decisions = append(last.Decisions, issues.Decision{Number: n, Choice: issues.ChoiceDistinct, Reason: strings.Repeat("🦀", field.LineCap)})
 	}
 	f.until(batch(first, last), func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if !slices.Equal(f.api.writes, []string{"comment-7", "label-7"}) || !strings.Contains(f.api.comments[home][0].body, "assembled body exceeds") {
-		t.Fatalf("oversized filing: %v, comments %+v", f.api.writes, f.api.comments)
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if !slices.Equal(f.api.Writes, []string{"comment-7", "label-7"}) || !strings.Contains(f.api.Comments[home][0].Body, "assembled body exceeds") {
+		t.Fatalf("oversized filing: %v, comments %+v", f.api.Writes, f.api.Comments)
 	}
 }
 
@@ -258,14 +272,14 @@ func TestFilingWorkflowReplayUsesSavedWrites(t *testing.T) {
 	if err != nil || len(got.Proposals) != 1 || got.Proposals[0].Workflow == nil || *got.Proposals[0].Workflow != *match.Workflow {
 		t.Fatalf("proposal = %+v, %v", got, err)
 	}
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if !slices.Equal(f.api.writes, []string{"issue", "comment-21", "parent-100"}) ||
-		f.api.created[0].Title != first.Title.Markdown() ||
-		!strings.HasPrefix(f.api.created[0].Body, first.Workflow.Markdown()+first.Body.Markdown()) ||
-		!slices.Contains(f.api.created[0].Labels, "operator-change") || !slices.Contains(f.api.created[0].Labels, issues.NoPlanLabel) ||
-		!strings.Contains(f.api.comments[21][0].body, match.Workflow.Markdown()+match.Body.Markdown()) {
-		t.Fatalf("replay writes = %v, issue %+v, comment %+v", f.api.writes, f.api.created, f.api.comments[21])
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if !slices.Equal(f.api.Writes, []string{"issue", "comment-21", "parent-100"}) ||
+		f.api.Created[0].Title != first.Title.Markdown() ||
+		!strings.HasPrefix(f.api.Created[0].Body, first.Workflow.Markdown()+first.Body.Markdown()) ||
+		!slices.Contains(f.api.Created[0].Labels, "operator-change") || !slices.Contains(f.api.Created[0].Labels, issues.NoPlanLabel) ||
+		!strings.Contains(f.api.Comments[21][0].Body, match.Workflow.Markdown()+match.Body.Markdown()) {
+		t.Fatalf("replay writes = %v, issue %+v, comment %+v", f.api.Writes, f.api.Created, f.api.Comments[21])
 	}
 }
 
@@ -285,37 +299,37 @@ func TestFilingWorkflowRecoversPendingOrigin(t *testing.T) {
 				}
 				restore()
 			} else {
-				f.api.issueOutcomes = []string{"closed"}
+				f.api.IssueOutcomes = []string{"closed"}
 				if result, _ := f.file(b); result.State != Filing || result.Issues[0] != 0 {
 					t.Fatalf("unexpected create checkpoint: %+v", result)
 				}
 				f.reopen(0)
 			}
 			marker := issues.Marker(issues.ToolPrefix, OriginKind, "90/gateway")
-			f.api.mu.Lock()
-			f.api.issues = append(f.api.issues, testIssue{postedIssue: postedIssue{Number: 98, Body: marker}, authorID: 1, state: "OPEN"})
-			f.api.hideIssueLookup = true
-			f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			f.api.Issues = append(f.api.Issues, testIssue{PostedIssue: postedIssue{Number: 98, Body: marker}, AuthorID: 1, State: "OPEN"})
+			f.api.HideIssueLookup = true
+			f.api.Mu.Unlock()
 			if got, err := f.filer.Workflows(t.Context(), 98); err != nil || got.Original != nil {
 				t.Fatalf("copied foreign marker accepted: %+v, %v", got, err)
 			}
 			if _, err := f.filer.Workflows(t.Context(), 100); err == nil {
 				t.Fatal("pending origin disappeared during a lagging list lookup")
 			}
-			f.api.mu.Lock()
-			f.api.hideIssueLookup = false
-			f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			f.api.HideIssueLookup = false
+			f.api.Mu.Unlock()
 			checkOriginal(t, f, 100, source, draft)
 			f.reopen(0)
 			// The body is a display. Once checkpointed it may change without
 			// replacing the original typed workflow or its source.
-			f.api.mu.Lock()
-			f.api.issues[0].Body = "The maintainer edited the issue."
-			f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			f.api.Issues[0].Body = "The maintainer edited the issue."
+			f.api.Mu.Unlock()
 			checkOriginal(t, f, 100, source, draft)
 			result, _ := f.until(batch(Draft{Key: draft.Key}), filed)
-			if !slices.Equal(result.Issues, []int{100}) || !slices.Equal(f.api.writes, []string{"issue", "parent-100"}) {
-				t.Fatalf("replay result = %+v, writes = %v", result, f.api.writes)
+			if !slices.Equal(result.Issues, []int{100}) || !slices.Equal(f.api.Writes, []string{"issue", "parent-100"}) {
+				t.Fatalf("replay result = %+v, writes = %v", result, f.api.Writes)
 			}
 		})
 	}
@@ -338,17 +352,17 @@ func TestFilingWorkflowProposalsSurviveRestart(t *testing.T) {
 	first.Workflow = operatorWorkflow("seter logs --first")
 	second.Workflow = operatorWorkflow("seter logs --second")
 	b := Batch{Source: source + 1, Home: home, Drafts: []Draft{first, second}}
-	f.api.mu.Lock()
-	initial := f.api.issues[0].Body
-	f.api.hideComment = true
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	initial := f.api.Issues[0].Body
+	f.api.HideComment = true
+	f.api.Mu.Unlock()
 	result, after := f.file(b)
 	if result.State != Filing || after <= 0 {
 		t.Fatalf("lost reply result = %+v, %s", result, after)
 	}
-	f.api.mu.Lock()
-	f.api.comments[100][0].hidden = false
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.Comments[100][0].Hidden = false
+	f.api.Mu.Unlock()
 	f.reopen(0)
 	b.Drafts = []Draft{{Key: first.Key}, {Key: second.Key, Workflow: operatorWorkflow("changed")}}
 	f.now = f.now.Add(after)
@@ -368,13 +382,13 @@ func TestFilingWorkflowProposalsSurviveRestart(t *testing.T) {
 			t.Errorf("proposal = %+v, want %+v", proposal, draft)
 		}
 	}
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if !slices.Equal(f.api.writes, []string{"issue", "parent-100", "comment-100", "comment-100"}) || f.api.issues[0].Body != initial || len(f.api.comments[100]) != 2 {
-		t.Fatalf("writes = %v, comments = %+v", f.api.writes, f.api.comments)
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if !slices.Equal(f.api.Writes, []string{"issue", "parent-100", "comment-100", "comment-100"}) || f.api.Issues[0].Body != initial || len(f.api.Comments[100]) != 2 {
+		t.Fatalf("writes = %v, comments = %+v", f.api.Writes, f.api.Comments)
 	}
 	for i, draft := range []Draft{first, second} {
-		comment := f.api.comments[100][i].body
+		comment := f.api.Comments[100][i].Body
 		key, ok := issues.MarkerKey(comment, issues.ToolPrefix, draftKind)
 		if !ok || key != fmt.Sprintf("%d/%s", b.Source, draft.Key) || !strings.Contains(comment, draft.Workflow.Markdown()+draft.Body.Markdown()) {
 			t.Errorf("comment = %s", comment)
@@ -394,11 +408,11 @@ func TestFilingWorkflowCorpusPreservesIssueEdits(t *testing.T) {
 	f.until(batch(original), filed)
 	f.reopen(0)
 	revised := makeDraft(t, "archive", "Journal archival", "Rotated logs are compressed.")
-	f.api.mu.Lock()
-	issue := &f.api.issues[0]
+	f.api.Mu.Lock()
+	issue := &f.api.Issues[0]
 	issue.Title = revised.Title.Markdown()
 	issue.Body = strings.Replace(issue.Body, original.Body.Markdown(), revised.Body.Markdown(), 1)
-	f.api.mu.Unlock()
+	f.api.Mu.Unlock()
 	result, _ := f.until(Batch{Source: source + 1, Home: home, Drafts: []Draft{revised}}, filed)
 	if !slices.Equal(result.Issues, []int{100}) {
 		t.Fatalf("edited issue did not stand for draft: %+v", result)

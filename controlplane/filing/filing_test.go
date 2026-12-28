@@ -48,26 +48,63 @@ func TestLoopOrigin(t *testing.T) {
 // Rejects a writer and parser that disagree and a parser that accepts
 // malformed sources or draft keys.
 func TestOriginMarkerKeyRoundTrip(t *testing.T) {
-	for _, pair := range []struct{ source, key string }{
-		{"90", "gateway"},
-		{"1", "draft-2"},
-		{"12345", strings.Repeat("a", 64)},
+	for _, tc := range []struct {
+		batchID, key string
+		source       int
+	}{
+		{"90", "gateway", 90},
+		{"1", "draft-2", 1},
+		{"12345", strings.Repeat("a", 64), 12345},
+		{"7-investigation-id", strings.Repeat("a", 64), 7},
 	} {
-		marker := originMarkerKey(pair.source, pair.key)
-		source, key, ok := parseOriginMarkerKey(marker)
-		if !ok || source != pair.source || key != pair.key {
-			t.Errorf("parseOriginMarkerKey(%q) = (%q, %q, %t), want (%q, %q, true)",
-				marker, source, key, ok, pair.source, pair.key)
+		marker := originMarkerKey(tc.batchID, tc.key)
+		batchID, key, source, ok := parseOriginMarkerKey(marker)
+		if !ok || batchID != tc.batchID || key != tc.key || source != tc.source {
+			t.Errorf("parseOriginMarkerKey(%q) = (%q, %q, %d, %t), want (%q, %q, %d, true)",
+				marker, batchID, key, source, ok, tc.batchID, tc.key, tc.source)
 		}
 	}
 	for _, marker := range []string{
 		"", "gateway", "/gateway", "90/", "x/gateway", "090/gateway",
 		"0/gateway", "-90/gateway", "+90/gateway", "90/Bad Key", "90/a/b",
+		"07-investigation/gateway", "7-/gateway", "7-investigation id/gateway", "7-id/part/gateway",
 		"90/" + strings.Repeat("a", 65),
 	} {
-		if _, _, ok := parseOriginMarkerKey(marker); ok {
+		if _, _, _, ok := parseOriginMarkerKey(marker); ok {
 			t.Errorf("parseOriginMarkerKey(%q) accepted a malformed marker", marker)
 		}
+	}
+}
+
+// Rejects a closed match only when its App-authored origin identifies the
+// same spike. A malformed batch ID must not turn a resemblance into a refusal.
+func TestSpikeFilingChecksClosedMatchOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		state  State
+	}{
+		{"07/gateway", Filed},
+		{"7-/gateway", Filed},
+		{"8-earlier-attempt/gateway", Filed},
+		{"7/gateway", Held},
+		{"7-earlier-attempt/gateway", Held},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			f := setup(t, 0)
+			draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop when the deadline expires.")
+			f.seed(21, draft, appID, f.now.Add(-time.Hour))
+			f.api.Mu.Lock()
+			f.api.Issues[0].Body += "\n\n" + issues.Marker(issues.ToolPrefix, OriginKind, tc.origin)
+			f.api.Mu.Unlock()
+			b := Batch{Source: home, Home: home, Investigation: "current-attempt", Drafts: []Draft{draft}}
+			got, _ := f.until(b, func(result Result) bool { return result.State == Filed || result.State == Held })
+			if got.State != tc.state {
+				t.Fatalf("state = %s, want %s", got.State, tc.state)
+			}
+			if tc.state == Filed && !slices.Equal(got.Issues, []int{100}) {
+				t.Fatalf("standing issues = %v, want [100]", got.Issues)
+			}
+		})
 	}
 }
 
@@ -82,16 +119,16 @@ func TestFilesOrderedBatchAndSettlesParents(t *testing.T) {
 	second.Defect = true
 	b := batch(first, second)
 
-	f.api.mu.Lock()
-	f.api.hideParent = true
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.HideParent = true
+	f.api.Mu.Unlock()
 	result, _, err := f.filer.File(t.Context(), b)
 	if err == nil || result.State == Filed {
 		t.Fatalf("unobserved parent counted as filed: %+v, %v", result, err)
 	}
-	f.api.mu.Lock()
-	f.api.hideParent = false
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.HideParent = false
+	f.api.Mu.Unlock()
 
 	for range 2 {
 		result, after := f.file(b)
@@ -100,30 +137,30 @@ func TestFilesOrderedBatchAndSettlesParents(t *testing.T) {
 		}
 	}
 
-	f.api.mu.Lock()
+	f.api.Mu.Lock()
 	want := []string{"issue", "issue", "parent-100", "parent-100", "parent-101"}
-	if !slices.Equal(f.api.writes, want) {
-		t.Errorf("writes = %v, want %v", f.api.writes, want)
+	if !slices.Equal(f.api.Writes, want) {
+		t.Errorf("writes = %v, want %v", f.api.Writes, want)
 	}
 	for i, wantLabels := range [][]string{{"design", "area/Core"}, {"bug"}} {
-		got, draft := f.api.created[i], b.Drafts[i]
+		got, draft := f.api.Created[i], b.Drafts[i]
 		key, ok := issues.MarkerKey(got.Body, issues.ToolPrefix, OriginKind)
 		if !ok || key != fmt.Sprintf("%d/%s", source, draft.Key) ||
 			got.Title != draft.Title.Markdown() || !slices.Equal(got.Labels, wantLabels) ||
-			f.api.parents[got.Number] != (github.IssueRef{Number: epic, Repository: testRepo}) {
-			t.Errorf("created %+v, marker %q, parent %+v", got, key, f.api.parents[got.Number])
+			f.api.Parents[got.Number] != (github.IssueRef{Number: epic, Repository: testRepo}) {
+			t.Errorf("created %+v, marker %q, parent %+v", got, key, f.api.Parents[got.Number])
 		}
 	}
-	delete(f.api.parents, 100)
-	f.api.mu.Unlock()
+	delete(f.api.Parents, 100)
+	f.api.Mu.Unlock()
 
 	f.reopen(0)
 	f.file(b)
-	f.api.mu.Lock()
-	if _, exists := f.api.parents[100]; exists || len(f.api.writes) != len(want) {
-		t.Errorf("settled parent was restored: %v", f.api.writes)
+	f.api.Mu.Lock()
+	if _, exists := f.api.Parents[100]; exists || len(f.api.Writes) != len(want) {
+		t.Errorf("settled parent was restored: %v", f.api.Writes)
 	}
-	f.api.mu.Unlock()
+	f.api.Mu.Unlock()
 
 	events, err := f.store.Events(t.Context(), controlplane.Key{Kind: controlplane.Filing, ID: "90"})
 	if err != nil || !slices.ContainsFunc(events, func(e controlplane.Event) bool {
@@ -151,11 +188,11 @@ func TestFilingRecoversEachWriteAcrossRestart(t *testing.T) {
 			restore()
 			result, _ := f.until(b, filed)
 			f.file(b)
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
 			if !slices.Equal(result.Issues, []int{100, 21, 101}) ||
-				!slices.Equal(f.api.writes, []string{"issue", "comment-21", "issue", "parent-100", "parent-101"}) {
-				t.Errorf("result = %+v, writes = %v", result, f.api.writes)
+				!slices.Equal(f.api.Writes, []string{"issue", "comment-21", "issue", "parent-100", "parent-101"}) {
+				t.Errorf("result = %+v, writes = %v", result, f.api.Writes)
 			}
 		})
 	}
@@ -168,9 +205,9 @@ func TestSavedOpenMatchSurvivesIssueClosing(t *testing.T) {
 	draft := makeDraft(t, "gateway", "Gateway request timeout", "HTTP gateway requests stop when the gateway deadline expires.")
 	existing := makeDraft(t, "existing", "Gateway request timeout handling", "HTTP gateway requests stop after the gateway deadline expires.")
 	f.seed(21, existing, 1, time.Time{})
-	f.api.mu.Lock()
-	f.api.parents[21] = github.IssueRef{Number: epic, Repository: testRepo}
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.Parents[21] = github.IssueRef{Number: epic, Repository: testRepo}
+	f.api.Mu.Unlock()
 	b := batch(draft)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -185,20 +222,20 @@ func TestSavedOpenMatchSurvivesIssueClosing(t *testing.T) {
 		t.Fatalf("expected interruption after deciding: %v", err)
 	}
 
-	f.api.mu.Lock()
-	f.api.issues[0].state, f.api.issues[0].closedAt = "CLOSED", f.now
-	f.api.mu.Unlock()
+	f.api.Mu.Lock()
+	f.api.Issues[0].State, f.api.Issues[0].ClosedAt = "CLOSED", f.now
+	f.api.Mu.Unlock()
 	f.reopen(0)
 	result, _ := f.until(b, filed)
 	f.file(b)
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	comments := f.api.comments[21]
-	if !slices.Equal(result.Issues, []int{21}) || !slices.Equal(f.api.writes, []string{"comment-21"}) ||
-		f.api.corpusScans != 2 || len(comments) != 1 || !strings.Contains(comments[0].body, draft.Body.Markdown()) {
-		t.Fatalf("result %+v, writes %v, corpus scans %d, comments %+v", result, f.api.writes, f.api.corpusScans, comments)
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	comments := f.api.Comments[21]
+	if !slices.Equal(result.Issues, []int{21}) || !slices.Equal(f.api.Writes, []string{"comment-21"}) ||
+		f.api.CorpusScans != 2 || len(comments) != 1 || !strings.Contains(comments[0].Body, draft.Body.Markdown()) {
+		t.Fatalf("result %+v, writes %v, corpus scans %d, comments %+v", result, f.api.Writes, f.api.CorpusScans, comments)
 	}
-	if key, ok := issues.MarkerKey(comments[0].body, issues.ToolPrefix, draftKind); !ok || key != "90/gateway" {
+	if key, ok := issues.MarkerKey(comments[0].Body, issues.ToolPrefix, draftKind); !ok || key != "90/gateway" {
 		t.Errorf("draft comment marker = %q, %v", key, ok)
 	}
 }
@@ -229,12 +266,12 @@ func TestMatchedDraftLookupRequiresAppIdentity(t *testing.T) {
 	if err := p.save(t.Context(), Filing, "resume unconfirmed comment"); err != nil {
 		t.Fatal(err)
 	}
-	f.api.mu.Lock()
-	f.api.comments[21] = []testComment{{
-		id: 1, authorID: appID, body: issues.Marker(issues.ToolPrefix, draftKind, p.markerKey(draft.Key)),
+	f.api.Mu.Lock()
+	f.api.Comments[21] = []testComment{{
+		ID: 1, AuthorID: appID, Body: issues.Marker(issues.ToolPrefix, draftKind, p.markerKey(draft.Key)),
 	}}
-	f.api.nextComment = 1
-	f.api.mu.Unlock()
+	f.api.NextComment = 1
+	f.api.Mu.Unlock()
 
 	if _, err := p.writeDraft(t.Context(), draft, rec); err == nil || !strings.Contains(err.Error(), "missing App account ID") {
 		t.Errorf("lookup with missing App ID = %v", err)
@@ -242,10 +279,10 @@ func TestMatchedDraftLookupRequiresAppIdentity(t *testing.T) {
 	if rec.Create.ObjectID != 0 {
 		t.Errorf("checkpoint without App identity = %d", rec.Create.ObjectID)
 	}
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if len(f.api.writes) != 0 {
-		t.Errorf("writes without App identity = %v", f.api.writes)
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if len(f.api.Writes) != 0 {
+		t.Errorf("writes without App identity = %v", f.api.Writes)
 	}
 }
 
@@ -275,18 +312,18 @@ func TestIntakeUsesAdmittedOpenAndRecentlyClosedIssues(t *testing.T) {
 				f.seed(24, neighbor, 1, time.Time{})
 			}
 			result, _ := f.until(batch(draft), filed)
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
 			if !slices.Equal(result.Issues, []int{tt.want}) {
-				t.Fatalf("result = %+v, writes = %v", result, f.api.writes)
+				t.Fatalf("result = %+v, writes = %v", result, f.api.Writes)
 			}
 			if tt.open {
-				if !slices.Equal(f.api.writes, []string{"comment-24"}) {
-					t.Errorf("open match writes = %v", f.api.writes)
+				if !slices.Equal(f.api.Writes, []string{"comment-24"}) {
+					t.Errorf("open match writes = %v", f.api.Writes)
 				}
 				return
 			}
-			body := f.api.created[0].Body
+			body := f.api.Created[0].Body
 			if strings.Contains(body, "#21") || strings.Contains(body, "#22") ||
 				strings.Contains(body, "Resembles closed issue #23.") != tt.wantResembles {
 				t.Errorf("filed body = %s", body)
@@ -316,18 +353,18 @@ func TestIntakeLeavesOutBatchAndItsSource(t *testing.T) {
 // Rejects overwriting an intervening parent in another repository.
 func TestFilingKeepsMovedParent(t *testing.T) {
 	f := setup(t, 0)
-	f.api.mu.Lock()
-	f.api.afterWrite = func(write string) {
+	f.api.Mu.Lock()
+	f.api.AfterWrite = func(write string) {
 		if write == "issue" {
-			f.api.parents[100] = github.IssueRef{Number: 55, Repository: "o/elsewhere"}
+			f.api.Parents[100] = github.IssueRef{Number: 55, Repository: "o/elsewhere"}
 		}
 	}
-	f.api.mu.Unlock()
+	f.api.Mu.Unlock()
 	f.until(batch(makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")), filed)
-	f.api.mu.Lock()
-	defer f.api.mu.Unlock()
-	if !slices.Equal(f.api.writes, []string{"issue"}) || f.api.parents[100].Repository != "o/elsewhere" {
-		t.Errorf("unexpected writes or parent: %v, %+v", f.api.writes, f.api.parents[100])
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if !slices.Equal(f.api.Writes, []string{"issue"}) || f.api.Parents[100].Repository != "o/elsewhere" {
+		t.Errorf("unexpected writes or parent: %v, %+v", f.api.Writes, f.api.Parents[100])
 	}
 }
 
@@ -341,16 +378,16 @@ func TestFilingDecisionsUseTypedReasons(t *testing.T) {
 			f.seed(21, existing, 1, time.Time{})
 			draft.Decisions = []issues.Decision{{Number: 21, Choice: issues.ChoiceDistinct, Reason: reason}}
 			result, _ := f.until(batch(draft), filed)
-			f.api.mu.Lock()
-			defer f.api.mu.Unlock()
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
 			if strings.Contains(reason, "\n") {
 				if !slices.Equal(result.Issues, []int{21}) {
 					t.Fatalf("invalid reason did not fall back to duplicate: %+v", result)
 				}
 				return
 			}
-			if !slices.Equal(result.Issues, []int{100}) || !strings.Contains(f.api.created[0].Body, "Distinct from #21. "+field.Neutralise(reason)) {
-				t.Fatalf("valid distinct decision was lost: %+v, %+v", result, f.api.created)
+			if !slices.Equal(result.Issues, []int{100}) || !strings.Contains(f.api.Created[0].Body, "Distinct from #21. "+field.Neutralise(reason)) {
+				t.Fatalf("valid distinct decision was lost: %+v, %+v", result, f.api.Created)
 			}
 		})
 	}
