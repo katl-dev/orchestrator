@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -388,46 +389,84 @@ func TestWindowRecoveryLostCreate(t *testing.T) {
 	}
 }
 
-// Reject a new judgment after the launch has a recorded result or after a
-// started attempt has no recoverable result. The latter waits a full window.
+// Reject losing a completed result on shutdown, recovering a truncated stream
+// with a valid result but no end event, or relaunching after a slot interruption.
 func TestWindowStartedRecovery(t *testing.T) {
-	for _, completed := range []bool{false, true} {
-		t.Run(fmt.Sprint(completed), func(t *testing.T) {
-			h := &scriptedReviewer{}
+	for _, tc := range []struct {
+		name      string
+		completed bool
+	}{
+		{name: "interrupted without end"},
+		{name: "shutdown after end", completed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave")}})
+			h := &scriptedReviewer{results: []string{result}, scripts: []string{holdChild}}
+			if tc.completed {
+				h.reported = []int{0}
+			} else {
+				h.unfinished = []int{0}
+			}
 			f := windowFixture(t, h)
+			model := config.Model{ID: "review", Family: "independent", Price: agent.Price{Input: 1e6}}
+			f.s.config().Models["two/c"] = model
 			for i := range 4 {
 				f.windowStep("a.go", i)
 			}
 			f.reserveSpread()
-			doc := f.windowDoc()
-			_, ev, err := f.s.windowBrief(context.Background(), doc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.s.store.editSpread(func(d *spreadDocument) {
-				d.Pending.Evidence = ev
-				d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture, Head: d.Cursor}
-				if completed {
-					d.Pending.Raw = json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave")}}))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			var turnErr error
+			go func() {
+				defer close(done)
+				turnErr = f.s.reconcileSpreadWindow(ctx)
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+			waitSwitchMarker(t, f.s.ws.issueWorktree(windowJob), "ready")
+			wantErr, wantOutcome, wantRaw := errSlotInterrupted, outcomeFailed, "null"
+			if tc.completed {
+				cancel()
+				wantErr, wantOutcome, wantRaw = context.Canceled, outcomeStructured, result
+			} else {
+				f.s.mu.Lock()
+				interrupt := f.s.holders[windowJob].cancel
+				f.s.mu.Unlock()
+				if interrupt == nil {
+					t.Fatal("window child has no slot interruption callback")
 				}
-			}); err != nil {
-				t.Fatal(err)
+				interrupt(errSlotInterrupted)
+			}
+			<-done
+			if !errors.Is(turnErr, wantErr) {
+				t.Fatalf("turn error = %v, want %v", turnErr, wantErr)
+			}
+			p := f.windowDoc().Pending
+			if p == nil || p.Attempt == nil || string(p.Raw) != wantRaw {
+				t.Fatalf("checkpoint = %+v, want an attempt and raw result %q", p, wantRaw)
 			}
 			f.reopenStore()
 			f.windowPass()
 			got := f.windowDoc()
-			if got.Pending != nil || len(h.specs) != 0 {
+			if got.Pending != nil || len(h.specs) != 1 {
 				t.Fatalf("recovery %+v, specs %d", got, len(h.specs))
 			}
-			if completed && got.Summaries[got.Cursor].Attempt.Outcome != outcomeStructured {
-				t.Fatalf("lost recovered result: %+v", got)
+			wantTokens := agent.Usage{Model: model.ID, Input: 3}
+			wantUsage := []modelUsage{{Tokens: wantTokens, Price: model.Price}}
+			a := got.Summaries[got.Cursor].Attempt
+			if a == nil || a.Outcome != wantOutcome || a.Session != "s1" || a.Cost != 3 || a.CostIncomplete != !tc.completed ||
+				!slices.Equal(a.Usage, wantUsage) || !slices.Equal(a.SessionUsage, []agent.Usage{wantTokens}) {
+				t.Fatalf("recovered attempt = %+v, want %s in s1 with usage %+v and cost 3", a, wantOutcome, wantUsage)
 			}
-			if !completed && got.Dispositions[windowKey(hotKey("a.go"))].RetryAfter != got.Sequence+4 {
+			if !tc.completed && got.Dispositions[windowKey(hotKey("a.go"))].RetryAfter != got.Sequence+4 {
 				t.Fatalf("failure retry: %+v", got)
 			}
 			f.windowStep("a.go", 5)
 			f.windowPass()
-			if len(h.specs) != 0 {
+			if len(h.specs) != 1 {
 				t.Fatal("immediate re-review")
 			}
 		})
