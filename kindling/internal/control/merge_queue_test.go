@@ -255,6 +255,67 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	}
 }
 
+// A raw-text cap misses expansion during rendering and filing. Cutting the
+// section or spending its space in job order drops evidence from the last jobs.
+func TestReconcileRetriesMergeGroupWithOversizedAnnotations(t *testing.T) {
+	f := newFixture(t)
+	f.s.config().Merge.Queue = true
+	head := f.approvedPR(write(t, "change.md"))
+	jobs := make([]github.Job, 9)
+	f.edit(func(st *ghState) {
+		removedWithMergeGroup(st, "cancelled")
+		st.Annotations = make(map[int64][]string)
+		for i := range jobs {
+			id := int64(42 + i)
+			jobs[i] = github.Job{
+				ID: id, Name: fmt.Sprintf("Checks %d", id), Status: "completed", Conclusion: "cancelled",
+				URL: fmt.Sprintf("https://github.com/o/r/actions/runs/78/job/%d", id),
+			}
+			// The overlapping references expand again when the draft is filed.
+			line := fmt.Sprintf("Job %d annotation: %s", id, strings.Repeat("@name a/b#1/c#1 ", 5))
+			st.Annotations[id] = []string{" " + strings.TrimSuffix(strings.Repeat(line+"\n", 80), "\n")}
+		}
+		st.MergeGroupRuns[0].Jobs = jobs
+	})
+
+	f.must()
+	st := f.state()
+	records := f.document().PullRequests[70].Interruptions
+	if st.Enqueued != 0 || len(st.Others) != 1 || len(records) != 1 || records[0].Head != head {
+		t.Fatalf("first pass recorded %+v, with %d cause issues and %d enqueues", records, len(st.Others), st.Enqueued)
+	}
+	cause, ok := st.Others[records[0].Cause]
+	if !ok {
+		t.Fatalf("interruption names missing cause issue #%d", records[0].Cause)
+	}
+	issue := cause.Issue
+	if len(issue.Body) > maxCommentBody {
+		t.Errorf("posted cause body is %d bytes, want at most %d", len(issue.Body), maxCommentBody)
+	}
+	for _, job := range jobs {
+		if link := fmt.Sprintf("[%s](%s) (%s)", job.Name, job.URL, job.Conclusion); !strings.Contains(issue.Body, link) {
+			t.Errorf("cause issue lacks %q", link)
+		}
+	}
+	for _, job := range []github.Job{jobs[0], jobs[len(jobs)-1]} {
+		if want := fmt.Sprintf("Job %d annotation:", job.ID); !strings.Contains(issue.Body, want) {
+			t.Errorf("cause issue lacks %q", want)
+		}
+	}
+	if !hasDoneWhen(issue.Body) {
+		t.Error("cause issue lacks a visible Done-when section")
+	}
+	if origin, err := f.s.originOf(issue); err != nil || origin == nil || !strings.HasPrefix(origin.Key, mergeInterruptionKey) {
+		t.Errorf("cause issue origin = %+v, error = %v", origin, err)
+	}
+
+	f.must()
+	st = f.state()
+	if st.Enqueued != 1 || !st.Queued || st.PR.Head.SHA != head || len(st.Others) != 1 {
+		t.Errorf("retry writes = %q, want one enqueue of the approved head and one cause issue", st.Writes)
+	}
+}
+
 // A lost response to filing must reuse the exact issue even if it closed.
 // Also reject treating timed_out as a real failure or skipping approval
 // checks for a retry of a change to Kindling.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -214,7 +215,7 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 		for _, job := range fix.ci {
 			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
 		}
-		s.writeInterruptedJobs(ctx, b, fix.interrupted)
+		s.writeInterruptedJobs(ctx, b, fix.interrupted, math.MaxInt)
 		if r := fix.repair; r != nil {
 			fmt.Fprintf(b, "\nKindling rebased this head onto the default branch and ran the checks. The fixer's repair ended %s: %s. Its edits were discarded and the rebase was pushed as it was.\n", r.Outcome, neutralise(r.Detail))
 		}
@@ -234,20 +235,63 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 	return nil
 }
 
-func (s *Kindling) writeInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job) {
+func (s *Kindling) writeInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job, limit int) {
 	if len(jobs) == 0 {
 		return
 	}
-	b.WriteString("\n### Interrupted jobs\n")
-	for _, job := range jobs {
-		fmt.Fprintf(b, "\n- [%s](%s) (%s)\n", neutralise(job.Name), job.URL, job.Conclusion)
+	const (
+		heading      = "\n### Interrupted jobs\n"
+		unreadable   = "  Failure annotations could not be read.\n"
+		openingFence = "\n  ```\n  "
+		closingFence = "\n  ```\n"
+	)
+	// Keep every job link and share the remaining space across the annotations.
+	links := make([]string, len(jobs))
+	remaining := limit - len(heading)
+	for i, job := range jobs {
+		links[i] = fmt.Sprintf("\n- [%s](%s) (%s)\n", neutralise(job.Name), job.URL, job.Conclusion)
+		remaining -= len(neutralise(links[i]))
+	}
+	share := remaining / len(jobs)
+
+	b.WriteString(heading)
+	for i, job := range jobs {
+		b.WriteString(links[i])
+		if share <= 0 {
+			continue
+		}
 		messages, err := s.gh.FailureAnnotations(ctx, job.ID)
 		switch {
 		case err != nil:
-			b.WriteString("  Failure annotations could not be read.\n")
+			if len(unreadable) <= share {
+				b.WriteString(unreadable)
+			}
 		case len(messages) > 0:
 			message := neutralise(logTail(strings.Join(messages, "\n")))
-			fmt.Fprintf(b, "\n  ```\n  %s\n  ```\n", strings.ReplaceAll(message, "\n", "\n  "))
+			message = strings.ReplaceAll(message, "\n", "\n  ")
+			available := share - len(openingFence+closingFence)
+			if limit != math.MaxInt {
+				// Filing neutralises the body again, which can expand references
+				// that overlapped on the first pass.
+				for {
+					excess := len(neutralise(message)) - available
+					if excess <= 0 {
+						break
+					}
+					prefix := len(message) - excess - len("…")
+					if prefix <= 0 {
+						message = ""
+						break
+					}
+					message = truncateBytes(message, prefix)
+				}
+				if message == "" {
+					continue
+				}
+			}
+			b.WriteString(openingFence)
+			b.WriteString(message)
+			b.WriteString(closingFence)
 		}
 	}
 }

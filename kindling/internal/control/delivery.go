@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -647,7 +648,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		for _, job := range act.fix.ci {
 			fmt.Fprintf(&failures, "### %s: %s\n\n%s\n\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
 		}
-		s.writeInterruptedJobs(ctx, &failures, act.fix.interrupted)
+		s.writeInterruptedJobs(ctx, &failures, act.fix.interrupted, math.MaxInt)
 		if unloadable != "" {
 			failures.WriteString(unloadable + "\n\n")
 		}
