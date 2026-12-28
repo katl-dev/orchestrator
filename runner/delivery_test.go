@@ -934,6 +934,13 @@ func TestDeliveryAdoptsInterruptedShellReload(t *testing.T) {
 		result.GetUsage()["model-a"].GetInput() != 7 {
 		t.Fatalf("adopted result = %v", result)
 	}
+	evidence, err := f.sys.store.AttemptEvidence(t.Context(), f.p.lease.GetAttemptId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.Cause != "" {
+		t.Fatalf("valid environment request has terminal cause %q", evidence.Cause)
+	}
 }
 
 // Reject every malformed name before evaluation, and leave the regular
@@ -2023,31 +2030,68 @@ func TestDeliveryLosesLeaseWhileRepairQueued(t *testing.T) {
 // Adoption preserves the stopped delivery outcome used by dispatch while
 // retaining the refusal from the completed turn as diagnosis evidence.
 func TestAdoptedDeliveryRetainsRefusalWithStoppedOutcome(t *testing.T) {
-	first := workerScript(deliveryBody+"\n\nFixes: x", passingCheck, true, "repair", 7)
+	bin := buildHarnessExecutable(t)
 	second := workerScript(deliveryBody, passingCheck, true, "", 11)
-	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("repair", second), 1, checkEditedFile, "")
-	id := f.p.lease.GetAttemptId()
-	if !f.p.r.attempts[id].waitsForEvents() {
-		t.Fatal("repair should still be queued when the runner restarts")
-	}
-	r := testRunner(t, f.p.r.cfg)
-	if err := r.adopt(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	waitForAttempts(t, r)
-	select {
-	case err := <-r.failures:
-		t.Fatal(err)
-	default:
-	}
-	uploadOnce(t, r)
-	result := onlyReport(t, r).GetResult()
-	if result.GetOutcome() != "stopped" || result.GetUsageFinal() {
-		t.Fatalf("adopted delivery result = %v, want stopped with incomplete usage", result)
-	}
-	evidence, err := f.sys.store.AttemptEvidence(t.Context(), id)
-	if err != nil || evidence.Cause != apitransport.CauseRefusal {
-		t.Fatalf("adopted delivery evidence = %+v, %v", evidence, err)
+	for _, tc := range []struct {
+		name        string
+		first       []byte
+		commandPath string
+	}{
+		{
+			name:  "commit trailer",
+			first: workerScript(deliveryBody+"\n\nFixes: x", passingCheck, true, "repair", 7),
+		},
+		{
+			name:        "environment command",
+			first:       environmentStopScript([]string{"bash", "bin/bash"}, "repair", nil),
+			commandPath: "need.commands[1]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startDelivery(t, fake.New(bin, tc.first).WithResume("repair", second), 1, checkEditedFile, "")
+			id := f.p.lease.GetAttemptId()
+			if !f.p.r.attempts[id].waitsForEvents() {
+				t.Fatal("repair should still be queued when the runner restarts")
+			}
+			r := testRunner(t, f.p.r.cfg)
+			if err := r.adopt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			waitForAttempts(t, r)
+			select {
+			case err := <-r.failures:
+				t.Fatal(err)
+			default:
+			}
+			uploadOnce(t, r)
+			result := onlyReport(t, r).GetResult()
+			if result.GetOutcome() != "stopped" || result.GetUsageFinal() || result.GetUsage()["model-a"].GetInput() != 7 {
+				t.Fatalf("adopted delivery result = %v, want stopped with the first turn's incomplete usage", result)
+			}
+			evidence, err := f.sys.store.AttemptEvidence(t.Context(), id)
+			if err != nil || evidence.Cause != apitransport.CauseRefusal {
+				t.Fatalf("adopted delivery evidence cause = %q, error = %v, want refusal", evidence.Cause, err)
+			}
+			if tc.commandPath == "" {
+				return
+			}
+			if result.GetNeed() != "" || len(result.GetBody()) != 0 {
+				t.Fatalf("adopted delivery retained its environment request: %v", result)
+			}
+			var reports []apitransport.TerminalReport
+			for _, event := range evidence.Events {
+				if event.Kind == apitransport.EventTerminal {
+					var report apitransport.TerminalReport
+					if err := json.Unmarshal(event.Data, &report); err != nil {
+						t.Fatal(err)
+					}
+					reports = append(reports, report)
+				}
+			}
+			if len(reports) != 1 || len(reports[0].Problems) != 1 || reports[0].Problems[0].Path != tc.commandPath {
+				t.Fatalf("terminal reports = %+v, want one refusal problem at %s", reports, tc.commandPath)
+			}
+		})
 	}
 }
 
