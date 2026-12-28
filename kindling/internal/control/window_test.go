@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -906,6 +907,21 @@ func TestWindowBoundaryCitations(t *testing.T) {
 			brief, evidence, err := f.s.windowBrief(ctx, spreadDocument{Settings: cfg.Spread, Paths: cfg.Architecture, Pending: p})
 			if err != nil {
 				t.Fatal(err)
+			}
+			excerpts, err := w.Evidence(f.s.historyGit(ctx), p.Selected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(evidence) != 1 {
+				t.Fatalf("got %d citation values for one window candidate", len(evidence))
+			}
+			want := excerpts[0].Citations()
+			got := evidence[0]
+			if got.ID != windowKey(key) || got.Measure != key.Measure {
+				t.Fatalf("window citation ID and measure: got %q %q, want %q %q", got.ID, got.Measure, windowKey(key), key.Measure)
+			}
+			if !maps.Equal(got.Sites, want.Sites) || !maps.Equal(got.WindowSites, want.WindowSites) {
+				t.Fatalf("window citations: got %v %v, want %v %v", got.Sites, got.WindowSites, want.Sites, want.WindowSites)
 			}
 			if !strings.Contains(brief, `"ID":"1.2"`) ||
 				evidence[0].WindowSites["1.1"].Commit != second || evidence[0].WindowSites["2.1"].Commit != first ||

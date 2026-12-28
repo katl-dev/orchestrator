@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -675,6 +676,7 @@ func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
 
 // Reject clipping during measurement or rendering, sharing spare space only
 // with later candidates, and reserving full match excerpts ahead of sites.
+// Also reject displayed site labels that diverge from validated citations.
 func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 	for _, withMatches := range []bool{false, true} {
 		t.Run(fmt.Sprintf("matches=%t", withMatches), func(t *testing.T) {
@@ -732,14 +734,31 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 					t.Fatalf("brief is missing full quoted line %d, error %v", i+1, err)
 				}
 			}
+			blocks := strings.Split(brief, "\nSpread candidate ")[1:]
+			if len(evidence) != len(candidates) || len(blocks) != len(candidates) {
+				t.Fatalf("got %d citation values and %d brief blocks for %d candidates", len(evidence), len(blocks), len(candidates))
+			}
+			for i, c := range candidates {
+				want, labels := c.Citations()
+				got := evidence[i]
+				if got.ID != want.ID || !maps.Equal(got.Sites, want.Sites) {
+					t.Fatalf("candidate %d citations: got %q %v, want %q %v", c.Number, got.ID, got.Sites, want.ID, want.Sites)
+				}
+				block := blocks[i]
+				for _, label := range labels {
+					line := fmt.Sprintf("\nEvidence %s at %s (", label, quoteSpread(want.Sites[label]))
+					_, rest, found := strings.Cut(block, line)
+					if !found {
+						t.Fatalf("candidate %d is missing ordered citation %q", c.Number, strings.TrimSpace(line))
+					}
+					block = rest
+				}
+			}
 			if !withMatches {
 				if len(brief)+len(matchText)*matchesPerCandidate*2000 <= spread.MaxEvidenceBytes {
 					t.Fatal("fixture leaves room for full match excerpts")
 				}
 				return
-			}
-			if len(evidence) != len(matchText) {
-				t.Fatalf("want evidence for both candidates, got %d", len(evidence))
 			}
 			for i, e := range evidence {
 				for j := range matchesPerCandidate {

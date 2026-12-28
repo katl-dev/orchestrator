@@ -141,10 +141,7 @@ func spreadDescription(c spread.Candidate, limit int) string {
 }
 
 func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int) spread.Evidence {
-	e := spread.Evidence{ID: c.ID, Sites: map[string]string{}, Matches: map[int]bool{}}
-	for i, site := range c.Sites {
-		e.Sites[strconv.Itoa(i+1)] = site.Path
-	}
+	e, labels := c.Citations()
 	// Re-render long excerpts as needed. Keep the identifiers and line
 	// locations even when the surrounding text needs clipping.
 	var block strings.Builder
@@ -168,8 +165,8 @@ func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int)
 		for i, site := range c.Sites {
 			before, omittedBefore := clip(site.Before, site.OmittedBeforeBytes)
 			after, omittedAfter := clip(site.After, site.OmittedAfterBytes)
-			fmt.Fprintf(&block, "Evidence %d at %s (old line %d, new line %d): %s -> %s",
-				i+1, quoteSpread(truncateBytes(site.Path, max(256, width))), site.OldLine, site.NewLine, quoteSpread(before), quoteSpread(after))
+			fmt.Fprintf(&block, "Evidence %s at %s (old line %d, new line %d): %s -> %s",
+				labels[i], quoteSpread(truncateBytes(site.Path, max(256, width))), site.OldLine, site.NewLine, quoteSpread(before), quoteSpread(after))
 			writeOmittedBytes(&block, omittedBefore, omittedAfter)
 			block.WriteByte('\n')
 		}
@@ -222,6 +219,7 @@ func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.
 
 // A negative allowance leaves the existing excerpt limit in force.
 func writeSpreadMatches(b *strings.Builder, corpus map[int]issues.Text, numbers []int, e *spread.Evidence, allowance int) {
+	e.Matches = make(map[int]bool)
 	for i, number := range numbers {
 		t := corpus[number]
 		label := fmt.Sprintf("Possible coverage #%d: ", number)
