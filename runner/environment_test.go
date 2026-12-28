@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -61,7 +62,8 @@ func TestAttemptRunsWithExactlyTheRecordedEnvironment(t *testing.T) {
 		t.Fatalf("unit passes environment %q in slice %q; the sandbox carries the variables", spec.Env, spec.Slice)
 	}
 	want := map[string]string{
-		"PATH": fake.vars["PATH"], "SHELL_VAR": "from the shell", "ADAPTER_VAR": "adapter", "TEST_CACHE": "/cache",
+		"PATH":      sandboxlayout.RunnerBinDir + ":" + fake.vars["PATH"],
+		"SHELL_VAR": "from the shell", "ADAPTER_VAR": "adapter", "TEST_CACHE": "/cache",
 		"HOME": "/home/agent", "USER": "agent", "LOGNAME": "agent", "LANG": "C.UTF-8", "TZ": "UTC",
 		"TMPDIR": "/tmp", "TERM": "dumb", "NIX_BUILD_TOP": "/tmp",
 		"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "NIX_SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",

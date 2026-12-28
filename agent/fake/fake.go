@@ -133,6 +133,13 @@ func (*Harness) Capabilities() agent.Capabilities {
 func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	// Playback takes its input on stdin, so repeated preparation needs no files.
 	argv := []string{h.executable, "-web=" + strconv.FormatBool(spec.Web)}
+	if spec.ToolServer != nil {
+		server, err := json.Marshal(spec.ToolServer)
+		if err != nil {
+			return agent.Launch{}, fmt.Errorf("encode fake harness tool server: %w", err)
+		}
+		argv = append(argv, "-tool-server", string(server))
+	}
 	if h.release != "" {
 		argv = append(argv, "-pause-after", strconv.Itoa(h.pauseAfter), "-release", h.release)
 	}
@@ -181,8 +188,8 @@ func (*Harness) Decode(_ *agent.Session, stream io.Reader, emit func(agent.Event
 		} else if err != nil {
 			return fmt.Errorf("decode fake harness event: %w", err)
 		}
-		if record.Kind == "file" {
-			return errors.New("file step reached fake harness output")
+		if record.Kind == "file" || record.Kind == "tool" {
+			return fmt.Errorf("%s step reached fake harness output", record.Kind)
 		}
 
 		event := agent.Event{

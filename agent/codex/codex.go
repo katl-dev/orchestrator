@@ -99,6 +99,8 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"-c", "features.multi_agent_v2=false",
 		"-c", "features.goals=false",
 		"-c", "features.hooks=false",
+		"-c", "features.apps=false",
+		"-c", "features.plugins=false",
 	)
 	switch spec.Access {
 	case agent.ReadOnly:
@@ -123,6 +125,29 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	for _, dir := range spec.Dirs {
 		if dir.Access == agent.Write {
 			argv = append(argv, "--add-dir", dir.Path)
+		}
+	}
+
+	if server := spec.ToolServer; server != nil {
+		if len(server.Command) == 0 {
+			return agent.Launch{}, errors.New("tool server command is required")
+		}
+		prefix := "mcp_servers." + server.Name + "."
+		command, err := json.Marshal(server.Command[0])
+		if err != nil {
+			return agent.Launch{}, fmt.Errorf("encode Codex MCP command: %w", err)
+		}
+		argv = append(argv, "-c", prefix+"command="+string(command),
+			"-c", prefix+`default_tools_approval_mode="approve"`)
+		if len(server.Command) > 1 {
+			args, err := json.Marshal(server.Command[1:])
+			if err != nil {
+				return agent.Launch{}, fmt.Errorf("encode Codex MCP arguments: %w", err)
+			}
+			argv = append(argv, "-c", prefix+"args="+string(args))
+		}
+		for _, tool := range server.Tools {
+			argv = append(argv, "-c", fmt.Sprintf("%stools.%s.output_token_limit=%d", prefix, tool, server.MaxResultBytes/4))
 		}
 	}
 

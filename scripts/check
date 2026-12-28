@@ -58,7 +58,7 @@ runner_host_unavailable() {
 }
 
 # The request fixture builds the static runner and warms the cache for the world tests.
-run_runner_host_tests TestRequestClientInSandbox
+run_runner_host_tests TestRequestClientInSandbox TestTrackerInSandbox
 host_unit_tests=(TestHostUnitOnRunner TestWorldLifecycleOnRunner)
 world_tests=(TestWorldCommandOnRunner TestDevelopmentWorldOnRunner)
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/systemd/private" ]]; then

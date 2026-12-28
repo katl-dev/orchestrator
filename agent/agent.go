@@ -18,10 +18,19 @@ type Spec struct {
 	LaunchPath     string // where the process sees LaunchDir; empty when it sees LaunchDir itself
 	Dirs           []Dir  // worktree and report folders
 	Access         Access
-	RunnerCommands bool // local commands that connect to the attempt services socket
+	RunnerCommands bool        // local commands that connect to the attempt services socket
+	ToolServer     *ToolServer // the only tool server to declare, or nil
 	ResultSchema   json.RawMessage
 	Web            bool     // the harness's own web search and fetch are on; off unless the role template asks
 	Resume         *Session // reference from the previous End event, nil starts a fresh session
+}
+
+// ToolServer declares a stdio MCP server that the harness starts as a child.
+type ToolServer struct {
+	Name           string
+	Command        []string // argv as seen by the process, including the executable
+	Tools          []string
+	MaxResultBytes int
 }
 
 // LaunchSeen is the path at which the process sees the launch folder, and so

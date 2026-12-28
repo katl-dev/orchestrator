@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
+	"github.com/katl-dev/orchestrator/internal/runnerclient"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
@@ -418,10 +419,16 @@ func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session)
 		Dirs:           []agent.Dir{{Path: sandboxlayout.WorkDir, Access: p.role.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
 		Access:         p.role.Access,
 		RunnerCommands: servesWorld(p.role),
-		Resume:         resume,
-		Instructions:   p.role.SandboxInstructions(),
-		Web:            p.role.Web,
-		ResultSchema:   p.role.Schema(),
+		ToolServer: &agent.ToolServer{
+			Name:           sandboxlayout.TrackerCommand,
+			Command:        []string{filepath.Join(sandboxlayout.RunnerBinDir, sandboxlayout.TrackerCommand)},
+			Tools:          []string{runnerclient.SearchIssues, runnerclient.ReadIssue, runnerclient.ReadDiff},
+			MaxResultBytes: apitransport.MaxMessageSize,
+		},
+		Resume:       resume,
+		Instructions: p.role.SandboxInstructions(),
+		Web:          p.role.Web,
+		ResultSchema: p.role.Schema(),
 	}
 	launch, err := p.harness.Prepare(spec)
 	if err != nil {

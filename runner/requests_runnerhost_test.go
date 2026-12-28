@@ -97,14 +97,7 @@ func TestRequestClientInSandbox(t *testing.T) {
 	if _, err := os.Stat("/dev/net/tun"); err != nil {
 		t.Skipf("the Agent profile needs /dev/net/tun: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
-	binary := filepath.Join(t.TempDir(), "seter-runner")
-	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "../cmd/seter-runner")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build static request client: %v\n%s", err, output)
-	}
+	binary := buildSandboxRunner(t)
 	t.Run("Check gate", func(t *testing.T) { runRequestInSandbox(t, binary, false) })
 	t.Run("katl-shaped host gate", func(t *testing.T) {
 		kvm, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
@@ -118,27 +111,6 @@ func TestRequestClientInSandbox(t *testing.T) {
 
 func runRequestInSandbox(t *testing.T, binary string, host bool) {
 	t.Helper()
-	path, closureFile := os.Getenv("SETER_SANDBOX_TEST_PATH"), os.Getenv("SETER_SANDBOX_TEST_CLOSURE")
-	ca := os.Getenv("SETER_IMAGE_CA_BUNDLE")
-	if path == "" || closureFile == "" || ca == "" {
-		t.Fatal("run the request client fixture in the development shell")
-	}
-	data, err := os.ReadFile(closureFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closure := strings.Fields(string(data))
-	if len(closure) == 0 {
-		t.Fatal("the request client fixture needs a nonempty Nix closure")
-	}
-	tool := func(name string) string {
-		t.Helper()
-		path, err := exec.LookPath(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
 	repo := testRepo(t)
 	if err := os.Mkdir(filepath.Join(repo.source, "scripts"), 0o700); err != nil {
 		t.Fatal(err)
@@ -146,21 +118,7 @@ func runRequestInSandbox(t *testing.T, binary string, host bool) {
 	head := repo.commit(t, "main", map[string]string{"scripts/vmtest-run": vmtestRunScript})
 
 	cfg := runnerConfig(t, &uploadClient{}, "a-token", sandboxRequestHarness{fake.New("", nil)})
-	cfg.Root = servicesRoot(t)
-	cfg.RuntimeRoot = t.TempDir()
-	cfg.Sandbox = sandbox.Tools{Bwrap: tool("bwrap"), Pasta: tool("pasta"), CABundle: ca, Env: tool("env")}
-	r := testRunner(t, cfg)
-	r.executable = binary
-	r.units.(*processUnits).realSandbox = true
-	// The synthetic profile must name a member of the declared fixture
-	// closure. The runner's own PATH may resolve bash from a different package.
-	nix := &fakeNix{
-		config:  nixConfigOK,
-		id:      closure[0],
-		vars:    map[string]string{"PATH": path},
-		closure: closure,
-	}
-	r.nix = nix.run
+	r := sandboxFixtureRunner(t, binary, cfg)
 
 	script := `
 IFS= read -r input || :
@@ -193,4 +151,58 @@ printf '%s\n' '{"status":"pass","summary":"targeted install passed","failures":[
 	if got := r.units.(*processUnits).startCount(unit + lease.GetAttemptId()); got == 0 {
 		t.Fatalf("gate did not run in %s", unit)
 	}
+}
+
+func buildSandboxRunner(t *testing.T) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	binary := filepath.Join(t.TempDir(), "seter-runner")
+	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "../cmd/seter-runner")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build static seter-runner: %v\n%s", err, output)
+	}
+	return binary
+}
+
+func sandboxFixtureRunner(t *testing.T, binary string, cfg Config) *Runner {
+	t.Helper()
+	path, closureFile := os.Getenv("SETER_SANDBOX_TEST_PATH"), os.Getenv("SETER_SANDBOX_TEST_CLOSURE")
+	ca := os.Getenv("SETER_IMAGE_CA_BUNDLE")
+	if path == "" || closureFile == "" || ca == "" {
+		t.Fatal("run the sandbox client fixture in the development shell")
+	}
+	data, err := os.ReadFile(closureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closure := strings.Fields(string(data))
+	if len(closure) == 0 {
+		t.Fatal("the sandbox client fixture needs a nonempty Nix closure")
+	}
+	tool := func(name string) string {
+		t.Helper()
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	cfg.Root = servicesRoot(t)
+	cfg.RuntimeRoot = t.TempDir()
+	cfg.Sandbox = sandbox.Tools{Bwrap: tool("bwrap"), Pasta: tool("pasta"), CABundle: ca, Env: tool("env")}
+	r := testRunner(t, cfg)
+	r.executable = binary
+	r.units.(*processUnits).realSandbox = true
+	// The synthetic profile must name a member of the declared fixture
+	// closure. The runner's own PATH may resolve bash from a different package.
+	nix := &fakeNix{
+		config:  nixConfigOK,
+		id:      closure[0],
+		vars:    map[string]string{"PATH": path},
+		closure: closure,
+	}
+	r.nix = nix.run
+	return r
 }
