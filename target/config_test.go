@@ -1093,7 +1093,12 @@ func TestSpreadConfig(t *testing.T) {
 	if cfg.Spread != spread.Defaults() || cfg.SpreadPaths().Enabled() {
 		t.Fatalf("omitted spread config = %+v, paths = %+v", cfg.Spread, cfg.SpreadPaths())
 	}
-	for _, fields := range []string{"stride = 0", "stride = 301", "together_percent = 101", "repeat_fiels = 4"} {
+	for _, fields := range []string{
+		"stride = 0", "stride = 301", "together_percent = 101", "repeat_fiels = 4",
+		"decision_files = 2", "decision_files = 11", "gain_count = 1", "gain_count = 301",
+		"unit_percent = 0", "unit_percent = 101", "unit_growth = 0",
+		"group_count = 1", "group_count = 301", "group_overlap_percent = 0", "group_overlap_percent = 101",
+	} {
 		if _, err := Parse([]byte(base + "[spread]\n" + fields)); err == nil {
 			t.Errorf("accepted invalid spread setting %q", fields)
 		}
@@ -1101,6 +1106,12 @@ func TestSpreadConfig(t *testing.T) {
 	cfg, err = Parse([]byte(base + `
 [spread]
 stride = 3
+decision_files = 10
+gain_count = 300
+unit_percent = 100
+unit_growth = 1
+group_count = 300
+group_overlap_percent = 1
 [paths]
 code = ["**/*.go"]
 tests = ["**/*_test.go"]
@@ -1111,6 +1122,9 @@ documentation = ["docs/**"]
 	}
 	want := spread.Defaults()
 	want.Stride = 3
+	want.DecisionFiles, want.GainCount = 10, 300
+	want.UnitPercent, want.UnitGrowth = 100, 1
+	want.GroupCount, want.GroupOverlapPercent = 300, 1
 	if cfg.Spread != want {
 		t.Fatalf("spread settings = %+v, want %+v", cfg.Spread, want)
 	}

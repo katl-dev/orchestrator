@@ -54,7 +54,7 @@ func spreadLeaseKind() kindDef {
 			return read.Validate()
 		},
 		resolve: func(_ *Leases, _ *Job, _ target.Config, _ string, report SyncReport) (bool, bool) {
-			return !report.SupportsSpread, false
+			return !report.SupportsStructuralSpread, false
 		},
 		lease: func(_ *Leases, lease *LeaseGrant, job Job, _ target.Config, _ bool) {
 			inputs := job.Inputs.KindInputs.(SpreadInputs)

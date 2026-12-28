@@ -104,7 +104,7 @@ type SyncReport struct {
 	TotalSlots                 map[string]int
 	BuildQueued                bool
 	SupportsGateBase           bool
-	SupportsSpread             bool
+	SupportsStructuralSpread   bool
 	SupportsScreenedWorldCalls bool
 	Attempts                   []AttemptReport
 	WorkItems                  []string // Work items the runner holds a directory for.

@@ -409,7 +409,8 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 		}
 	}
 	req := &apiv1.SyncRequest{
-		Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError(), SupportsGateBase: true, SupportsSpread: true,
+		Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError(),
+		SupportsGateBase: true, SupportsSpread: true, SupportsStructuralSpread: true,
 		SupportsScreenedWorldCalls: true,
 	}
 	if canRun {

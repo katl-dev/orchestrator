@@ -74,35 +74,7 @@ func measureSpread(git func(...string) ([]byte, error), read spreadread.Request)
 	classify := read.Paths.Classify
 	switch read.Mode {
 	case spreadread.Head:
-		pins := []string{read.Base, read.End}
-		if read.Account != nil {
-			pins = append(pins, read.Account.Revision)
-		}
-		for _, pin := range pins {
-			resolved, err := git("rev-parse", "--verify", pin+"^{commit}")
-			if err != nil {
-				return nil, err
-			}
-			if strings.TrimSpace(string(resolved)) != pin {
-				return nil, errors.New("spread head read requires commit objects")
-			}
-		}
-		// The PR base can be another work branch. Resolve the pinned merge
-		// base rather than including the stack parent's changes in the diff.
-		raw, err := git("merge-base", read.Base, read.End)
-		if err != nil {
-			return nil, err
-		}
-		base := strings.TrimSpace(string(raw))
-		if !gitdiff.IsObjectID(base) {
-			return nil, errors.New("git merge-base did not report a commit")
-		}
-		var accounts []spread.DecisionAccount
-		if read.Account != nil {
-			accounts = append(accounts, *read.Account)
-		}
-		head, err := spread.MeasureHead(git, base, read.End, classify, read.Settings, accounts...)
-		return spreadread.HeadResult{MergeBase: base, Head: head}, err
+		return measureSpreadHead(git, read)
 	case spreadread.History:
 		steps, err := gitdiff.FirstParents(git, read.End, read.Limit)
 		if err != nil {
@@ -130,6 +102,57 @@ func measureSpread(git func(...string) ([]byte, error), read spreadread.Request)
 	}
 }
 
+func measureSpreadHead(git func(...string) ([]byte, error), read spreadread.Request) (spreadread.HeadResult, error) {
+	result := spreadread.HeadResult{}
+	pins := []string{read.Base, read.End}
+	if read.Prior != "" {
+		pins = append(pins, read.Prior)
+	}
+	var accounts []spread.DecisionAccount
+	if read.Account != nil {
+		pins = append(pins, read.Account.Revision)
+		accounts = append(accounts, *read.Account)
+	}
+	for _, pin := range pins {
+		resolved, err := git("rev-parse", "--verify", pin+"^{commit}")
+		if err != nil {
+			return result, err
+		}
+		if strings.TrimSpace(string(resolved)) != pin {
+			return result, errors.New("spread head read requires commit objects")
+		}
+	}
+	// The PR base can be another work branch. Resolve the pinned merge
+	// base rather than including the stack parent's changes in the diff.
+	raw, err := git("merge-base", read.Base, read.End)
+	if err != nil {
+		return result, err
+	}
+	base := strings.TrimSpace(string(raw))
+	if !gitdiff.IsObjectID(base) {
+		return result, errors.New("git merge-base did not report a commit")
+	}
+	head, err := spread.MeasureHead(git, base, read.End, read.Paths.Classify, read.Settings, accounts...)
+	if err != nil {
+		return result, err
+	}
+	result.MergeBase, result.Head = base, head
+	result.ChangedDirectories = spread.ChangedDirectories(head.Paths)
+	result.MovementDirectories = head.Structure.MovementDirectories()
+	for _, candidate := range head.Candidates {
+		citations, _ := candidate.Citations()
+		result.Citations = append(result.Citations, citations)
+	}
+	if read.Prior != "" {
+		step, err := spread.ReadTreeMovement(git, read.Prior, read.End, read.Paths.Classify)
+		if err != nil {
+			return result, err
+		}
+		result.PriorMovement = &step
+	}
+	return result, nil
+}
+
 func spreadWindow(git func(...string) ([]byte, error), read spreadread.Request, end string) (spread.Window, error) {
 	changes, err := spread.ReadWindow(git, end, read.Settings.Window, read.Paths.Classify)
 	if err != nil {
@@ -154,11 +177,17 @@ func measureSpreadWindow(git func(...string) ([]byte, error), read spreadread.Re
 	result := spreadread.WindowResult{
 		Steps: changeSteps(w.Changes), Files: w.Files,
 	}
+	for _, change := range w.Changes {
+		if row, ok := change.Movement(); ok {
+			result.Movement = append(result.Movement, row)
+		}
+	}
 	if len(read.Keys) == 0 {
 		result.Signals, result.Historical = w.Signals, w.Historical
 		return result, nil
 	}
 	seen := make(map[spread.Key]bool, len(read.Keys))
+	units := make(map[spread.Name]bool)
 	for _, key := range read.Keys {
 		signal := w.Observation(key)
 		if signal.Threshold == 0 || seen[signal.Key] {
@@ -166,11 +195,18 @@ func measureSpreadWindow(git func(...string) ([]byte, error), read spreadread.Re
 		}
 		seen[signal.Key] = true
 		result.Signals = append(result.Signals, signal)
-		if read.Evidence {
-			if !signal.Qualifies() {
-				return spreadread.WindowResult{}, errors.New("spread evidence key does not qualify at the pinned end")
+		result.Findings = append(result.Findings, spreadread.PinFinding(w.Finding(signal)))
+		if signal.Key.Unit {
+			for _, unit := range signal.Key.Names(w.End) {
+				if !units[unit] {
+					inventory := w.Inventory(unit)
+					result.Units = append(result.Units, spreadread.UnitCounts{Unit: unit, Before: len(inventory.Before), After: len(inventory.After)})
+					units[unit] = true
+				}
 			}
-			result.Findings = append(result.Findings, w.Finding(signal))
+		}
+		if read.Evidence && !signal.Qualifies() {
+			return spreadread.WindowResult{}, errors.New("spread evidence key does not qualify at the pinned end")
 		}
 	}
 	if read.Evidence {
@@ -186,6 +222,11 @@ func measureSpreadWindow(git func(...string) ([]byte, error), read spreadread.Re
 			return spreadread.WindowResult{}, errors.New("spread checked decisions reference a commit outside the pinned window")
 		}
 		result.Evidence, err = w.Evidence(git, result.Signals)
+		for i, example := range result.Evidence {
+			citations := example.Citations()
+			citations.Measure = result.Signals[i].Key.Measure
+			result.Citations = append(result.Citations, citations)
+		}
 	}
 	return result, err
 }
@@ -199,9 +240,12 @@ func compareSpreadWindows(git func(...string) ([]byte, error), read spreadread.R
 	for i, step := range steps {
 		history[i] = step.Commit
 	}
-	if slices.Index(history, read.Base) <= read.Settings.Window ||
-		(!slices.Contains(history, read.Finding.Revision) && steps[len(steps)-1].Parent != "") {
-		return spreadread.ComparisonResult{}, fmt.Errorf("%w: comparison bounds do not cover disjoint windows and the original finding", gitdiff.ErrIncompleteHistory)
+	beforeIndex := slices.Index(history, read.Base)
+	if beforeIndex <= read.Settings.Window {
+		return spreadread.ComparisonResult{}, fmt.Errorf("%w: comparison bounds do not cover disjoint windows", gitdiff.ErrIncompleteHistory)
+	}
+	if slices.Index(history, read.Finding.Revision) < beforeIndex {
+		return spreadread.ComparisonResult{}, fmt.Errorf("%w: comparison bounds do not cover the original finding before the correction", gitdiff.ErrIncompleteHistory)
 	}
 	before, err := spreadWindow(git, read, read.Base)
 	if err != nil {
@@ -211,7 +255,7 @@ func compareSpreadWindows(git func(...string) ([]byte, error), read spreadread.R
 	if err != nil {
 		return spreadread.ComparisonResult{}, err
 	}
-	comparison, err := spread.CompareCorrection(git, read.Paths.Classify, history, before, after, *read.Finding)
+	comparison, err := spread.CompareCorrection(git, read.Paths.Classify, history, before, after, read.Finding.Finding)
 	return spreadread.ComparisonResult{
 		Comparison: comparison, Before: changeSteps(before.Changes), After: changeSteps(after.Changes),
 		BeforeSupport: spreadread.SupportFor(comparison.Before), AfterSupport: spreadread.SupportFor(comparison.After),

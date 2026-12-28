@@ -506,8 +506,10 @@ type SyncRequest struct {
 	TotalSlots map[string]int32 `protobuf:"bytes,18,rep,name=total_slots,json=totalSlots,proto3" json:"total_slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	// The runner screens journey call records for model sign-in before upload.
 	SupportsScreenedWorldCalls bool `protobuf:"varint,19,opt,name=supports_screened_world_calls,json=supportsScreenedWorldCalls,proto3" json:"supports_screened_world_calls,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// The runner returns structural facts and complete cohorts for spread reads.
+	SupportsStructuralSpread bool `protobuf:"varint,20,opt,name=supports_structural_spread,json=supportsStructuralSpread,proto3" json:"supports_structural_spread,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *SyncRequest) Reset() {
@@ -669,6 +671,13 @@ func (x *SyncRequest) GetTotalSlots() map[string]int32 {
 func (x *SyncRequest) GetSupportsScreenedWorldCalls() bool {
 	if x != nil {
 		return x.SupportsScreenedWorldCalls
+	}
+	return false
+}
+
+func (x *SyncRequest) GetSupportsStructuralSpread() bool {
+	if x != nil {
+		return x.SupportsStructuralSpread
 	}
 	return false
 }
@@ -1998,7 +2007,8 @@ type Lease struct {
 	// Model turns available on a rebase lease, at most one per role.
 	RebaseTurns []*RebaseTurn `protobuf:"bytes,39,rep,name=rebase_turns,json=rebaseTurns,proto3" json:"rebase_turns,omitempty"`
 	// The validated JSON spread request with its pinned revisions, bounds,
-	// configuration snapshot and page. Present only for the spread kind.
+	// configuration snapshot, optional prior head or finding, and page.
+	// Present only for the spread kind.
 	SpreadRequest []byte `protobuf:"bytes,40,opt,name=spread_request,json=spreadRequest,proto3" json:"spread_request,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5093,7 +5103,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\fall_comments\x18\x04 \x01(\bR\vallComments\x12\x18\n" +
 	"\areviews\x18\x05 \x01(\bR\areviews\"'\n" +
 	"\x11ReadIssueResponse\x12\x12\n" +
-	"\x04text\x18\x01 \x01(\tR\x04text\"\x8b\v\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\"\xc9\v\n" +
 	"\vSyncRequest\x12\x14\n" +
 	"\x05build\x18\x01 \x01(\tR\x05build\x12\x16\n" +
 	"\x06labels\x18\x02 \x03(\tR\x06labels\x12J\n" +
@@ -5120,7 +5130,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x0fsupports_spread\x18\x11 \x01(\bR\x0esupportsSpread\x12M\n" +
 	"\vtotal_slots\x18\x12 \x03(\v2,.orchestrator.v1.SyncRequest.TotalSlotsEntryR\n" +
 	"totalSlots\x12A\n" +
-	"\x1dsupports_screened_world_calls\x18\x13 \x01(\bR\x1asupportsScreenedWorldCalls\x1a<\n" +
+	"\x1dsupports_screened_world_calls\x18\x13 \x01(\bR\x1asupportsScreenedWorldCalls\x12<\n" +
+	"\x1asupports_structural_spread\x18\x14 \x01(\bR\x18supportsStructuralSpread\x1a<\n" +
 	"\x0eFreeSlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a<\n" +
