@@ -34,6 +34,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.mu.Unlock()
 
 	merges := s.merges.Load()
+	dependencyWrites := s.dependencyWrites.Load()
 	v, err := s.gh.Observe(ctx, n, branchName(n))
 	if err != nil {
 		return err
@@ -165,6 +166,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if act.kind == actMerge && s.merges.Load() != merges {
 		s.queue.add(n)
 		act = action{kind: actWait, waitStage: prStage(o, act), reason: "the default branch moved during this pass"}
+	}
+	// An action needs an observation begun after the last dependency link write,
+	// since the link may block the issue directly or through an ancestor.
+	if act.kind != actNone && act.kind != actWait && s.dependencyWrites.Load() != dependencyWrites {
+		s.log.Debug("requeue after dependency link write", "issue", n)
+		s.queue.add(n)
+		return nil
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
 	if o.suspended != nil {

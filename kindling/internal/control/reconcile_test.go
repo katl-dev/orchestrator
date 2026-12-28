@@ -1,6 +1,7 @@
 package control
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -105,6 +106,107 @@ func TestReconcileReobservesAfterInterveningMerge(t *testing.T) {
 			}
 			if st := f.state(); slices.Contains(st.Writes, staleMerge) {
 				t.Fatalf("the fresh pass merged a head behind the default branch: %v", st.Writes)
+			}
+		})
+	}
+}
+
+type dependencyObservationGitHub struct {
+	fakeGitHub
+	method, path    string
+	afterDependency func()
+}
+
+func (g *dependencyObservationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := g.fakeGitHub.RoundTrip(r)
+	if g.afterDependency != nil && r.Method == g.method && r.URL.Path == g.path {
+		after := g.afterDependency
+		g.afterDependency = nil // Filing can read the same routes.
+		after()
+	}
+	return resp, err
+}
+
+// Reject admitting work from an old dependency read, tracking changes only
+// against the directly blocked issue, or ignoring writes with lost responses.
+func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
+	const task = 50
+	for _, tc := range []struct {
+		name         string
+		blocked      int
+		method, path string
+		lost         bool
+	}{
+		{name: "direct link", blocked: task, method: http.MethodGet, path: "/repos/o/r/issues/50"},
+		{name: "inherited link", blocked: 30, method: http.MethodPost, path: "/graphql"},
+		{name: "lost response", blocked: task, method: http.MethodGet, path: "/repos/o/r/issues/50", lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t, "kind/design")
+			s := f.s
+			a := designDone("h1")
+			mergedDesign(f, a)
+			ready := openIssue("kindling", labelTask)
+			ready.Number, ready.Title = task, "Waiting issue"
+			f.add(ready)
+			if tc.blocked != task {
+				f.addEpic(tc.blocked)
+				f.edit(func(st *ghState) { st.Parents = map[int]int{task: tc.blocked} })
+			}
+			d := leaseDraft()
+			d.Blocks = []int{tc.blocked}
+			f.postDrafts(a.Started, d)
+			if tc.lost {
+				f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/50/dependencies/blocked_by", true })
+			}
+
+			ctx := t.Context()
+			transport := &dependencyObservationGitHub{
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				method:     tc.method,
+				path:       tc.path,
+				afterDependency: func() {
+					err := s.reconcile(ctx, 7)
+					if tc.lost {
+						if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+							t.Fatalf("filing with lost response returned %v, want HTTP 500", err)
+						}
+					} else if err != nil {
+						t.Fatal(err)
+					}
+				},
+			}
+			gh, err := github.New("o/r", testApp(t), transport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.gh = gh
+
+			if err := s.reconcile(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			made, edges := f.created(), f.state().Edges[tc.blocked]
+			if len(made) != 1 || made[0].State != "open" || !slices.Equal(edges, []int{made[0].Number}) {
+				t.Fatalf("wanted one open draft blocking #%d, got drafts %v and blockers %v", tc.blocked, made, edges)
+			}
+			doc, err := s.store.load(task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued := s.queue.any(func(n int) bool { return n == task }, false)
+			if !queued || s.waiting[task] || s.running[task] != nil || len(doc.Ledger.Attempts) != 0 {
+				t.Fatalf("stale pass left queued=%t, slot wait=%t, job=%v, attempts=%d", queued, s.waiting[task], s.running[task], len(doc.Ledger.Attempts))
+			}
+			if status, shown := s.status[task]; shown {
+				t.Fatalf("stale pass published status %+v", status)
+			}
+
+			if err := s.reconcile(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("blocked by #%d", made[0].Number)
+			if status := s.status[task]; status.Reason != want || s.waiting[task] {
+				t.Fatalf("fresh pass has status %+v and slot wait=%t, want %q", status, s.waiting[task], want)
 			}
 		})
 	}
