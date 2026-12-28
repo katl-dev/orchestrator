@@ -13,9 +13,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 type reviewBatchRecorder struct {
@@ -220,11 +222,14 @@ func TestReviewFollowupsUseVerifiedDispositions(t *testing.T) {
 	nit := strings.Replace(defect, `"wrong_result"`, `"cosmetic"`, 1)
 	nit = strings.Replace(nit, `"edit":null`, `"edit":[{"at":{"path":"main.go","line":2},"text":null,"replace":["// note"]}]`, 1)
 	_, c := f.beginRound(1, `{"summary":"Review.","open_decision":null,"findings":[`+
-		strings.Join([]string{defect, nit, defect, rule}, ",")+`]}`)
+		strings.Join([]string{defect, nit, defect, rule, rule, rule}, ",")+`]}`)
 	block := strings.TrimSuffix(strings.TrimPrefix(confirmedBlock(), `{"checks":[`), `]}`)
 	nitCheck := strings.Replace(block, `"wrong_result"`, `"cosmetic"`, 1)
 	follow := strings.Replace(block, `"ordinary"`, `"operator"`, 1)
-	checks := []string{refutedDefect, nitCheck, block, follow}
+	checks := []string{refutedDefect, nitCheck, block}
+	for _, target := range []string{"1", "2", "3"} {
+		checks = append(checks, strings.Replace(follow, `"duplicate":null`, fmt.Sprintf(`"duplicate":%q`, target), 1))
+	}
 	for i := 1; i < len(checks); i++ {
 		checks[i] = strings.Replace(checks[i], `"finding":"1"`, fmt.Sprintf(`"finding":"%d"`, i+1), 1)
 	}
@@ -233,12 +238,211 @@ func TestReviewFollowupsUseVerifiedDispositions(t *testing.T) {
 	f.mergeReviewedPR()
 	r := f.recordReviewBatches()
 	f.reviewPass()
-	if len(r.batches) != 1 || len(r.batches[0].Drafts) != 1 {
+	if len(r.batches) != 1 || len(r.batches[0].Drafts) != 3 {
 		t.Fatalf("filing calls = %+v", r.batches)
 	}
-	if d := r.batches[0].Drafts[0]; d.Kind != "task" || d.Key != "review-1-finding-4" || d.Defect {
-		t.Fatalf("rule follow-up draft = %+v", d)
+	for i, d := range r.batches[0].Drafts {
+		if d.Kind != "task" || d.Key != fmt.Sprintf("review-1-finding-%d", i+4) || d.Defect {
+			t.Fatalf("rule follow-up draft = %+v", d)
+		}
 	}
+	f.requirePostedFollowUps([]github.ReviewFollowUp{{Finding: 4}, {Finding: 5}, {Finding: 6}})
+}
+
+func distinctReviewFindings(count int) []findingResult {
+	var findings []findingResult
+	for i := 1; i <= count; i++ {
+		findings = append(findings, findingResult{
+			At:       resultSite{Path: fmt.Sprintf("parser%d.go", i), Line: i},
+			Question: "contract", Origin: "main", Trigger: "ordinary", Consequence: "wrong_result",
+			Effect: "Some input is rejected.", OnMain: "The parser rejects the input.",
+			Elsewhere: []resultSite{}, Evidence: "The parser returns an error.",
+			Title: fmt.Sprintf("Fix parser %d", i), DoneWhen: fmt.Sprintf("Parser %d accepts its input.", i),
+		})
+	}
+	return findings
+}
+
+func (f *reviewFixture) fileReviewFindings(findings []findingResult, groups, duplicates map[int]string) []filing.Draft {
+	f.t.Helper()
+	r := f.recordReviewBatches()
+	found := struct {
+		Summary      string          `json:"summary"`
+		OpenDecision *string         `json:"open_decision"`
+		Findings     []findingResult `json:"findings"`
+	}{Summary: "Review.", Findings: findings}
+	body, err := json.Marshal(found)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_, c := f.beginRound(1, string(body))
+	r.state = filing.Held
+	var checks []map[string]any
+	for i, finding := range findings {
+		check := map[string]any{
+			"finding": fmt.Sprint(i + 1), "holds": "yes", "reason": "The parser rejects the input.",
+			"origin": finding.Origin, "trigger": finding.Trigger, "consequence": finding.Consequence,
+			"confirmed": finding.Elsewhere, "duplicate": nil, "group": nil,
+		}
+		if key, ok := groups[i+1]; ok {
+			check["group"] = key
+		}
+		if duplicate, ok := duplicates[i+1]; ok {
+			check["duplicate"] = duplicate
+		}
+		checks = append(checks, check)
+	}
+	body, err = json.Marshal(map[string]any{"checks": checks})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.endReview(c, string(body))
+	f.reviewPass()
+	if len(f.repo.reviewPosts) != 1 || len(r.batches) != 0 {
+		f.t.Fatalf("before merge, posts = %d, filing calls = %d", len(f.repo.reviewPosts), len(r.batches))
+	}
+	f.mergeReviewedPR()
+	f.reviewPass()
+	f.reviewFollowupsRecorded(false)
+	r.state = filing.Filed
+	f.reviewPass()
+	f.reviewPass()
+	f.reviewFollowupsRecorded(true)
+	if len(r.batches) != 2 || !reflect.DeepEqual(r.batches[0], r.batches[1]) {
+		f.t.Fatalf("filing did not repeat the same batch: %+v", r.batches)
+	}
+	return r.batches[0].Drafts
+}
+
+func (f *reviewFixture) requirePostedFollowUps(want []github.ReviewFollowUp) {
+	f.t.Helper()
+	if posts := f.repo.reviewPosts; len(posts) != 1 || !reflect.DeepEqual(posts[0].FollowUps, want) {
+		f.t.Fatalf("review posts = %+v, want follow-ups %+v", posts, want)
+	}
+}
+
+func TestReviewFollowupsDoNotUseAuthorCap(t *testing.T) {
+	f := setupReview(t)
+	drafts := f.fileReviewFindings(distinctReviewFindings(4), nil, nil)
+	if len(drafts) != 4 {
+		t.Fatalf("drafts = %d, want 4", len(drafts))
+	}
+	f.requirePostedFollowUps([]github.ReviewFollowUp{{Finding: 1}, {Finding: 2}, {Finding: 3}, {Finding: 4}})
+}
+
+func TestReviewFollowupsResolveDuplicateChainsBeforeGrouping(t *testing.T) {
+	f := setupReview(t)
+	drafts := f.fileReviewFindings(distinctReviewFindings(3), map[int]string{2: "parser", 3: "parser"}, map[int]string{2: "1", 3: "2"})
+	if len(drafts) != 1 || drafts[0].Key != "review-1-finding-1" ||
+		strings.Contains(drafts[0].Body.Markdown(), "parser2.go") || strings.Contains(drafts[0].Body.Markdown(), "parser3.go") {
+		t.Fatalf("expected only finding 1's draft, got %+v", drafts)
+	}
+	f.requirePostedFollowUps([]github.ReviewFollowUp{{Finding: 1}, {Finding: 2, Duplicate: 1}, {Finding: 3, Duplicate: 2}})
+}
+
+func TestReviewFollowupsIgnoreUnsupportedDuplicateMarks(t *testing.T) {
+	for _, mark := range []string{"author-draft", "+1", "2", "3", "0", "99999999999999999999"} {
+		t.Run(mark, func(t *testing.T) {
+			cfg := target.Config{}
+			cfg.Intake.RequiredSection = "Done when"
+			rv := Review{Generation: 1, Dispositions: []review.Disposition{review.FollowUp, review.FollowUp}}
+			found := reviewerResult{Findings: distinctReviewFindings(2)}
+			planned, duplicates := planReviewFollowups(cfg, rv, found, []checkedFinding{{Holds: "yes"}, {Holds: "yes", Duplicate: mark}})
+			if len(planned) != 2 || len(duplicates) != 0 {
+				t.Fatalf("planned %d issues and duplicates %v, want two issues", len(planned), duplicates)
+			}
+		})
+	}
+}
+
+func TestReviewFollowupsGroupVerifiedFacts(t *testing.T) {
+	f := setupReview(t)
+	cfg := strings.Replace(fixtureTarget, `options = ["p0"]`, `options = ["p0", "p1", "p2"]`, 1)
+	if err := f.store.RecordTarget([]byte(cfg), defaultHead); err != nil {
+		t.Fatal(err)
+	}
+	findings := distinctReviewFindings(4)
+	findings[1].Question = "defect"
+	findings[1].Elsewhere = []resultSite{{Path: "legacy/parser.go", Line: 9}}
+	drafts := f.fileReviewFindings(findings, map[int]string{1: "parser", 2: "parser", 3: "parser", 4: "parser"}, map[int]string{4: "2"})
+	if len(drafts) != 1 {
+		t.Fatalf("drafts = %d, want 1", len(drafts))
+	}
+	d := drafts[0]
+	body := d.Body.Markdown()
+	if d.Key != "review-1-finding-1" || d.Title.Markdown() != findings[0].Title || d.Priority != "p1" || !d.Defect ||
+		strings.Count(body, "**Done when:**") != 1 || !issues.HasSection(body, "Done when") ||
+		!strings.Contains(body, "legacy/parser.go:9") || strings.Contains(body, "parser4.go") {
+		t.Fatalf("group draft = %+v, body = %q", d, body)
+	}
+	for _, finding := range findings[:3] {
+		if !strings.Contains(body, finding.DoneWhen) || !strings.Contains(body, fmt.Sprintf("%s:%d", finding.At.Path, finding.At.Line)) {
+			t.Fatalf("group draft lacks %+v: %q", finding, body)
+		}
+	}
+	f.requirePostedFollowUps([]github.ReviewFollowUp{
+		{Finding: 1, With: []int{2, 3}}, {Finding: 2, With: []int{1, 3}}, {Finding: 3, With: []int{1, 2}}, {Finding: 4, Duplicate: 2},
+	})
+}
+
+func TestReviewFollowupsSplitOversizedGroupInFindingOrder(t *testing.T) {
+	f := setupReview(t)
+	findings := distinctReviewFindings(6)
+	for i := range findings {
+		findings[i].At.Path = strings.Repeat("界/@a/", 150) + findings[i].At.Path
+	}
+	drafts := f.fileReviewFindings(findings, map[int]string{1: "parser", 2: "parser", 4: "parser", 5: "parser", 6: "parser"}, nil)
+	var keys []string
+	var combined strings.Builder
+	for _, d := range drafts {
+		keys = append(keys, d.Key)
+		body := d.Body.Markdown()
+		if !utf8.ValidString(body) || utf8.RuneCountInString(body) > field.ProseCap || !issues.HasSection(body, "Done when") {
+			t.Fatalf("draft %s has an invalid body (%d code points)", d.Key, utf8.RuneCountInString(body))
+		}
+		combined.WriteString(body)
+	}
+	if !slices.Equal(keys, []string{"review-1-finding-1", "review-1-finding-3", "review-1-finding-6"}) {
+		t.Fatalf("wrong split or order: %v", keys)
+	}
+	for _, finding := range findings {
+		site := field.Neutralise(fmt.Sprintf("%s:%d", finding.At.Path, finding.At.Line))
+		for _, want := range []string{finding.DoneWhen, site} {
+			if strings.Count(combined.String(), want) != 1 {
+				t.Fatalf("expected exactly one occurrence of %q", want)
+			}
+		}
+	}
+	f.requirePostedFollowUps([]github.ReviewFollowUp{
+		{Finding: 1, With: []int{2, 4, 5}, SplitFrom: []int{6}},
+		{Finding: 2, With: []int{1, 4, 5}, SplitFrom: []int{6}},
+		{Finding: 3},
+		{Finding: 4, With: []int{1, 2, 5}, SplitFrom: []int{6}},
+		{Finding: 5, With: []int{1, 2, 4}, SplitFrom: []int{6}},
+		{Finding: 6, SplitFrom: []int{1, 2, 4, 5}},
+	})
+}
+
+func TestReviewFollowupsKeepCriterionWhenOneFindingExceedsBodyCap(t *testing.T) {
+	f := setupReview(t)
+	findings := distinctReviewFindings(2)
+	for i := 1; i <= 10; i++ {
+		path := strings.Repeat("界/", 225) + fmt.Sprintf("legacy%d.go", i)
+		findings[0].Elsewhere = append(findings[0].Elsewhere, resultSite{Path: path, Line: i})
+	}
+	drafts := f.fileReviewFindings(findings, map[int]string{1: "parser", 2: "parser"}, nil)
+	if len(drafts) != 2 {
+		t.Fatalf("drafts = %d, want 2", len(drafts))
+	}
+	body := drafts[0].Body.Markdown()
+	if utf8.RuneCountInString(body) > field.ProseCap || !issues.HasSection(body, "Done when") ||
+		!strings.Contains(body, "Parser 1 accepts its input. (Sites: `parser1.go:1`") || !strings.Contains(body, "…)") {
+		t.Fatalf("oversized finding lost its criterion or excerpt: body has %d code points", utf8.RuneCountInString(body))
+	}
+	if !strings.Contains(drafts[1].Body.Markdown(), "Parser 2 accepts its input.") {
+		t.Fatal("oversized finding consumed the next member's criterion")
+	}
+	f.requirePostedFollowUps([]github.ReviewFollowUp{{Finding: 1, SplitFrom: []int{2}}, {Finding: 2, SplitFrom: []int{1}}})
 }
 
 // A terminal refusal needs a checkpoint that says what happened.
@@ -277,9 +481,14 @@ func TestReviewFollowupsRenderWithinBodyCap(t *testing.T) {
 		At:       resultSite{Path: "main.go", Line: 2}, Disposition: review.ArchitectureFollowUp,
 		Elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "another.go", Line: 15}},
 	}
-	draft := renderReviewDraft(cfg, 1, 1, finding)
+	members := []reviewDraftMember{{number: 1, finding: finding}}
+	section, count := reviewDraftSection(cfg.Intake.RequiredSection, members)
+	if count != len(members) {
+		t.Fatalf("fitted %d members, want %d", count, len(members))
+	}
+	draft := renderReviewDraft(cfg, 1, section, members)
 	body := draft.Body.Markdown()
-	if len(body) > field.ProseCap || !utf8.ValidString(body) || !issues.HasSection(body, cfg.Intake.RequiredSection) ||
+	if utf8.RuneCountInString(body) > field.ProseCap || !utf8.ValidString(body) || !issues.HasSection(body, cfg.Intake.RequiredSection) ||
 		strings.Count(body, "> "+fence) != 2 || strings.Count(body, "…") != 2 || draft.Priority != "p1" {
 		t.Fatalf("unexpected draft priority %q and body (%d bytes): %s", draft.Priority, len(body), body)
 	}
@@ -289,7 +498,7 @@ func TestReviewFollowupsRenderWithinBodyCap(t *testing.T) {
 		}
 	}
 	decision := renderReviewDecision(cfg, 1, finding.Effect)
-	if title := decision.Title.Markdown(); len(title) > field.LineCap || !strings.HasPrefix(title, "Decide: ") ||
+	if title := decision.Title.Markdown(); utf8.RuneCountInString(title) > field.LineCap || !strings.HasPrefix(title, "Decide: ") ||
 		!issues.HasSection(decision.Body.Markdown(), cfg.Intake.RequiredSection) || decision.Priority != "p2" {
 		t.Fatalf("unexpected long decision draft: %+v", decision)
 	}

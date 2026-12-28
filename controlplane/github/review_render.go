@@ -18,6 +18,15 @@ type ReviewOutput struct {
 	Summary      field.Prose
 	OpenDecision field.Prose
 	Findings     []ReviewFinding
+	FollowUps    []ReviewFollowUp
+}
+
+// ReviewFollowUp describes what the filing step will do with a finding.
+type ReviewFollowUp struct {
+	Finding   int
+	With      []int // Other findings in the same issue.
+	SplitFrom []int // Members of the same group in separate issues.
+	Duplicate int   // The cited finding, when it already represents this work.
 }
 
 // ReviewFinding carries the finder's report with the disposition code gave it.
@@ -75,6 +84,13 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 	summary.add("Summary", output.Summary.Markdown())
 	summary.add("Open decision", output.OpenDecision.Markdown())
 	sections := []reviewSection{summary}
+	if len(output.FollowUps) != 0 {
+		followups := reviewSection{heading: "### Follow-ups on merge"}
+		for _, followup := range output.FollowUps {
+			followups.add(fmt.Sprintf("Finding %d", followup.Finding), followup.description())
+		}
+		sections = append(sections, followups)
+	}
 	var comments []reviewComment
 	for _, blocking := range []bool{true, false} {
 		if !blocking {
@@ -114,6 +130,28 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 	title += " (" + reviewRiskClass(output.Risky) + ")"
 	body := fitReviewText(title, "\n\n"+marker, sections)
 	return body, comments, nil
+}
+
+func (f ReviewFollowUp) description() string {
+	if f.Duplicate != 0 {
+		return fmt.Sprintf("Will not be filed because it duplicates finding %d.", f.Duplicate)
+	}
+	text := "Will be filed on its own."
+	if len(f.With) != 0 {
+		text = "Will be filed in one issue with " + reviewFindingNames(f.With) + "."
+	}
+	if len(f.SplitFrom) != 0 {
+		text += " Split from " + reviewFindingNames(f.SplitFrom) + " to fit the issue body limit."
+	}
+	return text
+}
+
+func reviewFindingNames(numbers []int) string {
+	var names []string
+	for _, n := range numbers {
+		names = append(names, fmt.Sprintf("finding %d", n))
+	}
+	return strings.Join(names, ", ")
 }
 
 func (f ReviewFinding) section() reviewSection {

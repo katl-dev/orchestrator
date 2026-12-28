@@ -543,9 +543,8 @@ func TestControllersShareMergeState(t *testing.T) {
 	}
 }
 
-// Rejects losing the filing step at WorkItem closure or creating the issue
-// a second time after GitHub accepted the POST and lost its response.
-func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
+func setupMergedReviewFollowups(t *testing.T, group string, loseResponse bool) (*controlplane.Store, *mergeAPI, int64, func(filing.Config) func()) {
+	t.Helper()
 	ctx := t.Context()
 	store := integrationStore(t)
 	client, api := fakeClient(t)
@@ -557,23 +556,34 @@ func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finder := settleReviewAttempt(t, store, "reviewer", "", `{"summary":"One follow-up.","open_decision":null,"findings":[{
-		"question":"defect","at":{"path":"parser.go","line":8},"origin":"main","trigger":"ordinary",
-		"consequence":"wrong_result","effect":"Empty input is rejected.","on_main":"The parser rejects it.",
-		"elsewhere":[],"evidence":"The parser returns an error on empty input.","edit":null,
-		"title":"Accept empty input","done_when":"The parser accepts empty input.","carries":null
-	}]}`)
-	check := settleReviewAttempt(t, store, "checker", finder.ID, `{"checks":[{
-		"finding":"1","holds":"yes","reason":"The parser rejects it.","origin":"main","trigger":"ordinary",
-		"consequence":"wrong_result","confirmed":[],"duplicate":null,"group":null
-	}]}`)
+	groupJSON := "null"
+	if group != "" {
+		groupJSON = strconv.Quote(group)
+	}
+	var findings, checks []string
+	var dispositions []review.Disposition
+	for i := 1; i <= 3; i++ {
+		findings = append(findings, fmt.Sprintf(`{
+			"question":"defect","at":{"path":"parser%d.go","line":8},"origin":"main","trigger":"ordinary",
+			"consequence":"wrong_result","effect":"Empty input is rejected.","on_main":"The parser rejects it.",
+			"elsewhere":[],"evidence":"The parser returns an error on empty input.","edit":null,
+			"title":"Fix parser %d","done_when":"Parser %d accepts empty input.","carries":null
+		}`, i, i, i))
+		checks = append(checks, fmt.Sprintf(`{
+			"finding":"%d","holds":"yes","reason":"The parser rejects it.","origin":"main","trigger":"ordinary",
+			"consequence":"wrong_result","confirmed":[],"duplicate":null,"group":%s
+		}`, i, groupJSON))
+		dispositions = append(dispositions, review.FollowUp)
+	}
+	finder := settleReviewAttempt(t, store, "reviewer", "", `{"summary":"Review.","open_decision":null,"findings":[`+strings.Join(findings, ",")+`]}`)
+	check := settleReviewAttempt(t, store, "checker", finder.ID, `{"checks":[`+strings.Join(checks, ",")+`]}`)
 	if err := workitem.RecordReview(ctx, store, issue, workitem.Review{
 		Generation: finder.Generation, PR: prNum, Head: headA, Reviewer: finder.ID,
-		Checker: check.ID, Verdict: review.Approve, Dispositions: []review.Disposition{review.FollowUp},
+		Checker: check.ID, Verdict: review.Approve, Dispositions: dispositions,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	api.merged, api.loseCauseResponse = true, true
+	api.merged, api.loseCauseResponse = true, loseResponse
 	items, err := workitem.NewController(store, leases, nil, client, cache, admitter, holds, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -594,8 +604,8 @@ func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
 	})
 	stopItems()
 
-	startReviews := func(now time.Time) func() {
-		filer, err := filing.New(store, client, cache, admitter, holds, filing.Config{Now: func() time.Time { return now }})
+	startReviews := func(cfg filing.Config) func() {
+		filer, err := filing.New(store, client, cache, admitter, holds, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -605,10 +615,19 @@ func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
 		}
 		return runController(t, controller)
 	}
+	return store, api, finder.Generation, startReviews
+}
+
+// Rejects losing the filing step at WorkItem closure or creating the grouped
+// issue twice after GitHub accepted the POST and lost its response.
+func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	store, api, generation, startReviews := setupMergedReviewFollowups(t, "parser", true)
+	key := controlplane.IssueKey(issue)
 	step := fmt.Sprintf("followups:%d", prNum)
-	draftKey := fmt.Sprintf("review-%d-finding-1", finder.Generation)
+	draftKey := fmt.Sprintf("review-%d-finding-1", generation)
 	now := time.Now()
-	stopReviews := startReviews(now)
+	stopReviews := startReviews(filing.Config{Now: func() time.Time { return now }})
 	waitFor(t, "uncertain issue create", func() bool {
 		row, err := store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: strconv.Itoa(prNum)})
 		if err != nil {
@@ -629,7 +648,7 @@ func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
 	if recorded, err := store.StepRecorded(ctx, key, step); err != nil || recorded {
 		t.Fatalf("uncertain create completed the filing step: %t (error %v)", recorded, err)
 	}
-	stopReviews = startReviews(now.Add(time.Hour))
+	stopReviews = startReviews(filing.Config{Now: func() time.Time { return now.Add(time.Hour) }})
 	waitFor(t, "recovered filing", func() bool {
 		recorded, err := store.StepRecorded(ctx, key, step)
 		if err != nil {
@@ -645,6 +664,35 @@ func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
 		!strings.Contains(api.causeBody, fmt.Sprintf("Filed from #%d.", prNum)) ||
 		!ok || marker != fmt.Sprintf("%d/%s", prNum, draftKey) {
 		t.Fatalf("creates = %d, lookups = %d, body = %q", api.causeCreates, api.causeLookups, api.causeBody)
+	}
+	for i := 1; i <= 3; i++ {
+		criterion := fmt.Sprintf("Parser %d accepts empty input.", i)
+		site := fmt.Sprintf("parser%d.go:8", i)
+		if !strings.Contains(api.causeBody, criterion) || !strings.Contains(api.causeBody, site) {
+			t.Fatalf("grouped issue is missing finding %d: %q", i, api.causeBody)
+		}
+	}
+}
+
+// A review batch beyond the filing cap must raise a hold before any create.
+func TestMergedReviewFollowupsOverBatchCapRaiseHold(t *testing.T) {
+	store, api, _, startReviews := setupMergedReviewFollowups(t, "", false)
+	stop := startReviews(filing.Config{MaxBatch: 2})
+	waitFor(t, "open filing hold on the home issue", func() bool {
+		holds, err := decisions.ListHolds(t.Context(), store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(holds, func(h decisions.HoldView) bool {
+			return h.Number == issue && h.Category == decisions.HoldFiling && h.Phase == "open" &&
+				strings.Contains(h.What, "The batch has 3 drafts, above the cap of 2.")
+		})
+	})
+	stop()
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.causeCreates != 0 {
+		t.Fatalf("over-cap batch made %d creates", api.causeCreates)
 	}
 }
 
