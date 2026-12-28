@@ -81,7 +81,9 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 }
 
 func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config) (bool, error) {
-	if f.PR == nil || f.PR.Closed || f.PR.Merged {
+	// A code review must never approve a spike report for merge. The Spike
+	// reviewer judges the report and its follow-ups (docs/design/roles.md#independence).
+	if f.PR == nil || f.PR.Closed || f.PR.Merged || f.Spike {
 		return false, nil
 	}
 	owned, err := r.openedByApp(ctx, f.PR)

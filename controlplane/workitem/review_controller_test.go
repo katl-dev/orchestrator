@@ -103,6 +103,43 @@ func TestReviewStartsForHeadClass(t *testing.T) {
 	}
 }
 
+// An exclusion in only one risk class would still review some spike reports.
+func TestReviewSkipsSpike(t *testing.T) {
+	for _, role := range []string{reviewer, riskyReviewer} {
+		t.Run(role, func(t *testing.T) {
+			f := setupReview(t, riskConfig)
+			if role == riskyReviewer {
+				f.repo.prs[0].Labels = []string{"risk/change"}
+			}
+			f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+			f.reviewPass()
+			f.noGrant()
+		})
+	}
+}
+
+// Skipping just the reviewer selection would still let held findings start a checker.
+func TestReviewLeavesHeldResultOnSpike(t *testing.T) {
+	f := setupReview(t)
+	f.reviewPass()
+	g := f.grant(reviewer, 1)
+	f.endReview(g, foundDefect)
+	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+	f.pass()
+	f.reviewPass()
+	f.requireState(g, measures.StateEnded)
+	f.noGrant()
+}
+
+// Returning without withdrawing demand would let the runner take the old review job.
+func TestReviewWithdrawsDemandForSpike(t *testing.T) {
+	f := setupReview(t)
+	f.reviewPass()
+	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+	f.reviewPass()
+	f.noGrant()
+}
+
 // A CI failure after the start of a review must not strand its findings.
 // Discarding the held result, or scheduling after a completed check, also fails.
 func TestReviewHoldsResults(t *testing.T) {
