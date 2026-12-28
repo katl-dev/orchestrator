@@ -1866,7 +1866,7 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 			b.WriteString(" (capped because it carries no earlier block and lies on an unchanged line)")
 		}
 		fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
-		if f.Severity == severityFollowUp && f.Draft != nil {
+		if f.filesFollowUp() {
 			fmt.Fprintf(b, " Files the issue %q when the pull request merges.", neutralise(oneLine(f.Draft.Title, 200)))
 		}
 		if f.CoveredBy != "" {

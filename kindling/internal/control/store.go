@@ -839,12 +839,18 @@ type filingEndpoint struct {
 }
 
 type reviewFollowUpOrigin struct {
-	Head            string   `json:"head"`
-	Round           int      `json:"round"`
-	Finding         int      `json:"finding"`
-	At              Location `json:"at"`
-	AdditionalSites int      `json:"additional_sites,omitempty"`
-	Exclusion       string   `json:"exclusion,omitempty"`
+	Head            string     `json:"head"`
+	Round           int        `json:"round"`
+	Finding         int        `json:"finding"`
+	At              Location   `json:"at"`
+	AdditionalSites int        `json:"additional_sites,omitempty"`
+	CoveredSites    []Location `json:"covered_sites,omitempty"`
+	Exclusion       string     `json:"exclusion,omitempty"`
+}
+
+func (o reviewFollowUpOrigin) equal(other reviewFollowUpOrigin) bool {
+	return o.Head == other.Head && o.Round == other.Round && o.Finding == other.Finding && o.At == other.At &&
+		o.AdditionalSites == other.AdditionalSites && o.Exclusion == other.Exclusion && slices.Equal(o.CoveredSites, other.CoveredSites)
 }
 
 type filedIssueRevision struct {

@@ -455,7 +455,7 @@ func reviewFollowUps(o observed) []draft {
 		}
 		var drafts []draft
 		for j, f := range r.Findings {
-			if f.Severity != severityFollowUp || f.Draft == nil {
+			if !f.filesFollowUp() {
 				continue
 			}
 			d := *f.Draft
@@ -463,9 +463,19 @@ func reviewFollowUps(o observed) []draft {
 				Head: r.Head, Round: i + 1, Finding: j + 1, At: f.Location,
 				Exclusion: reviewFollowUpExclusion(r, f),
 			}
-			if f.Verified != nil {
-				d.reviewOrigin.AdditionalSites = len(f.Verified.Elsewhere)
+			if f.DraftEvidence != nil {
+				d.reviewOrigin.CoveredSites = f.DraftEvidence.CoveredSites
 			}
+			sites := map[Location]bool{f.Location: true}
+			for _, site := range d.reviewOrigin.CoveredSites {
+				sites[site] = true
+			}
+			if f.Verified != nil {
+				for _, site := range f.Verified.Elsewhere {
+					sites[site] = true
+				}
+			}
+			d.reviewOrigin.AdditionalSites = len(sites) - 1
 			drafts = append(drafts, d)
 		}
 		return drafts
@@ -489,6 +499,8 @@ func reviewFollowUpExclusion(r Review, f Finding) string {
 		return "capped-blocker"
 	case f.Disposition != reviewpolicy.FollowUp:
 		return "non-follow-up-disposition"
+	case len(f.DraftEvidence.CoveredSites) > 0:
+		return "covered-findings"
 	case len(f.Verified.Elsewhere) > 0:
 		return "additional-sites"
 	default:
@@ -518,11 +530,11 @@ func (s *Kindling) recordFiledReviewFollowUps(home, source int, drafts []draft, 
 		switch {
 		case st.Matched:
 			r.Exclusion = "matched-issue"
-			if filing.Origin == r.Origin && filing.Matched == st.Issue.Number {
+			if filing.Origin.equal(r.Origin) && filing.Matched == st.Issue.Number {
 				r.Revision = filing.Revision
 			}
 		case markErr != nil || mark == nil || mark.For != source || mark.key() != r.Key || st.Issue.User.Login != s.self ||
-			filing.Origin != r.Origin || filing.Matched != 0 || filing.Revision.Body == "":
+			!filing.Origin.equal(r.Origin) || filing.Matched != 0 || filing.Revision.Body == "":
 			r.Exclusion = "unverified-creation"
 		case revision != filing.Revision:
 			r.Revision = filing.Revision

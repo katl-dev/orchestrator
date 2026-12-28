@@ -408,7 +408,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		filing := reviewFilings[key]
 		var matchedNumber int
 		if d.reviewOrigin != nil {
-			if filing.Origin == *d.reviewOrigin {
+			if filing.Origin.equal(*d.reviewOrigin) {
 				matchedNumber = filing.Matched
 			}
 			if matchedNumber == 0 && !filed {

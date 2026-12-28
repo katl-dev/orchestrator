@@ -1246,6 +1246,60 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 	}
 }
 
+// A representative draft can have one rendered finding and still cover other
+// verified findings. Counting only the rendered findings admits that draft.
+func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
+	confirmed, err := field.NewLocation("lease_test.go", 3, func(string) (int, bool) { return 10, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"ordinary", "capped", "architectural", "transitive", "same site"} {
+		t.Run(mode, func(t *testing.T) {
+			finding, check := trialReviewFinding()
+			duplicate, duplicateCheck := finding, check
+			if mode != "same site" {
+				duplicate.At.Line++
+			}
+			duplicateCheck.Duplicate = "1"
+			wantSites := []Location{duplicate.At}
+			var earlier *Review
+			switch mode {
+			case "capped":
+				duplicateCheck.Trigger = reviewpolicy.Ordinary
+				earlier = &Review{}
+			case "architectural":
+				duplicateCheck.Confirmed = []field.Location{confirmed}
+				wantSites = append(wantSites, Location{Path: confirmed.Path(), Line: confirmed.Line()})
+			}
+			findings, checks := []finderFinding{finding, duplicate}, []findingCheck{check, duplicateCheck}
+			if mode == "transitive" {
+				duplicate.At.Line++
+				duplicateCheck.Duplicate = "2"
+				findings, checks = append(findings, duplicate), append(checks, duplicateCheck)
+				wantSites = append(wantSites, duplicate.At)
+			}
+			r := judgeReview(reviewerResult{Findings: findings}, checks, earlier, map[string]map[int]bool{}, true, nil)
+			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
+			f := newMergedReviewFiling(t, r)
+			f.reopenStore()
+			f.must()
+			filed := f.created()
+			if len(filed) != 1 || r.Verdict != outcomeApprove {
+				t.Fatalf("expected one filed draft and approval, got %d issues and %s", len(filed), r.Verdict)
+			}
+			got := f.filedReviewFollowUp(filed[0].Number)
+			wantAdditionalSites := len(wantSites)
+			if mode == "same site" {
+				wantAdditionalSites = 0
+			}
+			if got.Exclusion != "covered-findings" || got.Origin.At != finding.At || got.Origin.AdditionalSites != wantAdditionalSites ||
+				!slices.Equal(got.Origin.CoveredSites, wantSites) {
+				t.Fatalf("filed provenance = %+v, want covered-findings with sites %v and %d additional sites", got, wantSites, wantAdditionalSites)
+			}
+		})
+	}
+}
+
 // Oversized evidence must leave space for all group members' criteria and
 // sites. An existing issue standing for the draft must also get those sites.
 func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {

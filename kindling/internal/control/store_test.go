@@ -973,8 +973,6 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 	})
 }
 
-// The exclusion is transactional and belongs to a batch, so one filing's
-// completion never releases another's reservation of the same epic.
 // A replay must preserve the first revision and exclusion for the same
 // source and key. A different source can match the same issue and key.
 func TestStoreKeepsOriginalFiledReviewFollowUp(t *testing.T) {
@@ -1000,11 +998,13 @@ func TestStoreKeepsOriginalFiledReviewFollowUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc, err := f.s.store.load(issue)
-	if err != nil || !slices.Equal(doc.FiledReviewFollowUps, []filedReviewFollowUp{first, match}) {
+	if err != nil || !reflect.DeepEqual(doc.FiledReviewFollowUps, []filedReviewFollowUp{first, match}) {
 		t.Fatalf("stored review follow-ups = %+v, %v", doc.FiledReviewFollowUps, err)
 	}
 }
 
+// The exclusion is transactional and belongs to a batch, so one filing's
+// completion never releases another's reservation of the same epic.
 func TestStoreOrdersFilingAndEpicClaims(t *testing.T) {
 	f := newFixture(t)
 	s := f.s.store
