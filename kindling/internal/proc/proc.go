@@ -25,8 +25,8 @@ func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 }
 
 // TermCommand sends SIGTERM to the child's group on cancellation. Use it for a
-// child that uses TermContext to cancel its own children. WaitDelay kills the
-// group leader with SIGKILL if it has not exited.
+// child that uses TermContext to cancel its own children or cleans up its files
+// on SIGTERM. WaitDelay kills the group leader with SIGKILL if it has not exited.
 func TermCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := Command(ctx, name, args...)
 	cmd.Cancel = cancelGroup(cmd, syscall.SIGTERM)

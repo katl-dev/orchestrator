@@ -118,7 +118,11 @@ func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []b
 		"GIT_AUTHOR_NAME="+w.ident.Name(), "GIT_AUTHOR_EMAIL="+w.ident.Email(),
 		"GIT_COMMITTER_NAME="+w.ident.Name(), "GIT_COMMITTER_EMAIL="+w.ident.Email(),
 	)
+	command := proc.Command
 	switch args[0] {
+	case "update-ref":
+		// Git removes ref lock files on SIGTERM. Kept-ref updates run without helpers.
+		command = proc.TermCommand
 	case "clone", "fetch", "push":
 		token, err := w.token(ctx)
 		if err != nil {
@@ -131,7 +135,7 @@ func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []b
 	if dir != "" {
 		base = append(base, "-C", dir)
 	}
-	cmd := proc.Command(ctx, "git", append(base, args...)...)
+	cmd := command(ctx, "git", append(base, args...)...)
 	cmd.Env = env
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
@@ -534,6 +538,10 @@ func writeTreeBlob(blobs *bufio.Reader, oid, path, mode string) error {
 	return nil
 }
 
+// keptRefTimeout stays below hardStopGrace so a stalled pre-push write can
+// return and the job can unwind before Run abandons it.
+const keptRefTimeout = 5 * time.Second
+
 func keptRef(n int) string {
 	return fmt.Sprintf("refs/kindling/kept/issue-%d", n)
 }
@@ -555,6 +563,8 @@ func (w *workspace) keepTree(ctx context.Context, dir string, n int, tree string
 }
 
 func (w *workspace) setKept(ctx context.Context, n int, commit string) error {
+	ctx, cancel := context.WithTimeout(ctx, keptRefTimeout)
+	defer cancel()
 	// Replacing the ref leaves one snapshot per issue, with the same parent
 	// and tree on a repeat.
 	_, err := w.git(ctx, w.mirror(), nil, "update-ref", keptRef(n), commit)
@@ -595,6 +605,8 @@ func (w *workspace) restore(ctx context.Context, dir string, n int) (applied boo
 }
 
 func (w *workspace) drop(ctx context.Context, n int) error {
+	ctx, cancel := context.WithTimeout(ctx, keptRefTimeout)
+	defer cancel()
 	// Deleting a missing ref is also success.
 	_, err := w.git(ctx, w.mirror(), nil, "update-ref", "-d", keptRef(n))
 	return err
@@ -603,6 +615,8 @@ func (w *workspace) drop(ctx context.Context, n int) error {
 // dropCommit drops the kept work only while it is commit. A missing ref, or
 // one that names other work, is left as it is.
 func (w *workspace) dropCommit(ctx context.Context, n int, commit string) error {
+	ctx, cancel := context.WithTimeout(ctx, keptRefTimeout)
+	defer cancel()
 	ref := keptRef(n)
 	got, err := w.git(ctx, w.mirror(), nil, "for-each-ref", "--format=%(objectname)", ref)
 	if err != nil || got == "" || got != commit {
