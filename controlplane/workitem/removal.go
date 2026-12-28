@@ -75,7 +75,7 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr 
 	return nil
 }
 
-func (r reconciler) removalAdmitted(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, head string) (bool, error) {
+func (r reconciler) prWorkAdmitted(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, head string) (bool, error) {
 	owned, err := r.openedByApp(ctx, pr)
 	if err != nil || !owned {
 		return false, err

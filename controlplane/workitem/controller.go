@@ -596,6 +596,11 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if err != nil {
 		return 0, err
 	}
+	if slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool { return run.State == journeyPending }) {
+		if err := r.recordJourneyRuns(ctx, key, f.Attempts); err != nil {
+			return 0, err
+		}
+	}
 	if phase == Done || f.PR == nil || f.PR.Closed || f.PR.Merged {
 		if err := r.store.ClearHeadWait(ctx, key); err != nil {
 			return 0, err
@@ -616,7 +621,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if phase == SettleRemoval {
 		return 0, r.decideRemoval(ctx, key, f.PR, item.Issue, f.Attempts)
 	}
-	runGates := !attemptBusy && (rule == fixRule+1 || rule == fixRule+2) && checks != nil && len(checks.runnerGates) != 0
+	checkPhase := rule == fixRule+1 || rule == fixRule+2
+	runGates := !attemptBusy && checkPhase && checks != nil && len(checks.runnerGates) != 0
+	runJourney := !attemptBusy && role == "" && (phase == Queued || checkPhase && f.verdict() == review.Approve)
 	requestJourney := !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
 		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged)
 	if (role != "" || runGates || requestJourney) && f.PR != nil && !f.PR.Closed && !f.PR.Merged {
@@ -648,10 +655,16 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			}
 			return wait, err
 		}
+		if runJourney {
+			return wait, r.stepJourney(ctx, key, item, f, cfg.Journeys)
+		}
 		return wait, nil
 	}
 	if requestJourney {
 		return r.requestJourneySpec(ctx, key, item, f, cfg.Work.ReadyLabel)
+	}
+	if runJourney {
+		return 0, r.stepJourney(ctx, key, item, f, cfg.Journeys)
 	}
 	return 0, nil
 }
@@ -712,6 +725,9 @@ func (r reconciler) settleGateAttempt(ctx context.Context, key controlplane.Key,
 }
 
 func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key, issue int, f Facts, attempt controlplane.AttemptRecord) (time.Duration, error) {
+	if attempt.Role == journeyRunner {
+		return 0, r.settleJourneyRun(ctx, key, attempt)
+	}
 	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
 		return 0, r.settleRemovalAttempt(ctx, key, issue, f.PR, attempt)
 	}
@@ -919,7 +935,7 @@ func nextRole(phase Phase, f Facts) string {
 	failures := 0
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
-		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge || isReviewRole(a.Role) {
+		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge || a.Role == journeyRunner || isReviewRole(a.Role) {
 			continue
 		}
 		if !failed(a) {
