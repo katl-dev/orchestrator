@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
@@ -63,10 +64,7 @@ var buildOnlyVars = []string{
 	"SHLVL", "TERM", "SHELL", "out", "outputs", "NIX_LOG_FD", "builder",
 }
 
-var (
-	shellPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
-)
+var shellPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // checkNix verifies the machine's Nix configuration, which reaches every
 // result: the build sandbox is on and a flake's own settings are not accepted.
@@ -111,7 +109,7 @@ func (r *Runner) readNixConfig(ctx context.Context) (string, error) {
 
 // commitTree returns the tree of a commit of the mirror.
 func (r *Runner) commitTree(ctx context.Context, commit string) (string, error) {
-	if !commitPattern.MatchString(commit) {
+	if !gitdiff.IsObjectID(commit) {
 		return "", fmt.Errorf("start head %q is not a commit hash", commit)
 	}
 	return runGit(ctx, "--git-dir", r.layout.mirror(), "rev-parse", "--verify", commit+"^{tree}")

@@ -116,6 +116,8 @@ message SyncRequest {
   map<string, int64> disk_orphans = 15;
   // The runner uses the leased PR base commit to compute a gate's changed paths.
   bool supports_gate_base = 16;
+  // The runner can read pinned spread measurements from its mirror.
+  bool supports_spread = 17;
 }
 
 message MachineRecord {
@@ -193,8 +195,19 @@ message AttemptResult {
   RebaseResult rebase = 10;
   // Opaque session reference from the last delivery turn.
   string session = 11;
-  // role, gate or rebase. Any other value, including empty, names no kind.
+  // role, gate, rebase or spread. Any other value, including empty, names no kind.
   string kind = 12;
+  SpreadResult spread = 13;
+}
+
+message SpreadResult {
+  string read_id = 1;
+  // The digest and byte size of the complete result, shared by all its pages.
+  string digest = 2;
+  int64 size = 3;
+  bytes data = 4;
+  // Present instead of data when the pinned read could not finish.
+  string incomplete = 5;
 }
 
 message GateResult {
@@ -324,10 +337,13 @@ message Lease {
   string resume_session = 36;
   // Present only on a delivery lease continuing the holder's session.
   string resume_brief = 37;
-  // role, gate or rebase. Any other value, including empty, names no kind.
+  // role, gate, rebase or spread. Any other value, including empty, names no kind.
   string kind = 38;
   // Model turns available on a rebase lease, at most one per role.
   repeated RebaseTurn rebase_turns = 39;
+  // The validated JSON spread request with its pinned revisions, bounds,
+  // configuration snapshot and page. Present only for the spread kind.
+  bytes spread_request = 40;
 }
 
 message RebaseTurn {

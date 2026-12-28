@@ -15,6 +15,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
@@ -32,6 +33,7 @@ type Config struct {
 	Agents      Agents              `toml:"agents"`
 	Risk        Risk                `toml:"risk"`
 	Paths       map[string][]string `toml:"paths"`
+	Spread      spread.Settings     `toml:"spread"`
 	Labels      Labels              `toml:"labels"`
 	Priority    issues.Priority     `toml:"priority"`
 	Intake      issues.Config       `toml:"intake"`
@@ -250,7 +252,7 @@ func Parse(data []byte) (Config, error) {
 
 	// The decoder leaves a key the file omits as it finds it, so decoding into
 	// the starting values gives an absent key its starting value.
-	cfg := Config{Release: defaultRelease(), Work: defaultWork()}
+	cfg := Config{Release: defaultRelease(), Work: defaultWork(), Spread: spread.Defaults()}
 	metadata, err := toml.Decode(input, &cfg)
 	if err != nil {
 		return Config{}, err
@@ -396,6 +398,9 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 		if err := ValidateGlobs("paths."+class, cfg.Paths[class]); err != nil {
 			return err
 		}
+	}
+	if err := cfg.Spread.Validate(); err != nil {
+		return err
 	}
 	if cfg.Release != nil {
 		if err := cfg.Release.validate(); err != nil {

@@ -67,17 +67,16 @@ func ReadWindow(git func(...string) ([]byte, error), end string, size int, class
 	if size < 1 {
 		return nil, fmt.Errorf("invalid window size %d", size)
 	}
-	out, err := git("rev-list", "--first-parent", "--parents", fmt.Sprintf("--max-count=%d", size), end)
+	steps, err := gitdiff.FirstParents(git, end, size)
 	if err != nil {
 		return nil, err
 	}
 	var changes []Change
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+	for _, step := range steps {
+		if step.Parent == "" {
 			break
 		}
-		change := Change{Commit: fields[0], Parent: fields[1]}
+		change := Change{Commit: step.Commit, Parent: step.Parent}
 		facts, err := readTreeChange(git, change.Parent, change.Commit, classify)
 		if err != nil {
 			return nil, err
@@ -88,7 +87,7 @@ func ReadWindow(git func(...string) ([]byte, error), end string, size int, class
 		changes = append(changes, change)
 	}
 	if len(changes) != size {
-		return nil, fmt.Errorf("incomplete first-parent window at %s: %d of %d steps", end, len(changes), size)
+		return nil, fmt.Errorf("%w at %s: %d of %d steps", gitdiff.ErrIncompleteHistory, end, len(changes), size)
 	}
 	slices.Reverse(changes)
 	changes[0].CodeBefore, err = codeInventory(git, changes[0].Parent, classify)

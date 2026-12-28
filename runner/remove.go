@@ -21,6 +21,7 @@ import (
 	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"golang.org/x/sys/unix"
 )
 
@@ -217,7 +218,7 @@ var profileGeneration = regexp.MustCompile(`^[0-9]+-link$`)
 // environmentLinkTree recognises the profile and generation links Nix writes.
 func environmentLinkTree(name string) string {
 	tree, suffix, generation := strings.Cut(name, "-")
-	if commitPattern.MatchString(tree) && (!generation || profileGeneration.MatchString(suffix)) {
+	if gitdiff.IsObjectID(tree) && (!generation || profileGeneration.MatchString(suffix)) {
 		return tree
 	}
 	return ""

@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/internal/runnerclient"
@@ -163,6 +164,13 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 
 // prepareAttempt runs a preparation step outside mu.
 func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased string) prepareOutcome {
+	kind, ok := kindOf(lease)
+	if !ok {
+		return prepareOutcome{err: fmt.Errorf("unknown lease kind %q", lease.GetKind())}
+	}
+	if kind.mirrorOnly {
+		return kind.prepare(r, ctx, lease, rebased)
+	}
 	// Finish any in-place release before a reopened item can write, including
 	// a log from a failed role lookup. The remover serializes with the drain.
 	if item := lease.GetWorkItem(); pathname.ValidComponent(item) {
@@ -173,10 +181,6 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 			}
 			r.layout.pruneReleasedWorktrees(ctx)
 		}
-	}
-	kind, ok := kindOf(lease)
-	if !ok {
-		return prepareOutcome{err: fmt.Errorf("unknown lease kind %q", lease.GetKind())}
 	}
 	return kind.prepare(r, ctx, lease, rebased)
 }
@@ -226,14 +230,14 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 	commit := lease.GetStartHead()
 	setup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if !commitPattern.MatchString(commit) {
+	if !gitdiff.IsObjectID(commit) {
 		return prepareOutcome{err: fmt.Errorf("start head %q is not a commit hash", commit)}
 	}
 	if err := r.layout.ensureMirror(setup, r.cfg.Remote); err != nil {
 		return prepareOutcome{err: err}
 	}
 	if reviewed := lease.GetReviewedHead(); reviewed != "" {
-		if !commitPattern.MatchString(reviewed) || p.role.Access != agent.ReadOnly {
+		if !gitdiff.IsObjectID(reviewed) || p.role.Access != agent.ReadOnly {
 			return prepareOutcome{err: errors.New("reviewed head requires a commit hash and a read-only role")}
 		}
 		p.inputs, err = r.recheckInputs(setup, reviewed, commit)

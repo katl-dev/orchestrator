@@ -97,6 +97,7 @@ type SyncReport struct {
 	FreeSlots        map[string]int
 	BuildQueued      bool
 	SupportsGateBase bool
+	SupportsSpread   bool
 	Attempts         []AttemptReport
 	WorkItems        []string // Work items the runner holds a directory for.
 	Pushes           []PushReport
@@ -503,6 +504,8 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 			return nil
 		case errors.Is(err, ErrResultPushPending):
 			// Renew the lease so the runner can repeat the result after the move.
+		case errors.Is(err, ErrResultMismatch):
+			// Treat a mismatched result as a heartbeat and keep the lease live.
 		default:
 			return err
 		}
@@ -532,8 +535,9 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 }
 
 var (
-	ErrNotHolder    = errors.New("runner does not hold the attempt generation")
-	ErrLeaseNotLive = errors.New("attempt lease is no longer live")
+	ErrNotHolder      = errors.New("runner does not hold the attempt generation")
+	ErrLeaseNotLive   = errors.New("attempt lease is no longer live")
+	ErrResultMismatch = errors.New("result does not match the attempt grant")
 )
 
 func (record AttemptRecord) heldBy(runner string, generation int64) bool {
@@ -588,7 +592,8 @@ func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result At
 	if err != nil {
 		return AttemptRecord{}, err
 	}
-	if record.State != measures.StateEnded && ended.State == measures.StateEnded {
+	if (record.State == measures.StateOpen || record.State == measures.StateExpired) &&
+		(ended.State == measures.StateEnded || ended.Settlement == measures.SettlementApplied) {
 		// Demand repeated during the open lease can replace an expired
 		// attempt. A current result consumes it and leaves the next
 		// scheduling decision to the controllers. A held result is reported
@@ -636,7 +641,8 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	}
 	// A default-branch shell that does not realise fails every attempt of its
 	// system the same way, so no work goes to that system until it realises.
-	if held, err := l.environmentHeld(ctx, report.Labels); err != nil || held {
+	held, err := l.environmentHeld(ctx, report.Labels)
+	if err != nil {
 		return err
 	}
 	free := maps.Clone(report.FreeSlots)
@@ -656,6 +662,10 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	})
 
 	for _, job := range jobs {
+		def := leaseKinds[job.Kind()]
+		if held && !def.mirrorOnly {
+			continue
+		}
 		// Scope can publish a blocker after the WorkItem advertised this
 		// demand, before the WorkItem worker has withdrawn it.
 		number, issueErr := strconv.Atoi(job.WorkItem)
@@ -672,7 +682,6 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		if job.awaitingRefresh {
 			continue
 		}
-		def := leaseKinds[job.Kind()]
 		boundCommit := boundConfigCommit(job)
 		skip, drop := def.resolve(l, &job, cfg, commit, report)
 		if drop {

@@ -19,6 +19,7 @@ const (
 	KindRole   LeaseKind = "role"
 	KindGate   LeaseKind = "gate"
 	KindRebase LeaseKind = "rebase"
+	KindSpread LeaseKind = "spread"
 )
 
 // RebaseRole identifies a branch-writing lease that may include model turns.
@@ -130,13 +131,16 @@ func legacyInputs(gate *GateRun, onto, role string) KindInputs {
 }
 
 type kindDef struct {
-	want     func(*Leases, *Job) (bool, error)
-	validate func(Grant) error
-	resolve  func(*Leases, *Job, target.Config, string, SyncReport) (skip, drop bool)
-	lease    func(*Leases, *LeaseGrant, Job, target.Config, bool)
-	accept   func(*AttemptRecord, AttemptResult)
-	measured bool
-	decode   func(json.RawMessage) (KindInputs, error)
+	want            func(*Leases, *Job) (bool, error)
+	validate        func(Grant) error
+	resolve         func(*Leases, *Job, target.Config, string, SyncReport) (skip, drop bool)
+	lease           func(*Leases, *LeaseGrant, Job, target.Config, bool)
+	accept          func(*AttemptRecord, AttemptResult)
+	validateResult  func(Grant, AttemptResult) bool
+	settlesOnReport bool
+	mirrorOnly      bool
+	measured        bool
+	decode          func(json.RawMessage) (KindInputs, error)
 }
 
 var leaseKinds map[LeaseKind]kindDef
@@ -148,6 +152,7 @@ func LeaseKinds() []LeaseKind {
 
 func init() {
 	leaseKinds = map[LeaseKind]kindDef{
+		KindSpread: spreadLeaseKind(),
 		KindRole: {
 			want: func(_ *Leases, job *Job) (bool, error) {
 				return true, validateGrant(job.Grant)

@@ -59,6 +59,15 @@ func (f repoFixture) commit(t *testing.T, branch string, files map[string]string
 	if branch != "main" {
 		fixtureGit(t, f.source, "checkout", "-B", branch, "main")
 	}
+	head := f.commitCurrent(t, branch, files)
+	if branch != "main" {
+		fixtureGit(t, f.source, "checkout", "main")
+	}
+	return head
+}
+
+func (f repoFixture) commitCurrent(t *testing.T, branch string, files map[string]string) string {
+	t.Helper()
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(f.source, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -67,11 +76,7 @@ func (f repoFixture) commit(t *testing.T, branch string, files map[string]string
 	fixtureGit(t, f.source, "add", "-A")
 	fixtureGit(t, f.source, "commit", "-m", "fixture")
 	fixtureGit(t, f.source, "push", "--force", f.remote, "HEAD:refs/heads/"+branch)
-	head := strings.TrimSpace(fixtureGit(t, f.source, "rev-parse", "HEAD"))
-	if branch != "main" {
-		fixtureGit(t, f.source, "checkout", "main")
-	}
-	return head
+	return strings.TrimSpace(fixtureGit(t, f.source, "rev-parse", "HEAD"))
 }
 
 var (

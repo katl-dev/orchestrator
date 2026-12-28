@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 )
 
@@ -295,7 +296,7 @@ func (r *Runner) addStoredEnvironmentTrees(ctx context.Context, trees map[string
 		if err := rows.Scan(&tree); err != nil {
 			return err
 		}
-		if _, listed := trees[tree]; !listed && commitPattern.MatchString(tree) {
+		if _, listed := trees[tree]; !listed && gitdiff.IsObjectID(tree) {
 			trees[tree] = nil
 		}
 	}

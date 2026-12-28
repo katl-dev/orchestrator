@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/internal/filelock"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 )
@@ -59,7 +60,7 @@ func (d *diskLayout) reviewCheckout(item, commit string) string {
 
 func parseReviewCheckout(name string) (item, commit string, ok bool) {
 	i := strings.LastIndexByte(name, '-')
-	if i < 0 || !pathname.ValidComponent(name[:i]) || !commitPattern.MatchString(name[i+1:]) {
+	if i < 0 || !pathname.ValidComponent(name[:i]) || !gitdiff.IsObjectID(name[i+1:]) {
 		return "", "", false
 	}
 	return name[:i], name[i+1:], true
@@ -187,6 +188,10 @@ func (d *diskLayout) lock(ctx context.Context) (unlock func(), err error) {
 }
 
 func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
+	return d.refreshMirror(ctx, remote, true)
+}
+
+func (d *diskLayout) refreshMirror(ctx context.Context, remote string, syncTrusted bool) error {
 	unlock, err := d.lock(ctx)
 	if err != nil {
 		return err
@@ -204,7 +209,10 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 		}); err != nil {
 			return err
 		}
-		return d.syncTrustedMain(ctx)
+		if syncTrusted {
+			return d.syncTrustedMain(ctx)
+		}
+		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -226,7 +234,10 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 	if err := os.Rename(staging, mirror); err != nil {
 		return err
 	}
-	return d.syncTrustedMain(ctx)
+	if syncTrusted {
+		return d.syncTrustedMain(ctx)
+	}
+	return nil
 }
 
 // trustedSyncMarker names the file in the worktree's git directory, under the

@@ -22,7 +22,7 @@ func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease, _ string) 
 		return prepareOutcome{err: err}
 	}
 	head := lease.GetStartHead()
-	if !commitPattern.MatchString(head) {
+	if !gitdiff.IsObjectID(head) {
 		return prepareOutcome{err: fmt.Errorf("start head %q is not a commit hash", head)}
 	}
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
@@ -68,7 +68,7 @@ func (r *Runner) gateChangedPaths(ctx context.Context, base, head string) ([]str
 	if base == "" {
 		// A standalone gate lease without a PR compares to the default branch.
 		base = "HEAD"
-	} else if !commitPattern.MatchString(base) {
+	} else if !gitdiff.IsObjectID(base) {
 		return nil, fmt.Errorf("gate base %q is not a commit hash", base)
 	}
 	gitDir := r.layout.mirror()

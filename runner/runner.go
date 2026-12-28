@@ -401,7 +401,7 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 		}
 	}
 	req := &apiv1.SyncRequest{
-		Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError(), SupportsGateBase: true,
+		Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError(), SupportsGateBase: true, SupportsSpread: true,
 	}
 	req.RemovalFailures, req.DiskBytes = r.layout.removalStatus()
 	maps.Copy(req.DiskBytes, r.diskBytes)
@@ -616,8 +616,8 @@ func (r *Runner) takeInLeases(response *apiv1.SyncResponse) ([]*attempt, error) 
 			return nil, err
 		}
 		// An invalid work item name never gets a directory.
-		if item := a.lease.GetWorkItem(); pathname.ValidComponent(item) {
-			if err := recordWorkItem(tx, item); err != nil {
+		if kind, _ := kindOf(a.lease); !kind.mirrorOnly && pathname.ValidComponent(a.lease.GetWorkItem()) {
+			if err := recordWorkItem(tx, a.lease.GetWorkItem()); err != nil {
 				return nil, err
 			}
 		}
@@ -745,7 +745,8 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 				continue
 			}
 		}
-		if r.units == nil {
+		kind, _ := kindOf(a.lease)
+		if r.units == nil && !kind.mirrorOnly {
 			if err := r.finishAttempt(a, measures.OutcomeFailed); err != nil {
 				return err
 			}

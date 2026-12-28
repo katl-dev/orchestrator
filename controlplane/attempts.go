@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/internal/buildidentity"
+	"github.com/katl-dev/orchestrator/internal/spreadread"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -85,10 +86,11 @@ type AttemptRecord struct {
 	Result              json.RawMessage                            `json:"result,omitempty"`
 	// EnvironmentError is the log of a default-branch shell that did not
 	// realise. Such an attempt never ran and counts against no limit.
-	EnvironmentError string        `json:"environment_error,omitempty"`
-	GateResult       *GateResult   `json:"gate_result,omitempty"`
-	RebaseResult     *RebaseResult `json:"rebase_result,omitempty"`
-	Turns            []TurnRecord  `json:"turns,omitempty"`
+	EnvironmentError string             `json:"environment_error,omitempty"`
+	GateResult       *GateResult        `json:"gate_result,omitempty"`
+	RebaseResult     *RebaseResult      `json:"rebase_result,omitempty"`
+	SpreadResult     *spreadread.Report `json:"spread_result,omitempty"`
+	Turns            []TurnRecord       `json:"turns,omitempty"`
 }
 
 // TurnRecord holds a rebase turn's own grant and latest accepted usage.
@@ -100,6 +102,7 @@ type TurnRecord struct {
 
 // AttemptResult is the final report from a runner.
 type AttemptResult struct {
+	Kind                LeaseKind
 	Outcome             measures.Outcome
 	Need                string
 	Verdict             string
@@ -115,6 +118,7 @@ type AttemptResult struct {
 	EnvironmentError    string
 	Gate                *GateResult
 	Rebase              *RebaseResult
+	Spread              *spreadread.Report
 }
 
 // RebaseResult records the answer from one mechanical rebase.
@@ -530,6 +534,12 @@ func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult,
 	if err != nil {
 		return AttemptRecord{}, false, err
 	}
+	def := leaseKinds[record.Kind()]
+	if (result.Kind != "" && result.Kind != record.Kind()) ||
+		(result.Spread != nil && def.validateResult == nil) ||
+		(def.validateResult != nil && !def.validateResult(record.Grant, result)) {
+		return AttemptRecord{}, false, ErrResultMismatch
+	}
 	switch record.State {
 	case measures.StateEnded:
 		return record, true, nil
@@ -560,7 +570,7 @@ func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult,
 	record.Session = result.Session
 	record.EnvironmentError = result.EnvironmentError
 	if apply && result.Outcome == measures.OutcomeDone {
-		leaseKinds[record.Kind()].accept(&record, result)
+		def.accept(&record, result)
 	}
 	// Expiry already sets the end time when a lease ends before its result arrives.
 	if record.Ended.IsZero() {
@@ -572,6 +582,13 @@ func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult,
 	if !apply {
 		record.Settlement = measures.SettlementFenced
 		if err := transitionAttempt(ctx, tx, &record, measures.StateSettled, "fenced"); err != nil {
+			return AttemptRecord{}, false, err
+		}
+	} else if def.settlesOnReport {
+		// The attempt row is the entire effect of a spread read. A replay
+		// finds the settled row through the same lease ID and generation.
+		record.Settlement = measures.SettlementApplied
+		if err := transitionAttempt(ctx, tx, &record, measures.StateSettled, "applied"); err != nil {
 			return AttemptRecord{}, false, err
 		}
 	}
