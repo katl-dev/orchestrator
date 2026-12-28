@@ -406,7 +406,7 @@ func TestWindowRelatedMatchesRequireSplitOrGap(t *testing.T) {
 	}}))
 	query := issues.Text{Title: "hot spread", Body: "a.go"}
 	corpus[6] = query
-	got := spreadMatches(issues.NewScorer(corpus), corpus, query, doc.relatedIssues(hotKey("a.go"), doc.Cursor))
+	got := spread.CoverageMatches(issues.NewScorer(corpus), corpus, query, doc.relatedIssues(hotKey("a.go"), doc.Cursor), issues.MatchFloor)
 	if !slices.Equal(got, []int{6}) {
 		t.Fatalf("offered matches = %v, want only the exact match", got)
 	}

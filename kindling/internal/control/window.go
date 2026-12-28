@@ -465,12 +465,7 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 		data, _ := json.Marshal(excerpts[i])
 		b.Write(data)
 		b.WriteByte('\n')
-		var paths []string
-		for _, name := range c.Key.Names(p.End) {
-			paths = append(paths, name.Path)
-		}
-		query := issues.Text{Title: fmt.Sprintf("%s %s spread", c.Key.Measure, c.Key.Class), Body: strings.Join(paths, " ")}
-		numbers := spreadMatches(scorer, corpus, query, doc.relatedIssues(c.Key, p.End))
+		numbers := spread.CoverageMatches(scorer, corpus, c.Key.CoverageQuery(p.End), doc.relatedIssues(c.Key, p.End), issues.MatchFloor)
 		writeSpreadMatches(&b, corpus, numbers, &e, -1)
 		evidence = append(evidence, e)
 	}
