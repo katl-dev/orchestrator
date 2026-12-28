@@ -245,6 +245,57 @@ func TestMergeGroupJobsSelectsNewestRunsForEntry(t *testing.T) {
 	}
 }
 
+// Stopping at page one hides the real failure. A failed later page must
+// also prevent callers from acting on an incomplete run.
+func TestMergeGroupJobsReadsEveryJobPage(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+	}{
+		{name: "success", status: http.StatusOK},
+		{name: "unavailable second page", status: http.StatusNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.RequestURI() {
+				case "/repos/o/r/actions/runs?created=%3E%3D2026-12-01T00%3A00%3A00Z&event=merge_group&per_page=100":
+					return jsonResponse(200, `{"workflow_runs":[{"id":42,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T00:00:00Z"}]}`, nil)
+				case "/repos/o/r/actions/runs/42/jobs?per_page=100":
+					return jsonResponse(200, `{"jobs":[{"name":"checks","status":"completed","conclusion":"cancelled"}]}`,
+						http.Header{"Link": {`<https://api.github.com/repos/o/r/actions/runs/42/jobs?page=2&per_page=100>; rel="next"`}})
+				case "/repos/o/r/actions/runs/42/jobs?page=2&per_page=100":
+					if tt.status != http.StatusOK {
+						return jsonResponse(tt.status, `{"message":"Not Found"}`, nil)
+					}
+					return jsonResponse(200, `{"jobs":[{"name":"integration","status":"completed","conclusion":"failure"}]}`, nil)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					return jsonResponse(404, `{"message":"Not Found"}`, nil)
+				}
+			})
+
+			since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			runs, _, err := c.MergeGroupJobs(context.Background(), "main", 70, since)
+			if tt.status != http.StatusOK {
+				if !IsNotFound(err) || len(runs) != 0 {
+					t.Fatalf("runs = %+v, error = %v, want no runs and a not-found error", runs, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []Job{
+				{Name: "checks", Status: "completed", Conclusion: "cancelled"},
+				{Name: "integration", Status: "completed", Conclusion: "failure"},
+			}
+			if len(runs) != 1 || runs[0].ID != 42 || !slices.Equal(runs[0].Jobs, want) {
+				t.Errorf("runs = %+v, want one run with jobs %+v in order", runs, want)
+			}
+		})
+	}
+}
+
 func TestFailureAnnotationsReadsAllFailureMessages(t *testing.T) {
 	c := newTestClient(t, func(r *http.Request) *http.Response {
 		switch r.URL.RequestURI() {

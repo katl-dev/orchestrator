@@ -280,29 +280,42 @@ func (c *Client) request(ctx context.Context, method, path string, body any) ([]
 
 var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// list fetches every page of a list endpoint, following each response's Link
-// header to the next.
+// list decodes every page of an endpoint that returns a JSON array.
+func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
+	var all []T
+	err := c.readPages(ctx, path, func(out []byte) error {
+		var page []T
+		if err := json.Unmarshal(out, &page); err != nil {
+			return err
+		}
+		all = append(all, page...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return all, nil
+}
+
+// readPages decodes each response body and follows its Link header to the next.
 //
 // Deliberate duplication: restPages in controlplane/github/rest.go follows Link
 // headers through the App transport. Share it when both clients use one transport.
-func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
-	var all []T
+func (c *Client) readPages(ctx context.Context, path string, decode func([]byte) error) error {
 	for path != "" {
 		out, header, err := c.request(ctx, "GET", path, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		var page []T
-		if err := json.Unmarshal(out, &page); err != nil {
-			return nil, fmt.Errorf("decode %s: %w", path, err)
+		if err := decode(out); err != nil {
+			return fmt.Errorf("decode %s: %w", path, err)
 		}
-		all = append(all, page...)
 		path = ""
 		if m := nextPage.FindStringSubmatch(header.Get("Link")); m != nil {
 			path = m[1]
 		}
 	}
-	return all, nil
+	return nil
 }
 
 func (c *Client) listIssues(ctx context.Context, path string) ([]Issue, error) {
@@ -1045,17 +1058,22 @@ func (c *Client) runJobs(ctx context.Context, ids []int64) ([]Job, error) {
 }
 
 func (c *Client) jobsForRun(ctx context.Context, id int64) ([]Job, error) {
-	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", c.Repo, id), nil)
+	var jobs []Job
+	path := fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", c.Repo, id)
+	err := c.readPages(ctx, path, func(out []byte) error {
+		var page struct {
+			Jobs []Job `json:"jobs"`
+		}
+		if err := json.Unmarshal(out, &page); err != nil {
+			return err
+		}
+		jobs = append(jobs, page.Jobs...)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var page struct {
-		Jobs []Job `json:"jobs"`
-	}
-	if err := json.Unmarshal(out, &page); err != nil {
-		return nil, err
-	}
-	return page.Jobs, nil
+	return jobs, nil
 }
 
 // FailureAnnotations returns the failure messages on a job's check run.

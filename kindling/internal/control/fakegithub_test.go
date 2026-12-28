@@ -932,7 +932,27 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(parts[2], 10, 64)
 		for _, run := range st.MergeGroupRuns {
 			if run.ID == id {
-				out(map[string]any{"jobs": run.Jobs})
+				const pageSize = 100
+				query := r.URL.Query()
+				page := 1
+				if raw := query.Get("page"); raw != "" {
+					var err error
+					page, err = strconv.Atoi(raw)
+					if err != nil || page < 1 {
+						http.Error(w, "invalid page", http.StatusBadRequest)
+						return
+					}
+				}
+				start := len(run.Jobs)
+				if page-1 <= len(run.Jobs)/pageSize {
+					start = (page - 1) * pageSize
+				}
+				end := min(start+pageSize, len(run.Jobs))
+				if end < len(run.Jobs) {
+					query.Set("page", strconv.Itoa(page+1))
+					w.Header().Set("Link", "<https://api.github.com"+r.URL.EscapedPath()+"?"+query.Encode()+`>; rel="next"`)
+				}
+				out(map[string]any{"jobs": run.Jobs[start:end]})
 				return
 			}
 		}

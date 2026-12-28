@@ -413,14 +413,19 @@ func secondInterruption(st *ghState) {
 	st.MergeGroupRuns = append(st.MergeGroupRuns, run)
 }
 
-// The failing group jobs must reach the right role's brief even when the
-// approved head passed its own CI and is behind the default branch.
+// A first-page-only read mistakes the independent failure for an interrupted
+// group. Both jobs must reach the right role's brief even if head CI passed.
 func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 	for _, role := range []string{config.RoleImplementer, config.RoleFixer} {
 		t.Run(role, func(t *testing.T) {
 			f, h := mergeGroupFixFixture(t, role)
 			f.edit(func(st *ghState) {
 				interruptedWithSummary(st, "timed_out", dependentSummary+"  integration:\n    name: Group integration\n")
+				for i := range 100 {
+					st.MergeGroupRuns[0].Jobs = append(st.MergeGroupRuns[0].Jobs, github.Job{
+						ID: int64(100 + i), Name: fmt.Sprintf("Successful matrix job %d", i), Status: "completed", Conclusion: "success",
+					})
+				}
 				st.MergeGroupRuns[0].Jobs = append(st.MergeGroupRuns[0].Jobs,
 					github.Job{ID: 44, Name: "Group integration", Status: "completed", Conclusion: "failure"})
 				st.Behind = 1
@@ -442,7 +447,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 				t.Errorf("last attempt = %+v, want done %s fix", a, role)
 			}
 			brief := h.readBrief(t, 1)
-			for _, want := range []string{"Group integration: failure", "CI: failure", "integration mismatch", "jobs ran in the merge queue", "pull requests queued ahead of it", "(timed_out)", "the checks reached their time limit"} {
+			for _, want := range []string{"Group integration: failure", "CI: failure", "integration mismatch", "jobs ran in the merge queue", "pull requests queued ahead of it", "[Checks](https://github.com/o/r/actions/runs/78/job/42) (timed_out)", "the checks reached their time limit"} {
 				if !strings.Contains(brief, want) {
 					t.Errorf("fix brief lacks %q:\n%s", want, brief)
 				}
