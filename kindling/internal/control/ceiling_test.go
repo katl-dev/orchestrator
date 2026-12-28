@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -132,6 +133,31 @@ func TestCeilingDiagnosisResults(t *testing.T) {
 			assertHeld(t, f)
 			if len(h.specs) != tc.calls || (f.document().Ledger.scopeDiagnosis() != nil) != tc.scope {
 				t.Fatalf("calls %d, ledger %+v", len(h.specs), f.ledger())
+			}
+			if tc.scope {
+				// Check the launched schema for the ceiling field and action choices.
+				var schema struct {
+					Required   []string
+					Properties map[string]struct {
+						Type  string
+						Items struct{ Type string }
+						Enum  []string
+					}
+				}
+				if err := json.Unmarshal(h.specs[0].ResultSchema, &schema); err != nil {
+					t.Fatal(err)
+				}
+				affected, ok := schema.Properties["affected_attempts"]
+				if !ok || affected.Type != "array" || affected.Items.Type != "string" {
+					t.Errorf("affected_attempts property = %+v (present: %t), want an array of strings", affected, ok)
+				}
+				if len(schema.Required) != len(schema.Properties) || !slices.Contains(schema.Required, "affected_attempts") {
+					t.Errorf("required = %q for %d properties, want one entry per property including affected_attempts", schema.Required, len(schema.Properties))
+				}
+				want := []string{"scope", "existing", "task", "design", "maintainer"}
+				if got := schema.Properties["action"].Enum; !slices.Equal(got, want) {
+					t.Errorf("action enum = %q, want %q", got, want)
+				}
 			}
 		})
 	}

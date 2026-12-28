@@ -100,7 +100,8 @@ func validationProblems(err error) []string {
 	return problems
 }
 
-// addRequiredProperty extends a shared template for a Kindling launch.
+// addRequiredProperty adds one required top-level property to a role's result
+// schema for a particular Kindling launch.
 func addRequiredProperty(schema json.RawMessage, name string, property json.RawMessage) (json.RawMessage, error) {
 	var object, properties map[string]json.RawMessage
 	var required []string
