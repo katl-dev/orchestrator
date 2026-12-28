@@ -33,6 +33,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
+	"github.com/katl-dev/orchestrator/review"
 )
 
 const (
@@ -58,6 +59,8 @@ type mergeAPI struct {
 	causeTitle, causeBody       string
 	causeCreates, blockerWrites int
 	causeClosed                 bool
+	loseCauseResponse           bool
+	causeLookups                int
 
 	loseCommentOn int
 	hiddenComment int
@@ -114,6 +117,16 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/graphql":
 		g.graph(w, raw)
 	case "/repos/o/r/issues":
+		if r.Method == http.MethodGet && r.URL.Query().Get("state") == "all" &&
+			r.URL.Query().Get("creator") == "seter[bot]" && r.URL.Query().Get("since") != "" {
+			g.causeLookups++
+			var found []map[string]any
+			if g.causeCreates > 0 {
+				found = append(found, map[string]any{"number": 81, "body": g.causeBody, "state": "open", "user": map[string]int{"id": 42}})
+			}
+			g.reply(w, found)
+			return
+		}
 		var draft struct {
 			Title, Body string
 			Labels      []string
@@ -124,6 +137,11 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.causeCreates++
 		g.causeTitle, g.causeBody = draft.Title, draft.Body
+		if g.loseCauseResponse {
+			g.loseCauseResponse = false
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		g.reply(w, map[string]int{"number": 81})
 	case "/repos/o/r/issues/81":
 		if r.Method != http.MethodGet {
@@ -296,6 +314,10 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 	case strings.HasPrefix(in.Query, "query BranchPRs"):
 		pr["labels"] = g.graphLabels(prNum)
 		repo["pullRequests"] = map[string]any{"nodes": []any{pr}}
+	case strings.HasPrefix(in.Query, "query PR("):
+		if in.Variables.Number == prNum {
+			repo["pullRequest"] = pr
+		}
 	case strings.HasPrefix(in.Query, "query IssueComments"):
 		number := in.Variables.Number
 		if number == issue || number == 81 {
@@ -519,6 +541,130 @@ func TestControllersShareMergeState(t *testing.T) {
 			assertNoAttempts(t, store)
 		})
 	}
+}
+
+// Rejects losing the filing step at WorkItem closure or creating the issue
+// a second time after GitHub accepted the POST and lost its response.
+func TestMergedReviewFollowupRecoversCreateAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	store := integrationStore(t)
+	client, api := fakeClient(t)
+	key := controlplane.IssueKey(issue)
+	cache := github.NewCache(client, nil, nil)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	admitter := admission.New(cache, client, heads.New(store, client), nil)
+	holds, err := decisions.New(store, decisions.NewAppGitHub(client, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finder := settleReviewAttempt(t, store, "reviewer", "", `{"summary":"One follow-up.","open_decision":null,"findings":[{
+		"question":"defect","at":{"path":"parser.go","line":8},"origin":"main","trigger":"ordinary",
+		"consequence":"wrong_result","effect":"Empty input is rejected.","on_main":"The parser rejects it.",
+		"elsewhere":[],"evidence":"The parser returns an error on empty input.","edit":null,
+		"title":"Accept empty input","done_when":"The parser accepts empty input.","carries":null
+	}]}`)
+	check := settleReviewAttempt(t, store, "checker", finder.ID, `{"checks":[{
+		"finding":"1","holds":"yes","reason":"The parser rejects it.","origin":"main","trigger":"ordinary",
+		"consequence":"wrong_result","confirmed":[],"duplicate":null,"group":null
+	}]}`)
+	if err := workitem.RecordReview(ctx, store, issue, workitem.Review{
+		Generation: finder.Generation, PR: prNum, Head: headA, Reviewer: finder.ID,
+		Checker: check.ID, Verdict: review.Approve, Dispositions: []review.Disposition{review.FollowUp},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	api.merged, api.loseCauseResponse = true, true
+	items, err := workitem.NewController(store, leases, nil, client, cache, admitter, holds, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopItems := runController(t, items)
+	waitFor(t, "closed WorkItem", func() bool {
+		row, err := store.Get(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item struct {
+			ClosedObserved bool `json:"closed_observed"`
+		}
+		if err := json.Unmarshal(row.Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		return row.Phase == string(workitem.Done) && item.ClosedObserved
+	})
+	stopItems()
+
+	startReviews := func(now time.Time) func() {
+		filer, err := filing.New(store, client, cache, admitter, holds, filing.Config{Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		controller, err := workitem.NewReviewController(store, leases, nil, client, cache, admitter, filer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runController(t, controller)
+	}
+	step := fmt.Sprintf("followups:%d", prNum)
+	draftKey := fmt.Sprintf("review-%d-finding-1", finder.Generation)
+	now := time.Now()
+	stopReviews := startReviews(now)
+	waitFor(t, "uncertain issue create", func() bool {
+		row, err := store.Get(ctx, controlplane.Key{Kind: controlplane.Filing, ID: strconv.Itoa(prNum)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.Revision == 0 {
+			return false
+		}
+		var filingRow struct {
+			Drafts map[string]struct{ Create github.KeyedCreate }
+		}
+		if err := json.Unmarshal(row.Data, &filingRow); err != nil {
+			t.Fatal(err)
+		}
+		return filingRow.Drafts[draftKey].Create.Unknown
+	})
+	stopReviews()
+	if recorded, err := store.StepRecorded(ctx, key, step); err != nil || recorded {
+		t.Fatalf("uncertain create completed the filing step: %t (error %v)", recorded, err)
+	}
+	stopReviews = startReviews(now.Add(time.Hour))
+	waitFor(t, "recovered filing", func() bool {
+		recorded, err := store.StepRecorded(ctx, key, step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recorded
+	})
+	stopReviews()
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	marker, ok := issues.MarkerKey(api.causeBody, issues.ToolPrefix, filing.OriginKind)
+	if api.causeCreates != 1 || api.causeLookups != 1 ||
+		!strings.Contains(api.causeBody, fmt.Sprintf("Filed from #%d.", prNum)) ||
+		!ok || marker != fmt.Sprintf("%d/%s", prNum, draftKey) {
+		t.Fatalf("creates = %d, lookups = %d, body = %q", api.causeCreates, api.causeLookups, api.causeBody)
+	}
+}
+
+func settleReviewAttempt(t *testing.T, store *controlplane.Store, role, finderID, body string) controlplane.AttemptRecord {
+	t.Helper()
+	ctx := t.Context()
+	a, err := store.GrantAttempt(ctx, controlplane.Grant{
+		Runner: "worker", WorkItem: controlplane.IssueKey(issue).ID, Role: role, StartHead: headA,
+		BriefPR: prNum, BriefPRHead: headA, ReviewAttempt: finderID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.EndAttempt(ctx, a.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: json.RawMessage(body)}); err != nil {
+		t.Fatal(err)
+	}
+	if settled, err := store.SettleApplied(ctx, a.ID); err != nil || !settled {
+		t.Fatalf("settle %s = %t (error %v)", role, settled, err)
+	}
+	return a
 }
 
 // Rejects reusing a released hold's cause when the settings still need correction.
