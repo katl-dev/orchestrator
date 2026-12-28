@@ -140,6 +140,18 @@ func TestRequirementReplay(t *testing.T) {
 	briefHas(t, brief, []string{replacementClause, "Both requirements must hold", "Original scope"}, nil)
 	f.replanStep(actReview)
 	briefHas(t, h.specs[3].Brief, []string{replacementClause, "Both requirements must hold", "Original scope"}, nil)
+	// A deferral or reopen can reset the attempt window while leaving the
+	// recorded decision and its delivery in force.
+	f.seed(func(d *issueDocument) {
+		d.completeAttempt(7, kindlingRow(outcomeDeferred, withStarted(time.Now())))
+	})
+	requireNext(t, f, actMerge)
+	f.seed(func(d *issueDocument) {
+		met := kindlingRow(outcomeMet, withStarted(time.Now()))
+		met.Met = &MetEvidence{Closed: true}
+		d.completeAttempt(7, met)
+	})
+	requireNext(t, f, actMerge)
 }
 
 func TestRequirementBoundsAndRoutes(t *testing.T) {
@@ -311,6 +323,9 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 				if l.last().Reversal != nil || len(l.requirementDecisions()) != 1 {
 					t.Fatal("no admitted direction during the hold")
 				}
+				// Releasing a hold without new direction preserves the checked
+				// delivery, even though it starts a new attempt allowance.
+				requireNext(t, f, actMerge)
 				return
 			}
 			if l.last().Reversal == nil || len(l.requirementDecisions()) != 0 || f.next().kind != actImplement {

@@ -417,11 +417,11 @@ func resumeRequirement(o observed, limits config.Limits) (action, bool) {
 	if stop != nil && authored(*stop, config.RolePlanner) {
 		role = config.RolePlanner
 	}
-	if saved == nil {
-		a := o.ledger.lastAuthor(role)
-		if a != nil && a.Started.After(since) && a.Outcome == outcomeDone {
-			return action{}, false
-		}
+	// A delivery satisfies this direction across releases and deferrals.
+	if saved == nil && slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
+		return a.Outcome == outcomeDone && a.Started.After(since) && authored(a, role)
+	}) {
+		return action{}, false
 	}
 	if len(o.blockedBy) > 0 {
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}, true
