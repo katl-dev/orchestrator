@@ -475,6 +475,69 @@ func TestLongEditEvidence(t *testing.T) {
 	}
 }
 
+// Reject equal shares for evidence that fits in total, equal shares among
+// a candidate's sites, and charging for the full path list before the sites.
+func TestHeadKeepsWholeEvidenceWithinSharedBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		widePaths int
+	}{
+		{"all paths fit", 4},
+		{"paths exceed budget", 120},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var paths []string
+			var patch strings.Builder
+			var wideSites, smallSites []Site
+			for i := range tc.widePaths {
+				path := fmt.Sprintf("wide-%03d.go", i)
+				if i >= 4 {
+					path = fmt.Sprintf("wide-%03d-%s.go", i, strings.Repeat("p", 600))
+				}
+				prefix := "call "
+				if i == 0 {
+					prefix += strings.Repeat("x", 18000) + " "
+				}
+				before, after := prefix+"before", prefix+"after"
+				paths = append(paths, path)
+				patch.WriteString(filePatch(path, fmt.Sprintf("@@ -1 +1 @@\n-%s\n+%s\n", before, after)))
+				if i < maxSites {
+					wideSites = append(wideSites, Site{Path: path, OldLine: 1, NewLine: 1, Before: before, After: after})
+				}
+			}
+			for i := range 4 {
+				path := fmt.Sprintf("small-%d.go", i)
+				paths = append(paths, path)
+				patch.WriteString(filePatch(path, "@@ -1 +1 @@\n-call old\n+call new\n"))
+				smallSites = append(smallSites, Site{Path: path, OldLine: 1, NewLine: 1, Before: "call old", After: "call new"})
+			}
+			got := measure(t, paths, patch.String())
+			if len(got.Candidates) != 2 || got.OmittedCandidates != 0 {
+				t.Fatalf("got %d candidates and %d omissions, want both candidates", len(got.Candidates), got.OmittedCandidates)
+			}
+			wide, small := got.Candidates[0], got.Candidates[1]
+			if wide.Edit != (Edit{"before", "after"}) || !slices.Equal(wide.Sites, wideSites) {
+				t.Fatal("wide candidate lost edit or site text")
+			}
+			if small.Edit != (Edit{"old", "new"}) || !slices.Equal(small.Sites, smallSites) {
+				t.Fatal("small candidate lost edit or site text")
+			}
+			for _, c := range got.Candidates {
+				if c.OmittedBeforeBytes != 0 || c.OmittedAfterBytes != 0 || c.OmittedSites != c.FileCount-len(c.Sites) {
+					t.Fatalf("candidate %d has unexpected omissions", c.Number)
+				}
+			}
+			if (wide.OmittedPaths > 0) != (tc.widePaths > 4) || len(wide.Paths)+wide.OmittedPaths != tc.widePaths {
+				t.Fatalf("retained %d paths, omitted %d of %d", len(wide.Paths), wide.OmittedPaths, tc.widePaths)
+			}
+			encoded, err := json.Marshal(got.Candidates)
+			if err != nil || len(encoded) > evidenceBytes {
+				t.Fatalf("encoded evidence is %d bytes, error %v", len(encoded), err)
+			}
+		})
+	}
+}
+
 // Reject bounding sites alone or dropping higher-priority sites to retain
 // a large path list. The paths that fit must be a lexical prefix.
 func TestWideEditEvidence(t *testing.T) {

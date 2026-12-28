@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -89,20 +90,42 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	preamble := clipSpreadContext(b.String())
 	b.Reset()
 	b.WriteString(preamble)
-	allowance := (spread.MaxEvidenceBytes - b.Len()) / len(o.spreadHead.Candidates)
-	for _, c := range o.spreadHead.Candidates {
+	candidates := o.spreadHead.Candidates
+	remaining := spread.MaxEvidenceBytes - b.Len()
+	// Keep room to identify each ranked match even if its excerpt is short.
+	const minimumMatchBytes = 80
+	type candidateSpace struct {
+		numbers []int
+		needed  int
+	}
+	spaces := make([]candidateSpace, len(candidates))
+	spare := remaining
+	for i, c := range candidates {
 		query := issues.Text{Title: "Repeated edit " + c.Edit.Before + " " + c.Edit.After, Body: strings.Join(c.Paths, " ")}
 		if c.Kind == spread.AuthorDecision {
 			query.Title = c.Decision
 		}
 		numbers := spreadMatches(scorer, corpus, query, nil)
+		var whole strings.Builder
+		writeSpreadCandidate(&whole, c, math.MaxInt)
+		needed := whole.Len() + minimumMatchBytes*len(numbers)
+		spaces[i] = candidateSpace{numbers: numbers, needed: needed}
+		spare -= needed
+	}
+	// Deliberate duplication: spread.wholeHeadAllowances uses the same
+	// whole-first allocation for JSON. Share the allocation if another
+	// evidence format needs it. Here the charges reserve issue match labels.
+	equalAllowance := remaining / len(candidates)
+	for i, c := range candidates {
+		space := spaces[i]
+		allowance := equalAllowance
+		if spare >= 0 {
+			allowance = space.needed + spare/len(candidates)
+		}
 		start := b.Len()
-		// Keep room to identify each ranked match, even when the excerpts
-		// have to be very short.
-		const minimumMatchBytes = 80
-		candidateBudget := allowance - minimumMatchBytes*len(numbers)
+		candidateBudget := allowance - minimumMatchBytes*len(space.numbers)
 		e := writeSpreadCandidate(&b, c, candidateBudget)
-		writeSpreadMatches(&b, corpus, numbers, &e, allowance-(b.Len()-start))
+		writeSpreadMatches(&b, corpus, space.numbers, &e, allowance-(b.Len()-start))
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
