@@ -53,20 +53,53 @@ func (s *Kindling) classifyMergeGroup(ctx context.Context, runs []github.MergeGr
 	return group, nil
 }
 
+// workflowJob names every key a summary job may have, including keys no code
+// reads. Any other key lands in Other and makes the job's failure real, so
+// adding a field here permits its key.
 type workflowJob struct {
-	Name  yaml.Node
-	Needs yaml.Node
-	Uses  yaml.Node
-	Steps []struct {
-		Uses yaml.Node
+	Name           yaml.Node
+	If             yaml.Node
+	Needs          yaml.Node
+	RunsOn         yaml.Node `yaml:"runs-on"`
+	TimeoutMinutes yaml.Node `yaml:"timeout-minutes"`
+	Permissions    yaml.Node
+	Steps          yaml.Node
+	Other          map[string]yaml.Node `yaml:",inline"`
+}
+
+const (
+	needsSummaryEnv = `${{ toJSON(needs) }}`
+	needsSummaryRun = `jq -e 'all(.[]; .result == "success")' <<<"$NEEDS"`
+)
+
+func (j workflowJob) reportsNeedsOnly() bool {
+	if len(j.Other) != 0 {
+		return false
 	}
+	var steps []struct {
+		ID             yaml.Node
+		Name           yaml.Node
+		TimeoutMinutes yaml.Node `yaml:"timeout-minutes"`
+		Env            map[string]string
+		Run            string
+		Other          map[string]yaml.Node `yaml:",inline"`
+	}
+	if err := j.Steps.Decode(&steps); err != nil || len(steps) != 1 {
+		return false
+	}
+	step := steps[0]
+	// This command fails when a need did not succeed and reads only need
+	// results. A need that failed is also in failed and is judged separately.
+	return len(step.Other) == 0 && len(step.Env) == 1 && step.Env["NEEDS"] == needsSummaryEnv &&
+		strings.TrimSpace(step.Run) == needsSummaryRun
 }
 
 func dependentFailures(content string, jobs, failed, interrupted []github.Job) bool {
 	var workflow struct {
-		Jobs map[string]workflowJob
+		Defaults yaml.Node
+		Jobs     map[string]workflowJob
 	}
-	if err := yaml.Unmarshal([]byte(content), &workflow); err != nil {
+	if err := yaml.Unmarshal([]byte(content), &workflow); err != nil || workflow.Defaults.Kind != 0 {
 		return false
 	}
 	ids, workflowNames := map[string]string{}, map[string]int{}
@@ -98,14 +131,8 @@ func dependentFailures(content string, jobs, failed, interrupted []github.Job) b
 	}
 	for _, failure := range failed {
 		id := jobID(failure.Name)
-		job := workflow.Jobs[id]
-		if id == "" || job.Uses.Kind != 0 {
+		if id == "" || !workflow.Jobs[id].reportsNeedsOnly() {
 			return false
-		}
-		for _, step := range job.Steps {
-			if step.Uses.Kind != 0 {
-				return false
-			}
 		}
 		if !needsInterruption(workflow.Jobs, id, interruptedIDs, map[string]bool{}) {
 			return false

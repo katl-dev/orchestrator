@@ -753,10 +753,11 @@ kindling handles the jobs as follows.
 
 - A cancelled or timed-out job counts as an interruption. A failed job
   counts as dependent when its workflow at the tested commit shows that
-  its `needs` lead to an interrupted job in the same run, and it uses
-  neither a reusable workflow nor a `uses` step. Kindling matches jobs
-  by a unique literal name, or by job ID when the workflow omits the name.
-  If it cannot establish the dependency, the failure counts as real.
+  its `needs` lead to an interrupted job in the same run and its only step
+  is the summary step from this repository's `CI` job, which checks that
+  every need succeeded. Kindling matches jobs by a unique literal name,
+  or by job ID when the workflow omits the name. Any other failed job
+  counts as real.
 - When the group has interruptions and no real failure, kindling files
   or finds an issue for the cause. It records the queue entry and adds
   the unchanged head again when it qualifies. After a second interruption
