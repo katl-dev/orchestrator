@@ -3,8 +3,6 @@ package review
 import (
 	"maps"
 	"slices"
-	"strings"
-	"unicode"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/review/pathclass"
@@ -31,10 +29,7 @@ func SubstantiveChangedPaths(git func(...string) ([]byte, error), from, to strin
 			if path == "" || paths[path] || classify(path) != pathclass.Code {
 				continue
 			}
-			text := strings.TrimLeftFunc(line[1:], unicode.IsSpace)
-			if text != "" && !slices.ContainsFunc(comments, func(prefix string) bool {
-				return strings.HasPrefix(text, prefix)
-			}) {
+			if gitdiff.Substantive(line[1:], comments) {
 				paths[path] = true
 			}
 		}
