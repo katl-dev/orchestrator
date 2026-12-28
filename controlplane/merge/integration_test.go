@@ -883,7 +883,11 @@ func (f *removalFixture) equipJudging() {
 	f.t.Helper()
 	profile := agent.Profile{Harness: "fixture", Model: "judge", Effort: "low"}
 	pacing, err := budget.New(f.store, &agent.Config{
-		Roles: map[string][]agent.Profile{"journey-judge": {profile}, logread.Role: {profile}},
+		Roles: map[string][]agent.Profile{
+			"journey-judge": {profile},
+			logread.Role:    {profile},
+			"resolver":      {{Harness: "fixture", Model: "resolve", Effort: "low"}},
+		},
 	}, nil, budget.Config{})
 	if err != nil {
 		f.t.Fatal(err)
@@ -1234,6 +1238,10 @@ func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 			if reason == "merge_conflict" {
 				if grant.Kind() != controlplane.KindRebase {
 					t.Fatalf("replayed grant kind = %q, want %q", grant.Kind(), controlplane.KindRebase)
+				}
+				rebase, ok := grant.Inputs.(controlplane.RebaseInputs)
+				if !ok || len(rebase.Turns) != 1 || rebase.Turns[0].Role != "resolver" || rebase.Turns[0].Profile != "fixture/resolve/low" {
+					t.Fatalf("replayed rebase inputs = %+v, want one resolver on fixture/resolve/low", grant.Inputs)
 				}
 			} else if grant.Role != "journey-judge" {
 				t.Fatalf("replayed grant role = %q, want journey-judge", grant.Role)

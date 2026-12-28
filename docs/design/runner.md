@@ -462,8 +462,9 @@ Slots belong to steps, and leases belong to jobs. A lease lasts from its grant t
 | | Handover turn after a limit stops the turn ([delivery.md](delivery.md#handing-over)) | Model | `agent` |
 | | Keep the work on the attempt ref, commit and push, evidence and report | Runner | None |
 | Rebase ([delivery.md](delivery.md#rebases)) | Rebase | Runner | None |
-| | Check | Runner | `build` |
+| | Prepare the resolver: worktree and base environment | Runner | `build` |
 | | Resolver or fixer turn | Model | `agent` |
+| | Check | Runner | `build` |
 | [Change spread](delivery.md#how-far-a-change-spreads) | Read a head diff or a window of the default branch from the mirror | Runner | None |
 | Review, re-check | Shared worktree for the head or window end | Runner | None |
 | | Review turn | Model | `agent` |

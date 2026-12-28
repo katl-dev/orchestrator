@@ -12,7 +12,7 @@ import (
 // Each kind owns its preparation step's outcome and its slot requirements.
 // finish returns false when the common preparation error path must run.
 type leaseKind struct {
-	prepare            func(*Runner, context.Context, *apiv1.Lease, string) prepareOutcome
+	prepare            func(*Runner, context.Context, *apiv1.Lease, *attempt) prepareOutcome
 	finish             func(*Runner, *attempt, prepareOutcome) (bool, error)
 	prepareSlots       func(*attempt) map[string]int32
 	reservesModelSlots bool
@@ -73,21 +73,30 @@ func init() {
 				if !ok {
 					return false, nil
 				}
-				if step.result != nil {
+				if outcome.err != nil {
+					return false, nil
+				}
+				switch {
+				case step.conflict != nil:
+					a.rebaseConflict, a.rebaseHandover = step.conflict, step.result
+					return true, nil
+				case step.prepared != nil:
+					a.prepared = step.prepared
+					return true, nil
+				case step.result != nil:
 					result := &apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Rebase: step.result}
 					if step.result.GetStatus() == "pushed" {
 						return true, r.finishPassingPush(a, step.result.GetCommit(), step.env.ID, result)
 					}
 					return true, r.endAttempt(a, result)
-				}
-				if step.tip != "" {
-					a.rebased = step.tip
+				case step.tip != "":
+					a.rebased, a.firstConflict = step.tip, step.firstConflict
 					return true, nil
 				}
 				return false, nil
 			},
 			prepareSlots: func(a *attempt) map[string]int32 {
-				if a.rebased == "" {
+				if a.rebased == "" && a.rebaseConflict == nil {
 					return nil
 				}
 				return buildPrepareSlots(a)

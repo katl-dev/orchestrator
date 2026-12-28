@@ -183,7 +183,7 @@ func (r *Runner) workflowSalvage(ctx context.Context, a *attempt) (string, error
 	if err != nil {
 		return "", err
 	}
-	listing, err := r.scanCandidate(ctx, a, commit)
+	listing, err := r.scanCandidate(ctx, a, a.lease.GetStartHead(), commit)
 	if err != nil {
 		return "", err
 	}

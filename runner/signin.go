@@ -102,7 +102,7 @@ func (r *Runner) restoreSignIn(a *attempt, profile agent.Profile, harness agent.
 		if _, ok := harness.(agent.SignInReader); !ok {
 			return
 		}
-		p, err := r.prepareRole(a.lease)
+		p, err := r.prepareRole(a.turnLease())
 		if err == nil {
 			p.launchDir, err = os.MkdirTemp(r.layout.root, ".signin-launch-")
 		}
@@ -277,8 +277,9 @@ func (r *Runner) screenResult(a *attempt, result *apiv1.AttemptResult) (*apiv1.A
 	}
 	clean := proto.CloneOf(result)
 	clean.Outcome, clean.Body = string(measures.OutcomeFailed), nil
-	clean.Need, clean.Verdict, clean.EnvironmentError, clean.Gate = "", "", "", nil
-	clean.Session = ""
+	clean.Need, clean.Verdict, clean.EnvironmentError, clean.Session = "", "", "", ""
+	// The API only accepts mechanical payloads on a done outcome.
+	clean.Gate, clean.Rebase = nil, nil
 	return clean, false
 }
 
@@ -321,28 +322,28 @@ func appendSignInMatches(listing *strings.Builder, location string, matches []ma
 	}
 }
 
-func (r *Runner) scanCandidate(ctx context.Context, a *attempt, candidate string) (string, error) {
+func (r *Runner) scanCandidate(ctx context.Context, a *attempt, base, candidate string) (string, error) {
 	r.mu.Lock()
 	patterns, err := a.signIn.patterns()
 	r.mu.Unlock()
 	if err != nil {
 		return "", err
 	}
-	return r.scanCandidateObjects(ctx, a, candidate, patterns, func(path string, matches []match) {
+	return r.scanCandidateObjects(ctx, base, candidate, patterns, func(path string, matches []match) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.recordSignInMatches(a, credentialPush, path, matches)
 	})
 }
 
-func (r *Runner) scanCandidateObjects(ctx context.Context, a *attempt, candidate string, patterns []signInPattern, recordMatches func(string, []match)) (string, error) {
+func (r *Runner) scanCandidateObjects(ctx context.Context, base, candidate string, patterns []signInPattern, recordMatches func(string, []match)) (string, error) {
 	if len(patterns) == 0 {
 		return "", nil
 	}
 
 	git := []string{"--git-dir", r.layout.mirror()}
 	diff, err := runGit(ctx, append(slices.Clone(git), "diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-commit-id",
-		"--diff-filter=AMT", a.lease.GetStartHead(), candidate, "--")...)
+		"--diff-filter=AMT", base, candidate, "--")...)
 	if err != nil {
 		return "", errors.New("could not list candidate changes")
 	}

@@ -516,6 +516,7 @@ func fixtureAgents(primaryOff bool) *agent.Config {
 			triager:      {{Harness: "fixture", Model: "plan", Effort: "high"}},
 			debugger:     {{Harness: "fixture", Model: "debug", Effort: "high"}},
 			logread.Role: {{Harness: "fixture", Model: "plan", Effort: "low"}},
+			resolver:     {{Harness: "fixture", Model: "plan", Effort: "low"}},
 			journeyJudge: {{Harness: "fixture", Model: "plan", Effort: "low"}},
 		},
 		Pools: map[string]agent.Pool{

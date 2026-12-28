@@ -17,7 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/target"
 )
 
-func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease, _ string) prepareOutcome {
+func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease, _ *attempt) prepareOutcome {
 	if err := validateCommandIdentity(lease.GetAttemptId(), lease.GetWorkItem()); err != nil {
 		return prepareOutcome{err: err}
 	}

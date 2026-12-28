@@ -148,7 +148,7 @@ func checkoutHeadLine(dir string) func(string, int) (string, bool) {
 
 func (r *Runner) repairOrFailRead(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
 	if a.prepared != nil && a.delivery == nil && (session != nil || freshReadRepair(a.prepared.role.Role)) {
-		return r.prepareReadRepair(a, result, session, usage, invalid)
+		return r.scheduleReadRepair(a, result, session, usage, invalid)
 	}
 	return r.refuseResult(a, result, invalid)
 }
@@ -158,14 +158,15 @@ func freshReadRepair(role string) bool {
 	return role == "triager" || role == "diagnoser"
 }
 
-// prepareReadRepair schedules the only repair turn using the delivery scheduler.
-func (r *Runner) prepareReadRepair(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
-	p := a.prepared
-	brief, resume := invalid.RepairBrief(), session
-	if freshReadRepair(p.role.Role) || !p.harness.Capabilities().Resume {
-		brief, resume = p.brief+"\n\n"+brief, nil
+func (r *Runner) prepareReadRepair(p *prepared, repair string, session *agent.Session) error {
+	if session == nil || freshReadRepair(p.role.Role) || !p.harness.Capabilities().Resume {
+		return r.prepareLaunch(p, p.brief+"\n\n"+repair, nil)
 	}
-	if err := r.prepareLaunch(p, brief, resume); err != nil {
+	return r.prepareLaunch(p, repair, session)
+}
+
+func (r *Runner) scheduleReadRepair(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport, invalid *roles.Invalid) error {
+	if err := r.prepareReadRepair(a.prepared, invalid.RepairBrief(), session); err != nil {
 		slog.Warn("prepare read-only repair turn", "attempt", a.lease.GetAttemptId(), "error", err)
 		return r.endWithCause(a, deliveryResult(result, measures.OutcomeFailed, ""), apitransport.CauseExecution)
 	}

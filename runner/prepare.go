@@ -25,10 +25,12 @@ import (
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
+	"google.golang.org/protobuf/proto"
 )
 
 // prepared holds what an attempt's unit is started from.
 type prepared struct {
+	rebaseTurn     *rebaseTurn
 	profile        agent.Profile
 	harness        agent.Harness
 	harnessName    string
@@ -63,13 +65,13 @@ type prepareOutcome struct {
 func (r *Runner) prepare(ctx context.Context, a *attempt) {
 	step, cancel := context.WithCancel(ctx)
 	a.cancelPrepare = cancel
-	slots, lease, rebased := a.prepareSlots(), a.lease, a.rebased
+	slots, lease := a.prepareSlots(), proto.CloneOf(a.lease)
 	for slot, count := range slots {
 		r.held[slot] += int(count)
 	}
 	r.running.Go(func() {
 		defer cancel()
-		outcome := r.prepareAttempt(step, lease, rebased)
+		outcome := r.prepareAttempt(step, lease, a)
 
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -132,10 +134,30 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 		if err := os.MkdirAll(filepath.Dir(files.log), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(files.log, []byte(log), 0o600); err != nil {
+		flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		if a.rebaseTurn != nil {
+			flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+		}
+		f, err := os.OpenFile(files.log, flags, 0o600)
+		if err != nil {
 			return err
 		}
-		a.logTotal = int64(len(log))
+		if a.rebaseTurn != nil {
+			// Discard any diagnostic left after the durable end of the last
+			// turn by an interrupted preparation failure.
+			if err := f.Truncate(a.logTotal); err != nil {
+				_ = f.Close()
+				return err
+			}
+		}
+		_, err = f.WriteString(log)
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+		a.logTotal, err = fileSize(files.log)
+		if err != nil {
+			return err
+		}
 	}
 	if !isEnv {
 		if outcome.cause != "" {
@@ -163,13 +185,13 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 }
 
 // prepareAttempt runs a preparation step outside mu.
-func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased string) prepareOutcome {
+func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, a *attempt) prepareOutcome {
 	kind, ok := kindOf(lease)
 	if !ok {
 		return prepareOutcome{err: fmt.Errorf("unknown lease kind %q", lease.GetKind())}
 	}
 	if kind.mirrorOnly {
-		return kind.prepare(r, ctx, lease, rebased)
+		return kind.prepare(r, ctx, lease, a)
 	}
 	// Finish any in-place release before a reopened item can write, including
 	// a log from a failed role lookup. The remover serializes with the drain.
@@ -182,7 +204,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 			r.layout.pruneReleasedWorktrees(ctx)
 		}
 	}
-	return kind.prepare(r, ctx, lease, rebased)
+	return kind.prepare(r, ctx, lease, a)
 }
 
 func validateEnvironmentPaths(lease *apiv1.Lease) error {
@@ -194,7 +216,7 @@ func validateEnvironmentPaths(lease *apiv1.Lease) error {
 	return nil
 }
 
-func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ string) prepareOutcome {
+func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ *attempt) prepareOutcome {
 	p, err := r.prepareRole(lease)
 	if err != nil {
 		return prepareOutcome{err: err}
@@ -206,9 +228,7 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 		return prepareOutcome{err: err}
 	}
 	p.brief = lease.GetBrief()
-	// A scratch folder left by an interrupted start holds nothing the next
-	// unit may see. Release it here so an in-place fallback runs outside mu.
-	if err := r.layout.remove(r.layout.scratchDir(lease.GetWorkItem(), lease.GetAttemptId())); err != nil {
+	if err := r.clearTurnScratch(lease); err != nil {
 		return prepareOutcome{err: err}
 	}
 	if p.role.Access == agent.Write {
@@ -317,15 +337,28 @@ func (r *Runner) prepareRoleLease(ctx context.Context, lease *apiv1.Lease, _ str
 			return prepareOutcome{err: err, cause: apitransport.CauseExecution}
 		}
 	}
+	if err := r.prepareHarnessClosure(ctx, p, timeout); err != nil {
+		return prepareOutcome{err: err}
+	}
+	return prepareOutcome{step: p}
+}
+
+// A scratch folder left by an interrupted start holds nothing the next
+// unit may see. Release it during prepare so an in-place fallback runs outside mu.
+func (r *Runner) clearTurnScratch(lease *apiv1.Lease) error {
+	return r.layout.remove(r.layout.scratchDir(lease.GetWorkItem(), lease.GetAttemptId()))
+}
+
+func (r *Runner) prepareHarnessClosure(ctx context.Context, p *prepared, timeout time.Duration) error {
 	// The harness comes from the runner's own closure, never from the commit's.
 	if root := sandbox.StoreRoot(p.launch.Argv[0]); root != "" {
 		inspect, cancelInspect := context.WithTimeout(ctx, timeout)
 		defer cancelInspect()
-		if p.harnessClosure, err = r.closure(inspect, nil, root); err != nil {
-			return prepareOutcome{err: err}
-		}
+		var err error
+		p.harnessClosure, err = r.closure(inspect, nil, root)
+		return err
 	}
-	return prepareOutcome{step: p}
+	return nil
 }
 
 func (d *diskLayout) leaseCheckout(lease *apiv1.Lease) string {

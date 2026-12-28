@@ -463,6 +463,10 @@ func (r *Runner) cleanArtifacts(lease *apiv1.Lease, keep string) error {
 
 func (r *Runner) cleanEndedArtifacts(a *attempt) {
 	lease := a.lease
+	if a.rebaseTurn != nil || a.rebaseConflict != nil {
+		dir := r.layout.rebaseWorktree(lease)
+		r.running.Go(func() { r.layout.cleanup(dir) })
+	}
 	if len(lease.GetJourneyBuild().GetArgs()) > 0 {
 		r.running.Go(func() { r.reportRequestError(a, r.cleanArtifacts(lease, "")) })
 	}

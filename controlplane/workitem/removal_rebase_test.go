@@ -2,11 +2,13 @@ package workitem
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/measures"
 )
@@ -28,8 +30,14 @@ func (f *fixture) grantRebase() controlplane.LeaseGrant {
 	rebase, ok := grant.Inputs.(controlplane.RebaseInputs)
 	if !ok || grant.Role != controlplane.RebaseRole || grant.Generation != 1 ||
 		grant.StartHead != removalHead || rebase.Onto != defaultHead ||
-		grant.Brief != "" || grant.Profile != "" {
+		grant.Brief != "" || grant.Profile != "" ||
+		len(rebase.Turns) != 1 || rebase.Turns[0].Role != resolver ||
+		rebase.Turns[0].Profile != "fixture/plan/low" || rebase.Turns[0].Rates["plan-model"].Input != 1 {
 		f.t.Fatalf("rebase lease = %+v", grant)
+	}
+	records, err := f.store.WorkItemAttempts(f.t.Context(), f.key.ID)
+	if err != nil || len(records) != 1 || !slices.Equal(records[0].Charged, []int{issueNumber}) {
+		f.t.Fatalf("rebase charge = %+v (%v)", records, err)
 	}
 	return grant
 }
@@ -227,6 +235,13 @@ func TestRebaseRemovalHandsOverRecordedFailure(t *testing.T) {
 			if tc.result == nil {
 				result.Outcome = measures.OutcomeFailed
 			}
+			if tc.name == "conflict" {
+				f.sync(controlplane.AttemptReport{ID: rebase.ID, Generation: rebase.Generation, Turns: []controlplane.TurnUsage{{
+					Role: resolver, Final: true, Usage: controlplane.UsageSnapshot{
+						Sequence: 1, Usage: map[string]agent.Tokens{"plan-model": {Input: 17}},
+					},
+				}}})
+			}
 			f.reportRemoval(rebase, result)
 			f.phase(ToFix)
 			if removal := f.recordedRemoval(0); removal.Settled != "rebase-handover" {
@@ -303,5 +318,24 @@ func TestRebaseRemovalBriefFitsBudget(t *testing.T) {
 	limit := strings.Index(full, "é") + 1
 	if brief := rebaseBrief(attempt, limit); len(brief) > limit || !utf8.ValidString(brief) || !strings.Contains(brief, defaultHead) {
 		t.Fatalf("brief = %q, limit = %d", brief, limit)
+	}
+}
+
+// A rebase with a resolver is not admitted while that resolver's pool is spent.
+func TestRebaseRemovalWaitsForResolverBudget(t *testing.T) {
+	f := newRemoval(t, "merge_conflict")
+	ctx := t.Context()
+	if err := f.budget.RecordReading(ctx, "primary", f.now, agent.PlanUsage{Limits: []agent.LimitRow{
+		{Window: agent.WindowWeekly, Used: 100, ResetsAt: f.now.Add(time.Hour)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.budget.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.noRebaseOrModelGrant()
+	if removal := f.recordedRemoval(0); removal.RebaseGeneration != 0 {
+		t.Fatalf("recorded rebase intent without an eligible resolver: %+v", removal)
 	}
 }
