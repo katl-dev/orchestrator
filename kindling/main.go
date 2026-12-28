@@ -14,6 +14,8 @@
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 //	kindling reload -config kindling.toml  ask the running kindling to read its configuration file again
+//
+// Without -config, use a non-empty KINDLING_CONFIG or default to kindling.toml.
 package main
 
 import (
@@ -45,29 +47,31 @@ func main() {
 	}
 	cmd := os.Args[1]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	configPath := fs.String("config", "kindling.toml", "configuration file")
+	fs.String("config", "kindling.toml", "configuration file (uses non-empty KINDLING_CONFIG if -config is omitted)")
 	verbose := fs.Bool("v", false, "run: log every observation, not only what kindling does; status: list every issue, not only the running jobs")
 	fs.BoolVar(verbose, "verbose", false, "same as -v")
 	_ = fs.Parse(os.Args[2:])
 
-	var err error
-	switch cmd {
-	case "run":
-		err = run(*configPath, *verbose)
-	case "check":
-		err = check(*configPath)
-	case "mounts":
-		err = mounts(*configPath)
-	case "pin":
-		err = pin(*configPath)
-	case "status":
-		err = status(*configPath, *verbose)
-	case "resync":
-		err = resync(*configPath)
-	case "reload":
-		err = reload(*configPath)
-	default:
-		usage()
+	configPath, err := resolveConfigPath(fs)
+	if err == nil {
+		switch cmd {
+		case "run":
+			err = run(configPath, *verbose)
+		case "check":
+			err = check(configPath)
+		case "mounts":
+			err = mounts(configPath)
+		case "pin":
+			err = pin(configPath)
+		case "status":
+			err = status(configPath, *verbose)
+		case "resync":
+			err = resync(configPath)
+		case "reload":
+			err = reload(configPath)
+		default:
+			usage()
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kindling:", err)
@@ -75,8 +79,29 @@ func main() {
 	}
 }
 
+func resolveConfigPath(fs *flag.FlagSet) (string, error) {
+	configFlag := fs.Lookup("config")
+	var explicit bool
+	fs.Visit(func(f *flag.Flag) {
+		if f == configFlag {
+			explicit = true
+		}
+	})
+	if explicit {
+		return configFlag.Value.String(), nil
+	}
+	if path := os.Getenv("KINDLING_CONFIG"); path != "" {
+		if _, err := os.ReadFile(path); err != nil {
+			return "", fmt.Errorf("KINDLING_CONFIG: %w", err)
+		}
+		return path, nil
+	}
+	return configFlag.DefValue, nil
+}
+
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: kindling run|check|mounts|pin|status|resync|reload [-v] [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "Without -config, use a non-empty KINDLING_CONFIG or default to kindling.toml.")
 	os.Exit(2)
 }
 
