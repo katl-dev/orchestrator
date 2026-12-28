@@ -247,7 +247,11 @@ func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *
 	var schema []json.RawMessage
 	if rec.CeilingDiagnosis != nil {
 		brief += ceilingDiagnosisBrief(o, *rec.CeilingDiagnosis)
-		schema = append(schema, ceilingDiagnoserSchema)
+		ceilingSchema, err := ceilingDiagnoserSchema()
+		if err != nil {
+			return nil, err
+		}
+		schema = append(schema, ceilingSchema)
 	}
 	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files, schema...)
 	if err != nil {

@@ -35,10 +35,15 @@ type ceilingDiagnosis struct {
 	Affected []time.Time `json:"affected,omitempty"`
 }
 
-var ceilingDiagnoserSchema = json.RawMessage(strings.Replace(strings.ReplaceAll(strings.ReplaceAll(string(diagnoserSchema),
-	`"retry", "existing"`, `"scope", "existing"`),
-	`"properties": {`, `"properties": {
-    "affected_attempts": {"type": "array", "items": {"type": "string"}, "description": "Exact attempt timestamps from the brief for an orchestrator fault, otherwise empty."},`), `"required": [`, `"required": ["affected_attempts", `, 1))
+func ceilingDiagnoserSchema() (json.RawMessage, error) {
+	// Narrow the enum before addRequiredProperty compacts the JSON.
+	schema := json.RawMessage(strings.ReplaceAll(string(diagnoserSchema), `"retry", "existing"`, `"scope", "existing"`))
+	extended, err := addRequiredProperty(schema, "affected_attempts", json.RawMessage(`{"type":"array","items":{"type":"string"},"description":"Exact attempt timestamps from the brief for an orchestrator fault, otherwise empty."}`))
+	if err != nil {
+		return nil, fmt.Errorf("ceiling diagnoser schema: %w", err)
+	}
+	return extended, nil
+}
 
 func ceilingDiagnosisBrief(o observed, d ceilingDiagnosis) string {
 	var b strings.Builder
