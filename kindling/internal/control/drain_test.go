@@ -110,6 +110,70 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 	}
 }
 
+// Reject handing out a requeued issue after drain, dropping it after dequeue,
+// or waiting for loop cancellation to stop the dispatcher.
+func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
+	f := newFixture(t)
+	s := f.s
+	s.selected = map[int]bool{}
+	s.listed = map[int]string{7: "first pass"}
+	synctest.Test(t, func(t *testing.T) {
+		s.queue = newQueue(s.before)
+		s.queue.add(7)
+		reads := make(chan string, 2)
+		hold, release := context.WithCancel(t.Context())
+		defer release()
+		transport := drainGitHub{
+			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+			readIssue: func(n string) {
+				reads <- n
+				<-hold.Done()
+			},
+		}
+		gh, err := github.New("o/r", testApp(t), transport, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.gh = gh
+		loop, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			s.reconcileQueue(loop, t.Context())
+			close(done)
+		}()
+
+		synctest.Wait()
+		if got := len(reads); got != 1 {
+			t.Fatalf("%d blocked issue reads, want 1", got)
+		}
+		s.queue.add(7)
+		s.Drain()
+		release()
+		synctest.Wait()
+
+		select {
+		case <-done:
+		default:
+			t.Error("dispatcher stayed blocked after drain")
+		}
+		if loop.Err() != nil {
+			t.Error("the reconcile loop's context was cancelled")
+		}
+		if got := len(reads); got != 1 {
+			t.Errorf("%d issue reads, want 1", got)
+		} else if n := <-reads; n != "7" {
+			t.Errorf("read issue #%s, want #7", n)
+		}
+		if !s.queue.any(func(n int) bool { return n == 7 }, false) {
+			t.Error("requeued issue #7 did not stay pending")
+		}
+		if s.seen[7] != s.listed[7] {
+			t.Error("the first pass did not finish")
+		}
+	})
+}
+
 // Reject both a serial dispatcher and one that starts more than maxPasses
 // observations while the issue reads are blocked.
 func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {

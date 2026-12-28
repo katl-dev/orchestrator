@@ -361,12 +361,13 @@ func SocketPath(stateDir string) string {
 	return filepath.Join(runtime, "kindling", hex.EncodeToString(sum[:])[:12]+".sock")
 }
 
-// Drain stops admission and resync. Admitted jobs can still take slots to
-// finish, and Run returns once they have. Repeating Drain does nothing.
+// Drain stops dequeueing, admission and resync. Admitted jobs can still take
+// slots to finish, and Run returns once they have. Repeating Drain does nothing.
 func (s *Kindling) Drain() {
 	s.drainOnce.Do(func() {
 		s.mu.Lock()
 		s.draining = true
+		s.queue.close()
 		s.grantLocked()
 		jobs := make([]string, 0, len(s.running))
 		for n, j := range s.running {
@@ -503,13 +504,6 @@ func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
 		case permits <- struct{}{}:
 		case <-loop.Done():
 			return
-		}
-		// The drain may close while a pass is finishing, before the
-		// goroutine that cancels loop has run.
-		select {
-		case <-s.drained:
-			return
-		default:
 		}
 		n, ok := s.queue.get(loop)
 		if !ok {

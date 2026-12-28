@@ -24,6 +24,37 @@ func TestQueueKeepsItemsOnCancellation(t *testing.T) {
 	}
 }
 
+// Reject closing the queue without waking a get that is asleep on it.
+func TestQueueCloseWakesBlockedGet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newQueue(func(a, b int) bool { return a < b })
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := make(chan bool, 1)
+		go func() {
+			_, ok := q.get(ctx)
+			result <- ok
+		}()
+
+		synctest.Wait()
+		select {
+		case <-result:
+			t.Fatal("get returned before the queue was closed")
+		default:
+		}
+		q.close()
+		synctest.Wait()
+		select {
+		case ok := <-result:
+			if ok || ctx.Err() != nil {
+				t.Fatalf("get returned %t with context error %v, want false with a live context", ok, ctx.Err())
+			}
+		default:
+			t.Fatal("closing the queue did not wake get")
+		}
+	})
+}
+
 // Reject handing the same issue to two passes, losing another current issue
 // when a pass ends, or leaving a blocked get asleep once the issue is eligible.
 func TestQueueRequeuesAfterCurrentPass(t *testing.T) {

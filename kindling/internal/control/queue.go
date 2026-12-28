@@ -15,6 +15,7 @@ import (
 // go ahead of the others, best first among themselves.
 type queue struct {
 	mu      sync.Mutex
+	closed  bool
 	items   []int
 	current map[int]bool      // dequeued issues until their passes finish
 	since   map[int]time.Time // when each queued issue was added
@@ -107,10 +108,20 @@ func (q *queue) done(n int) {
 	}
 }
 
+// close stops handing out issues and wakes a waiting get. Passes can still
+// finish, and issues can still be queued, preferred and queried with their
+// wait times and preferences intact.
+func (q *queue) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.closed = true
+	q.signalReadyLocked()
+}
+
 func (q *queue) get(ctx context.Context) (int, bool) {
 	for {
 		q.mu.Lock()
-		if ctx.Err() != nil {
+		if q.closed || ctx.Err() != nil {
 			q.mu.Unlock()
 			return 0, false
 		}
