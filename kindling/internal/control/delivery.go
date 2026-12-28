@@ -115,7 +115,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		if pushed || unpublished != "" || res.record.Outcome == outcomeMet {
 			return
 		}
-		keepCtx := context.WithoutCancel(ctx)
+		// Give large snapshots time to finish even after the attempt is cancelled.
+		keepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
 		var err error
 		if startingTree == "" {
 			err = s.ws.keep(keepCtx, d.work, n)

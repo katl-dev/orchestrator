@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
@@ -40,6 +42,122 @@ func stoppedResult() string {
 		Kind: needPrerequisite, Summary: "A dependency must land",
 		What: "The upstream API is missing", Why: "It belongs to another change",
 	}})
+}
+
+// stallKeptUpdate makes a selected kept-ref write or delete hold its lock
+// until SIGTERM or until the fake gives up on its own after 30 seconds.
+func (f *fixture) stallKeptUpdate(mode string) string {
+	t := f.t
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "stall-update-ref")
+	const script = `#!/bin/sh
+stall_update_ref() {
+	while [ "$#" -gt 0 ] && [ "$1" != update-ref ]; do
+		shift
+	done
+	[ "$#" -gt 0 ] || return
+	shift
+	mode=write
+	if [ "$1" = -d ]; then
+		mode=delete
+		shift
+	fi
+	[ "$mode" = "$KINDLING_TEST_REF_MODE" ] && [ "$1" = "$KINDLING_TEST_REF" ] || return
+	lock=$KINDLING_TEST_REF_LOCK
+	mkdir -p "${lock%/*}" || exit 1
+	trap 'rm -f "$lock"; exit 1' TERM
+	: > "$lock" || exit 1
+	printf 'stalled\n' > "$KINDLING_TEST_REF_STALL" || exit 1
+	sleep 30 &
+	wait "$!"
+	rm -f "$lock"
+	exit 1
+}
+if [ -f "$KINDLING_TEST_REF_STALL" ]; then
+	stall_update_ref "$@"
+fi
+exec "$KINDLING_TEST_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := keptRef(7)
+	t.Setenv("KINDLING_TEST_GIT", git)
+	t.Setenv("KINDLING_TEST_REF", ref)
+	t.Setenv("KINDLING_TEST_REF_LOCK", filepath.Join(f.s.ws.mirror(), ref+".lock"))
+	t.Setenv("KINDLING_TEST_REF_MODE", mode)
+	t.Setenv("KINDLING_TEST_REF_STALL", marker)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return marker
+}
+
+const keptStallCeiling = 20 * time.Second
+
+// Rejects an unbounded pre-push write and treating its timeout as fatal.
+func TestStalledKeptWriteStillDelivers(t *testing.T) {
+	f, _ := setupReplanFixture(newSerialFiling(t), []string{replanDelivery},
+		"printf 'delivered\\n' > delivery.txt")
+	f.seedReplan("", attemptRow(""))
+	marker := f.stallKeptUpdate("write")
+	started := time.Now()
+	if err := f.runAuthor(); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed >= keptStallCeiling {
+		t.Fatalf("delivery ran for %s, want less than %s", elapsed, keptStallCeiling)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "stalled\n" {
+		t.Fatalf("kept-ref write did not stall: marker = %q, err = %v", got, err)
+	}
+	if !branchPushed(f) || f.writes("POST pulls") != 1 {
+		t.Fatalf("delivery did not push and open a pull request: writes %q", f.state().Writes)
+	}
+	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != outcomeDone {
+		t.Errorf("delivery outcome = %s, want done", got)
+	}
+}
+
+// Rejects an unbounded drop, clearing the pending push on error, and killing
+// the stalled Git process before it releases its lock for the retry.
+func TestStalledKeptDropRetriesSettlement(t *testing.T) {
+	f, _ := setupReplanFixture(newSerialFiling(t), []string{replanDelivery},
+		"printf 'delivered\\n' > delivery.txt")
+	f.seedReplan("", attemptRow(""))
+	marker := f.stallKeptUpdate("delete")
+	started := time.Now()
+	err := f.runAuthor()
+	if elapsed := time.Since(started); elapsed >= keptStallCeiling {
+		t.Fatalf("author ran for %s, want less than %s", elapsed, keptStallCeiling)
+	}
+	if err == nil || !strings.Contains(err.Error(), "drop delivered work: git update-ref -d ") {
+		t.Fatalf("author error = %v, want a failed kept-ref drop", err)
+	}
+	if !branchPushed(f) || f.document().Push == nil {
+		t.Fatal("landed push should still be pending after the failed drop")
+	}
+	head := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	if got := f.keptCommit(); got != head {
+		t.Fatalf("kept work = %q, want the delivered head %s", got, head)
+	}
+
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	f.must()
+	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != outcomeDone || f.document().Push != nil {
+		t.Fatalf("push did not settle as done: outcome = %s", got)
+	}
+	if got := f.keptCommit(); got != "" {
+		t.Errorf("delivered work is still kept as %s", got)
+	}
 }
 
 // Rejects leaving the delivered commit as kept work once its push, whose
