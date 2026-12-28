@@ -483,7 +483,7 @@ func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool
 	var b strings.Builder
 	b.WriteString(text)
 	purpose := "implements this issue"
-	if o.design() {
+	if o.designReview() {
 		purpose = "answers this design issue"
 	}
 	fmt.Fprintf(&b, `

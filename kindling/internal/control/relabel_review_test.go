@@ -1,0 +1,120 @@
+package control
+
+import (
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// Reject choosing review by label, skipping risk or architecture observation,
+// dropping a rejection, and treating legacy or abandoned work as a code head.
+func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
+	for _, tt := range []struct {
+		name, path, verdict         string
+		designer, legacy, abandoned bool
+		reviewer                    string
+		next                        actionKind
+	}{
+		{name: "unreviewed", path: "app/change.txt", reviewer: config.RoleReviewer, next: actJudgeRisk},
+		{name: "code to scout", path: "app/change.go", reviewer: config.RoleReviewer, next: actScout},
+		{name: "risk path with ordinary approval", path: "risky/change.txt", verdict: outcomeApprove, reviewer: config.RoleRiskyReviewer, next: actReview},
+		{name: "rejected", path: "app/change.txt", verdict: outcomeChanges, reviewer: config.RoleReviewer, next: actImplement},
+		{name: "designer head", path: "risky/change.go", designer: true, reviewer: config.RoleDesignReviewer, next: actReview},
+		{name: "legacy designer head", path: "risky/change.go", legacy: true, reviewer: config.RoleDesignReviewer, next: actReview},
+		{name: "fresh design after abandoned task", path: "risky/change.go", designer: true, abandoned: true, reviewer: config.RoleDesignReviewer, next: actReview},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFiling(t)
+			cfg := f.s.config()
+			cfg.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1}
+			cfg.Merge.Queue = true
+			cfg.Risk.Paths = []string{"risky/"}
+			cfg.Roles = map[string]config.RoleSpec{config.RoleRiskJudge: {Profiles: []string{"one/a/low"}}}
+			head := f.approvedPR(write(t, tt.path))
+			f.clearReviews()
+			author := implemented(head, 1)
+			if tt.designer {
+				author = designDone(head)
+			} else if !tt.legacy {
+				author.Turns = []executionEvidence{{}}
+			}
+			if tt.abandoned {
+				old := implemented("abandoned", 1)
+				old.Turns = []executionEvidence{{}}
+				f.record(old, author)
+			} else {
+				f.record(author)
+			}
+			if tt.verdict != "" {
+				f.seedReview(Review{Head: head, Verdict: tt.verdict})
+			}
+			f.edit(func(st *ghState) {
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: cfg.Issues.DesignLabel})
+				st.MergeQueueOn = true
+			})
+
+			o, err := f.s.observe(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.authorRole() != config.RoleDesigner || o.reviewRole() != tt.reviewer {
+				t.Errorf("author = %s, reviewer = %s, want designer and %s", o.authorRole(), o.reviewRole(), tt.reviewer)
+			}
+			if lane, ok := o.laneEntry(); !ok || lane.inLane {
+				t.Errorf("lane = %+v, want open PR outside the lane", lane)
+			}
+			if act := derive(o, cfg.Limits); act.kind != tt.next {
+				t.Fatalf("derive = %s (%s), want %s", act.kind, act.reason, tt.next)
+			}
+			if tt.designer && !tt.abandoned {
+				f.seedReview(Review{Head: head, Verdict: outcomeApprove})
+				requireNext(t, f, actQueue)
+			}
+		})
+	}
+}
+
+// Reject dropping the code review when a designer answers a rejection by
+// editing documentation on top of the original head.
+func TestDesignerFixKeepsCodeReview(t *testing.T) {
+	f, _ := setupDesign(newFiling(t), designResult(t))
+	path := "risky/task.txt"
+	f.s.config().Risk.Paths = []string{"risky/"}
+	head := f.approvedPR(write(t, path))
+	f.clearReviews()
+	author := implemented(head, 1)
+	author.Turns = []executionEvidence{{}}
+	f.record(author)
+	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Risky: true})
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.DesignLabel})
+		st.TrackPR = true
+	})
+
+	o, err := f.s.observe(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act := derive(o, f.s.config().Limits)
+	if act.kind != actImplement || act.fix == nil || act.fix.head != head {
+		t.Fatalf("derive = %+v, want the designer to fix the rejected head", act)
+	}
+	if err := f.s.implementJob(t.Context(), o, act); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.lastAttempt(config.RoleDesigner)
+	if rec.Outcome != outcomeDone || rec.Head == "" || rec.Head == head || !rec.ContinuesCodeHead {
+		t.Fatalf("designer attempt = %+v, want new head carrying code review", rec)
+	}
+	o, err = f.s.observe(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.pr.Head.SHA != rec.Head || o.reviewRole() != config.RoleRiskyReviewer {
+		t.Errorf("PR head = %s, reviewer = %s, want new head %s and risky-change review", o.pr.Head.SHA, o.reviewRole(), rec.Head)
+	}
+	if act := derive(o, f.s.config().Limits); act.kind != actReview {
+		t.Errorf("derive = %s (%s), want review of the designer's new head", act.kind, act.reason)
+	}
+}
