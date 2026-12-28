@@ -7,7 +7,8 @@ import (
 )
 
 // Reject searching for the old replacement text, using paths outside the
-// original cohort, and dropping a member renamed by the correction.
+// original cohort, losing a renamed member, or losing the measure when a
+// correction deletes a member.
 func TestSpreadCorrectionTracksOriginalHeadPaths(t *testing.T) {
 	write, remove, commit, git := movementRepo(t)
 	settings := Defaults()
@@ -19,7 +20,7 @@ func TestSpreadCorrectionTracksOriginalHeadPaths(t *testing.T) {
 		}
 		return Other
 	}
-	files := []string{"a.go", "b.go", "c.go", "d.go"}
+	files := []string{"a.go", "b.go", "c.go", "d.go", "retired.go"}
 	for _, p := range files {
 		write(p, p+" call(1)\n")
 	}
@@ -33,6 +34,7 @@ func TestSpreadCorrectionTracksOriginalHeadPaths(t *testing.T) {
 	findingEnd := commit()
 
 	remove("d.go")
+	remove("retired.go")
 	write("renamed.go", "d.go call(2)\n")
 	commit()
 	for _, p := range []string{"a.go", "b.go", "c.go", "other.go"} {
@@ -79,6 +81,9 @@ func TestSpreadCorrectionTracksOriginalHeadPaths(t *testing.T) {
 			result.After.Whole.Cost.Dollars.Known != 0 || result.After.Whole.Cost.Dollars.Total != 2 ||
 			!slices.ContainsFunc(result.After.Names, func(n ComparedName) bool {
 				return n.Original.Path == "d.go" && n.AtEnd.Name.Path == "renamed.go" && n.AtEnd.Name.State == Live
+			}) ||
+			!slices.ContainsFunc(result.After.Names, func(n ComparedName) bool {
+				return n.Original.Path == "retired.go" && n.AtEnd.Name.State == Retired && n.Support.Changes == 0
 			}) {
 			t.Fatalf("%s comparison: %+v", tc.kind, result)
 		}

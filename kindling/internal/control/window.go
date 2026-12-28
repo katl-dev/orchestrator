@@ -250,9 +250,9 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 		d.Settings, d.Paths = cfg.Spread, paths
 		if reset {
 			for id, k := range d.Dispositions {
-				// Coverage retains its filed level for a later unmatched close.
-				if k.Key.Active() && k.Issue == 0 {
-					k.Disposition = spread.Disposition{}
+				// The issue link survives the change in measurement basis.
+				if k.Key.Active() {
+					k.Disposition = spread.Disposition{Issue: k.Issue}
 					d.Dispositions[id] = k
 				}
 			}
@@ -260,7 +260,7 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 		d.settleCorrections(false)
 		state := map[spread.Key]spread.Disposition{}
 		for _, k := range d.Dispositions {
-			if k.Correction != "" {
+			if k.Key.Active() && k.Correction != "" {
 				open[k.Issue] = true
 			}
 			state[k.Key] = k.Disposition

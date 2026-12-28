@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,7 +109,9 @@ func TestWindowUnmatchedCorrection(t *testing.T) {
 	binding := windowCorrectionID(end, id)
 	f.add(github.Issue{Number: 90, State: "closed"})
 	f.edit(func(st *ghState) {
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "off-default", branchName(90)))
+		pr := correctionPR(91, "off-default", branchName(90))
+		pr.Base.Ref = "release"
+		st.OtherPRs = append(st.OtherPRs, pr)
 	})
 	if err := f.s.store.editSpread(func(d *spreadDocument) {
 		d.Pending = nil
@@ -153,9 +156,10 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.OtherPRs = []github.PR{correctionPR(101, "design", branchName(90)), correctionPR(102, "first", branchName(91))}
 	})
+	positions := map[string]int{"first": 2, "design": 3}
 	check := func(state string, first, last int) correctionRange {
 		t.Helper()
-		s := correctionScan{s: f.s, positions: map[string]int{"last": 0, "first": 2, "design": 3}, issues: map[int]github.Issue{}, merges: map[int][]github.PR{}}
+		s := correctionScan{s: f.s, positions: positions, issues: map[int]github.Issue{}, merges: map[int][]github.PR{}}
 		r, err := s.rangeFor(context.Background(), 90)
 		if err != nil || r.state != state || r.first != first || r.last != last || !slices.Equal(r.tasks, []int{91, 92}) {
 			t.Fatalf("range = %+v, %v", r, err)
@@ -170,6 +174,8 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.OtherPRs = append(st.OtherPRs, correctionPR(103, "last", branchName(92)))
 	})
+	check(correctionAwaitingHistory, 2, 2)
+	positions["last"] = 0
 	if r := check("", 2, 0); !slices.Equal(r.prs, []int{102, 103}) {
 		t.Fatalf("wrong correction PRs: %+v", r)
 	}
@@ -211,5 +217,144 @@ func TestWindowTracksHeadCorrection(t *testing.T) {
 	if c.Issue != 92 || c.SourcePR != 91 || c.State != correctionCompared || c.Result == nil ||
 		c.Result.Before.End != original || c.Result.After.Measure == nil || c.Result.After.Measure.Key.Measure != spread.HeadRepeatSupport {
 		t.Fatalf("incorrect head comparison: %+v", c)
+	}
+}
+
+func filedHotWindow(t *testing.T) (*fixture, string, int) {
+	t.Helper()
+	f := windowFixture(t, &scriptedReviewer{results: []string{hotAnswers(map[string]string{"a.go": "issue"})}})
+	for i := range 4 {
+		f.windowStep("a.go", i)
+	}
+	f.windowPass()
+	doc := f.windowDoc()
+	id := doc.Dispositions[windowKey(hotKey("a.go"))].Correction
+	issue := doc.Corrections[id].Issue
+	if issue == 0 {
+		t.Fatal("finding did not bind to its filed issue")
+	}
+	return f, id, issue
+}
+
+// Reject a terminal unmatched close when the correction merges between the
+// mirror read and the GitHub read. The next fetch can begin the comparison.
+func TestWindowCorrectionWaitsForMirror(t *testing.T) {
+	f, id, issue := filedHotWindow(t)
+	doc := f.windowDoc()
+	raw, err := f.s.historyGit(t.Context())("rev-list", "--first-parent", doc.Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := strings.Fields(string(raw))
+
+	merge := f.windowStep("a.go", 4)
+	f.edit(func(st *ghState) {
+		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, branchName(issue)))
+	})
+	if err := f.s.observeCorrections(t.Context(), &doc, history, doc.Cursor, doc.Settings, doc.Paths); err != nil {
+		t.Fatal(err)
+	}
+	if c := doc.Corrections[id]; c.State != correctionAwaitingHistory || c.settled() {
+		t.Fatalf("stale snapshot settled the correction: %+v", c)
+	}
+	if err := f.s.store.editSpread(func(d *spreadDocument) { d.Corrections = doc.Corrections }); err != nil {
+		t.Fatal(err)
+	}
+	f.reopenStore()
+	f.reserveSpread()
+	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != merge {
+		t.Fatalf("fresh mirror did not match the correction: %+v", c)
+	}
+	for i := range 4 {
+		f.windowStep("unclassified", i)
+		f.reserveSpread()
+	}
+	if c := f.windowDoc().Corrections[id]; c.State != correctionCompared || c.Result == nil {
+		t.Fatalf("correction was never compared: %+v", c)
+	}
+}
+
+// Reject holding the finding forever when no full before window exists.
+func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
+	f, id, issue := filedHotWindow(t)
+	merge := f.windowStep("a.go", 4)
+	f.edit(func(st *ghState) {
+		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, branchName(issue)))
+	})
+	f.configure(func(c *config.Config) { c.Spread.Window = 6 })
+	f.windowStep("a.go", 5)
+	f.reserveSpread()
+
+	doc := f.windowDoc()
+	c := doc.Corrections[id]
+	disposition := doc.Dispositions[windowKey(hotKey("a.go"))]
+	if c.State != correctionMissing || c.Detail != "insufficient first-parent history before correction" ||
+		c.Want != 0 || c.Result != nil || disposition.Issue != 0 || disposition.Correction != "" {
+		t.Fatalf("missing comparison kept coverage or progress: %+v %+v", c, disposition)
+	}
+	f.reopenStore()
+	f.windowStep("a.go", 6)
+	f.reserveSpread()
+	doc = f.windowDoc()
+	if doc.Pending == nil || len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("a.go") ||
+		doc.Corrections[id].State != correctionMissing {
+		t.Fatalf("missing evidence disappeared or kept the key suppressed: %+v", doc)
+	}
+}
+
+// Reject waiting indefinitely for a default-branch merge absent from two
+// consecutive mirror snapshots.
+func TestWindowCorrectionMergeMissingFromHistory(t *testing.T) {
+	f, id, issue := filedHotWindow(t)
+	f.edit(func(st *ghState) {
+		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "missing-default-commit", branchName(issue)))
+	})
+	f.windowStep("a.go", 4)
+	f.reserveSpread()
+	if doc := f.windowDoc(); doc.Corrections[id].State != correctionAwaitingHistory || doc.Pending != nil {
+		t.Fatalf("missing commit settled before another fetch: %+v", doc.Corrections[id])
+	}
+	f.windowStep("a.go", 5)
+	f.reserveSpread()
+	doc := f.windowDoc()
+	k, c := doc.Dispositions[windowKey(hotKey("a.go"))], doc.Corrections[id]
+	if c.State != correctionMissing || k.Issue != 0 || k.Correction != "" {
+		t.Fatalf("missing commit kept coverage: %+v %+v", c, k)
+	}
+}
+
+// Reject keeping a filed level across an incomparable window or path-class
+// change, while preserving coverage until its issue closes.
+func TestWindowCorrectionResetKeepsLinkOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*config.Config)
+	}{
+		{"window size", func(c *config.Config) { c.Spread.Window = 5 }},
+		{"path classes", func(c *config.Config) { c.Architecture.Docs = append(c.Architecture.Docs, "manual.txt") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, id, issue := filedHotWindow(t)
+			f.configure(tc.change)
+			f.windowStep("a.go", 4)
+			f.reserveSpread()
+			doc := f.windowDoc()
+			k := doc.Dispositions[windowKey(hotKey("a.go"))]
+			if doc.Pending != nil || k.Issue != issue || k.Correction != id || k.Judged != (spread.Level{}) ||
+				k.Next != (spread.Level{}) {
+				t.Fatalf("reset did not preserve only the link: %+v", k)
+			}
+			f.edit(func(st *ghState) { st.update(issue, func(i *github.Issue) { i.State = "closed" }) })
+			f.windowStep("a.go", 5)
+			f.reserveSpread()
+			doc = f.windowDoc()
+			if doc.Pending == nil || len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("a.go") ||
+				doc.Corrections[id].State != correctionUnmatched {
+				t.Fatalf("unmatched close reused an old level: %+v", doc)
+			}
+		})
 	}
 }

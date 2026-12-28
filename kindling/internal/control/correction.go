@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	correctionOpen      = "open"
-	correctionFilling   = "filling"
-	correctionMissing   = "missing evidence"
-	correctionUnmatched = "closed without correction"
-	correctionCompared  = "compared"
+	correctionOpen            = "open"
+	correctionAwaitingHistory = "waiting for default-branch history"
+	correctionFilling         = "filling"
+	correctionMissing         = "missing evidence"
+	correctionUnmatched       = "closed without correction"
+	correctionCompared        = "compared"
 )
 
 // SpreadCorrection is the persisted observation of one standing issue and
@@ -31,10 +32,11 @@ type SpreadCorrection struct {
 	First, Last         string
 	Have, Want          int
 	Result              *spread.Comparison
+	UnseenMerges        []string `json:",omitempty"`
 }
 
 func (c SpreadCorrection) settled() bool {
-	return c.State == correctionCompared || c.State == correctionUnmatched
+	return c.State == correctionCompared || c.State == correctionMissing || c.State == correctionUnmatched
 }
 
 // headCorrections reads only rows with spread cohorts. The filing record joins
@@ -86,6 +88,16 @@ type correctionRange struct {
 	first, last   int // indices in newest-first default branch history
 	state, detail string
 	tasks, prs    []int
+	unseenMerges  []string
+}
+
+func (r *correctionRange) closedIncomplete(detail string) {
+	r.state, r.detail = correctionUnmatched, detail
+	if len(r.unseenMerges) > 0 {
+		slices.Sort(r.unseenMerges)
+		r.unseenMerges = slices.Compact(r.unseenMerges)
+		r.state, r.detail = correctionAwaitingHistory, ""
+	}
 }
 
 type correctionScan struct {
@@ -157,15 +169,18 @@ func (scan *correctionScan) mergedWork(ctx context.Context, n int) ([]github.PR,
 	return prs, nil
 }
 
-func (scan *correctionScan) defaultMerge(prs []github.PR) (int, github.PR) {
-	at := -1
-	var latest github.PR
+func (scan *correctionScan) defaultMerge(prs []github.PR) (at int, latest github.PR, unseen []string) {
+	at = -1
 	for _, pr := range prs {
-		if i, ok := scan.positions[pr.MergeCommitSHA]; ok && (at < 0 || i < at) {
-			at, latest = i, pr
+		if i, ok := scan.positions[pr.MergeCommitSHA]; ok {
+			if at < 0 || i < at {
+				at, latest = i, pr
+			}
+		} else if pr.Base.Ref == scan.s.defaultBranch && pr.MergeCommitSHA != "" {
+			unseen = append(unseen, pr.MergeCommitSHA)
 		}
 	}
-	return at, latest
+	return at, latest, unseen
 }
 
 func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRange, error) {
@@ -186,14 +201,15 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 	if err != nil {
 		return result, err
 	}
-	at, pr := scan.defaultMerge(prs)
+	at, pr, unseen := scan.defaultMerge(prs)
 	doc, err := scan.s.store.load(n)
 	if err != nil {
 		return result, err
 	}
 	if doc.Ledger.lastDesigned() == nil && !i.HasLabel(scan.s.config().Issues.DesignLabel) {
 		if at < 0 {
-			result.state, result.detail = correctionUnmatched, "no matching merge on the default branch"
+			result.unseenMerges = unseen
+			result.closedIncomplete("no matching merge on the default branch")
 		} else {
 			result.first, result.last, result.prs = at, at, []int{pr.Number}
 		}
@@ -240,9 +256,10 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 		if err != nil {
 			return result, err
 		}
-		at, pr := scan.defaultMerge(prs)
+		at, pr, unseen := scan.defaultMerge(prs)
 		if at < 0 {
 			missing = true
+			result.unseenMerges = append(result.unseenMerges, unseen...)
 			continue
 		}
 		result.first = max(result.first, at)
@@ -254,10 +271,11 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 		result.prs = append(result.prs, pr.Number)
 	}
 	if result.state == "" && (missing || len(result.tasks) == 0) {
-		result.state, result.detail = correctionUnmatched, "missing implementation"
+		detail := "missing implementation"
 		if result.first >= 0 {
-			result.detail = "partial implementation"
+			detail = "partial implementation"
 		}
+		result.closedIncomplete(detail)
 	}
 	return result, nil
 }
@@ -375,22 +393,35 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 			}
 			ranges[c.Issue] = r
 		}
-		if r.state == correctionUnmatched && c.First != "" && (!slices.Contains(history, c.First) || !slices.Contains(history, c.Last)) {
+		if (r.state == correctionUnmatched || r.state == correctionAwaitingHistory) &&
+			c.First != "" && (!slices.Contains(history, c.First) || !slices.Contains(history, c.Last)) {
 			c.State, c.Detail = correctionMissing, "history gap at a recorded correction commit"
+			c.Have, c.Want = 0, 0
 			doc.Corrections[id] = c
 			continue
+		}
+		if r.state == correctionAwaitingHistory {
+			// GitHub is read after the fetch. Retry with a fetch made after
+			// observing these merges before declaring their history missing.
+			if slices.Equal(c.UnseenMerges, r.unseenMerges) {
+				r.state, r.detail = correctionMissing, "default-branch merge missing from first-parent history"
+			}
+			c.UnseenMerges = r.unseenMerges
+		} else {
+			c.UnseenMerges = nil
 		}
 		c.State, c.Detail, c.Tasks, c.PullRequests = r.state, r.detail, r.tasks, r.prs
 		c.First, c.Last, c.Have, c.Want = "", "", 0, 0
 		if c.State == "" {
 			c.First, c.Last = history[r.first], history[r.last]
-			c.Have, c.Want = min(settings.Window, max(0, r.last-scan.positions[end])), settings.Window
-			switch {
+			switch have := min(settings.Window, max(0, r.last-scan.positions[end])); {
 			case r.first+1+settings.Window >= len(history):
 				c.State, c.Detail = correctionMissing, "insufficient first-parent history before correction"
-			case c.Have < c.Want:
+			case have < settings.Window:
 				c.State = correctionFilling
+				c.Have, c.Want = have, settings.Window
 			default:
+				c.Have, c.Want = have, settings.Window
 				b, err := window(history[r.first+1])
 				if err != nil {
 					return err
@@ -429,9 +460,9 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 	return nil
 }
 
-// settleCorrections runs after selection. The evaluation that first records
-// a comparison still sees its key as covered. The next evaluation is fresh.
-func (d *spreadDocument) settleCorrections(compared bool) {
+// A comparison or a terminal evidence gap releases the key for the next
+// evaluation. An unmatched close can apply its revisit level immediately.
+func (d *spreadDocument) settleCorrections(afterSelection bool) {
 	for id, k := range d.Dispositions {
 		if k.Issue == 0 || !k.Key.Active() {
 			continue
@@ -440,13 +471,13 @@ func (d *spreadDocument) settleCorrections(compared bool) {
 		if !ok || !c.settled() {
 			continue
 		}
-		if !compared && c.State == correctionCompared {
+		if !afterSelection && c.State != correctionUnmatched {
 			continue
 		}
-		if c.State == correctionCompared {
-			k.Disposition = spread.Disposition{}
-		} else {
+		if c.State == correctionUnmatched {
 			k.Judge(k.Judged, d.Settings, c.Detail)
+		} else {
+			k.Disposition = spread.Disposition{}
 		}
 		k.Correction = ""
 		d.Dispositions[id] = k

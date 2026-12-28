@@ -165,9 +165,13 @@ func TestPrintStatusSpreadEvidence(t *testing.T) {
 		"End":"window-end","Changes":4,"Review":"no findings","Reviews":2,"ReviewSpend":1.5,"InexactReviews":1,
 		"Files":{"total":[2,4]},"Coverage":{"Dollars":{"Total":4}},
 		"Deferred":1,"Omissions":{"Paths":2},
+		"Decisions":[{"Key":{"Measure":"hot","Path":"a.go"},
+			"Judged":{"Count":42,"Denominator":300},"Next":{"Count":1,"Denominator":3},"Reason":"necessary work"}],
 		"Corrections":[
 			{"Issue":19,"State":"filling","Have":3,"Want":4,"First":"merge","Last":"merge"},
+			{"Issue":20,"State":"waiting for default-branch history"},
 			{"Issue":21,"State":"closed without correction","Detail":"no matching merge on the default branch"},
+			{"Issue":22,"State":"missing evidence","Detail":"insufficient first-parent history before correction"},
 			{"Issue":24,"State":"compared","Finding":{"Key":{"Measure":"hot","Path":"a.go"}},
 			 "Result":{"Before":{"End":"before","Measure":{"Key":{"Measure":"hot","Path":"a.go"},"Count":3,"Denominator":4,"Threshold":50},"Support":3},
 			 "After":{"End":"after","Notes":["original measure incomparable"],"Names":[{"Original":{"Path":"a.go"},"AtEnd":{"Name":{"Path":"a.go","State":"retired"}}}]}}}
@@ -183,7 +187,9 @@ func TestPrintStatusSpreadEvidence(t *testing.T) {
 	for _, want := range []string{
 		"Spread window window-end (4 changes), no findings", "median 2, p90 4",
 		"median spend unknown (0/4 known)", "window reviews: 2", "$1.50 recorded", "2 paths",
-		"after window filling: 3/4 changes", "closed without correction",
+		"left at 14%, revisit at 33.33%",
+		"after window filling: 3/4 changes", "waiting for default-branch history",
+		"closed without correction", "missing evidence", "insufficient first-parent history before correction",
 		"https://github.com/o/r/issues/21", "original measure hot \"a.go\" = 3/4 (floor 50%)",
 		"original measure incomparable", "original path missing or split", "affected cohort: empty cohort",
 	} {

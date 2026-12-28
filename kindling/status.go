@@ -209,7 +209,11 @@ func printSpreadStatus(out io.Writer, repo string, status control.SpreadStatus, 
 	for _, d := range status.Decisions {
 		title := spreadKeyText(d.Key, status.End)
 		if d.Issue > 0 {
-			_, _ = fmt.Fprintf(out, "  %s covered by #%d %s\n", title, d.Issue, issues.URL(repo, d.Issue))
+			relation := "covered by"
+			if !d.Key.Active() {
+				relation = "previously linked to"
+			}
+			_, _ = fmt.Fprintf(out, "  %s %s #%d %s\n", title, relation, d.Issue, issues.URL(repo, d.Issue))
 		} else if d.RetryAfter > 0 {
 			_, _ = fmt.Fprintf(out, "  %s unjudged, retry at step %d: %s\n", title, d.RetryAfter, d.Reason)
 		} else {
@@ -280,7 +284,7 @@ func spreadLevel(l spread.Level) string {
 		if l.Percent > 0 {
 			percent *= float64(l.Percent) / 100
 		}
-		return fmt.Sprintf("%g%%", percent)
+		return fmt.Sprintf("%.4g%%", percent)
 	}
 	return fmt.Sprint(l.Count)
 }

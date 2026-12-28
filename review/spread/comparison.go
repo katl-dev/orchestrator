@@ -145,7 +145,14 @@ func compareSide(git func(...string) ([]byte, error), classify func(string) Clas
 	// A path present when the finding was recorded can vanish or split. The
 	// file observations identify the old cohort and its parts independently.
 	key, keyLinks := mapping.TranslateKey(f.Key, f.Revision)
-	comparable := key.Active() && (f.Head == "" || len(keyLinks) > 0)
+	comparable := key.Active()
+	if f.Head != "" {
+		// A deletion leaves fewer original paths on which to observe the
+		// edit. Splits and gaps break the identity needed for the measure.
+		comparable = len(keyLinks) > 0 && !slices.ContainsFunc(keyLinks, func(link NameTranslation) bool {
+			return link.Name.State == Lost || len(link.Successors) > 0
+		})
+	}
 	var cohort []int
 	add := func(original Name, link NameTranslation) []int {
 		row := ComparedName{Original: original, AtEnd: link}
