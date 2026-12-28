@@ -128,7 +128,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		recs = append(recs, *phase.Resolved)
 		rebased = phase.Resolved.Head
 	} else if !clean {
-		message, err := s.ws.git(ctx, work, nil, "log", "-1", "--format=%B", from)
+		message, err := s.ws.commitMessage(ctx, work, from)
 		if err != nil {
 			return err
 		}

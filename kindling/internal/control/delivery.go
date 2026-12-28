@@ -389,8 +389,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 		head, rec.Unchanged = d.expected, true
 	}
+	message, err := s.ws.commitMessage(ctx, d.work, head)
+	if err != nil {
+		return record(err)
+	}
+	title := deliveryPRTitle(message)
 	if kept {
 		rec.KeptPRSummary = &res.result.Summary
+		rec.KeptPRTitle = title
 	}
 	// The ledger records delivery before opening or updating the PR, so
 	// reconcile can finish that write without running the author again.
@@ -413,9 +419,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		s.log.Warn("drop kept work", "issue", n, "err", err)
 	}
 	if kept {
-		return s.ensurePR(ctx, o, res.result.Summary, head)
+		return s.ensurePR(ctx, o, title, res.result.Summary, head)
 	}
-	return s.ensurePR(ctx, o, res.result.Summary, "")
+	return s.ensurePR(ctx, o, title, res.result.Summary, "")
 }
 
 func spikeReportPattern(n int) string {
@@ -526,10 +532,10 @@ func deliveryPRBody(n int, summary string) string {
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
 // It looks the pull request up by branch first, so a repeat finds it. When
 // applying a plan to a kept PR, the checked head and PR number must still
-// match. Its body is observed again before a future reconcile can review or
-// merge the checked head.
-func (s *Kindling) ensurePR(ctx context.Context, o observed, summary, keptHead string) error {
-	n, title := o.issue.Number, o.issue.Title
+// match. Its title and body are observed again before a future reconcile can
+// review or merge the checked head.
+func (s *Kindling) ensurePR(ctx context.Context, o observed, title, summary, keptHead string) error {
+	n := o.issue.Number
 	body := deliveryPRBody(n, summary)
 	pr, err := s.gh.PRForBranch(ctx, branchName(n))
 	if err != nil {
@@ -539,7 +545,7 @@ func (s *Kindling) ensurePR(ctx context.Context, o observed, summary, keptHead s
 		if pr == nil || pr.State != "open" || pr.Number != o.pr.Number || pr.Head.SHA != keptHead {
 			return fmt.Errorf("PR #%d is not open at the checked replacement head %s", o.pr.Number, shortSHA(keptHead))
 		}
-		if strings.TrimSpace(pr.Body) == strings.TrimSpace(body) {
+		if pr.Title == title && strings.TrimSpace(pr.Body) == strings.TrimSpace(body) {
 			return nil
 		}
 	}

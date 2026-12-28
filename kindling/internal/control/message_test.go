@@ -72,6 +72,16 @@ func TestSquashMessage(t *testing.T) {
 	}
 }
 
+// Reject including the body or a squash suffix, or exceeding GitHub's title limit.
+func TestDeliveryPRTitle(t *testing.T) {
+	if got := deliveryPRTitle("\nkindling:  Extend the queue\n\nExplain why.\n\nKindling-Refs: #7"); got != "kindling: Extend the queue" {
+		t.Errorf("pull request title = %q", got)
+	}
+	if got, want := deliveryPRTitle(strings.Repeat("é", 300)), strings.Repeat("é", 255)+"…"; got != want {
+		t.Errorf("pull request title = %q, want %q", got, want)
+	}
+}
+
 // Reject closing the spike as part of merging its report.
 func TestSpikePullRequestReferencesWithoutClosing(t *testing.T) {
 	title, body := squashMessage("Record the registry experiment\n\nEvidence from the experiment.\n\nKindling-Refs: #7", 7, 52)

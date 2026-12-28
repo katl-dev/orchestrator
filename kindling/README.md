@@ -787,8 +787,8 @@ instructions. Kindling gives it the design criteria in
 Kindling checks each result with the template's validator and translates it
 into its stored result types. For the implementer, the fields map as follows.
 
-- `commit` becomes the commit message, and a non-empty `risks` is appended to
-  the pull request's description.
+- `commit` becomes the commit message. Its subject becomes the pull request
+  title, and a non-empty `risks` is appended to the pull request's description.
 - `need` keeps its handling: `missing` is the summary, `blocks` or `tried` what
   was missing or tried, `why` or `concluded` why, `commands` the tools,
   and `steps` the maintainer's steps. An environment need triggers the shell

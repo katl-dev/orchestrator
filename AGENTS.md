@@ -107,6 +107,7 @@ Install Kindling from the flake's `kindling` package, which supplies its pinned 
 ## Version control
 
 - The repository is a `jj` repository; use `jj`, not `git`.
+- Write commit subjects as `package: change` when one package fits. Use its path from the repository root without a trailing slash, and use `kindling` for work under `kindling/`. Write the change in the imperative, as in `kindling: re-queue an interrupted merge group` or `runner/sandbox: hide the host's sockets`. Omit the prefix when no single package fits. The subject becomes the pull request title and the default branch's commit subject.
 - Work is tracked in GitHub issues on `katl-dev/orchestrator`. Reference the issue in the change description: `Closes #N` when the change finishes it, a design issue included once its design merges with its work filed, and `Refs #N` when it only contributes. Nothing else will close an issue that a change made by hand finishes.
 - What kindling writes for its own bookkeeping is marked as kindling's: a `kindling:` comment marker, or a `Kindling-` trailer such as `Kindling-Refs: #N`, with which kindling names the issue its pull request works without closing it, because kindling closes the issue itself once the change's drafts are filed. Never copy one into a change made by hand.
 - A pull request not opened by kindling labels each issue it works `kindling/skip` when it is opened, and the label stays until it merges or closes. Kindling reads the label only on issues and otherwise works the issue too, unaware of the pull request.

@@ -193,6 +193,7 @@ type PR struct {
 	Base struct {
 		Ref string `json:"ref"`
 	} `json:"base"`
+	Title  string `json:"title"`
 	Body   string `json:"body"`
 	Number int    `json:"number"`
 	NodeID string `json:"node_id"` // what GraphQL names it by

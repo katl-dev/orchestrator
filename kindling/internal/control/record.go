@@ -288,6 +288,7 @@ type Attempt struct {
 	Triage        *Triage           `json:"triage,omitempty"`          // triager: the decision
 	Unchanged     bool              `json:"unchanged,omitempty"`       // author applied the plan without writing a head
 	KeptPRSummary *string           `json:"kept_pr_summary,omitempty"` // checked delivery can recover its PR edit
+	KeptPRTitle   string            `json:"kept_pr_title,omitempty"`   // empty for deliveries recorded without a title
 	PlanStarted   time.Time         `json:"plan_started,omitzero"`     // plan applied by an author or judged by a reviewer
 	TriageTarget  *triageTarget     `json:"triage_target,omitempty"`
 	ClosureFor    time.Time         `json:"closure_for,omitzero"`

@@ -71,6 +71,10 @@ func (w *workspace) head(ctx context.Context, work string) (string, error) {
 	return w.git(ctx, work, nil, "rev-parse", "HEAD")
 }
 
+func (w *workspace) commitMessage(ctx context.Context, work, head string) (string, error) {
+	return w.git(ctx, work, nil, "log", "-1", "--format=%B", head)
+}
+
 // git runs git with hooks disabled, because worktrees hold agent-written files.
 func (w *workspace) git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
 	out, err := w.gitRaw(ctx, dir, stdin, args...)
