@@ -8,6 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/gitdiff"
+	"github.com/katl-dev/orchestrator/review"
 )
 
 // ComparedFile is a changed file on the first page of a comparison.
@@ -41,6 +45,69 @@ func (c *Client) compareFirst(ctx context.Context, base, head string) (compariso
 func (c *Client) compareFiles(ctx context.Context, base, head string) ([]ComparedFile, error) {
 	result, err := c.compareFirst(ctx, base, head)
 	return result.Files, err
+}
+
+// LineAdded reports whether the head added at since the earlier reviewed head.
+func (c *Client) LineAdded(ctx context.Context, earlier, head string, at field.Location) (review.Added, error) {
+	comparison, err := c.compareFirst(ctx, earlier, head)
+	if err != nil {
+		return review.DiffUnreadable, err
+	}
+	if comparison.MergeBase.SHA != earlier {
+		paths, err := c.TreeDiff(ctx, earlier, head)
+		if err == nil && !paths.Truncated && !slices.Contains(paths.Paths, at.Path()) {
+			return review.OffAddedLines, nil
+		}
+		return review.DiffUnreadable, err
+	}
+	for _, file := range comparison.Files {
+		if file.Filename == at.Path() {
+			return lineInPatch(file, at.Line()), nil
+		}
+	}
+	if comparison.Files != nil && len(comparison.Files) < ComparisonFileLimit {
+		return review.OffAddedLines, nil
+	}
+	return review.DiffUnreadable, nil
+}
+
+func lineInPatch(file ComparedFile, line int) review.Added {
+	found, added := false, false
+	additions, deletions := 0, 0
+	for hunk := range gitdiff.Hunks(file.Patch) {
+		found = true
+		oldCount, newCount := 0, 0
+		for _, text := range hunk.Lines {
+			switch text[0] {
+			case '+':
+				additions++
+				added = added || hunk.New.Line+newCount == line
+				newCount++
+			case ' ':
+				newCount++
+				oldCount++
+			case '-':
+				deletions++
+				oldCount++
+			case '\\':
+				// No-newline marker.
+			default:
+				return review.DiffUnreadable
+			}
+		}
+		if oldCount != hunk.Old.Lines || newCount != hunk.New.Lines {
+			return review.DiffUnreadable
+		}
+	}
+	// Even complete hunks can be followed by missing hunks.
+	switch {
+	case !found || additions != file.Additions || deletions != file.Deletions:
+		return review.DiffUnreadable
+	case added:
+		return review.OnAddedLine
+	default:
+		return review.OffAddedLines
+	}
 }
 
 // ComparePatches returns the file paths and patches GitHub reports for the comparison.

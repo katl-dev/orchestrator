@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
@@ -16,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 )
@@ -35,6 +37,24 @@ func (*reviewRepository) AppAccountID(context.Context) (int64, error) {
 
 func (*reviewRepository) ComparePatches(context.Context, string, string) ([]byte, error) {
 	return []byte("+change"), nil
+}
+
+func (*reviewRepository) KeepReview(ctx context.Context, _ time.Time, _ string, _ int, _ string, _ github.ReviewOutput, post *github.ReviewRecord, scope github.Scope) (github.Progress, error) {
+	post.Submitted, post.Create.ObjectID = true, 1
+	return github.Progress{Done: true}, scope.Save(ctx)
+}
+
+func (*reviewRepository) ReviewHTMLURL(int, int64) string {
+	return "https://github.com/o/r/pull/2#pullrequestreview-1"
+}
+
+func (*reviewRepository) LineAdded(context.Context, string, string, field.Location) (review.Added, error) {
+	return review.OffAddedLines, nil
+}
+
+func (*reviewRepository) KeepCheck(ctx context.Context, _ time.Time, intent *github.KeyedCreate, _ github.Check, save func(context.Context) error) (github.Progress, error) {
+	intent.ObjectID = 1
+	return github.Progress{Done: true}, save(ctx)
 }
 
 type reviewIssues struct{ *github.Cache }
@@ -144,32 +164,44 @@ func TestRunnerAcceptsReviewControllerLeases(t *testing.T) {
 					return true
 				})
 				waitForAttempts(t, r)
-				checkStoredReviewResult(t, sys, r, attempt.ID, body, outcome)
+				uploadOnce(t, r)
+				syncOnce(t, r)
+				stored, err := sys.store.Attempt(ctx, attempt.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored.Outcome != outcome || string(stored.Result) != body {
+					t.Fatalf("stored review = %s %s, want %s %s", stored.Outcome, stored.Result, outcome, body)
+				}
 				return attempt
 			}
 
 			found := run(1, "reviewer", findings, measures.OutcomeDone)
-			checked := run(2, "checker", check, measures.OutcomeDone)
-			sys.check(t, found.ID, measures.StateEnded)
 			if reports := requestOnce(t, r).GetAttempts(); !slices.ContainsFunc(reports, func(report *apiv1.AttemptReport) bool {
 				return report.GetAttemptId() == found.ID && report.GetResult() != nil
 			}) {
-				t.Fatal("runner stopped reporting the held reviewer result when it ran the checker")
+				t.Fatal("runner stopped reporting the held reviewer result before verification")
 			}
-			if err := workitem.RecordReview(ctx, sys.store, 1, workitem.Review{
-				Generation: found.Generation, Head: first, Verdict: review.Changes,
-				Dispositions: []review.Disposition{"", review.Block},
-			}); err != nil {
-				t.Fatal(err)
-			}
+			checked := run(2, "checker", check, measures.OutcomeDone)
+			waitUntil(t, "recorded round settled", func() bool {
+				for _, id := range []string{checked.ID, found.ID} {
+					attempt, err := sys.store.Attempt(ctx, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if attempt.State != measures.StateSettled {
+						return false
+					}
+					if attempt.Outcome != measures.OutcomeDone {
+						t.Fatalf("review attempt %s settled %s", id, attempt.Outcome)
+					}
+				}
+				return true
+			})
 			next := pr
 			next.HeadOID, next.Labels = later, []string{"risk/change"}
 			gh.pr.Store(&next)
-			for _, id := range []string{checked.ID, found.ID} {
-				if _, err := sys.store.SettleApplied(ctx, id); err != nil {
-					t.Fatal(err)
-				}
-			}
+			sys.store.Requeue(key)
 			run(3, "risky-change-reviewer", laterResult, tc.outcome)
 		})
 	}

@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
-	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 )
 
@@ -46,7 +46,9 @@ type findingResult struct {
 }
 
 type reviewerResult struct {
-	Findings []findingResult `json:"findings"`
+	Summary      string          `json:"summary"`
+	OpenDecision string          `json:"open_decision"`
+	Findings     []findingResult `json:"findings"`
 }
 
 func readReviewer(a controlplane.AttemptRecord) (reviewerResult, error) {
@@ -69,8 +71,8 @@ func readReviewer(a controlplane.AttemptRecord) (reviewerResult, error) {
 }
 
 type checkedFinding struct {
-	Finding, Origin, Trigger, Consequence string
-	Confirmed                             []resultSite
+	Finding, Holds, Reason, Origin, Trigger, Consequence string
+	Confirmed                                            []resultSite
 }
 
 func readReviewChecks(a controlplane.AttemptRecord, findings int) ([]checkedFinding, error) {
@@ -94,57 +96,144 @@ func readReviewChecks(a controlplane.AttemptRecord, findings int) ([]checkedFind
 
 func earlierReview(f Facts) (Review, []findingResult, error) {
 	var earlier Review
-	var reviewed controlplane.AttemptRecord
 	plan := latestPlan(f.Plans).Generation
 	for _, rv := range f.Reviews {
-		if rv.Generation <= max(plan, earlier.Generation) || rv.Head == f.PR.Head {
-			continue
-		}
-		i := slices.IndexFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
-			return isReviewerRole(a.Role) && a.Generation == rv.Generation && a.BriefPR == f.PR.Number
-		})
-		if i >= 0 {
-			earlier, reviewed = rv, f.Attempts[i]
+		if rv.PR == f.PR.Number && rv.Generation > max(plan, earlier.Generation) && rv.Head != f.PR.Head {
+			earlier = rv
 		}
 	}
-	if earlier.Generation == 0 {
-		return earlier, nil, nil
+	verified, err := verifiedReviewFindings(earlier, f.Attempts)
+	return earlier, verified, err
+}
+
+func reviewAttempt(attempts []controlplane.AttemptRecord, id string) (controlplane.AttemptRecord, bool) {
+	i := slices.IndexFunc(attempts, func(a controlplane.AttemptRecord) bool { return a.ID == id })
+	if i < 0 {
+		return controlplane.AttemptRecord{}, false
 	}
-	found, err := readReviewer(reviewed)
+	return attempts[i], true
+}
+
+func recordedReviewResults(rv Review, attempts []controlplane.AttemptRecord) (reviewerResult, []checkedFinding, error) {
+	finder, ok := reviewAttempt(attempts, rv.Reviewer)
+	if !ok {
+		return reviewerResult{}, nil, fmt.Errorf("review %d is missing reviewer %q", rv.Generation, rv.Reviewer)
+	}
+	found, err := readReviewer(finder)
 	if err != nil {
-		return earlier, nil, err
+		return found, nil, err
 	}
-	if len(earlier.Dispositions) != len(found.Findings) {
-		return earlier, nil, fmt.Errorf("earlier review has %d dispositions for %d findings", len(earlier.Dispositions), len(found.Findings))
+	if len(rv.Dispositions) != len(found.Findings) {
+		return found, nil, fmt.Errorf("review %d has %d dispositions for %d findings", rv.Generation, len(rv.Dispositions), len(found.Findings))
 	}
-	if len(found.Findings) == 0 {
-		return earlier, nil, nil
+	if rv.Checker == "" && len(found.Findings) == 0 {
+		return found, nil, nil
 	}
-	var checks []checkedFinding
-	for _, a := range slices.Backward(f.Attempts) {
-		if a.Role == checker && a.ReviewAttempt == reviewed.ID && a.Outcome == measures.OutcomeDone && a.EnvironmentError == "" {
-			checks, err = readReviewChecks(a, len(found.Findings))
-			if err != nil {
-				return earlier, nil, err
-			}
-			break
-		}
+	check, ok := reviewAttempt(attempts, rv.Checker)
+	if !ok {
+		return found, nil, fmt.Errorf("review %d is missing checker %q", rv.Generation, rv.Checker)
 	}
-	if checks == nil {
-		return earlier, nil, fmt.Errorf("earlier review %s is missing its checker result", reviewed.ID)
+	checks, err := readReviewChecks(check, len(found.Findings))
+	return found, checks, err
+}
+
+func verifiedReviewFindings(rv Review, attempts []controlplane.AttemptRecord) ([]findingResult, error) {
+	if rv.Reviewer == "" {
+		return nil, nil
+	}
+	found, checks, err := recordedReviewResults(rv, attempts)
+	if err != nil {
+		return nil, err
 	}
 	var verified []findingResult
-	for i, disposition := range earlier.Dispositions {
-		if disposition == "" {
+	for i, disposition := range rv.Dispositions {
+		if disposition != "" {
+			verified = append(verified, found.Findings[i].verified(checks[i], disposition))
+		}
+	}
+	return verified, nil
+}
+
+func (f findingResult) verified(check checkedFinding, disposition review.Disposition) findingResult {
+	f.Disposition = disposition
+	f.Origin, f.Trigger, f.Consequence = check.Origin, check.Trigger, check.Consequence
+	f.Elsewhere = check.Confirmed
+	return f
+}
+
+func siteLocations(sites []resultSite) []field.Location {
+	var locations []field.Location
+	for _, site := range sites {
+		at, _ := site.location() // Result validation checks location identities before conversion.
+		locations = append(locations, at)
+	}
+	return locations
+}
+
+func (f findingResult) facts() review.Facts {
+	return review.Facts{
+		Question: review.Question(f.Question), Origin: review.Origin(f.Origin),
+		Trigger: review.Trigger(f.Trigger), Consequence: review.Consequence(f.Consequence),
+		HasEdit: len(f.Edit) > 0, Elsewhere: siteLocations(f.Elsewhere),
+	}
+}
+
+func reviewLine(s string) field.Line {
+	v, _ := field.NewLine(s, field.LineCap)
+	return v
+}
+
+func reviewProse(s string) field.Prose {
+	v, _ := field.NewProse(s, field.ProseCap)
+	return v
+}
+
+func reviewChoice(s string) field.Choice {
+	v, _ := field.NewChoice(s, []string{s})
+	return v
+}
+
+func (f findingResult) output(at field.Location, capped bool) github.ReviewFinding {
+	out := github.ReviewFinding{
+		At: at, Disposition: f.Disposition, Capped: capped,
+		Question: reviewChoice(f.Question), Origin: reviewChoice(f.Origin), Trigger: reviewChoice(f.Trigger),
+		Consequence: reviewChoice(f.Consequence), Effect: reviewProse(f.Effect), OnMain: reviewProse(f.OnMain),
+		Elsewhere: siteLocations(f.Elsewhere), Evidence: reviewProse(f.Evidence),
+		Title: reviewLine(f.Title), DoneWhen: reviewLine(f.DoneWhen),
+	}
+	if f.Carries != nil {
+		out.Carries = reviewLine(*f.Carries)
+	}
+	for _, edit := range f.Edit {
+		location, _ := edit.At.location()
+		e := github.ReviewLineEdit{At: location}
+		if edit.Text != nil {
+			before, _ := field.NewEditLine(*edit.Text, field.ProseCap)
+			e.Before = &before
+		}
+		for _, replacement := range edit.Replace {
+			line, _ := field.NewEditLine(replacement, field.ProseCap)
+			e.Replace = append(e.Replace, line)
+		}
+		out.Edit = append(out.Edit, e)
+	}
+	return out
+}
+
+func reviewOutput(rv Review, found reviewerResult, checks []checkedFinding) github.ReviewOutput {
+	output := github.ReviewOutput{
+		Verdict: rv.Verdict, Risky: rv.Risky, Summary: reviewProse(found.Summary), OpenDecision: reviewProse(found.OpenDecision),
+	}
+	for i, finding := range found.Findings {
+		at, _ := finding.At.location()
+		if checks[i].Holds == "no" {
+			output.Findings = append(output.Findings, github.ReviewFinding{At: at, Refuted: true, Reason: reviewLine(checks[i].Reason)})
 			continue
 		}
-		finding, check := found.Findings[i], checks[i]
-		finding.Disposition = disposition
-		finding.Origin, finding.Trigger, finding.Consequence = check.Origin, check.Trigger, check.Consequence
-		finding.Elsewhere = check.Confirmed
-		verified = append(verified, finding)
+		finding = finding.verified(checks[i], rv.Dispositions[i])
+		output.Findings = append(output.Findings, finding.output(at, slices.Contains(rv.Capped, i+1)))
 	}
-	return earlier, verified, nil
+	return output
 }
 
 func reviewResultContext(role string, earlier Review, previous []findingResult, current reviewerResult) *controlplane.ResultContext {
@@ -153,32 +242,52 @@ func reviewResultContext(role string, earlier Review, previous []findingResult, 
 	}
 	c := &controlplane.ResultContext{Elsewhere: make([][]field.Location, len(current.Findings))}
 	for i, finding := range current.Findings {
-		for _, site := range finding.Elsewhere {
-			location, _ := site.location() // readReviewer has checked every site.
-			c.Elsewhere[i] = append(c.Elsewhere[i], location)
-		}
+		c.Elsewhere[i] = siteLocations(finding.Elsewhere)
 	}
 	return c
 }
 
-func reviewFindingsBrief(earlier Review, previous []findingResult, current reviewerResult) string {
-	var brief, encoded strings.Builder
+func appendReviewFindings(brief *strings.Builder, findings []findingResult) {
+	var encoded strings.Builder
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	appendFindings := func(findings []findingResult) {
-		for i, finding := range findings {
-			encoded.Reset()
-			_ = encoder.Encode(finding) // The finding consists only of JSON values.
-			fmt.Fprintf(&brief, "\nFinding %d\n\n%s\n", i+1, field.CodeBlock(strings.TrimSuffix(encoded.String(), "\n")))
-		}
+	for i, finding := range findings {
+		encoded.Reset()
+		_ = encoder.Encode(finding) // The finding consists only of JSON values.
+		fmt.Fprintf(brief, "\nFinding %d\n\n%s\n", i+1, field.CodeBlock(strings.TrimSuffix(encoded.String(), "\n")))
 	}
+}
+
+func reviewFindingsBrief(earlier Review, previous []findingResult, current reviewerResult) string {
+	var brief strings.Builder
 	if earlier.Generation != 0 {
 		fmt.Fprintf(&brief, "\n## Earlier verified review findings at %s\n", earlier.Head)
-		appendFindings(previous)
+		appendReviewFindings(&brief, previous)
 	}
 	if len(current.Findings) != 0 {
 		brief.WriteString("\n## Current review findings\n")
-		appendFindings(current.Findings)
+		appendReviewFindings(&brief, current.Findings)
 	}
 	return brief.String()
+}
+
+func fixReviewBrief(f Facts) (string, error) {
+	rv := f.verdictReview()
+	if rv.Verdict != review.Changes {
+		return "", nil
+	}
+	findings, err := verifiedReviewFindings(rv, f.Attempts)
+	if err != nil {
+		return "", err
+	}
+	findings = slices.DeleteFunc(findings, func(f findingResult) bool {
+		return f.Disposition != review.Block && f.Disposition != review.Nit
+	})
+	if len(findings) == 0 {
+		return "", nil
+	}
+	var brief strings.Builder
+	fmt.Fprintf(&brief, "\n## Verified review findings at %s\n", rv.Head)
+	appendReviewFindings(&brief, findings)
+	return brief.String(), nil
 }

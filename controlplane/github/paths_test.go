@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/review"
 )
 
 // Reject following commit pages, counting rename paths toward the file cap,
@@ -130,6 +132,87 @@ func TestTreeDiff(t *testing.T) {
 			}
 			if err != nil || got.Truncated != (test.truncated != "") || !slices.Equal(got.Paths, []string{"bin/tool", "new", "old"}) {
 				t.Fatalf("TreeDiff = (%+v, %v)", got, err)
+			}
+		})
+	}
+}
+
+// A cap requires evidence about the two heads and a complete patch for
+// the path. A three-dot patch after a rewrite cannot supply that evidence.
+func TestLineAdded(t *testing.T) {
+	const patch = "@@ -8,2 +8,3 @@\n same\n+added\n also same"
+	for _, test := range []struct {
+		name      string
+		patch     string
+		line      int
+		additions int
+		deletions int
+		files     int
+		diverged  bool
+		changed   bool
+		truncated bool
+		want      review.Added
+	}{
+		{name: "added", patch: patch, additions: 1, line: 9, files: 1, want: review.OnAddedLine},
+		{name: "context", patch: patch, additions: 1, line: 10, files: 1, want: review.OffAddedLines},
+		{name: "outside hunk", patch: patch, additions: 1, line: 11, files: 1, want: review.OffAddedLines},
+		{name: "absent file", line: 9, want: review.OffAddedLines},
+		{name: "missing file list", line: 9, files: -1, want: review.DiffUnreadable},
+		{name: "missing patch", line: 9, files: 1, want: review.DiffUnreadable},
+		{name: "short hunk even when line appears", patch: "@@ -8,2 +8,3 @@\n same\n+added", additions: 1, line: 9, files: 1, want: review.DiffUnreadable},
+		{name: "omitted hunk with another addition", patch: patch, additions: 2, line: 18, files: 1, want: review.DiffUnreadable},
+		{name: "omitted hunk with a deletion", patch: patch, additions: 1, deletions: 1, line: 18, files: 1, want: review.DiffUnreadable},
+		{name: "complete patch with deletion", patch: patch + "\n@@ -18,1 +18,0 @@\n-removed", additions: 1, deletions: 1, line: 9, files: 1, want: review.OnAddedLine},
+		{name: "omitted from capped file list", line: 9, files: 300, want: review.DiffUnreadable},
+		{name: "rewrite with unchanged path", patch: patch, additions: 1, line: 9, files: 1, diverged: true, want: review.OffAddedLines},
+		{name: "rewrite with changed path", patch: patch, additions: 1, line: 9, files: 1, diverged: true, changed: true, want: review.DiffUnreadable},
+		{name: "rewrite with truncated tree", line: 9, diverged: true, truncated: true, want: review.DiffUnreadable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			api := fakeGitHub(t, false, nil)
+			at := reviewLocation(t, "live.go", test.line)
+			api.rest = func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/o/r/compare/earlier...head":
+					base := "earlier"
+					if test.diverged {
+						base = "merge-base"
+					}
+					response := map[string]any{"merge_base_commit": map[string]string{"sha": base}}
+					if test.files >= 0 {
+						files := make([]ComparedFile, test.files)
+						if test.files == 1 {
+							files[0] = ComparedFile{
+								Filename: at.Path(), Patch: test.patch,
+								Additions: test.additions, Deletions: test.deletions,
+							}
+						} else {
+							for i := range files {
+								files[i].Filename = fmt.Sprintf("other/%d", i)
+							}
+						}
+						response["files"] = files
+					}
+					reply(t, w, response)
+				case "/repos/o/r/git/trees/earlier", "/repos/o/r/git/trees/head":
+					if !test.diverged {
+						t.Error("read trees for an ancestral comparison")
+					}
+					sha := "same"
+					if test.changed && r.URL.Path == "/repos/o/r/git/trees/head" {
+						sha = "new"
+					}
+					reply(t, w, map[string]any{
+						"truncated": test.truncated,
+						"tree":      []treeEntry{{Path: at.Path(), Mode: "100644", Type: "blob", SHA: sha}},
+					})
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}
+			if got, err := api.LineAdded(t.Context(), "earlier", "head", at); err != nil || got != test.want {
+				t.Fatalf("LineAdded = %v, %v; want %v", got, err, test.want)
 			}
 		})
 	}

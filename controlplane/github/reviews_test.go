@@ -529,9 +529,9 @@ func TestFitReviewTextReservesMarkerAndOmissions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			s := reviewSection{heading: heading}
 			s.add("Effect", test.value)
-			got, err := fitReviewText(start, marker, []reviewSection{s})
-			if err != nil || got != test.want {
-				t.Fatalf("fit returned %d bytes and %v, want %d bytes", len(got), err, len(test.want))
+			got := fitReviewText(start, marker, []reviewSection{s})
+			if got != test.want {
+				t.Fatalf("fit returned %d bytes, want %d bytes", len(got), len(test.want))
 			}
 		})
 	}
@@ -545,5 +545,108 @@ func TestRenderReviewRejectsUnknownVerdictAndDisposition(t *testing.T) {
 		if _, _, err := renderReview(output, nil, "marker"); err == nil {
 			t.Fatalf("render accepted %+v", output)
 		}
+	}
+}
+
+// Reserving every edit's omission label can overflow even with all
+// values omitted. The last whole findings must be dropped before fitting.
+func TestKeepReviewDropsWholeSectionsForMaximumEdits(t *testing.T) {
+	f := newReviewFixture(t)
+	at := reviewLocation(t, "src/no-patch", 1)
+	tabbed, err := field.NewEditLine("\treturn "+strings.Repeat("x", field.LineCap), field.ProseCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := ReviewLineEdit{At: at, Before: &tabbed, Replace: make([]field.EditLine, 20)}
+	for i := range edit.Replace {
+		edit.Replace[i] = tabbed
+	}
+	finding := ReviewFinding{Disposition: review.Nit, At: at, Edit: make([]ReviewLineEdit, 20)}
+	for i := range finding.Edit {
+		finding.Edit[i] = edit
+	}
+	output := ReviewOutput{Verdict: review.Approve, Findings: make([]ReviewFinding, 30)}
+	for i := range output.Findings {
+		output.Findings[i] = finding
+	}
+	if p := f.advance(t, f.now, "large", output); !p.Done {
+		t.Fatalf("posting maximum edit lists = %+v", p)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body := f.reviews[0].Body
+	if len(body) > TextLimit || !strings.Contains(body, "Sections left out: Finding") ||
+		!strings.Contains(body, "Finding 30 (nit).") || strings.Contains(body, "### Finding 30") ||
+		!strings.Contains(body, tabbed.Markdown()) {
+		t.Fatalf("review body of %d bytes failed to retain a tabbed edit and name the omitted findings", len(body))
+	}
+	if key, ok := issues.MarkerKey(body, testReviewPrefix, "review"); !ok || key != ReviewKey(testReviewPR, "large") {
+		t.Fatal("truncated review lost its marker")
+	}
+}
+
+// Refuted findings keep the reviewer's numbering and appear in the body
+// even when their locations would otherwise receive inline comments.
+func TestKeepReviewRendersRefutedFindingOnlyInBody(t *testing.T) {
+	f := newReviewFixture(t)
+	live := reviewLocation(t, "src/live.go", 10)
+	offDiff := reviewLocation(t, "src/no-patch", 1)
+	reason, err := field.NewLine("The caller accepts empty input.", field.LineCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := ReviewOutput{
+		Verdict: review.Changes, Summary: reviewProse(t, "Review summary."), OpenDecision: reviewProse(t, "Open question."),
+		Findings: []ReviewFinding{
+			{Disposition: review.Block, At: offDiff},
+			{Refuted: true, At: live, Reason: reason},
+			{Disposition: review.FollowUp, At: offDiff, Capped: true},
+		},
+	}
+	if p := f.advance(t, f.now, "refuted", output); !p.Done {
+		t.Fatalf("posting a refuted finding = %+v", p)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	got := f.reviews[0]
+	if len(got.Comments) != 0 {
+		t.Fatalf("refuted finding posted inline: %+v", got.Comments)
+	}
+	requireReviewOrder(t, got.Body, "Review summary.", "Open question.", "Finding 1 (block)", "Did not hold", "Finding 2", "src/live.go:10",
+		reason.Markdown(), "Finding 3 (follow-up)", "not on a line added since the earlier review")
+}
+
+// An empty quote replaces or deletes a blank line. A missing quote inserts
+// after the line, even when the replacement text is the same.
+func TestKeepReviewRendersBlankLineEdits(t *testing.T) {
+	f := newReviewFixture(t)
+	at := reviewLocation(t, "src/no-patch", 1)
+	blank, err := field.NewEditLine("", field.ProseCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := field.NewEditLine("// note", field.ProseCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := ReviewOutput{Verdict: review.Approve, Findings: []ReviewFinding{{
+		Disposition: review.Nit, At: at,
+		Edit: []ReviewLineEdit{
+			{At: at, Replace: []field.EditLine{replacement}},
+			{At: at, Before: &blank, Replace: []field.EditLine{replacement}},
+			{At: at, Before: &blank},
+		},
+	}}}
+	if p := f.advance(t, f.now, "blank-edits", output); !p.Done {
+		t.Fatalf("posting edits = %+v", p)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body := f.reviews[0].Body
+	requireReviewOrder(t, body, "Edit 1 location", "Edit 1 replacement line 1",
+		"Edit 2 location", "Edit 2 before", "Blank line.", "Edit 2 replacement line 1",
+		"Edit 3 location", "Edit 3 before", "Blank line.")
+	if strings.Contains(body, "Edit 1 before") || strings.Contains(body, "Edit 3 replacement") {
+		t.Fatalf("insert or deletion rendered as a replacement: %s", body)
 	}
 }

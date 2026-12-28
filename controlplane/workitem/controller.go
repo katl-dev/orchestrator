@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/controlplane/scope"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
@@ -69,6 +70,9 @@ type repository interface {
 	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
 	JobLog(context.Context, int64, int) ([]byte, error)
 	TreeDiff(ctx context.Context, from, to string) (github.ChangedPaths, error)
+	KeepReview(context.Context, time.Time, string, int, string, github.ReviewOutput, *github.ReviewRecord, github.Scope) (github.Progress, error)
+	ReviewHTMLURL(int, int64) string
+	LineAdded(context.Context, string, string, field.Location) (review.Added, error)
 	KeepCheck(context.Context, time.Time, *github.KeyedCreate, github.Check, func(context.Context) error) (github.Progress, error)
 	EnsureLabel(ctx context.Context, number int, label string) error
 	AddLabel(ctx context.Context, number int, label string) error
@@ -588,7 +592,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	// The attempt's state fences repeated settlement. The store's
 	// notification schedules the next decision from the settled result.
 	for _, attempt := range f.Attempts {
-		if attempt.State == measures.StateEnded && !heldReviewResult(attempt) {
+		if attempt.State == measures.StateEnded && !isReviewRole(attempt.Role) {
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
@@ -755,10 +759,7 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 	var invalid *roles.Invalid
 	switch {
 	case errors.As(err, &invalid):
-		for _, problem := range invalid.Problems {
-			slog.Warn("rejected attempt result", "role", attempt.Role, "attempt", attempt.ID, "path", problem.LogPath())
-		}
-		_, err := r.store.SettleFailed(ctx, attempt.ID)
+		_, err := r.settleInvalidResult(ctx, attempt, invalid)
 		return 0, err
 	case errors.Is(err, controlplane.ErrConflict):
 		r.store.Requeue(key)
@@ -772,6 +773,13 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 	}
 	_, err = r.store.SettleApplied(ctx, attempt.ID)
 	return after, err
+}
+
+func (r reconciler) settleInvalidResult(ctx context.Context, attempt controlplane.AttemptRecord, invalid *roles.Invalid) (bool, error) {
+	for _, problem := range invalid.Problems {
+		slog.Warn("rejected attempt result", "role", attempt.Role, "attempt", attempt.ID, "path", problem.LogPath())
+	}
+	return r.store.SettleFailed(ctx, attempt.ID)
 }
 
 func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane.AttemptRecord, f Facts) (triageDecision, error) {
@@ -986,15 +994,22 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		r.leases.Withdraw(key.ID)
 		return true, nil
 	}
-	if rule == fixRule && (role == implementer || role == debugger || role == investigator) && f.ChecksFailed {
-		report, err := r.failedChecks(ctx, key.ID, item.Checks, runs)
+	if rule == fixRule && (role == implementer || role == debugger || role == investigator) {
+		fixBrief, err := fixReviewBrief(f)
 		if err != nil {
 			return false, err
 		}
-		job.Brief += "\n## Failed checks\n\n" + report.text
-		job.Files = report.files
-		job.TrimFileTails = true
-		if role == implementer {
+		if f.ChecksFailed {
+			report, err := r.failedChecks(ctx, key.ID, item.Checks, runs)
+			if err != nil {
+				return false, err
+			}
+			fixBrief += "\n## Failed checks\n\n" + report.text
+			job.Files = report.files
+			job.TrimFileTails = true
+		}
+		job.Brief += fixBrief
+		if role == implementer && fixBrief != "" {
 			for _, attempt := range slices.Backward(f.Attempts) {
 				if attempt.Role != implementer {
 					continue
@@ -1005,7 +1020,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 					if err := appendJourneyContext(&resume, item); err != nil {
 						return false, err
 					}
-					resume.WriteString("\n## Failed checks\n\n" + report.text)
+					resume.WriteString(fixBrief)
 					job.ResumeBrief = resume.String()
 				}
 				break

@@ -140,6 +140,11 @@ func (c *Client) reviewURL(pr int, id int64) string {
 	return fmt.Sprintf("%s/reviews/%d", c.pullRequestURL(pr), id)
 }
 
+// ReviewHTMLURL links to the submitted review on the pull request.
+func (c *Client) ReviewHTMLURL(pr int, id int64) string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", c.auth.repositoryPath, pr, id)
+}
+
 func (c *Client) reviewState(ctx context.Context, pr int, id int64) (string, error) {
 	var result struct{ State string }
 	if err := c.getJSON(ctx, c.reviewURL(pr, id), &result); err != nil {

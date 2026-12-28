@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -42,36 +41,48 @@ type reviewController struct {
 	reconciler
 }
 
-// NewReviewController schedules review and verification of admitted heads.
+// NewReviewController schedules review and verification and publishes applied rounds.
 func NewReviewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, repo repository, issues issueSource, material materialSource) (*controlplane.Controller, error) {
 	r := reviewController{newReconciler(store, leases, pacing, repo, issues, material, nil)}
 	return controlplane.NewController(store, controlplane.WorkItem, interval, r.reconcile)
 }
 
 func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
-	posted, err := r.stepReview(ctx, key)
-	if !posted || err != nil {
-		r.leases.WithdrawReview(key.ID)
-	}
-	return interval, err
-}
-
-func (r reviewController) stepReview(ctx context.Context, key controlplane.Key) (bool, error) {
 	cfg, _, configured := r.store.Target()
 	if !configured {
-		return false, nil
+		r.leases.WithdrawReview(key.ID)
+		return interval, nil
 	}
 	row, err := r.store.Get(ctx, key)
 	if err != nil || row.Revision == 0 {
-		return false, err
+		r.leases.WithdrawReview(key.ID)
+		return interval, err
 	}
 	var item itemRecord
 	if err := json.Unmarshal(row.Data, &item); err != nil {
-		return false, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
+		r.leases.WithdrawReview(key.ID)
+		return interval, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
 	}
 	f, err := r.observe(ctx, key, item, cfg, false)
-	if err != nil || f.PR == nil || f.PR.Closed || f.PR.Merged {
-		return false, err
+	if err != nil {
+		r.leases.WithdrawReview(key.ID)
+		return interval, err
+	}
+	settled, stepErr := r.applyReviews(ctx, key, item, f)
+	var wanted bool
+	if stepErr == nil && !settled {
+		wanted, stepErr = r.stepReview(ctx, key, item, f, cfg)
+	}
+	if !wanted || stepErr != nil {
+		r.leases.WithdrawReview(key.ID)
+	}
+	after, postErr := r.publishReviews(ctx, key, f)
+	return controlplane.Sooner(interval, after), errors.Join(stepErr, postErr)
+}
+
+func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config) (bool, error) {
+	if f.PR == nil || f.PR.Closed || f.PR.Merged {
+		return false, nil
 	}
 	owned, err := r.openedByApp(ctx, f.PR)
 	if err != nil || !owned {
@@ -86,14 +97,12 @@ func (r reviewController) stepReview(ctx context.Context, key controlplane.Key) 
 		role = riskyReviewer
 	}
 	attempts := f.Attempts
-	plan := latestPlan(f.Plans).Generation
 	var held controlplane.AttemptRecord
 	for i, a := range attempts {
 		if !busy(a) {
 			continue
 		}
-		if held.ID != "" || !heldReviewResult(a) || a.Role != role ||
-			a.BriefPR != f.PR.Number || a.BriefPRHead != f.PR.Head || a.Generation <= plan {
+		if held.ID != "" || !heldReviewResult(a) || a.Role != role || !reviewStillCurrent(f, a) {
 			return false, nil
 		}
 		held = a
@@ -117,18 +126,12 @@ func (r reviewController) stepReview(ctx context.Context, key controlplane.Key) 
 			return false, nil
 		}
 	} else {
-		if (rule != fixRule && rule != fixRule+2) || slices.ContainsFunc(attempts, func(a controlplane.AttemptRecord) bool {
-			return a.Role == checker && a.ReviewAttempt == held.ID && a.Outcome == measures.OutcomeDone && a.EnvironmentError == ""
-		}) {
+		if rule != fixRule && rule != fixRule+2 {
 			return false, nil
 		}
 		current, err = readReviewer(held)
 		if err != nil {
-			slog.Warn("cannot decode held review", "attempt", held.ID, "error", err)
-			return false, nil
-		}
-		if len(current.Findings) == 0 {
-			return false, nil
+			return false, err
 		}
 		role = checker
 	}

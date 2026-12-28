@@ -2,6 +2,7 @@ package github
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -12,15 +13,19 @@ import (
 
 // ReviewOutput holds the typed result of a review whose verdict has been decided.
 type ReviewOutput struct {
-	Verdict  review.Verdict
-	Risky    bool
-	Summary  field.Prose
-	Findings []ReviewFinding
+	Verdict      review.Verdict
+	Risky        bool
+	Summary      field.Prose
+	OpenDecision field.Prose
+	Findings     []ReviewFinding
 }
 
 // ReviewFinding carries the finder's report with the disposition code gave it.
 type ReviewFinding struct {
 	Disposition review.Disposition
+	Refuted     bool
+	Reason      field.Line
+	Capped      bool
 	At          field.Location
 	Question    field.Choice
 	Origin      field.Choice
@@ -38,8 +43,8 @@ type ReviewFinding struct {
 
 type ReviewLineEdit struct {
 	At      field.Location
-	Before  field.Line
-	Replace []field.Line
+	Before  *field.EditLine // Nil inserts after At. An empty quote represents a blank line.
+	Replace []field.EditLine
 }
 
 // TextLimit is the maximum GitHub body size used by our Markdown renderers.
@@ -68,11 +73,23 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 	}
 	var summary reviewSection
 	summary.add("Summary", output.Summary.Markdown())
+	summary.add("Open decision", output.OpenDecision.Markdown())
 	sections := []reviewSection{summary}
 	var comments []reviewComment
 	for _, blocking := range []bool{true, false} {
+		if !blocking {
+			refuted := reviewSection{heading: "### Did not hold"}
+			for index, finding := range output.Findings {
+				if finding.Refuted {
+					refuted.add(fmt.Sprintf("Finding %d", index+1), renderReviewLocation(finding.At)+" — "+finding.Reason.Markdown())
+				}
+			}
+			if len(refuted.values) != 0 {
+				sections = append(sections, refuted)
+			}
+		}
 		for index, finding := range output.Findings {
-			if (finding.Disposition == review.Block) != blocking {
+			if finding.Refuted || (finding.Disposition == review.Block) != blocking {
 				continue
 			}
 			switch finding.Disposition {
@@ -81,22 +98,22 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 				return "", nil, fmt.Errorf("unknown disposition %q for finding %d", finding.Disposition, index+1)
 			}
 			heading := fmt.Sprintf("### Finding %d (%s)", index+1, finding.Disposition)
+			if finding.Capped {
+				heading += " — not on a line added since the earlier review"
+			}
 			section := finding.section()
 			if !diff.contains(finding.At) {
 				section.heading = heading
 				sections = append(sections, section)
 				continue
 			}
-			body, err := fitReviewText(heading, "", []reviewSection{section})
-			if err != nil {
-				return "", nil, fmt.Errorf("render inline finding %d: %w", index+1, err)
-			}
+			body := fitReviewText(heading, "", []reviewSection{section})
 			comments = append(comments, reviewComment{Path: finding.At.Path(), Line: finding.At.Line(), Side: "RIGHT", Body: body})
 		}
 	}
 	title += " (" + reviewRiskClass(output.Risky) + ")"
-	body, err := fitReviewText(title, "\n\n"+marker, sections)
-	return body, comments, err
+	body := fitReviewText(title, "\n\n"+marker, sections)
+	return body, comments, nil
 }
 
 func (f ReviewFinding) section() reviewSection {
@@ -115,8 +132,12 @@ func (f ReviewFinding) section() reviewSection {
 	for index, edit := range f.Edit {
 		label := fmt.Sprintf("Edit %d", index+1)
 		section.add(label+" location", renderReviewLocation(edit.At))
-		if before := edit.Before.Markdown(); before != "" {
-			section.add(label+" before", field.CodeBlock(before))
+		if edit.Before != nil {
+			before := "Blank line."
+			if text := edit.Before.Markdown(); text != "" {
+				before = field.CodeBlock(text)
+			}
+			section.add(label+" before", before)
 		}
 		for line, replacement := range edit.Replace {
 			section.add(fmt.Sprintf("%s replacement line %d", label, line+1), field.CodeBlock(replacement.Markdown()))
@@ -142,32 +163,49 @@ func renderReviewLocation(at field.Location) string {
 	return field.CodeSpan(path + ":" + strconv.Itoa(at.Line()))
 }
 
-func fitReviewText(start, footer string, sections []reviewSection) (string, error) {
+func fitReviewText(start, footer string, sections []reviewSection) string {
 	const gap = "\n\n"
 	const omission = gap + "Left out: "
 	const separator = ", "
 	const end = "."
 
-	// Reserve each section's heading and full omission note, plus the footer.
+	// Reserve headings and omission notes before fitting whole field values.
+	reserved := make([]int, len(sections))
 	size := len(start) + len(footer)
-	for _, section := range sections {
+	for i, section := range sections {
 		if section.heading != "" {
-			size += len(gap) + len(section.heading)
+			reserved[i] += len(gap) + len(section.heading)
 		}
 		if len(section.values) != 0 {
-			size += len(omission) + (len(section.values)-1)*len(separator) + len(end)
+			reserved[i] += len(omission) + (len(section.values)-1)*len(separator) + len(end)
 			for _, value := range section.values {
-				size += len(value.label)
+				reserved[i] += len(value.label)
 			}
 		}
+		size += reserved[i]
 	}
-	if size > TextLimit {
-		return "", fmt.Errorf("review headings, omission notes and footer exceed %d bytes", TextLimit)
+	const sectionsOmitted = gap + "Sections left out: "
+	keep := len(sections)
+	var dropped []string
+	for size > TextLimit && keep > 0 {
+		keep--
+		name := strings.TrimPrefix(sections[keep].heading, "### ")
+		if name == "" {
+			name = "Summary"
+		}
+		size -= reserved[keep]
+		size += len(name)
+		if len(dropped) == 0 {
+			size += len(sectionsOmitted) + len(end)
+		} else {
+			size += len(separator)
+		}
+		dropped = append(dropped, name)
 	}
 
 	var text strings.Builder
 	text.WriteString(start)
-	for _, section := range sections {
+	for _, section := range sections[:keep] {
 		if section.heading != "" {
 			text.WriteString(gap + section.heading)
 		}
@@ -192,6 +230,10 @@ func fitReviewText(start, footer string, sections []reviewSection) (string, erro
 			text.WriteString(omission + strings.Join(omitted, separator) + end)
 		}
 	}
+	if len(dropped) != 0 {
+		slices.Reverse(dropped)
+		text.WriteString(sectionsOmitted + strings.Join(dropped, separator) + end)
+	}
 	text.WriteString(footer)
-	return text.String(), nil
+	return text.String()
 }

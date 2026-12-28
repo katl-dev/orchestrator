@@ -780,6 +780,9 @@ func checkerProblems(doc document, c Context) []Problem {
 			continue
 		}
 		path := fmt.Sprintf("checks[%d]", i)
+		if reason, ok := check["reason"].(string); ok && strings.TrimSpace(reason) == "" {
+			problems = append(problems, Problem{path + ".reason", "must not be blank"})
+		}
 		finding, _ := check["finding"].(string)
 		number, ok := citedNumber(finding)
 		if !ok || number > len(seen) {
