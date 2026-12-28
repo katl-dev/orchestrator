@@ -581,12 +581,9 @@ func remainderAction(o observed, act action, completion *Attempt, limits config.
 		if o.ledger.remainderRuns(config.RolePlanner) >= 1 {
 			return ceilingHold(o, "The remainder planner grant is spent.")
 		}
-	case actImplement, actFix:
-		if o.ledger.remainderRuns(config.RoleImplementer) >= 2 {
-			return ceilingHold(o, "The two remainder author grants are spent.")
-		}
-	case actRebase:
-		if act.escalated && o.ledger.remainderRuns(config.RoleImplementer) >= 2 {
+	case actImplement, actFix, actRebase:
+		// A rebase without escalation goes to the resolver and costs no author grant.
+		if (act.kind != actRebase || act.escalated) && o.ledger.remainderRuns(config.RoleImplementer) >= 2 {
 			return ceilingHold(o, "The two remainder author grants are spent.")
 		}
 	}
