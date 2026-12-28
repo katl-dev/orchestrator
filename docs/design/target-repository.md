@@ -167,7 +167,7 @@ milestone = "next-release"
 [work]
 concurrent = 5                      # WorkItems in flight
 review_rounds = 3                   # before triage, count the first rejection in the plan cycle, then only rejections after an author delivery or answer
-triages = 2                         # triage attempts per item since its last release from a hold, less its credited splits
+triages = 2                         # triage attempts per item since its last release from a hold
 ready_label = "ready"               # applied by an account on the maintainer's list, it vouches for an outside issue
 rescope_at = { ordinary = 5.0, risky = 10.0 }       # dollars before the same scope stops, bound at first grant and raised at most once on a risk mark
 spend_cap = { ordinary = 20.0, risky = 40.0 }       # dollars including recovery, by current risk class
