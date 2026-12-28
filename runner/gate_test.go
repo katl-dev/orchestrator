@@ -291,8 +291,7 @@ func TestHeadGateComparesMechanicalDiagnostics(t *testing.T) {
 	}
 }
 
-// Reject retaining attempt IDs in scratch errors, including when removal
-// reports a path through the resolved runner root.
+// Reject retaining attempt IDs in scratch creation and removal errors.
 func TestHeadGateComparesScratchErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -349,19 +348,7 @@ func TestHeadGateComparesScratchErrors(t *testing.T) {
 					AttemptId: id, WorkItem: item, StartHead: testRepo(t).main,
 					CommandTimeoutMillis: 10000, Prepare: prepare, RunGate: gate,
 				}
-				var outcome prepareOutcome
-				if tc.profile == sandbox.Fetch {
-					// Git resolves the symlink when inspecting linked metadata.
-					// Exercise Fetch and its diagnostic without the checkout.
-					_, _, err := r.targetCommandIn(t.Context(), lease, sandbox.Fetch, "gate-prepare",
-						lease.GetPrepare(), nil, sandbox.Env{}, "")
-					if err == nil {
-						t.Fatal("Fetch unexpectedly prepared its scratch directory")
-					}
-					outcome = r.gateError(t.Context(), lease, "", "", err)
-				} else {
-					outcome = r.runHeadGate(t.Context(), lease, sandbox.Env{}, nil)
-				}
+				outcome := r.runHeadGate(t.Context(), lease, sandbox.Env{}, nil)
 				result, ok := outcome.step.(*apiv1.GateResult)
 				if outcome.err != nil || !ok || result.GetStatus() != "error" {
 					t.Fatalf("gate outcome = %+v, want an error GateResult", outcome)
@@ -375,6 +362,67 @@ func TestHeadGateComparesScratchErrors(t *testing.T) {
 				if !strings.Contains(diagnostics[0], want) {
 					t.Errorf("gate error = %q, missing %q", diagnostics[0], want)
 				}
+			}
+		})
+	}
+}
+
+// Reject resolving the root before it exists or accepting Git's metadata path
+// while binding the mirror at a different path in the Check sandbox.
+func TestHeadGateWithSymlinkedRunnerRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		newRoot bool
+	}{
+		{name: "symlink to existing root"},
+		{name: "new root under symlinked parent", newRoot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			repo := testRepo(t)
+			head := repo.commit(t, "topic", map[string]string{"content": "head\n"})
+			script := gateEvidenceScript + `
+cp .git "$evidence/git-link"
+printf '{"status":"pass","summary":"gate passed"}'`
+			if err := sys.store.RecordTarget(gateTarget(script, false, `[]`, "5s"), repo.main); err != nil {
+				t.Fatal(err)
+			}
+			wantGate(t, sys, head)
+
+			cfg := gateRunnerConfig(t, sys)
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(cfg.Root, link); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Root = link
+			if tc.newRoot {
+				cfg.Root = filepath.Join(link, "runner")
+			}
+			r := testRunner(t, cfg)
+			syncOnce(t, r)
+			waitForAttempts(t, r)
+			uploadOnce(t, r)
+			syncOnce(t, r)
+
+			results := gateResults(t, sys)
+			if len(results) != 1 || results[0].Status != "pass" || results[0].Head != head {
+				t.Fatalf("stored gate results = %+v, want a pass on %s", results, head)
+			}
+			id := results[0].AttemptID
+			gitLink, err := os.ReadFile(filepath.Join(r.layout.reportsDir("1", id), "evidence", "git-link"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gitDir, ok := strings.CutPrefix(strings.TrimSuffix(string(gitLink), "\n"), "gitdir: ")
+			worktrees := filepath.Dir(gitDir)
+			if !ok || !filepath.IsAbs(gitDir) || filepath.Base(worktrees) != "worktrees" {
+				t.Fatalf("checkout .git = %q, want linked metadata under an absolute mirror path", gitLink)
+			}
+			mirror := filepath.Dir(worktrees)
+			// The fake unit manager runs without mounts, so verify the bind the real unit needs.
+			spec := r.units.(*processUnits).spec(checkPrefix + id)
+			if indexOfRun(spec.Argv, []string{"--ro-bind", mirror, mirror}) < 0 {
+				t.Fatalf("Check argv = %q, missing read-only bind at %q from checkout .git", spec.Argv, mirror)
 			}
 		})
 	}
