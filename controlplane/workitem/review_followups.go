@@ -262,18 +262,25 @@ func renderReviewDecision(cfg target.Config, generation int64, decision string) 
 	}
 }
 
+const (
+	draftQuotePrefix    = "> "
+	draftParagraphBreak = "\n\n"
+)
+
+func draftQuoteBudget(section string, parts int) int {
+	return (field.ProseCap-utf8.RuneCountInString(section))/parts - len(draftParagraphBreak)
+}
+
 func reviewDraftBody(section string, prose ...string) field.Prose {
 	// The section already fits. Share the remaining space across the quotes.
 	var body strings.Builder
-	const separator = "\n\n"
-	remaining := field.ProseCap - utf8.RuneCountInString(section)
-	budget := remaining/len(prose) - len(separator)
+	budget := draftQuoteBudget(section, len(prose))
 	for _, value := range prose {
 		value = strings.TrimSpace(value)
 		if value != "" && budget > utf8.RuneCountInString("> …") {
-			quote := "> " + strings.ReplaceAll(field.Neutralise(value), "\n", "\n> ")
+			quote := draftQuotePrefix + strings.ReplaceAll(field.Neutralise(value), "\n", "\n"+draftQuotePrefix)
 			body.WriteString(reviewDraftExcerpt(quote, budget))
-			body.WriteString(separator)
+			body.WriteString(draftParagraphBreak)
 		}
 	}
 	body.WriteString(section)

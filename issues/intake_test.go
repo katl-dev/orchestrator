@@ -16,6 +16,18 @@ var intakeConfig = Config{
 	RequiredSection: "Acceptance criteria",
 }
 
+func TestIssueIntakeOptionalSection(t *testing.T) {
+	draft := Draft{Text: Text{Title: "Keep a plain body", Body: "Reproduce the original report."}, Kind: "task"}
+	out, err := NewIntake(Config{}, nil).Decide(draft, nil)
+	if err != nil || !out.File || out.Refused != "" {
+		t.Fatalf("optional section decision = %+v, %v, want filing", out, err)
+	}
+	out, err = NewIntake(intakeConfig, nil).Decide(draft, nil)
+	if err != nil || out.File || !strings.Contains(out.Refused, intakeConfig.RequiredSection) {
+		t.Fatalf("required section decision = %+v, %v, want a section refusal", out, err)
+	}
+}
+
 const criteria = "\n\n## Acceptance criteria\n\n- Verify the behavior in the affected workflow."
 
 // Copied from katl-dev/katl cmd/katl-queue/issueintake_test.go at bd9e9acf.
