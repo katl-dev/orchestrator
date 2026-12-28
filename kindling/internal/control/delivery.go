@@ -483,7 +483,7 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 			return err
 		}
 	}
-	defer s.step(n, "updating GitHub")()
+	defer s.step(n, updatingGitHub)()
 	return s.publishPending(ctx, n)
 }
 
@@ -536,6 +536,7 @@ func deliveryPRBody(n int, summary string) string {
 // review or merge the checked head.
 func (s *Kindling) ensurePR(ctx context.Context, o observed, title, summary, keptHead string) error {
 	n := o.issue.Number
+	defer s.step(n, updatingGitHub)()
 	body := deliveryPRBody(n, summary)
 	pr, err := s.gh.PRForBranch(ctx, branchName(n))
 	if err != nil {

@@ -141,7 +141,7 @@ func (s *Kindling) dropNits(ctx context.Context, o observed, reason string, atte
 		return err
 	}
 	n := o.issue.Number
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
 		for _, a := range attempts {
 			d.removeRunning(a.Started)
 			if a.Nit {

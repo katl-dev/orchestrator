@@ -181,6 +181,8 @@ func (s *Kindling) statusJobLocked(n int) *job {
 	return s.running[n]
 }
 
+const updatingGitHub = "updating GitHub"
+
 // step reports a mechanical step until its caller restores the previous one.
 func (s *Kindling) step(n int, text string) func() {
 	s.mu.Lock()
