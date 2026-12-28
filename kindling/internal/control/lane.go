@@ -197,7 +197,8 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 		consider(n, entry.overlap)
 	}
 	for n, pr := range s.listedPRs {
-		if _, observed := s.lane[n]; observed {
+		// An entry counted toward the cap may still lack an observation.
+		if s.lane[n].overlap.PR != 0 {
 			continue
 		}
 		// The listing lacks paths. Assume overlap to decide what to observe.

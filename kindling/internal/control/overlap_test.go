@@ -119,8 +119,9 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					if !f.s.selected[6] || !f.s.selected[7] {
 						t.Fatalf("resync selected %v, want issues 6 and 7", f.s.selected)
 					}
-					if _, ok := f.s.lane[6]; ok {
-						t.Fatal("peer already reached the lane")
+					// Resync can count the peer toward the cap before its pass.
+					if pr := f.s.lane[6].overlap.PR; pr != 0 {
+						t.Fatalf("lane already has observed overlap facts for peer PR #%d", pr)
 					}
 					if pr := f.s.listedPRs[6]; pr == nil || pr.Number != peer.Number || pr.Head.SHA != peer.Head.SHA {
 						t.Fatalf("resync listed peer %v, want #%d at %s", pr, peer.Number, peer.Head.SHA)
