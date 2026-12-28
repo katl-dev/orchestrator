@@ -78,6 +78,22 @@ func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, setting
 	return spread.MeasureWindow(changes, settings)
 }
 
+// windowTranslation follows names over the steps since the saved cursor. The
+// measured window usually holds them. A rewritten branch leaves every name
+// unresolved, without a guess at its continuity.
+func (s *Kindling) windowTranslation(ctx context.Context, end string, steps int, gap bool, paths config.Architecture, measured []spread.Change) (spread.Translation, error) {
+	if gap {
+		return spread.NewTranslation(end, nil), nil
+	}
+	if len(measured) < steps {
+		var err error
+		if measured, err = spread.ReadWindow(s.historyGit(ctx), end, steps, paths.Classify); err != nil {
+			return spread.Translation{}, err
+		}
+	}
+	return spread.NewTranslation(end, measured[len(measured)-steps:]), nil
+}
+
 type mergeBoundary struct {
 	pr    github.PR
 	issue int

@@ -499,7 +499,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return err
 	}
 
-	brief += spreadText
+	brief += spreadText + s.unitContext(o)
 
 	var result archResult
 	var judgedLines []string

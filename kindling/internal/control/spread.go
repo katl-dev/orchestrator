@@ -92,7 +92,7 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 		if c.Kind == spread.AuthorDecision {
 			query.Title = c.Decision
 		}
-		writeSpreadMatches(&b, scorer, corpus, query, &e)
+		writeSpreadMatches(&b, scorer, corpus, query, nil, &e)
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
@@ -149,15 +149,53 @@ func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.
 	return corpus
 }
 
-func writeSpreadMatches(b *strings.Builder, scorer *issues.Scorer, corpus map[int]issues.Text, query issues.Text, e *spread.Evidence) {
+// writeSpreadMatches offers the related issues that are admitted open work,
+// then the best text matches.
+func writeSpreadMatches(b *strings.Builder, scorer *issues.Scorer, corpus map[int]issues.Text, query issues.Text, related []int, e *spread.Evidence) {
+	offer := func(number int) {
+		t, admitted := corpus[number]
+		if !admitted || e.Matches[number] || len(e.Matches) >= 5 {
+			return
+		}
+		e.Matches[number] = true
+		fmt.Fprintf(b, "Possible coverage #%d: %s\n%s\n", number, t.Title, truncateBytes(t.Body, 2000))
+	}
+	for _, number := range related {
+		offer(number)
+	}
 	for _, match := range scorer.Rank(query, -1) {
 		if match.Score < issues.MatchFloor || len(e.Matches) >= 5 {
 			break
 		}
-		e.Matches[match.Number] = true
-		t := corpus[match.Number]
-		fmt.Fprintf(b, "Possible coverage #%d: %s\n%s\n", match.Number, t.Title, truncateBytes(t.Body, 2000))
+		offer(match.Number)
 	}
+}
+
+const unitContextText = "\n## Units gaining code files\n\nThis change adds code files to units that already qualified in the latest default-branch window. Consider whether each new file extends the same obligation. The rows are context for the candidates above. They are not candidates, need no answer and cannot be cited. An issue number is the one recorded for the row at that window.\n"
+
+// unitContext annotates a review that is already due. Whatever makes the
+// window's rows unavailable only omits the note.
+func (s *Kindling) unitContext(o observed) string {
+	if len(o.spreadHead.Structure.Creations) == 0 {
+		return ""
+	}
+	doc, err := s.store.loadSpread()
+	if err != nil {
+		s.log.Warn("read unit context", "pr", o.pr.Number, "err", err)
+		return ""
+	}
+	summary, found := doc.Summaries[doc.Cursor]
+	if !found || !samePathClasses(summary.Paths, windowPaths(s.config().Architecture)) {
+		return ""
+	}
+	note, ok := spread.NewUnitNote(doc.Cursor, summary.Units, o.spreadHead, func(key spread.Key) int {
+		return doc.Dispositions[windowKey(key)].Issue
+	}, len(unitContextText)+1)
+	if !ok {
+		return ""
+	}
+	data, _ := json.Marshal(note)
+	return unitContextText + string(data) + "\n"
 }
 
 func spreadKey(a roles.SpreadAnswer, pr int) string {

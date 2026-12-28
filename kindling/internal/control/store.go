@@ -26,7 +26,8 @@ const (
 	// Version 6 protects membership registrations and close claims.
 	// Version 7 retires acceptance drafts from interrupted filing registrations.
 	// Version 8 protects the squash's checked decisions and correction cohorts.
-	storeVersion          = 8
+	// Version 9 protects retired spread names, their successors and unit levels.
+	storeVersion          = 9
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )

@@ -130,5 +130,9 @@ Keep the rendered draft within 4000 characters, including evidence. When an
 instance already accounts for the correction, describe the same responsibility
 in the spread correction so intake can keep the instance's draft.
 
+The brief can list qualifying units that gain a code file in this change. Use
+those rows to weigh whether the new file extends an obligation behind a
+supplied candidate. They are context, with no identifier to cite or answer.
+
 Spread never asks for consolidation or a duplication record. On `more` return
 an empty spread_answers array; the wider search concerns scout candidates only.
