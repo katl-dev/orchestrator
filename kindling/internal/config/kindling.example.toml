@@ -271,6 +271,11 @@ profiles = ["claude/fable/medium", "claude/opus/high", "codex/astra/high"]
 # A design changes documentation only; a change to any other path fails the round.
 paths = ["docs/**", "AGENTS.md", "**/*.md"]
 
+# Judges a delegated requirement stop once, preferring a different family
+# from the author. With this section omitted it uses the Designer's profiles.
+[roles.requirement-judge]
+profiles = ["claude/fable/medium", "claude/opus/high", "codex/astra/high"]
+
 [roles.investigator]
 web = true
 profiles = ["claude/opus/high", "codex/sol/high"]

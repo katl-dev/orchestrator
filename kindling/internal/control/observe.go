@@ -496,7 +496,7 @@ func (o *observed) selectReview() {
 	o.review, o.rereview = nil, false
 	for i := len(o.reviews) - 1; i >= 0; i-- {
 		r := &o.reviews[i]
-		if o.risk.risky() && !r.Risky {
+		if !r.matchesRequirement(o.ledger) || o.risk.risky() && !r.Risky {
 			continue
 		}
 		if !authorRepair && !o.rereview && (r.Head == head || o.ledger.rewriteOf(head, r.Head)) && r.Verdict != outcomeApprove &&

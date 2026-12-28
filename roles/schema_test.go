@@ -617,7 +617,7 @@ func TestImplementerMetSchema(t *testing.T) {
 
 	need := readSchema(t, readSchema(t, root["need"]).AnyOf[0])
 	keys, needFields := orderedProperties(t, need.Properties)
-	want := []string{"kind", "missing", "blocks", "why", "issue", "commands", "tried", "state", "concluded", "suggest", "category", "steps"}
+	want := []string{"kind", "missing", "blocks", "why", "issue", "commands", "tried", "state", "concluded", "suggest", "category", "scope", "steps"}
 	if !slices.Equal(keys, want) || !slices.Equal(need.Required, want) {
 		t.Errorf("need properties = %v, required = %v, want %v", keys, need.Required, want)
 	}

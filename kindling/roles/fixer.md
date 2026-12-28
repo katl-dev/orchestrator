@@ -80,3 +80,5 @@ to touch `kindling/`, including mixed changes, and false otherwise.
     for `maintainer`.
   - `do` gives the steps the maintainer must take.
 - `drafts`: the follow-ups, as above; empty when there are none.
+
+For a maintainer need in category `requirement`, set `scope` to `local` for a reversible repository choice within delegated authority. Set it to `reserved` for the north star, an explicit reservation, access, spend, outside action, installation, or mixed or uncertain authority. Use null for `scope` on every other need.

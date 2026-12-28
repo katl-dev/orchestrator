@@ -40,11 +40,11 @@ func TestRolePredicates(t *testing.T) {
 		{"reviews", reviews, []string{config.RoleReviewer, config.RoleDesignReviewer, config.RoleRiskyReviewer}},
 		{"judges", func(role string) bool { return config.Declared(role).Judges }, []string{
 			config.RoleReviewer, config.RoleDesignReviewer, config.RoleRiskyReviewer, config.RoleChecker, config.RoleRechecker,
-			config.RoleTriager, config.RoleScout, config.RoleArchitecture, config.RoleDiagnoser, config.RoleRiskJudge,
+			config.RoleTriager, config.RoleScout, config.RoleArchitecture, config.RoleDiagnoser, config.RoleRiskJudge, config.RoleRequirementJudge,
 		}},
 		{"spansFamilies", func(role string) bool { return config.Declared(role).SpansFamilies }, []string{config.RoleArchitecture, config.RoleDiagnoser}},
 		{"optional", func(role string) bool { return config.Declared(role).Optional }, []string{config.RoleDiagnoser, config.RoleRiskJudge}},
-		{"failuresExempt", func(role string) bool { return config.Declared(role).FailuresExempt }, []string{config.RoleRiskJudge}},
+		{"failuresExempt", func(role string) bool { return config.Declared(role).FailuresExempt }, []string{config.RoleRiskJudge, config.RoleRequirementJudge}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
@@ -68,22 +68,23 @@ func TestRolePredicates(t *testing.T) {
 // Reject swapping schema keys between roles even when both schemas exist.
 func TestRoleSchemaKeys(t *testing.T) {
 	want := map[string]string{
-		config.RoleImplementer:    "",
-		config.RoleReviewer:       "",
-		config.RoleDesignReviewer: "",
-		config.RoleRiskyReviewer:  "",
-		config.RoleChecker:        "",
-		config.RolePlanner:        "planner",
-		config.RoleResolver:       "resolver",
-		config.RoleFixer:          "drafting",
-		config.RoleRechecker:      "rechecker",
-		config.RoleDesigner:       "drafting",
-		config.RoleInvestigator:   "investigator",
-		config.RoleTriager:        "triager",
-		config.RoleScout:          "scout",
-		config.RoleArchitecture:   "architecture",
-		config.RoleDiagnoser:      "diagnoser",
-		config.RoleRiskJudge:      "risk-judge",
+		config.RoleImplementer:      "",
+		config.RoleReviewer:         "",
+		config.RoleDesignReviewer:   "",
+		config.RoleRiskyReviewer:    "",
+		config.RoleChecker:          "",
+		config.RolePlanner:          "planner",
+		config.RoleResolver:         "resolver",
+		config.RoleFixer:            "drafting",
+		config.RoleRechecker:        "rechecker",
+		config.RoleDesigner:         "drafting",
+		config.RoleRequirementJudge: "",
+		config.RoleInvestigator:     "investigator",
+		config.RoleTriager:          "triager",
+		config.RoleScout:            "scout",
+		config.RoleArchitecture:     "architecture",
+		config.RoleDiagnoser:        "diagnoser",
+		config.RoleRiskJudge:        "risk-judge",
 	}
 	for _, declaration := range config.Declarations() {
 		key, ok := want[declaration.Name]

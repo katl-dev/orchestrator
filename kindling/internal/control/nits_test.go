@@ -659,7 +659,7 @@ func TestNitFindingsReachBlockingFixRound(t *testing.T) {
 // Reject bounding the edit before fix commands, missing added or deleted
 // paths, escalating an optional job, or repeating an interrupted nit attempt.
 func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
-	need := Need{Kind: needMaintainer, Summary: "Needs judgment", What: "The edit is ambiguous.", Why: "It changes the meaning.", Category: "requirement", Do: "Choose the meaning."}
+	need := Need{Kind: needMaintainer, Summary: "Needs judgment", What: "The edit is ambiguous.", Why: "It changes the meaning.", Category: categoryRequirement, Scope: requirementLocal, Do: "Choose the meaning."}
 	done := doneResult(t)
 	met := templated(t, implementerResult{Status: outcomeMet, Met: metClaim{Account: "This already holds.", Refs: []string{"a.go"}}})
 	for _, tc := range []struct {

@@ -54,6 +54,7 @@ The store belongs to one repository. A second machine with its own store would w
 | `kindling/maintainer-merge` | Derived from the pull request's changed paths | Itself, written and never read |
 | Closure assessment and the destinations of moved requirements ([issues.md](../docs/design/issues.md#sub-issues)) | The issue's document | The assessment reason and the closing account |
 | Attempts: role, profile, session, outcome, rounds, environment, tokens, rates, spend, heads written and rewritten | The issue's document | The ledger comment, a table rendered from the document |
+| Requirement judgments: author stop, bound issue and comment revisions, PR head, checkout, judge attempt, result and disposition | The issue's document | One decision comment on the issue and a link from its open PR |
 | The writer of each head kindling pushed | The issue's document | Nothing |
 | Plans | The issue's document | One comment per plan |
 | Reviews, with findings, follow-ups and whether nits are pending, made or dropped | The issue's document | One comment per review on the pull request |
@@ -92,6 +93,16 @@ Git history.
 A step that ends in a side effect records the whole step in one write before the side effect, and completes the record after it. An author attempt's record, with its drafts, its head and the head's writer, is written as pushing before the push, and as done once the push is acknowledged. Its drafts comment is posted only after the push settles as done. A nit push or restoration stages its carried review with the push and records the review when the push lands. A nit edit that does not land settles as dropped on the approved head. A review or a plan is recorded before its comment is posted. A hold is recorded as raised, with its statement, before the statement comment and the label, and as held once the label is added.
 
 Every record that waits on a side effect is settled by the native fact the side effect produces. A push that returns an error stores it and leaves the record pushing, because a push can land and still report an error. A stop between the push and its completion also leaves the record pushing. Any pass that finds this record with no job running on the issue restores the staged outcome if the issue's branch or pull request shows the exact recorded head. Otherwise it records `push_failed` with the branch, attempted head, expected lease and stored push error. If Kindling stopped before saving the error, the detail says no push error was recorded. This outcome counts toward no harness limit. A record whose comment has no address is posted on the next pass as above. A hold still recorded as raised gets its comment and its label, and a held issue whose label is gone was released by the maintainer.
+
+A Requirement judge checkpoint belongs to the author stop. An interrupted
+judge spends the grant and leaves the conflict for the maintainer. After a
+judgment ends, a later pass validates the saved answer against current
+admission and the recorded issue and pull request inputs. The disposition and
+the decision notice are recorded together. A restart can publish the notice
+from that record without judging again. The release record carries any
+admitted replacement direction and identifies the decision it supersedes.
+An older unscoped need stays readable in the ledger and reaches the author
+on release for a fresh scope classification.
 
 The hold's two states are confused in one window. When kindling stops after adding the label and before recording the hold as held, and the maintainer removes the label before it starts again, the next pass finds the hold raised with no label and adds the label again. The maintainer settles that by removing the label a second time.
 

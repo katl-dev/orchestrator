@@ -105,6 +105,7 @@ func (e *Invalid) RepairBrief() string {
 type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
+	"requirement-judge":     requirementJudgeProblems,
 	"planner":               plannerProblems,
 	"implementer":           implementerProblems,
 	"debugger":              authorWorkflowProblems,
@@ -401,6 +402,16 @@ func needProblems(entries []Entry, doc document, path string) []Problem {
 		}
 		if value, ok := doc[entry.Name].(string); ok && strings.TrimSpace(value) == "" {
 			problems = append(problems, Problem{propertyPath(path, entry.Name), "must not be blank"})
+		}
+	}
+	return problems
+}
+
+func requirementJudgeProblems(doc document, _ Context) []Problem {
+	var problems []Problem
+	for _, name := range []string{"reason", "evidence", "original", "replacement", "rejected", "question", "missing", "steps"} {
+		if value, ok := doc[name].(string); ok && strings.TrimSpace(value) == "" {
+			problems = append(problems, Problem{name, "must not be blank"})
 		}
 	}
 	return problems

@@ -213,7 +213,7 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	}
 	switch act.kind {
-	case actRelease, actRecordHold, actNone, actOpenPR, actAssessEpicSplit:
+	case actRelease, actRecordHold, actNone, actOpenPR, actAssessEpicSplit, actApplyRequirement:
 		// Grouping a full epic finishes a recorded filing without starting a new delivery step.
 		return act
 	case actUnblock:
@@ -587,7 +587,7 @@ func remainderAction(o observed, act action, completion *Attempt, limits config.
 		return ceilingHold(o, "The replacement plan does not exclude the moved outcome.")
 	}
 	switch act.kind {
-	case actTriage, actPlanStop, actDiagnose, actEscalate, actUnblock:
+	case actTriage, actPlanStop, actDiagnose, actEscalate, actUnblock, actJudgeRequirement:
 		reason := act.reason
 		if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
 			if stop := step(o, limits); stop.statement != nil {

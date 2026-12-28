@@ -289,7 +289,7 @@ func TestPlannerJourneyOnly(t *testing.T) {
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, fullJourney, "null", 1)), Context{}), "journey")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"risk":null`, `"risk":[]`, 1)), Context{}), "risk")
 	assertProblems(t, template.Validate([]byte(strings.Replace(result, `"steps":null`, `"steps":[{"title":"Fix","kind":"planned"}]`, 1)), Context{}), "steps")
-	const stopped = `{"status":"stopped","steps":null,"paths":null,"risk":null,"need":{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null},"workflow":null,"journey":null}`
+	const stopped = `{"status":"stopped","steps":null,"paths":null,"risk":null,"need":{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"scope":null,"steps":null},"workflow":null,"journey":null}`
 	assertProblems(t, template.Validate([]byte(stopped), Context{}))
 	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"paths":null`, `"paths":[]`, 1)), Context{}), "paths")
 	assertProblems(t, template.Validate([]byte(strings.Replace(stopped, `"journey":null`, `"journey":`+fullJourney, 1)), Context{}), "journey")
@@ -299,7 +299,7 @@ func TestPlannerJourneyOnly(t *testing.T) {
 // preserving the non-null requirements of each status.
 func TestValidateMissingInactive(t *testing.T) {
 	template := loadRole(t, "planner")
-	const stopped = `{"status":"stopped","steps":null,"risk":null,"workflow":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}}`
+	const stopped = `{"status":"stopped","steps":null,"risk":null,"workflow":null,"need":{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":123,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"scope":null,"steps":null}}`
 	const missingWorkflow = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null,"journey":null}`
 	assertProblems(t, template.Validate([]byte(stopped), Context{}), "journey", "paths")
 	assertProblems(t, template.Validate([]byte(missingWorkflow), Context{}), "paths", "workflow")
@@ -357,7 +357,7 @@ optional = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	const handover = `{"status":"stopped","steps":null,"paths":null,"risk":null,"journey":null,"workflow":null,"need":{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null,"evidence":"The input is empty.","detail":" \n\t"}}`
+	const handover = `{"status":"stopped","steps":null,"paths":null,"risk":null,"journey":null,"workflow":null,"need":{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"scope":null,"steps":null,"evidence":"The input is empty.","detail":" \n\t"}}`
 	assertProblems(t, template.Validate([]byte(handover), Context{}))
 	blank := strings.Replace(handover, `"evidence":"The input is empty."`, `"evidence":" \n\t"`, 1)
 	err = template.Validate([]byte(blank), Context{})
@@ -795,9 +795,9 @@ func TestValidateImplementer(t *testing.T) {
 	task := strings.Replace(followUp, `"kind":"design"`, `"kind":"task"`, 1)
 	taskWithWorkflow := strings.Replace(task, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
 	designWithWorkflow := strings.Replace(followUp, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
-	const environment = `{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}`
-	const handover = `{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null}`
-	const prerequisite = `{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":null,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}`
+	const environment = `{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"scope":null,"steps":null}`
+	const handover = `{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"scope":null,"steps":null}`
+	const prerequisite = `{"kind":"prerequisite","missing":"A dependency","blocks":"The fixture cannot run.","why":"It requires a separate change.","issue":null,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"scope":null,"steps":null}`
 	const decision = `{"decision":"Accept empty input","sites":[{"path":"parse.go","line":2},{"path":"validate.go","line":5},{"path":"parse_test.go","line":12}]}`
 	withDecisions := func(groups ...string) string {
 		return strings.Replace(done, `"decisions":[]`, `"decisions":[`+strings.Join(groups, ",")+`]`, 1)
@@ -1312,4 +1312,29 @@ func TestAuthorWorkflowResponses(t *testing.T) {
 		})
 	}
 	assertProblems(t, loadRole(t, "debugger").ValidateFiles([]byte(debugger), map[string][]byte{"hand-back.md": []byte("Hand back.")}), "hand-back.md")
+}
+
+// Reject delegated authority without a scope, including from stored results
+// written before the scope field was available.
+func TestRequirementNeedScope(t *testing.T) {
+	template := loadRole(t, "planner")
+	const need = `{"status":"stopped","steps":null,"paths":null,"risk":null,"journey":null,"workflow":null,"need":{"kind":"maintainer","missing":"A decision","blocks":"The stated requirements conflict.","why":"The choice changes a requirement.","issue":null,"commands":null,"tried":null,"state":null,"concluded":null,"suggest":null,"category":"requirement","scope":"local","steps":"Choose between the two cited clauses."}}`
+	for _, tc := range []struct {
+		name, result string
+		valid        bool
+	}{
+		{"local", need, true},
+		{"reserved", strings.Replace(need, "\"local\"", "\"reserved\"", 1), true},
+		{"null", strings.Replace(need, "\"local\"", "null", 1), false},
+		{"omitted", strings.Replace(need, "\"scope\":\"local\",", "", 1), false},
+		{"unrecognised", strings.Replace(need, "\"local\"", "\"ask\"", 1), false},
+		{"access with scope", strings.Replace(need, "\"requirement\"", "\"access\"", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := template.ValidateStored([]byte(tc.result))
+			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "need.scope")) {
+				t.Fatalf("valid = %t, validation error = %v", tc.valid, err)
+			}
+		})
+	}
 }

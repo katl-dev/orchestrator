@@ -173,6 +173,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		review.Nits.Status = nitPending
 	}
 	review.Head, review.Profile, review.PlanStarted = head, rec.Profile, o.planScope()
+	_, review.RequirementRevision = o.ledger.requirementDirection()
 	review.Risky = rec.Role == config.RoleRiskyReviewer
 	review.Family, review.Author = s.familyRelation(o.ledger.writer(head), rec.Profile)
 	if checked {

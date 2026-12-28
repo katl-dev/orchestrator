@@ -198,6 +198,11 @@ func (s *Kindling) writeStop(b *strings.Builder, o observed) {
 	var need *Need
 	if last := o.ledger.withoutSpentDiagnosis().beforeTriage().last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
 		need = last.Need
+	} else if last != nil && last.Requirement != nil {
+		need = last.Need
+		if stop := o.ledger.requirementAuthor(last.Requirement.Stop); stop != nil {
+			writeRequirementNeed(b, *stop.Need)
+		}
 	} else if stop := o.releasedPrerequisite(); stop != nil && len(o.namedOpen) > 0 {
 		// The release starts the history below, so the need is shown here.
 		need = stop.Need
@@ -209,6 +214,10 @@ func (s *Kindling) writeStop(b *strings.Builder, o observed) {
 			fmt.Fprintf(b, "\n**Remains.** %s\n", neutralise(need.State))
 		}
 	}
+	s.writeStopEvidence(b, o)
+}
+
+func (s *Kindling) writeStopEvidence(b *strings.Builder, o observed) {
 	writeHandovers(b, o.ledger, o.authorRole())
 	if report := s.lastCheckReport(o); report != "" {
 		fmt.Fprintf(b, "\n## Last check report\n\n%s\n", neutralise(report))

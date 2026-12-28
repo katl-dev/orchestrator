@@ -674,6 +674,8 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	}
 	pointer := published(114)
 	pointer.Destination = 70
+	requirementLink := published(117)
+	requirementLink.Destination = 70
 	nitLine := Location{Path: "kindling/main.go", Line: 6}
 	quote := "\t// Check it."
 	pr := pullRequestRecords{
@@ -707,10 +709,11 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			},
 			Display: published(102),
 		}},
-		MergeRequests:  []displayRecord[ready]{{Value: ready{PlanStarted: start, Author: start}, Display: published(103)}},
-		ReplanClosures: []displayRecord[time.Time]{{Value: start, Display: published(104)}},
-		HoldPointers:   []displayRecord[time.Time]{{Value: start, Display: pointer}},
-		Interruptions:  []mergeInterruption{{Head: "new", Added: start.Add(time.Minute), Group: "group", Cause: 42}},
+		MergeRequests:    []displayRecord[ready]{{Value: ready{PlanStarted: start, Author: start}, Display: published(103)}},
+		ReplanClosures:   []displayRecord[time.Time]{{Value: start, Display: published(104)}},
+		HoldPointers:     []displayRecord[time.Time]{{Value: start, Display: pointer}},
+		RequirementLinks: []displayRecord[time.Time]{{Value: start, Display: requirementLink}},
+		Interruptions:    []mergeInterruption{{Head: "new", Added: start.Add(time.Minute), Group: "group", Cause: 42}},
 	}
 	carried := pr.Reviews[0].Value
 	carried.Nits.Status = nitMade
@@ -761,6 +764,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			Plans:               []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
 			Drafts:              []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
 			Statements:          []displayRecord[Statement]{{Value: statement, Display: published(107)}},
+			Requirements:        []displayRecord[time.Time]{{Value: start, Display: published(116)}},
 			PullRequests:        map[int]pullRequestRecords{70: pr},
 			Blocked:             new(published(108)),
 			Closing:             new(published(109)),
@@ -852,7 +856,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	if _, err := s.open("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	for id := int64(101); id <= 115; id++ {
+	for id := int64(101); id <= 117; id++ {
 		if _, found := s.published.Load(id); !found {
 			t.Errorf("published index is missing comment %d", id)
 		}

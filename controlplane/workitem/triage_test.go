@@ -35,7 +35,7 @@ func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest strin
 	need := map[string]any{
 		"kind": kind, "missing": stopMissing, "blocks": nil, "why": nil, "issue": nil,
 		"commands": nil, "tried": nil, "state": nil, "concluded": nil, "suggest": nil,
-		"category": nil, "steps": nil,
+		"category": nil, "scope": nil, "steps": nil,
 	}
 	switch kind {
 	case "environment":

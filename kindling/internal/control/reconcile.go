@@ -140,6 +140,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if o.suspended != nil || o.pr != nil || len(o.ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
+	if err := s.linkRequirementDecisions(ctx, o, doc); err != nil {
+		return err
+	}
 	if o.canShowPRLabels() {
 		if err := s.showMaintainerMerge(ctx, o); err != nil {
 			return err
@@ -151,6 +154,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.noteLane(&o)
 	limits := s.config().Limits
 	act := derive(o, limits)
+	if act.kind == actJudgeRequirement && len(s.config().Roles[config.RoleRequirementJudge].Profiles) == 0 {
+		act.kind = actEscalate
+		act.statement.Blocks += "\n\nNo Requirement judge profile is available."
+	}
 	if act.kind == actDiagnose {
 		if _, enabled := s.config().Roles[config.RoleDiagnoser]; !enabled {
 			act.kind = actEscalate
@@ -293,6 +300,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.release(ctx, o)
 	case actEscalate:
 		return hold(*act.statement)
+	case actJudgeRequirement:
+		return start("requirement judge", func(ctx context.Context) error { return s.judgeRequirement(ctx, o) })
+	case actApplyRequirement:
+		return s.applyRequirement(ctx, o)
 	case actDiagnose:
 		return start("diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, *act.statement, act.ceiling) })
 	case actUnblock:

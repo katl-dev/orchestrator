@@ -1,0 +1,1 @@
+The checkout is the recorded default-branch revision. When the brief names an open pull request, `/launch/diff.patch` shows its head against that revision. Consider the original typed conflict together with the plan, findings and check evidence.

@@ -23,20 +23,22 @@ import (
 // These markers identify Kindling displays, a maintainer's closing input,
 // and the draft for which Kindling filed an issue.
 const (
-	kindClosure        = "closure"
-	kindClosingPending = "closingpending" // schedules recovery after the PR closes
-	kindSplit          = "split"          // temporary scheduling marker in the source issue body
-	kindPRClose        = "prclose"
-	kindLedger         = "ledger"
-	kindReview         = "review"
-	kindPlan           = "plan"
-	kindBlocked        = "blocked" // one comment saying which issue was linked as a blocker, or that kindling retries
-	kindIngest         = "ingest"
-	kindOrigin         = "origin"    // in the body of an issue kindling filed from a draft
-	kindDraft          = "draft"     // in the comment on an issue that a draft repeats
-	kindStatement      = "statement" // each comment saying what the maintainer must do
-	kindPointer        = "pointer"   // points from a pull request to the hold statement
-	kindReady          = "ready"     // a pull request comment asking the maintainer to approve
+	kindClosure         = "closure"
+	kindClosingPending  = "closingpending" // schedules recovery after the PR closes
+	kindSplit           = "split"          // temporary scheduling marker in the source issue body
+	kindPRClose         = "prclose"
+	kindLedger          = "ledger"
+	kindReview          = "review"
+	kindPlan            = "plan"
+	kindBlocked         = "blocked" // one comment saying which issue was linked as a blocker, or that kindling retries
+	kindIngest          = "ingest"
+	kindOrigin          = "origin"      // in the body of an issue kindling filed from a draft
+	kindDraft           = "draft"       // in the comment on an issue that a draft repeats
+	kindRequirement     = "requirement" // decision notice keyed by the author stop
+	kindRequirementLink = "requirement-link"
+	kindStatement       = "statement" // each comment saying what the maintainer must do
+	kindPointer         = "pointer"   // points from a pull request to the hold statement
+	kindReady           = "ready"     // a pull request comment asking the maintainer to approve
 	// kindClosing marks the comment with which kindling closes an issue it
 	// accounts for. On a sub-issue closed as not planned it says the work was
 	// done elsewhere, which keeps the closure from reading as a dropped
@@ -219,17 +221,18 @@ const (
 // shared field descriptions from one definition if changes to the split fields
 // leave the Go comments and role instructions out of sync.
 type Need struct {
-	Kind     string   `json:"kind"`     // environment, handover, prerequisite, design, split or maintainer
-	Summary  string   `json:"summary"`  // one line, at most 120 characters (split: the first part's title)
-	What     string   `json:"what"`     // what is missing and what was tried (handover: approaches and failures, split: first part with its Done-when)
-	Why      string   `json:"why"`      // why this attempt cannot provide it (handover: conclusions, split: why the parts can land separately)
-	Issue    int      `json:"issue"`    // the issue that provides it, or 0
-	Tools    []string `json:"tools"`    // environment: command names expected on PATH
-	State    string   `json:"state"`    // handover: what in the worktree works, what fails and how to show it. Split: what remains on the source issue
-	Suggest  string   `json:"suggest"`  // handover: retry, design or split
-	Category string   `json:"category"` // maintainer: as Statement.Category
-	Do       string   `json:"do"`       // maintainer: the steps
-	Built    bool     `json:"built"`    // handover: kindling composed it, because the agent gave none
+	Kind     string   `json:"kind"`            // environment, handover, prerequisite, design, split or maintainer
+	Summary  string   `json:"summary"`         // one line, at most 120 characters (split: the first part's title)
+	What     string   `json:"what"`            // what is missing and what was tried (handover: approaches and failures, split: first part with its Done-when)
+	Why      string   `json:"why"`             // why this attempt cannot provide it (handover: conclusions, split: why the parts can land separately)
+	Issue    int      `json:"issue"`           // the issue that provides it, or 0
+	Tools    []string `json:"tools"`           // environment: command names expected on PATH
+	State    string   `json:"state"`           // handover: what in the worktree works, what fails and how to show it. Split: what remains on the source issue
+	Suggest  string   `json:"suggest"`         // handover: retry, design or split
+	Category string   `json:"category"`        // maintainer: as Statement.Category
+	Scope    string   `json:"scope,omitempty"` // requirement: local or reserved
+	Do       string   `json:"do"`              // maintainer: the steps
+	Built    bool     `json:"built"`           // handover: kindling composed it, because the agent gave none
 }
 
 const (
@@ -250,37 +253,39 @@ type Attempt struct {
 	Purpose           string            `json:"purpose,omitempty"`            // purpose of the grant, retained across suspension
 	SwitchInterrupted bool              `json:"switch_interrupted,omitempty"` // at most one switch interruption per attempt
 
-	Answer         string              `json:"answer,omitempty"`
-	Followups      []Followup          `json:"followups,omitempty"`
-	Dependants     []int               `json:"dependants,omitempty"`
-	Report         string              `json:"report,omitempty"`
-	Filed          []int               `json:"filed,omitempty"`
-	Resumed        bool                `json:"resumed,omitempty"`
-	Need           *Need               `json:"need,omitempty"`
-	Nit            bool                `json:"nit,omitempty"`
-	Refused        bool                `json:"refused,omitempty"` // failed because kindling refused the result, not because the harness broke
-	Candidates     int                 `json:"candidates,omitempty"`
-	Instances      []Instance          `json:"instances,omitempty"`
-	Trigger        string              `json:"trigger,omitempty"`
-	Role           string              `json:"role"`
-	Profile        string              `json:"profile"`
-	Session        string              `json:"session,omitempty"`
-	Outcome        string              `json:"outcome"`
-	Detail         string              `json:"detail,omitempty"` // need summary, failure or deferral reason
-	Met            *MetEvidence        `json:"met,omitempty"`
-	Rounds         int                 `json:"rounds,omitempty"`
-	FixRounds      *int                `json:"fix_rounds,omitempty"`    // further check-driven rounds, excluding result repairs
-	Plan           bool                `json:"plan,omitempty"`          // reviewer: reviewed a plan, not a head, in an earlier ledger
-	Head           string              `json:"head,omitempty"`          // commit pushed or reviewed
-	From           string              `json:"from,omitempty"`          // rebased or mechanical: the head it rewrote
-	RebaseRepair   *time.Time          `json:"rebase_repair,omitempty"` // rebase delivery: failed fixer's identity, zero if none, nil for older records
-	EnvID          string              `json:"env,omitempty"`
-	Turns          []executionEvidence `json:"turns,omitempty"` // one entry per launch of the attempt
-	Cost           float64             `json:"cost"`
-	CostIncomplete bool                `json:"cost_incomplete"`           // at least one launch supplied incomplete usage
-	CostUnverified bool                `json:"cost_unverified,omitempty"` // written before launches recorded completeness: the recorded cost may be partial
-	Started        time.Time           `json:"started"`
-	Usage          []modelUsage        `json:"usage,omitempty"` // tokens and rates for this attempt
+	Answer         string               `json:"answer,omitempty"`
+	Followups      []Followup           `json:"followups,omitempty"`
+	Dependants     []int                `json:"dependants,omitempty"`
+	Report         string               `json:"report,omitempty"`
+	Filed          []int                `json:"filed,omitempty"`
+	Resumed        bool                 `json:"resumed,omitempty"`
+	Requirement    *requirementJudgment `json:"requirement,omitempty"`
+	Reversal       *requirementReversal `json:"requirement_reversal,omitempty"`
+	Need           *Need                `json:"need,omitempty"`
+	Nit            bool                 `json:"nit,omitempty"`
+	Refused        bool                 `json:"refused,omitempty"` // failed because kindling refused the result, not because the harness broke
+	Candidates     int                  `json:"candidates,omitempty"`
+	Instances      []Instance           `json:"instances,omitempty"`
+	Trigger        string               `json:"trigger,omitempty"`
+	Role           string               `json:"role"`
+	Profile        string               `json:"profile"`
+	Session        string               `json:"session,omitempty"`
+	Outcome        string               `json:"outcome"`
+	Detail         string               `json:"detail,omitempty"` // need summary, failure or deferral reason
+	Met            *MetEvidence         `json:"met,omitempty"`
+	Rounds         int                  `json:"rounds,omitempty"`
+	FixRounds      *int                 `json:"fix_rounds,omitempty"`    // further check-driven rounds, excluding result repairs
+	Plan           bool                 `json:"plan,omitempty"`          // reviewer: reviewed a plan, not a head, in an earlier ledger
+	Head           string               `json:"head,omitempty"`          // commit pushed or reviewed
+	From           string               `json:"from,omitempty"`          // rebased or mechanical: the head it rewrote
+	RebaseRepair   *time.Time           `json:"rebase_repair,omitempty"` // rebase delivery: failed fixer's identity, zero if none, nil for older records
+	EnvID          string               `json:"env,omitempty"`
+	Turns          []executionEvidence  `json:"turns,omitempty"` // one entry per launch of the attempt
+	Cost           float64              `json:"cost"`
+	CostIncomplete bool                 `json:"cost_incomplete"`           // at least one launch supplied incomplete usage
+	CostUnverified bool                 `json:"cost_unverified,omitempty"` // written before launches recorded completeness: the recorded cost may be partial
+	Started        time.Time            `json:"started"`
+	Usage          []modelUsage         `json:"usage,omitempty"` // tokens and rates for this attempt
 	// SessionUsage is the session's cumulative usage per model when the
 	// attempt ended: the baseline for pricing a later resume of it.
 	SessionUsage  []agent.Usage     `json:"session_usage,omitempty"`
@@ -475,9 +480,14 @@ func ownsPath(cause string) bool {
 	}
 }
 
-const categoryInstallation = "installation"
+const (
+	categoryInstallation = "installation"
+	categoryRequirement  = "requirement"
+	requirementLocal     = "local"
+	requirementReserved  = "reserved"
+)
 
-var statementCategories = []string{"access", "spend", "requirement", "outside", categoryInstallation}
+var statementCategories = []string{"access", "spend", categoryRequirement, "outside", categoryInstallation}
 
 // Triage is the triager's decision on how a blocked issue proceeds.
 type Triage struct {
@@ -1569,20 +1579,21 @@ func renderLedger(l Ledger) string {
 
 // Review is one review round of a pull request head.
 type Review struct {
-	PlanStarted       time.Time        `json:"plan_started,omitzero"`
-	Head              string           `json:"head"`
-	Verdict           string           `json:"verdict"` // approve, changes or design
-	Summary           string           `json:"summary"`
-	Findings          []Finding        `json:"findings"`
-	Refuted           []refutedFinding `json:"refuted,omitempty"`
-	Profile           string           `json:"profile"`
-	Risky             bool             `json:"risky,omitempty"`
-	Family            string           `json:"family,omitempty"` // same or unknown relative to the author
-	Author            string           `json:"author,omitempty"`
-	CheckerSameFamily bool             `json:"checker_same_family,omitempty"`
-	FilingWarning     string           `json:"filing_warning,omitempty"`
-	Nits              reviewNits       `json:"nits,omitzero"`
-	Carried           *carriedReview   `json:"carried,omitempty"`
+	RequirementRevision time.Time        `json:"requirement_revision,omitzero"`
+	PlanStarted         time.Time        `json:"plan_started,omitzero"`
+	Head                string           `json:"head"`
+	Verdict             string           `json:"verdict"` // approve, changes or design
+	Summary             string           `json:"summary"`
+	Findings            []Finding        `json:"findings"`
+	Refuted             []refutedFinding `json:"refuted,omitempty"`
+	Profile             string           `json:"profile"`
+	Risky               bool             `json:"risky,omitempty"`
+	Family              string           `json:"family,omitempty"` // same or unknown relative to the author
+	Author              string           `json:"author,omitempty"`
+	CheckerSameFamily   bool             `json:"checker_same_family,omitempty"`
+	FilingWarning       string           `json:"filing_warning,omitempty"`
+	Nits                reviewNits       `json:"nits,omitzero"`
+	Carried             *carriedReview   `json:"carried,omitempty"`
 }
 
 type nitStatus string

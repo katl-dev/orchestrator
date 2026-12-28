@@ -37,7 +37,7 @@ const draftItemSchema = `{
 const needSchema = `{
 	"type": "object",
 	"additionalProperties": false,
-	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "do"],
+	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "scope", "do"],
 	"properties": {
 		"kind": {"type": "string", "enum": ["", "` + needEnvironment + `", "` + needHandover + `", "` + needPrerequisite + `", "` + needDesign + `", "` + needSplit + `", "` + needMaintainer + `"]},
 		"summary": {"type": "string"},
@@ -48,6 +48,7 @@ const needSchema = `{
 		"state": {"type": "string"},
 		"suggest": {"type": "string"},
 		"category": {"type": "string"},
+		"scope": {"anyOf": [{"type": "string", "enum": ["local", "reserved"]}, {"type": "null"}], "description": "Use local or reserved only for a maintainer requirement need. Otherwise null."},
 		"do": {"type": "string"}
 	}
 }`
@@ -322,6 +323,13 @@ func validateNeed(role string, n Need) []string {
 	}
 	if n.Kind == needSplit && role != config.RolePlanner {
 		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
+	}
+	if n.Kind == needMaintainer && n.Category == categoryRequirement {
+		if n.Scope != requirementLocal && n.Scope != requirementReserved {
+			problems = append(problems, "requirement needs scope local or reserved")
+		}
+	} else if n.Scope != "" {
+		problems = append(problems, "scope must be null outside a maintainer requirement need")
 	}
 	switch n.Kind {
 	case needEnvironment:

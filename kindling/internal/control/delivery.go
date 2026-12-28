@@ -23,7 +23,7 @@ import (
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
 	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
 	_, resuming := s.resumedWork(o.issue.Number)
-	if o.suspended != nil && !resuming {
+	if act.freshAuthor || o.suspended != nil && !resuming {
 		// The observation predates settlement of the suspended attempt.
 		// Its earlier successful session is no longer safe to resume.
 		resume = ""

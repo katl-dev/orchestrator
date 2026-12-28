@@ -579,7 +579,7 @@ func environmentStopScript(commands []string, session string, edits map[string]s
 	need := map[string]any{
 		"kind": "environment", "missing": "The shell needs development tools", "commands": commands,
 		"blocks": nil, "why": nil, "issue": nil, "tried": nil, "state": nil,
-		"concluded": nil, "suggest": nil, "category": nil, "steps": nil,
+		"concluded": nil, "suggest": nil, "category": nil, "scope": nil, "steps": nil,
 	}
 	return deliveryStopScript(need, session, edits)
 }
@@ -951,7 +951,7 @@ func TestDeliveryReloadRejectsInvalidNamesAndPreservesHandover(t *testing.T) {
 		"kind": "handover", "missing": "The fixture needs another approach",
 		"tried": "Tried the shell change.", "state": "The edits are in the worktree.",
 		"concluded": "The scope needs splitting.", "suggest": "split",
-		"blocks": nil, "why": nil, "issue": nil, "commands": nil, "category": nil, "steps": nil,
+		"blocks": nil, "why": nil, "issue": nil, "commands": nil, "category": nil, "scope": nil, "steps": nil,
 	}
 	for _, tc := range []struct {
 		name, outcome, need string
