@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,7 +26,7 @@ func (r reviewController) applyReviews(ctx context.Context, key controlplane.Key
 	if err != nil {
 		return false, err
 	}
-	f.Reviews = reviews
+	f.setReviews(reviews)
 	// Attempts are ordered by generation. Apply a checker before examining
 	// its held reviewer, which might now be on a superseded head.
 	for _, a := range slices.Backward(f.Attempts) {
@@ -48,6 +49,9 @@ func endedReview(a controlplane.AttemptRecord) bool {
 }
 
 func (r reviewController) applyReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, a controlplane.AttemptRecord) (bool, error) {
+	if a.Role == rechecker {
+		return r.applyRecheck(ctx, item.Issue, f, a)
+	}
 	finder := a
 	if a.Role == checker {
 		var ok bool
@@ -116,6 +120,35 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 		return false, err
 	}
 	return r.settleReview(ctx, a, finder)
+}
+
+func (r reviewController) applyRecheck(ctx context.Context, issue int, f Facts, a controlplane.AttemptRecord) (bool, error) {
+	if err := validateStoredReview(a, &controlplane.ResultContext{}); err != nil {
+		return r.rejectInvalidReview(ctx, a, err)
+	}
+	var result struct {
+		Verdict string `json:"verdict"`
+	}
+	if err := json.Unmarshal(a.Result, &result); err != nil {
+		return r.failReview(ctx, a)
+	}
+	if result.Verdict == "holds" {
+		var source Review
+		for _, rv := range f.Reviews {
+			if rv.PR == a.BriefPR && rv.Head == a.ReviewedHead && rv.Generation < a.Generation && rv.Generation > source.Generation {
+				source = rv
+			}
+		}
+		if source.Verdict == review.Approve && source.Generation > latestPlan(f.before(a.Generation).Plans).Generation {
+			if err := RecordReview(ctx, r.store, issue, Review{
+				Generation: a.Generation, PR: a.BriefPR, Head: a.StartHead,
+				Verdict: review.Approve, Risky: source.Risky, CarriedFrom: source.Generation,
+			}); err != nil {
+				return false, err
+			}
+		}
+	}
+	return r.store.SettleApplied(ctx, a.ID)
 }
 
 func reviewStillCurrent(f Facts, finder controlplane.AttemptRecord) bool {

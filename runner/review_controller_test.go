@@ -24,7 +24,8 @@ import (
 
 type reviewRepository struct {
 	*github.Client
-	pr atomic.Pointer[github.PR]
+	pr    atomic.Pointer[github.PR]
+	check atomic.Pointer[github.Check]
 }
 
 func (r *reviewRepository) BranchPullRequests(context.Context, string) ([]github.PR, error) {
@@ -52,8 +53,9 @@ func (*reviewRepository) LineAdded(context.Context, string, string, field.Locati
 	return review.OffAddedLines, nil
 }
 
-func (*reviewRepository) KeepCheck(ctx context.Context, _ time.Time, intent *github.KeyedCreate, _ github.Check, save func(context.Context) error) (github.Progress, error) {
+func (r *reviewRepository) KeepCheck(ctx context.Context, _ time.Time, intent *github.KeyedCreate, check github.Check, save func(context.Context) error) (github.Progress, error) {
 	intent.ObjectID = 1
+	r.check.Store(&check)
 	return github.Progress{Done: true}, save(ctx)
 }
 
@@ -204,5 +206,122 @@ func TestRunnerAcceptsReviewControllerLeases(t *testing.T) {
 			sys.store.Requeue(key)
 			run(3, "risky-change-reviewer", laterResult, tc.outcome)
 		})
+	}
+}
+
+// Reject a controller lease that leaves out the reviewed head, collides with
+// the runner's comparison files, or fails to apply the runner's holds result.
+func TestRunnerAcceptsRecheckControllerLease(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sys := startLeaseSystem(t)
+	key := controlplane.IssueKey(1)
+	if _, err := sys.store.Write(ctx, key, controlplane.Change{Phase: "admitted", Data: json.RawMessage(`{"issue":1}`), Cause: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	repo := testRepo(t)
+	reviewed, current, _ := recheckHeads(t, repo)
+	base := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", "main"))
+	branch := workitem.Branch(1)
+	gh := &reviewRepository{}
+	gh.pr.Store(&github.PR{
+		Number: 2, State: "OPEN", HeadRef: branch, BaseRef: "main", BaseOID: base, HeadOID: current, Author: github.Actor{ID: 100},
+	})
+
+	source, err := sys.store.GrantAttempt(ctx, controlplane.Grant{
+		Runner: "a", WorkItem: key.ID, Role: "reviewer", StartHead: reviewed, BriefPR: 2, BriefPRHead: reviewed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sys.store.EndAttempt(ctx, source.ID, controlplane.AttemptResult{
+		Outcome: measures.OutcomeDone, Body: json.RawMessage(`{"summary":"Approved.","findings":[],"open_decision":null}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := workitem.RecordReview(ctx, sys.store, 1, workitem.Review{
+		Generation: source.Generation, PR: 2, Head: reviewed, Reviewer: source.ID, Verdict: review.Approve,
+		Post: github.ReviewRecord{Head: reviewed, Submitted: true, Create: github.KeyedCreate{ObjectID: 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sys.store.SettleApplied(ctx, source.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rebase, err := sys.store.GrantAttempt(ctx, controlplane.Grant{
+		Runner: "a", WorkItem: key.ID, Role: controlplane.RebaseRole, WritesBranch: true, Branch: branch, StartHead: reviewed,
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: base}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	push := controlplane.Push{AttemptID: rebase.ID, Number: 1, Replaces: reviewed, Commit: current, Kind: controlplane.PushPassing}
+	if _, move, err := sys.store.RecordPush(ctx, push); err != nil || !move {
+		t.Fatalf("record rebase push = %t (%v)", move, err)
+	}
+	if err := sys.store.RecordPushOutcome(ctx, rebase.ID, 1, controlplane.PushMoved); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sys.store.EndAttempt(ctx, rebase.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sys.store.SettleApplied(ctx, rebase.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	const body = `{"verdict":"holds","reason":"The change is identical."}`
+	cfg := runnerConfig(t, sys.client, "a-token", fake.New(buildHarnessExecutable(t), resultScript(t, body)))
+	cfg.Labels = append(cfg.Labels, "test")
+	profiles := []agent.Profile{{Harness: "test", Model: "m", Effort: "default"}}
+	cfg.Agent.Roles = map[string][]agent.Profile{"reviewer": profiles, "rechecker": profiles}
+	pacing, err := budget.New(sys.store, cfg.Agent, nil, budget.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, err := workitem.NewReviewController(sys.store, sys.leases, pacing, gh, reviewIssues{}, reviewMaterial{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testRunner(t, cfg)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		controller.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		waitFor(t, done)
+	}()
+
+	attempts := func() []controlplane.AttemptRecord {
+		t.Helper()
+		records, err := sys.store.WorkItemAttempts(ctx, key.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return records
+	}
+	waitUntil(t, "controller-built recheck grant", func() bool {
+		syncOnce(t, r)
+		return len(attempts()) > 2
+	})
+	records := attempts()
+	if len(records) != 3 || records[2].Role != "rechecker" || records[2].ReviewedHead != reviewed {
+		t.Fatalf("attempts = %+v, want one recheck of %s", records, reviewed)
+	}
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	syncOnce(t, r)
+	waitUntil(t, "settled recheck and its review check", func() bool {
+		records := attempts()
+		check := gh.check.Load()
+		return records[2].State == measures.StateSettled && check != nil && check.Head == current && check.Conclusion == "success"
+	})
+	syncOnce(t, r)
+	records = attempts()
+	if len(records) != 3 || records[2].Outcome != measures.OutcomeDone ||
+		records[2].Settlement != measures.SettlementApplied || string(records[2].Result) != body {
+		t.Fatalf("attempts = %+v, want a settled holds recheck and no further attempt", records)
 	}
 }

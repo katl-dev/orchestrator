@@ -80,7 +80,8 @@ type Facts struct {
 	Hold, Unanswered         bool
 	Attempts                 []controlplane.AttemptRecord
 	Plans                    []Plan
-	Reviews                  []Review
+	Reviews                  []Review // Direct reviews, used for review history and round limits.
+	reviewRows               []Review // Includes carries so the same snapshot can resolve the replaced head.
 	triageDecisions          []triageDecision
 	releasedStops            []string
 	activeStopHolds          []string
@@ -213,6 +214,21 @@ func (f Facts) reviewLimitReached(planGeneration int64) (Review, bool) {
 
 func (f Facts) verdict() review.Verdict {
 	return f.verdictReview().Verdict
+}
+
+func (f *Facts) setReviews(rows []Review) {
+	f.reviewRows = rows
+	f.Reviews, f.CarriedReview = nil, nil
+	latest := latestPlan(f.Plans).Generation
+	for i := range rows {
+		r := &rows[i]
+		if r.CarriedFrom == 0 {
+			f.Reviews = append(f.Reviews, *r)
+		} else if f.PR != nil && r.PR == f.PR.Number && r.Head == f.PR.Head && r.Generation > latest {
+			f.CarriedReview = r
+			latest = r.Generation
+		}
+	}
 }
 
 func (f Facts) verdictReview() Review {

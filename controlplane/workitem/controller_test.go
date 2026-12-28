@@ -72,6 +72,7 @@ type fakeRepository struct {
 	checkWrites                     int
 	reviewPosts                     []github.ReviewOutput
 	reviewChecks                    []github.Check
+	reviewQueuedChecks              []github.Check
 	reviewCheckIDs                  []int64
 	reviewPostErr, reviewCheckErr   error
 	reviewLineAdded                 review.Added
@@ -315,8 +316,12 @@ func (g *fakeRepository) KeepCheck(ctx context.Context, _ time.Time, intent *git
 	if check.Name != issues.ReviewCheckName(issues.ToolPrefix) {
 		return github.Progress{}, errors.New("unexpected check write")
 	}
-	g.reviewChecks = append(g.reviewChecks, check)
-	g.reviewCheckIDs = append(g.reviewCheckIDs, intent.ObjectID)
+	if check.Status == "queued" {
+		g.reviewQueuedChecks = append(g.reviewQueuedChecks, check)
+	} else {
+		g.reviewChecks = append(g.reviewChecks, check)
+		g.reviewCheckIDs = append(g.reviewCheckIDs, intent.ObjectID)
+	}
 	if g.reviewCheckErr != nil {
 		return github.Progress{}, g.reviewCheckErr
 	}

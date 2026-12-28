@@ -1,9 +1,11 @@
 package workitem
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -20,24 +22,28 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 	if err != nil {
 		return 0, err
 	}
+	// Publish each source review before the carries that link to it.
+	slices.SortFunc(rounds, func(a, b Review) int { return cmp.Compare(a.Generation, b.Generation) })
 	latest := make(map[string]int64)
+	byGeneration := make(map[int64]*Review)
 	checkpoints := make(map[string]*Review)
 	for i := range rounds {
 		rv := &rounds[i]
 		latest[rv.Head] = max(latest[rv.Head], rv.Generation)
+		byGeneration[rv.Generation] = rv
 		if rv.Reviewer != "" {
 			checkpoints[github.ReviewKey(rv.PR, rv.Reviewer)] = rv
 		}
 	}
 
 	// Include any round just recorded by applyReviews in the same pass.
-	f.Reviews = rounds
-	current := f.verdictReview().Generation
+	f.setReviews(rounds)
+	current := f.verdictReview()
 	var wait time.Duration
 	var publishErr error
 	for i := range rounds {
 		rv := &rounds[i]
-		if rv.Reviewer == "" {
+		if rv.Reviewer == "" && rv.CarriedFrom == 0 {
 			continue
 		}
 		var record reviewRecord
@@ -48,26 +54,37 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 		*rv = record.Review
 		conclude := latest[rv.Head] == rv.Generation
 		if f.PR != nil && f.PR.Head == rv.Head {
-			conclude = current == rv.Generation
+			conclude = current.Generation == rv.Generation
 		}
-		progress, err := r.publishReview(ctx, key, &row, &record, checkpoints, f, conclude)
+		source := byGeneration[rv.CarriedFrom]
+		progress, err := r.publishReview(ctx, key, &row, &record, checkpoints, f, source, conclude)
 		if errors.Is(err, controlplane.ErrConflict) {
 			r.store.Requeue(key)
-			break
+			return wait, publishErr
 		}
 		if err != nil {
-			publishErr = errors.Join(publishErr, fmt.Errorf("publish review from attempt %s: %w", rv.Reviewer, err))
+			publishErr = errors.Join(publishErr, fmt.Errorf("publish review generation %d: %w", rv.Generation, err))
 		}
 		wait = controlplane.Sooner(wait, progress.After)
+	}
+	if source := byGeneration[current.CarriedFrom]; current.Generation == 0 ||
+		current.CarriedFrom != 0 && (source == nil || !source.Post.Submitted) {
+		progress, err := r.queueReviewCheck(ctx, f)
+		wait = controlplane.Sooner(wait, progress.After)
+		if errors.Is(err, controlplane.ErrConflict) {
+			r.store.Requeue(key)
+		} else {
+			publishErr = errors.Join(publishErr, err)
+		}
 	}
 	return wait, publishErr
 }
 
-func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*Review, f Facts, conclude bool) (github.Progress, error) {
+func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*Review, f Facts, source *Review, conclude bool) (github.Progress, error) {
 	now := r.now()
 	rv := &record.Review
 	var progress github.Progress
-	if !rv.Post.Submitted || rv.Post.Create.Watching(now) {
+	if rv.CarriedFrom == 0 && (!rv.Post.Submitted || rv.Post.Create.Watching(now)) {
 		if rv.Post.Create.Refused && !rv.Post.Submitted {
 			if f.PR != nil && f.PR.Number == rv.PR {
 				if f.PR.Head != rv.Head {
@@ -112,35 +129,62 @@ func (r reviewController) publishReview(ctx context.Context, key controlplane.Ke
 		}
 	}
 
-	if !conclude {
+	if rv.CarriedFrom == 0 {
+		source = rv
+	}
+	if !conclude || source == nil || !source.Post.Submitted {
 		return progress, nil
 	}
-	publication, err := r.loadGatePublication(ctx, rv.Head, issues.ReviewCheckName(issues.ToolPrefix))
+	check, err := github.ConcludedReviewCheck(issues.ToolPrefix, rv.Head, rv.Risky, rv.Verdict, r.repo.ReviewHTMLURL(source.PR, source.Post.Create.ObjectID))
 	if err != nil {
 		return progress, err
 	}
-	if rv.Concluded {
-		if !publication.Intent.Watching(now) {
-			return progress, nil
-		}
-		if now.Before(publication.Intent.NextAt) {
-			progress.After = controlplane.Sooner(progress.After, publication.Intent.NextAt.Sub(now))
-			return progress, nil
-		}
-	}
-	check, err := github.ConcludedReviewCheck(issues.ToolPrefix, rv.Head, rv.Risky, rv.Verdict, r.repo.ReviewHTMLURL(rv.PR, rv.Post.Create.ObjectID))
-	if err != nil {
-		return progress, err
-	}
-	// KeepCheck recovers a lost create by head and name. All rounds on a
-	// head use this same run and checkpoint.
-	checked, err := r.repo.KeepCheck(ctx, now, &publication.Intent, check, func(ctx context.Context) error {
-		return publication.write(ctx, r.store, "", &publication)
-	})
+	checked, err := r.keepReviewCheck(ctx, check, fmt.Sprintf("review/%d", rv.Generation))
 	progress.After = controlplane.Sooner(progress.After, checked.After)
 	if err == nil && checked.Done && !rv.Concluded {
 		rv.Concluded = true
 		err = row.write(ctx, r.store, row.phase, record)
+	}
+	return progress, err
+}
+
+func (r reviewController) queueReviewCheck(ctx context.Context, f Facts) (github.Progress, error) {
+	if f.IssueClosed || f.PR == nil || f.PR.Closed || f.PR.Merged {
+		return github.Progress{}, nil
+	}
+	owned, err := r.openedByApp(ctx, f.PR)
+	if err != nil || !owned {
+		return github.Progress{}, err
+	}
+	risky := f.risky()
+	phase := "queued/ordinary"
+	if risky {
+		phase = "queued/risky"
+	}
+	return r.keepReviewCheck(ctx, github.QueuedReviewCheck(issues.ToolPrefix, f.PR.Head, risky), phase)
+}
+
+func (r reviewController) keepReviewCheck(ctx context.Context, check github.Check, phase string) (github.Progress, error) {
+	publication, err := r.loadGatePublication(ctx, check.Head, check.Name)
+	if err != nil {
+		return github.Progress{}, err
+	}
+	now := r.now()
+	if publication.phase == phase {
+		if !publication.Intent.Watching(now) {
+			return github.Progress{Done: true}, nil
+		}
+		if now.Before(publication.Intent.NextAt) {
+			return github.Progress{Done: true, After: publication.Intent.NextAt.Sub(now)}, nil
+		}
+	}
+	// KeepCheck recovers a lost create by head and name. All rounds on a
+	// head use this run and checkpoint. Record the phase after the state lands.
+	progress, err := r.repo.KeepCheck(ctx, now, &publication.Intent, check, func(ctx context.Context) error {
+		return publication.write(ctx, r.store, publication.phase, &publication)
+	})
+	if err == nil && progress.Done && publication.phase != phase {
+		err = publication.write(ctx, r.store, phase, &publication)
 	}
 	return progress, err
 }

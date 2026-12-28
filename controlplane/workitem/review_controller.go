@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -22,6 +23,7 @@ const (
 	reviewer      = "reviewer"
 	riskyReviewer = "risky-change-reviewer"
 	checker       = "checker"
+	rechecker     = "rechecker"
 )
 
 func isReviewerRole(role string) bool {
@@ -29,7 +31,7 @@ func isReviewerRole(role string) bool {
 }
 
 func isReviewRole(role string) bool {
-	return isReviewerRole(role) || role == checker
+	return isReviewerRole(role) || role == checker || role == rechecker
 }
 
 func heldReviewResult(attempt controlplane.AttemptRecord) bool {
@@ -121,11 +123,19 @@ func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, 
 		return false, nil
 	}
 	var current reviewerResult
+	var recheck recheckInput
 	if held.ID == "" {
 		if phase != WaitChecks || slices.ContainsFunc(item.Checks.Gates, func(gate ciGateResult) bool {
 			return len(cfg.Gates[gate.Gate].Command) != 0 && gate.Result != ciPass
 		}) {
 			return false, nil
+		}
+		recheck, err = r.recheckSource(ctx, key, item.Issue, f)
+		if err != nil {
+			return false, err
+		}
+		if recheck.source.Generation != 0 {
+			role = rechecker
 		}
 	} else {
 		if rule != fixRule && rule != fixRule+2 {
@@ -138,13 +148,64 @@ func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, 
 		role = checker
 	}
 	f.Attempts = attempts
-	return r.wantReview(ctx, key, item, f, cfg, role, held.ID, current)
+	return r.wantReview(ctx, key, item, f, cfg, role, held.ID, current, recheck)
 }
 
-func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config, role, reviewAttempt string, current reviewerResult) (bool, error) {
-	author, err := r.reviewAuthor(ctx, f)
-	if err != nil {
-		return false, err
+type recheckInput struct {
+	source Review
+	author *string
+}
+
+func (r reviewController) recheckSource(ctx context.Context, key controlplane.Key, issue int, f Facts) (recheckInput, error) {
+	pr := *f.PR
+	if slices.ContainsFunc(f.Reviews, func(rv Review) bool {
+		return (rv.PR == pr.Number || rv.PR == 0) && rv.Head == pr.Head
+	}) || slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
+		return a.Role == rechecker && a.BriefPR == pr.Number && a.StartHead == pr.Head && a.EnvironmentError == ""
+	}) {
+		return recheckInput{}, nil
+	}
+	a, push, err := r.movedHead(ctx, f.Attempts, pr.Head)
+	if err != nil || a.Role != controlplane.RebaseRole {
+		return recheckInput{}, err
+	}
+	pr.Head = push.Replaces
+	previous := f
+	previous.PR = &pr
+	previous.setReviews(f.reviewRows)
+	source := previous.verdictReview()
+	if source.Verdict != review.Approve {
+		return recheckInput{}, nil
+	}
+	if source.CarriedFrom != 0 {
+		i := slices.IndexFunc(f.Reviews, func(rv Review) bool { return rv.Generation == source.CarriedFrom })
+		if i < 0 {
+			return recheckInput{}, nil
+		}
+		source = f.Reviews[i]
+	}
+	if source.PR != pr.Number {
+		return recheckInput{}, nil
+	}
+	admitted, err := r.material.HeadAdmitted(ctx, key, Branch(issue), source.Head)
+	if err != nil || !admitted {
+		return recheckInput{}, err
+	}
+	input := recheckInput{source: source}
+	if n := len(a.Turns); n != 0 {
+		input.author = &a.Turns[n-1].Profile
+	}
+	return input, nil
+}
+
+func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config, role, reviewAttempt string, current reviewerResult, recheck recheckInput) (bool, error) {
+	author := recheck.author
+	var err error
+	if role != rechecker {
+		author, err = r.reviewAuthor(ctx, f)
+		if err != nil {
+			return false, err
+		}
 	}
 	var previous string
 	for _, a := range slices.Backward(f.Attempts) {
@@ -157,7 +218,13 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	if !ok {
 		return false, nil
 	}
-	earlier, verified, err := earlierReview(f)
+	earlier := recheck.source
+	var verified []findingResult
+	if role == rechecker {
+		verified, err = verifiedReviewFindings(earlier, f.Attempts)
+	} else {
+		earlier, verified, err = earlierReview(f)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -165,51 +232,72 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	grant := controlplane.Grant{
 		WorkItem: key.ID, Role: role, Profile: profile.String(), Rates: r.budget.Rates(profile),
 		Charged: []int{item.Issue}, StartHead: f.PR.Head, BriefPR: f.PR.Number, BriefPRHead: f.PR.Head,
-		ReviewAttempt: reviewAttempt,
+		ReviewAttempt: reviewAttempt, ReviewedHead: recheck.source.Head,
 	}
 	brief, admitted, err := r.brief(ctx, item, f, grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		return false, err
 	}
 	brief += reviewFindingsBrief(earlier, verified, current)
-	files, instructions, err := r.reviewPatches(ctx, key, item.Issue, *f.PR, role, earlier)
-	if err != nil {
-		return false, err
+	var files map[string][]byte
+	var instructions string
+	var resultContext *controlplane.ResultContext
+	if role == rechecker {
+		instructions = fmt.Sprintf("\nRe-check the approval of %s on current head %s.\n", grant.ReviewedHead, grant.StartHead)
+	} else {
+		files, instructions, err = r.reviewPatches(ctx, key, item.Issue, *f.PR, role, earlier)
+		if err != nil {
+			return false, err
+		}
+		resultContext = reviewResultContext(role, earlier, verified, current)
 	}
 	err = r.leases.Want(controlplane.Job{
 		Grant: grant, Owner: controlplane.Review, P0: f.P0, Generation: generation,
 		Brief: brief + instructions, Slots: map[string]int{"agent": 1}, Files: files, TrimFileTails: true,
-		ResultContext: reviewResultContext(role, earlier, verified, current),
+		ResultContext: resultContext,
 	})
 	return err == nil, err
 }
 
 func (r reviewController) reviewAuthor(ctx context.Context, f Facts) (*string, error) {
 	head := f.PR.Head
-	for _, a := range slices.Backward(f.Attempts) {
-		if !a.WritesBranch {
-			continue
-		}
-		pushes, err := r.store.Pushes(ctx, a.ID)
-		if err != nil {
+	attempts := f.Attempts
+	for len(attempts) != 0 {
+		a, push, err := r.movedHead(ctx, attempts, head)
+		if err != nil || a.ID == "" {
 			return nil, err
 		}
-		for _, push := range slices.Backward(pushes) {
-			if push.Commit != head || push.Outcome != controlplane.PushMoved {
-				continue
-			}
-			if a.Role == controlplane.RebaseRole {
-				// A mechanical rebase inherits the author of the head it replaced.
-				head = push.Replaces
-				break
-			}
+		if a.Role != controlplane.RebaseRole {
 			if a.Profile == "" {
 				return nil, nil
 			}
 			return &a.Profile, nil
 		}
+		// A mechanical rebase inherits the author of the head it replaced.
+		head = push.Replaces
+		attempts = attempts[:slices.IndexFunc(attempts, func(candidate controlplane.AttemptRecord) bool {
+			return candidate.ID == a.ID
+		})]
 	}
 	return nil, nil
+}
+
+func (r reviewController) movedHead(ctx context.Context, attempts []controlplane.AttemptRecord, head string) (controlplane.AttemptRecord, controlplane.PushRecord, error) {
+	for _, a := range slices.Backward(attempts) {
+		if !a.WritesBranch {
+			continue
+		}
+		pushes, err := r.store.Pushes(ctx, a.ID)
+		if err != nil {
+			return controlplane.AttemptRecord{}, controlplane.PushRecord{}, err
+		}
+		for _, push := range slices.Backward(pushes) {
+			if push.Commit == head && push.Outcome == controlplane.PushMoved {
+				return a, push, nil
+			}
+		}
+	}
+	return controlplane.AttemptRecord{}, controlplane.PushRecord{}, nil
 }
 
 func (r reviewController) reviewPatches(ctx context.Context, key controlplane.Key, issue int, pr PRFact, role string, earlier Review) (map[string][]byte, string, error) {

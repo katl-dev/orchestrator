@@ -386,7 +386,8 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	if err := r.readSteering(ctx, item.Issue, &f); err != nil {
 		return Facts{}, err
 	}
-	f.Reviews, err = itemReviews(ctx, r.store, key)
+	reviews, err := itemReviews(ctx, r.store, key)
+	f.setReviews(reviews)
 	return f, err
 }
 
