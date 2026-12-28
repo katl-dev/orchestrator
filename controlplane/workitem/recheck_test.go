@@ -77,6 +77,33 @@ func TestRecheckCarriesOriginalApproval(t *testing.T) {
 	}
 }
 
+// A carried spike approval must still satisfy the spike criteria, and the
+// Re-checker only needs its comparison brief. A task needs its own approval.
+func TestRecheckCarriesSpikeApproval(t *testing.T) {
+	f := setupReview(t)
+	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
+	f.pushReviewHead(controlplane.Grant{Role: investigator, Profile: "fixture/write/medium"}, "authored", spikeResult(spikeFollowUp))
+	f.reviewPass()
+	g := f.grant(spikeReviewer, 2)
+	f.endReview(g, noReviewFindings)
+	f.reviewPass()
+	recheck := f.rebaseForRecheck(4)
+	if recheck.ReviewedHead != g.StartHead || !strings.Contains(recheck.Brief, "Re-check the approval") ||
+		strings.Contains(recheck.Brief, "## Investigation") || strings.Contains(recheck.Brief, "fix-it") {
+		t.Errorf("recheck brief has the wrong comparison context: %s", recheck.Brief)
+	}
+	f.endReview(recheck, recheckHolds)
+	f.reviewPass()
+	f.reviewPass()
+	f.noGrant()
+	f.pass()
+	f.phase(MakeNits)
+
+	f.repo.liveLabels = nil
+	f.reviewPass()
+	f.grant(reviewer, 5)
+}
+
 // Filtering direct reviews by class before picking the latest verdict would
 // revive the carry after a risky rejection, on both the head and its rebase.
 func TestRecheckDoesNotReviveSupersededApproval(t *testing.T) {
@@ -180,7 +207,7 @@ func TestRecheckNeedsEligibleApproval(t *testing.T) {
 				}
 				generation++
 			case "revoked head":
-				f.reviews.material = reviewAdmission{fakeMaterial: true, revoked: f.repo.prs[0].HeadOID}
+				f.reviews.material = reviewAdmission{materialSource: fakeMaterial(true), revoked: f.repo.prs[0].HeadOID}
 			case "risky rebase":
 				f.repo.prs[0].Labels = []string{"risk/change"}
 				want = riskyReviewer

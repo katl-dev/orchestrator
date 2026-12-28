@@ -43,7 +43,7 @@ func usesWorld(role *roles.Template) bool {
 
 func usesReviewCheckout(role string) bool {
 	switch role {
-	case "reviewer", "risky-change-reviewer", "checker", "rechecker":
+	case "reviewer", "risky-change-reviewer", "spike-reviewer", "checker", "rechecker":
 		return true
 	default:
 		return false

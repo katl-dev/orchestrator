@@ -1,8 +1,9 @@
 +++
 # The reviewer's template. The format is specified in
 # docs/design/roles.md#role-templates; the role in docs/design/delivery.md.
-# Deliberate duplication: roles/risky-change-reviewer.md shares this contract.
-# Join the templates if a third reviewer variant appears.
+# Deliberate duplication: roles/risky-change-reviewer.md and roles/spike-reviewer.md
+# share instructions with this template. Join the shared sections when the
+# template format supports them.
 role = "reviewer"
 access = "read"
 web = false
@@ -30,99 +31,6 @@ name = "open_decision"
 type = "Prose"
 optional = true
 doc = "A decision the issue and designs leave open that you need to judge or resolve a finding."
-
-[[group.finding]]
-name = "question"
-type = "Choice"
-values = ["done_when", "defect", "contract", "rule", "structure"]
-doc = "The review question this answers. Use structure for a duplication the architectural review missed."
-
-[[group.finding]]
-name = "at"
-type = "Location"
-head = true
-doc = "The file, relative to the repository root, and the line in the head's version of it."
-
-[[group.finding]]
-name = "origin"
-type = "Choice"
-values = ["change", "main"]
-doc = "Whether the change introduced the behaviour or main already behaves this way."
-
-[[group.finding]]
-name = "trigger"
-type = "Choice"
-values = ["ordinary", "untrusted", "operator", "coinciding", "none"]
-doc = "What sets off the finding, using the trigger definitions in the instructions."
-
-[[group.finding]]
-name = "consequence"
-type = "Choice"
-values = ["wrong_result", "crash_or_hang", "data_loss", "unsafe_repeat", "spurious_refusal", "weak_test", "diagnostics", "cosmetic", "other"]
-doc = "The kind of harm, using cosmetic only for a behaviour-preserving edit."
-
-[[group.finding]]
-name = "effect"
-type = "Prose"
-doc = "What a user, operator or caller sees."
-
-[[group.finding]]
-name = "on_main"
-type = "Prose"
-doc = "What main does in the same situation."
-
-[[group.finding]]
-name = "elsewhere"
-type = "Location"
-list = 10
-doc = "Other sites on main where the same defect occurs when this is one case of a wider failure."
-
-[[group.finding]]
-name = "evidence"
-type = "Prose"
-doc = "The input or sequence of events and the code path. For done_when, give the criterion it fails."
-
-[[group.finding]]
-name = "edit"
-group = "line_edit"
-list = 20
-min = 1
-when = { consequence = ["cosmetic"] }
-doc = "The exact behaviour-preserving edit, listing every line it touches."
-
-[[group.finding]]
-name = "title"
-type = "Line"
-doc = "A nonblank title the issue would have if this finding became a follow-up."
-
-[[group.finding]]
-name = "done_when"
-type = "Line"
-doc = "A nonblank statement of the observable behaviour the follow-up would require."
-
-[[group.finding]]
-name = "carries"
-type = "Line"
-optional = true
-doc = "In a later round, the brief's decimal number for the earlier finding this repeats."
-
-[[group.line_edit]]
-name = "at"
-type = "Location"
-head = true
-doc = "The file and line on the reviewed head."
-
-[[group.line_edit]]
-name = "text"
-type = "Edit line"
-optional = true
-doc = "The complete head line with its own indentation, omitting the line ending. Use null to insert after that line."
-
-[[group.line_edit]]
-name = "replace"
-type = "Edit line"
-list = 20
-doc = "Lines replacing the named line, or inserted after it when text is null. An empty list with text deletes the named line."
 +++
 You are the reviewer of one pull request. Read the whole change and report your
 findings as facts.

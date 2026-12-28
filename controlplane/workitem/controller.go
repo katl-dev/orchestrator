@@ -1055,30 +1055,11 @@ func (r reconciler) recordIssueClosed(ctx context.Context, key controlplane.Key,
 // the open issue cache, so a resync behind GitHub can omit a recent edge; the
 // Investigator result is validated against what the brief showed.
 func (r reconciler) spikeSnapshot(ctx context.Context, spike int, readyLabel string, grant *controlplane.Grant) error {
-	repository := r.store.Identity().Repository
-	var numbers []int
-	for _, issue := range r.issues.OpenIssues() {
-		if issue.Number != spike && slices.ContainsFunc(issue.BlockedBy, func(ref github.IssueRef) bool {
-			return ref.Number == spike && strings.EqualFold(ref.Repository, repository)
-		}) {
-			numbers = append(numbers, issue.Number)
-		}
+	dependants, err := r.spikeDependants(ctx, spike, readyLabel)
+	if err != nil {
+		return err
 	}
-	slices.Sort(numbers)
-	grant.SpikeDependants = nil
-	for _, n := range slices.Compact(numbers) {
-		// The live read applies the admission rule: a withheld title
-		// keeps its number but never reaches the brief.
-		material, err := r.material.IssueMaterial(ctx, n, readyLabel)
-		if err != nil {
-			return err
-		}
-		dependant := controlplane.SpikeDependant{Number: n}
-		if material.Admitted {
-			dependant.Title = material.Title.String()
-		}
-		grant.SpikeDependants = append(grant.SpikeDependants, dependant)
-	}
+	grant.SpikeDependants = dependants
 	snapshot, err := r.issues.RefreshIssue(ctx, spike)
 	if err != nil {
 		return err
@@ -1089,4 +1070,32 @@ func (r reconciler) spikeSnapshot(ctx context.Context, spike int, readyLabel str
 	}
 	_, grant.SpikeFiledByLoop = filing.LoopOrigin(snapshot, app)
 	return nil
+}
+
+func (r reconciler) spikeDependants(ctx context.Context, spike int, readyLabel string) ([]controlplane.SpikeDependant, error) {
+	repository := r.store.Identity().Repository
+	var numbers []int
+	for _, issue := range r.issues.OpenIssues() {
+		if issue.Number != spike && slices.ContainsFunc(issue.BlockedBy, func(ref github.IssueRef) bool {
+			return ref.Number == spike && strings.EqualFold(ref.Repository, repository)
+		}) {
+			numbers = append(numbers, issue.Number)
+		}
+	}
+	slices.Sort(numbers)
+	var dependants []controlplane.SpikeDependant
+	for _, n := range slices.Compact(numbers) {
+		// The live read applies the admission rule: a withheld title
+		// keeps its number but never reaches the brief.
+		material, err := r.material.IssueMaterial(ctx, n, readyLabel)
+		if err != nil {
+			return nil, err
+		}
+		dependant := controlplane.SpikeDependant{Number: n}
+		if material.Admitted {
+			dependant.Title = material.Title.String()
+		}
+		dependants = append(dependants, dependant)
+	}
+	return dependants, nil
 }

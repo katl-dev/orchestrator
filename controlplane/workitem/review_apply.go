@@ -73,12 +73,12 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 	}
 	pr.Number, pr.Head = finder.BriefPR, finder.BriefPRHead
 	history.PR = &pr
-	earlier, previous, err := earlierReview(history)
+	earlier, previous, err := earlierReview(history, finder.Role)
 	if err != nil {
 		return false, err
 	}
 
-	if err := validateStoredReview(finder, reviewResultContext(finder.Role, earlier, previous, reviewerResult{})); err != nil {
+	if err := validateStoredReview(finder, reviewResultContext(finder.Role, earlier, previous, reviewerResult{}, nil)); err != nil {
 		return r.rejectInvalidReview(ctx, a, err)
 	}
 	found, err := readReviewer(finder)
@@ -88,7 +88,20 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 
 	var checks []checkedFinding
 	if a.Role == checker {
-		if err := validateStoredReview(a, reviewResultContext(a.Role, earlier, previous, found)); err != nil {
+		var investigation *spikeInvestigation
+		if finder.Role == spikeReviewer {
+			// Validate against the head and review class that were briefed,
+			// even if the pull request or issue has changed since.
+			author, err := r.reviewAuthor(ctx, history)
+			if err != nil {
+				return false, err
+			}
+			investigation, err = readSpikeInvestigation(author)
+			if err != nil {
+				return false, err
+			}
+		}
+		if err := validateStoredReview(a, reviewResultContext(a.Role, earlier, previous, found, investigation)); err != nil {
 			return r.rejectInvalidReview(ctx, a, err)
 		}
 		checks, err = readReviewChecks(a, len(found.Findings))
@@ -142,7 +155,7 @@ func (r reviewController) applyRecheck(ctx context.Context, issue int, f Facts, 
 		if source.Verdict == review.Approve && source.Generation > latestPlan(f.before(a.Generation).Plans).Generation {
 			if err := RecordReview(ctx, r.store, issue, Review{
 				Generation: a.Generation, PR: a.BriefPR, Head: a.StartHead,
-				Verdict: review.Approve, Risky: source.Risky, CarriedFrom: source.Generation,
+				Verdict: review.Approve, Risky: source.Risky, Spike: source.Spike, CarriedFrom: source.Generation,
 			}); err != nil {
 				return false, err
 			}
@@ -154,7 +167,7 @@ func (r reviewController) applyRecheck(ctx context.Context, issue int, f Facts, 
 func reviewStillCurrent(f Facts, finder controlplane.AttemptRecord) bool {
 	return !f.IssueClosed && f.PR != nil && !f.PR.Closed && !f.PR.Merged &&
 		finder.BriefPR == f.PR.Number && finder.BriefPRHead == f.PR.Head &&
-		(finder.Role == riskyReviewer) == f.risky() && finder.Generation > latestPlan(f.Plans).Generation
+		finder.Role == f.reviewerRole() && finder.Generation > latestPlan(f.Plans).Generation
 }
 
 func (r reviewController) settleReview(ctx context.Context, a, finder controlplane.AttemptRecord) (bool, error) {
@@ -175,6 +188,7 @@ func validateStoredReview(a controlplane.AttemptRecord, c *controlplane.ResultCo
 	}
 	return template.ValidateStoredUnder(a.Result, roles.Context{
 		LaterRound: c.LaterRound, EarlierFindings: c.EarlierFindings, Elsewhere: c.Elsewhere,
+		FollowUpKeys: c.FollowUpKeys,
 	})
 }
 
@@ -194,7 +208,7 @@ func (r reviewController) failReview(ctx context.Context, a controlplane.Attempt
 func (r reviewController) judgeReview(ctx context.Context, finder controlplane.AttemptRecord, earlier Review, previous []findingResult, found reviewerResult, checks []checkedFinding) (Review, error) {
 	rv := Review{
 		Generation: finder.Generation, PR: finder.BriefPR, Head: finder.BriefPRHead,
-		Reviewer: finder.ID, Risky: finder.Role == riskyReviewer,
+		Reviewer: finder.ID, Risky: finder.Role == riskyReviewer, Spike: finder.Role == spikeReviewer,
 		Dispositions: make([]review.Disposition, len(found.Findings)),
 	}
 	for i, check := range checks {

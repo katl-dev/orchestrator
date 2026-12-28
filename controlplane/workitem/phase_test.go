@@ -73,11 +73,21 @@ func TestCompute(t *testing.T) {
 		{"design before failed checks", Facts{PR: pr, Plans: plan, Reviews: design, ChecksFailed: true}, ToTriage, 14},
 		{"review limit", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
 		{"unplanned task at review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToPlan, 14},
-		{"spike at review limit", Facts{Spike: true, PR: pr, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
-		{"spike with design verdict", Facts{Spike: true, PR: pr, Reviews: design}, ToTriage, 14},
+		{"spike with a code rejection at the review limit", Facts{Spike: true, PR: pr, Reviews: changes, ReviewRounds: 1}, WaitChecks, 17},
+		{"spike at review limit", Facts{
+			Spike: true, PR: pr, ReviewRounds: 1,
+			Reviews: []Review{{Head: pr.Head, Generation: 3, Verdict: review.Changes, Spike: true}},
+		}, ToTriage, 14},
+		{"spike with design verdict", Facts{
+			Spike: true, PR: pr,
+			Reviews: []Review{{Head: pr.Head, Generation: 3, Verdict: review.Design, Spike: true}},
+		}, ToTriage, 14},
 		{"spike approved after review limit", Facts{
 			Spike: true, PR: pr, ReviewRounds: 1, ChecksPassed: true,
-			Reviews: append(changes, Review{Head: pr.Head, Generation: 4, Verdict: review.Approve}),
+			Reviews: []Review{
+				{Head: pr.Head, Generation: 3, Verdict: review.Changes, Spike: true},
+				{Head: pr.Head, Generation: 4, Verdict: review.Approve, Spike: true},
+			},
 		}, ToTriage, 14},
 		{"released review stop", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1, releasedStops: []string{"review-3"}}, ToFix, 15},
 		{"later review after release", Facts{PR: pr, Plans: plan, Reviews: []Review{{Head: "a", Generation: 4, Verdict: review.Changes}}, ReviewRounds: 1, releasedStops: []string{"review-3"}}, ToTriage, 14},

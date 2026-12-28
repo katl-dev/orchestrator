@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -68,7 +69,7 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant c
 		} else {
 			brief.WriteString("The control loop did not file this spike. Follow-ups may be tasks, designs or spikes.\n")
 		}
-		appendSpikeDependants(&brief, grant.SpikeDependants)
+		appendSpikeDependants(&brief, grant.SpikeDependants, nil)
 	}
 	if pr := f.PR; pr != nil {
 		var title, body string
@@ -206,9 +207,9 @@ func appendLatestReview(brief *strings.Builder, f Facts) {
 	}
 }
 
-// appendSpikeDependants lists the open dependants a follow-up's blocks may
-// name, exactly as the grant fixed them.
-func appendSpikeDependants(brief *strings.Builder, dependants []controlplane.SpikeDependant) {
+// appendSpikeDependants marks links a reviewer sees that were absent from the
+// Investigator's brief when there is an Investigator result for the head.
+func appendSpikeDependants(brief *strings.Builder, dependants []controlplane.SpikeDependant, author *controlplane.AttemptRecord) {
 	brief.WriteString("\n## Open dependants\n\n")
 	if len(dependants) == 0 {
 		brief.WriteString("The spike has no open dependants.\n")
@@ -219,6 +220,12 @@ func appendSpikeDependants(brief *strings.Builder, dependants []controlplane.Spi
 		if title == "" {
 			title = "(title withheld)"
 		}
-		fmt.Fprintf(brief, "- #%d %s\n", dependant.Number, title)
+		fmt.Fprintf(brief, "- #%d %s", dependant.Number, title)
+		if author != nil && !slices.ContainsFunc(author.SpikeDependants, func(shown controlplane.SpikeDependant) bool {
+			return shown.Number == dependant.Number
+		}) {
+			brief.WriteString(" (linked after the Investigator's brief)")
+		}
+		brief.WriteByte('\n')
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 )
 
@@ -94,11 +95,14 @@ func readReviewChecks(a controlplane.AttemptRecord, findings int) ([]checkedFind
 	return ordered, nil
 }
 
-func earlierReview(f Facts) (Review, []findingResult, error) {
+func earlierReview(f Facts, role string) (Review, []findingResult, error) {
 	var earlier Review
 	plan := latestPlan(f.Plans).Generation
 	for _, rv := range f.Reviews {
-		if rv.PR == f.PR.Number && rv.Generation > max(plan, earlier.Generation) && rv.Head != f.PR.Head {
+		// Code and spike reviews judge different criteria. Start a fresh
+		// round across that boundary so earlier findings cannot cap it.
+		if rv.Spike == (role == spikeReviewer) && rv.PR == f.PR.Number &&
+			rv.Generation > max(plan, earlier.Generation) && rv.Head != f.PR.Head {
 			earlier = rv
 		}
 	}
@@ -236,11 +240,42 @@ func reviewOutput(rv Review, found reviewerResult, checks []checkedFinding) gith
 	return output
 }
 
-func reviewResultContext(role string, earlier Review, previous []findingResult, current reviewerResult) *controlplane.ResultContext {
+type spikeInvestigation struct {
+	Answer       string            `json:"answer"`
+	Followups    []json.RawMessage `json:"followups"`
+	followUpKeys []string
+}
+
+// Read the same follow-ups for the brief and both layers of checker validation.
+func readSpikeInvestigation(author *controlplane.AttemptRecord) (*spikeInvestigation, error) {
+	if author == nil || author.Role != investigator || author.State != measures.StateSettled ||
+		author.Settlement != measures.SettlementApplied || author.Outcome != measures.OutcomeDone {
+		return nil, nil
+	}
+	var result spikeInvestigation
+	if err := json.Unmarshal(author.Result, &result); err != nil {
+		return nil, fmt.Errorf("decode Investigator result for head: %w", err)
+	}
+	for _, draft := range result.Followups {
+		var followUp struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(draft, &followUp); err != nil {
+			return nil, fmt.Errorf("decode Investigator follow-up key: %w", err)
+		}
+		result.followUpKeys = append(result.followUpKeys, followUp.Key)
+	}
+	return &result, nil
+}
+
+func reviewResultContext(role string, earlier Review, previous []findingResult, current reviewerResult, investigation *spikeInvestigation) *controlplane.ResultContext {
 	if role != checker {
 		return &controlplane.ResultContext{LaterRound: earlier.Generation != 0, EarlierFindings: len(previous)}
 	}
 	c := &controlplane.ResultContext{Elsewhere: make([][]field.Location, len(current.Findings))}
+	if investigation != nil {
+		c.FollowUpKeys = investigation.followUpKeys
+	}
 	for i, finding := range current.Findings {
 		c.Elsewhere[i] = siteLocations(finding.Elsewhere)
 	}
