@@ -174,6 +174,17 @@ func measureSpreadWindow(git func(...string) ([]byte, error), read spreadread.Re
 		}
 	}
 	if read.Evidence {
+		matched := 0
+		for i := range w.Changes {
+			change := &w.Changes[i]
+			if decisions, ok := read.Decisions[change.Commit]; ok {
+				change.Decisions = decisions
+				matched++
+			}
+		}
+		if matched != len(read.Decisions) {
+			return spreadread.WindowResult{}, errors.New("spread checked decisions reference a commit outside the pinned window")
+		}
 		result.Evidence, err = w.Evidence(git, result.Signals)
 	}
 	return result, err

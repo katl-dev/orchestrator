@@ -23,7 +23,8 @@ import (
 )
 
 // Reject reads from the current ref instead of the lease's pins, counting
-// the stack parent's edits, and treating a truncated window as a measurement.
+// the stack parent's edits, treating a truncated window as a measurement,
+// and losing checked sites on the way to the evidence reader.
 // Run through the real runner scheduler, Sync transport and attempt store.
 func TestSpreadLeaseReadsPinnedMirror(t *testing.T) {
 	repo := testRepo(t)
@@ -174,9 +175,20 @@ test_count = 2
 		t.Fatalf("window results differ from the shared pinned measure: %+v, %v", w, err)
 	}
 	req.Keys, req.Evidence = []spread.Key{{Measure: spread.Hot, Path: "a.go"}}, true
+	const choice = "Use the same timeout"
+	account := spread.CaptureAuthorAccount([]roles.DecisionGroup{{
+		Decision: choice, Sites: []roles.DecisionSite{{Path: "a.go", Line: 1}},
+	}}, func(roles.DecisionSite) string { return "timeout=19" })
+	req.Decisions = map[string][]spread.CheckedDecision{end: account.Groups}
 	read(req, &w)
 	if len(w.Evidence) != 1 || len(w.Findings) != 1 || len(w.Evidence[0].Changes) == 0 {
 		t.Fatalf("window evidence = %+v", w)
+	}
+	newestExample := w.Evidence[0].Changes[0]
+	if newestExample.Commit != end || len(newestExample.Paths) == 0 ||
+		newestExample.Paths[0].Path != "a.go" || newestExample.Paths[0].AuthorLine != 1 ||
+		newestExample.Paths[0].AuthorChoice != choice {
+		t.Fatalf("window evidence lost the checked site on %s: %+v", end, newestExample)
 	}
 
 	// Read the pinned first-parent chain in two bounded leases. The
@@ -241,6 +253,100 @@ test_count = 2
 	}
 	if refs() != originalRefs || sys.mints.Load() != 0 {
 		t.Fatal("spread lease changed remote refs or requested a push token")
+	}
+}
+
+// Reject losing the checked site before path ordering and excerpt selection,
+// or letting author sites change the window's measurements.
+func TestSpreadWindowGainEvidenceUsesCheckedDecisions(t *testing.T) {
+	repo := testRepo(t)
+	const citedPath, citedText, citedLine = "d.go", "register route", 13
+	const choice = "Register the same route in each dispatcher"
+	padding := strings.Repeat("unchanged\n", 10)
+	initial, revised := map[string]string{}, map[string]string{}
+	for _, path := range []string{"a.go", "b.go", "c.go", citedPath} {
+		initial[path] = path + "\n" + padding + "separator\n" + padding + "end\n"
+		revised[path] = path + "\nfirst gain\n" + padding + citedText + "\nseparator\n" + padding + "last gain\nend\n"
+	}
+	repo.commit(t, "main", initial)
+	repo.commit(t, "main", map[string]string{"other.go": "unrelated change\n"})
+	end := repo.commit(t, "main", revised)
+	git := func(args ...string) ([]byte, error) {
+		return runGitRawInput(t.Context(), nil, nil, append([]string{"--git-dir", repo.remote}, args...)...)
+	}
+	settings := spread.Defaults()
+	settings.Window, settings.Stride, settings.TogetherCount, settings.TestCount = 3, 1, 2, 2
+	settings.HotPercent = 100
+	read := spreadread.Request{
+		Mode: spreadread.Window, End: end, ConfigCommit: repo.main,
+		Settings: settings, Paths: target.SpreadPaths{Code: []string{"**/*.go"}}, Evidence: true,
+	}
+	changes, err := spread.ReadWindow(git, end, settings.Window, read.Paths.Classify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := spread.CaptureAuthorAccount([]roles.DecisionGroup{{
+		Decision: choice, Sites: []roles.DecisionSite{{Path: citedPath, Line: citedLine}},
+	}}, func(roles.DecisionSite) string { return citedText })
+	changes[len(changes)-1].Decisions = account.Groups
+	window, err := spread.MeasureWindow(changes, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(window.Signals, func(s spread.Signal) bool { return s.Key.Measure == spread.GainSet && s.Qualifies() })
+	if index < 0 {
+		t.Fatal("fixture has no qualifying gain set")
+	}
+	signal := window.Signals[index]
+	read.Keys = []spread.Key{signal.Key}
+	read.Decisions = map[string][]spread.CheckedDecision{end: account.Groups}
+	want, err := window.Evidence(git, []spread.Signal{signal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := read.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := spreadread.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := measureSpread(git, decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := value.(spreadread.WindowResult)
+	if !reflect.DeepEqual(got.Evidence, want) {
+		t.Fatalf("window evidence differs from shared reader:\ngot  %+v\nwant %+v", got.Evidence, want)
+	}
+	if len(got.Evidence) != 1 || len(got.Evidence[0].Changes) == 0 || len(got.Evidence[0].Changes[0].Paths) == 0 {
+		t.Fatalf("missing gain set examples: %+v", got.Evidence)
+	}
+	newest := got.Evidence[0].Changes[0]
+	first := newest.Paths[0]
+	if newest.Commit != end || first.Path != citedPath || first.AuthorLine != citedLine ||
+		first.AuthorChoice != choice || !slices.Contains(first.Lines, "+"+citedText) {
+		t.Fatalf("newest gain set example does not lead with the cited addition: %+v", newest)
+	}
+
+	decoded.Decisions = nil
+	value, err = measureSpread(git, decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := value.(spreadread.WindowResult)
+	if !reflect.DeepEqual(got.Signals, plain.Signals) || !reflect.DeepEqual(got.Findings, plain.Findings) {
+		t.Fatal("checked sites changed the window signals or findings")
+	}
+	if len(plain.Evidence) != 1 || len(plain.Evidence[0].Changes) == 0 || len(plain.Evidence[0].Changes[0].Paths) == 0 ||
+		plain.Evidence[0].Changes[0].Paths[0].Path == citedPath {
+		t.Fatalf("window evidence without sites did not choose a different first path: %+v", plain.Evidence)
+	}
+
+	decoded.Decisions = map[string][]spread.CheckedDecision{repo.main: account.Groups}
+	if _, err := measureSpread(git, decoded); err == nil || !strings.Contains(err.Error(), "outside the pinned window") {
+		t.Fatalf("commit before the window did not fail the evidence read: %v", err)
 	}
 }
 
