@@ -162,7 +162,9 @@ func branchPushed(f *fixture) bool {
 }
 
 // Reject dropping a draft-only review answer that changes only filing priority,
-// keeping the rejection on its new head, or filing the rejected draft.
+// keeping the rejection on its new head, or filing the rejected draft. Reject
+// marking a designer's fix on a designer-written head as owing code review,
+// which takes the next round away from the design reviewer.
 func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	old := draft{Key: "deliver-leases", Kind: draftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
 	revised := old
@@ -206,12 +208,18 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 		f.repo.run(f.repo.origin, "rev-parse", second+"^{tree}") != f.repo.run(f.repo.origin, "rev-parse", first+"^{tree}") {
 		t.Fatalf("draft-only answer %s is not an empty commit on %s", second, first)
 	}
+	if answer := f.lastAttempt(config.RoleDesigner); answer.Head != second || answer.ContinuesCodeHead {
+		t.Errorf("designer attempt = %+v, want head %s with ContinuesCodeHead false", answer, second)
+	}
 	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "in_progress", "" })
 	if act := f.next(); act.kind != actWait {
 		t.Fatalf("draft-only head with pending CI = %+v, want wait", act)
 	}
 	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
 	step(actReview)
+	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != second {
+		t.Errorf("design reviewer attempt = %+v, want head %s", answer, second)
+	}
 	briefHas(t, reviewer.specs[2].Brief, []string{"Drafts in force", old.Key, `"kindling_change": true`}, []string{`"kindling_change": false`})
 	reviews := f.postedReviews()
 	last := reviews[len(reviews)-1]
