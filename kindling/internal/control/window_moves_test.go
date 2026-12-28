@@ -97,6 +97,103 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 	}
 }
 
+// Reject selecting with ages under the old names, dropping the original age
+// when saving a renamed disposition, and repeatedly postponing a key by
+// restarting its age at each rename.
+func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.configure(func(c *config.Config) { c.Spread.Stride = 2 })
+	groupEdits := func(step int, group string, extra ...string) map[string]string {
+		content := fmt.Sprintf("var a = %d\n", step)
+		files := map[string]string{}
+		for i := range 5 {
+			files[fmt.Sprintf("%s%d.go", group, i)] = content
+		}
+		for _, path := range extra {
+			files[path] = content
+		}
+		return files
+	}
+	reserve := func(deferred int, paths ...string) spreadDocument {
+		t.Helper()
+		f.reserveSpread()
+		f.reopenStore()
+		doc := f.windowDoc()
+		if doc.Pending == nil {
+			t.Fatalf("window %d has no pending review", doc.Sequence)
+		}
+		if got := doc.Pending.Selected; !slices.EqualFunc(got, paths, func(signal spread.Signal, path string) bool {
+			return signal.Key == hotKey(path)
+		}) {
+			t.Fatalf("window %d selected %+v, want hot keys %v in order", doc.Sequence, got, paths)
+		}
+		if got := doc.Summaries[doc.Cursor].Deferred; got != deferred {
+			t.Fatalf("window %d deferred %d, want %d", doc.Sequence, got, deferred)
+		}
+		return doc
+	}
+	settle := func(doc spreadDocument) {
+		t.Helper()
+		answers := map[string]string{}
+		for _, signal := range doc.Pending.Selected {
+			answers[signal.Key.Path] = "leave"
+		}
+		h.results = append(h.results, hotAnswers(answers))
+		f.windowPass()
+		doc = f.windowDoc()
+		if attempt := doc.Summaries[doc.Cursor].Attempt; doc.Pending != nil || attempt == nil || attempt.Outcome != outcomeStructured {
+			t.Fatalf("window %d did not settle the leave answers", doc.Sequence)
+		}
+		f.reopenStore()
+	}
+
+	// Ten equally hot rivals put x.go in overflow for two ends. At most six
+	// files are edited per step, below the width floors.
+	f.repo.commit("main", groupEdits(1, "a"), "step 1")
+	f.repo.commit("main", groupEdits(2, "a", "x.go"), "step 2")
+	f.repo.commit("main", groupEdits(3, "b", "x.go"), "step 3")
+	f.repo.commit("main", groupEdits(4, "b"), "step 4")
+	doc := reserve(6, "a0.go", "a1.go", "a2.go", "a3.go", "a4.go")
+	x := windowKey(hotKey("x.go"))
+	first := doc.Dispositions[x].EligibleSince
+	if first == 0 || first != doc.Sequence {
+		t.Fatalf("x.go eligible since %d, want first window sequence %d", first, doc.Sequence)
+	}
+	settle(doc)
+
+	// Move the one-line file without editing it so the exact move adds no support.
+	f.windowStep("x.go", 5)
+	f.repo.run(f.repo.origin, "mv", "x.go", "y.go")
+	f.repo.commit("main", nil, "step 6")
+	doc = reserve(1, "b0.go", "b1.go", "b2.go", "b3.go", "b4.go")
+	y := windowKey(hotKey("y.go"))
+	if got := doc.Dispositions[y].EligibleSince; got != first || doc.Sequence <= first {
+		t.Fatalf("y.go eligible since %d at window %d, want %d from an earlier window", got, doc.Sequence, first)
+	}
+	if _, stale := doc.Dispositions[x]; stale {
+		t.Fatal("x.go disposition survived the move to y.go")
+	}
+	settle(doc)
+
+	// Both edits supporting z.go were made under earlier names, in steps 5
+	// and 7. All qualifying keys have two edits in four steps, so only age
+	// can put z.go ahead of the newcomers.
+	f.repo.commit("main", groupEdits(7, "n", "y.go"), "step 7")
+	f.repo.run(f.repo.origin, "mv", "y.go", "z.go")
+	f.repo.commit("main", groupEdits(8, "n"), "step 8")
+	doc = reserve(1, "z.go", "n0.go", "n1.go", "n2.go", "n3.go")
+	if got := doc.Dispositions[windowKey(hotKey("z.go"))].EligibleSince; got != first {
+		t.Fatalf("z.go eligible since %d, want %d", got, first)
+	}
+	if got := doc.Dispositions[windowKey(hotKey("n4.go"))].EligibleSince; got != doc.Sequence {
+		t.Fatalf("n4.go eligible since %d, want current window sequence %d", got, doc.Sequence)
+	}
+	if _, stale := doc.Dispositions[y]; stale {
+		t.Fatal("y.go disposition survived the move to z.go")
+	}
+}
+
 // Reject inheriting an answer or coverage across a split or a reused path,
 // and dropping the split source's issue from the matches offered.
 func TestWindowEndedNamesBeginFresh(t *testing.T) {
