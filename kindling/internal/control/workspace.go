@@ -546,16 +546,18 @@ func keptRef(n int) string {
 	return fmt.Sprintf("refs/kindling/kept/issue-%d", n)
 }
 
-func (w *workspace) keep(ctx context.Context, dir string, n int) error {
+func (w *workspace) keep(ctx context.Context, dir string, n int, parent string) error {
 	tree, err := w.worktreeTree(ctx, dir)
 	if err != nil {
 		return err
 	}
-	return w.keepTree(ctx, dir, n, tree)
+	return w.keepTree(ctx, dir, n, tree, parent)
 }
 
-func (w *workspace) keepTree(ctx context.Context, dir string, n int, tree string) error {
-	commit, err := w.git(ctx, dir, nil, "commit-tree", tree, "-p", "HEAD", "-m", fmt.Sprintf("kindling kept state of issue %d", n))
+func (w *workspace) keepTree(ctx context.Context, dir string, n int, tree, parent string) error {
+	// The delivery may already have committed the tree. Restore diffs the
+	// snapshot against its parent, so use the delivery's starting commit.
+	commit, err := w.git(ctx, dir, nil, "commit-tree", tree, "-p", parent, "-m", fmt.Sprintf("kindling kept state of issue %d", n))
 	if err != nil {
 		return err
 	}

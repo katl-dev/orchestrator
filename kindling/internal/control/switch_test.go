@@ -1037,7 +1037,7 @@ func TestSwitchResumedDeliveryPreservesUnappliedPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, "partial.txt")(work)
-	if err := f.s.ws.keep(ctx, work, 7); err != nil {
+	if err := f.s.ws.keep(ctx, work, 7, f.s.defaultRef()); err != nil {
 		t.Fatal(err)
 	}
 	f.repo.commit("main", map[string]string{"base.txt": "new base"}, "move base")
