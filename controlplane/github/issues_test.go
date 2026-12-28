@@ -45,6 +45,35 @@ func TestBranchPullRequestsReadsAllStatesAndPages(t *testing.T) {
 	}
 }
 
+// Reject limiting the timeline to its first page or reordering events that
+// have equal timestamps, including the comment used to order a label removal.
+func TestIssueTimelinePreservesOrderAcrossPages(t *testing.T) {
+	api := fakeGitHub(t, false, nil)
+	api.rest = func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/o/r/issues/70/timeline" || query.Get("per_page") != "100" {
+			t.Errorf("unexpected timeline request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		if query.Get("page") == "2" {
+			_, _ = w.Write([]byte(`[{"id":42,"event":"unlabeled","label":{"name":"seter/action-needed"},"created_at":"2026-12-07T21:00:00Z"}]`))
+			return
+		}
+		query.Set("page", "2")
+		w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, api.baseURL, r.URL.Path, query.Encode()))
+		_, _ = w.Write([]byte(`[{"id":70,"event":"commented","created_at":"2026-12-07T21:00:00Z"}]`))
+	}
+	got, err := api.IssueTimeline(t.Context(), 70)
+	at := time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC)
+	removal := IssueEvent{ID: 42, Event: "unlabeled", CreatedAt: at}
+	removal.Label.Name = "seter/action-needed"
+	want := []IssueEvent{{ID: 70, Event: "commented", CreatedAt: at}, removal}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("IssueTimeline = (%+v, %v), want %+v", got, err, want)
+	}
+}
+
 // Reject writing before the live read, comparing case-sensitively or treating a failed read as absent.
 func TestEnsureLabel(t *testing.T) {
 	for _, test := range []struct {

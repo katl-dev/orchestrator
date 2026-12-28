@@ -447,6 +447,8 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.WriteHeader(http.StatusNotFound)
+	case "GET timeline":
+		g.reply(w, []github.IssueEvent{})
 	case "GET labels", "POST labels":
 		if r.Method == http.MethodPost {
 			var request struct{ Labels []string }

@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -37,6 +38,10 @@ func (g *GitHub) DeleteComment(_ context.Context, number int, id int64) error {
 
 func (g *GitHub) Labels(_ context.Context, number int) ([]string, error) {
 	return g.IssueLabels[number], nil
+}
+
+func (*GitHub) IssueTimeline(context.Context, int) ([]github.IssueEvent, error) {
+	return nil, nil
 }
 
 func (g *GitHub) EnsureLabel(_ context.Context, number int, label string) error {

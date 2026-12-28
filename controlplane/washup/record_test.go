@@ -526,6 +526,10 @@ func (g *fakeGitHub) Labels(_ context.Context, number int) ([]string, error) {
 	return g.labels[number], nil
 }
 
+func (*fakeGitHub) IssueTimeline(context.Context, int) ([]github.IssueEvent, error) {
+	return nil, nil
+}
+
 func (g *fakeGitHub) EnsureLabel(_ context.Context, number int, label string) error {
 	if slices.ContainsFunc(g.labels[number], func(current string) bool { return issues.SameLabel(current, label) }) {
 		return nil

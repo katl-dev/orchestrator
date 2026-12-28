@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,9 +58,12 @@ type HoldRequest struct {
 type holdRecord struct {
 	Request HoldRequest `json:"request"`
 	// PR is the WorkItem's open pull request when the hold was raised, or 0.
-	PR       int                           `json:"pr,omitempty"`
-	Posts    map[string]github.KeyedCreate `json:"posts,omitempty"`
-	Released time.Time                     `json:"released,omitempty"`
+	PR int `json:"pr,omitempty"`
+	// LabelledPR is a later pull request recorded as covered because it carried
+	// the label when the one in PR no longer did, or 0. PR still locates the pointer.
+	LabelledPR int                           `json:"labelled_pr,omitempty"`
+	Posts      map[string]github.KeyedCreate `json:"posts,omitempty"`
+	Released   time.Time                     `json:"released,omitempty"`
 }
 
 // Hold keeps an item held until the maintainer removes its action-needed label.
@@ -92,11 +97,12 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 			// Record the existing manual hold without publishing a statement
 			// or copying labels. Its release must retire this graph's cause
 			// before Scope can request another escalation.
-			held, err := d.labelHolds(ctx, r.Number)
+			held, labelledPR, err := d.labelHolds(ctx, r.Number, 0)
 			if err != nil {
 				return Held, 0, err
 			}
 			if held {
+				record.LabelledPR = labelledPR
 				return d.startCycleHold(ctx, key, &record, "open", "observed existing hold", time.Minute)
 			}
 		}
@@ -151,6 +157,7 @@ func (d *Decisions) stepHold(ctx context.Context, key controlplane.Key, row cont
 	finished, after, err := d.stepLabelGate(ctx, key, row, record, &record.Posts, labelGate{
 		number: record.Request.Number, pr: record.PR, kind: holdPost, pointerKind: holdPointer,
 		terminal: string(Released), body: d.renderHold(record.Request, record.PR), released: &record.Released,
+		labelledPR: &record.LabelledPR,
 	})
 	if finished {
 		return Released, after, err
@@ -190,12 +197,14 @@ type labelGate struct {
 	terminal    string
 	body        string
 	released    *time.Time
+	// labelledPR tracks the covered pull request if it changed after the raise.
+	// pr continues to identify the pointer comment's pull request.
+	labelledPR *int
 }
 
-// stepLabelGate polls a maintainer gate after posting its statement and setting
-// the label on the issue and on the pull request that was open at the raise.
-// Each effect is observed on retry through a keyed comment checkpoint or the
-// label's set membership, so a repeated pass writes nothing.
+// stepLabelGate posts the statement and pointer, then raises and polls the
+// label gate. A retry finds comments by their checkpoints, and observes label
+// membership and removal events before writing a missing label.
 func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row controlplane.Resource, record any,
 	posts *map[string]github.KeyedCreate, g labelGate,
 ) (finished bool, after time.Duration, err error) {
@@ -230,19 +239,45 @@ func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row
 			}
 			return false, nextPass, nil
 		}
-		if err := d.gh.EnsureLabel(ctx, g.number, d.label()); err != nil {
+		var unlabelled []int
+		for _, number := range [...]int{g.number, g.pr} {
+			if number == 0 {
+				continue
+			}
+			present, err := d.hasLabel(ctx, number)
+			if err != nil {
+				return false, 0, err
+			}
+			if !present {
+				unlabelled = append(unlabelled, number)
+			}
+		}
+		removed, err := d.holdLabelRemoved(ctx, g, *posts, unlabelled)
+		if err != nil {
 			return false, 0, err
 		}
-		if g.pr != 0 {
-			if err := d.gh.EnsureLabel(ctx, g.pr, d.label()); err != nil {
+		if removed {
+			return false, nextPass, d.write(ctx, key, row, "open", "label removed during raise", "", record)
+		}
+		for _, number := range unlabelled {
+			if err := d.gh.EnsureLabel(ctx, number, d.label()); err != nil {
 				return false, 0, err
 			}
 		}
 		return false, nextPass, d.write(ctx, key, row, "open", "action-needed label set", "", record)
 	case "open":
-		held, err := d.labelHolds(ctx, g.number)
+		covered := *g.labelledPR
+		if covered == 0 {
+			covered = g.pr
+		}
+		held, replacement, err := d.labelHolds(ctx, g.number, covered)
 		if err != nil {
 			return false, 0, err
+		}
+		if replacement != 0 {
+			// A repeat finds the replacement already recorded as covered.
+			*g.labelledPR = replacement
+			return false, time.Minute, d.write(ctx, key, row, "open", "", "", record)
 		}
 		if held {
 			return false, time.Minute, nil
@@ -261,39 +296,125 @@ func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row
 	}
 }
 
-// labelHolds reports whether the issue or its open pull request now carries
-// the label. The pull request is read afresh: a label on one that closed holds
-// nothing, and one the maintainer put on a later pull request still holds.
-func (d *Decisions) labelHolds(ctx context.Context, issue int) (bool, error) {
-	present, err := d.hasLabel(ctx, issue)
-	if err != nil || present {
-		return present, err
+// holdLabelRemoved checks the latest label event on each unlabelled object.
+// GitHub's statement timestamp bounds both histories. For a tie, the item's
+// comment orders the removal even though event and comment IDs cannot be compared.
+//
+// Deliberate duplication: holdLabelRemoved in kindling/internal/control/escalation.go
+// checks the same removal rule. Join the rule when both controllers can share
+// the observation in #1780.
+func (d *Decisions) holdLabelRemoved(ctx context.Context, g labelGate, posts map[string]github.KeyedCreate, unlabelled []int) (bool, error) {
+	var statement Comment
+	for _, number := range unlabelled {
+		timeline, err := d.gh.IssueTimeline(ctx, number)
+		if err != nil {
+			return false, err
+		}
+		for i, event := range slices.Backward(timeline) {
+			if !issues.SameLabel(event.Label.Name, d.label()) || (event.Event != "labeled" && event.Event != "unlabeled") {
+				continue
+			}
+			if event.Event == "labeled" {
+				break
+			}
+			if statement.ID == 0 {
+				statement, err = d.statementComment(ctx, g.number, posts[g.kind].ObjectID)
+				if err != nil {
+					return false, err
+				}
+			}
+			switch event.CreatedAt.Compare(statement.CreatedAt) {
+			case 1:
+				return true, nil
+			case 0:
+				comment := statement.ID
+				if number == g.pr {
+					comment = posts[g.pointerKind].ObjectID
+				}
+				posted := slices.IndexFunc(timeline, func(e github.IssueEvent) bool {
+					return e.Event == "commented" && e.ID == comment
+				})
+				if posted < 0 {
+					return false, fmt.Errorf("timeline for #%d does not yet order hold comment %d and label removal %d", number, comment, event.ID)
+				}
+				if i > posted {
+					return true, nil
+				}
+			}
+			break
+		}
+	}
+	return false, nil
+}
+
+// labelHolds observes the issue, the covered pull request in any state, and
+// the current open pull request. It returns a replacement to record when the
+// open pull request carries the label and the covered one no longer does.
+//
+// Deliberate duplication: recordedPRHeld in kindling/internal/control/escalation.go
+// checks the same coverage rule. Join the rule when both controllers can share
+// the observation in #1780.
+func (d *Decisions) labelHolds(ctx context.Context, issue, covered int) (held bool, replacement int, err error) {
+	issueHeld, err := d.hasLabel(ctx, issue)
+	if err != nil {
+		return false, 0, err
+	}
+	coveredHeld := false
+	if covered != 0 {
+		coveredHeld, err = d.hasLabel(ctx, covered)
+		var status *github.StatusError
+		if errors.As(err, &status) && status.Status == http.StatusNotFound {
+			coveredHeld = false
+		} else if err != nil {
+			return false, 0, fmt.Errorf("observe held pull request #%d: %w", covered, err)
+		}
 	}
 	pr, err := d.gh.OpenPullRequest(ctx, issue)
-	if err != nil || pr == 0 {
-		return false, err
+	if err != nil {
+		return false, 0, err
 	}
-	return d.hasLabel(ctx, pr)
+	if pr == 0 || pr == covered {
+		return issueHeld || coveredHeld, 0, nil
+	}
+	openHeld, err := d.hasLabel(ctx, pr)
+	if err != nil {
+		return false, 0, err
+	}
+	if openHeld && !coveredHeld {
+		replacement = pr
+	}
+	return issueHeld || coveredHeld || openHeld, replacement, nil
 }
+
+var errStatementNotListed = errors.New("statement comment is not yet listed")
 
 // renderPointerFor renders the pointer to the statement comment on the issue.
 // It fails with errStatementNotListed while the comment list lacks the statement.
-var errStatementNotListed = errors.New("statement comment is not yet listed")
-
 func (d *Decisions) renderPointerFor(ctx context.Context, issue int, statementID int64, statement string) (string, error) {
 	first, _, _ := strings.Cut(statement, "\n")
 	heading, ok := strings.CutPrefix(first, statementHeadingPrefix)
 	if !ok {
 		return "", fmt.Errorf("statement for #%d has no %q heading", issue, statementHeadingPrefix)
 	}
-	comments, err := d.gh.Comments(ctx, issue)
+	comment, err := d.statementComment(ctx, issue, statementID)
 	if err != nil {
 		return "", err
 	}
+	if comment.URL == "" {
+		return "", errStatementNotListed
+	}
+	return d.renderPointer(issue, heading, comment.URL), nil
+}
+
+func (d *Decisions) statementComment(ctx context.Context, issue int, statementID int64) (Comment, error) {
+	comments, err := d.gh.Comments(ctx, issue)
+	if err != nil {
+		return Comment{}, err
+	}
 	for _, comment := range comments {
-		if comment.ID == statementID && comment.URL != "" {
-			return d.renderPointer(issue, heading, comment.URL), nil
+		if comment.ID == statementID {
+			return comment, nil
 		}
 	}
-	return "", errStatementNotListed
+	return Comment{}, errStatementNotListed
 }

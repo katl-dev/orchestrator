@@ -14,6 +14,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
@@ -51,6 +52,10 @@ func (g *fakeGitHub) DeleteComment(_ context.Context, issue int, id int64) error
 
 func (g *fakeGitHub) Labels(_ context.Context, issue int) ([]string, error) {
 	return g.labels[issue], nil
+}
+
+func (*fakeGitHub) IssueTimeline(context.Context, int) ([]github.IssueEvent, error) {
+	return nil, nil
 }
 
 func (g *fakeGitHub) EnsureLabel(_ context.Context, issue int, label string) error {
