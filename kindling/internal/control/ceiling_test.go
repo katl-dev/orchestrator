@@ -1251,7 +1251,13 @@ func ceilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, 
 	return f, h
 }
 
+// setupCeilingSplitFixture leaves the replan steps to the caller.
 func setupCeilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, *scriptedReviewer) {
+	t.Helper()
+	return ceilingSplitFixtureWithSetup(t, withPR, nil, plans...)
+}
+
+func ceilingSplitFixtureWithSetup(t *testing.T, withPR bool, setup func(*fixture), plans ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
 	disposition := ""
 	verdict := ""
@@ -1268,6 +1274,9 @@ func setupCeilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixt
 	f.edit(func(st *ghState) {
 		st.Issue.Body = formBody("Read leases and expire them.", decision.MovedOutcome+" the queue expires leases.")
 	})
+	if setup != nil {
+		setup(f)
+	}
 	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
 	return f, h
 }
@@ -1347,6 +1356,101 @@ func TestCeilingSplitGroupingHonorsSpendCap(t *testing.T) {
 	}
 	if next := derive(o, spendLimits()); next.kind != actEscalate || next.statement == nil || next.statement.Cause != causeSpend {
 		t.Fatalf("next = %s (%s), want a spend hold", next.kind, next.reason)
+	}
+}
+
+// Reject abandoning the pending split after grouping or replaying it again
+// after its completion.
+func TestCeilingSplitResumesAfterReleaseAndEpicGrouping(t *testing.T) {
+	f, h := ceilingSplitFixtureWithSetup(t, false, func(f *fixture) { f.fillEpic(30) }, splitResult(t, 1000, 1001))
+	f.replanStep(actDiagnose)
+	f.replanStep(actTriage)
+	ledger := f.document().Ledger
+	decision := ledger.ceilingTriage()
+	if decision == nil || decision.Triage == nil {
+		t.Fatal("missing ceiling split decision")
+	}
+	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
+		t.Fatalf("first split reconcile = %v, want %v", err, errEpicSplitPending)
+	}
+	// The fake GitHub numbers the first filed issue 100.
+	const part = 100
+	st := f.state()
+	if _, ok := st.find(part); !ok || st.parentOf(part) != 0 || slices.Contains(st.Edges[7], part) {
+		t.Fatalf("expected an unplaced and unlinked part, parent = %d, blockers = %v, writes = %v", st.parentOf(part), st.Edges[7], st.Writes)
+	}
+
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+	})
+	f.replanStep(actRecordHold)
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool { return l.Name == labelActionNeeded })
+	})
+	f.replanStep(actRelease)
+	f.restartReplan()
+	f.replanStep(actAssessEpicSplit)
+	if !strings.Contains(f.state().Issue.Body, markerPrefix(kindSplit)) {
+		t.Fatal("pending split marker disappeared during grouping")
+	}
+	f.restartReplan()
+	f.replanStep(actUnblock)
+	if body, want := f.state().Issue.Body, strings.TrimSpace(decision.Triage.ReplacementBody); body != want {
+		t.Fatalf("source body after split = %q, want %q", body, want)
+	}
+	f.replanStep(actWait)
+	f.restartReplan()
+	f.replanStep(actWait)
+
+	completions := 0
+	for _, a := range f.document().Ledger.Attempts {
+		if a.Replan == nil {
+			continue
+		}
+		completions++
+		if a.Outcome != outcomeReplanned || a.Purpose != purposeCeilingTriage ||
+			!a.Replan.TriageStarted.Equal(decision.Started) || a.Replan.SplitPart != part {
+			t.Fatalf("wrong split completion: outcome = %q, purpose = %q, replan = %+v", a.Outcome, a.Purpose, a.Replan)
+		}
+	}
+	if completions != 1 {
+		t.Fatalf("replan completions = %d, want 1", completions)
+	}
+	st = f.state()
+	if st.parentOf(part) != 30 || !slices.Equal(st.Edges[7], []int{part}) {
+		t.Fatalf("part parent = %d, source blockers = %v", st.parentOf(part), st.Edges[7])
+	}
+	if writes, calls := f.writes("POST issues"), len(h.specs); writes != 2 || calls != 3 {
+		t.Fatalf("issue creates = %d, model calls = %d, want 2 creates and 3 calls", writes, calls)
+	}
+}
+
+// Reject treating grouping as a new decision or looking past a subsequent
+// refusal or planner attempt.
+func TestPendingCeilingSplit(t *testing.T) {
+	decision := triageRow(Triage{Action: triageSplit}, withStarted(planStarted))
+	decision.Purpose = purposeCeilingTriage
+	hold := endedRow(roleKindling, outcomeEscalated)
+	release := endedRow(roleKindling, outcomeReleased)
+	group := Attempt{Role: config.RoleDesigner, Purpose: purposeEpicSplit, Outcome: outcomeDone}
+	failedGroup := group
+	failedGroup.Outcome = outcomeFailed
+	for _, tc := range []struct {
+		name  string
+		after []Attempt
+		want  *Attempt
+	}{
+		{"failed grouping", []Attempt{hold, release, failedGroup}, &decision},
+		{"two groupings", []Attempt{hold, release, group, group}, &decision},
+		{"refused split", []Attempt{release, group, endedRow(roleKindling, outcomeRefused)}, nil},
+		{"later plan", []Attempt{release, group, planned()}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Ledger{Attempts: append([]Attempt{decision}, tc.after...)}
+			if got := l.pendingCeilingSplit(); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("pending split = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 

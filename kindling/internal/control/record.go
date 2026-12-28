@@ -1863,10 +1863,13 @@ func (l Ledger) ceilingRemainder() *Attempt {
 
 // An external hold may interrupt applying a split. Its release cannot
 // abandon the already recorded decision or give its writes a new key.
+// Grouping a full epic is part of applying the split, not a later decision.
 func (l Ledger) pendingCeilingSplit() *Attempt {
-	for _, a := range slices.Backward(l.Attempts) {
+	for i := l.lastIndex(); i >= 0; i = l.lastIndex() {
+		a := l.Attempts[i]
 		switch a.Outcome {
 		case outcomeReleased, outcomeRaised, outcomeEscalated:
+			l.Attempts = l.Attempts[:i]
 			continue
 		}
 		if a.Role == config.RoleTriager && a.Purpose == purposeCeilingTriage &&
