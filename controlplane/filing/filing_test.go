@@ -48,26 +48,63 @@ func TestLoopOrigin(t *testing.T) {
 // Rejects a writer and parser that disagree and a parser that accepts
 // malformed sources or draft keys.
 func TestOriginMarkerKeyRoundTrip(t *testing.T) {
-	for _, pair := range []struct{ source, key string }{
-		{"90", "gateway"},
-		{"1", "draft-2"},
-		{"12345", strings.Repeat("a", 64)},
+	for _, tc := range []struct {
+		batchID, key string
+		source       int
+	}{
+		{"90", "gateway", 90},
+		{"1", "draft-2", 1},
+		{"12345", strings.Repeat("a", 64), 12345},
+		{"7-investigation-id", strings.Repeat("a", 64), 7},
 	} {
-		marker := originMarkerKey(pair.source, pair.key)
-		source, key, ok := parseOriginMarkerKey(marker)
-		if !ok || source != pair.source || key != pair.key {
-			t.Errorf("parseOriginMarkerKey(%q) = (%q, %q, %t), want (%q, %q, true)",
-				marker, source, key, ok, pair.source, pair.key)
+		marker := originMarkerKey(tc.batchID, tc.key)
+		batchID, key, source, ok := parseOriginMarkerKey(marker)
+		if !ok || batchID != tc.batchID || key != tc.key || source != tc.source {
+			t.Errorf("parseOriginMarkerKey(%q) = (%q, %q, %d, %t), want (%q, %q, %d, true)",
+				marker, batchID, key, source, ok, tc.batchID, tc.key, tc.source)
 		}
 	}
 	for _, marker := range []string{
 		"", "gateway", "/gateway", "90/", "x/gateway", "090/gateway",
 		"0/gateway", "-90/gateway", "+90/gateway", "90/Bad Key", "90/a/b",
+		"07-investigation/gateway", "7-/gateway", "7-investigation id/gateway", "7-id/part/gateway",
 		"90/" + strings.Repeat("a", 65),
 	} {
-		if _, _, ok := parseOriginMarkerKey(marker); ok {
+		if _, _, _, ok := parseOriginMarkerKey(marker); ok {
 			t.Errorf("parseOriginMarkerKey(%q) accepted a malformed marker", marker)
 		}
+	}
+}
+
+// Rejects a closed match only when its App-authored origin identifies the
+// same spike. A malformed batch ID must not turn a resemblance into a refusal.
+func TestSpikeFilingChecksClosedMatchOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		state  State
+	}{
+		{"07/gateway", Filed},
+		{"7-/gateway", Filed},
+		{"8-earlier-attempt/gateway", Filed},
+		{"7/gateway", Held},
+		{"7-earlier-attempt/gateway", Held},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			f := setup(t, 0)
+			draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop when the deadline expires.")
+			f.seed(21, draft, appID, f.now.Add(-time.Hour))
+			f.api.Mu.Lock()
+			f.api.Issues[0].Body += "\n\n" + issues.Marker(issues.ToolPrefix, OriginKind, tc.origin)
+			f.api.Mu.Unlock()
+			b := Batch{Source: home, Home: home, Investigation: "current-attempt", Drafts: []Draft{draft}}
+			got, _ := f.until(b, func(result Result) bool { return result.State == Filed || result.State == Held })
+			if got.State != tc.state {
+				t.Fatalf("state = %s, want %s", got.State, tc.state)
+			}
+			if tc.state == Filed && !slices.Equal(got.Issues, []int{100}) {
+				t.Fatalf("standing issues = %v, want [100]", got.Issues)
+			}
+		})
 	}
 }
 

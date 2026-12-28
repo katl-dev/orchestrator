@@ -232,14 +232,14 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			continue
 		}
 		body := issue.Body
-		var origin string
-		if key, ok := LoopOrigin(issue, app); ok {
-			if batchKeys[key] {
+		marker, _ := LoopOrigin(issue, app)
+		batchID, key, source, hasOrigin := parseOriginMarkerKey(marker)
+		if hasOrigin {
+			if batchKeys[marker] {
 				continue
 			}
 			body = strings.TrimRight(body, "\r\n \t")
 			body = body[:strings.LastIndexByte(body, '\n')+1]
-			origin = key
 		}
 		admitted, err := p.filer.admitter.IssueAdmitted(ctx, issue, ready)
 		if err != nil {
@@ -249,16 +249,13 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			continue
 		}
 		var filedFor int
-		batchID, key, ok := strings.Cut(origin, "/")
-		if ok && batchID != "" && issues.ValidDraftKey(key) {
+		if hasOrigin {
 			body, err = p.filer.withoutFiledWorkflow(ctx, batchID, key, body)
 			if err != nil {
 				return nil, err
 			}
-			if spike != 0 {
-				if source, err := batchSource(batchID); err == nil && source == spike {
-					filedFor = spike
-				}
+			if source == spike {
+				filedFor = spike
 			}
 		}
 		closed := issue.State == "CLOSED"
