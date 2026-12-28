@@ -536,22 +536,29 @@ func TestCeilingDiagnosedFixOffDefaultBranch(t *testing.T) {
 // before the fix as evidence that the corrected build keeps failing.
 // Reject letting a fence in the diagnostic swallow the release instructions
 // or rewriting the diagnostic to avoid that.
+// Reject restarting the failure clock on a new head or requiring manual
+// rebuild steps for the self-update hold.
 func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 	const output = "\n```\n## Build details"
 	for _, tc := range []struct {
 		name          string
 		before, after []time.Duration
 		hold          bool
+		noRebuild     bool
+		advanceHead   bool
 	}{
 		{name: "one failure", after: []time.Duration{5 * time.Hour}},
 		{name: "failures short of the bound", after: []time.Duration{3*time.Hour + 59*time.Minute, 0}},
 		{name: "failures containing the fix", before: []time.Duration{6 * time.Hour}, after: []time.Duration{4 * time.Hour, 0}, hold: true},
 		{name: "failures before the fix", before: []time.Duration{6 * time.Hour, 5 * time.Hour}, after: []time.Duration{0}},
+		{name: "successive heads without rebuild steps", after: []time.Duration{4 * time.Hour, 2 * time.Hour, 0}, hold: true, noRebuild: true, advanceHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := diagnosedBuildFixture(t)
-			// Self-update governs the hold even when manual steps are configured.
-			f.s.config().Self.Rebuild = []string{"rebuild"}
+			if !tc.noRebuild {
+				// Self-update governs the hold even when manual steps are configured.
+				f.s.config().Self.Rebuild = []string{"rebuild"}
+			}
 			builds := 0
 			f.s.buildUpdate = func(context.Context, string) (string, error) {
 				builds++
@@ -576,9 +583,19 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				}
 			}
 			mergeCeilingFix(f, "legacy")
-			commit := f.repo.commit("main", map[string]string{"kindling/later.go": "package main\n"}, "change kindling after the fix")
-			for _, age := range tc.after {
+			head := f.repo.commit("main", map[string]string{"kindling/later.go": "package main\n"}, "change kindling after the fix")
+			for i, age := range tc.after {
+				if tc.advanceHead && i > 0 {
+					path := fmt.Sprintf("kindling/later%d.go", i)
+					head = f.repo.commit("main", map[string]string{path: "package main\n"}, "advance kindling after the fix")
+				}
 				fail(age)
+				if tc.advanceHead {
+					failures := f.s.updateFailures
+					if got := failures[len(failures)-1].commit; got != head {
+						t.Fatalf("failed update %d recorded commit %s, want %s", i+1, got, head)
+					}
+				}
 			}
 
 			if !tc.hold {
@@ -601,7 +618,7 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				"Correct the cause of the update error", "Then release the issue.",
 			}, []string{"no running build or rebuild procedure can be identified"})
 
-			wantDiagnostic := fmt.Sprintf("the update to %s failed and is retried after %s: start-up check 3: unknown settings%s\n", shortSHA(commit), updateRetry, output)
+			wantDiagnostic := fmt.Sprintf("the update to %s failed and is retried after %s: start-up check 3: unknown settings%s\n", shortSHA(head), updateRetry, output)
 			var block strings.Builder
 			var prose []string
 			foundDiagnostic := false
