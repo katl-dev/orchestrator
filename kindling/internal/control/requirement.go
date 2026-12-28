@@ -98,8 +98,9 @@ func (l Ledger) requirementAuthor(stop time.Time) *Attempt {
 }
 
 // releasedRequirement keeps the saved stop across unfinished attempts and
-// unrelated releases. Author delivery, a met result, or a new author need
-// settles it. A finished plan settles only a planner's stop.
+// unrelated releases. An author settles it by finishing, with or without a
+// change, or by stopping again with a need. A finished plan settles only a
+// planner's stop.
 func (l Ledger) releasedRequirement() *Attempt {
 	plannerFinished := false
 	for i, a := range slices.Backward(l.Attempts) {
@@ -127,7 +128,7 @@ func (l Ledger) releasedRequirement() *Attempt {
 			continue
 		}
 		switch a.Outcome {
-		case outcomeStopped, outcomeMet, outcomeMetUnchecked:
+		case outcomeStopped, outcomeMet, outcomeMetUnchecked, outcomeNoChanges:
 			return nil
 		case outcomeDone:
 			if !authored(a, config.RolePlanner) {

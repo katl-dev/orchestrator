@@ -300,6 +300,11 @@ func TestReleasedRequirementRetries(t *testing.T) {
 			briefHas(t, brief, []string{"Saved requirement stop", splitConflict, splitOptions}, nil)
 		})
 	}
+
+	t.Run("done without changes proceeds to merge", func(t *testing.T) {
+		f.record(append(released, endedRow(config.RoleImplementer, outcomeNoChanges, next))...)
+		requireNext(t, f, actMerge)
+	})
 }
 
 func harnessReleaseRows(after time.Time) []Attempt {
@@ -346,6 +351,11 @@ func TestReleasedRequirementSettles(t *testing.T) {
 		{"planner stops", config.RoleImplementer, []Attempt{stoppedRow(config.RolePlanner, splitRequirement(requirementLocal), next)}, false},
 		{"planner finds work met", config.RoleImplementer, []Attempt{endedRow(config.RolePlanner, outcomeMet, next)}, false},
 		{"implementer reports unchecked met", config.RoleImplementer, []Attempt{endedRow(config.RoleImplementer, outcomeMetUnchecked, next)}, false},
+		{"implementer finishes without changes", config.RoleImplementer, []Attempt{endedRow(config.RoleImplementer, outcomeNoChanges, next)}, false},
+		{"implementer fails then finishes without changes", config.RoleImplementer, []Attempt{
+			failedRow(config.RoleImplementer, "harness failed", next),
+			endedRow(config.RoleImplementer, outcomeNoChanges, withStarted(applied)),
+		}, false},
 		{"planner finishes its own job", config.RolePlanner, []Attempt{doneRow(config.RolePlanner, next)}, false},
 		{"planner finishes a replacement plan", config.RoleImplementer, []Attempt{doneRow(config.RolePlanner, next)}, true},
 		{"accepted judgment then harness release", config.RoleImplementer, append(judged, harnessReleaseRows(applied)...), false},
