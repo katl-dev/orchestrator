@@ -333,13 +333,6 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("role %s: %w", name, err)
 		}
-		if template == "reviewer" {
-			// Kindling's Cosmetic edits instructions permit a null cosmetic
-			// edit (kindling/roles/reviewer.md).
-			if err := t.AllowNull("finding", "edit"); err != nil {
-				return nil, fmt.Errorf("role %s: %w", name, err)
-			}
-		}
 		if name == RoleDesignReviewer {
 			const heading = "\n## Titles and criteria\n"
 			_, shared, ok := strings.Cut(t.Body, heading)

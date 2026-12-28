@@ -316,7 +316,7 @@ doc = "What sets off the finding, using the trigger definitions in the instructi
 name = "consequence"
 type = "Choice"
 values = ["wrong_result", "crash_or_hang", "data_loss", "unsafe_repeat", "spurious_refusal", "weak_test", "diagnostics", "cosmetic", "other"]
-doc = "The kind of harm, using cosmetic only for a behaviour-preserving edit."
+doc = "The kind of harm. Cosmetic findings call for a behaviour-preserving repair, with or without a suggested edit."
 
 [[group.finding]]
 name = "effect"
@@ -344,8 +344,9 @@ name = "edit"
 group = "line_edit"
 list = 20
 min = 1
+optional = true
 when = { consequence = ["cosmetic"] }
-doc = "The exact behaviour-preserving edit, listing every line it touches."
+doc = "An optional behaviour-preserving suggestion. If supplied, give the complete edit as a nonempty list of line edits. If the edit exceeds a limit, use null and keep the cosmetic consequence."
 
 [[group.finding]]
 name = "title"

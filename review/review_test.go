@@ -16,17 +16,17 @@ func TestDecide(t *testing.T) {
 	}{
 		{
 			"structure before nit",
-			Facts{Question: QuestionStructure, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic, HasEdit: true},
+			Facts{Question: QuestionStructure, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic},
 			Decision{Disposition: Structure, Rule: 0},
 		},
 		{
-			"cosmetic with edit",
-			Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic, HasEdit: true},
+			"cosmetic",
+			Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic},
 			Decision{Disposition: Nit, Rule: 1},
 		},
 		{
 			"nit before architecture follow-up",
-			Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic, HasEdit: true, Elsewhere: sites},
+			Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic, Elsewhere: sites},
 			Decision{Disposition: Nit, Rule: 1},
 		},
 		{
@@ -105,11 +105,6 @@ func TestDecide(t *testing.T) {
 			Decision{Disposition: Block, Rule: 7},
 		},
 		{
-			"cosmetic without edit",
-			Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic},
-			Decision{Disposition: FollowUp, Rule: 8},
-		},
-		{
 			"ordinary with other consequence",
 			Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: Other},
 			Decision{Disposition: FollowUp, Rule: 8},
@@ -178,6 +173,7 @@ func TestJudge(t *testing.T) {
 	block := Decision{Disposition: Block, Rule: 7}
 	operatorFollowUp := Decision{Disposition: FollowUp, Rule: 3}
 	architecture := Decision{Disposition: ArchitectureFollowUp, Rule: 2}
+	nit := Decision{Disposition: Nit, Rule: 1}
 	tests := []struct {
 		name       string
 		finder     Facts
@@ -217,14 +213,25 @@ func TestJudge(t *testing.T) {
 			},
 		},
 		{
-			name:   "verified facts keep only confirmed sites and preserve the question and edit",
-			finder: Facts{Question: Contract, Origin: Main, Trigger: None, Consequence: Cosmetic, HasEdit: true, Elsewhere: sites},
+			name:   "correction away from cosmetic removes nit and keeps only confirmed sites",
+			finder: Facts{Question: Contract, Origin: Main, Trigger: None, Consequence: Cosmetic, Elsewhere: sites},
 			check:  Check{Origin: Change, Trigger: Ordinary, Consequence: UnsafeRepeat, Confirmed: sites[1:]},
 			want: Judgement{
-				Verified: Facts{Question: Contract, Origin: Change, Trigger: Ordinary, Consequence: UnsafeRepeat, HasEdit: true, Elsewhere: sites[1:]},
-				Reported: Decision{Disposition: Nit, Rule: 1},
+				Verified: Facts{Question: Contract, Origin: Change, Trigger: Ordinary, Consequence: UnsafeRepeat, Elsewhere: sites[1:]},
+				Reported: nit,
 				Decided:  architecture,
 			},
+		},
+		{
+			name:   "correction to cosmetic makes a nit",
+			finder: Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: WrongResult},
+			check:  Check{Origin: Change, Trigger: Ordinary, Consequence: Cosmetic},
+			want: Judgement{
+				Verified: Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: Cosmetic},
+				Reported: block,
+				Decided:  nit,
+			},
+			overturned: true,
 		},
 		{
 			name:   "block confirmed",

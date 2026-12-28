@@ -55,19 +55,6 @@ func Load(role string) (*Template, error) {
 	return Parse(role, common, body)
 }
 
-// AllowNull relaxes a template's group entry for a caller whose own
-// instructions permit null.
-func (t *Template) AllowNull(group, name string) error {
-	entries := t.groups[group]
-	for i := range entries {
-		if entries[i].Name == name {
-			entries[i].Optional = true
-			return nil
-		}
-	}
-	return fmt.Errorf("role %s has no entry %q in group %q", t.Role, name, group)
-}
-
 // AllowsRequests reports whether a runner turn has write access and request time.
 func (t *Template) AllowsRequests() bool {
 	return t.Access == agent.Write && t.Limits.RequestRuntime > 0

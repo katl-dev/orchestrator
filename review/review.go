@@ -74,7 +74,6 @@ type Facts struct {
 	Origin
 	Trigger
 	Consequence
-	HasEdit   bool
 	Elsewhere []field.Location
 }
 
@@ -99,7 +98,7 @@ func Decide(f Facts) Decision {
 	switch {
 	case f.Question == QuestionStructure:
 		return Decision{Disposition: Structure, Rule: 0}
-	case f.Consequence == Cosmetic && f.HasEdit:
+	case f.Consequence == Cosmetic:
 		return Decision{Disposition: Nit, Rule: 1}
 	case len(f.Elsewhere) > 0:
 		return Decision{Disposition: ArchitectureFollowUp, Rule: 2}
@@ -149,14 +148,13 @@ func LaterRound(d Decision, carriesBlock bool, added Added) Decision {
 	return d
 }
 
-// Verify uses the checker's fields and keeps the finder's question and edit flag.
+// Verify uses the checker's fields and keeps the finder's question.
 func Verify(finder Facts, c Check) Facts {
 	return Facts{
 		Question:    finder.Question,
 		Origin:      c.Origin,
 		Trigger:     c.Trigger,
 		Consequence: c.Consequence,
-		HasEdit:     finder.HasEdit,
 		Elsewhere:   c.Confirmed,
 	}
 }

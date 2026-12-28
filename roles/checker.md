@@ -51,7 +51,7 @@ name = "consequence"
 type = "Choice"
 values = ["wrong_result", "crash_or_hang", "data_loss", "unsafe_repeat", "spurious_refusal", "weak_test", "diagnostics", "cosmetic", "other"]
 when = { holds = ["yes"] }
-doc = "Verified kind of harm. Use cosmetic only for a behaviour-preserving edit."
+doc = "Verified kind of harm. Cosmetic findings call for a behaviour-preserving repair, with or without a suggested edit."
 
 [[group.check]]
 name = "confirmed"
@@ -102,8 +102,9 @@ in force covers the same work. Use the earlier review's numbers only to
 interpret `carries`.
 
 Origin says whether the change introduced the behaviour or main already
-behaves this way. Consequence is the kind of harm. A cosmetic edit preserves
-behaviour.
+behaves this way. Judge Consequence from the harm independently of any
+suggested edit. A cosmetic repair preserves behaviour. A missing or incomplete
+suggestion alone cannot refute a finding or change its Consequence.
 
 Use these trigger definitions for every finding.
 

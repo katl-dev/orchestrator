@@ -180,7 +180,7 @@ func (f findingResult) facts() review.Facts {
 	return review.Facts{
 		Question: review.Question(f.Question), Origin: review.Origin(f.Origin),
 		Trigger: review.Trigger(f.Trigger), Consequence: review.Consequence(f.Consequence),
-		HasEdit: len(f.Edit) > 0, Elsewhere: siteLocations(f.Elsewhere),
+		Elsewhere: siteLocations(f.Elsewhere),
 	}
 }
 

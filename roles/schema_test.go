@@ -321,8 +321,20 @@ func TestReviewerSchemaReportsFactsAndLineEdits(t *testing.T) {
 	if !slices.Equal(keys, []string{"summary", "findings", "open_decision"}) {
 		t.Errorf("reviewer result fields = %v", keys)
 	}
-	_, finding := orderedProperties(t, readSchema(t, readSchema(t, root["findings"]).Items).Properties)
+	findingSchema := readSchema(t, readSchema(t, root["findings"]).Items)
+	_, finding := orderedProperties(t, findingSchema.Properties)
 	edit := readSchema(t, finding["edit"])
+	requireSchemaType(t, edit, "array", true)
+	if !slices.Contains(findingSchema.Required, "edit") {
+		t.Error("the edit property must be present even when null")
+	}
+	if edit.MinItems == nil || *edit.MinItems != 1 || edit.MaxItems == nil || *edit.MaxItems != 20 {
+		t.Errorf("edit must allow 1 to 20 items: %s", finding["edit"])
+	}
+	if !strings.Contains(edit.Description, "Null unless consequence is cosmetic.") ||
+		!strings.Contains(edit.Description, "It may be null when that holds too") {
+		t.Errorf("edit description omits the cosmetic null rule: %q", edit.Description)
+	}
 	_, fields := orderedProperties(t, readSchema(t, edit.Items).Properties)
 	quote, replace := readSchema(t, fields["text"]), readSchema(t, fields["replace"])
 	requireSchemaType(t, quote, "string", true)
@@ -333,44 +345,6 @@ func TestReviewerSchemaReportsFactsAndLineEdits(t *testing.T) {
 		if !strings.Contains(node.Description, rule) {
 			t.Errorf("edit line description omits its rule: %q", node.Description)
 		}
-	}
-}
-
-func TestReviewerCosmeticEditNullability(t *testing.T) {
-	role := loadRole(t, "reviewer")
-	editDescription := func() string {
-		_, root := orderedProperties(t, readSchema(t, role.Schema()).Properties)
-		findings := readSchema(t, root["findings"])
-		_, finding := orderedProperties(t, readSchema(t, findings.Items).Properties)
-		return readSchema(t, finding["edit"]).Description
-	}
-	cosmetic := strings.Replace(defectFinding, `"wrong_result"`, `"cosmetic"`, 1)
-	result := []byte(reviewResult(cosmetic))
-	if doc := editDescription(); strings.Contains(doc, "may be null") {
-		t.Errorf("default edit description permits a null cosmetic edit: %q", doc)
-	}
-	err := role.Validate(result, Context{})
-	assertProblems(t, err, "findings[0].edit")
-	if !strings.Contains(err.Error(), "findings[0].edit: must be non-null") {
-		t.Errorf("default validation did not require a cosmetic edit: %v", err)
-	}
-
-	if err := role.AllowNull("finding", "edit"); err != nil {
-		t.Fatal(err)
-	}
-	if doc := editDescription(); !strings.Contains(doc, "It may be null when that holds too") {
-		t.Errorf("optional edit description omits the null case: %q", doc)
-	}
-	assertProblems(t, role.Validate(result, Context{}))
-}
-
-func TestAllowNullRejectsUnknownEntry(t *testing.T) {
-	role := loadRole(t, "reviewer")
-	if err := role.AllowNull("findings", "edit"); err == nil {
-		t.Error("AllowNull accepted an unknown group")
-	}
-	if err := role.AllowNull("finding", "edits"); err == nil {
-		t.Error("AllowNull accepted an unknown entry")
 	}
 }
 

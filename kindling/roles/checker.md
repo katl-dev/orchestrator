@@ -12,8 +12,5 @@ missing requirement decision. For a verified design finding, use origin
 `change`, trigger `ordinary`, consequence `wrong_result` and an empty
 `confirmed` list of elsewhere sites.
 
-Judge Consequence `cosmetic` by the harm the finding describes. A missing or
-incomplete edit is no reason to change the Consequence or refute the finding.
-
 If the filing size limit refuses a group, use separate group keys or null
 so each draft can carry all its sites and acceptance criteria.

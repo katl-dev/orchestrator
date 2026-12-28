@@ -218,7 +218,7 @@ func (r reviewController) judgeReview(ctx context.Context, finder controlplane.A
 		entry := &rv.Findings[i]
 		entry.Reported = reportedFindingFacts{
 			Question: facts.Question, Origin: facts.Origin, Trigger: facts.Trigger,
-			Consequence: facts.Consequence, HasEdit: facts.HasEdit, Elsewhere: f.Elsewhere,
+			Consequence: facts.Consequence, HasEdit: len(f.Edit) > 0, Elsewhere: f.Elsewhere,
 		}
 		if check.Holds == "no" {
 			entry.ReportedDisposition = review.Decide(facts).Disposition
