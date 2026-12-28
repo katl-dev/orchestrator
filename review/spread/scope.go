@@ -18,6 +18,14 @@ type GroupPair struct {
 	Overlap       []int
 }
 
+// SupportCounts gives each group's support followed by their intersection.
+func (g *GroupPair) SupportCounts() [3]int {
+	if g == nil {
+		return [3]int{}
+	}
+	return [3]int{len(g.First.Support), len(g.Second.Support), len(g.Overlap)}
+}
+
 // UnitInventory retains the endpoint path lists, with directory moves followed
 // to the window end. The original paths and Change.Structure show transfers.
 type UnitInventory struct {

@@ -77,6 +77,16 @@ The keys of the stored dispositions name files and directories at the cursor. An
 
 Upgrading to store format 9 marks the old plain path records for a one-time check against the saved cursor's tree. Kindling retires paths absent there before following any moves and saves this with the next cursor. A restart before that write repeats the check. A history gap instead leaves the names unresolved. The old records have no earlier revision to distinguish a path already reused by the saved cursor.
 
+The spread document stores compact window rows for movement, units and gain
+sets, including support and cost coverage. Each correction keeps the original
+finding, the observed implementation issues and PRs, the first and last
+implementation merges, after-window progress and the eventual comparison or
+reason evidence is missing. Design documentation and implementation PRs are
+recorded separately. The issue's filed-draft map resolves implementation task
+keys to issue numbers, including intake matches. A restart resumes observing
+active corrections. Status reads these records from the store without reading
+Git history.
+
 ## Writes and repeats
 
 A step that ends in a side effect records the whole step in one write before the side effect, and completes the record after it. An author attempt's record, with its drafts, its head and the head's writer, is written as pushing before the push, and as done once the push is acknowledged. Its drafts comment is posted only after the push settles as done. A nit push or restoration stages its carried review with the push and records the review when the push lands. A nit edit that does not land settles as dropped on the approved head. A review or a plan is recorded before its comment is posted. A hold is recorded as raised, with its statement, before the statement comment and the label, and as held once the label is added.

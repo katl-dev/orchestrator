@@ -38,6 +38,7 @@ type ghState struct {
 	MergedSHA       string
 	NextComment     int
 	RenderedWork    map[string]any
+	ClosingPRs      map[int][]int
 	Comments        map[int][]github.Comment
 	Behind          int
 	BehindHeads     map[string]int // overrides Behind for individual heads
@@ -424,7 +425,15 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"mergeQueue": queue, "pullRequest": pull}}})
 		case vars["timeline"] != nil:
-			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": st.RenderedWork}}})
+			work := st.RenderedWork
+			if prs, ok := st.ClosingPRs[int(n.(float64))]; ok {
+				var nodes []any
+				for _, pr := range prs {
+					nodes = append(nodes, map[string]any{"number": pr, "repository": map[string]any{"nameWithOwner": "o/r"}})
+				}
+				work = map[string]any{"closedByPullRequestsReferences": map[string]any{"nodes": nodes}}
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": work}}})
 		case reading: // IssueGraph
 			number := int(n.(float64))
 			var node map[string]any

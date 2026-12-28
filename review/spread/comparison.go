@@ -2,6 +2,7 @@ package spread
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 )
@@ -77,8 +78,11 @@ func (w Window) Summary() Cohort {
 type ComparedName struct {
 	Original Name
 	AtEnd    NameTranslation
-	Support  Cohort
+	Support  Cohort // distinct-change union for a split or unit
 	Parts    []NamedCohort
+
+	// Source is present when this window has observations before a split.
+	Source *Cohort `json:",omitempty"`
 }
 
 type NamedCohort struct {
@@ -95,10 +99,14 @@ type ComparisonSide struct {
 	Affected     Cohort
 	Whole        Cohort
 	Notes        []string
+
+	// MeasureCohort is present when measure support differs from the affected cohort.
+	MeasureCohort *Cohort `json:",omitempty"`
 }
 
 type Comparison struct {
 	Before, After ComparisonSide
+	Movement      []Movement `json:",omitempty"` // excluded first-parent steps
 }
 
 // TranslateFindingKey recovers a pinned key at a later repository cursor.
@@ -115,6 +123,9 @@ func CompareCorrection(git func(...string) ([]byte, error), classify func(string
 	if before.settings != after.settings {
 		return Comparison{}, fmt.Errorf("correction windows need the same spread settings")
 	}
+	if len(before.Changes) == 0 || len(after.Changes) == 0 {
+		return Comparison{}, fmt.Errorf("correction needs two complete spread windows")
+	}
 	movement := map[string]Structure{}
 	for _, w := range []Window{before, after} {
 		for _, c := range w.Changes {
@@ -126,7 +137,20 @@ func CompareCorrection(git func(...string) ([]byte, error), classify func(string
 		return Comparison{}, err
 	}
 	a, err := compareSide(git, classify, history, after, f, movement)
-	return Comparison{Before: b, After: a}, err
+	if err != nil {
+		return Comparison{}, err
+	}
+	result := Comparison{Before: b, After: a}
+	steps, err := comparisonSteps(git, classify, history, before.End, after.Changes[0].Parent, movement)
+	if err != nil {
+		return Comparison{}, err
+	}
+	for _, change := range steps {
+		if row, ok := change.Movement(); ok {
+			result.Movement = append(result.Movement, row)
+		}
+	}
+	return result, nil
 }
 
 func compareSide(git func(...string) ([]byte, error), classify func(string) Class, history []string, w Window, f Finding, movement map[string]Structure) (ComparisonSide, error) {
@@ -154,57 +178,61 @@ func compareSide(git func(...string) ([]byte, error), classify func(string) Clas
 		})
 	}
 	var cohort []int
-	add := func(original Name, link NameTranslation) []int {
-		row := ComparedName{Original: original, AtEnd: link}
-		support := w.nameSupport(link.Name)
-		for _, part := range link.Successors {
-			partSupport := w.nameSupport(part)
-			row.Parts = append(row.Parts, NamedCohort{Name: part, Cohort: w.summarize(partSupport)})
-			support = unionSupport(support, partSupport)
-		}
-		row.Support = w.summarize(support)
-		cohort = unionSupport(cohort, support)
-		side.Names = append(side.Names, row)
-		return support
-	}
+	supports := w.fileSupports()
 	for i, original := range f.Key.Names(f.Revision) {
 		link := keyLinks[i]
 		if f.Key.Unit {
 			// Measure the original files even if the unit's spelling survives.
-			dirs := map[string]bool{}
 			if i >= len(f.UnitFiles) || len(f.UnitFiles[i]) == 0 {
 				side.Notes = append(side.Notes, "original unit inventory unavailable for "+original.Path)
 				comparable = false
 			} else {
 				var unitSupport []int
-				split := false
+				split, unknown := false, false
+				byDir := map[string][]int{}
 				for _, file := range f.UnitFiles[i] {
 					fileLink := mapping.Follow(file)
-					unitSupport = unionSupport(unitSupport, add(file, fileLink))
+					row, support := w.compareName(file, fileLink, supports)
+					side.Names = append(side.Names, row)
+					unitSupport = unionSupport(unitSupport, support)
 					split = split || len(fileLink.Successors) != 0
 					for _, n := range append([]Name{fileLink.Name}, fileLink.Successors...) {
+						unknown = unknown || n.State == Lost
 						if n.State == Live {
-							dirs[path.Dir(n.Path)] = true
+							dir := path.Dir(n.Path)
+							byDir[dir] = unionSupport(byDir[dir], supports[n])
 						}
 					}
 				}
-				side.Names = append(side.Names, ComparedName{Original: original, AtEnd: link, Support: w.summarize(unitSupport)})
-				if split || len(dirs) != 1 || !dirs[link.Name.Path] {
+				cohort = unionSupport(cohort, unitSupport)
+				row := ComparedName{Original: original, AtEnd: link, Support: w.summarize(unitSupport)}
+				_, inUnit := byDir[link.Name.Path]
+				if split || len(byDir) != 1 || !inUnit {
 					comparable = false
 					side.Notes = append(side.Notes, "original unit files changed scope for "+original.Path)
+					for _, dir := range slices.Sorted(maps.Keys(byDir)) {
+						row.Parts = append(row.Parts, NamedCohort{
+							Name: Name{Path: dir, Revision: w.End, Unit: true}, Cohort: w.summarize(byDir[dir]),
+						})
+					}
 				}
+				side.Names = append(side.Names, row)
+				comparable = comparable && !unknown
 			}
 		} else {
-			add(original, link)
+			row, support := w.compareName(original, link, supports)
+			cohort = unionSupport(cohort, support)
+			side.Names = append(side.Names, row)
 		}
 	}
 	signal := w.Observation(key)
 	switch {
 	case f.Head != "":
-		var err error
-		signal, err = w.observeHeadCohort(git, classify, key, f.Head)
-		if err != nil {
-			return side, err
+		if comparable {
+			signal, err = w.observeHeadCohort(git, classify, key, f.Head)
+			if err != nil {
+				return side, err
+			}
 		}
 	case f.Key.Measure == SeparateGroups:
 		var groups [2][]Name
@@ -222,14 +250,17 @@ func compareSide(git func(...string) ([]byte, error), classify func(string) Clas
 			}
 		}
 		signal = w.ObserveGroups(key, groups[0], groups[1])
-		g := signal.Groups
-		side.GroupSupport = [3]int{len(g.First.Support), len(g.Second.Support), len(g.Overlap)}
+		side.GroupSupport = signal.Groups.SupportCounts()
 	}
 	if comparable {
 		// For unit measures the cohort remains the original code files. For
 		// other comparable measures it is the support of the original signal.
 		if !f.Key.Unit {
 			cohort = signal.Support
+		}
+		if !slices.Equal(cohort, signal.Support) {
+			support := w.summarize(signal.Support)
+			side.MeasureCohort = &support
 		}
 		qualifying := f.Head != "" || signal.Qualifies()
 		side.Support = len(signal.Support)
@@ -245,20 +276,33 @@ func compareSide(git func(...string) ([]byte, error), classify func(string) Clas
 	return side, nil
 }
 
-func (w Window) nameSupport(name Name) []int {
-	if name.State == Lost {
-		return nil
+func (w Window) compareName(original Name, link NameTranslation, supports map[Name][]int) (ComparedName, []int) {
+	row := ComparedName{Original: original, AtEnd: link}
+	support := supports[link.Name]
+	if len(link.Successors) > 0 && len(support) > 0 {
+		source := w.summarize(support)
+		row.Source = &source
 	}
-	var support []int
+	for _, part := range link.Successors {
+		partSupport := supports[part]
+		row.Parts = append(row.Parts, NamedCohort{Name: part, Cohort: w.summarize(partSupport)})
+		support = unionSupport(support, partSupport)
+	}
+	row.Support = w.summarize(support)
+	return row, support
+}
+
+func (w Window) fileSupports() map[Name][]int {
+	supports := map[Name][]int{}
 	for i, observed := range w.observations {
 		for _, p := range observed {
-			if p.name == name {
-				support = append(support, i)
-				break
+			support := supports[p.name]
+			if p.name.State != Lost && (len(support) == 0 || support[len(support)-1] != i) {
+				supports[p.name] = append(support, i)
 			}
 		}
 	}
-	return support
+	return supports
 }
 
 func (w Window) observeHeadCohort(git func(...string) ([]byte, error), classify func(string) Class, key Key, kind CandidateKind) (Signal, error) {
@@ -320,9 +364,14 @@ func (w Window) observeHeadCohort(git func(...string) ([]byte, error), classify 
 // window, reverse only one-to-one moves. Creations and split parts have no
 // inferred predecessor.
 func comparisonTranslation(git func(...string) ([]byte, error), classify func(string) Class, history []string, from, end string, movement map[string]Structure) (Translation, error) {
+	steps, err := comparisonSteps(git, classify, history, from, end, movement)
+	return NewTranslation(end, steps), err
+}
+
+func comparisonSteps(git func(...string) ([]byte, error), classify func(string) Class, history []string, from, end string, movement map[string]Structure) ([]Change, error) {
 	a, b := slices.Index(history, from), slices.Index(history, end)
 	if a < 0 || b < 0 || a == b {
-		return NewTranslation(end, nil), nil
+		return nil, nil
 	}
 	var steps []Change
 	for i := max(a, b) - 1; i >= min(a, b); i-- {
@@ -331,7 +380,7 @@ func comparisonTranslation(git func(...string) ([]byte, error), classify func(st
 		if !ok {
 			facts, err := readTreeChange(git, old, new, classify)
 			if err != nil {
-				return Translation{}, err
+				return nil, err
 			}
 			structure = facts.structure
 			if movement != nil {
@@ -347,7 +396,7 @@ func comparisonTranslation(git func(...string) ([]byte, error), classify func(st
 	if a < b {
 		slices.Reverse(steps)
 	}
-	return NewTranslation(end, steps), nil
+	return steps, nil
 }
 
 func reverseMovement(forward Structure) Structure {

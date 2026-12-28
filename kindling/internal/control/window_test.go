@@ -139,6 +139,45 @@ func TestWindowScopeSignalsCompete(t *testing.T) {
 	}
 }
 
+// Reject recording scope measurements only for keys selected for judgment.
+func TestWindowScopeRowsSurviveWithoutAReview(t *testing.T) {
+	h := &scriptedReviewer{}
+	f := windowFixture(t, h)
+	f.configure(func(c *config.Config) {
+		c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
+		c.Spread.HotPercent = 75
+	})
+	f.windowStep("unclassified", 1)
+	f.windowStep("unclassified", 2)
+	for _, content := range []string{"base\n", "base\naddition\n"} {
+		f.repo.commit("main", map[string]string{
+			"unit/a.go": "a\n" + content, "unit/b.go": "b\n" + content, "unit/c.go": "c\n" + content,
+		}, "grow the unit")
+	}
+	f.reserveSpread()
+	doc := f.windowDoc()
+	var answers []roles.SpreadAnswer
+	for _, signal := range doc.Pending.Selected {
+		answers = append(answers, windowAnswer(signal.Key, "leave"))
+	}
+	h.results = []string{mustJSON(windowResult{Status: "done", SpreadAnswers: answers})}
+	f.windowPass()
+	end := f.windowStep("unclassified", 3)
+	f.reserveSpread()
+	f.reopenStore()
+	status := f.s.snapshot().Spread
+	if status.End != end || status.Review != "no findings" || len(status.Measurements) != 2 {
+		t.Fatalf("scope status depended on a review: %+v", status)
+	}
+	for _, measure := range []spread.Measure{spread.UnitShare, spread.GainSet} {
+		if !slices.ContainsFunc(status.Measurements, func(row SpreadMeasurement) bool {
+			return row.Signal.Key.Measure == measure && row.Support == 2 && row.Cost.Support.Dollars.Total == 2
+		}) {
+			t.Fatalf("missing persisted %s support and coverage: %+v", measure, status.Measurements)
+		}
+	}
+}
+
 // Reject a separate call per candidate, a call below the floor, forgetting
 // a judged level between windows, or ignoring open recorded coverage.
 func TestWindowCrossingsAndRestart(t *testing.T) {

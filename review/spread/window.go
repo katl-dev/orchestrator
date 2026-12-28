@@ -35,6 +35,22 @@ type Change struct {
 	Cost                  Cost
 }
 
+// Movement is the structural work retained in window and correction summaries.
+type Movement struct {
+	Commit      string
+	Moves       []Move
+	Splits      []Split
+	Directories []DirectoryMove `json:",omitempty"`
+	NameEdits   []NameEdit
+}
+
+func (c Change) Movement() (Movement, bool) {
+	m := c.Structure
+	return Movement{
+		Commit: c.Commit, Moves: m.Moves, Splits: m.Splits, Directories: m.Directories, NameEdits: m.NameEdits,
+	}, len(m.Moves)+len(m.Splits)+len(m.Directories)+len(m.NameEdits) > 0
+}
+
 // A Change assembled without a tree read has only ordinary changed paths.
 // A read with no remaining edits instead supplies a non-nil empty slice.
 func (c Change) remainingPaths() []ChangedPath {

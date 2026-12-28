@@ -189,3 +189,172 @@ func TestSpreadCorrectionMeasuresOriginalGainSet(t *testing.T) {
 		t.Fatalf("original gain set missing below threshold: %+v", result)
 	}
 }
+
+// Reject comparing the old pathname, losing edits before a move inside
+// either window, or assigning the excluded move's cost to a cohort.
+func TestSpreadCorrectionComparesCostAcrossMoves(t *testing.T) {
+	write, remove, commit, git := movementRepo(t)
+	move := func(from, to, body string) string {
+		remove(from)
+		write(to, body)
+		return commit()
+	}
+	write("old/a.go", "base\n")
+	commit()
+	write("old/a.go", "earlier edit\n")
+	commit()
+	finding := move("old/a.go", "first/a.go", "earlier edit\n")
+	write("first/a.go", "last earlier edit\n")
+	beforeEnd := commit()
+	correction := move("first/a.go", "new/a.go", "last earlier edit\n")
+	write("new/a.go", "later edit\n")
+	commit()
+	move("new/a.go", "final/a.go", "later edit\n")
+	write("final/a.go", "last later edit\n")
+	afterEnd := commit()
+	raw, err := git("rev-list", "--first-parent", afterEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := scopeSettings(3)
+	before, after := scopeWindow(t, git, beforeEnd, settings), scopeWindow(t, git, afterEnd, settings)
+	f := Finding{Revision: finding, Key: Key{Measure: Hot, Path: "first/a.go"}}
+	for _, test := range []struct {
+		name  string
+		delta float64
+	}{{"unchanged", 0}, {"lower", 1}} {
+		t.Run(test.name, func(t *testing.T) {
+			for i := range after.Changes {
+				after.Changes[i].Cost.Dollars = new(float64(i+1) - test.delta)
+			}
+			c, err := CompareCorrection(git, testClass, strings.Fields(string(raw)), before, after, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Before.Measure == nil || c.After.Measure == nil ||
+				c.Before.Measure.Key.Path != "first/a.go" || c.After.Measure.Key.Path != "final/a.go" ||
+				c.Before.Measure.Count != 2 || c.After.Measure.Count != 2 ||
+				len(c.Movement) != 1 || c.Movement[0].Commit != correction {
+				t.Fatalf("unexpected comparison: %+v", c)
+			}
+			b, a := c.Before.Affected.Cost.Dollars, c.After.Affected.Cost.Dollars
+			if b.Value == nil || a.Value == nil || *b.Value != 2 || *a.Value != 2-test.delta {
+				t.Fatalf("unexpected supporting cost: before %+v after %+v", b, a)
+			}
+		})
+	}
+}
+
+// Reject losing the original unit's files because the unit itself survives,
+// counting a joint edit twice, or reporting a split as a measured fall.
+func TestSpreadCorrectionFollowsUnitFilesThroughSplit(t *testing.T) {
+	write, remove, commit, git := movementRepo(t)
+	const a = "part A1\npart A2\npart A3\n"
+	const b = "part B1\npart B2\npart B3\n"
+	write("unit/source.go", a+b)
+	write("unit/stays.go", "unchanged\n")
+	commit()
+	write("unit/source.go", a+b+"new line\n")
+	commit()
+	write("note", "before\n")
+	beforeEnd := commit()
+	remove("unit/source.go")
+	write("left/a.go", a)
+	write("right/b.go", b)
+	correction := commit()
+	write("left/a.go", a+"first A edit\n")
+	write("right/b.go", b+"first B edit\n")
+	commit()
+	write("right/b.go", b+"second B edit\n")
+	afterEnd := commit()
+	raw, err := git("rev-list", "--first-parent", afterEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := scopeSettings(2)
+	before, after := scopeWindow(t, git, beforeEnd, settings), scopeWindow(t, git, afterEnd, settings)
+	for _, key := range []Key{{Measure: Hot, Path: "unit/source.go"}, unitSignal(UnitShare, "unit")} {
+		c, err := CompareCorrection(git, testClass, strings.Fields(string(raw)), before, after, before.Finding(before.Observation(key)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Before.Measure == nil || c.After.Measure != nil || c.After.Affected.Changes != 2 ||
+			len(c.Movement) != 1 || c.Movement[0].Commit != correction || len(c.Movement[0].Splits) != 1 {
+			t.Fatalf("%s split comparison: %+v", key.Measure, c)
+		}
+		checkParts := func(row ComparedName, left, right string) {
+			t.Helper()
+			if row.Support.Changes != 2 || row.Source != nil || len(row.Parts) != 2 ||
+				row.Parts[0].Name.Path != left || row.Parts[0].Changes != 1 ||
+				row.Parts[1].Name.Path != right || row.Parts[1].Changes != 2 ||
+				row.Support.Cost.Dollars.Known != 2 || *row.Support.Cost.Dollars.Value != 1.5 {
+				t.Fatalf("wrong split support and costs: %+v", row)
+			}
+		}
+		row := c.After.Names[0]
+		if row.Original.Path != "unit/source.go" || row.AtEnd.Name.State != Retired {
+			t.Fatalf("split path did not retire: %+v", row)
+		}
+		checkParts(row, "left/a.go", "right/b.go")
+		if key.Unit {
+			unit := c.After.Names[len(c.After.Names)-1]
+			if unit.Original.Path != "unit" || unit.AtEnd.Name.State != Live {
+				t.Fatalf("surviving unit lost: %+v", unit)
+			}
+			// The unchanged original file still has a known directory with
+			// empty support, alongside both active parts of the split.
+			if len(unit.Parts) != 3 || unit.Parts[2].Name.Path != "unit" || unit.Parts[2].Changes != 0 {
+				t.Fatalf("wrong unit scope: %+v", unit)
+			}
+			unit.Parts = unit.Parts[:2]
+			checkParts(unit, "left", "right")
+		}
+	}
+}
+
+// Reject substituting the after window's discovered groups for the original
+// pair when one of the original groups drops below its discovery floor.
+func TestSpreadCorrectionMeasuresOriginalGroups(t *testing.T) {
+	write, remove, commit, git := movementRepo(t)
+	files := []string{"a.go", "b.go", "c.go", "d.go"}
+	edit := func(dir, body string, members []string) string {
+		for _, file := range members {
+			write(dir+"/"+file, file+"\n"+body)
+		}
+		return commit()
+	}
+	edit("old", "base\n", files)
+	edit("old", "first\n", files[:2])
+	edit("old", "first\n", files[2:])
+	edit("old", "second\n", files[:2])
+	beforeEnd := edit("old", "second\n", files[2:])
+	for _, file := range files {
+		remove("old/" + file)
+		write("new/"+file, file+"\nsecond\n")
+	}
+	commit()
+	edit("new", "one later\n", files[:2])
+	edit("new", "two later\n", files[:2])
+	edit("new", "one later\n", files[2:])
+	write("note", "unrelated\n")
+	afterEnd := commit()
+	raw, err := git("rev-list", "--first-parent", afterEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := scopeSettings(4)
+	before, after := scopeWindow(t, git, beforeEnd, settings), scopeWindow(t, git, afterEnd, settings)
+	signal := before.Observation(unitSignal(SeparateGroups, "old"))
+	if !signal.Qualifies() || after.Observation(unitSignal(SeparateGroups, "new")).Qualifies() {
+		t.Fatal("fixture needs qualifying groups before and no qualifying groups after")
+	}
+	result, err := CompareCorrection(git, testClass, strings.Fields(string(raw)), before, after, before.Finding(signal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Before.GroupSupport != [3]int{2, 2, 0} || result.After.GroupSupport != [3]int{2, 1, 0} ||
+		result.After.Measure == nil || result.After.Measure.Key != unitSignal(SeparateGroups, "new") ||
+		result.After.Measure.Count != 1 || result.After.Support != 3 || !slices.Contains(result.After.Notes, "below threshold") {
+		t.Fatalf("wrong original group observations: %+v", result)
+	}
+}

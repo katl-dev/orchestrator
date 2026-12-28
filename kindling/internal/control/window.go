@@ -62,7 +62,7 @@ type windowSummary struct {
 	Qualifying   map[spread.Measure]int    `json:",omitempty"`
 	Findings     map[string]spread.Finding `json:",omitempty"`
 	Omissions    SpreadOmissions
-	Movement     []SpreadMovement `json:",omitempty"`
+	Movement     []spread.Movement `json:",omitempty"`
 }
 
 type windowReview struct {
@@ -276,18 +276,12 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 		whole := w.Summary()
 		summary := windowSummary{Sequence: d.Sequence, Settings: cfg.Spread, Paths: paths, Deferred: deferred, Gap: gap, Files: whole.Files, Coverage: &whole.Cost}
 		for _, change := range w.Changes {
-			m := change.Structure
-			if len(m.Moves)+len(m.Splits)+len(m.NameEdits) > 0 {
-				summary.Movement = append(summary.Movement, SpreadMovement{
-					Commit: change.Commit, Moves: m.Moves, Splits: m.Splits, NameEdits: m.NameEdits,
-				})
+			if row, ok := change.Movement(); ok {
+				summary.Movement = append(summary.Movement, row)
 			}
 		}
 		summary.Selected = windowLevels(selected)
 		summary.Qualifying = map[spread.Measure]int{}
-		for _, signal := range w.Signals {
-			summary.Qualifying[signal.Key.Measure]++
-		}
 		if len(selected) != 0 {
 			summary.Findings = map[string]spread.Finding{}
 			for _, signal := range selected {
@@ -295,8 +289,15 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 				summary.Measurements = append(summary.Measurements, spreadMeasurementRow(w, signal))
 			}
 		}
-		for _, signal := range windowLevels(w.Signals) {
+		for _, signal := range w.Signals {
+			summary.Qualifying[signal.Key.Measure]++
+			if signal.Key.Unit || signal.Key.Measure == spread.GainSet {
+				if _, selected := summary.Findings[windowKey(signal.Key)]; !selected {
+					summary.Measurements = append(summary.Measurements, spreadMeasurementRow(w, signal))
+				}
+			}
 			if signal.Key.Unit {
+				signal.Support, signal.Groups = nil, nil
 				summary.Units = append(summary.Units, signal)
 			}
 		}
