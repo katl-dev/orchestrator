@@ -210,7 +210,8 @@ func (st Status) response() statusResponse {
 }
 
 // DecodeStatus reads the service's status, including the issue job list from
-// a service that does not report slot ownership.
+// a service that does not report slot ownership. Legacy jobs are ordered by
+// issue number, and Issues keeps the service's order.
 func DecodeStatus(r io.Reader) (Status, error) {
 	var resp statusResponse
 	if err := json.NewDecoder(r).Decode(&resp); err != nil {
@@ -230,6 +231,9 @@ func DecodeStatus(r io.Reader) (Status, error) {
 			})
 		}
 	}
+	slices.SortFunc(st.LegacyJobs, func(a, b JobState) int {
+		return jobOrder(a.Number, b.Number)
+	})
 	return st, nil
 }
 

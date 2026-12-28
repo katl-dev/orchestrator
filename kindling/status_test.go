@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,17 +66,24 @@ func withoutColumnPadding(table string) string {
 	return strings.Join(lines, "\n")
 }
 
-// Reject dropping issue jobs from an older service or assigning them slots
-// based on the older service's aggregate count.
+// Reject dropping legacy jobs, inferring their slots from the aggregate count,
+// sorting job numbers as text, or using the same order for jobs and issues.
 func TestPrintStatusFromOlderService(t *testing.T) {
 	const legacy = `{"repo":"o/r","synced":true,"slots":3,"slots_used":1,"issues":[
+		{"number":42,"job":{"kind":"rebase","started":"2026-12-27T09:57:00Z"}},
 		{"number":7,"spend":1.5,"last":"planner done","last_at":"2026-12-27T09:54:00Z",
 			"job":{"kind":"implement","role":"implementer","profile":"one/a/low","started":"2026-12-27T09:55:00Z"}},
-		{"number":9,"job":{"kind":"rebase","started":"2026-12-27T09:57:00Z"}},
 		{"number":12,"action":"wait","reason":"CI running","started":true,"pr":14}]}`
 	st, err := control.DecodeStatus(strings.NewReader(legacy))
 	if err != nil {
 		t.Fatal(err)
+	}
+	numbers := make([]int, len(st.Issues))
+	for i, issue := range st.Issues {
+		numbers[i] = issue.Number
+	}
+	if want := []int{42, 7, 12}; !slices.Equal(numbers, want) {
+		t.Errorf("decoded issue order = %v, want %v", numbers, want)
 	}
 	var out bytes.Buffer
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
@@ -90,7 +98,7 @@ Slot details are unavailable from this Kindling service.
 running issue jobs
 ISSUE JOB ACTIVITY RUNNING SPEND LAST RESULT LINK
 #7 implement implementer (one/a/low) 5m0s $1.50 planner done (6m0s ago) https://github.com/o/r/issues/7
-#9 rebase activity unavailable 3m0s $0.00 - https://github.com/o/r/issues/9
+#42 rebase activity unavailable 3m0s $0.00 - https://github.com/o/r/issues/42
 
 in progress (a pull request or recorded attempts):
 ISSUE PR ACTION SPEND REASON
