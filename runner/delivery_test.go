@@ -1380,6 +1380,65 @@ func TestDeliveryRecoversIndexForRecordedPassingHead(t *testing.T) {
 	}
 }
 
+func TestDeliveryResetWritesRunnerReflogIdentity(t *testing.T) {
+	for _, name := range []string{"unset", "machine"} {
+		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"} {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "machine" {
+				t.Setenv("GIT_COMMITTER_NAME", "Machine User")
+				t.Setenv("GIT_COMMITTER_EMAIL", "machine@example.invalid")
+			}
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+
+			p := newPushRepo(t, nil)
+			ctx := t.Context()
+			lease := testLease("reflog", p.start)
+			writeTestFile(t, filepath.Join(p.worktree, "addition"), "checked content\n")
+			args, err := p.r.worktreeGitArgs(ctx, p.worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := p.r.worktreeTree(ctx, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message, err := field.NewCommitMessage(deliveryCommit, deliveryBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			commit, err := p.r.commitDelivery(ctx, lease, tree, message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := advanceDeliveryWorktree(ctx, lease, args, commit); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := p.r.linkedGitDir(ctx, p.worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := readDeliveryFile(t, dir, filepath.Join("logs", "HEAD"))
+			entries := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
+			if last := entries[len(entries)-1]; !strings.HasPrefix(last, p.start+" "+commit+" ") {
+				t.Fatalf("last reflog entry = %q, want reset from %s to %s", last, p.start, commit)
+			}
+			const identity = "seter-runner <seter-runner@localhost>"
+			for _, entry := range entries {
+				fields := strings.SplitN(entry, " ", 3)
+				if len(fields) != 3 || !strings.HasPrefix(fields[2], identity+" ") {
+					t.Errorf("reflog entry = %q, want committer %s", entry, identity)
+				}
+			}
+		})
+	}
+}
+
 type delayedPrepareStop struct {
 	units
 	entered, allowStop chan struct{}

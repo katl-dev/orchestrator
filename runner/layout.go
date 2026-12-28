@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -521,7 +522,8 @@ func (d *diskLayout) temporaryGitIndex() ([]string, func(), error) {
 	return env, func() { d.cleanup(dir) }, nil
 }
 
-// runGitEnv runs git with the supplied environment, inheriting it if env is nil.
+// runGitEnv runs Git with the supplied environment, or inherits it if env is nil.
+// Every command gets the runner's committer identity for reflog writes.
 // Git runs in its own process group so that the end of ctx takes down the
 // transport helpers it started, which would otherwise keep the pipes open.
 func runGitEnv(ctx context.Context, env []string, args ...string) (string, error) {
@@ -544,10 +546,18 @@ func runGitRawInput(ctx context.Context, env []string, input io.Reader, args ...
 
 // runGitOutput streams stdout to the caller while preserving cancellation of
 // Git and its children, including helpers that hold an output pipe open.
+// It supplies the runner's committer identity because a reflog entry needs one
+// and Git otherwise derives it from the host name through DNS.
 func runGitOutput(ctx context.Context, env []string, input io.Reader, output io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Stdin, cmd.Stdout = input, output
-	cmd.Env = env
+	if env == nil {
+		env = os.Environ()
+	}
+	cmd.Env = slices.Concat(env, []string{
+		"GIT_COMMITTER_NAME=" + runnerCommitName,
+		"GIT_COMMITTER_EMAIL=" + runnerCommitEmail,
+	})
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = gitWaitDelay
