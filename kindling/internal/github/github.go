@@ -3,6 +3,7 @@ package github
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -961,10 +962,18 @@ func (c *Client) Jobs(ctx context.Context, sha string) ([]Job, error) {
 	return c.runJobs(ctx, ids)
 }
 
-// MergeGroupJobs returns the jobs of the newest run per workflow that tested
+// MergeGroupRun holds the jobs and workflow revision of a selected run.
+type MergeGroupRun struct {
+	ID      int64
+	HeadSHA string
+	Path    string
+	Jobs    []Job
+}
+
+// MergeGroupJobs returns the newest run per workflow that tested
 // the PR's queue entry and the head SHA of the newest matching run, if present.
 // Only the PR prefix of the branch ref identifies the entry.
-func (c *Client) MergeGroupJobs(ctx context.Context, base string, n int, since time.Time) ([]Job, string, error) {
+func (c *Client) MergeGroupJobs(ctx context.Context, base string, n int, since time.Time) ([]MergeGroupRun, string, error) {
 	runs, err := c.actionRuns(ctx, url.Values{
 		"event":    {"merge_group"},
 		"created":  {">=" + since.UTC().Format(time.RFC3339)},
@@ -974,18 +983,30 @@ func (c *Client) MergeGroupJobs(ctx context.Context, base string, n int, since t
 		return nil, "", err
 	}
 	prefix := fmt.Sprintf("gh-readonly-queue/%s/pr-%d-", base, n)
-	newest := map[int64]int64{}
+	newest := map[int64]actionRun{}
 	var latest actionRun
 	for _, run := range runs {
 		if strings.HasPrefix(run.HeadBranch, prefix) && !run.CreatedAt.Before(since) {
-			newest[run.WorkflowID] = max(run.ID, newest[run.WorkflowID])
+			if run.ID > newest[run.WorkflowID].ID {
+				newest[run.WorkflowID] = run
+			}
 			if run.ID > latest.ID {
 				latest = run
 			}
 		}
 	}
-	jobs, err := c.runJobs(ctx, slices.Sorted(maps.Values(newest)))
-	return jobs, latest.HeadSHA, err
+	var selected []MergeGroupRun
+	for _, run := range slices.SortedFunc(maps.Values(newest), func(a, b actionRun) int {
+		return cmp.Compare(a.ID, b.ID)
+	}) {
+		jobs, err := c.jobsForRun(ctx, run.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		path, _, _ := strings.Cut(run.Path, "@")
+		selected = append(selected, MergeGroupRun{ID: run.ID, HeadSHA: run.HeadSHA, Path: path, Jobs: jobs})
+	}
+	return selected, latest.HeadSHA, nil
 }
 
 type actionRun struct {
@@ -993,6 +1014,7 @@ type actionRun struct {
 	WorkflowID int64     `json:"workflow_id"`
 	HeadBranch string    `json:"head_branch"`
 	HeadSHA    string    `json:"head_sha"`
+	Path       string    `json:"path"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
@@ -1013,19 +1035,50 @@ func (c *Client) actionRuns(ctx context.Context, query url.Values) ([]actionRun,
 func (c *Client) runJobs(ctx context.Context, ids []int64) ([]Job, error) {
 	var jobs []Job
 	for _, id := range ids {
-		out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", c.Repo, id), nil)
+		runJobs, err := c.jobsForRun(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		var page struct {
-			Jobs []Job `json:"jobs"`
-		}
-		if err := json.Unmarshal(out, &page); err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, page.Jobs...)
+		jobs = append(jobs, runJobs...)
 	}
 	return jobs, nil
+}
+
+func (c *Client) jobsForRun(ctx context.Context, id int64) ([]Job, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", c.Repo, id), nil)
+	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		Jobs []Job `json:"jobs"`
+	}
+	if err := json.Unmarshal(out, &page); err != nil {
+		return nil, err
+	}
+	return page.Jobs, nil
+}
+
+// FailureAnnotations returns the failure messages on a job's check run.
+//
+// Deliberate duplication: FirstFailureAnnotation in
+// controlplane/github/check_evidence.go reads the same endpoint. Share the
+// annotation reader when both clients use one REST transport.
+func (c *Client) FailureAnnotations(ctx context.Context, id int64) ([]string, error) {
+	type annotation struct {
+		Level   string `json:"annotation_level"`
+		Message string `json:"message"`
+	}
+	rows, err := list[annotation](ctx, c, fmt.Sprintf("repos/%s/check-runs/%d/annotations?per_page=100", c.Repo, id))
+	if err != nil {
+		return nil, err
+	}
+	var messages []string
+	for _, row := range rows {
+		if row.Level == "failure" {
+			messages = append(messages, row.Message)
+		}
+	}
+	return messages, nil
 }
 
 // JobLog returns the log of a GitHub Actions job.

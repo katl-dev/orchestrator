@@ -312,7 +312,7 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		}
 		if moved {
 			switch act.kind {
-			case actRecheck, actReview, actScout, actArchReview, actJudgeRisk, actNits, actRestoreNits, actMerge, actQueue, actAskMerge:
+			case actRecheck, actReview, actScout, actArchReview, actJudgeRisk, actNits, actRestoreNits, actMerge, actQueue, actRecordInterruption, actAskMerge:
 				return act
 			}
 		}

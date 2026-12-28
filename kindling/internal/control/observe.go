@@ -416,29 +416,67 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		o.mergeQueue = mq
 		o.overlap.Queued = mq.Queued
 		if o.ci == ciSuccess && !o.conflict && o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
-			jobs, groupSHA, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr.Number, mq.Added)
-			if err != nil {
+			if err := s.observeMergeGroup(ctx, &o, records.Interruptions); err != nil {
 				return o, err
-			}
-			if state, failed := summariseCI(jobs); state == ciFailure {
-				if groupSHA != "" {
-					behind, err := s.gh.Behind(ctx, s.defaultBranch, groupSHA)
-					if err != nil {
-						return o, err
-					}
-					if behind {
-						// A stale group may have failed because of its base. Let the
-						// normal queue path try again. GitHub refuses a duplicate
-						// while queued, and a new group on the current base is up to date.
-						s.log.Info("re-queueing on the moved default branch", "issue", o.issue.Number, "pr", pr.Number, "head", shortSHA(pr.Head.SHA), "group", groupSHA)
-						return o, nil
-					}
-				}
-				o.groupFailed = failed
 			}
 		}
 	}
 	return o, nil
+}
+
+func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records []mergeInterruption) error {
+	pr, head := o.pr.Number, o.pr.Head.SHA
+	first, ownCause := true, false
+	for _, r := range records {
+		if r.matches(head, o.mergeQueue.Added) {
+			if !first {
+				cause, err := s.recordedIssue(ctx, r.Cause)
+				if err != nil {
+					return err
+				}
+				if cause.State == "open" {
+					o.waitForInterruption = cause.Number
+				}
+			}
+			return nil
+		}
+		if r.Head == head {
+			first = false
+			ownCause = ownCause || r.Cause == o.issue.Number
+		}
+	}
+
+	runs, sha, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr, o.mergeQueue.Added)
+	if err != nil {
+		return err
+	}
+	group, err := s.classifyMergeGroup(ctx, runs)
+	if err != nil {
+		return err
+	}
+	if len(group.failed) == 0 && len(group.interrupted) == 0 {
+		return nil
+	}
+	if sha != "" {
+		behind, err := s.gh.Behind(ctx, s.defaultBranch, sha)
+		if err != nil {
+			return err
+		}
+		if behind {
+			// A stale group may have failed because of its base. Let the
+			// normal queue path try again on the current base.
+			s.log.Info("re-queueing on the moved default branch", "issue", o.issue.Number, "pr", pr, "head", shortSHA(head), "group", sha)
+			return nil
+		}
+	}
+	o.groupInterrupted = group.interrupted
+	if group.realFailure || ownCause {
+		o.groupFailed = group.failed
+		o.groupOwnCause = ownCause
+		return nil
+	}
+	o.interruptedGroup = sha
+	return nil
 }
 
 // A diagnosis-backed deferral may grant a fresh review from the review before

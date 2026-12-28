@@ -99,6 +99,18 @@ type pullRequestRecords struct {
 	MergeRequests         []displayRecord[ready]       `json:"merge_requests,omitempty"`
 	ReplanClosures        []displayRecord[time.Time]   `json:"replan_closures,omitempty"`
 	HoldPointers          []displayRecord[time.Time]   `json:"hold_pointers,omitempty"`
+	Interruptions         []mergeInterruption          `json:"interruptions,omitempty"`
+}
+
+type mergeInterruption struct {
+	Head  string    `json:"head"`
+	Added time.Time `json:"added"`
+	Group string    `json:"group"`
+	Cause int       `json:"cause"`
+}
+
+func (r mergeInterruption) matches(head string, added time.Time) bool {
+	return r.Head == head && r.Added.Equal(added)
 }
 
 // latestPlan finds the most recent plan, or the plan written by a particular

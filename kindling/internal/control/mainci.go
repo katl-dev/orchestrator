@@ -53,18 +53,12 @@ func (s *Kindling) watchDefaultBranch(ctx context.Context) error {
 }
 
 func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, failed []github.Job) error {
-	all, err := s.gh.Items(ctx, time.Time{})
+	filed, err := s.repositoryDrafts(ctx)
 	if err != nil {
 		return err
 	}
-	known := map[int]github.Issue{}
-	for _, i := range all {
-		if i.PullRequest == nil {
-			known[i.Number] = i
-		}
-	}
 	key := mainCIKey + sha[:7]
-	for k, i := range s.filedFor(0, known) {
+	for k, i := range filed {
 		if k == key || strings.HasPrefix(k, mainCIKey) && i.State == "open" {
 			return nil
 		}
@@ -88,6 +82,21 @@ func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, fai
 		Defect: defectFailsCheck,
 	})
 	return err
+}
+
+// repositoryDrafts finds issues filed for the repository as a whole.
+func (s *Kindling) repositoryDrafts(ctx context.Context) (map[string]github.Issue, error) {
+	all, err := s.gh.Items(ctx, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	known := map[int]github.Issue{}
+	for _, i := range all {
+		if i.PullRequest == nil {
+			known[i.Number] = i
+		}
+	}
+	return s.filedFor(0, known), nil
 }
 
 // Deliberate duplication: commandLogTail in runner/delivery.go also bounds

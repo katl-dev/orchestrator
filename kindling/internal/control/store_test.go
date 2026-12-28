@@ -710,6 +710,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		MergeRequests:  []displayRecord[ready]{{Value: ready{PlanStarted: start, Author: start}, Display: published(103)}},
 		ReplanClosures: []displayRecord[time.Time]{{Value: start, Display: published(104)}},
 		HoldPointers:   []displayRecord[time.Time]{{Value: start, Display: pointer}},
+		Interruptions:  []mergeInterruption{{Head: "new", Added: start.Add(time.Minute), Group: "group", Cause: 42}},
 	}
 	carried := pr.Reviews[0].Value
 	carried.Nits.Status = nitMade

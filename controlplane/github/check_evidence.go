@@ -18,6 +18,10 @@ type CheckAnnotation struct {
 }
 
 // FirstFailureAnnotation reads the first failure in GitHub's annotation order.
+//
+// Deliberate duplication: FailureAnnotations in
+// kindling/internal/github/github.go reads the same endpoint. Share the
+// annotation reader when both clients use one REST transport.
 func (c *Client) FirstFailureAnnotation(ctx context.Context, runID int64) (*CheckAnnotation, error) {
 	var first *CheckAnnotation
 	url := c.repoURL(fmt.Sprintf("/check-runs/%d/annotations?per_page=100", runID))

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -52,7 +53,9 @@ type ghState struct {
 	HeadDate        time.Time
 	MergeGroupRuns  []fakeMergeGroupRun
 	MergeGroupReads int
-	ListGraph       bool // this fixture exercises resync as well as individual reconciles
+	Workflows       map[string]map[string]string // workflow content by group SHA and path
+	Annotations     map[int64][]string           // absent job IDs return a permissions refusal
+	ListGraph       bool                         // this fixture exercises resync as well as individual reconciles
 	// Unlisted holds open issues the resync's issue list omits, as if read before they reopened.
 	Unlisted map[int]bool
 	Message  string
@@ -128,6 +131,7 @@ type fakeMergeGroupRun struct {
 	WorkflowID int64        `json:"workflow_id"`
 	HeadBranch string       `json:"head_branch"`
 	HeadSHA    string       `json:"head_sha"`
+	Path       string       `json:"path"`
 	CreatedAt  time.Time    `json:"created_at"`
 	Conclusion string       `json:"conclusion"`
 	Jobs       []github.Job `json:"jobs"`
@@ -876,6 +880,25 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out(map[string]int{"behind_by": behind})
+	case parts[0] == "contents":
+		content, ok := st.Workflows[r.URL.Query().Get("ref")][strings.TrimPrefix(route, "contents/")]
+		if !ok {
+			apiError(http.StatusNotFound, "no such workflow")
+			return
+		}
+		out(map[string]string{"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))})
+	case len(parts) == 3 && parts[0] == "check-runs" && parts[2] == "annotations":
+		id, _ := strconv.ParseInt(parts[1], 10, 64)
+		messages, ok := st.Annotations[id]
+		if !ok {
+			apiError(http.StatusForbidden, "Resource not accessible by integration")
+			return
+		}
+		rows := make([]map[string]string, 0, len(messages))
+		for _, message := range messages {
+			rows = append(rows, map[string]string{"annotation_level": "failure", "message": message})
+		}
+		out(rows)
 	case route == "actions/runs" && r.URL.Query().Get("event") == "merge_group":
 		st.MergeGroupReads++
 		st.save(g.file)

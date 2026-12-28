@@ -74,7 +74,6 @@ type observed struct {
 	queueConfigured bool
 	mergeQueue      github.MergeQueueState // zero until the queue is read
 	defaultBranch   string
-	groupFailed     []github.Job // failing merge-group jobs for this head after removal
 	spawned         bool         // kindling filed this issue
 	generation      int          // triage filings in the chain that produced this issue
 	landedSplits    int          // applied splits whose parts are closed as completed
@@ -82,6 +81,12 @@ type observed struct {
 	needsBuild      *rebuildNeed
 	recoveryProblem error
 	prerequisites   []mergedPrerequisite
+
+	groupFailed         []github.Job // failed merge-group jobs to send to fix
+	groupInterrupted    []github.Job // interrupted jobs in the same group
+	groupOwnCause       bool         // a further interruption of its cause's own PR needs a fix
+	interruptedGroup    string       // commit for an interruption to record, when known
+	waitForInterruption int          // open cause of a recorded repeat interruption
 
 	scout                 *Attempt
 	scoutReport           *scoutReport // pending reports with locations in the current head
@@ -144,26 +149,27 @@ type rebuildNeed struct {
 type actionKind int
 
 const (
-	actNone        actionKind = iota // finished: nothing more to do
-	actWait                          // waiting on CI or the maintainer; resync looks again
-	actAskMerge                      // ask the maintainer for an approving review
-	actRecordHold                    // the issue is labelled kindling/action-needed: record the hold
-	actEscalate                      // make the issue action needed
-	actRelease                       // the maintainer removed kindling/action-needed: record the release
-	actImplement                     // run the implementer, fresh or to fix the PR head
-	actOpenPR                        // open or recover the PR for a checked delivery
-	actReview                        // run the reviewer on the PR head
-	actRebase                        // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
-	actMerge                         // approved, green and up to date: merge it
-	actQueue                         // approved, green and not conflicting: add it to the merge queue
-	actPlan                          // run the planner before the first implementer attempt
-	actNits                          // settle the approving review's cosmetic edits
-	actRestoreNits                   // restore the approved head when required CI fails on its nit edits
-	actRecheck                       // judge whether the review of a mechanically rebased head still holds
-	actTriage                        // run the triager on a stop it may decide
-	actUnblock                       // apply an unblock decision or link a named prerequisite
-	actFix                           // run the fixer on a design PR head whose CI failed
-	actCloseParent                   // every sub-issue is done: close the parent
+	actNone               actionKind = iota // finished: nothing more to do
+	actWait                                 // waiting on CI or the maintainer; resync looks again
+	actAskMerge                             // ask the maintainer for an approving review
+	actRecordHold                           // the issue is labelled kindling/action-needed: record the hold
+	actEscalate                             // make the issue action needed
+	actRelease                              // the maintainer removed kindling/action-needed: record the release
+	actImplement                            // run the implementer, fresh or to fix the PR head
+	actOpenPR                               // open or recover the PR for a checked delivery
+	actReview                               // run the reviewer on the PR head
+	actRebase                               // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
+	actMerge                                // approved, green and up to date: merge it
+	actQueue                                // approved, green and not conflicting: add it to the merge queue
+	actRecordInterruption                   // record a merge-group interruption and its cause
+	actPlan                                 // run the planner before the first implementer attempt
+	actNits                                 // settle the approving review's cosmetic edits
+	actRestoreNits                          // restore the approved head when required CI fails on its nit edits
+	actRecheck                              // judge whether the review of a mechanically rebased head still holds
+	actTriage                               // run the triager on a stop it may decide
+	actUnblock                              // apply an unblock decision or link a named prerequisite
+	actFix                                  // run the fixer on a design PR head whose CI failed
+	actCloseParent                          // every sub-issue is done: close the parent
 	actAssessClosure
 	actAssessEpicSplit
 	actApplyClosure
@@ -211,6 +217,8 @@ func (k actionKind) String() string {
 		actDiagnose:        "diagnose",
 		actPlanStop:        "plan-stop",
 		actJudgeRisk:       "judge-risk",
+
+		actRecordInterruption: "record-interruption",
 	}[k]
 }
 
@@ -299,15 +307,16 @@ func escalation(cause, reason string, facts ...string) action {
 
 // fixInput is what a fix attempt must address on the PR head.
 type fixInput struct {
-	head       string
-	ci         []github.Job    // failing CI jobs
-	repair     *Attempt        // failed rebase fixer whose edits were discarded
-	group      bool            // the jobs ran in the merge queue
-	review     *Review         // blocking review of the head, or nil
-	asked      bool            // the maintainer asked for changes in a review or a comment
-	requested  []github.Review // the reviews that asked, whose text the author reads
-	conflict   bool            // the worktree holds a replay of the PR onto the default branch
-	conflicted []string        // paths left after replaying a conflicting PR for its author
+	head        string
+	ci          []github.Job    // failing CI jobs
+	interrupted []github.Job    // interrupted merge-group jobs
+	repair      *Attempt        // failed rebase fixer whose edits were discarded
+	group       bool            // the jobs ran in the merge queue
+	review      *Review         // blocking review of the head, or nil
+	asked       bool            // the maintainer asked for changes in a review or a comment
+	requested   []github.Review // the reviews that asked, whose text the author reads
+	conflict    bool            // the worktree holds a replay of the PR onto the default branch
+	conflicted  []string        // paths left after replaying a conflicting PR for its author
 }
 
 // waitsOnBlockers reports whether derive holds o's issue on its open blockers. laneEntry
@@ -773,8 +782,10 @@ func step(o observed, limits config.Limits) action {
 	case o.ci == ciFailure && !o.rereview:
 		// Fixing CI would change the head before its owed recovery review.
 		return ciFix(o, limits, head, o.ciFailed, false, "CI failed on "+shortSHA(head))
-	case len(o.groupFailed) > 0:
+	case len(o.groupFailed) > 0 || o.groupOwnCause:
 		return ciFix(o, limits, head, o.groupFailed, true, "the merge group of "+shortSHA(head)+" failed")
+	case len(o.groupInterrupted) > 0:
+		return action{kind: actRecordInterruption, reason: "the merge group of " + shortSHA(head) + " was interrupted"}
 	case o.ci == ciPending:
 		return action{kind: actWait, waitStage: "Running CI", reason: "CI running on " + shortSHA(head)}
 	case o.mergeQueue.Queued:
@@ -826,6 +837,8 @@ func step(o observed, limits config.Limits) action {
 	switch {
 	case o.queueConfigured && !o.mergeQueue.On:
 		return action{kind: actWait, reason: fmt.Sprintf("merge.queue is on, but %s has no merge queue: turn it on in the branch rules for %s; kindling merges nothing until then", o.defaultBranch, o.defaultBranch)}
+	case o.waitForInterruption != 0:
+		return action{kind: actWait, reason: fmt.Sprintf("waiting for #%d to resolve the merge-group interruption", o.waitForInterruption)}
 	case o.queueConfigured:
 		return action{kind: actQueue, reason: reason + " and not conflicting"}
 	case o.mergeQueue.On:
@@ -1039,6 +1052,9 @@ func escalate(l Ledger, role string, profiles []string, misses int) string {
 
 func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
 	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked, requested: o.requested, review: o.rejectionOn(head)}
+	if group {
+		fix.interrupted = o.groupInterrupted
+	}
 	if o.design() {
 		if fix.review != nil {
 			return fixReview(o, limits, fix, reason)
@@ -1046,7 +1062,7 @@ func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, gro
 		if !group {
 			reason = "CI failed on design head " + shortSHA(head)
 		}
-		return fixChecks(o, limits, head, jobs, group, reason)
+		return fixChecks(o, limits, fix, reason)
 	}
 	if !group {
 		fix.repair = o.ledger.failedRebaseRepair(head)
@@ -1065,12 +1081,13 @@ func (o observed) rejectionOn(head string) *Review {
 // fixChecks sends a design head that fails CI without outstanding findings to
 // the fixer. A failure the fixer already left unfixed on this head, or too many
 // fixer attempts, goes to the maintainer.
-func fixChecks(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
+func fixChecks(o observed, limits config.Limits, fix *fixInput, reason string) action {
+	head := fix.head
 	if n := o.ledger.currentAttempts(config.RoleFixer); (n >= limits.Attempts || o.ledger.fixerFailed(head)) && !o.replacesRole(config.RoleFixer) {
 		reason := fmt.Sprintf("CI still fails on %s after %d fixer attempts", shortSHA(head), n)
 		return escalation(causeBudget, reason, reason)
 	}
-	return action{kind: actFix, reason: reason, fix: &fixInput{head: head, ci: jobs, group: group}}
+	return action{kind: actFix, reason: reason, fix: fix}
 }
 
 // mergedDrafts returns the drafts filed when the pull request merged: a

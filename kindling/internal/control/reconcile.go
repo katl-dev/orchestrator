@@ -340,6 +340,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		s.log.Info("queued", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
 		return nil
+	case actRecordInterruption:
+		return s.recordMergeInterruption(ctx, o)
 	case actCloseParent:
 		return s.closeParent(ctx, o)
 	case actCloseMet:
