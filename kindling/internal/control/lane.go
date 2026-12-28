@@ -97,6 +97,7 @@ func (s *Kindling) noteLane(o *observed) {
 	previous := s.lane[n]
 	if !open {
 		delete(s.lane, n)
+		delete(s.listedPRs, n)
 	} else {
 		if s.lane == nil {
 			s.lane = map[int]laneEntry{}
@@ -154,6 +155,7 @@ func (s *Kindling) requeueAfterMerge(merged int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.lane, merged)
+	delete(s.listedPRs, merged)
 	s.queue.add(merged)
 	for n := range s.lane {
 		s.queue.add(n)
@@ -172,9 +174,9 @@ func (s *Kindling) requeueCappedLocked() {
 	}
 }
 
-// preferReadyOverlap derives ordinary readiness and checks previously observed
-// overlaps again before yielding. A stale or failed peer observation cannot
-// defer a write. Resync revisits waiting PRs, and direct merges requeue them.
+// preferReadyOverlap finds peers in the lane or the last resync listing. Only
+// a fresh observation of an older ready overlap can defer a write. Resync
+// revisits waiting PRs, and direct merges requeue them.
 func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act action) action {
 	if !mergeReady(act) {
 		return act
@@ -184,37 +186,48 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 	// Kindling has no release controller, so only effective p0 applies here.
 	subject.Top = o.p0
 	s.mu.Lock()
-	candidates := map[int]spread.OverlapHead{}
-	for n, entry := range s.lane {
+	var candidates []int
+	consider := func(n int, overlap spread.OverlapHead) {
 		if (s.selected == nil || s.selected[n]) && s.running[n] == nil &&
-			subject.OverlapsOlder(entry.overlap) {
-			candidates[n] = entry.overlap
+			subject.OverlapsOlder(overlap) {
+			candidates = append(candidates, n)
 		}
+	}
+	for n, entry := range s.lane {
+		consider(n, entry.overlap)
+	}
+	for n, pr := range s.listedPRs {
+		if _, observed := s.lane[n]; observed {
+			continue
+		}
+		// The listing lacks paths. Assume overlap to decide what to observe.
+		consider(n, spread.OverlapHead{
+			PR:      pr.Number,
+			Head:    pr.Head.SHA,
+			Base:    pr.Base.Ref,
+			Changed: subject.Movement,
+		})
 	}
 	s.mu.Unlock()
 
 	var peers []spread.OverlapHead
-	for n, old := range candidates {
+	issuesByPR := map[int]int{}
+	for _, n := range candidates {
 		peer, err := s.observe(ctx, n)
 		if err != nil {
 			s.log.Warn("observe ready overlap", "issue", n, "err", err)
 			continue
 		}
 		fresh := peer.overlap
-		if fresh.PR != old.PR || fresh.Head != old.Head || fresh.Base != old.Base ||
-			peer.branchHead != fresh.Head || !s.selects(peer.issue) || !peer.owned() || peer.ledger.raised() {
+		if peer.branchHead != fresh.Head || !s.selects(peer.issue) || !peer.owned() || peer.ledger.raised() {
 			continue
 		}
 		fresh.Ready = mergeReady(derive(peer, s.config().Limits))
 		peers = append(peers, fresh)
+		issuesByPR[fresh.PR] = n
 	}
 	if ahead := spread.OlderReadyOverlap(subject, peers, !o.queueConfigured); ahead != 0 {
-		for n, peer := range candidates {
-			if peer.PR == ahead {
-				s.queue.add(n)
-				break
-			}
-		}
+		s.queue.add(issuesByPR[ahead])
 		return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d moves or splits code; waiting for older ready overlapping PR #%d", subject.PR, ahead)}
 	}
 	return act

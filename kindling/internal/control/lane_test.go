@@ -417,11 +417,13 @@ func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 // waits poll_interval to rebase onto the new default branch, and an issue held
 // by the cap waits to start. Reject leaving the merged issue out too: nothing
 // about it changes that a resync reads, so its closing waits for the sweep.
+// Reject keeping a merged pull request as a possible overlap until the next resync.
 func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Self = config.Self{}
 	f.approvedPR(write(t, "docs/a.md"))
 	f.s.lane = map[int]laneEntry{8: {pr: 78, owned: true}, 9: {pr: 79}}
+	f.s.listedPRs = map[int]*github.PR{7: f.state().PR}
 	f.s.capped = map[int]bool{10: true, 11: false}
 
 	f.must()
@@ -441,6 +443,9 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 	}
 	if _, ok := f.s.lane[7]; ok {
 		t.Error("the merged pull request is still in the lane")
+	}
+	if _, ok := f.s.listedPRs[7]; ok {
+		t.Error("the merged pull request is still in the listing")
 	}
 }
 

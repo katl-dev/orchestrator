@@ -12,6 +12,7 @@ import (
 
 // Reject using the reduced spread paths or cached readiness as merge evidence.
 // The peer edits only a test, while the newer head moves the code unchanged.
+// Reject missing the peer when the newer issue reconciles first after resync.
 func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 	for _, queued := range []bool{false, true} {
 		mode := "squash"
@@ -22,6 +23,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 			name, dir                     string
 			edit                          func(*github.PR, *github.Issue)
 			initialEdit                   bool
+			listed, advanceHead           bool
 			stale, unreviewed, unapproved bool
 			unavailable, top, twoMoves    bool
 			pending, behind, inQueue      bool
@@ -45,9 +47,15 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 			{name: "unavailable", dir: "src", unavailable: true},
 			{name: "effective p0", dir: "src", top: true},
 			{name: "two moves", dir: "src", twoMoves: true, wait: true},
+			{name: "listed source test", dir: "src", listed: true, wait: true},
+			{name: "listed older head", dir: "src", listed: true, advanceHead: true, wait: true},
+			{name: "listed unrelated", dir: "other", listed: true},
+			{name: "listed unapproved", dir: "src", listed: true, unapproved: true},
+			{name: "listed unavailable", dir: "src", listed: true, unavailable: true},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				f := newFixture(t)
+				ctx := context.Background()
+				f := newFixture(t, labelTask)
 				f.s.config().Merge.Queue = queued
 				f.s.config().Architecture.Code = []string{"**/*.go"}
 				f.s.config().Architecture.Tests = []string{"**/*_test.go"}
@@ -78,7 +86,10 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				f.repo.run(f.repo.origin, "branch", "other", "main")
 				peer := openPR(head, true)
 				peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", branchName(6)
-				issue := openIssue()
+				if tc.advanceHead {
+					head = f.repo.commit(branchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
+				}
+				issue := openIssue(labelTask)
 				issue.Number, issue.User.Login = 6, "a"
 				if tc.initialEdit {
 					tc.edit(peer, &issue)
@@ -88,6 +99,9 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				f.edit(func(st *ghState) {
 					st.PR.Base.Ref = "main"
 					st.MergeQueueOn = queued
+					if tc.listed {
+						st.ListGraph, st.Issue.User.Login = true, "me"
+					}
 					st.Others = map[int]otherIssue{6: {Issue: issue}}
 					st.OtherPRs = []github.PR{*peer}
 				})
@@ -100,11 +114,33 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				o, err := f.s.observe(context.Background(), 6)
-				if err != nil {
-					t.Fatal(err)
+				if tc.listed {
+					f.s.resync(ctx)
+					if !f.s.selected[6] || !f.s.selected[7] {
+						t.Fatalf("resync selected %v, want issues 6 and 7", f.s.selected)
+					}
+					if _, ok := f.s.lane[6]; ok {
+						t.Fatal("peer already reached the lane")
+					}
+					if pr := f.s.listedPRs[6]; pr == nil || pr.Number != peer.Number || pr.Head.SHA != peer.Head.SHA {
+						t.Fatalf("resync listed peer %v, want #%d at %s", pr, peer.Number, peer.Head.SHA)
+					}
+					// Dequeue the resync work so only the move's pass can
+					// put the peer back in the queue.
+					for f.s.queue.len() > 0 {
+						n, _ := f.s.queue.get(ctx)
+						f.s.queue.done(n)
+					}
+				} else {
+					o, err := f.s.observe(ctx, 6)
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.s.noteLane(&o)
 				}
-				f.s.noteLane(&o)
+				if tc.advanceHead {
+					f.edit(func(st *ghState) { st.OtherPRs[0].Head.SHA = head })
+				}
 				if tc.edit != nil && !tc.initialEdit {
 					tc.edit(peer, &issue)
 					f.edit(func(st *ghState) {
@@ -157,7 +193,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					if !f.s.queue.any(func(n int) bool { return n == 6 }, false) {
 						t.Fatal("older overlap was not requeued")
 					}
-					if tc.name == "source test" {
+					if tc.name == "source test" || tc.name == "listed source test" {
 						// The next pass must stop waiting when the peer
 						// ceases to qualify, even on the same mover head.
 						f.edit(func(st *ghState) {
@@ -172,17 +208,25 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						if queued && st.Enqueued != 1 || !queued && !merged(st) {
 							t.Fatalf("move kept waiting after peer delivered: %+v", f.s.status[7])
 						}
+						if tc.listed && !queued {
+							if err := f.s.reconcile(ctx, 6); err != nil {
+								t.Fatal(err)
+							}
+							if _, ok := f.s.listedPRs[6]; ok {
+								t.Error("the closed peer is still in the listing")
+							}
+						}
 					}
 				} else if queued && st.Enqueued != 1 || !queued && !merged(st) {
 					t.Fatalf("move did not deliver: %+v, writes %v", f.s.status[7], st.Writes)
 				}
 				if tc.twoMoves {
-					o, err := f.s.observe(context.Background(), 6)
+					o, err := f.s.observe(ctx, 6)
 					if err != nil {
 						t.Fatal(err)
 					}
 					f.s.noteLane(&o)
-					act := f.s.preferReadyOverlap(context.Background(), o, derive(o, testLimits))
+					act := f.s.preferReadyOverlap(ctx, o, derive(o, testLimits))
 					if !mergeReady(act) {
 						t.Fatalf("older move is blocked by newer move: %+v", act)
 					}
