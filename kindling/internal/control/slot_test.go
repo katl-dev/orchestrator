@@ -512,7 +512,7 @@ func ask(t *testing.T, s *Kindling, n int, finish <-chan struct{}) bool {
 
 func finishTestPass(s *Kindling, n int, requestedSlot bool) {
 	s.queue.done(n)
-	s.endPass(n, requestedSlot)
+	s.endPass(n, requestedSlot, false)
 }
 
 // handedOut returns the issue the queue hands out next.

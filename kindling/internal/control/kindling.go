@@ -81,7 +81,7 @@ type Kindling struct {
 	status    map[int]IssueState // the last decision per issue, for the API
 	merged    map[int]Ledger     // issues observed merged during this process
 	waiting   map[int]bool       // fresh jobs that requested a slot and are waiting
-	returning map[int]bool       // issues whose job has ended, until their next pass ends
+	returning map[int]bool       // issues whose job has ended, until a pass settles their next step
 	selected  map[int]bool       // the last successful resync
 	holders   map[int]*slotHolder
 	held      int      // slots held by jobs, including those yielding after a reload
