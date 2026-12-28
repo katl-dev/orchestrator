@@ -88,6 +88,14 @@ func (s *Kindling) recoveryUpdateError(ctx context.Context, merged string) (stri
 	return message, nil
 }
 
+// updateFailureRunEnded reports whether the observed run of failed builds has
+// ended. A successful build clears it even when the switch must wait.
+func (s *Kindling) updateFailureRunEnded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.updateFailures) == 0
+}
+
 // updateDueLocked reports whether an update is due. The caller holds mu.
 func (s *Kindling) updateDueLocked() bool {
 	return len(s.awaitingBuild) > 0 || len(s.running) == 0 ||
