@@ -1198,6 +1198,9 @@ func TestSyncGrantsALeaseThatFillsTheReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := sync(&apiv1.SyncRequest{})
+	if !reply.GetAcceptsTerminalEvents() {
+		t.Fatal("sync did not advertise terminal event support")
+	}
 	if len(reply.GetGranted()) != 1 || reply.GetEnvironment() != nil || reply.GetCommandTimeoutMillis() != 0 || reply.GetConfigCommit() != "" {
 		t.Fatalf("reply = %v, want one lease and no recovery settings", reply)
 	}

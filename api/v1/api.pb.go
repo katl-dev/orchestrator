@@ -1700,8 +1700,10 @@ type SyncResponse struct {
 	// Recorded work items that are released; see runner.md#work-items-the-runner-holds.
 	Released                   []string `protobuf:"bytes,13,rep,name=released,proto3" json:"released,omitempty"`
 	MachineRecordsAcknowledged []string `protobuf:"bytes,14,rep,name=machine_records_acknowledged,json=machineRecordsAcknowledged,proto3" json:"machine_records_acknowledged,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// The control plane accepts terminal attempt events in Upload.
+	AcceptsTerminalEvents bool `protobuf:"varint,15,opt,name=accepts_terminal_events,json=acceptsTerminalEvents,proto3" json:"accepts_terminal_events,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *SyncResponse) Reset() {
@@ -1830,6 +1832,13 @@ func (x *SyncResponse) GetMachineRecordsAcknowledged() []string {
 		return x.MachineRecordsAcknowledged
 	}
 	return nil
+}
+
+func (x *SyncResponse) GetAcceptsTerminalEvents() bool {
+	if x != nil {
+		return x.AcceptsTerminalEvents
+	}
+	return false
 }
 
 // PushAck settles a push report. The runner stops resending it.
@@ -5240,7 +5249,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"cache_read\x18\x03 \x01(\x03R\tcacheRead\x12*\n" +
 	"\x11cache_write_short\x18\x04 \x01(\x03R\x0fcacheWriteShort\x12(\n" +
 	"\x10cache_write_long\x18\x05 \x01(\x03R\x0ecacheWriteLong\x120\n" +
-	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\xa4\x06\n" +
+	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\xdc\x06\n" +
 	"\fSyncResponse\x120\n" +
 	"\agranted\x18\x01 \x03(\v2\x16.orchestrator.v1.LeaseR\agranted\x122\n" +
 	"\arenewed\x18\x02 \x03(\v2\x18.orchestrator.v1.RenewalR\arenewed\x12\x12\n" +
@@ -5257,7 +5266,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\rconfig_commit\x18\v \x01(\tR\fconfigCommit\x124\n" +
 	"\x16rejected_config_commit\x18\f \x01(\tR\x14rejectedConfigCommit\x12\x1a\n" +
 	"\breleased\x18\r \x03(\tR\breleased\x12@\n" +
-	"\x1cmachine_records_acknowledged\x18\x0e \x03(\tR\x1amachineRecordsAcknowledged\x1a@\n" +
+	"\x1cmachine_records_acknowledged\x18\x0e \x03(\tR\x1amachineRecordsAcknowledged\x126\n" +
+	"\x17accepts_terminal_events\x18\x0f \x01(\bR\x15acceptsTerminalEvents\x1a@\n" +
 	"\x12UsageSequenceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"V\n" +

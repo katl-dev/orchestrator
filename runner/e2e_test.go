@@ -1824,7 +1824,7 @@ func TestRunnerAdoptsUnsettledLaunch(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitForAttempts(t, b)
-			uploadOnce(t, b)
+			syncOnce(t, b)
 			syncOnce(t, b)
 			evidence, err := sys.store.AttemptEvidence(t.Context(), id)
 			if err != nil || evidence.Cause != tc.cause {
@@ -1832,6 +1832,98 @@ func TestRunnerAdoptsUnsettledLaunch(t *testing.T) {
 			}
 			if starts := units.startCount(unitPrefix + id); starts != tc.starts {
 				t.Fatalf("starts = %d, want %d", starts, tc.starts)
+			}
+		})
+	}
+}
+
+type terminalCompatibilityClient struct {
+	apiv1.APIClient
+	legacy bool
+}
+
+func (c *terminalCompatibilityClient) Sync(ctx context.Context, req *apiv1.SyncRequest, opts ...grpc.CallOption) (*apiv1.SyncResponse, error) {
+	reply, err := c.APIClient.Sync(ctx, req, opts...)
+	if err == nil && c.legacy {
+		reply.AcceptsTerminalEvents = false
+	}
+	return reply, err
+}
+
+func (c *terminalCompatibilityClient) Upload(ctx context.Context, req *apiv1.UploadRequest, opts ...grpc.CallOption) (*apiv1.UploadResponse, error) {
+	if c.legacy {
+		for _, event := range req.GetEvents().GetEvents() {
+			if event.GetKind() == apitransport.EventTerminal {
+				return nil, status.Error(codes.InvalidArgument, "unknown attempt event kind")
+			}
+		}
+	}
+	return c.APIClient.Upload(ctx, req, opts...)
+}
+
+// Reject sending terminal events to older control planes, dropping or
+// rewriting the original event, and remembering support after a rollback.
+func TestRunnerUploadsTerminalEventsToOlderControlPlane(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name     string
+		rollback bool
+	}{
+		{name: "runner upgraded first"},
+		{name: "control plane rolled back", rollback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			client := &terminalCompatibilityClient{APIClient: sys.client, legacy: true}
+			invalid := strings.Replace(reviewerBody("null"), "flake.lock", "missing.go", 1)
+			r := testRunner(t, runnerConfig(t, client, "a-token", fake.New(bin, resultScript(t, invalid))))
+			sys.wantRole(t, washupWork, "reviewer")
+			if err := r.sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			waitForAttempts(t, r)
+			id := onlyReport(t, r).GetAttemptId()
+			pending := r.attempts[id].pending
+			if len(pending) == 0 || pending[len(pending)-1].GetKind() != apitransport.EventTerminal {
+				t.Fatal("refusal did not leave a terminal event pending")
+			}
+			terminal := pending[len(pending)-1]
+
+			if tc.rollback {
+				client.legacy = false
+				if err := r.sync(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				client.legacy = true
+			}
+			syncOnce(t, r)
+			if terminal.GetKind() != apitransport.EventTerminal {
+				t.Fatal("upload rewrote the pending terminal event")
+			}
+			stored, err := r.storedRunnerEvents(id, terminal.GetSequence()-1)
+			if err != nil || len(stored) != 1 || !proto.Equal(stored[0], terminal) {
+				t.Fatalf("durable terminal event = %v, %v, want %v", stored, err, terminal)
+			}
+
+			syncOnce(t, r)
+			if record := sys.check(t, id, measures.StateEnded); record.Outcome != measures.OutcomeFailed {
+				t.Fatalf("stored outcome = %q, want failed", record.Outcome)
+			}
+			events, err := sys.store.AttemptEvents(t.Context(), id)
+			if err != nil || len(events) == 0 {
+				t.Fatalf("stored attempt events = %v, %v", events, err)
+			}
+			last := events[len(events)-1]
+			if last.Kind != apitransport.EventTurn || last.Sequence != terminal.GetSequence() || !bytes.Equal(last.Data, terminal.GetData()) {
+				t.Fatalf("last event = %+v, want turn with the original terminal sequence and data", last)
+			}
+			var report apitransport.TerminalReport
+			if err := json.Unmarshal(last.Data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Cause != apitransport.CauseRefusal || len(report.Problems) != 1 ||
+				report.Problems[0].Path != "findings[0].at" || report.Problems[0].Message == "" {
+				t.Fatalf("uploaded refusal = %+v, want validation refusal with the missing file problem", report)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"math/rand/v2"
@@ -95,6 +96,8 @@ type Runner struct {
 	nixSystem       string
 	machineDigest   string
 	pendingMachines map[string][]byte
+	// Upload uses the capability from the latest sync response.
+	acceptsTerminalEvents bool
 	// hold is the default-branch environment hold. recheckEvery spaces the
 	// rechecks that can clear it.
 	hold        *envHold
@@ -341,7 +344,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		} else {
 			backoff = syncInterval
 			// A failed upload leaves its cursor eligible for the next pass.
-			_ = r.upload(ctx)
+			if err := r.upload(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("upload attempt data", "error", err)
+			}
 			r.startRecheck(ctx)
 		}
 		select {
@@ -520,6 +525,7 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.acceptsTerminalEvents = response.GetAcceptsTerminalEvents()
 	for _, digest := range response.GetMachineRecordsAcknowledged() {
 		delete(r.pendingMachines, digest)
 	}

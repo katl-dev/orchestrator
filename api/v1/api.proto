@@ -273,6 +273,8 @@ message SyncResponse {
   // Recorded work items that are released; see runner.md#work-items-the-runner-holds.
   repeated string released = 13;
   repeated string machine_records_acknowledged = 14;
+  // The control plane accepts terminal attempt events in Upload.
+  bool accepts_terminal_events = 15;
 }
 
 // PushAck settles a push report. The runner stops resending it.

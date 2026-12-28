@@ -164,7 +164,7 @@ func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	response := &apiv1.SyncResponse{
 		Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences,
 		ReadPlanUsage: answer.ReadPlanUsage, MachineRecordsAcknowledged: answer.MachineRecordsAcknowledged,
-		Released: answer.Released,
+		Released: answer.Released, AcceptsTerminalEvents: true,
 	}
 	for _, ack := range answer.PushAcks {
 		response.PushesAcknowledged = append(response.PushesAcknowledged, &apiv1.PushAck{
