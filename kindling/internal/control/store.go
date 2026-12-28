@@ -305,8 +305,7 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 		}
 		created = true
 	case version >= 1 && version < storeVersion:
-		// The document schema needs no rewrite. A repeat sees the current
-		// version and skips the upgrade.
+		// A repeat sees the current version and skips the upgrade.
 		if err := s.transact(func(tx *sql.Tx) error {
 			if err := checkStore(tx, repo, version, version); err != nil {
 				return err
@@ -319,6 +318,12 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			}
 			if version < 7 {
 				if err := retireAcceptanceFilings(tx); err != nil {
+					return err
+				}
+			}
+			if version < 9 {
+				// Check old path keys once the window job has the cursor tree.
+				if _, err := tx.Exec(`UPDATE spread_review SET document = json_set(document, '$.CheckLegacyPaths', json('true'))`); err != nil {
 					return err
 				}
 			}

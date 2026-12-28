@@ -23,7 +23,7 @@ func TestUnitNote(t *testing.T) {
 		unit(CoupledUnits, "b", "z"), unit(CoupledUnits, "a", "z"), unit(UnitShare, "a", ""), unit(SeparateGroups, "z", ""),
 	}
 	issue := func(k Key) int { return len(k.Path) }
-	note, ok := NewUnitNote("end", units, head, issue, 0)
+	note, ok := NewUnitNote("end", units, head, issue, 0, 0)
 	var got []string
 	for _, r := range note.Rows {
 		got = append(got, fmt.Sprintf("%s %s %s %v", r.Unit, r.Companion, r.Measure, r.NewPaths))
@@ -42,13 +42,12 @@ func TestUnitNote(t *testing.T) {
 		head.Structure.Creations = append(head.Structure.Creations, p)
 	}
 	const reserved = 500
-	note, _ = NewUnitNote("end", units, head, issue, reserved)
+	note, _ = NewUnitNote("end", units, head, issue, 0, reserved)
 	data, _ := json.Marshal(note)
 	if len(data) > unitNoteBytes-reserved || len(note.Rows) != 5 || note.Rows[1].OmittedPaths != 41-len(note.Rows[1].NewPaths) {
 		t.Fatalf("%d bytes: %+v", len(data), note)
 	}
-	head.Candidates = []Candidate{{ID: strings.Repeat("x", evidenceBytes-300)}}
-	if note, ok := NewUnitNote("end", units, head, issue, reserved); ok {
+	if note, ok := NewUnitNote("end", units, head, issue, evidenceBytes-300, reserved); ok {
 		t.Fatalf("note crowded the evidence cap: %+v", note)
 	}
 }

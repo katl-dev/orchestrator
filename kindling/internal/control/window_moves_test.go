@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -177,8 +179,6 @@ func TestSpreadDocumentAdvance(t *testing.T) {
 	put(pair, spread.Disposition{Issue: 4})
 	put(hotKey("s"), spread.Disposition{Issue: 5})
 	put(hotKey("gone"), spread.Disposition{Issue: 6})
-	// Left by a rename before names were followed.
-	put(hotKey("b"), spread.Disposition{Issue: 99})
 	doc.advance("2", 1, spread.NewTranslation("2", []spread.Change{{Commit: "2", Parent: "1", Structure: spread.Structure{
 		Moves:       []spread.Move{{From: "a", To: "b"}},
 		Directories: []spread.DirectoryMove{{From: "old", To: "new"}},
@@ -206,6 +206,7 @@ func TestSpreadDocumentAdvance(t *testing.T) {
 	}
 	related("q", 4, 5)
 	related("s", 4, 5)
+	related("b")
 	related("p")
 	related("gone")
 	put(hotKey("c"), spread.Disposition{Issue: 8})
@@ -221,6 +222,99 @@ func TestSpreadDocumentAdvance(t *testing.T) {
 	related("gone")
 }
 
+// Reject following an absent format-8 key through a fresh file or choosing
+// between two records that would translate along the same move chain.
+func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			f := windowFixture(t, &scriptedReviewer{})
+			f.configure(func(c *config.Config) { c.Spread.Stride = 3 })
+			f.windowStep("a.go", 1)
+			f.repo.run(f.repo.origin, "rm", "a.go")
+			files := map[string]string{"unclassified": "cursor\n"}
+			if existing {
+				files["x.go"] = "still present\n"
+			}
+			cursor := f.repo.commit("main", files, "remove the old a.go")
+			cfg := f.s.config()
+			stale := spread.Disposition{Issue: 91, Reason: "old path", Next: spread.Level{Count: 4, Denominator: 4}}
+			live := spread.Disposition{Issue: 92, Reason: "live path"}
+			if err := f.s.store.editSpread(func(d *spreadDocument) {
+				d.Cursor, d.Sequence = cursor, 4
+				d.Settings, d.Paths = cfg.Spread, windowPaths(cfg.Architecture)
+				d.Dispositions = map[string]windowDisposition{windowKey(hotKey("a.go")): {Key: hotKey("a.go"), Disposition: stale}}
+				if existing {
+					d.Dispositions[windowKey(hotKey("x.go"))] = windowDisposition{Key: hotKey("x.go"), Disposition: live}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.store.db.Exec("PRAGMA user_version = 8"); err != nil {
+				t.Fatal(err)
+			}
+			f.reopenStore()
+			if !f.windowDoc().CheckLegacyPaths {
+				t.Fatal("upgrade did not mark legacy path keys")
+			}
+			f.add(github.Issue{Number: 91, Title: "Old issue"})
+			f.add(github.Issue{Number: 92, Title: "Live issue"})
+			if existing {
+				f.repo.run(f.repo.origin, "mv", "x.go", "a.go")
+				f.repo.commit("main", nil, "move through vacant a.go")
+			} else {
+				f.windowStep("a.go", 2)
+			}
+			f.repo.run(f.repo.origin, "mv", "a.go", "b.go")
+			f.repo.commit("main", nil, "move onward")
+			end := f.windowStep("b.go", 3)
+			f.reserveSpread()
+			f.reopenStore()
+			doc := f.windowDoc()
+			if doc.Cursor != end || doc.CheckLegacyPaths {
+				t.Fatalf("advance did not settle the migration at %s: %+v", end, doc)
+			}
+			retired := hotKey("a.go")
+			retired.PathHistory = string(spread.Retired) + ":" + cursor
+			if d := doc.Dispositions[windowKey(retired)]; d.Disposition != stale {
+				t.Fatalf("absent key's evidence was lost: %+v", d)
+			}
+			got := doc.Dispositions[windowKey(hotKey("b.go"))]
+			if existing {
+				if got.Disposition != live || doc.Pending != nil {
+					t.Fatalf("live file lost its own disposition: %+v, pending %+v", got, doc.Pending)
+				}
+			} else if got.Issue != 0 || got.Reason != "" || doc.Pending == nil ||
+				len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("b.go") {
+				t.Fatalf("new file did not qualify afresh: %+v, pending %+v", got, doc.Pending)
+			}
+		})
+	}
+}
+
+// Reject offering an ordinarily retired pair's issue merely because the
+// other file survived, which could fill every place ahead of an exact match.
+func TestWindowRelatedMatchesRequireSplitOrGap(t *testing.T) {
+	doc := spreadDocument{Cursor: "old", Dispositions: map[string]windowDisposition{}}
+	corpus := map[int]issues.Text{}
+	var removed []string
+	for i := range 5 {
+		path := fmt.Sprintf("deleted%d.go", i)
+		key := spread.Key{Measure: spread.Together, Path: "a.go", Companion: path}
+		doc.Dispositions[windowKey(key)] = windowDisposition{Key: key, Disposition: spread.Disposition{Issue: i + 1}}
+		corpus[i+1] = issues.Text{Title: "Unrelated configuration work", Body: path}
+		removed = append(removed, path)
+	}
+	doc.advance("end", 1, spread.NewTranslation("end", []spread.Change{{
+		Parent: "old", Commit: "end", Structure: spread.Structure{Deletions: removed},
+	}}))
+	query := issues.Text{Title: "hot spread", Body: "a.go"}
+	corpus[6] = query
+	got := spreadMatches(issues.NewScorer(corpus), corpus, query, doc.relatedIssues(hotKey("a.go"), doc.Cursor))
+	if !slices.Equal(got, []int{6}) {
+		t.Fatalf("offered matches = %v, want only the exact match", got)
+	}
+}
+
 // Reject assuming that the measured window always covers the steps since the
 // cursor, which an enlarged window can exceed.
 func TestWindowTranslationReadsMissingSteps(t *testing.T) {
@@ -234,7 +328,7 @@ func TestWindowTranslationReadsMissingSteps(t *testing.T) {
 	if err := f.s.ws.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	names, err := f.s.windowTranslation(ctx, end, 3, false, f.s.config().Architecture, make([]spread.Change, 1))
+	names, err := f.s.windowTranslation(ctx, spreadDocument{Cursor: cursor}, end, 3, false, f.s.config().Architecture, make([]spread.Change, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,6 +410,62 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			}
 			if mustJSON(f.windowDoc()) != document {
 				t.Fatal("the annotation changed the window's record")
+			}
+		})
+	}
+}
+
+// Reject leaving room based on the candidate's stored JSON instead of the
+// actual brief, which includes issue excerpts and omits the membership list.
+func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
+	for _, largeExcerpts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("large excerpts=%t", largeExcerpts), func(t *testing.T) {
+			h := &scriptedReviewer{}
+			f, _, _ := spreadFixture(t, h, false, 100)
+			head := f.repo.commit("kindling/issue-7", map[string]string{"unit/new.go": "package unit\n"}, "add a file")
+			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			f.record(implemented(head, 0))
+			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}
+			if err := f.s.store.editSpread(func(d *spreadDocument) {
+				d.Cursor = "window-end"
+				d.Summaries = map[string]windowSummary{d.Cursor: {
+					Paths: windowPaths(f.s.config().Architecture),
+					Units: []spread.Signal{{Key: key, Count: 90, Denominator: 300, Threshold: 25}},
+				}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			o := spreadObserve(t, f)
+			c := &o.spreadHead.Candidates[0]
+			if largeExcerpts {
+				c.Edit.Before, c.Edit.After = strings.Repeat("x", 6000), strings.Repeat("y", 6000)
+				for i := range c.Sites {
+					c.Sites[i].Before, c.Sites[i].After = c.Edit.Before, c.Edit.After
+				}
+				for n := 91; n <= 93; n++ {
+					f.add(github.Issue{Number: n, Title: "Repeated edit", Body: "a.go b.go c.go d.go\n" + strings.Repeat("z", 2000)})
+				}
+			} else {
+				c.Paths = append(c.Paths, strings.Repeat("x", spread.MaxEvidenceBytes-300)+".go")
+			}
+			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(*c, "leave")}})}
+			if err := f.s.archReviewJob(t.Context(), o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.specs) != 1 || !f.lastAttempt(config.RoleArchitecture).archJudgment() {
+				t.Fatalf("expected one completed review, got %d", len(h.specs))
+			}
+			const heading = "\n## Repeated edits and author decisions"
+			_, evidence, found := strings.Cut(h.specs[0].Brief, heading)
+			if !found || len(heading)+len(evidence) > spread.MaxEvidenceBytes {
+				t.Fatalf("rendered spread evidence uses %d bytes", len(heading)+len(evidence))
+			}
+			if largeExcerpts {
+				if !strings.Contains(evidence, "Possible coverage #93:") || !strings.Contains(evidence, "Evidence 4 at") {
+					t.Fatal("the brief lost coverage matches or numbered sites")
+				}
+			} else if !strings.Contains(evidence, unitContextText) {
+				t.Fatal("the unrendered membership list crowded out the unit note")
 			}
 		})
 	}

@@ -23,14 +23,15 @@ const windowJob = -1
 const windowDispatchLimit = 3
 
 type spreadDocument struct {
-	Cursor       string
-	Sequence     int
-	Settings     spread.Settings
-	Paths        config.Architecture
-	Dispositions map[string]windowDisposition
-	Pending      *windowReview
-	Summaries    map[string]windowSummary
-	Filed        map[string]int
+	Cursor           string
+	Sequence         int
+	Settings         spread.Settings
+	Paths            config.Architecture
+	Dispositions     map[string]windowDisposition
+	Pending          *windowReview
+	Summaries        map[string]windowSummary
+	Filed            map[string]int
+	CheckLegacyPaths bool `json:",omitempty"`
 }
 
 type windowDisposition struct {
@@ -183,7 +184,7 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	}
 	paths := windowPaths(cfg.Architecture)
 	if _, seen := doc.Summaries[end]; seen {
-		names, err := s.windowTranslation(ctx, end, steps, gap, paths, nil)
+		names, err := s.windowTranslation(ctx, doc, end, steps, gap, paths, nil)
 		if err != nil {
 			return err
 		}
@@ -200,7 +201,7 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	if err != nil {
 		return err
 	}
-	names, err := s.windowTranslation(ctx, end, steps, gap, paths, w.Changes)
+	names, err := s.windowTranslation(ctx, doc, end, steps, gap, paths, w.Changes)
 	if err != nil {
 		return err
 	}
@@ -259,35 +260,27 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 // evidence and inherit nothing.
 func (d *spreadDocument) advance(end string, steps int, names spread.Translation) {
 	carried := make(map[string]windowDisposition, len(d.Dispositions))
-	add := func(moved bool) {
-		for _, k := range d.Dispositions {
-			key, links := names.TranslateKey(k.Key, d.Cursor)
-			if (key != k.Key) != moved {
-				continue
-			}
-			var related []spread.Name
-			for _, name := range k.Related {
-				link := names.Follow(name)
-				related = append(append(related, link.Name), link.Successors...)
-			}
-			for _, link := range links {
-				related = append(related, link.Successors...)
-			}
-			k.Key, k.Related = key, nil
-			for _, name := range related {
-				if !slices.Contains(k.Related, name) {
-					k.Related = append(k.Related, name)
-				}
-			}
-			carried[windowKey(key)] = k
+	for _, k := range d.Dispositions {
+		key, links := names.TranslateKey(k.Key, d.Cursor)
+		var related []spread.Name
+		for _, name := range k.Related {
+			link := names.Follow(name)
+			related = append(append(related, link.Name), link.Successors...)
 		}
+		for _, link := range links {
+			related = append(related, link.Successors...)
+		}
+		k.Key, k.Related = key, nil
+		for _, name := range related {
+			if !slices.Contains(k.Related, name) {
+				k.Related = append(k.Related, name)
+			}
+		}
+		carried[windowKey(key)] = k
 	}
-	// A move's destination is new. An unmoved record with that spelling can
-	// only be left from before names were advanced, so the moved record wins.
-	add(false)
-	add(true)
 	d.Dispositions, d.Cursor = carried, end
 	d.Sequence += steps
+	d.CheckLegacyPaths = false
 }
 
 // relatedIssues finds standing issues whose identity ended at a split now
@@ -300,12 +293,11 @@ func (d spreadDocument) relatedIssues(key spread.Key, end string) []int {
 		if k.Issue == 0 || k.Key.Active() {
 			continue
 		}
-		if slices.ContainsFunc(append(k.Key.Names(d.Cursor), k.Related...), func(n spread.Name) bool {
-			if n.State == spread.Retired {
-				return false
-			}
+		matches := func(n spread.Name) bool {
 			return slices.ContainsFunc(current, func(c spread.Name) bool { return c.Path == n.Path && c.Unit == n.Unit })
-		}) {
+		}
+		if slices.ContainsFunc(k.Key.Names(d.Cursor), func(n spread.Name) bool { return n.State == spread.Lost && matches(n) }) ||
+			slices.ContainsFunc(k.Related, func(n spread.Name) bool { return n.State != spread.Retired && matches(n) }) {
 			numbers = append(numbers, k.Issue)
 		}
 	}
@@ -419,7 +411,8 @@ func (s *Kindling) windowBrief(ctx context.Context, doc spreadDocument) (string,
 			paths = append(paths, name.Path)
 		}
 		query := issues.Text{Title: fmt.Sprintf("%s %s spread", c.Key.Measure, c.Key.Class), Body: strings.Join(paths, " ")}
-		writeSpreadMatches(&b, scorer, corpus, query, doc.relatedIssues(c.Key, p.End), &e)
+		numbers := spreadMatches(scorer, corpus, query, doc.relatedIssues(c.Key, p.End))
+		writeSpreadMatches(&b, corpus, numbers, &e, -1)
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil

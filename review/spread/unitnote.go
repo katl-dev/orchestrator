@@ -2,7 +2,6 @@ package spread
 
 import (
 	"cmp"
-	"encoding/json"
 	"path"
 	"slices"
 )
@@ -10,6 +9,9 @@ import (
 const (
 	unitNoteRows  = 5
 	unitNoteBytes = 4 * 1024
+
+	// MaxEvidenceBytes is the shared ceiling for spread evidence in a brief.
+	MaxEvidenceBytes = evidenceBytes
 )
 
 // UnitNote tells a reviewer already judging a head that it adds code files to
@@ -32,10 +34,13 @@ type UnitRow struct {
 }
 
 // NewUnitNote matches the head's new code files to units by directory. Moved
-// files and split parts are not new. The encoded note and the caller's
-// reserved bytes fit both the note's cap and what the head's candidates left
-// of the evidence cap. It reports false when there is nothing to show.
-func NewUnitNote(end string, units []Signal, head Head, issue func(Key) int, reserved int) (UnitNote, bool) {
+// files and split parts are not new. The encoded note shares the brief's
+// evidence budget with rendered evidence and its own note wrapper.
+func NewUnitNote(end string, units []Signal, head Head, issue func(Key) int, rendered, wrapper int) (UnitNote, bool) {
+	allowance := min(unitNoteBytes, MaxEvidenceBytes-rendered) - wrapper
+	if allowance <= 0 {
+		return UnitNote{}, false
+	}
 	created := map[string][]string{}
 	for _, p := range head.Paths {
 		if p.Class == Code && slices.Contains(head.Structure.Creations, p.Path) {
@@ -72,8 +77,7 @@ func NewUnitNote(end string, units []Signal, head Head, issue func(Key) int, res
 			cmp.Compare(a.row.Unit, b.row.Unit), cmp.Compare(a.row.Companion, b.row.Companion))
 	})
 	note := UnitNote{End: end, OmittedRows: len(matches)}
-	candidates, _ := json.Marshal(head.Candidates)
-	budget := newElementBudget(min(unitNoteBytes, evidenceBytes-len(candidates))-reserved, note)
+	budget := newElementBudget(allowance, note)
 	var paths [][]string
 	for _, m := range matches[:min(unitNoteRows, len(matches))] {
 		if budget.admit(m.row) {

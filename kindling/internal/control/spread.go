@@ -55,7 +55,7 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	var b strings.Builder
 	if len(o.spreadHead.Candidates) == 0 {
 		writeDiscardedSites(&b, o.spreadHead.Discarded)
-		return b.String(), nil, nil
+		return clipSpreadContext(b.String()), nil, nil
 	}
 	all, err := s.gh.Items(ctx, time.Time{})
 	if err != nil {
@@ -86,13 +86,23 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 		}
 	}
 	var evidence []spread.Evidence
+	preamble := clipSpreadContext(b.String())
+	b.Reset()
+	b.WriteString(preamble)
+	allowance := (spread.MaxEvidenceBytes - b.Len()) / len(o.spreadHead.Candidates)
 	for _, c := range o.spreadHead.Candidates {
-		e := writeSpreadCandidate(&b, c)
 		query := issues.Text{Title: "Repeated edit " + c.Edit.Before + " " + c.Edit.After, Body: strings.Join(c.Paths, " ")}
 		if c.Kind == spread.AuthorDecision {
 			query.Title = c.Decision
 		}
-		writeSpreadMatches(&b, scorer, corpus, query, nil, &e)
+		numbers := spreadMatches(scorer, corpus, query, nil)
+		start := b.Len()
+		// Keep room to identify each ranked match, even when the excerpts
+		// have to be very short.
+		const minimumMatchBytes = 80
+		candidateBudget := allowance - minimumMatchBytes*len(numbers)
+		e := writeSpreadCandidate(&b, c, candidateBudget)
+		writeSpreadMatches(&b, corpus, numbers, &e, allowance-(b.Len()-start))
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
@@ -110,20 +120,52 @@ func spreadDescription(c spread.Candidate, limit int) string {
 	return fmt.Sprintf("Edit %s -> %s", quoteSpread(truncateBytes(c.Edit.Before, limit)), quoteSpread(truncateBytes(c.Edit.After, limit)))
 }
 
-func writeSpreadCandidate(b *strings.Builder, c spread.Candidate) spread.Evidence {
-	fmt.Fprintf(b, "\nSpread candidate %d, identifier %s, %d paths (%d sites omitted). %s",
-		c.Number, c.ID, c.FileCount, c.OmittedSites, spreadDescription(c, max(len(c.Edit.Before), len(c.Edit.After))))
-	writeOmittedBytes(b, c.OmittedBeforeBytes, c.OmittedAfterBytes)
-	b.WriteByte('\n')
+func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int) spread.Evidence {
 	e := spread.Evidence{ID: c.ID, Sites: map[string]string{}, Matches: map[int]bool{}}
 	for i, site := range c.Sites {
-		id := strconv.Itoa(i + 1)
-		e.Sites[id] = site.Path
-		fmt.Fprintf(b, "Evidence %s at %s (old line %d, new line %d): %s -> %s",
-			id, quoteSpread(site.Path), site.OldLine, site.NewLine, quoteSpread(site.Before), quoteSpread(site.After))
-		writeOmittedBytes(b, site.OmittedBeforeBytes, site.OmittedAfterBytes)
-		b.WriteByte('\n')
+		e.Sites[strconv.Itoa(i+1)] = site.Path
 	}
+	// Re-render long excerpts as needed. Keep the identifiers and line
+	// locations even when the surrounding text needs clipping.
+	var block strings.Builder
+	render := func(width int) {
+		block.Reset()
+		clip := func(text string, omitted int) (string, int) {
+			if len(text) <= width {
+				return text, omitted
+			}
+			prefix := strings.TrimSuffix(truncateBytes(text, width), "…")
+			return prefix, omitted + len(text) - len(prefix)
+		}
+		display := c
+		display.Decision, display.OmittedAfterBytes = clip(c.Decision, c.OmittedAfterBytes)
+		display.Edit.Before, display.OmittedBeforeBytes = clip(c.Edit.Before, c.OmittedBeforeBytes)
+		display.Edit.After, display.OmittedAfterBytes = clip(c.Edit.After, display.OmittedAfterBytes)
+		fmt.Fprintf(&block, "\nSpread candidate %d, identifier %s, %d paths (%d sites omitted). %s",
+			c.Number, c.ID, c.FileCount, c.OmittedSites, spreadDescription(display, width))
+		writeOmittedBytes(&block, display.OmittedBeforeBytes, display.OmittedAfterBytes)
+		block.WriteByte('\n')
+		for i, site := range c.Sites {
+			before, omittedBefore := clip(site.Before, site.OmittedBeforeBytes)
+			after, omittedAfter := clip(site.After, site.OmittedAfterBytes)
+			fmt.Fprintf(&block, "Evidence %d at %s (old line %d, new line %d): %s -> %s",
+				i+1, quoteSpread(truncateBytes(site.Path, max(256, width))), site.OldLine, site.NewLine, quoteSpread(before), quoteSpread(after))
+			writeOmittedBytes(&block, omittedBefore, omittedAfter)
+			block.WriteByte('\n')
+		}
+	}
+	for width := spread.MaxEvidenceBytes; width > 0; width /= 2 {
+		render(width)
+		if block.Len() <= allowance {
+			break
+		}
+		if width == 1 {
+			// With at most five sites and a fixed-size candidate ID, the
+			// labels and bounded paths fit even without any excerpt text.
+			render(0)
+		}
+	}
+	b.WriteString(block.String())
 	return e
 }
 
@@ -139,6 +181,15 @@ func writeDiscardedSites(b *strings.Builder, sites []roles.DecisionSite) {
 	}
 }
 
+func clipSpreadContext(context string) string {
+	const limit = spread.MaxEvidenceBytes / 8
+	if len(context) <= limit {
+		return context
+	}
+	const notice = "\nAdditional spread context omitted.\n"
+	return truncateBytes(context, limit-len(notice)-len("…")) + notice
+}
+
 func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.Text {
 	corpus := map[int]issues.Text{}
 	for _, i := range all {
@@ -149,25 +200,43 @@ func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.
 	return corpus
 }
 
-// writeSpreadMatches offers the related issues that are admitted open work,
+// spreadMatches offers the related issues that are admitted open work,
 // then the best text matches.
-func writeSpreadMatches(b *strings.Builder, scorer *issues.Scorer, corpus map[int]issues.Text, query issues.Text, related []int, e *spread.Evidence) {
+func spreadMatches(scorer *issues.Scorer, corpus map[int]issues.Text, query issues.Text, related []int) []int {
+	const limit = 5
+	var numbers []int
 	offer := func(number int) {
-		t, admitted := corpus[number]
-		if !admitted || e.Matches[number] || len(e.Matches) >= 5 {
-			return
+		if _, admitted := corpus[number]; admitted && !slices.Contains(numbers, number) && len(numbers) < limit {
+			numbers = append(numbers, number)
 		}
-		e.Matches[number] = true
-		fmt.Fprintf(b, "Possible coverage #%d: %s\n%s\n", number, t.Title, truncateBytes(t.Body, 2000))
 	}
 	for _, number := range related {
 		offer(number)
 	}
 	for _, match := range scorer.Rank(query, -1) {
-		if match.Score < issues.MatchFloor || len(e.Matches) >= 5 {
+		if match.Score < issues.MatchFloor || len(numbers) >= limit {
 			break
 		}
 		offer(match.Number)
+	}
+	return numbers
+}
+
+// A negative allowance leaves the existing excerpt limit in force.
+func writeSpreadMatches(b *strings.Builder, corpus map[int]issues.Text, numbers []int, e *spread.Evidence, allowance int) {
+	for i, number := range numbers {
+		t := corpus[number]
+		label := fmt.Sprintf("Possible coverage #%d: ", number)
+		excerpt := t.Title + "\n" + truncateBytes(t.Body, 2000)
+		if allowance >= 0 {
+			room := allowance/(len(numbers)-i) - len(label) - 1
+			if len(excerpt) > room {
+				excerpt = truncateBytes(excerpt, room-len("…"))
+			}
+			allowance -= len(label) + len(excerpt) + 1
+		}
+		e.Matches[number] = true
+		fmt.Fprintf(b, "%s%s\n", label, excerpt)
 	}
 }
 
@@ -175,7 +244,7 @@ const unitContextText = "\n## Units gaining code files\n\nThis change adds code 
 
 // unitContext annotates a review that is already due. Whatever makes the
 // window's rows unavailable only omits the note.
-func (s *Kindling) unitContext(o observed) string {
+func (s *Kindling) unitContext(o observed, rendered int) string {
 	if len(o.spreadHead.Structure.Creations) == 0 {
 		return ""
 	}
@@ -190,7 +259,7 @@ func (s *Kindling) unitContext(o observed) string {
 	}
 	note, ok := spread.NewUnitNote(doc.Cursor, summary.Units, o.spreadHead, func(key spread.Key) int {
 		return doc.Dispositions[windowKey(key)].Issue
-	}, len(unitContextText)+1)
+	}, rendered, len(unitContextText)+1)
 	if !ok {
 		return ""
 	}
