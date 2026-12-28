@@ -49,10 +49,11 @@ func newSerialFixture(t *testing.T, labels ...string) *fixture {
 		Self:   config.Self{Paths: []string{"kindling/"}},
 		// The implementer's result schema and decoding derive from its template.
 		Templates: map[string]*roles.Template{
-			config.RoleImplementer:   implementerTemplate(t),
-			config.RoleReviewer:      reviewerTemplate,
-			config.RoleRiskyReviewer: reviewerTemplate,
-			config.RoleChecker:       checkerTemplate,
+			config.RoleImplementer:    implementerTemplate(t),
+			config.RoleReviewer:       reviewerTemplate,
+			config.RoleDesignReviewer: reviewerTemplate,
+			config.RoleRiskyReviewer:  reviewerTemplate,
+			config.RoleChecker:        checkerTemplate,
 		},
 	}
 	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))

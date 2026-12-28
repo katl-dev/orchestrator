@@ -21,11 +21,11 @@ func fixed(outcome, from, head string) Attempt {
 }
 
 // designPR is a design issue's open PR head h1, with the given CI state and
-// ledger, and a rejecting review that must be ignored.
+// ledger, and an approving review.
 func designPR(ci ciState, ledger ...Attempt) observed {
 	return observed{
 		author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false), ci: ci,
-		review:   &Review{Head: "h1", Verdict: outcomeChanges},
+		review:   &Review{Head: "h1", Verdict: outcomeApprove},
 		ledger:   Ledger{Attempts: ledger},
 		ciFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
 	}
@@ -194,30 +194,67 @@ func TestDesignerIsTheAuthor(t *testing.T) {
 	}
 }
 
-// Wrong implementation: running the reviewer on a design change, or acting on
-// the review the PR already holds, instead of merging a green head.
-func TestDesignChangeIsNotReviewed(t *testing.T) {
-	o := designPR(ciSuccess, designDone("h1"))
-	if act := derive(o, testLimits); act.kind != actMerge {
-		t.Errorf("green design PR with a rejecting review: %v %q, want merge", act.kind, act.reason)
+// Reject admitting designs without approval, including designs on own paths.
+func TestDesignReviewGatesMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		verdict string
+		own     bool
+		want    actionKind
+		inLane  bool
+	}{
+		{name: "unreviewed", want: actReview},
+		{name: "rejected", verdict: outcomeChanges, want: actImplement},
+		{name: "decision to settle", verdict: outcomeDesign, want: actImplement},
+		{name: "approved", verdict: outcomeApprove, want: actQueue, inLane: true},
+		{name: "unreviewed on own paths", own: true, want: actReview},
+		{name: "approved on own paths", own: true, verdict: outcomeApprove, want: actAskMerge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := designPR(ciSuccess, designDone("h1"))
+			o.queueConfigured, o.mergeQueue.On = true, true
+			if tc.own {
+				o.own = []string{"kindling/README.md"}
+			}
+			if tc.verdict == "" {
+				o.review = nil
+			} else {
+				o.review.Verdict = tc.verdict
+				o.ledger.Attempts = append(o.ledger.Attempts, reviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
+			}
+			if entry, ok := o.laneEntry(); !ok || entry.inLane != tc.inLane {
+				t.Errorf("lane = %+v, want in lane %t", entry, tc.inLane)
+			}
+			if act := derive(o, testLimits); act.kind != tc.want {
+				t.Errorf("derive = %v (%s), want %v", act.kind, act.reason, tc.want)
+			}
+		})
 	}
+}
 
-	o.review = nil
-	if act := derive(o, testLimits); act.kind != actMerge {
-		t.Errorf("green design PR with no review: %v, want merge", act.kind)
-	}
-
-	// kindling's own paths still win.
-	o.own = []string{"kindling/README.md"}
-	if act := derive(o, testLimits); act.kind != actAskMerge {
-		t.Errorf("design PR changing kindling: %v, want the maintainer asked", act.kind)
-	}
-
-	// A head behind the base is rebased, not reviewed.
-	o = designPR(ciSuccess, designDone("h1"))
-	o.behind = true
-	if act := derive(o, testLimits); act.kind != actRebase {
-		t.Errorf("behind design PR: %v, want rebase", act.kind)
+// Exhausted design review must go directly to Action needed, including when
+// CI has also failed. The latest rejection's decision is the designer's to settle.
+func TestDesignReviewExhaustion(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		attempts, rounds int
+		ci               ciState
+	}{
+		{name: "rounds", attempts: 3, rounds: 1, ci: ciSuccess},
+		{name: "rounds with failing CI", attempts: 3, rounds: 1, ci: ciFailure},
+		{name: "designer attempts", attempts: 1, rounds: 3, ci: ciSuccess},
+		{name: "designer attempts with failing CI", attempts: 1, rounds: 3, ci: ciFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := designPR(tc.ci, designDone("h1"), reviewRow(config.RoleDesignReviewer, outcomeDesign, "h1"))
+			o.review.Verdict = outcomeDesign
+			limits := withTriage
+			limits.Attempts, limits.ReviewRounds = tc.attempts, tc.rounds
+			act := derive(o, limits)
+			if act.kind != actEscalate || act.statement == nil || act.statement.Cause != causeDesignReview || !ownsPath(act.statement.Cause) {
+				t.Fatalf("derive = %+v, want direct design-review hold", act)
+			}
+		})
 	}
 }
 

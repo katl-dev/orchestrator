@@ -459,6 +459,7 @@ const (
 	causeDrafts           = "drafts"
 	causeSpike            = "spike"
 	causeUnassignedDrafts = "unassigned-drafts"
+	causeDesignReview     = "design-review"
 )
 
 // ownsPath reports causes that already name the step only the maintainer can
@@ -466,7 +467,7 @@ const (
 // only the maintainer can act on here. Each caller handles harness failures itself.
 func ownsPath(cause string) bool {
 	switch cause {
-	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling:
+	case causeNeed, causeParent, causeUnassignedDrafts, causeSpend, causeCeiling, causeDesignReview:
 		return true
 	default:
 		return false

@@ -18,11 +18,17 @@ func TestDeclarationsCoverInstructions(t *testing.T) {
 			t.Errorf("empty or duplicate role name %q", declaration.Name)
 		}
 		names[declaration.Name] = true
-		file := declaration.Instructions + ".md"
-		if _, err := rolefiles.Files.ReadFile(file); err != nil {
-			t.Errorf("role %s: %v", declaration.Name, err)
+		files := []string{declaration.Instructions + ".md"}
+		if declaration.Name == RoleDesignReviewer {
+			// The design criteria replace part of the reviewer template.
+			files = append(files, declaration.Name+".md")
 		}
-		instructions[file] = true
+		for _, file := range files {
+			if _, err := rolefiles.Files.ReadFile(file); err != nil {
+				t.Errorf("role %s: %v", declaration.Name, err)
+			}
+			instructions[file] = true
+		}
 		if declaration.Template != "" {
 			template, err := roletemplates.Load(declaration.Template)
 			if err != nil {

@@ -83,6 +83,10 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Summary = "the attempts are spent"
 		st.Why = "The limit is reached and triage may not grant more."
 		st.Do = "Read the evidence and the pull request, then fix the cause or say in a comment here what to do differently."
+	case causeDesignReview:
+		st.Summary = "design review did not converge"
+		st.Why = "The designer has outstanding review findings and has reached the attempt or review-round limit."
+		st.Do = "Read the pull request's review and the drafts on this issue. Give the designer direction on the unresolved findings before releasing the issue."
 	case causeCeiling:
 		st.Summary = "the issue ceiling needs resolution"
 		st.Why = "Kindling cannot grant another ordinary attempt at this scope."

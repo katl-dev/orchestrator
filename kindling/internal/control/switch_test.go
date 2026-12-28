@@ -1096,12 +1096,13 @@ func TestSwitchResumesEmbeddedDesignFixer(t *testing.T) {
 	}
 }
 
-// A green head can merge inline without launching its suspended CI fixer.
+// An approved green head can merge inline without launching its suspended CI fixer.
 func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 	f, _ := designFixture(t, true)
 	f.replanStep(actImplement)
-	requireNext(t, f, actMerge)
 	head := f.state().PR.Head.SHA
+	f.seedReview(Review{Head: head, Verdict: outcomeApprove, Profile: "one/b/low"})
+	requireNext(t, f, actMerge)
 	f.seed(func(d *issueDocument) {
 		d.Suspended = &suspendedJob{Kind: "fix", Expected: head, Attempts: []suspendedAttempt{{
 			Attempt: attemptRow(config.RoleFixer, withStarted(time.Now()), withCost(5)),

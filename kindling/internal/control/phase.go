@@ -440,7 +440,7 @@ func deriveNext(o observed, limits config.Limits) action {
 	// how kindling validates a result or GitHub's push refusal. A maintainer
 	// need already names the action.
 	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeRefused &&
-		act.statement.Cause != causeDelivery && act.statement.Cause != causeNeed:
+		act.statement.Cause != causeDelivery && act.statement.Cause != causeNeed && act.statement.Cause != causeDesignReview:
 		return action{kind: actTriage, reason: act.reason, final: !triageable(o, limits)}
 	case merging && len(o.own) > 0 && o.maintainerApproved:
 		// A trusted login approved this change: merge it as any other.
@@ -752,7 +752,7 @@ func step(o observed, limits config.Limits) action {
 
 	head := o.pr.Head.SHA
 	reviewed := o.review != nil && o.review.Head == head && !o.rereview
-	rejected := !o.design() && reviewed && o.review.Verdict != outcomeApprove
+	rejected := reviewed && o.review.Verdict != outcomeApprove
 	missing := o.missingPrerequisite()
 	failedRepair := o.ci == ciFailure && !o.design() && o.ledger.failedRebaseRepair(head) != nil
 	switch {
@@ -780,7 +780,13 @@ func step(o observed, limits config.Limits) action {
 	case o.mergeQueue.Queued:
 		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	case o.asked:
-		return implement(o, limits, &fixInput{head: head, asked: true, requested: o.requested}, "the maintainer asked for changes")
+		reason := "the maintainer asked for changes"
+		fix := &fixInput{head: head, asked: true, requested: o.requested}
+		if o.design() && rejected {
+			fix.review = o.review
+			return fixReview(o, limits, fix, reason)
+		}
+		return implement(o, limits, fix, reason)
 	// A cheap check that the rebase kept the change replaces a full review.
 	case !reviewed && o.carriesRebasedReview(head):
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
@@ -793,10 +799,10 @@ func step(o observed, limits config.Limits) action {
 	switch {
 	case !o.design() && !reviewed && o.risk.unjudged:
 		return action{kind: actJudgeRisk, reason: "judge the risk of " + shortSHA(head)}
-	case !o.design() && !reviewed:
+	case !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}
 	case rejected:
-		return fixReview(o, limits, head)
+		return fixReview(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
 	case o.ci != ciSuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
 		// registered the head's runs.
@@ -813,13 +819,10 @@ func step(o observed, limits config.Limits) action {
 			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.pr.Number, o.laneAhead)}
 		}
 		return rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
-	case !o.design() && reviewed && o.review.Nits.Status == nitPending:
+	case reviewed && o.review.Nits.Status == nitPending:
 		return action{kind: actNits, reason: "approved with unsettled nits"}
 	}
 	reason := "approved, green"
-	if o.design() {
-		reason = "design change, green"
-	}
 	switch {
 	case o.queueConfigured && !o.mergeQueue.On:
 		return action{kind: actWait, reason: fmt.Sprintf("merge.queue is on, but %s has no merge queue: turn it on in the branch rules for %s; kindling merges nothing until then", o.defaultBranch, o.defaultBranch)}
@@ -913,20 +916,23 @@ func plan(o observed, limits config.Limits) action {
 }
 
 // fixReview sends the findings to the author on the reviewed head. Triage takes
-// over when the rejection count reaches the round limit or the latest rejection
-// asks for a design. After the first rejection, a round counts only after the
-// author has delivered a head or answered the findings on an unchanged head.
-func fixReview(o observed, limits config.Limits, head string) action {
+// over for an ordinary change when the round limit is reached or the latest
+// rejection asks for a design. The designer can settle an open decision within
+// the same round limit and goes directly to Action needed on exhaustion.
+func fixReview(o observed, limits config.Limits, fix *fixInput, reason string) action {
 	count, latest := o.ledger.rejections(o.planScope(), o.authorRole())
 	switch {
-	case latest == outcomeDesign:
+	case latest == outcomeDesign && !o.design():
 		reason := "the reviews did not converge: the latest asks for a design"
 		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	case count >= limits.ReviewRounds:
 		reason := fmt.Sprintf("the reviews did not converge: %d asked for changes", count)
+		if o.design() {
+			return escalation(causeDesignReview, reason, reason)
+		}
 		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	}
-	return implement(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
+	return implement(o, limits, fix, reason)
 }
 
 // rebase first leaves a conflict to the resolver, which costs no author
@@ -939,7 +945,7 @@ func rebase(o observed, limits config.Limits, reason string) action {
 	reason += "; the resolver could not resolve it"
 	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) && !o.replacesRole(o.authorRole()) {
 		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
-		return planFirst(o, limits, escalation(causeBudget, reason, reason))
+		return authorExhausted(o, limits, reason)
 	}
 	return action{kind: actRebase, reason: reason, escalated: true}
 }
@@ -958,9 +964,16 @@ func implement(o observed, limits config.Limits, fix *fixInput, reason string) a
 		if last := lastAuthorIn(o.ledger.sinceRelease(), o.authorRole()); last != nil {
 			reason += "; the last ended " + last.Outcome
 		}
-		return planFirst(o, limits, escalation(causeBudget, reason, reason))
+		return authorExhausted(o, limits, reason)
 	}
 	return action{kind: actImplement, reason: reason, fix: fix}
+}
+
+func authorExhausted(o observed, limits config.Limits, reason string) action {
+	if o.design() && o.pr != nil && o.rejectionOn(o.pr.Head.SHA) != nil {
+		return escalation(causeDesignReview, reason, reason)
+	}
+	return planFirst(o, limits, escalation(causeBudget, reason, reason))
 }
 
 // chooseAuthor picks the profile for the next attempt of the authoring role and
@@ -1022,25 +1035,32 @@ func escalate(l Ledger, role string, profiles []string, misses int) string {
 }
 
 func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
+	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked, requested: o.requested, review: o.rejectionOn(head)}
 	if o.design() {
+		if fix.review != nil {
+			return fixReview(o, limits, fix, reason)
+		}
 		if !group {
 			reason = "CI failed on design head " + shortSHA(head)
 		}
 		return fixChecks(o, limits, head, jobs, group, reason)
 	}
-	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked, requested: o.requested}
 	if !group {
 		fix.repair = o.ledger.failedRebaseRepair(head)
-	}
-	if !o.rereview && o.review != nil && o.review.Verdict != outcomeApprove &&
-		(o.review.Head == head || o.ledger.rewriteOf(head, o.review.Head)) {
-		fix.review = o.review
 	}
 	return implement(o, limits, fix, reason)
 }
 
-// fixChecks sends a design head that fails CI to the fixer, never back to the
-// designer. A failure the fixer already left unfixed on this head, or too many
+func (o observed) rejectionOn(head string) *Review {
+	if !o.rereview && o.review != nil && o.review.Verdict != outcomeApprove &&
+		(o.review.Head == head || o.ledger.rewriteOf(head, o.review.Head)) {
+		return o.review
+	}
+	return nil
+}
+
+// fixChecks sends a design head that fails CI without outstanding findings to
+// the fixer. A failure the fixer already left unfixed on this head, or too many
 // fixer attempts, goes to the maintainer.
 func fixChecks(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
 	if n := o.ledger.currentAttempts(config.RoleFixer); (n >= limits.Attempts || o.ledger.fixerFailed(head)) && !o.replacesRole(config.RoleFixer) {

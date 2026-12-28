@@ -866,7 +866,7 @@ func TestDeriveRecheck(t *testing.T) {
 		want actionKind
 	}{
 		{"a resolved rebase of the reviewed head is rechecked", at("h2", wrote, resolved), actRecheck},
-		{"a design change with a rebased review merges without recheck", design, actMerge},
+		{"a resolved rebase of a design is rechecked", design, actRecheck},
 		{"a fix on top of a resolved rebase is rechecked", at("h3", wrote, resolved, fixed), actRecheck},
 		{"a head the rechecker found stale is reviewed", at("h2", wrote, resolved, recheck(outcomeStale, "h2")), actReview},
 		{"a head whose recheck failed to run is reviewed", at("h2", wrote, resolved, failedRow(config.RoleRechecker, "", withHead("h2"))), actReview},

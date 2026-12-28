@@ -36,9 +36,6 @@ func (o observed) owned() bool {
 // has just been rebased keeps its place in the lane. A head under diagnosed
 // recovery counts only once its full review approves it.
 func (o observed) approved() bool {
-	if o.design() {
-		return true
-	}
 	if o.review == nil || o.review.Verdict != outcomeApprove {
 		return false
 	}
@@ -49,9 +46,8 @@ func (o observed) approved() bool {
 // carriesRebasedReview reports whether a head rebases the reviewed one and
 // carries that review while its recheck is owed, provided no recheck was
 // refused. Diagnosed recovery owes a full review and never carries one.
-// A design change is never reviewed.
 func (o observed) carriesRebasedReview(head string) bool {
-	return !o.design() && !o.rereview && o.review != nil && o.review.Head != head &&
+	return !o.rereview && o.review != nil && o.review.Head != head &&
 		o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope())
 }
 

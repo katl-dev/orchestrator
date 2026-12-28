@@ -41,6 +41,9 @@ func (o observed) returnable() bool {
 }
 
 func (o observed) reviewRole() string {
+	if o.design() {
+		return config.RoleDesignReviewer
+	}
 	if o.risk.risky() {
 		return config.RoleRiskyReviewer
 	}

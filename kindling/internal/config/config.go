@@ -340,6 +340,18 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 				return nil, fmt.Errorf("role %s: %w", name, err)
 			}
 		}
+		if name == RoleDesignReviewer {
+			const heading = "\n## Titles and criteria\n"
+			_, shared, ok := strings.Cut(t.Body, heading)
+			if !ok {
+				return nil, fmt.Errorf("role %s: reviewer template lacks ## Titles and criteria", name)
+			}
+			criteria, err := rolefiles.Files.ReadFile(name + ".md")
+			if err != nil {
+				return nil, fmt.Errorf("role %s: %w", name, err)
+			}
+			t.Body = strings.TrimRight(string(criteria), "\n") + "\n" + heading + shared
+		}
 		c.Templates[name] = t
 		c.Instructions[name] = t.CommonBody + "\n\n" + t.Body + "\n\n" + c.Instructions[name]
 		if name == RoleImplementer {

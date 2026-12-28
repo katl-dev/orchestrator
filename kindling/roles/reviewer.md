@@ -21,8 +21,11 @@ Use the repair turn to return the whole result, including the finding.
 
 ## Follow-ups
 
-Kindling uses each finding's title and observable done_when to render a draft
-if the verified finding becomes a follow-up. It checks each prospective draft
+For design reviews, follow-up findings stay in the review comment. Kindling
+files the designer's own drafts when the design merges.
+
+For reviews that produce drafts, Kindling uses the verified finding's title
+and observable `done_when` to render a follow-up. It checks each prospective draft
 at the end of the turn and returns filing problems for repair. Include
 `kindling/` in the title or description when the follow-up touches that path
 so Kindling sets its `Priority` field to `p1`.

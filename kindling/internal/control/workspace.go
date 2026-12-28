@@ -203,7 +203,17 @@ func (w *workspace) commit(ctx context.Context, dir, message string) (string, er
 	if _, err := w.git(ctx, dir, nil, "diff", "--cached", "--quiet"); err == nil {
 		return "", nil
 	}
-	if _, err := w.git(ctx, dir, []byte(message), "commit", "-q", "-F", "-"); err != nil {
+	return w.commitStaged(ctx, dir, message)
+}
+
+// commitEmpty gives a draft-only answer a new head after commit has confirmed
+// the worktree is unchanged. Delivery detects repeats by the exact pushed head.
+func (w *workspace) commitEmpty(ctx context.Context, dir, message string) (string, error) {
+	return w.commitStaged(ctx, dir, message, "--allow-empty")
+}
+
+func (w *workspace) commitStaged(ctx context.Context, dir, message string, flags ...string) (string, error) {
+	if _, err := w.git(ctx, dir, []byte(message), append([]string{"commit", "-q", "-F", "-"}, flags...)...); err != nil {
 		return "", err
 	}
 	return w.head(ctx, dir)

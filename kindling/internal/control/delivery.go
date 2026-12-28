@@ -372,10 +372,15 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		return record(err)
 	}
 	unpublished, err = s.ws.commit(ctx, d.work, msg)
-	head := unpublished
+	drafts := res.result.Drafts
+	if err == nil && unpublished == "" && o.design() && o.pr != nil &&
+		renderDrafts(rec.Role, attemptDrafts{Drafts: drafts}) != renderDrafts(rec.Role, attemptDrafts{Drafts: o.authorDrafts()}) {
+		unpublished, err = s.ws.commitEmpty(ctx, d.work, msg)
+	}
 	if err != nil {
 		return record(err)
 	}
+	head := unpublished
 	kept := o.applyingPlan() && o.pr != nil
 	if head == "" {
 		if !kept || res.result.Status != "done" {
@@ -394,7 +399,6 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		rec.Decisions = res.result.Decisions
 		rec.Consolidated = res.result.Consolidated
 	}
-	drafts := res.result.Drafts
 	if o.spike() {
 		rec.Answer, rec.Followups = investigation.Answer, investigation.Followups
 		rec.Dependants, rec.Report = d.dependants, reportPath

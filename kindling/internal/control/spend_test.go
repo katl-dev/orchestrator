@@ -416,18 +416,17 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !o.design() || o.reviewRole() != config.RoleReviewer || o.spend.outcome != issues.AtCeiling ||
+	if !o.design() || o.reviewRole() != config.RoleDesignReviewer || o.spend.outcome != issues.AtCeiling ||
 		o.spend.cap != 40 || o.spend.ceiling != 10 || !o.spend.risky {
 		t.Fatalf("design role = %s, risk = %+v, spend = %+v", o.reviewRole(), o.risk, o.spend)
 	}
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || ceiling.Dollars != 10 || !ceiling.Risky {
 		t.Fatalf("design ceiling = %+v", ceiling)
 	}
-	if act := derive(o, f.s.config().Limits); act.kind != actMerge {
-		t.Fatalf("green design action = %+v, want merge", act)
+	if act := deriveNext(o, f.s.config().Limits); act.kind != actReview {
+		t.Fatalf("green design action before the spend gate = %+v, want review", act)
 	}
-	// Designs normally skip review. Exercise the review job explicitly to
-	// check its brief and the spend class used by actual attempt admission.
+	// Exercise the review job directly to inspect its spend class at admission.
 	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context) error {
 		return f.s.reviewJob(ctx, o, "two/c/low", "two/c/low")
 	}); err != nil {
@@ -436,7 +435,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	f.s.jobs.Wait()
 	d := f.document()
 	if len(h.specs) != 1 || strings.Contains(h.specs[0].Brief, "## Risk") ||
-		len(d.Ledger.Attempts) != 2 || d.Ledger.Attempts[1].Role != config.RoleReviewer || d.recordedSpend() != 24 {
+		len(d.Ledger.Attempts) != 2 || d.Ledger.Attempts[1].Role != config.RoleDesignReviewer || d.recordedSpend() != 24 {
 		t.Fatalf("design review launches = %d, ledger = %+v", len(h.specs), d.Ledger)
 	}
 }

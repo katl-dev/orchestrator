@@ -463,13 +463,17 @@ func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool
 	}
 	var b strings.Builder
 	b.WriteString(text)
+	purpose := "implements this issue"
+	if o.design() {
+		purpose = "answers this design issue"
+	}
 	fmt.Fprintf(&b, `
 # Task
 
-Review pull request #%d, which implements this issue. /work holds its head
+Review pull request #%d, which %s. /work holds its head
 (%s), read-only, and it has passed the repository's checks. The change against
 the default branch is in /launch/diff.patch.
-`, o.pr.Number, o.pr.Head.SHA)
+`, o.pr.Number, purpose, o.pr.Head.SHA)
 	s.writeRisk(&b, o)
 	writePlan(&b, o.plan)
 	if err := s.writeReviewSource(ctx, &b, o, reviewDraftsNote); err != nil {
@@ -565,6 +569,12 @@ func (s *Kindling) writeReviewSource(ctx context.Context, b *strings.Builder, o 
 			}
 			b.WriteByte('\n')
 		}
+	} else if o.design() {
+		drafts := o.authorDrafts()
+		if len(drafts) == 0 {
+			b.WriteString("\n## Drafts in force\n\nThe designer has no drafts in force. Consider whether the design requires any.\n")
+		}
+		writeDrafts(b, drafts, "These are the designer's drafts. They are part of the design under review.")
 	} else {
 		writeDrafts(b, o.headFollowUps, draftsNote)
 	}

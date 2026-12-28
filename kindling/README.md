@@ -297,9 +297,9 @@ way and preserves the ceiling through later marks or cleared marks.
 `limits.spend_cap` defaults to $20 and $40, selected by the issue's risk label
 before a pull request and the current head's risk marks thereafter. The label
 `risk.label` marks an allowance as risky and selects the risky spend cap for
-every issue, including designs and spikes. Design changes still skip review,
-and other marked heads use the risky-change reviewer. The lower crossing is
-available for scope resolution. When the next step needs a model, Kindling
+every issue, including designs and spikes. Design changes always use the
+design reviewer. Other marked heads use the risky-change reviewer. The lower
+crossing is available for scope resolution. When the next step needs a model, Kindling
 first uses the issue's diagnosis allowance. A scope diagnosis grants one
 restricted triage. It may split off an independently testable outcome while
 ordinary filing allowance remains, seek independently assessed closure, or
@@ -363,17 +363,19 @@ stalls. The report uses GitHub reads only.
 The designer writes a design in place of the implementer: its
 attempts are limited by `limits.attempts`, escalated and resumed like the
 implementer's, and the ledger records them as `designer` (older ledgers that
-recorded them as `implementer` still count). A design change is not reviewed,
-and a review already on its pull request is ignored: once it is green and up to
-date, kindling merges it, unless it changes kindling's own paths, which also need
-your approval ([Changes to kindling](#changes-to-kindling)). A failed check
-or CI run goes to the fixer, once, and never back to the designer; a fix that
-does not pass ends the attempt, or makes the issue Action needed. A role's
+recorded them as `implementer` still count). The design reviewer checks the
+design against the issue and the repository's guidance and checks that the
+drafts cover the work and any undecided points. Kindling needs that approval
+before it can merge a green design. Changes to kindling's own paths also need
+your approval ([Changes to kindling](#changes-to-kindling)). A local check
+failure goes to the fixer. CI failures without outstanding review findings go
+to the fixer too. The designer answers review findings and gets any failing CI
+jobs in the same brief. A role's
 `paths` in the configuration are git globs its change may touch, and the
 designer's example limits it to documentation. Kindling checks the worktree
 before the checks run, and a change outside them fails the round with a report
 naming the paths, which goes back to the designer.
-`TestAcceptDesignIssueInOnePass` in `internal/control/accept_design_test.go`
+`TestAcceptReviewedDesignIssue` in `internal/control/accept_design_test.go`
 shows this with the fake harness.
 Like the triage brief, the designer's brief lists blockers, dependants,
 references, backlinks, and linked pull requests with their current states.
@@ -384,6 +386,12 @@ tasks depending on it. Kindling checks that the drafts can be filed and fit in
 their comment, so the designer can correct a refusal within its turn. Before
 pushing a checked change, Kindling stores the attempt, its head and writer, and
 its drafts. It posts the drafts on the design issue once the push is confirmed.
+If an answer changes only the drafts, Kindling pushes a commit with the same
+tree so the revised drafts get CI and review on their own head. An existing
+maintainer approval remains in force while the diff stays identical.
+A finding that carries an earlier blocker still blocks. A new finding on a
+draft whose cited design line did not change stays visible as a follow-up
+when the diff since the earlier review is available.
 If the push response is lost, a later pass checks the branch and pull request
 for that exact head to settle the attempt.
 
@@ -473,13 +481,15 @@ raises it again. A `leave` decision stays in the published review.
 | No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. Authoring attempts have the network and web tools by decision. The implementer compiles and runs focused tests during its turn so it hands over a change it has seen work. Kindling formats and runs the full checks offline. A checked `met` result closes the issue with its evidence when there is no open pull request |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. Kindling pushes a clean rebase that passes and carries its review forward. The ledger row records the profile that wrote the source head at zero cost, so the new head is judged against that profile's model family. A source head that no attempt wrote leaves the profile empty. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model of another family than whichever of them wrote the head when one can run (chosen and kept as the reviewer is), compares the change as reviewed with the change now and carries the review over if the rebase kept the change, and is not asked at all when the interdiff is empty, which is recorded as the same answer with a summary that no model was asked; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
-| CI failing on the head | If the head is a nit edit, restore the approved head and list the dropped nits and failed jobs in the review comment. For other heads, if the head is behind the default branch, rebase it as above so CI reruns on the current default branch. If CI fails on an up-to-date head, the implementer fixes it with the failing job's log in the brief. On a design issue the fixer gets one attempt, and a failure it leaves goes to Action needed |
+| CI failing on the head | If the head is a nit edit, restore the approved head and list the dropped nits and failed jobs in the review comment. A head behind the default branch is rebased first when no review rejection or pending recovery takes precedence. The implementer gets the failed jobs and any outstanding review findings in its brief. A design's failed jobs go to the fixer when there are no outstanding findings. Otherwise the designer gets the findings and failed jobs together. A fixer that leaves CI failing sends the issue to triage |
 | CI running | Wait |
 | A checked implementation head clears the architecture size check and adds code matching the scout threshold | The scout reports similar sites. When it finds candidates, an independent architecture reviewer judges them before correctness review. If architectural results are still refused after retries, Kindling records why that review did not complete and starts correctness review. Harness failures still follow the normal escalation path. |
 | Head not reviewed and its change not judged, on an issue that is neither a design issue nor a spike, where `[roles.risk-judge]` is configured and neither `risk.paths` nor `risk.label` marks it | The [risk judge](#risk) decides which reviewer the change gets |
 | Head not reviewed, on an issue other than a design issue | A head is risky if its diff touches `risk.paths`, the issue or PR carries `risk.label`, or the [risk judge](#risk) marks the change. A risky head gets the risky-change reviewer in place of the ordinary reviewer. It requires a risky-change review even if an ordinary review already approved it. Both roles share `limits.review_rounds` for the plan. Keep the PR's previous profile for the selected role while its model family differs from the head writer's family. Otherwise use the first profile for that role whose family differs. When no profile of another family is configured, keep the previous profile if it is still configured or use the first profile. The review comment says when the reviewer comes from the writer's family. A head no attempt wrote gets the first profile. When the writer's model alias is no longer configured, the first profile reviews and the comment says the family is unknown. The reviewer reads the change and reports facts. When the reviewer reports findings, the checker verifies them on the same head using a profile chosen by the same independence rule. Both have web tools disabled. A refused result gets one repair turn in the same session. If the checker fails, the next pass repeats both attempts. Kindling derives the verdict from verified facts and lists refuted findings with their reasons. A later round gets the numbered earlier findings and the diff since that review. When the diff is available, a new finding that would block must carry an earlier finding or cite a line the head added. Kindling records any other as a follow-up. The finder carries each earlier follow-up that still applies. Kindling groups related follow-ups and drops duplicates covered by another draft. The review comment warns before merge when the author, correctness and architectural drafts together exceed the general filing batch limit. Kindling applies that limit when it files the merged head's batch |
-| Review asks for changes | Implement a fix, with the findings in the brief |
-| Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
+| A design head needs review | Use `[roles.design-reviewer]` and the same independence, checker, later-round and recheck rules as for other reviews. Judge whether the design answers its issue, follows the repository's guidance and has drafts for its work and open decisions. The review comment shows follow-ups. Filing follows the designer's drafts |
+| Review asks for changes | The author fixes the findings in the brief. A design review that returns `design` asks the designer to settle the decision |
+| A rejected design reaches `limits.review_rounds` or the designer spends `limits.attempts` with outstanding findings | Action needed. Read the review and drafts, give the designer direction and release the issue when it can continue |
+| Reviews of another change have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
 | Approved and green, but the default branch has moved since | With `merge.queue` on, proceed as for an up-to-date pull request. With it off, only the [head of the merge lane](#which-pull-request-rebases) rebases so CI can check exactly what would merge. The other pull requests wait and name the one ahead of them. If the merge check fails, the implementer gets the failing jobs and is told the failure may come from work merged since. The fix is reviewed again |
 | Approved and green with unsettled nits, after any required rebase | The implementer makes the cosmetic findings in one attempt on its first profile and uses no author allowance. Kindling folds the edits into the last commit, keeps its message, runs the checks and verifies that the edit touches only files the PR already changes. The approval carries to the new head without further review, and required CI must pass. If the edit is dropped, the review comment lists the nits and the reason, and the approved head can merge. Nits produce no issues |
 | Approved, green and up to date, changing none of kindling's own paths | With `merge.queue` on, [add it to GitHub's queue](#merging-through-githubs-merge-queue), guarded by its head commit. With it off, squash-merge it with the same head guard. The direct squash takes the head commit's message, with `(#PR)` on the subject and a `Kindling-Refs: #N` trailer. Kindling closes the issue after filing |
@@ -686,7 +696,7 @@ The merge lane governs rebases of green pull requests while `merge.queue` is off
 
 A rejected pull request normally goes back to its author on the reviewed head. When a recorded prerequisite has closed after merging through its kindling branch into the default branch and the reviewed head lacks that merge, kindling rebases first, carries or rechecks the findings, and names the prerequisite in the author's brief, except that rejected spike pull requests keep the ordinary ordering. Kindling retains recorded prerequisites when the maintainer releases an Action needed hold. A diagnosis that grants a fresh review gets that review on the rebased head, including during ceiling recovery.
 
-After a merge every other pull request is behind the default branch, and each rebase runs the check and CI again; whichever finishes first merges and invalidates the rest. So only one pull request rebases for being behind at a time. The merge lane is the open pull requests that kindling would merge itself (not one that changes kindling and awaits your approval, which `self.maintainer_merges` requires, and not one whose issue is held by `kindling/action-needed`), that hold an approving review of their head or are design changes, that do not conflict, and whose CI has not failed, pending included. A head that a rebase made from an approved one keeps its place while it awaits its recheck. The lane's head is an up-to-date pull request before one that is behind, then a p0 issue's, then the oldest pull request by number. A pull request that has been rebased and awaits CI is therefore not overtaken by one that still has to rebase, and no pull request is overtaken by one opened after it, a p0 aside: it waits only for those already ahead of it. Priority otherwise decides who takes a slot, not who merges first. Kindling derives the head from each pull request's state at its last reconcile and stores no head. After a start it rebases none for being behind until it has seen every issue once, so the order does not depend on which pull request it reads first. A pull request that drops out of the lane, by a failed CI, a rejected review or a conflict, stops being the head, so it never holds the others back. A pull request outside the lane is rebased as before, and a conflict is rebased whatever the lane holds. After kindling merges a pull request it reconsiders the other issues with open pull requests at once instead of at the next `poll_interval`.
+After a merge every other pull request is behind the default branch, and each rebase runs the check and CI again; whichever finishes first merges and invalidates the rest. So only one pull request rebases for being behind at a time. The merge lane is the open pull requests that kindling would merge itself (not one that changes kindling and awaits your approval, which `self.maintainer_merges` requires, and not one whose issue is held by `kindling/action-needed`), that hold an approving review of their head, that do not conflict, and whose CI has not failed, pending included. A head that a rebase made from an approved one keeps its place while it awaits its recheck. The lane's head is an up-to-date pull request before one that is behind, then a p0 issue's, then the oldest pull request by number. A pull request that has been rebased and awaits CI is therefore not overtaken by one that still has to rebase, and no pull request is overtaken by one opened after it, a p0 aside: it waits only for those already ahead of it. Priority otherwise decides who takes a slot, not who merges first. Kindling derives the head from each pull request's state at its last reconcile and stores no head. After a start it rebases none for being behind until it has seen every issue once, so the order does not depend on which pull request it reads first. A pull request that drops out of the lane, by a failed CI, a rejected review or a conflict, stops being the head, so it never holds the others back. A pull request outside the lane is rebased as before, and a conflict is rebased whatever the lane holds. After kindling merges a pull request it reconsiders the other issues with open pull requests at once instead of at the next `poll_interval`.
 
 `limits.open_prs` caps the open pull requests that kindling would merge itself: at the cap, kindling starts no first implementation for an issue without a pull request, and the issue waits with a reason stating the cap and the count. Planning, triage, work on an issue that has a pull request and a p0 issue are not held. Pull requests waiting on the maintainer or on a linked prerequisite are outside the cap and the merge lane. Zero, the default, is no cap.
 
@@ -705,7 +715,7 @@ resync or after a direct merge. The rebase lane and approval rules still apply.
 
 ### Merging through GitHub's merge queue
 
-Set `merge.queue = true` to send approved or design pull requests with green
+Set `merge.queue = true` to send approved pull requests with green
 head CI to GitHub's merge queue. Kindling adds ready pull requests in reconcile
 order and reports when they are in the queue. A green pull request that is
 behind keeps its head and its review. A conflict still goes through the usual
@@ -717,8 +727,9 @@ kindling compares the tested group commit with the default branch. If the
 group is behind, kindling adds the pull request again when it qualifies, at
 most once per default-branch head. If the group is up to date or the run lacks
 a group commit SHA, kindling sends the failing jobs to the implementer, or to
-the fixer for a design issue. After other removals, kindling adds the pull
-request again when it qualifies.
+the fixer for a design issue without outstanding findings. A designer with
+outstanding findings gets both the failed jobs and the findings. After other
+removals, kindling adds the pull request again when it qualifies.
 
 `self.maintainer_merges` and `kindling/action-needed` also apply to queueing.
 To stop an already queued pull request, remove it in GitHub and label its issue
@@ -753,6 +764,10 @@ the harness the schema derived from each role's template. Instructions begin
 with the shared text from `roles/common.md` and the template's text, followed
 by the supplement under `kindling/roles/`, or the file that
 `roles.<role>.instructions` names.
+
+The `design-reviewer` uses the reviewer's result schema and shared later-round
+instructions. Kindling gives it the design criteria in
+`kindling/roles/design-reviewer.md` in place of the code criteria.
 
 Kindling checks each result with the template's validator and translates it
 into its stored result types. For the implementer, the fields map as follows.
@@ -1138,9 +1153,11 @@ statement. The label goes on only in that last case, so nothing has to remove it
 
 An issue gets one diagnosis between your releases, so a second stop comes to
 you, as does a diagnosis that fails or that kindling cannot carry out. An issue
-at the end of a chain of triage or diagnosis filings gets none. Nor do an
-attempt's `maintainer` need, drafts with no recorded author and a closure under way. When the fix
-changes kindling, the issue waits for a build that contains it once it
+at the end of a chain of triage or diagnosis filings gets none. A design review
+that exhausts its attempts or rounds goes directly to Action needed. An
+attempt's `maintainer` need, drafts with no recorded author and a closure under
+way also skip diagnosis. When the fix changes kindling, the issue waits for a
+build that contains it once it
 merges. When ceiling recovery is due, Kindling first rebases a kept pull
 request if the ordinary rebase rule calls for it. It uses the recorded rebase
 to continue recovery on the new head. If a build switch interrupts a replacement,
@@ -1269,8 +1286,7 @@ not close:
   Codex the whole `CODEX_HOME` is mounted, including its global `AGENTS.md`.
   Checks run with no network.
 - Web content can steer an author's output. Offline checks and review by roles
-  without web tools bound the effects of a steered code change. Design changes
-  go through the checks and can merge without review.
+  without web tools bound the effects of a steered change.
 - Spike grooming resolves duplicate drafts by mechanical match. An earlier
   filing that closed stands for its follow-up and adds no link. Releasing a
   grooming refusal starts another investigation. A filed spike joins the

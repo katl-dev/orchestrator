@@ -223,6 +223,9 @@ profiles = ["claude/opus/medium", "codex/astra/medium"]
 # family, the review marks the same-family judgment.
 profiles = ["claude/fable/medium", "codex/astra/high"]
 
+[roles.design-reviewer]
+profiles = ["claude/opus/medium", "codex/astra/medium"]
+
 [roles.planner]
 web = true
 # Plans an issue before the implementer's first attempt: one step above it, so

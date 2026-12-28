@@ -73,7 +73,10 @@ the choice the maintainer must make.
    or builds, which kindling runs.
 3. Return a `maintainer` need when the choice changes a stated requirement or contradicts the north star. Include the decision and options.
 
-When the brief includes review findings or a plan, address them.
+When the brief includes review findings, address them in the design text or
+the drafts. A drafts-only answer is valid. Return a `maintainer` need when
+addressing a finding requires changing a stated requirement. When the brief
+includes a plan, follow it.
 
 ## Proportion
 

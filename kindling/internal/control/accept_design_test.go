@@ -13,28 +13,10 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
-// TestAcceptDesignIssueInOnePass accepts #171 through its last kept step, 12a
-// (#195), whose Done-when is:
-//
-// “Kindling records every attempt under the role that ran it, as the steps
-// state; `kindling/README.md` describes it.”
-//
-// With the fake harness, one pass through kindling's loop records the
-// designer's attempt as `designer`, names the linked work in its brief, sends a
-// failed check and a CI failure to the fixer, merges the green head without a
-// review, and fails a round whose change is outside the designer's paths,
-// reporting them to the designer.
-func TestAcceptDesignIssueInOnePass(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		// review is the review the green head already holds, if any.
-		review *Review
-	}{
-		{name: "merges green without review"},
-		{name: "merges green despite a rejecting review", review: &Review{Verdict: outcomeChanges, Profile: "codex/sol/medium"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) { designMergesGreen(t, tc.review) })
-	}
+// The fake harness checks the designer's linked work and path limits, and
+// rejects bypassing design review or choosing the writer's model family.
+func TestAcceptReviewedDesignIssue(t *testing.T) {
+	t.Run("merges after independent design review", designMergesGreen)
 
 	// A fixer that leaves the link broken ends the attempt: the designer is not
 	// given the failed check again, and nothing is pushed.
@@ -192,8 +174,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 	cfg := f.s.config()
 	cfg.Slots = 1
 	cfg.Instructions = map[string]string{
-		config.RoleDesigner: designerText, config.RoleFixer: fixerText, config.RoleReviewer: reviewerText,
-		config.RoleRiskyReviewer: reviewerText, config.RoleChecker: reviewerText, config.RoleRechecker: reviewerText,
+		config.RoleDesigner: designerText, config.RoleFixer: fixerText, config.RoleDesignReviewer: reviewerText,
 	}
 	cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	// The check finds the link that the designer's file breaks until the fixer
@@ -215,10 +196,10 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 
 // designMergesGreen runs a design issue to its merge: a local check that finds
 // a broken link goes to the fixer without another designer turn, a CI failure
-// goes to the fixer on its head, and a green head merges without a reviewer,
-// whether or not a review is already on it.
-func designMergesGreen(t *testing.T, review *Review) {
+// goes to the fixer on its head, and a green head needs design review.
+func designMergesGreen(t *testing.T) {
 	f, launched := designFixture(t, true)
+	f.s.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(outcomeApprove), specs: launched}
 	head := func() string { return f.repo.run(f.repo.origin, "rev-parse", branchName(7)) }
 	step := func(want actionKind) {
 		t.Helper()
@@ -260,34 +241,41 @@ func designMergesGreen(t *testing.T, review *Review) {
 		"o/r#10 (issue, closed; outbound reference) Closed predecessor",
 	}, []string{"Withheld dependant"})
 
-	// A failed CI run goes to the fixer on that head, not to the designer, while
-	// CI is still failing.
-	failing := head()
+	// Even a green design with a risk mark uses the independent design reviewer.
+	f.s.config().Risk.Label = "risk"
+	f.edit(func(st *ghState) {
+		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
+	})
+	approved := head()
+	step(actReview)
+	reviewers := launches(*launched, reviewerText)
+	if len(reviewers) != 1 || reviewers[0].Profile.String() != "one/b/low" || reviewers[0].Web {
+		t.Fatalf("reviewer launches = %+v, want independent reviewer with web disabled", reviewers)
+	}
+	if last := f.lastAttempt(config.RoleDesignReviewer); last.Head != approved || last.Outcome != outcomeApprove {
+		t.Fatalf("design reviewer attempt = %+v, want approval of %s", last, approved)
+	}
+	briefHas(t, reviewers[0].Brief, []string{"The designer has no drafts in force"}, []string{"## Risk"})
+
+	// An approved design that fails CI goes to the fixer and then to recheck.
 	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
 	step(actFix)
 	last := f.lastAttempt(config.RoleFixer)
-	if len(launches(*launched, fixerText)) != 2 || len(launches(*launched, designerText)) != 1 || last.From != failing ||
-		last.Outcome != outcomeDone || last.Head == "" || last.Head == failing || head() != last.Head {
-		t.Fatalf("fixer launches %d, designer launches %d, fixer %+v on head %s; want one fixer attempt that pushed a new head",
-			len(launches(*launched, fixerText)), len(launches(*launched, designerText)), last, failing)
-	}
-
-	// Once green, the head merges without a reviewer, with or without the
-	// review the pull request already holds.
-	f.edit(func(st *ghState) { st.CIConclusion = "success" })
 	green := head()
-	if review != nil {
-		held := *review
-		held.Head = green
-		f.seedReview(held)
+	if len(launches(*launched, fixerText)) != 2 || len(launches(*launched, designerText)) != 1 || last.From != approved ||
+		last.Outcome != outcomeDone || last.Head != green || green == approved {
+		t.Fatalf("fixer launches %d, designer launches %d, fixer %+v on head %s; want one fixer attempt that pushed a new head",
+			len(launches(*launched, fixerText)), len(launches(*launched, designerText)), last, approved)
 	}
-	before := len(*launched)
+	f.edit(func(st *ghState) { st.CIConclusion = "success" })
+	f.s.harnesses["one"] = roleHarness{name: "one", result: `{"verdict":"holds","summary":"The link repair keeps the design."}`, specs: launched}
+	step(actRecheck)
+	if last := f.lastAttempt(config.RoleRechecker); last.Head != green || last.Outcome != outcomeHolds {
+		t.Fatalf("recheck attempt = %+v, want approval carried to %s", last, green)
+	}
 	step(actMerge)
 	if st := f.state(); !merged(st) || st.MergedSHA != green {
 		t.Errorf("design pull request was not merged at its head %s: merged sha %q, writes %q", green, st.MergedSHA, st.Writes)
-	}
-	if len(*launched) != before || len(launches(*launched, reviewerText)) != 0 || f.hasReviewerEntry() {
-		t.Errorf("the merge launched %d models, ledger %q; want none", len(*launched)-before, f.outcomes())
 	}
 
 	// Every launch is given the running tracker's endpoint and token, to look up
@@ -300,15 +288,4 @@ func designMergesGreen(t *testing.T, review *Review) {
 			t.Errorf("launch %d (%q) has MCP %+v, want the tracker at %s with its token", i+1, spec.Instructions, spec.MCP, f.s.tracker.URL())
 		}
 	}
-}
-
-// hasReviewerEntry reports whether the ledger holds an entry of a reviewing role.
-func (f *fixture) hasReviewerEntry() bool {
-	for _, a := range f.ledger() {
-		switch a.Role {
-		case config.RoleReviewer, config.RoleRiskyReviewer, config.RoleChecker, config.RoleRechecker:
-			return true
-		}
-	}
-	return false
 }

@@ -32,8 +32,9 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		return err
 	}
 	files := map[string]string{"diff.patch": diff}
+	fileFollowUps := !o.spike() && !o.design()
 	var archDrafts []draft
-	if !o.spike() {
+	if fileFollowUps {
 		archDrafts, err = s.architectureDraftsForHead(ctx, &o)
 		if err != nil {
 			return fmt.Errorf("preview architectural follow-ups: %w", err)
@@ -145,7 +146,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			if len(problems) > 0 {
 				return problems, nil
 			}
-			review = judgeReview(result, checks, o.review, added, !o.spike(), o.headFollowUps)
+			review = judgeReview(result, checks, o.review, added, fileFollowUps, o.headFollowUps)
 			for _, d := range followUpDrafts(review.Findings) {
 				if len(d.Body) > maxDraftBody {
 					problems = append(problems, fmt.Sprintf("%s: use separate group keys or null so the sites and Done-when fit in each draft", d.Key))
@@ -165,7 +166,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			return errors.Join(err, s.appendAttempt(ctx, n, rec), s.appendAttempt(ctx, n, checker))
 		}
 	} else {
-		review = judgeReview(result, nil, o.review, added, !o.spike(), o.headFollowUps)
+		review = judgeReview(result, nil, o.review, added, fileFollowUps, o.headFollowUps)
 	}
 
 	if review.Verdict == outcomeApprove && slices.ContainsFunc(review.Findings, func(f Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
@@ -179,7 +180,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			review.CheckerSameFamily, review.Author = true, author
 		}
 	}
-	if !o.spike() {
+	if fileFollowUps {
 		// Surface the combined filing limit before merge. It does not decide
 		// the verdict, and filing checks it again against the merged batch.
 		count := len(o.headFollowUps) + len(followUpDrafts(review.Findings)) + len(archDrafts)
