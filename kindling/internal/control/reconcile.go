@@ -85,8 +85,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		return nil
 	}
-	if doc.Push != nil {
-		head := doc.Ledger.Attempts[doc.Push.Attempt].Head
+	if head, pending := doc.pendingHead(); pending {
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
 		if err := s.settlePush(ctx, n, landed); err != nil {
 			return err

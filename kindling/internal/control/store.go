@@ -129,6 +129,16 @@ func (d issueDocument) latestPlan(identity ...time.Time) *Plan {
 	return nil
 }
 
+// pendingHead returns the commit the pending push sent to the branch. The
+// linked ledger row owns that head and can precede the last row of the push's
+// span or the ledger.
+func (d issueDocument) pendingHead() (head string, pending bool) {
+	if d.Push == nil {
+		return "", false
+	}
+	return d.Ledger.Attempts[d.Push.Attempt].Head, true
+}
+
 func (p pullRequestRecords) latestReview() *Review {
 	if len(p.Reviews) == 0 {
 		return nil
