@@ -174,10 +174,6 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 			return r.saveEndedAttempt(a, result)
 		}
 	}
-	if job == nil {
-		// Adoption validates the answer but cannot continue mechanical work.
-		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, ""))
-	}
 	var worker struct {
 		Status string
 		Commit struct{ Subject, Body string }
@@ -189,18 +185,28 @@ func (r *Runner) deliveryTurnEnded(ctx context.Context, a *attempt, result *apiv
 	if err := json.Unmarshal(result.Body, &worker); err != nil {
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
+	if worker.Status == "stopped" && worker.Need.Kind == "environment" {
+		if len(template.Files()) == 0 {
+			var valid bool
+			result, valid = r.screenResult(a, result)
+			if !valid {
+				return r.saveEndedAttempt(a, result)
+			}
+		}
+		if invalid := validateEnvironmentCommands(worker.Need.Commands); invalid != nil {
+			return r.repairOrFailDelivery(a, result, session, usage, invalid)
+		}
+	}
+	if job == nil {
+		// Adoption validates the answer, including command names, before
+		// stopping because it cannot continue mechanical work.
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, ""))
+	}
 	switch worker.Status {
 	case "workflow":
 		return r.finishWorkflow(ctx, a, result)
 	case "stopped":
 		if worker.Need.Kind == "environment" {
-			if len(template.Files()) == 0 {
-				var valid bool
-				result, valid = r.screenResult(a, result)
-				if !valid {
-					return r.saveEndedAttempt(a, result)
-				}
-			}
 			return r.queueReload(a, result, usage, worker.Need.Commands)
 		}
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind))

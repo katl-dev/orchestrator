@@ -58,8 +58,7 @@ func dropEnvironmentRequest(result *apiv1.AttemptResult) {
 	}
 }
 
-func (r *Runner) queueReload(a *attempt, result *apiv1.AttemptResult, usage *agent.UsageReport, commands []string) error {
-	job := a.delivery
+func validateEnvironmentCommands(commands []string) *roles.Invalid {
 	var invalid roles.Invalid
 	for i, name := range commands {
 		if !shellCommandName.MatchString(name) {
@@ -69,9 +68,14 @@ func (r *Runner) queueReload(a *attempt, result *apiv1.AttemptResult, usage *age
 		}
 	}
 	if len(invalid.Problems) != 0 {
-		return r.repairOrFailDelivery(a, result, job.session, usage, &invalid)
+		return &invalid
 	}
+	return nil
+}
 
+// queueReload schedules a shell reload for validated command names.
+func (r *Runner) queueReload(a *attempt, result *apiv1.AttemptResult, usage *agent.UsageReport, commands []string) error {
+	job := a.delivery
 	// Keep the turn's usage for cancellation without reporting its environment
 	// request as a terminal stop. The original fields are used only to build
 	// a role-valid prerequisite if a reload exhausts the allowance.
