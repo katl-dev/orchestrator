@@ -59,13 +59,23 @@ func (r *reviewRepository) KeepCheck(ctx context.Context, _ time.Time, intent *g
 	return github.Progress{Done: true}, save(ctx)
 }
 
-type reviewIssues struct{ *github.Cache }
+type reviewIssues struct {
+	*github.Cache
+	repo *reviewRepository
+}
 
 func (reviewIssues) Issue(_ context.Context, number int) (github.Issue, error) {
 	return github.Issue{Number: number, State: "OPEN"}, nil
 }
 
 func (reviewIssues) OpenIssues() []github.Issue { return nil }
+
+func (r reviewIssues) PR(_ context.Context, number int) (github.PR, error) {
+	if pr := r.repo.pr.Load(); pr != nil && pr.Number == number {
+		return *pr, nil
+	}
+	return github.PR{}, github.ErrNotFound
+}
 
 type reviewMaterial struct{}
 
@@ -127,7 +137,7 @@ func TestRunnerAcceptsReviewControllerLeases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			controller, err := workitem.NewReviewController(sys.store, sys.leases, pacing, gh, reviewIssues{}, reviewMaterial{})
+			controller, err := workitem.NewReviewController(sys.store, sys.leases, pacing, gh, reviewIssues{repo: gh}, reviewMaterial{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -279,7 +289,7 @@ func TestRunnerAcceptsRecheckControllerLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := workitem.NewReviewController(sys.store, sys.leases, pacing, gh, reviewIssues{}, reviewMaterial{})
+	controller, err := workitem.NewReviewController(sys.store, sys.leases, pacing, gh, reviewIssues{repo: gh}, reviewMaterial{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

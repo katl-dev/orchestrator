@@ -142,6 +142,10 @@ type draftFinding struct {
 
 // findingDraft renders one issue for the findings that a single change fixes.
 //
+// Deliberate duplication: renderReviewDraft in controlplane/workitem/review_followups.go
+// also builds drafts from verified findings. Join them once the control plane
+// renders grouped findings (#583).
+//
 // Deliberate duplication: translateFollowUps in kindling/internal/control/template.go
 // preserves author-supplied draft text and metadata. This path builds the body
 // from verified findings. Revisit if both sources need the same body layout

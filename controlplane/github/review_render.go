@@ -81,7 +81,7 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 			refuted := reviewSection{heading: "### Did not hold"}
 			for index, finding := range output.Findings {
 				if finding.Refuted {
-					refuted.add(fmt.Sprintf("Finding %d", index+1), renderReviewLocation(finding.At)+" — "+finding.Reason.Markdown())
+					refuted.add(fmt.Sprintf("Finding %d", index+1), RenderLocation(finding.At)+" — "+finding.Reason.Markdown())
 				}
 			}
 			if len(refuted.values) != 0 {
@@ -118,7 +118,7 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 
 func (f ReviewFinding) section() reviewSection {
 	var section reviewSection
-	section.add("Location", renderReviewLocation(f.At))
+	section.add("Location", RenderLocation(f.At))
 	section.add("Question", field.Neutralise(f.Question.Value()))
 	section.add("Origin", field.Neutralise(f.Origin.Value()))
 	section.add("Trigger", field.Neutralise(f.Trigger.Value()))
@@ -126,12 +126,12 @@ func (f ReviewFinding) section() reviewSection {
 	section.add("Effect", f.Effect.Markdown())
 	section.add("On main", f.OnMain.Markdown())
 	for index, at := range f.Elsewhere {
-		section.add(fmt.Sprintf("Elsewhere %d", index+1), renderReviewLocation(at))
+		section.add(fmt.Sprintf("Elsewhere %d", index+1), RenderLocation(at))
 	}
 	section.add("Evidence", f.Evidence.Markdown())
 	for index, edit := range f.Edit {
 		label := fmt.Sprintf("Edit %d", index+1)
-		section.add(label+" location", renderReviewLocation(edit.At))
+		section.add(label+" location", RenderLocation(edit.At))
 		if edit.Before != nil {
 			before := "Blank line."
 			if text := edit.Before.Markdown(); text != "" {
@@ -155,7 +155,8 @@ func (s *reviewSection) add(label, value string) {
 	}
 }
 
-func renderReviewLocation(at field.Location) string {
+// RenderLocation renders a file and line as an inline code span.
+func RenderLocation(at field.Location) string {
 	path := at.Path()
 	if strings.ContainsFunc(path, unicode.IsControl) {
 		path = strconv.Quote(path)

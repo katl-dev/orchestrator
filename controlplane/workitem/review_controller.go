@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
@@ -43,9 +44,12 @@ type reviewController struct {
 	reconciler
 }
 
-// NewReviewController schedules review and verification and publishes applied rounds.
-func NewReviewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, repo repository, issues issueSource, material materialSource) (*controlplane.Controller, error) {
+// NewReviewController schedules and publishes reviews and files their follow-ups.
+func NewReviewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, repo repository, issues issueSource, material materialSource, filer *filing.Filer) (*controlplane.Controller, error) {
 	r := reviewController{newReconciler(store, leases, pacing, repo, issues, material, nil)}
+	if filer != nil {
+		r.filer = filer
+	}
 	return controlplane.NewController(store, controlplane.WorkItem, interval, r.reconcile)
 }
 
@@ -79,7 +83,8 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 		r.leases.WithdrawReview(key.ID)
 	}
 	after, postErr := r.publishReviews(ctx, key, f)
-	return controlplane.Sooner(interval, after), errors.Join(stepErr, postErr)
+	filingAfter, filingErr := r.stepReviewFollowups(ctx, key, item.Issue, cfg, f.Attempts)
+	return controlplane.Sooner(controlplane.Sooner(interval, after), filingAfter), errors.Join(stepErr, postErr, filingErr)
 }
 
 func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config) (bool, error) {

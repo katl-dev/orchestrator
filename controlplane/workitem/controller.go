@@ -82,12 +82,12 @@ type repository interface {
 	UpdateBranch(context.Context, string, string, string) error
 }
 
-type causeFiler interface {
+type draftFiler interface {
 	File(context.Context, filing.Batch) (filing.Result, time.Duration, error)
 }
 
 type reconciler struct {
-	filer      causeFiler
+	filer      draftFiler
 	store      *controlplane.Store
 	leases     *controlplane.Leases
 	budget     *budget.Budget
