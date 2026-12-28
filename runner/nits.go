@@ -9,6 +9,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -23,10 +24,10 @@ type nitScope struct {
 
 func (r *Runner) prepareNitScope(ctx context.Context, lease *apiv1.Lease, role *roles.Template, base string) (nitScope, error) {
 	head := lease.GetStartHead()
-	if !commitPattern.MatchString(base) {
+	if !gitdiff.IsObjectID(base) {
 		return nitScope{}, fmt.Errorf("nit base %q is not a commit hash", base)
 	}
-	if !commitPattern.MatchString(head) {
+	if !gitdiff.IsObjectID(head) {
 		return nitScope{}, fmt.Errorf("nit starting head %q is not a commit hash", head)
 	}
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
@@ -69,7 +70,7 @@ func (s nitScope) allows(path string) bool {
 
 // checkNitPaths takes the tree captured after all mechanical fixes.
 func (r *Runner) checkNitPaths(ctx context.Context, scope nitScope, tree string) error {
-	if !commitPattern.MatchString(tree) {
+	if !gitdiff.IsObjectID(tree) {
 		return fmt.Errorf("nit candidate tree %q is not an object hash", tree)
 	}
 	call, cancel := context.WithTimeout(ctx, scope.commandTimeout)

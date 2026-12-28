@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/protobuf/proto"
@@ -36,7 +37,7 @@ func (r *Runner) prepareRebase(ctx context.Context, lease *apiv1.Lease, rebased 
 		return prepareOutcome{err: err}
 	}
 	head, onto := lease.GetStartHead(), lease.GetRebaseOnto()
-	if !commitPattern.MatchString(head) || !commitPattern.MatchString(onto) {
+	if !gitdiff.IsObjectID(head) || !gitdiff.IsObjectID(onto) {
 		return prepareOutcome{err: fmt.Errorf("rebase requires commit hashes for start head %q and onto %q", head, onto)}
 	}
 	if timeout <= 0 || len(lease.GetCheck().GetArgs()) == 0 {
@@ -95,7 +96,7 @@ func (r *Runner) replayRebase(ctx context.Context, head, onto string) (string, *
 			return "", result, err
 		}
 		tree, _, _ := strings.Cut(merged.String(), "\x00")
-		if !commitPattern.MatchString(tree) {
+		if !gitdiff.IsObjectID(tree) {
 			return "", nil, errors.New("git merge-tree did not report a tree")
 		}
 		tip, err = replayCommit(ctx, git, commit, tree, tip)
@@ -139,7 +140,7 @@ func replayCommit(ctx context.Context, git []string, original, tree, parent stri
 // messages framed as path count, paths, message type and message text.
 func rebaseConflicts(ctx context.Context, git []string, tip, commit, output string) (*apiv1.RebaseResult, error) {
 	fields := strings.Split(strings.TrimSuffix(output, "\x00"), "\x00")
-	if len(fields) < 3 || !commitPattern.MatchString(fields[0]) {
+	if len(fields) < 3 || !gitdiff.IsObjectID(fields[0]) {
 		return nil, errors.New("git merge-tree did not report a conflicted tree")
 	}
 	tree := fields[0]

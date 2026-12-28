@@ -14,7 +14,7 @@ import (
 // Reject a kind added without its complete lifecycle.
 func TestLeaseKindDefinitions(t *testing.T) {
 	kinds := LeaseKinds()
-	if !slices.Equal(kinds, []LeaseKind{KindGate, KindRebase, KindRole}) {
+	if !slices.Equal(kinds, []LeaseKind{KindGate, KindRebase, KindRole, KindSpread}) {
 		t.Fatalf("lease kinds = %v", kinds)
 	}
 	for _, kind := range kinds {

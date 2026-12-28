@@ -12,7 +12,7 @@ import (
 )
 
 func TestLeaseKindsAreComplete(t *testing.T) {
-	for _, name := range []string{apitransport.KindRole, apitransport.KindGate, apitransport.KindRebase} {
+	for _, name := range []string{apitransport.KindRole, apitransport.KindGate, apitransport.KindRebase, apitransport.KindSpread} {
 		if _, ok := leaseKinds[name]; !ok {
 			t.Errorf("kind %q has no definition", name)
 		}

@@ -45,6 +45,8 @@ type Cohort struct {
 	Changes int
 	Files   map[Class][2]int // median, p90
 	Cost    CohortCost
+	// Support indexes the window changes for callers joining their own costs.
+	Support []int `json:"-"`
 }
 
 func (w Window) summarize(support []int) Cohort {
@@ -52,7 +54,7 @@ func (w Window) summarize(support []int) Cohort {
 	for _, i := range support {
 		costs = append(costs, w.Changes[i].Cost)
 	}
-	c := Cohort{Changes: len(support), Cost: cohortCost(costs)}
+	c := Cohort{Changes: len(support), Cost: cohortCost(costs), Support: support}
 	if len(support) != 0 {
 		c.Files = make(map[Class][2]int, len(w.Files))
 		for class, files := range w.Files {
@@ -91,14 +93,15 @@ type NamedCohort struct {
 }
 
 type ComparisonSide struct {
-	End          string
-	Measure      *Signal // nil when continuity of the original measure is unknown
-	Support      int
-	GroupSupport [3]int // each original group, then their intersection
-	Names        []ComparedName
-	Affected     Cohort
-	Whole        Cohort
-	Notes        []string
+	End            string
+	Measure        *Signal // nil when continuity of the original measure is unknown
+	MeasureSupport []int   `json:"-"`
+	Support        int
+	GroupSupport   [3]int // each original group, then their intersection
+	Names          []ComparedName
+	Affected       Cohort
+	Whole          Cohort
+	Notes          []string
 
 	// MeasureCohort is present when measure support differs from the affected cohort.
 	MeasureCohort *Cohort `json:",omitempty"`
@@ -264,6 +267,7 @@ func compareSide(git func(...string) ([]byte, error), classify func(string) Clas
 		}
 		qualifying := f.Head != "" || signal.Qualifies()
 		side.Support = len(signal.Support)
+		side.MeasureSupport = signal.Support
 		signal.Support, signal.Groups = nil, nil
 		side.Measure = &signal
 		if !qualifying {

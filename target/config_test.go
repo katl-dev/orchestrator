@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 func TestParseSchemaExample(t *testing.T) {
@@ -1080,5 +1081,47 @@ func TestCloneDoesNotSharePriorityConfiguration(t *testing.T) {
 	clone.Priority.PullRequestLabels[0] = "changed"
 	if cfg.Priority.Options[0] != "p0" || cfg.Priority.PullRequestLabels[0] != "p0" {
 		t.Fatalf("clone changed original priority = %+v", cfg.Priority)
+	}
+}
+
+func TestSpreadConfig(t *testing.T) {
+	base := labelsTable(validLabels...)
+	cfg, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Spread != spread.Defaults() || cfg.SpreadPaths().Enabled() {
+		t.Fatalf("omitted spread config = %+v, paths = %+v", cfg.Spread, cfg.SpreadPaths())
+	}
+	for _, fields := range []string{"stride = 0", "stride = 301", "together_percent = 101", "repeat_fiels = 4"} {
+		if _, err := Parse([]byte(base + "[spread]\n" + fields)); err == nil {
+			t.Errorf("accepted invalid spread setting %q", fields)
+		}
+	}
+	cfg, err = Parse([]byte(base + `
+[spread]
+stride = 3
+[paths]
+code = ["**/*.go"]
+tests = ["**/*_test.go"]
+documentation = ["docs/**"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := spread.Defaults()
+	want.Stride = 3
+	if cfg.Spread != want {
+		t.Fatalf("spread settings = %+v, want %+v", cfg.Spread, want)
+	}
+	paths := cfg.SpreadPaths()
+	cfg.Paths["code"][0] = "changed"
+	for name, want := range map[string]spread.Class{
+		"docs/main_test.go": spread.Tests, "docs/main.go": spread.Docs,
+		"main.go": spread.Code, "scripts/check": spread.Other,
+	} {
+		if got := paths.Classify(name); got != want {
+			t.Errorf("%s classified as %s, want %s", name, got, want)
+		}
 	}
 }

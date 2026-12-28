@@ -16,6 +16,7 @@ type leaseKind struct {
 	finish             func(*Runner, *attempt, prepareOutcome) (bool, error)
 	prepareSlots       func(*attempt) map[string]int32
 	reservesModelSlots bool
+	mirrorOnly         bool
 }
 
 var leaseKinds map[string]leaseKind
@@ -50,6 +51,20 @@ func init() {
 				})
 			},
 			prepareSlots: buildPrepareSlots,
+		},
+		apitransport.KindSpread: {
+			prepare: (*Runner).prepareSpread,
+			finish: func(r *Runner, a *attempt, outcome prepareOutcome) (bool, error) {
+				report, ok := outcome.step.(*apiv1.SpreadResult)
+				if !ok {
+					return false, nil
+				}
+				return true, r.endAttempt(a, &apiv1.AttemptResult{
+					Outcome: string(measures.OutcomeDone), Spread: report,
+				})
+			},
+			prepareSlots: func(*attempt) map[string]int32 { return nil },
+			mirrorOnly:   true,
 		},
 		apitransport.KindRebase: {
 			prepare: (*Runner).prepareRebase,

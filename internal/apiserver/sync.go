@@ -12,6 +12,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/spreadread"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/grpc/codes"
@@ -28,6 +29,7 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 	report := controlplane.SyncReport{
 		Build: req.GetBuild(), Labels: req.GetLabels(), BuildQueued: req.GetBuildQueued(),
 		SupportsGateBase: req.GetSupportsGateBase(),
+		SupportsSpread:   req.GetSupportsSpread(),
 		FreeSlots:        make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
 		DiskBytes: req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(), DiskOrphans: req.GetDiskOrphans(),
 		WorkItems: req.GetWorkItems(),
@@ -191,6 +193,7 @@ var wireKinds = map[controlplane.LeaseKind]string{
 	controlplane.KindRole:   apitransport.KindRole,
 	controlplane.KindGate:   apitransport.KindGate,
 	controlplane.KindRebase: apitransport.KindRebase,
+	controlplane.KindSpread: apitransport.KindSpread,
 }
 
 func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
@@ -208,10 +211,15 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	wire := &apiv1.Lease{
 		Kind: wireKinds[kind], AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Slots: slots, TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
-		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false),
-		CommandTimeoutMillis: lease.Timeout.Milliseconds(),
-		Environment:          encodeEnvironment(lease.Environment), ConfigCommit: lease.ConfigCommit,
+		ConfigCommit: lease.ConfigCommit,
 	}
+	if kind == controlplane.KindSpread {
+		wire.SpreadRequest, _ = lease.Inputs.(controlplane.SpreadInputs).Encode()
+		return wire
+	}
+	wire.Prepare, wire.Refresh = encodeCommand(lease.Prepare, false), encodeCommand(lease.Refresh, false)
+	wire.CommandTimeoutMillis = lease.Timeout.Milliseconds()
+	wire.Environment = encodeEnvironment(lease.Environment)
 	if kind == controlplane.KindGate {
 		gate := lease.Inputs.(controlplane.GateLease)
 		wire.RunGate = encodeGate(gate.Gate)
@@ -332,7 +340,31 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 	}
 	var gate *controlplane.GateResult
 	var rebase *controlplane.RebaseResult
+	var spread *spreadread.Report
+	var kind controlplane.LeaseKind
+	if result.GetSpread() != nil && result.GetKind() != apitransport.KindSpread {
+		return nil
+	}
 	switch result.GetKind() {
+	case apitransport.KindSpread:
+		kind = controlplane.KindSpread
+		if result.GetGate() != nil || result.GetRebase() != nil {
+			return nil
+		}
+		if raw := result.GetSpread(); raw != nil {
+			if outcome != measures.OutcomeDone || raw.GetSize() < 0 || raw.GetSize() > math.MaxInt {
+				return nil
+			}
+			spread = &spreadread.Report{
+				ID: raw.GetReadId(), Digest: raw.GetDigest(), Size: int(raw.GetSize()),
+				Data: raw.GetData(), Incomplete: raw.GetIncomplete(),
+			}
+			if !spread.Valid() {
+				return nil
+			}
+		} else if outcome == measures.OutcomeDone {
+			return nil
+		}
 	case apitransport.KindGate:
 		if result.GetRebase() != nil {
 			return nil
@@ -362,7 +394,7 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 	return &controlplane.AttemptResult{
 		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
 		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body, EnvironmentError: result.GetEnvironmentError(),
-		Gate: gate, Rebase: rebase, Session: result.GetSession(),
+		Kind: kind, Gate: gate, Rebase: rebase, Spread: spread, Session: result.GetSession(),
 	}
 }
 

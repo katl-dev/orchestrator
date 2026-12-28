@@ -515,7 +515,7 @@ func (r *Runner) checkDeliveryPaths(ctx context.Context, lease *apiv1.Lease, rol
 // rolePathGlobs resolves classes from the lease's pinned configuration.
 func (r *Runner) rolePathGlobs(ctx context.Context, lease *apiv1.Lease, role *roles.Template) ([]string, error) {
 	commit := lease.GetConfigCommit()
-	if !commitPattern.MatchString(commit) {
+	if !gitdiff.IsObjectID(commit) {
 		return nil, fmt.Errorf("invalid configuration commit %q", commit)
 	}
 	data, err := runGitRawInput(ctx, nil, nil, "--git-dir", r.layout.mirror(), "show", commit+":"+target.ConfigPath)
@@ -769,7 +769,7 @@ func (r *Runner) flakeInput(ctx context.Context, lease *apiv1.Lease, failures []
 	if path == "" || len(failures) == 0 {
 		return nil, nil
 	}
-	if !commitPattern.MatchString(commit) {
+	if !gitdiff.IsObjectID(commit) {
 		return nil, fmt.Errorf("invalid configuration commit %q", commit)
 	}
 	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)

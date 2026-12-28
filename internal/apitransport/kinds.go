@@ -5,4 +5,5 @@ const (
 	KindRole   = "role"
 	KindGate   = "gate"
 	KindRebase = "rebase"
+	KindSpread = "spread"
 )
