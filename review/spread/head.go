@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	maxCandidates = 5
+	maxCandidates = roles.MaxSpreadCandidates
 	maxSites      = 5
 	evidenceBytes = 64 * 1024
 )

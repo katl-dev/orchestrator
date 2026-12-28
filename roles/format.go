@@ -189,6 +189,12 @@ func Parse(role string, common, body []byte) (*Template, error) {
 	visiting := make(map[string]bool)
 	var resolveGroup func(string) error
 	resolveGroup = func(name string) error {
+		if name == spreadAnswerGroup {
+			if _, declaredHere := declared.Group[name]; declaredHere {
+				return fmt.Errorf("group %q is shared with Kindling's architecture review", name)
+			}
+			return nil
+		}
 		if _, resolved := t.groups[name]; resolved {
 			return nil
 		}
@@ -383,6 +389,9 @@ func (d entryDeclaration) parse(resolveGroup func(string) error, files map[strin
 		default:
 			return Entry{}, fmt.Errorf("max is only allowed on Line, Edit line, Prose and File")
 		}
+	}
+	if e.Group == spreadAnswerGroup && d.List == nil {
+		return Entry{}, fmt.Errorf("%s requires a list", spreadAnswerGroup)
 	}
 	if d.List != nil {
 		if *d.List <= 0 {

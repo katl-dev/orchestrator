@@ -51,6 +51,14 @@ func Debugger(fields map[string]any) string {
 	}, fields)
 }
 
+// Architecture returns a head result with the supplied fields replaced.
+func Architecture(fields map[string]any) string {
+	return result(map[string]any{
+		"status": "judged", "summary": "Architecture judgment.", "instances": []any{},
+		"spread_answers": []any{}, "need": nil,
+	}, fields)
+}
+
 func result(defaults, fields map[string]any) string {
 	maps.Copy(defaults, fields)
 	data, err := json.Marshal(defaults)

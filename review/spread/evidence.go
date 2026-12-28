@@ -12,8 +12,8 @@ import (
 const maxEvidenceLines = 20
 
 const (
-	firstSide  = "first"
-	secondSide = "second"
+	firstSide  = roles.SpreadFirstSide
+	secondSide = roles.SpreadSecondSide
 	bothSides  = "both"
 )
 

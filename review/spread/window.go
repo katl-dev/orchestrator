@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Cost records coverage independently for each measure. RecordedDollars can
@@ -196,18 +197,18 @@ func distribution(values []int) Distribution {
 	return Distribution{Counts: values, Median: sorted[(len(sorted)-1)/2], P90: sorted[len(sorted)-1-len(sorted)/10]}
 }
 
-type Measure string
+type Measure = roles.SpreadMeasure
 
 const (
-	Wide            Measure = "wide"
-	Hot             Measure = "hot"
-	Together        Measure = "together"
-	TestMaintenance Measure = "test_maintenance"
-	UnitShare       Measure = "unit_share"
-	UnitGrowth      Measure = "unit_growth"
-	SeparateGroups  Measure = "separate_groups"
-	CoupledUnits    Measure = "coupled_units"
-	GainSet         Measure = "gain_set"
+	Wide            = roles.SpreadWide
+	Hot             = roles.SpreadHot
+	Together        = roles.SpreadTogether
+	TestMaintenance = roles.SpreadTestMaintenance
+	UnitShare       = roles.SpreadUnitShare
+	UnitGrowth      = roles.SpreadUnitGrowth
+	SeparateGroups  = roles.SpreadSeparateGroups
+	CoupledUnits    = roles.SpreadCoupledUnits
+	GainSet         = roles.SpreadGainSet
 )
 
 // Key distinguishes directional file pairs and canonical unordered unit pairs.

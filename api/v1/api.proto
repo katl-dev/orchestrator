@@ -369,6 +369,27 @@ message ResultContext {
     repeated Site sites = 1;
   }
 
+  message Architecture {
+    message Candidate {
+      message WindowSite {
+        string commit = 1;
+        string path = 2;
+        string file = 3;
+        string side = 4;
+      }
+
+      string id = 1;
+      string measure = 2;
+      // Citation ID to the path on a head or commit in a window.
+      map<string, string> sites = 3;
+      map<string, WindowSite> window_sites = 4;
+      repeated int64 matches = 5;
+    }
+
+    bool window = 1;
+    repeated Candidate candidates = 2;
+  }
+
   bool later_round = 1;
   int64 earlier_findings = 2;
   // Each entry counts as a finding, even if it has no sites.
@@ -384,6 +405,7 @@ message ResultContext {
   bool mark_configured = 9;
   bool marked = 10;
   bool has_workflow = 11;
+  Architecture architecture = 12;
 }
 
 message Command {

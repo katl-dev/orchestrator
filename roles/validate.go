@@ -54,6 +54,8 @@ type Context struct {
 	SpikeFiledByLoop bool
 	// RequiredSection names the target's configured intake acceptance section.
 	RequiredSection string
+	// Architecture is the evidence frozen with an architecture review grant.
+	Architecture *ArchitectureContext
 }
 
 // Problem reports an invalid value at its path in the result.
@@ -117,6 +119,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"washup":                washupProblems,
 	"designer-split":        designerSplitProblems,
 	"investigator":          investigatorProblems,
+	ArchitectureRole:        architectureProblems,
 }
 
 // Validate checks the document's shape, conditional fields, and role rules.
@@ -318,6 +321,12 @@ func (t *Template) validateList(e Entry, value any, path string, c Context, inva
 	if len(items) < e.Min || len(items) > e.List {
 		message := fmt.Sprintf("expected between %d and %d items, got %d", e.Min, e.List, len(items))
 		invalid.Problems = append(invalid.Problems, Problem{path, message})
+	}
+	if e.Group == spreadAnswerGroup {
+		if err := validateSpreadShape(items); err != nil {
+			invalid.Problems = append(invalid.Problems, Problem{path, err.Error()})
+		}
+		return
 	}
 	for i, item := range items {
 		t.validateValue(e, item, fmt.Sprintf("%s[%d]", path, i), c, invalid)

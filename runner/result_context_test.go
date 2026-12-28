@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const (
@@ -160,11 +161,19 @@ func TestRunnerValidatesReviewQuotesAgainstLeaseCheckout(t *testing.T) {
 // process adopts an already running unit.
 func TestRunnerLeaseResultContextSurvivesAdoption(t *testing.T) {
 	bin := buildHarnessExecutable(t)
+	covered := architectureCorrection(roles.SpreadCitation{Candidate: "parser", Evidence: []string{"1.1", "2.1"}})
+	number := 17
+	covered.CoveredBy, covered.Correction = &number, nil
 	for _, tc := range []struct {
 		name, role, body string
 		resultContext    *controlplane.ResultContext
 		outcome          measures.Outcome
 	}{
+		{
+			name: "architecture window", role: roles.ArchitectureRole,
+			body: windowArchitectureBody(covered), resultContext: windowArchitectureContext(),
+			outcome: measures.OutcomeDone,
+		},
 		{
 			name:          "checker",
 			role:          "checker",

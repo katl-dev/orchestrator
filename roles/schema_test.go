@@ -233,7 +233,7 @@ func checkDeclaredObject(t *testing.T, role *Template, entries []Entry, object s
 			case "Commit message":
 				checkBuiltInObject(t, node, []string{"subject", "body"}, []string{"string", "string"})
 			}
-			if entry.Group != "" {
+			if entry.Group != "" && entry.Group != spreadAnswerGroup {
 				checkDeclaredObject(t, role, role.groups[entry.Group], node)
 			}
 		})
