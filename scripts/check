@@ -23,7 +23,55 @@ fi
 
 go vet ./...
 golangci-lint run ./...
-go test -race ./...
+status=0
+go test -race ./... | tee "$generated/go-test-race" || status=$?
+if [ "$status" -ne 0 ]; then
+  # Use stdout so Actions keeps the summary after the test output on the same stream.
+  # Keep it last and at most 30 lines. Readers see only the final 60 job log lines,
+  # including what Actions adds after this script exits.
+  awk '
+    /^panic: test timed out after / {
+      header = $0
+      headerLine = NR
+      entryCount = 0
+      readingTests = 0
+      next
+    }
+    header != "" && NR == headerLine + 1 && /^\trunning tests:$/ {
+      readingTests = 1
+      next
+    }
+    readingTests && /^\t\t/ {
+      tests[packages + 1, ++entryCount] = substr($0, 3)
+      next
+    }
+    { readingTests = 0 }
+    header != "" && /^FAIL\t/ {
+      packages++
+      names[packages] = $2
+      headers[packages] = header
+      counts[packages] = entryCount
+      header = ""
+    }
+    END {
+      if (packages == 0)
+        exit
+      # Reserve a line per package and one for the omitted count.
+      limit = int((29 - packages) / packages)
+      if (limit < 0)
+        limit = 0
+      for (i = 1; i <= packages; i++) {
+        printf "%s: %s\n", names[i], headers[i]
+        for (j = 1; j <= counts[i] && j <= limit; j++)
+          printf "  %s\n", tests[i, j]
+        omitted += counts[i] - (j - 1)
+      }
+      if (omitted > 0)
+        printf "%d running test entries omitted. See the full output above.\n", omitted
+    }
+  ' "$generated/go-test-race"
+  exit "$status"
+fi
 go test -race -tags experimentfixture ./kindling/internal/experiment
 # Run the runnerhost tests uncached so they exercise the current binaries and host capabilities.
 go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sandbox | tee "$generated/sandbox-hides-host"
