@@ -55,20 +55,42 @@ func Changes(git func(...string) ([]byte, error), from, to string) ([]Change, er
 // Inventory lists direct repository-relative file paths by directory in a pinned tree, including
 // files unchanged by the diff. The root is represented by ".".
 func Inventory(git func(...string) ([]byte, error), tree string) (map[string][]string, error) {
-	out, err := git("ls-tree", "-r", "--full-tree", "-z", tree)
+	entries, err := TreeEntries(git, tree)
 	if err != nil {
 		return nil, err
 	}
 	dirs := map[string][]string{}
+	for _, entry := range entries {
+		dir := path.Dir(entry.Path)
+		dirs[dir] = append(dirs[dir], entry.Path)
+	}
+	return dirs, nil
+}
+
+// TreeEntry records a tracked path and the object stored there.
+type TreeEntry struct {
+	Path, Mode, Object string
+}
+
+// RegularFileMode reports whether a Git mode denotes a regular file.
+func RegularFileMode(mode string) bool { return mode == "100644" || mode == "100755" }
+
+// TreeEntries reads the recursive inventory of a pinned tree without pathspecs.
+func TreeEntries(git func(...string) ([]byte, error), tree string) ([]TreeEntry, error) {
+	out, err := git("ls-tree", "-r", "--full-tree", "-z", tree)
+	if err != nil {
+		return nil, err
+	}
+	var entries []TreeEntry
 	for rest := string(out); rest != ""; {
 		entry, next, ended := strings.Cut(rest, "\x00")
 		metadata, name, ok := strings.Cut(entry, "\t")
-		if !ended || !ok || name == "" || len(strings.Fields(metadata)) != 3 {
+		fields := strings.Fields(metadata)
+		if !ended || !ok || name == "" || len(fields) != 3 {
 			return nil, fmt.Errorf("invalid Git tree entry %q", entry)
 		}
-		dir := path.Dir(name)
-		dirs[dir] = append(dirs[dir], name)
+		entries = append(entries, TreeEntry{Path: name, Mode: fields[0], Object: fields[2]})
 		rest = next
 	}
-	return dirs, nil
+	return entries, nil
 }

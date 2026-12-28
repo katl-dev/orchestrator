@@ -639,7 +639,7 @@ func (r *Runner) treeLineCount(ctx context.Context, source, path string) (int, b
 		return 0, false
 	}
 	mode, object, _ := strings.Cut(entry, " ")
-	if mode != "100644" && mode != "100755" {
+	if !gitdiff.RegularFileMode(mode) {
 		return 0, false
 	}
 	var count lineCounter

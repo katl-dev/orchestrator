@@ -51,10 +51,10 @@ func blockMoves(byPath map[string]gitdiff.Change, hunks []*residualHunk, exclude
 				side = line.side
 				run = nil
 				switch {
-				case side == '-' && regular(c.OldMode):
+				case side == '-' && gitdiff.RegularFileMode(c.OldMode):
 					old = append(old, lineRun{path: c.Path})
 					run = &old[len(old)-1]
-				case side == '+' && c.Status == "A" && regular(c.NewMode):
+				case side == '+' && c.Status == "A" && gitdiff.RegularFileMode(c.NewMode):
 					next = append(next, lineRun{path: c.Path})
 					run = &next[len(next)-1]
 				}
@@ -128,8 +128,6 @@ func blockMoves(byPath map[string]gitdiff.Change, hunks []*residualHunk, exclude
 	}
 	return moves, splits
 }
-
-func regular(mode string) bool { return mode == "100644" || mode == "100755" }
 
 func removeBlock(run lineRun, offset, length int) {
 	for _, line := range run.lines[offset : offset+length] {
