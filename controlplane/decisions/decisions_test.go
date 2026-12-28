@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	ghapi "github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const actionLabel = "seter/action-needed"
@@ -102,10 +103,9 @@ func (a *asker) Send(_ context.Context, batch decisions.Batch) error {
 	return nil
 }
 
-func (a *asker) Result(_ context.Context, id string) (json.RawMessage, bool, error) {
-	batch, ok := a.batches[id]
-	if !ok {
-		return nil, false, fmt.Errorf("asked for result of unsent batch %s", id)
+func (a *asker) Result(_ context.Context, batch decisions.Batch) (json.RawMessage, bool, error) {
+	if _, ok := a.batches[batch.ID]; !ok {
+		return nil, false, fmt.Errorf("asked for result of unsent batch %s", batch.ID)
 	}
 	script := a.script(batch)
 	var result json.RawMessage
@@ -122,7 +122,7 @@ func (a *asker) Result(_ context.Context, id string) (json.RawMessage, bool, err
 	return result, ended, err
 }
 
-const usable = `{"Kind":"result","Result":{"answers":[{"item":1,"answer":"continue","reason":"The checks support it."}]}}
+const usable = `{"Kind":"result","Result":{"answers":[{"item":"1","answer":"continue","reason":"The checks support it."}]}}
 {"Kind":"end","End":"done"}`
 
 type fixture struct {
@@ -397,7 +397,7 @@ func TestMaintainerAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
 			f.asker.script = func(decisions.Batch) []byte {
-				return []byte("{\"Kind\":\"result\",\"Result\":{\"answers\":[{\"item\":1,\"answer\":\"maintainer\",\"reason\":\"Needs ```external access``` @owner/repo#1.\"}]}}\n{\"Kind\":\"end\",\"End\":\"done\"}")
+				return []byte("{\"Kind\":\"result\",\"Result\":{\"answers\":[{\"item\":\"1\",\"answer\":\"maintainer\",\"reason\":\"Needs ```external access``` @owner/repo#1.\"}]}}\n{\"Kind\":\"end\",\"End\":\"done\"}")
 			}
 			q := question(1)
 			q.Urgent = true
@@ -498,15 +498,37 @@ func TestUrgentAskGoesAlone(t *testing.T) {
 	f.expectOutcome(urgent, decisions.Answered, "continue")
 }
 
+// Reject a template example that the role validator or Decision parser cannot use.
+func TestDecisionTemplateExampleSettles(t *testing.T) {
+	template, err := roles.Load(roles.DecisionRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, example, _ := strings.Cut(template.Body, "```json\n")
+	result, _, _ := strings.Cut(example, "\n```")
+	if err := template.Validate([]byte(result), roles.Context{}); err != nil {
+		t.Fatal(err)
+	}
+	f := setup(t)
+	f.asker.script = func(decisions.Batch) []byte {
+		return fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\"}", result)
+	}
+	q := question(7)
+	q.Urgent = true
+	f.drive(q)
+	f.expectOutcome(q, decisions.Answered, "continue")
+	f.expectComment(7, 1, "decision-answer", "7/classify/head/batch/7/classify/head#1", "The recorded checks support continuing.")
+}
+
 // An invalid or duplicated answer must re-ask only the affected item.
 func TestOnlyUnusableItemIsAskedAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		middle string
 	}{
-		{"outside options", `{"item":2,"answer":"unknown","reason":"Wrong choice."}`},
-		{"duplicate item", `{"item":2,"answer":"stop","reason":"One."},{"item":2,"answer":"continue","reason":"Two."}`},
-		{"invalid reason", `{"item":2,"answer":"continue","reason":"First line\nSecond line"}`},
+		{"outside options", `{"item":"2","answer":"unknown","reason":"Wrong choice."}`},
+		{"duplicate item", `{"item":"2","answer":"stop","reason":"One."},{"item":"2","answer":"continue","reason":"Two."}`},
+		{"invalid reason", `{"item":"2","answer":"continue","reason":"First line\nSecond line"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -514,8 +536,8 @@ func TestOnlyUnusableItemIsAskedAgain(t *testing.T) {
 				if len(b.Items) == 1 {
 					return []byte(usable)
 				}
-				return []byte(`{"Kind":"result","Result":{"answers":[{"item":1,"answer":"continue","reason":"One."},` +
-					tc.middle + `,{"item":3,"answer":"stop","reason":"Three."}]}}
+				return []byte(`{"Kind":"result","Result":{"answers":[{"item":"1","answer":"continue","reason":"One."},` +
+					tc.middle + `,{"item":"3","answer":"stop","reason":"Three."}]}}
 {"Kind":"end","End":"done"}`)
 			}
 			a, b, c := question(1), question(2), question(3)
@@ -600,7 +622,7 @@ func TestRepeatAfterLostResponseAndReopen(t *testing.T) {
 	f.step(a) // associate the first item
 	f.step(b) // associate the second item
 	f.asker.script = func(decisions.Batch) []byte {
-		return []byte(`{"Kind":"result","Result":{"answers":[{"item":1,"answer":"continue","reason":"One."},{"item":2,"answer":"stop","reason":"Two."}]}}
+		return []byte(`{"Kind":"result","Result":{"answers":[{"item":"1","answer":"continue","reason":"One."},{"item":"2","answer":"stop","reason":"Two."}]}}
 {"Kind":"end","End":"done"}`)
 	}
 	errs := make(chan error, 2)

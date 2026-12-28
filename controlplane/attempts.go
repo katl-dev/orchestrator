@@ -585,9 +585,9 @@ func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult,
 		if err := transitionAttempt(ctx, tx, &record, measures.StateSettled, "fenced"); err != nil {
 			return AttemptRecord{}, false, err
 		}
-	} else if def.settlesOnReport {
-		// The attempt row is the entire effect of a spread read. A replay
-		// finds the settled row through the same lease ID and generation.
+	} else if def.settlesOnReport || record.Role == roles.DecisionRole {
+		// The attempt row is the entire effect of a spread read or Decision ask.
+		// A replay finds the settled row through the same lease ID and generation.
 		record.Settlement = measures.SettlementApplied
 		if err := transitionAttempt(ctx, tx, &record, measures.StateSettled, "applied"); err != nil {
 			return AttemptRecord{}, false, err

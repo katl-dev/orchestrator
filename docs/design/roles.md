@@ -22,7 +22,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Groomer | Scope, on a schedule | Issue updates; the priority of issues the App filed, never to the top priority and never one the maintainer set ([issues.md](issues.md#priority)) |
 | Release planner | Release, when a release is opened, and on the maintainer's comment on its issue before the cut | The release's issues in order, at most three drafts of issues they need, and a summary ([releases.md](releases.md#planning)) |
 | Release-notes check | Release, before each publishing step | At most ten corrections, each Prose with an optional Location ([releases.md](releases.md#the-release-notes-check)) |
-| Decision | Any controller | One answer from a fixed set, with a reason |
+| Decision | Any controller | One answer from a fixed set, with a reason ([template](../../roles/decision.md)) |
 
 The fixer of [delivery.md](delivery.md#rebases) and the roles of [Further roles](#further-roles) are proposed and have their rows there. No role reviews a brief or a plan: the plan is not reviewed ([delivery.md](delivery.md#delivery-loop)), and code builds every brief, so the Brief reviewer that katl's architect briefs needed has no work here and is gone.
 

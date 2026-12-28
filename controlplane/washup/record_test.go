@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const (
@@ -54,6 +55,34 @@ func TestRebaseTurnSpendByRole(t *testing.T) {
 	if spend.byRole["resolver"] != 2 || spend.byRole[controlplane.RebaseRole] != 0 ||
 		spend.byItem[7] == nil || spend.byItem[7].dollars != 2 {
 		t.Fatalf("washup spend: by role %v, by item %+v", spend.byRole, spend.byItem[7])
+	}
+}
+
+// Reject treating a Decision lease identity as an issue or counting it twice.
+func TestSharedAskCountsAsOneAttempt(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		WorkItem: "ask-batch", Runner: "worker", Role: roles.DecisionRole, Charged: []int{8, 7},
+		Profile: "test/m/default", Rates: map[string]agent.Price{"model": {Input: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.finish(attempt, measures.OutcomeDone, 4)
+	record, err := Build(ctx, f.store, nil, nil, attempt.Granted, attempt.Granted.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := record.sections[0].(*attemptSection).rows
+	if len(rows) != 1 || rows[0].number != 8 || rows[0].id != attempt.ID {
+		t.Fatalf("attempt rows = %+v, want one row under the first charged issue", rows)
+	}
+	spend := record.sections[3].(*spendSection)
+	for _, issue := range attempt.Charged {
+		if row := spend.byItem[issue]; row == nil || row.dollars != 2 {
+			t.Errorf("issue %d spend = %+v, want $2", issue, row)
+		}
 	}
 }
 
@@ -466,8 +495,8 @@ type fakeAsker struct {
 
 func (*fakeAsker) Send(context.Context, decisions.Batch) error { return nil }
 
-func (a *fakeAsker) Result(context.Context, string) (json.RawMessage, bool, error) {
-	return fmt.Appendf(nil, `{"answers":[{"item":1,"answer":%q,"reason":%q}]}`, a.answer, batchReason), true, nil
+func (a *fakeAsker) Result(context.Context, decisions.Batch) (json.RawMessage, bool, error) {
+	return fmt.Appendf(nil, `{"answers":[{"item":"1","answer":%q,"reason":%q}]}`, a.answer, batchReason), true, nil
 }
 
 type fakeGitHub struct {

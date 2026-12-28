@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func testStore(t *testing.T) *controlplane.Store {
@@ -264,7 +265,7 @@ type unusedAsker struct{}
 
 func (unusedAsker) Send(context.Context, decisions.Batch) error { panic("hold must not ask a model") }
 
-func (unusedAsker) Result(context.Context, string) (json.RawMessage, bool, error) {
+func (unusedAsker) Result(context.Context, decisions.Batch) (json.RawMessage, bool, error) {
 	panic("hold must not ask a model")
 }
 
@@ -336,6 +337,42 @@ func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
 		t.Fatalf("second cap did not open a new hold: comments=%v labels=%v", gh.Posted, gh.IssueLabels)
 	}
 	assertStatement(t, gh.Posted[1][1].Body, "hold/1/spend/1", "$5.00 against its cap of $5.00")
+}
+
+// Reject admitting a batch whose second charge is held or stripping the held
+// issue from queued demand to get the rest of the batch granted.
+func TestSpendHoldBlocksSecondChargedIssue(t *testing.T) {
+	store, agents := testStore(t), agentConfig(t)
+	gh := holdtest.NewGitHub()
+	gates, err := decisions.New(store, gh, unusedAsker{}, decisions.Config{Prefix: "seter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBudget(t, store, agents, gates, Config{
+		Cap: func(_ context.Context, issue int) (float64, bool, error) { return 5, issue == 2, nil },
+	})
+	previous := grantAttempt(t, store, testGrant("2", "claude/sonnet/medium", 2))
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits})
+	upload(t, leases, previous.ID, previous.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 6_000_000}})
+	for range 10 {
+		pass(t, b)
+	}
+	if len(gh.IssueLabels[2]) != 1 {
+		t.Fatalf("spend hold was not posted: %v", gh.IssueLabels)
+	}
+	batch := testGrant("ask-batch", "claude/sonnet/medium", 1, 2)
+	batch.Role = roles.DecisionRole
+	demand(t, leases, batch)
+	if grants := syncRunner(t, leases); len(grants) != 0 {
+		t.Fatalf("batch granted with second issue held: %+v", grants)
+	}
+	delete(gh.IssueLabels, 2)
+	pass(t, b)
+	lease := assertGrant(t, leases, batch.WorkItem)
+	attempt, err := store.Attempt(t.Context(), lease.ID)
+	if err != nil || !slices.Equal(attempt.Charged, []int{1, 2}) {
+		t.Fatalf("charges after release = %v, %v, want [1 2]", attempt.Charged, err)
+	}
 }
 
 func TestSpendCapReadFailure(t *testing.T) {
