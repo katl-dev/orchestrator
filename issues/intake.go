@@ -330,18 +330,25 @@ type issueSection struct {
 	prefix   string
 	text     string
 	ok       bool
-	criteria []string // unfenced paragraphs and list items with whitespace folded
+	criteria []issueCriterion
+}
+
+type issueCriterion struct {
+	text string // unfenced text with whitespace folded
+	list bool
 }
 
 func readSection(body, name string) issueSection {
 	marker := "**" + name + ":**"
 	var s issueSection
 	var section, criteria strings.Builder
+	var listItem bool
 	endCriteria := func() {
 		if text := criterionText(criteria.String()); hasCriteriaText(text) {
-			s.criteria = append(s.criteria, text)
+			s.criteria = append(s.criteria, issueCriterion{text: text, list: listItem})
 		}
 		criteria.Reset()
+		listItem = false
 	}
 	inSection := false
 	offset := 0
@@ -383,8 +390,10 @@ func readSection(body, name string) issueSection {
 		if inSection {
 			section.WriteString(line.raw)
 			trimmed := strings.TrimSpace(criterion)
-			if trimmed == "" || issueListItem.MatchString(trimmed) {
+			isListItem := issueListItem.MatchString(trimmed)
+			if trimmed == "" || isListItem {
 				endCriteria()
+				listItem = isListItem
 			}
 			criteria.WriteString(criterion)
 			if hasCriteriaText(line.trimmed) {
