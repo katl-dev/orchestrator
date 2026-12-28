@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -1759,5 +1760,138 @@ func TestRunnerTerminalCauses(t *testing.T) {
 				t.Fatalf("evidence = %+v, %v, want %s", evidence, err, tc.cause)
 			}
 		})
+	}
+}
+
+type attemptStartOverride struct {
+	units
+	startTurn func(context.Context, unitSpec) error
+}
+
+func (u *attemptStartOverride) start(ctx context.Context, spec unitSpec) error {
+	if strings.HasPrefix(spec.Name, unitPrefix) {
+		return u.startTurn(ctx, spec)
+	}
+	return u.units.start(ctx, spec)
+}
+
+// Reject keeping launch failures only in memory or writing them at settlement.
+// An absent unit after shutdown during start must still be unavailable.
+func TestRunnerAdoptsUnsettledLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		interrupted bool
+		cause       apitransport.TerminalCause
+		starts      int
+	}{
+		{name: "failed launch", cause: apitransport.CauseExecution, starts: 1},
+		{name: "interrupted start", interrupted: true, cause: apitransport.CauseUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			harness := fake.New(filepath.Join(t.TempDir(), "missing-harness"), nil)
+			gate, release := gateDecode(t, harness)
+			defer release()
+			cfg := runnerConfig(t, sys.client, "a-token", gate)
+			a := testRunner(t, cfg)
+			units := a.units.(*processUnits)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			if tc.interrupted {
+				a.units = &attemptStartOverride{units: units, startTurn: func(ctx context.Context, _ unitSpec) error {
+					stop()
+					return ctx.Err()
+				}}
+			}
+			sys.wantRole(t, washupWork, "reviewer")
+			if err := a.sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, gate.started)
+			stop()
+			release()
+			waitForAttempts(t, a)
+			report := onlyReport(t, a)
+			if report.GetResult() != nil {
+				t.Fatal("turn settled before restart")
+			}
+			id := report.GetAttemptId()
+
+			cfg.Harnesses = map[string]agent.Harness{"test": harness}
+			b := testRunner(t, cfg)
+			b.units = a.units
+			if err := b.adopt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			waitForAttempts(t, b)
+			uploadOnce(t, b)
+			syncOnce(t, b)
+			evidence, err := sys.store.AttemptEvidence(t.Context(), id)
+			if err != nil || evidence.Cause != tc.cause {
+				t.Fatalf("evidence = %+v, %v, want %s", evidence, err, tc.cause)
+			}
+			if starts := units.startCount(unitPrefix + id); starts != tc.starts {
+				t.Fatalf("starts = %d, want %d", starts, tc.starts)
+			}
+		})
+	}
+}
+
+// Reject carrying a failed start into a later turn with the same attempt ID.
+func TestRunnerAdoptsRepairAfterEarlierLaunchError(t *testing.T) {
+	sys := startLeaseSystem(t)
+	release := filepath.Join(t.TempDir(), "release")
+	first := withFileRepairSession(resultScript(t, "{}"))
+	repair := fileEvent(t, 1, "output.md", "repair started")
+	harness := fake.New(buildHarnessExecutable(t), first).WithResume("repair", repair)
+	prepared := &readFileHarness{Harness: harness, repairHarness: harness.WithPause(1, release)}
+	cfg := runnerConfig(t, sys.client, "a-token", prepared)
+	a := testRunner(t, cfg)
+	prepared.runner = a
+	units := a.units.(*processUnits)
+	a.units = &attemptStartOverride{units: units, startTurn: func(ctx context.Context, spec unitSpec) error {
+		if err := units.start(ctx, spec); err != nil {
+			return err
+		}
+		if units.startCount(spec.Name) == 1 {
+			return errors.New("unit manager did not confirm start")
+		}
+		return nil
+	}}
+	sys.wantRole(t, washupWork, "reviewer")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	if err := a.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, a)
+	report := onlyReport(t, a)
+	if report.GetResult() != nil {
+		t.Fatal("invalid first turn ended the attempt")
+	}
+	id := report.GetAttemptId()
+	if err := a.upload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "repair unit to start", func() bool {
+		state, err := units.state(ctx, unitPrefix+id)
+		return err == nil && state.Active && units.startCount(unitPrefix+id) == 2
+	})
+	stop()
+	waitForAttempts(t, a)
+
+	cfg.Harnesses = map[string]agent.Harness{"test": harness}
+	b := testRunner(t, cfg)
+	b.units = units
+	if err := b.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, release, "")
+	waitForAttempts(t, b)
+	uploadOnce(t, b)
+	syncOnce(t, b)
+	evidence, err := sys.store.AttemptEvidence(t.Context(), id)
+	if err != nil || evidence.Cause != apitransport.CauseUnavailable {
+		t.Fatalf("evidence = %+v, %v, want %s", evidence, err, apitransport.CauseUnavailable)
 	}
 }
