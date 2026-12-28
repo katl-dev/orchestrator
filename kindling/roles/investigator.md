@@ -95,8 +95,9 @@ Return every field in this shape.
 Use `answered` or `inconclusive` for a completed report. Leave the need fields
 empty on `done`. On `stopped`, leave the answer empty and follow-ups empty,
 and provide the need. Give an imperative commit subject under 72 characters and
-a commit body without trailers or issue-closing keywords. Describe the whole
-change when updating a report.
+a commit body without trailers or issue-closing keywords. Follow the subject
+convention of the repository's `AGENTS.md`, and use no prefix when it states
+none. Describe the whole change when updating a report.
 
 Return at most five follow-ups. Use a stable key of lower-case words joined by
 hyphens, at most 64 characters. Use `task`, `design` or `spike` as the kind.

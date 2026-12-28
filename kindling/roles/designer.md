@@ -189,7 +189,8 @@ beginning exactly `Blocked by #N, #M:`.
 - `summary`: two to five sentences: the decision and why. Name the parts of
   katl's workflow the design bears on, or say it bears on none.
 - `commit_subject`: an imperative subject line under 72 characters, no issue
-  number and no prefix.
+  number. Follow the subject convention of the repository's `AGENTS.md`, and
+  use no prefix when it states none.
 - `commit_body`: prose paragraphs explaining why, without hard line breaks.
 - `need` is required. On success, use `""`, `0` and `[]` in every field.
   On `stopped`, fill the applicable fields and leave the others empty.

@@ -42,12 +42,13 @@ func (f *fixture) lastAttempt(role string) Attempt {
 
 // Wrong implementations: follow-ups that are not recorded, keyed to anything
 // but the attempt, a comment posted for an attempt with none, and a pull
-// request that closes the issue.
+// request that closes the issue or uses its title or a squash suffix.
 func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 	want := []draft{leaseDraft(), tableDraft()}
 
 	t.Run("with follow-ups", func(t *testing.T) {
 		f, _ := newImplementer(t, doneResult(t, want...))
+		f.edit(func(st *ghState) { st.Issue.Title = "Lease expiry fails" })
 
 		if err := f.runAuthor(); err != nil {
 			t.Fatal(err)
@@ -64,7 +65,11 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 		if got, w := marshal(t, comments[0].Drafts), marshal(t, listed(want)); got != w {
 			t.Errorf("recorded drafts\n%s\nwant\n%s", got, w)
 		}
-		if body := f.state().PRBody; !strings.HasSuffix(body, "\n\nKindling-Refs: #7\n") || strings.Contains(body, "Closes #7") {
+		st := f.state()
+		if st.PRTitle != "Change the leases" {
+			t.Errorf("pull request title = %q, want the commit subject", st.PRTitle)
+		}
+		if body := st.PRBody; !strings.HasSuffix(body, "\n\nKindling-Refs: #7\n") || strings.Contains(body, "Closes #7") {
 			t.Errorf("pull request body %q, want a reference that does not close", body)
 		}
 	})
@@ -83,6 +88,43 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 			t.Errorf("pull request body %q, want a reference that does not close", body)
 		}
 	})
+}
+
+// Reject losing the commit subject when a later pass opens the pull request.
+func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
+	f, h := newImplementer(t, doneResult(t))
+	f.edit(func(st *ghState) {
+		st.Issue.Title, st.TrackPR, st.FailOn = "Lease expiry fails", true, "POST pulls"
+	})
+	if err := f.runAuthor(); err == nil || !strings.Contains(err.Error(), "POST repos/o/r/pulls: HTTP 500") {
+		t.Fatalf("author error = %v, want the failed pull request creation", err)
+	}
+	if !branchPushed(f) || f.state().PR != nil {
+		t.Fatal("the delivery must be pushed without a pull request")
+	}
+
+	f.replanStep(actOpenPR)
+	st := f.state()
+	if st.PR == nil || st.PRTitle != "Change the leases" || h.calls != 1 {
+		t.Fatalf("recovered pull request = %+v, title = %q, author calls = %d", st.PR, st.PRTitle, h.calls)
+	}
+}
+
+// Reject using the subject only on creation and leaving the old title after a fix.
+func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
+	const subject = "queue: Correct lease expiry"
+	fix := templated(t, implementerResult{Status: outcomeDone, Summary: "Corrected expiry.", CommitSubject: subject})
+	review := reviewResultJSON(outcomeChanges, blockingAt("lease.txt", 1, groundDoneWhen, 0))
+	f, _ := replanFixture(t, []string{doneResult(t), review, confirmReview(review), fix},
+		"printf 'initial\n' > lease.txt", "", "", "printf 'fixed\n' > lease.txt")
+	if err := f.runAuthor(); err != nil {
+		t.Fatal(err)
+	}
+	f.replanStep(actReview)
+	f.replanStep(actImplement)
+	if st := f.state(); st.PRTitle != subject || f.writes("POST pulls") != 1 || f.writes("PATCH pulls/70") != 1 {
+		t.Fatalf("pull request title = %q, writes = %q", st.PRTitle, st.Writes)
+	}
 }
 
 // Wrong implementations: truncating the result to the cap, accepting four, or

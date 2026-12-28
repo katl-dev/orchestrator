@@ -48,13 +48,25 @@ func issueTrailer(n int) string {
 	return fmt.Sprintf("Kindling-Refs: #%d", n)
 }
 
+func splitCommitMessage(message string) (subject, body string) {
+	subject, body, _ = strings.Cut(strings.TrimSpace(message), "\n")
+	return subject, strings.TrimSpace(body)
+}
+
+// deliveryPRTitle is the pull request title for a head with this commit message.
+// GitHub refuses a title over 256 characters, and not every author's subject is
+// length-checked, so a longer one is cut.
+func deliveryPRTitle(message string) string {
+	subject, _ := splitCommitMessage(message)
+	return oneLine(subject, 256)
+}
+
 // squashMessage turns the head commit's message into the title and message of
 // the squash commit that merges pull request pr, ending in the issue's trailer.
 // A head may end in a plain "Refs #N" line instead, as kindling once wrote, and
 // the trailer replaces that line too.
 func squashMessage(head string, issue, pr int) (title, message string) {
-	subject, body, _ := strings.Cut(strings.TrimSpace(head), "\n")
-	body = strings.TrimSpace(body)
+	subject, body := splitCommitMessage(head)
 	ref := issueTrailer(issue)
 	body = strings.TrimSpace(strings.TrimSuffix(body, ref))
 	body = strings.TrimSpace(strings.TrimSuffix(body, fmt.Sprintf("Refs #%d", issue)))

@@ -667,7 +667,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			Title: "Follow-up", Body: "Track the work.", Defect: defectMerged, Guidance: "Preserve the plan.",
 			ReplacementBody: "Updated requirement", PRDisposition: "keep", KindlingChange: true,
 		},
-		Unchanged: true, KeptPRSummary: &summary, PlanStarted: start,
+		Unchanged: true, KeptPRSummary: &summary, KeptPRTitle: "Extend the queue", PlanStarted: start,
 		TriageTarget: &triageTarget{SourceScope: "scope", Stop: "hold", PlanStarted: start, PR: 70, Head: "old"},
 		ClosureFor:   start, Replan: &replanCompletion{TriageStarted: start, Blocker: 41},
 		Final: true, Statement: &statement, PR: 70,

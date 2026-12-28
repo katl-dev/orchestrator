@@ -60,8 +60,8 @@ func judged(f *fixture) (job, profile string) {
 	}
 }
 
-// A clean rebase must neither lose the writer's family nor invent a writer
-// for a maintainer's push.
+// A clean rebase keeps the subject and title, preserves the writer's family,
+// and leaves the writer unknown for a maintainer's push.
 func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 	for _, tc := range []struct {
 		name, writer, reviewer string
@@ -74,6 +74,10 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
 			f.fakeDelivery(deliveryHarness{})
 			from := f.approvedPR(write(t, "file.txt"))
+			subject := f.repo.run(f.repo.origin, "log", "-1", "--format=%s", from)
+			f.edit(func(st *ghState) {
+				st.Issue.Title, st.PRTitle, st.TrackPR = "File is missing", subject, true
+			})
 			f.clearReviews()
 			if tc.writer == "" {
 				f.record()
@@ -93,6 +97,12 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
 			if head == from {
 				t.Fatal("rebase did not move the remote head")
+			}
+			if got := f.repo.run(f.repo.origin, "log", "-1", "--format=%s", head); got != subject {
+				t.Errorf("rebased subject = %q, want %q", got, subject)
+			}
+			if got := f.state().PRTitle; got != subject {
+				t.Errorf("title after rebase = %q, want %q", got, subject)
 			}
 			l := f.document().Ledger
 			if last := l.last(); last == nil || last.Outcome != outcomeRebased || last.Head != head || last.From != from || last.Profile != tc.writer {

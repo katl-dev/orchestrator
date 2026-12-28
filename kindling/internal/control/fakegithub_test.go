@@ -109,8 +109,9 @@ type ghState struct {
 	FieldRateLimited  bool
 	StripFieldNames   bool
 	FailFieldLookup   bool
-	// PRBody is the body of the pull request as last created or edited.
-	PRBody string
+	// PRTitle and PRBody hold the last title and body created or edited.
+	PRTitle string
+	PRBody  string
 	// TrackPR reads open heads from the repository and stores new pull
 	// requests. ListIssues enables the issue list during a resync test.
 	TrackPR    bool
@@ -523,6 +524,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			answer = map[string]any{"data": map[string]any{"setIssueStatus": map[string]string{"clientMutationId": ""}}}
 		case r.Method == "POST" && route == "pulls":
+			st.PRTitle, _ = body["title"].(string)
 			st.PRBody, _ = body["body"].(string)
 			if st.TrackPR {
 				p := openPR(g.branchHead(body["head"].(string)), true)
@@ -539,6 +541,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				st.PR.Head.SHA = g.pull(st).Head.SHA
 				st.PR.State = state
 			} else {
+				st.PRTitle, _ = body["title"].(string)
 				st.PRBody, _ = body["body"].(string)
 			}
 		case r.Method == "POST" && route == "issues":
@@ -919,8 +922,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out(map[string]any{"object": map[string]string{"sha": strings.TrimSpace(string(sha))}})
-	case parts[0] == "commits":
-		out(map[string]any{"sha": st.MainSHA, "commit": map[string]string{"message": st.Message}})
+	case len(parts) == 2 && parts[0] == "commits":
+		message := st.Message
+		if log, err := exec.Command("git", "-C", g.origin, "log", "-1", "--format=%B", parts[1], "--").Output(); err == nil {
+			message = string(log)
+		}
+		out(map[string]any{"sha": st.MainSHA, "commit": map[string]string{"message": message}})
 	default:
 		http.Error(w, "unexpected "+route, http.StatusNotFound)
 	}
@@ -1041,6 +1048,7 @@ func (g fakeGitHub) pull(st *ghState) *github.PR {
 	p := *st.PR
 	defaultPRHeadRepo(&p)
 	if st.TrackPR && p.State == "open" {
+		p.Title = st.PRTitle
 		p.Body = st.PRBody
 		p.Head.SHA = g.branchHead(p.Head.Ref)
 	}

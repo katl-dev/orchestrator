@@ -897,11 +897,14 @@ func (o observed) pendingKeptUpdate() *Attempt {
 		return nil
 	}
 	a := o.ledger.planApplication(o.planScope())
-	if a == nil || a.KeptPRSummary == nil || a.Head != o.pr.Head.SHA ||
-		strings.TrimSpace(o.pr.Body) == strings.TrimSpace(deliveryPRBody(o.issue.Number, *a.KeptPRSummary)) {
+	if a == nil || a.KeptPRSummary == nil || a.Head != o.pr.Head.SHA {
 		return nil
 	}
-	return a
+	if a.KeptPRTitle != "" && a.KeptPRTitle != o.pr.Title ||
+		strings.TrimSpace(o.pr.Body) != strings.TrimSpace(deliveryPRBody(o.issue.Number, *a.KeptPRSummary)) {
+		return a
+	}
+	return nil
 }
 
 func plan(o observed, limits config.Limits) action {

@@ -515,9 +515,19 @@ func TestTriageFilesTaskWithDependency(t *testing.T) {
 
 // A kept pull request may have a new head or the same head. Neither its old
 // approval nor its old design rejection can decide the new plan's delivery.
+// Reject skipping title-only edits, losing them on restart, or using an
+// unchanged attempt's proposed subject instead of the existing head's subject.
 func TestReplanKeepStartsFullReview(t *testing.T) {
-	for _, verdict := range []string{outcomeApprove, outcomeDesign} {
-		t.Run(verdict, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict string
+		failEdit      bool
+	}{
+		{name: "unchanged head", verdict: outcomeApprove},
+		{name: "title-only edit", verdict: outcomeDesign},
+		{name: "retry title-only edit", verdict: outcomeDesign, failEdit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict := tc.verdict
 			change := "test -e old-pr.txt"
 			stop := stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "scope needs triage", What: "scope needs triage"})
 			if verdict == outcomeDesign {
@@ -539,14 +549,30 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			f.replanStep(actTriage)
 			f.replanStep(actUnblock)
 			f.replanStep(actPlan)
+			const priorTitle = "Previous pull request title"
+			wantTitle := f.repo.run(f.repo.origin, "log", "-1", "--format=%s", head)
 			if verdict == outcomeDesign {
-				// Leave the checked delivery recorded but fail the PR edit.
-				f.edit(func(st *ghState) { st.FailOn = "PATCH pulls/70" })
+				wantTitle = "Extend the queue"
 			}
+			f.edit(func(st *ghState) {
+				st.PRTitle = priorTitle
+				if verdict == outcomeDesign {
+					st.PRBody = deliveryPRBody(7, "The replacement scope is delivered.")
+				}
+				if tc.failEdit {
+					st.FailOn = "PATCH pulls/70"
+				}
+			})
 			f.replanStep(actImplement)
-			if verdict == outcomeDesign {
+			if tc.failEdit {
+				if got := f.state().PRTitle; got != priorTitle {
+					t.Fatalf("title after failed edit = %q, want %q", got, priorTitle)
+				}
 				f.restartReplan()
 				f.replanStep(actOpenPR)
+			}
+			if got := f.state().PRTitle; got != wantTitle {
+				t.Fatalf("kept pull request title = %q, want %q", got, wantTitle)
 			}
 			f.replanStep(actReview)
 

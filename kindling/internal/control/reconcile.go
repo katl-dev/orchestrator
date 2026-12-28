@@ -337,10 +337,16 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actCloseMet:
 		return s.closeMet(ctx, o)
 	case actOpenPR:
+		head := o.branchHead
+		var summary, keptHead string
 		if a := o.pendingKeptUpdate(); a != nil {
-			return s.ensurePR(ctx, o, *a.KeptPRSummary, a.Head)
+			head, keptHead, summary = a.Head, a.Head, *a.KeptPRSummary
 		}
-		return s.ensurePR(ctx, o, "", "")
+		msg, err := s.gh.CommitMessage(ctx, head)
+		if err != nil {
+			return err
+		}
+		return s.ensurePR(ctx, o, deliveryPRTitle(msg), summary, keptHead)
 	case actGroom:
 		return s.groom(ctx, o, hold)
 	case actFileDrafts:

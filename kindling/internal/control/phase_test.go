@@ -55,6 +55,25 @@ func openPR(head string, draft bool) *github.PR {
 	return p
 }
 
+// Reject keeping a legacy record pending solely because the PR has a title.
+func TestPendingKeptUpdateWithLegacyRecord(t *testing.T) {
+	pr := openPR("h1", true)
+	summary := "Applied the plan"
+	pr.Title = "Existing title"
+	pr.Body = deliveryPRBody(7, summary)
+	o := observed{
+		issue: openIssue(), pr: pr, plan: inForce,
+		replan: &Attempt{TriageTarget: &triageTarget{PR: pr.Number}},
+		ledger: Ledger{Attempts: []Attempt{{
+			Role: config.RoleImplementer, Outcome: outcomeDone, Head: pr.Head.SHA,
+			PlanStarted: inForce.Started, KeptPRSummary: &summary,
+		}}},
+	}
+	if got := o.pendingKeptUpdate(); got != nil {
+		t.Errorf("legacy record with a matching body is pending: %+v", got)
+	}
+}
+
 // rejected is a green PR head whose review is the ledger's latest review of
 // a head.
 func rejected(plan *Plan, ledger ...Attempt) observed {
