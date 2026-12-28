@@ -105,9 +105,11 @@ func (r *Runner) disposeJourneyWorld(ctx context.Context, a *attempt, body []byt
 	if err := json.Unmarshal(body, &journey); err != nil {
 		return
 	}
+	// Deliberate duplication: workitem.journeyResultState applies the same
+	// failure rule to the stored result. Share it when a third reader needs it.
 	failed := len(journey.Surprises) != 0
 	for _, outcome := range journey.Outcomes {
-		failed = failed || outcome.Status == "fail" || outcome.Status == "unreached"
+		failed = failed || outcome.Status != "pass"
 	}
 	id := a.lease.GetAttemptId()
 	if failed {

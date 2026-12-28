@@ -38,7 +38,7 @@ type Grant struct {
 	JourneyRequestGeneration int64 `json:"journey_request_generation,omitempty"`
 	// ReviewAttempt identifies the held reviewer result a checker was granted to verify.
 	ReviewAttempt string `json:"review_attempt,omitempty"`
-	// BriefPR and BriefPRHead identify the pull request shown in the brief.
+	// BriefPR and BriefPRHead identify the pull request the attempt concerns.
 	// They are fixed with the grant even when the pull request changes later.
 	BriefPR      int                    `json:"brief_pr,omitempty"`
 	BriefPRHead  string                 `json:"brief_pr_head,omitempty"`
