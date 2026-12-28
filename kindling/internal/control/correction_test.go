@@ -161,12 +161,13 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.OtherPRs = []github.PR{correctionPR(101, "design", branchName(90)), correctionPR(102, "first", branchName(91))}
 	})
-	positions := map[string]int{"first": 2, "design": 3}
+	positions := map[string]int{"first": 2, "finding": 3, "design": 4}
 	check := func(state string, first, last int) correctionRange {
 		t.Helper()
 		s := correctionScan{s: f.s, positions: positions, issues: map[int]github.Issue{}, merges: map[int][]github.PR{}}
-		r, err := s.rangeFor(context.Background(), 90)
-		if err != nil || r.state != state || r.first != first || r.last != last || !slices.Equal(r.tasks, []int{91, 92}) {
+		r, err := s.rangeFor(context.Background(), 90, "finding")
+		if err != nil || r.state != state || r.first != first || r.last != last || r.designPR != 101 ||
+			!slices.Equal(r.tasks, []int{91, 92}) {
 			t.Fatalf("range = %+v, %v", r, err)
 		}
 		return r
@@ -188,7 +189,8 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 
 // Reject treating the documentation PR as implementation, anchoring the
 // comparison at the newest merge of the first task, or forgetting matched
-// tasks and evidence progress when Kindling restarts.
+// tasks and evidence progress when Kindling restarts. Work at the finding's
+// revision is too early, but work between the finding and documentation counts.
 func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 	for _, complete := range []bool{false, true} {
 		name := "partial"
@@ -197,6 +199,7 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f, id, design := filedHotWindow(t)
+			revision := f.windowDoc().Corrections[id].Finding.Revision
 			const firstTask, matchedTask = 91, 92
 			f.add(github.Issue{Number: firstTask, State: "open"})
 			f.add(github.Issue{Number: matchedTask, State: "open"})
@@ -208,9 +211,16 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			var matched string
+			if complete {
+				matched = f.windowStep("a.go", 19)
+			}
 			docs := f.windowStep("design.md", 1)
 			f.edit(func(st *ghState) {
-				st.OtherPRs = []github.PR{correctionPR(101, docs, branchName(design))}
+				st.OtherPRs = []github.PR{
+					correctionPR(100, revision, branchName(matchedTask)),
+					correctionPR(101, docs, branchName(design)),
+				}
 			})
 			f.reserveSpread()
 			f.reopenStore()
@@ -220,19 +230,18 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 				t.Fatalf("documentation merge started comparison: %+v", c)
 			}
 			first := f.windowStep("a.go", 20)
-			fix := f.windowStep("a.go", 21)
-			last := f.windowStep("a.go", 22)
+			last := f.windowStep("a.go", 21)
 			f.edit(func(st *ghState) {
 				for _, n := range []int{design, firstTask, matchedTask} {
 					st.update(n, func(i *github.Issue) { i.State = "closed" })
 				}
 				st.OtherPRs = append(st.OtherPRs,
 					correctionPR(102, first, branchName(firstTask)),
-					correctionPR(103, fix, branchName(firstTask)))
+					correctionPR(103, last, branchName(firstTask)))
 				// A closing link to the documentation PR supplies no work for the task.
 				st.ClosingPRs = map[int][]int{matchedTask: {101}}
 				if complete {
-					st.OtherPRs = append(st.OtherPRs, correctionPR(104, last, "manual-implementation"))
+					st.OtherPRs = append(st.OtherPRs, correctionPR(104, matched, "manual-implementation"))
 					st.ClosingPRs[matchedTask] = append(st.ClosingPRs[matchedTask], 104)
 				}
 			})
@@ -243,12 +252,12 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			c = f.s.snapshot().Spread.Corrections[0]
 			if !complete {
 				if c.State != correctionUnmatched || c.Detail != "partial implementation" || c.First != "" || c.Result != nil {
-					t.Fatalf("closed task resolved only by the documentation merge: %+v", c)
+					t.Fatalf("documentation or old work counted toward a closed task: %+v", c)
 				}
 				return
 			}
-			if c.State != correctionFilling || c.Have != 0 || c.Want != 4 || c.First != first || c.Last != last ||
-				!slices.Equal(c.Tasks, []int{firstTask, matchedTask}) || !slices.Equal(c.PullRequests, []int{102, 103, 104}) {
+			if c.State != correctionFilling || c.Have != 0 || c.Want != 4 || c.First != matched || c.Last != last ||
+				!slices.Equal(c.Tasks, []int{firstTask, matchedTask}) || !slices.Equal(c.PullRequests, []int{104, 102, 103}) {
 				t.Fatalf("wrong implementation boundaries: %+v", c)
 			}
 			var after string
@@ -258,7 +267,7 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			}
 			f.reopenStore()
 			c = f.s.snapshot().Spread.Corrections[0]
-			if c.State != correctionCompared || c.Result == nil || c.Result.Before.End != docs || c.Result.After.End != after ||
+			if c.State != correctionCompared || c.Result == nil || c.Result.Before.End != revision || c.Result.After.End != after ||
 				f.windowDoc().Dispositions[windowKey(hotKey("a.go"))].Correction == id {
 				t.Fatalf("wrong persisted comparison: %+v", c)
 			}
@@ -321,10 +330,89 @@ func filedHotWindow(t *testing.T) (*fixture, string, int) {
 	return f, id, issue
 }
 
-// Reject a terminal unmatched close when the correction merges between the
-// mirror read and the GitHub read. The next fetch can begin the comparison.
+// Reject comparing only the newest merge after a standing task closes again.
+func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
+	f, id, issue := filedHotWindow(t)
+	before := f.windowStep("unclassified", 1)
+	f.reserveSpread()
+	first := f.windowStep("a.go", 10)
+	f.edit(func(st *ghState) {
+		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, first, branchName(issue)))
+	})
+	f.reserveSpread()
+	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != first {
+		t.Fatalf("first merge did not begin filling: %+v", c)
+	}
+	f.edit(func(st *ghState) { st.update(issue, func(i *github.Issue) { i.State = "open" }) })
+	f.windowStep("unclassified", 2)
+	f.reserveSpread()
+	if c := f.windowDoc().Corrections[id]; c.State != correctionOpen {
+		t.Fatalf("reopened task did not pause comparison: %+v", c)
+	}
+	last := f.windowStep("a.go", 11)
+	f.edit(func(st *ghState) {
+		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(92, last, branchName(issue)))
+	})
+	f.reserveSpread()
+	for i := range 3 {
+		f.windowStep("unclassified", 3+i)
+		f.reserveSpread()
+	}
+	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.Have != 3 || c.Result != nil {
+		t.Fatalf("after window counted changes at or before the last merge: %+v", c)
+	}
+	after := f.windowStep("unclassified", 6)
+	f.reserveSpread()
+	c := f.s.snapshot().Spread.Corrections[0]
+	if c.State != correctionCompared || c.First != first || c.Last != last || len(c.Tasks) != 0 ||
+		!slices.Equal(c.PullRequests, []int{91, 92}) || c.Result == nil ||
+		c.Result.Before.End != before || c.Result.After.End != after {
+		t.Fatalf("wrong standing issue comparison: %+v, result %+v", c, c.Result)
+	}
+}
+
+// Reject counting pre-finding merges for a standing task or sharing its range
+// across findings on opposite sides of a merge.
+func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
+	f, id, issue := filedHotWindow(t)
+	first := f.windowStep("a.go", 10)
+	revision := f.windowStep("unclassified", 1)
+	last := f.windowStep("a.go", 11)
+	laterID := windowCorrectionID(revision, windowKey(hotKey("a.go")))
+	if err := f.s.store.editSpread(func(d *spreadDocument) {
+		later := d.Corrections[id]
+		later.Finding.Revision = revision
+		d.Corrections[laterID] = later
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(st *ghState) {
+		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs,
+			correctionPR(91, first, branchName(issue)),
+			correctionPR(92, last, branchName(issue)))
+	})
+	f.reserveSpread()
+	doc := f.windowDoc()
+	early, later := doc.Corrections[id], doc.Corrections[laterID]
+	if early.First != first || early.Last != last || !slices.Equal(early.PullRequests, []int{91, 92}) ||
+		later.First != last || later.Last != last || !slices.Equal(later.PullRequests, []int{92}) {
+		t.Fatalf("wrong ranges for one issue's two findings: early %+v, later %+v", early, later)
+	}
+}
+
+// Reject settling on the first merge when the second lands between the mirror
+// read and the GitHub read, even with a full after window for the first merge.
 func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 	f, id, issue := filedHotWindow(t)
+	first := f.windowStep("a.go", 10)
+	f.reserveSpread()
+	for i := range 4 {
+		f.windowStep("unclassified", i)
+		f.reserveSpread()
+	}
 	doc := f.windowDoc()
 	raw, err := f.s.historyGit(t.Context())("rev-list", "--first-parent", doc.Cursor)
 	if err != nil {
@@ -335,12 +423,14 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 	merge := f.windowStep("a.go", 4)
 	f.edit(func(st *ghState) {
 		st.update(issue, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, branchName(issue)))
+		st.OtherPRs = append(st.OtherPRs,
+			correctionPR(91, first, branchName(issue)),
+			correctionPR(92, merge, branchName(issue)))
 	})
 	if err := f.s.observeCorrections(t.Context(), &doc, history, doc.Cursor, doc.Settings, doc.Paths); err != nil {
 		t.Fatal(err)
 	}
-	if c := doc.Corrections[id]; c.State != correctionAwaitingHistory || c.settled() {
+	if c := doc.Corrections[id]; c.State != correctionAwaitingHistory || c.Result != nil {
 		t.Fatalf("stale snapshot settled the correction: %+v", c)
 	}
 	if err := f.s.store.editSpread(func(d *spreadDocument) { d.Corrections = doc.Corrections }); err != nil {
@@ -348,11 +438,11 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 	}
 	f.reopenStore()
 	f.reserveSpread()
-	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != merge {
+	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != first || c.Last != merge {
 		t.Fatalf("fresh mirror did not match the correction: %+v", c)
 	}
 	for i := range 4 {
-		f.windowStep("unclassified", i)
+		f.windowStep("unclassified", 10+i)
 		f.reserveSpread()
 	}
 	if c := f.windowDoc().Corrections[id]; c.State != correctionCompared || c.Result == nil {

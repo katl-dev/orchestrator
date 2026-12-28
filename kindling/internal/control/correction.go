@@ -107,6 +107,16 @@ func (r *correctionRange) closedIncomplete(detail string) {
 	}
 }
 
+func (r *correctionRange) setImplementationSpan(implementation map[int]int) {
+	r.prs = slices.Collect(maps.Keys(implementation))
+	slices.SortFunc(r.prs, func(a, b int) int {
+		return cmp.Or(cmp.Compare(implementation[b], implementation[a]), cmp.Compare(a, b))
+	})
+	if len(r.prs) > 0 {
+		r.first, r.last = implementation[r.prs[0]], implementation[r.prs[len(r.prs)-1]]
+	}
+}
+
 type correctionScan struct {
 	s         *Kindling
 	prs       []github.PR
@@ -200,7 +210,7 @@ func (scan *correctionScan) defaultMerges(prs []github.PR) (merges []correctionM
 	return merges, unseen
 }
 
-func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRange, error) {
+func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string) (correctionRange, error) {
 	result := correctionRange{first: -1, last: -1}
 	i, err := scan.issue(ctx, n)
 	if err != nil {
@@ -226,13 +236,26 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 		return result, err
 	}
 	merges, unseen := scan.defaultMerges(prs)
+	implementation := map[int]int{}
+	findingAt, bounded := scan.positions[revision]
+	recordImplementation := func(merges []correctionMerge, unseen []string) bool {
+		result.unseenMerges = append(result.unseenMerges, unseen...)
+		found := false
+		for _, m := range merges {
+			// First-parent positions count back from the newest commit.
+			if bounded && m.at >= findingAt {
+				continue
+			}
+			implementation[m.pr.Number] = m.at
+			found = true
+		}
+		return found
+	}
 	if !design {
-		if len(merges) == 0 {
-			result.unseenMerges = unseen
+		found := recordImplementation(merges, unseen)
+		result.setImplementationSpan(implementation)
+		if !found || len(result.unseenMerges) > 0 {
 			result.closedIncomplete("no matching merge on the default branch")
-		} else {
-			m := merges[0]
-			result.first, result.last, result.prs = m.at, m.at, []int{m.pr.Number}
 		}
 		return result, nil
 	}
@@ -273,7 +296,6 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 	}
 	slices.Sort(result.tasks)
 	result.tasks = slices.Compact(result.tasks)
-	implementation := map[int]int{}
 	for _, task := range result.tasks {
 		issue, err := scan.issue(ctx, task)
 		if err != nil {
@@ -292,26 +314,12 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int) (correctionRang
 			return result, err
 		}
 		merges, unseen := scan.defaultMerges(prs)
-		result.unseenMerges = append(result.unseenMerges, unseen...)
 		merges = slices.DeleteFunc(merges, func(m correctionMerge) bool { return documentation[m.pr.Number] })
-		if len(merges) == 0 {
+		if !recordImplementation(merges, unseen) {
 			missing = true
-			continue
-		}
-		result.first = max(result.first, merges[len(merges)-1].at)
-		if result.last < 0 {
-			result.last = merges[0].at
-		} else {
-			result.last = min(result.last, merges[0].at)
-		}
-		for _, m := range merges {
-			implementation[m.pr.Number] = m.at
 		}
 	}
-	result.prs = slices.Collect(maps.Keys(implementation))
-	slices.SortFunc(result.prs, func(a, b int) int {
-		return cmp.Or(cmp.Compare(implementation[b], implementation[a]), cmp.Compare(a, b))
-	})
+	result.setImplementationSpan(implementation)
 	if result.state == "" && (missing || len(result.tasks) == 0 || len(result.unseenMerges) > 0) {
 		detail := "missing implementation"
 		if result.first >= 0 {
@@ -410,7 +418,11 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 	for j, rev := range history {
 		scan.positions[rev] = j
 	}
-	ranges := map[int]correctionRange{}
+	type rangeKey struct {
+		issue    int
+		revision string
+	}
+	ranges := map[rangeKey]correctionRange{}
 	windows := map[string]spread.Window{}
 	window := func(revision string) (spread.Window, error) {
 		if w, ok := windows[revision]; ok {
@@ -426,14 +438,15 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 	}
 	for _, id := range active {
 		c := doc.Corrections[id]
-		r, ok := ranges[c.Issue]
+		key := rangeKey{issue: c.Issue, revision: c.Finding.Revision}
+		r, ok := ranges[key]
 		if !ok {
 			var err error
-			r, err = scan.rangeFor(ctx, c.Issue)
+			r, err = scan.rangeFor(ctx, key.issue, key.revision)
 			if err != nil {
 				return err
 			}
-			ranges[c.Issue] = r
+			ranges[key] = r
 		}
 		if (r.state == correctionUnmatched || r.state == correctionAwaitingHistory) &&
 			c.First != "" && (!slices.Contains(history, c.First) || !slices.Contains(history, c.Last)) {

@@ -526,13 +526,16 @@ splits and edits that followed a name. Status reads the saved summary.
 Standing issues are linked from this report. Once a correction merges on the
 default branch, the report shows how many changes have filled its after
 window. If GitHub reports the merge before the mirror sees it, status shows
-that Kindling is waiting for default-branch history. For a design, the
-report lists the documentation PR separately from its filed or matched
-implementation tasks. The design still covers the finding while it or any
-of those tasks are open. Once every task has merged, the first and last
-implementation merges bracket the correction. A design whose tasks have
-closed with partial or missing implementation is reported as closed without
-correction.
+that Kindling is waiting for default-branch history. Only merges after the
+finding's revision count as correction work. That revision is the end of the
+window for a window finding or the source PR's merge commit for a PR finding.
+The report lists the qualifying PRs in merge order and compares the window
+before the first merge with the window after the last, including when one
+issue takes several PRs to correct. For a design, the report lists the
+documentation PR separately from its filed or matched implementation tasks.
+The design still covers the finding while it or any of those tasks are open.
+A design whose tasks have closed with partial or missing implementation is
+reported as closed without correction.
 
 The windows exclude the correction span and follow moves through it. They
 show the original measure even below its floor, with spread and costs for
