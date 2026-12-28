@@ -118,6 +118,9 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(rebaseTurnsTable)
 	}
 	if err == nil {
+		_, err = db.Exec(rebaseFixesTable)
+	}
+	if err == nil {
 		_, err = db.Exec(rebaseUsageTable)
 	}
 	if err == nil {
@@ -390,8 +393,10 @@ func (r *Runner) loadAttempts() error {
 }
 
 func (r *Runner) loadRebaseState() error {
-	rows, err := r.db.Query(`SELECT attempt_id, role, original, conflicted, git_dir, status, tree, repair, session, prior_final
-		FROM rebase_turns ORDER BY rowid`)
+	rows, err := r.db.Query(`SELECT t.attempt_id, role, original, conflicted, git_dir, status, tree, repair, session, prior_final,
+		COALESCE(f.report, '') FROM rebase_turns AS t
+		LEFT JOIN rebase_fixes AS f ON f.attempt_id = t.attempt_id AND t.role = ?
+		ORDER BY t.rowid`, fixerRole)
 	if err != nil {
 		return err
 	}
@@ -400,7 +405,7 @@ func (r *Runner) loadRebaseState() error {
 		var id string
 		turn := &rebaseTurn{}
 		if err := rows.Scan(&id, &turn.role, &turn.original, &turn.conflicted, &turn.gitDir, &turn.status,
-			&turn.tree, &turn.repair, &turn.session, &turn.priorFinal); err != nil {
+			&turn.tree, &turn.repair, &turn.session, &turn.priorFinal, &turn.report); err != nil {
 			return err
 		}
 		a := r.attempts[id]
@@ -439,8 +444,9 @@ func (r *Runner) loadRebaseState() error {
 	return rows.Err()
 }
 
-// A conflicting original commit has one row per granted role even when its
-// rewritten parent and marker labels change during replay.
+// A resolver row is keyed by the original conflicting commit even when its
+// rewritten parent and marker labels change during replay. The fixer uses
+// the lease's start head as its key and keeps the tip that failed the check.
 const rebaseTurnsTable = `CREATE TABLE IF NOT EXISTS rebase_turns (
 	attempt_id TEXT NOT NULL,
 	role TEXT NOT NULL,
@@ -460,6 +466,13 @@ const rebaseUsageTable = `CREATE TABLE IF NOT EXISTS rebase_usage (
 	role TEXT NOT NULL,
 	usage BLOB NOT NULL,
 	PRIMARY KEY (attempt_id, role)
+)`
+
+// Keep the first check report with the fixer turn without altering existing
+// rebase_turns tables.
+const rebaseFixesTable = `CREATE TABLE IF NOT EXISTS rebase_fixes (
+	attempt_id TEXT PRIMARY KEY NOT NULL,
+	report TEXT NOT NULL
 )`
 
 func writeRebaseTurn(db stateWriter, id string, turn *rebaseTurn) error {
@@ -698,6 +711,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		"DELETE FROM delivery_turns WHERE attempt_id = ?",
 		"DELETE FROM read_repairs WHERE attempt_id = ?",
 		"DELETE FROM rebase_turns WHERE attempt_id = ?",
+		"DELETE FROM rebase_fixes WHERE attempt_id = ?",
 		"DELETE FROM rebase_usage WHERE attempt_id = ?",
 		"DELETE FROM attempt_signins WHERE attempt_id = ?",
 		"DELETE FROM attempt_launch_failures WHERE attempt_id = ?",

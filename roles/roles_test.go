@@ -423,14 +423,23 @@ func TestDevelopmentWorldRoleInstructions(t *testing.T) {
 }
 
 func TestResolverReason(t *testing.T) {
-	template := loadRole(t, "resolver")
+	testRebaseRoleReason(t, "resolver", "resolved")
+}
+
+func TestFixerReason(t *testing.T) {
+	testRebaseRoleReason(t, "fixer", "fixed")
+}
+
+func testRebaseRoleReason(t *testing.T, role, success string) {
+	t.Helper()
+	template := loadRole(t, role)
 	for _, tc := range []struct {
 		body  string
 		valid bool
 	}{
-		{`{"status":"resolved","reason":null}`, true},
-		{`{"status":"resolved","reason":"extra"}`, false},
-		{`{"status":"judgment","reason":"Both sides changed the same policy"}`, true},
+		{`{"status":"` + success + `","reason":null}`, true},
+		{`{"status":"` + success + `","reason":"extra"}`, false},
+		{`{"status":"judgment","reason":"Choose which behaviour to keep"}`, true},
 		{`{"status":"judgment","reason":null}`, false},
 	} {
 		if err := template.Validate([]byte(tc.body), Context{}); (err == nil) != tc.valid {

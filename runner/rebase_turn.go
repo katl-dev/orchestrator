@@ -20,6 +20,7 @@ type rebaseTurn struct {
 	rebaseTurnKey
 	conflicted, gitDir, status, tree string
 	repair, session                  string
+	report                           string
 	priorFinal                       bool
 }
 
@@ -100,6 +101,12 @@ func (r *Runner) recordStartedTurn(a *attempt, delivery *deliveryTurn) error {
 			if err := writeRebaseTurn(tx, id, turn); err != nil {
 				return err
 			}
+			if turn.role == fixerRole {
+				// A result repair starts another unit with the same first report.
+				if _, err := tx.Exec("INSERT INTO rebase_fixes VALUES (?, ?) ON CONFLICT(attempt_id) DO NOTHING", id, turn.report); err != nil {
+					return err
+				}
+			}
 		}
 		if err := saveDeliveryTurn(tx, id, delivery); err != nil {
 			return err
@@ -139,6 +146,11 @@ func (r *Runner) rebaseTurnEnded(a *attempt, result *apiv1.AttemptResult, sessio
 	turn := *a.rebaseTurn
 	repair := turn.repair != ""
 	turn.status, turn.repair, turn.session = rebaseHandedOver, "", ""
+	if turn.role == fixerRole {
+		// Keep the statuses accepted by existing runner databases. A resolved
+		// fixer row with its original tree means to push the pre-fixer rebase.
+		turn.status = rebaseResolved
+	}
 	if result.GetOutcome() == string(measures.OutcomeDone) {
 		if _, safe := r.screenResult(a, result); safe {
 			template, err := r.loadRole(turn.role)
@@ -213,8 +225,16 @@ func (turn *rebaseTurn) applyResult(template *roles.Template, body []byte, sessi
 		return
 	}
 	var result struct{ Status string }
-	if err := json.Unmarshal(body, &result); err == nil && result.Status == "resolved" {
+	if err := json.Unmarshal(body, &result); err != nil {
+		return
+	}
+	switch result.Status {
+	case "resolved":
 		turn.status = rebaseResolved
+	case "fixed":
+		turn.status, turn.tree = rebaseResolved, ""
+	case "judgment":
+		turn.status = rebaseHandedOver
 	}
 }
 

@@ -138,11 +138,16 @@ func (f *rebaseFixture) applyPush(t *testing.T) {
 	syncOnce(t, f.repo.r) // Get the push token.
 	f.repo.pushPending(t)
 	syncOnce(t, f.repo.r) // Record the push before moving the branch.
+	f.moveBranch(t)
+	syncOnce(t, f.repo.r) // Acknowledge the push.
+}
+
+func (f *rebaseFixture) moveBranch(t *testing.T) {
+	t.Helper()
 	step := controlplane.NewBranchStep(f.sys.store, f.branch, func(context.Context, string, string) error { return nil })
 	if _, err := step(t.Context(), controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}); err != nil {
 		t.Fatal(err)
 	}
-	syncOnce(t, f.repo.r) // Acknowledge the push.
 }
 
 func (f *rebaseFixture) complete(t *testing.T, id string, wantPush bool) controlplane.AttemptRecord {
@@ -212,12 +217,18 @@ func TestRebaseCheckScriptRequiresBothSides(t *testing.T) {
 // entry point. A check of the old head or a post-check rewrite must fail.
 type checkedTreeUnits struct {
 	units
-	checked   chan string
-	interrupt bool
+	checked     chan string
+	interrupt   bool
+	beforeCheck func() error
 }
 
 func (u checkedTreeUnits) start(ctx context.Context, spec unitSpec) error {
 	if strings.HasPrefix(spec.Name, checkPrefix) {
+		if u.beforeCheck != nil {
+			if err := u.beforeCheck(); err != nil {
+				return err
+			}
+		}
 		head, err := runGit(ctx, "-C", spec.Dir, "rev-parse", "HEAD")
 		if err != nil {
 			return err
@@ -228,6 +239,315 @@ func (u checkedTreeUnits) start(ctx context.Context, spec unitSpec) error {
 		}
 	}
 	return u.units.start(ctx, spec)
+}
+
+const (
+	testFixerProfile = "test/n/low"
+	fixedResult      = `{"status":"fixed","reason":null}`
+	fixerCheck       = `
+if test -f repair && test "$(cat repair)" = "fixed"; then
+	printf '{"status":"pass","summary":"repaired"}'
+else
+	printf 'first failure diagnostic\n' >&2
+	printf '{"status":"fail","summary":"rebase broke the check"}'
+	exit 1
+fi
+`
+)
+
+func useFixer(f *rebaseFixture, h *rebaseHarness) {
+	useResolver(f, h)
+	f.turns = append(f.turns, controlplane.TurnGrant{Role: fixerRole, Profile: testFixerProfile})
+	f.repo.r.cfg.Agent.Models["test/n"] = "model-a"
+}
+
+func requireFixerUsage(t *testing.T, record controlplane.AttemptRecord, starts int, resolved bool) {
+	t.Helper()
+	idx := 0
+	if resolved {
+		idx = 1
+	}
+	turns := record.Turns
+	if len(turns) != idx+1 || turns[idx].Role != fixerRole || turns[idx].Profile != testFixerProfile ||
+		turns[idx].Usage["model-a"].Input != int64(11*starts) || !turns[idx].Final {
+		t.Fatalf("turn usage = %+v, want fixer on %s with %d tokens", turns, testFixerProfile, 11*starts)
+	}
+	if resolved && (turns[0].Role != resolverRole || turns[0].Profile != testProfile || turns[0].Usage["model-a"].Input != 7 || !turns[0].Final) {
+		t.Fatalf("resolver usage = %+v, want separate resolver usage", turns[0])
+	}
+}
+
+// A fixer must amend the last PR commit and push the exact head that passed.
+func TestRebaseFixerFoldsAndChecksCleanAndResolvedRebases(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, resolved := range []bool{false, true} {
+		name := "clean"
+		if resolved {
+			name = "resolved"
+		}
+		t.Run(name, func(t *testing.T) {
+			var f *rebaseFixture
+			if resolved {
+				f = conflictFixture(t, rebasePrepare, fixerCheck)
+			} else {
+				f = startRebaseFixture(t, rebasePrepare, fixerCheck,
+					map[string]string{"topic-shell": "1"}, map[string]string{"onto-only": "1"})
+			}
+			r, p := f.repo.r, f.repo
+			fixtureGit(t, p.source, "checkout", rebaseBranch)
+			writeTestFile(t, filepath.Join(p.source, "last"), "last change")
+			fixtureGit(t, p.source, "add", "last")
+			fixtureGit(t, p.source, "commit", "--author=Last Author <last@example.invalid>", "--date=2020-01-01T12:34:56+02:00",
+				"-m", "last change", "-m", "Keep this paragraph")
+			fixtureGit(t, p.source, "push", p.remote, "HEAD:refs/heads/"+rebaseBranch)
+			f.head = strings.TrimSpace(fixtureGit(t, p.source, "rev-parse", "HEAD"))
+			f.branch.head = f.head
+
+			fix := fake.New(bin, rebaseScript("repair", "fixed", fixedResult, "done", 11))
+			resolve := fake.New(bin, rebaseScript("first", "resolved", resolvedResult, "done", 7))
+			h := &rebaseHarness{Harness: fix, script: func(brief string) agent.Harness {
+				if strings.Contains(brief, "Failed checks:") {
+					return fix
+				}
+				return resolve
+			}}
+			useFixer(f, h)
+			baseNix, topicNix := newFakeNix(t), newFakeNix(t)
+			baseNix.vars["TEST_SHELL"], topicNix.vars["TEST_SHELL"] = "base", "topic"
+			r.nix = func(ctx context.Context, args []string, log io.Writer) ([]byte, error) {
+				if args[0] == "print-dev-env" {
+					source, err := url.Parse(args[len(args)-1])
+					if err != nil {
+						return nil, err
+					}
+					if _, err := os.Stat(filepath.Join(source.Path, "topic-shell")); err == nil {
+						return topicNix.run(ctx, args, log)
+					}
+				}
+				return baseNix.run(ctx, args, log)
+			}
+			manager := r.units.(*processUnits)
+			checked := make(chan string, 2)
+			r.units = checkedTreeUnits{units: manager, checked: checked, beforeCheck: func() error {
+				var count int
+				if err := r.db.QueryRow("SELECT COUNT(*) FROM pushes").Scan(&count); err != nil {
+					return err
+				}
+				if count != 0 {
+					t.Error("push already recorded at check start")
+				}
+				return nil
+			}}
+			f.want(t)
+			id := f.grant(t, t.Context(), false)
+			if resolved {
+				f.advanceRebaseTurn(t)
+			}
+			waitForAttempts(t, r)
+			begin := waitFor(t, checked)
+			argv := manager.spec(unitPrefix + id).Argv
+			if len(argv) == 0 {
+				t.Fatal("fixer did not start")
+			}
+			_, env := unwrapSandbox(argv)
+			f.advanceRebaseTurn(t)
+			folded := waitFor(t, checked)
+			starts := 1
+			if resolved {
+				starts++
+			}
+			if len(h.briefs) != starts || manager.startCount(unitPrefix+id) != starts || !slices.Contains(env, "TEST_SHELL=topic") {
+				t.Fatalf("model briefs = %v, environment = %v, want one fixer in the rebased shell", h.briefs, env)
+			}
+			for _, want := range []string{f.onto, begin, "Keep this paragraph", "rebase broke the check"} {
+				if !strings.Contains(h.briefs[starts-1], want) {
+					t.Errorf("fixer brief lacks %q: %s", want, h.briefs[starts-1])
+				}
+			}
+			f.applyPush(t)
+			record := f.complete(t, id, true)
+			requireFixerUsage(t, record, 1, resolved)
+			if head, moves := f.branch.state(); moves != 1 || head != folded || record.RebaseResult.Commit != folded || begin == folded {
+				t.Fatalf("checked %s then %s, moved to %s %d times, result %+v", begin, folded, head, moves, record.RebaseResult)
+			}
+			format := []string{"log", "-2", "--format=%an <%ae> %ai%n%B"}
+			if original, replayed := fixtureGit(t, p.source, append(format, f.head)...), fixtureGit(t, p.remote, append(format, folded)...); original != replayed {
+				t.Fatalf("replayed author, date and message = %q, want %q", replayed, original)
+			}
+			parent := fixtureGit(t, p.r.layout.mirror(), "rev-parse", begin+"^")
+			if fixtureGit(t, p.remote, "rev-parse", folded+"^") != parent ||
+				strings.TrimSpace(fixtureGit(t, p.remote, "rev-list", "--count", f.onto+".."+folded)) != "2" {
+				t.Fatal("fold changed the earlier rebased commit or the PR commit count")
+			}
+			if _, known, err := f.sys.store.CommitEnvironment(t.Context(), folded); err != nil || !known {
+				t.Fatalf("passing folded head has no check environment (%v)", err)
+			}
+			log, err := os.ReadFile(filepath.Join(r.layout.reportsDir("1", id), "rebase-check.err"))
+			if err != nil || !strings.Contains(string(log), "first failure diagnostic") {
+				t.Fatalf("first check log = %q (%v)", log, err)
+			}
+		})
+	}
+}
+
+// Failed fixer edits must never escape the runner, and the original failed
+// check must not be mistaken for gate evidence on the branch.
+func TestRebaseFixerPushesOriginalOnFailure(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name, path, contents, body, end string
+		starts, checks                  int
+	}{
+		{"failed turn", "repair", "fixed", fixedResult, "failed", 1, 1},
+		{"invalid repair", "repair", "fixed", `{"status":"judgment","reason":null}`, "done", 2, 1},
+		{"no edit", "", "", fixedResult, "done", 1, 1},
+		{"still red", "repair", "broken", fixedResult, "done", 1, 2},
+		{"broken shell", brokenFile, "broken", fixedResult, "done", 1, 1},
+		{"sign-in", "repair", signInFixtureValue, fixedResult, "done", 1, 1},
+		{"role unavailable", "", "", fixedResult, "done", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startRebaseFixture(t, rebasePrepare, fixerCheck,
+				map[string]string{"topic-only": "1"}, map[string]string{"onto-only": "1"})
+			r := f.repo.r
+			adapter := fake.New(bin, rebaseScript(tc.path, tc.contents, tc.body, tc.end, 11))
+			if tc.name == "sign-in" {
+				adapter = adapter.WithSignIn(signInFixturePath)
+				writeSignInFixture(t, r.cfg.Root, signInFixtureValue)
+			}
+			useFixer(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+			if tc.starts == 0 {
+				r.loadRole = func(string) (*roles.Template, error) { return nil, fmt.Errorf("role unavailable") }
+			}
+			manager := r.units.(*processUnits)
+			checked := make(chan string, 2)
+			r.units = checkedTreeUnits{units: manager, checked: checked}
+			f.want(t)
+			id := f.grant(t, t.Context(), false)
+			waitForAttempts(t, r)
+			first := waitFor(t, checked)
+			for range tc.starts {
+				f.advanceRebaseTurn(t)
+			}
+			if manager.startCount(checkPrefix+id) != tc.checks || manager.startCount(unitPrefix+id) != tc.starts {
+				t.Fatalf("got %d checks and %d fixer units, want %d and %d",
+					manager.startCount(checkPrefix+id), manager.startCount(unitPrefix+id), tc.checks, tc.starts)
+			}
+			f.applyPush(t)
+			record := f.complete(t, id, true)
+			if tc.starts > 0 {
+				requireFixerUsage(t, record, tc.starts, false)
+			}
+			if head, moves := f.branch.state(); moves != 1 || head != first ||
+				record.RebaseResult == nil || record.RebaseResult.Status != "pushed" || record.RebaseResult.Commit != first {
+				t.Fatalf("first check ran on %s, branch moved %d times to %s, result %+v", first, moves, head, record.RebaseResult)
+			}
+			if env, known, err := f.sys.store.CommitEnvironment(t.Context(), first); err != nil || known {
+				t.Fatalf("failed check returned environment %q, known %t (%v)", env, known, err)
+			}
+		})
+	}
+}
+
+// Judgment must survive a restart with the original report and no push.
+func TestRebaseFixerHandsOverJudgmentAfterRestart(t *testing.T) {
+	f := startRebaseFixture(t, rebasePrepare, fixerCheck,
+		map[string]string{"topic-only": "1"}, map[string]string{"onto-only": "1"})
+	r := f.repo.r
+	adapter := fake.New(buildHarnessExecutable(t), rebaseScript("repair", "fixed",
+		`{"status":"judgment","reason":"Choose the expected behaviour"}`, "done", 11))
+	useFixer(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+	manager := r.units.(*processUnits)
+	f.want(t)
+	id := f.grant(t, t.Context(), false)
+	waitForAttempts(t, r)
+	dir := r.layout.rebaseWorktree(f.repo.lease)
+	if edit, err := os.ReadFile(filepath.Join(dir, "repair")); err != nil || string(edit) != "fixed" {
+		t.Fatalf("fixer edit before handover = %q (%v)", edit, err)
+	}
+	f.reloadRebaseRunner(t, t.Context(), manager)
+	f.advanceRebaseTurn(t)
+	record := f.complete(t, id, false)
+	requireFixerUsage(t, record, 1, false)
+	if record.RebaseResult == nil || record.RebaseResult.Status != "checks" ||
+		!strings.Contains(record.RebaseResult.Report, "rebase broke the check") {
+		t.Fatalf("handover has no original failed checks: %+v", record.RebaseResult)
+	}
+	if manager.startCount(unitPrefix+id) != 1 || manager.startCount(checkPrefix+id) != 1 {
+		t.Fatal("judgment reran the fixer or the check")
+	}
+	waitForAttempts(t, f.repo.r)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("judgment left the fixer's worktree behind (%v)", err)
+	}
+}
+
+// A fixer must not start over at any of the boundaries between its unit,
+// the capture of its edit, the folded check and delivery of the result.
+func TestRebaseFixerSurvivesRestarts(t *testing.T) {
+	f := startRebaseFixture(t, rebasePrepare, fixerCheck,
+		map[string]string{"topic-only": "1"}, map[string]string{"onto-only": "1"})
+	r := f.repo.r
+	fixtureGit(t, f.repo.source, "checkout", rebaseBranch)
+	f.head = testRepo(t).commitCurrent(t, rebaseBranch, map[string]string{"last": "last commit"})
+	f.branch.head = f.head
+	manager := r.units.(*processUnits)
+	firstCheck := make(chan string, 1)
+	r.units = checkedTreeUnits{units: manager, checked: firstCheck}
+	release := filepath.Join(t.TempDir(), "release")
+	adapter := fake.New(buildHarnessExecutable(t), rebaseScript("repair", "fixed", fixedResult, "done", 11)).WithPause(2, release)
+	useFixer(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+	f.want(t)
+	t.Setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	id := f.grant(t, ctx, false)
+	first := waitFor(t, firstCheck)
+	waitUntil(t, "running fixer unit", func() bool { return manager.startCount(unitPrefix+id) == 1 })
+	cancel()
+	waitForAttempts(t, r)
+
+	f.reloadRebaseRunner(t, t.Context(), manager)
+	writeTestFile(t, release, "done")
+	waitForAttempts(t, f.repo.r)
+	f.reloadRebaseRunner(t, t.Context(), manager)
+	r = f.repo.r
+	waitForAttempts(t, r)
+	t.Setenv("GIT_COMMITTER_DATE", "2020-01-02T00:00:00Z")
+	checked := make(chan string, 1)
+	r.units = checkedTreeUnits{units: manager, checked: checked, interrupt: true}
+	ctx, cancelCheck := context.WithCancel(t.Context())
+	defer cancelCheck()
+	if err := r.upload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	folded := waitFor(t, checked)
+	waitUntil(t, "running folded check", func() bool { return manager.startCount(checkPrefix+id) == 2 })
+	var intents int
+	if err := r.db.QueryRow("SELECT COUNT(*) FROM pushes").Scan(&intents); err != nil || intents != 0 {
+		t.Fatalf("runner recorded %d push intents before the folded check passed (%v)", intents, err)
+	}
+	if parent, originalParent := fixtureGit(t, r.layout.mirror(), "rev-parse", folded+"^"),
+		fixtureGit(t, r.layout.mirror(), "rev-parse", first+"^"); parent != originalParent || folded == first {
+		t.Fatalf("folded check saw %s with parent %q, first check saw %s with parent %q", folded, parent, first, originalParent)
+	}
+	cancelCheck()
+	waitForAttempts(t, r)
+	f.reloadRebaseRunner(t, t.Context(), manager)
+	syncOnce(t, f.repo.r)
+	waitForAttempts(t, f.repo.r)
+	f.reloadRebaseRunner(t, t.Context(), manager)
+	f.applyPush(t)
+	report := onlyReport(t, f.repo.r)
+	record := f.complete(t, id, true)
+	requireFixerUsage(t, record, 1, false)
+	if manager.startCount(unitPrefix+id) != 1 || manager.startCount(checkPrefix+id) != 3 ||
+		record.RebaseResult == nil || record.RebaseResult.Status != "pushed" || record.RebaseResult.Commit != folded {
+		t.Fatalf("restarted fixer ran %d model units and %d checks, result %+v",
+			manager.startCount(unitPrefix+id), manager.startCount(checkPrefix+id), record.RebaseResult)
+	}
+	after := f.replayRebaseReport(t, report, record)
+	requireFixerUsage(t, after, 1, false)
 }
 
 func TestRebaseChecksAndPushesCheckedCommit(t *testing.T) {
@@ -352,6 +672,11 @@ func TestRebaseReportsEnvironmentAndCheckFailures(t *testing.T) {
 				main[brokenFile] = "broken"
 			}
 			f := startRebaseFixture(t, tc.prepare, tc.check, topic, main)
+			f.turns = []controlplane.TurnGrant{{Role: fixerRole, Profile: testFixerProfile}}
+			if tc.status != "checks" {
+				// Environment failures must hand over even with a fixer available.
+				f.repo.r.cfg.Slots["agent"] = 1
+			}
 			f.want(t)
 			id := f.grant(t, t.Context(), false)
 			waitForAttempts(t, f.repo.r)
@@ -370,6 +695,26 @@ func TestRebaseReportsEnvironmentAndCheckFailures(t *testing.T) {
 				t.Fatalf("rebase result = %+v, want %s with %q", got, tc.status, tc.diagnostic)
 			}
 		})
+	}
+}
+
+// A failing base with no PR commit has no commit for the fixer to amend.
+func TestRebaseFixerNeedsACommitToFoldInto(t *testing.T) {
+	f := startRebaseFixture(t, rebasePrepare, fixerCheck,
+		map[string]string{"topic-only": "1"}, map[string]string{"onto-only": "1"})
+	fixtureGit(t, f.repo.source, "checkout", "main")
+	fixtureGit(t, f.repo.source, "merge", "--no-ff", "-m", "Include the PR commit", rebaseBranch)
+	fixtureGit(t, f.repo.source, "push", f.repo.remote, "HEAD:refs/heads/main")
+	f.onto = strings.TrimSpace(fixtureGit(t, f.repo.source, "rev-parse", "HEAD"))
+	f.configure(t, rebasePrepare, fixerCheck)
+	f.turns = []controlplane.TurnGrant{{Role: fixerRole, Profile: testFixerProfile}}
+	f.repo.r.cfg.Slots["agent"] = 1
+	f.want(t)
+	id := f.grant(t, t.Context(), false)
+	waitForAttempts(t, f.repo.r)
+	record := f.complete(t, id, false)
+	if record.RebaseResult == nil || record.RebaseResult.Status != "checks" || len(record.Turns) != 0 {
+		t.Fatalf("rebase with no commit to fold = %+v, turns %+v", record.RebaseResult, record.Turns)
 	}
 }
 
@@ -561,29 +906,29 @@ func TestRebaseReportsDirectoryRenameConflict(t *testing.T) {
 
 // The fake executable runs without namespaces. Map its write directory to the
 // resolver's checkout and use the brief to select the script for a conflict.
-type resolverHarness struct {
+type rebaseHarness struct {
 	agent.Harness
 	dir    string
 	script func(string) agent.Harness
 	briefs []string
 }
 
-func (h *resolverHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+func (h *rebaseHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	h.briefs = append(h.briefs, spec.Brief)
 	dirs, err := filepath.Glob(filepath.Join(h.dir, "rebase-*"))
 	if err != nil || len(dirs) != 1 {
-		return agent.Launch{}, fmt.Errorf("want one resolver worktree, found %v (%v)", dirs, err)
+		return agent.Launch{}, fmt.Errorf("want one rebase worktree, found %v (%v)", dirs, err)
 	}
 	spec.Dirs = slices.Clone(spec.Dirs)
 	spec.Dirs[0].Path = dirs[0]
 	return h.script(spec.Brief).Prepare(spec)
 }
 
-func (h *resolverHarness) SignInSecrets(path string, contents []byte) ([]string, error) {
+func (h *rebaseHarness) SignInSecrets(path string, contents []byte) ([]string, error) {
 	return h.Harness.(agent.SignInReader).SignInSecrets(path, contents)
 }
 
-func useResolver(f *rebaseFixture, harness *resolverHarness) {
+func useResolver(f *rebaseFixture, harness *rebaseHarness) {
 	f.turns = []controlplane.TurnGrant{{Role: resolverRole, Profile: testProfile}}
 	f.repo.r.cfg.Slots["agent"] = 1
 	f.repo.r.cfg.Harnesses["test"] = harness
@@ -591,16 +936,16 @@ func useResolver(f *rebaseFixture, harness *resolverHarness) {
 	harness.dir = filepath.Dir(f.repo.worktree)
 }
 
-func resolverScript(path, contents, result, end string, tokens int) []byte {
+func rebaseScript(path, contents, result, end string, tokens int) []byte {
 	var script []byte
 	if path != "" {
-		script = resolverFile(path, contents)
+		script = rebaseFile(path, contents)
 	}
 	return fmt.Appendf(script, "{\"Kind\":\"usage\",\"UsageDelta\":{\"ModelID\":\"model-a\",\"Input\":%d}}\n"+
 		"{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":%q}\n", tokens, result, end)
 }
 
-func resolverFile(path, contents string) []byte {
+func rebaseFile(path, contents string) []byte {
 	line, _ := json.Marshal(map[string]any{"Kind": "file", "File": map[string]any{"Dir": 0, "Path": path, "Contents": contents}})
 	return append(line, '\n')
 }
@@ -615,7 +960,7 @@ func conflictFixture(t *testing.T, prep, check string) *rebaseFixture {
 		map[string]string{"first": "main\n", "second": "main\n", "main-shell": "1\n"})
 }
 
-func (f *rebaseFixture) advanceResolver(t *testing.T) {
+func (f *rebaseFixture) advanceRebaseTurn(t *testing.T) {
 	t.Helper()
 	r := f.repo.r
 	waitForAttempts(t, r)
@@ -652,12 +997,12 @@ printf '{"status":"pass","summary":"checked both resolutions"}'
 	writeTestFile(t, edit, "keep this edit")
 
 	bin := buildHarnessExecutable(t)
-	h := &resolverHarness{Harness: fake.New(bin, nil), script: func(brief string) agent.Harness {
+	h := &rebaseHarness{Harness: fake.New(bin, nil), script: func(brief string) agent.Harness {
 		if strings.Contains(brief, `### "second"`) {
-			return fake.New(bin, resolverScript("second", "second resolved\n", resolvedResult, "done", 13))
+			return fake.New(bin, rebaseScript("second", "second resolved\n", resolvedResult, "done", 13))
 		}
-		script := resolverFile("example-markers", "<<<<<<< example\n=======\n>>>>>>> example\n")
-		return fake.New(bin, append(script, resolverScript("first", "first resolved\n", resolvedResult, "done", 7)...))
+		script := rebaseFile("example-markers", "<<<<<<< example\n=======\n>>>>>>> example\n")
+		return fake.New(bin, append(script, rebaseScript("first", "first resolved\n", resolvedResult, "done", 7)...))
 	}}
 	useResolver(f, h)
 	baseNix, topicNix := newFakeNix(t), newFakeNix(t)
@@ -699,10 +1044,10 @@ printf '{"status":"pass","summary":"checked both resolutions"}'
 	}
 	waitForAttempts(t, r)
 	t.Setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
-	f.advanceResolver(t)
+	f.advanceRebaseTurn(t)
 	// The second conflict's rewritten parent changes on replay.
 	t.Setenv("GIT_COMMITTER_DATE", "2020-01-02T00:00:00Z")
-	f.advanceResolver(t)
+	f.advanceRebaseTurn(t)
 	commit := waitFor(t, checked)
 	if starts := manager.startCount(unitPrefix + id); starts != 2 {
 		t.Fatalf("resolver started %d times, want two", starts)
@@ -755,26 +1100,26 @@ func TestRebaseResolverHandovers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := conflictFixture(t, tc.prepare, tc.check)
 			r := f.repo.r
-			script := resolverScript(tc.path, tc.contents, tc.body, tc.end, 7)
+			script := rebaseScript(tc.path, tc.contents, tc.body, tc.end, 7)
 			if tc.path == brokenFile {
 				// Prove the error came from the resolved shell, after removing markers.
-				script = append(resolverFile("first", "fixed"), script...)
+				script = append(rebaseFile("first", "fixed"), script...)
 			}
 			adapter := fake.New(bin, script)
 			if tc.contents == secret {
 				adapter = adapter.WithSignIn("/home/agent/.fixture/sign-in")
 				writeTestFile(t, filepath.Join(r.layout.signIns("test"), ".fixture", "sign-in"), secret)
 			}
-			useResolver(f, &resolverHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+			useResolver(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
 			manager := r.units.(*processUnits)
 			f.want(t)
 			id := f.grant(t, t.Context(), false)
 			if tc.contents == secret {
 				waitForAttempts(t, r)
-				f.reloadResolverRunner(t, t.Context(), manager)
+				f.reloadRebaseRunner(t, t.Context(), manager)
 			}
 			for range tc.starts {
-				f.advanceResolver(t)
+				f.advanceRebaseTurn(t)
 			}
 			record := f.complete(t, id, false)
 			result := record.RebaseResult
@@ -799,7 +1144,7 @@ func TestRebaseResolverLaunchFailureHandsOverConflict(t *testing.T) {
 	f := conflictFixture(t, rebasePrepare, "exit 99")
 	r := f.repo.r
 	adapter := &failLaunchHarness{Harness: fake.New(buildHarnessExecutable(t), nil), failAt: 1}
-	useResolver(f, &resolverHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+	useResolver(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
 	f.want(t)
 	id := f.grant(t, t.Context(), false)
 	waitForAttempts(t, r)
@@ -819,10 +1164,10 @@ func TestRebaseResolverLaunchFailureHandsOverConflict(t *testing.T) {
 func TestRebaseResolverSignInReadFailureEndsLease(t *testing.T) {
 	f := conflictFixture(t, rebasePrepare, "exit 99")
 	r := f.repo.r
-	adapter := fake.New(buildHarnessExecutable(t), resolverScript("first", "fixed", resolvedResult, "done", 7)).
+	adapter := fake.New(buildHarnessExecutable(t), rebaseScript("first", "fixed", resolvedResult, "done", 7)).
 		WithSignIn(signInFixturePath)
 	writeSignInFixture(t, r.cfg.Root, signInFixtureValue)
-	useResolver(f, &resolverHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+	useResolver(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
 	f.want(t)
 	id := f.grant(t, t.Context(), false)
 	waitForAttempts(t, r)
@@ -836,7 +1181,7 @@ func TestRebaseResolverSignInReadFailureEndsLease(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f.advanceResolver(t)
+	f.advanceRebaseTurn(t)
 	record := f.complete(t, id, false)
 	if record.Outcome != measures.OutcomeFailed || record.RebaseResult != nil {
 		t.Fatalf("screened rebase ended with %q and payload %+v", record.Outcome, record.RebaseResult)
@@ -844,7 +1189,7 @@ func TestRebaseResolverSignInReadFailureEndsLease(t *testing.T) {
 	requireResolverUsage(t, record, 7)
 }
 
-func (f *rebaseFixture) reloadResolverRunner(t *testing.T, ctx context.Context, manager units) {
+func (f *rebaseFixture) reloadRebaseRunner(t *testing.T, ctx context.Context, manager units) {
 	t.Helper()
 	old := f.repo.r
 	if err := old.db.Close(); err != nil {
@@ -874,10 +1219,10 @@ func TestRebaseResolverRestartWithOnlyTurnEventPending(t *testing.T) {
 			manager := r.units.(*processUnits)
 			release := filepath.Join(t.TempDir(), "release")
 			// Pause after the file edit, usage, result and end records.
-			adapter := fake.New(bin, resolverScript("first", tc.contents, resolvedResult, "done", 7)).
+			adapter := fake.New(bin, rebaseScript("first", tc.contents, resolvedResult, "done", 7)).
 				WithSignIn(signInFixturePath).WithPause(4, release)
 			writeSignInFixture(t, r.cfg.Root, signInFixtureValue)
-			useResolver(f, &resolverHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+			useResolver(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
 			f.want(t)
 			id := f.grant(t, t.Context(), false)
 			waitUntil(t, "resolver end event before unit exit", func() bool {
@@ -895,7 +1240,7 @@ func TestRebaseResolverRestartWithOnlyTurnEventPending(t *testing.T) {
 				t.Fatal("restart requires a waiting rebase with only the runner's turn event unacknowledged")
 			}
 
-			f.reloadResolverRunner(t, t.Context(), manager)
+			f.reloadRebaseRunner(t, t.Context(), manager)
 			uploadOnce(t, f.repo.r)
 			waitForAttempts(t, f.repo.r)
 			wantPush := tc.status == "pushed"
@@ -920,8 +1265,8 @@ func TestRebaseResolverSurvivesRestarts(t *testing.T) {
 	manager := r.units.(*processUnits)
 	bin := buildHarnessExecutable(t)
 	release := filepath.Join(t.TempDir(), "release")
-	adapter := fake.New(bin, resolverScript("first", "fixed\n", resolvedResult, "done", 7)).WithPause(2, release)
-	useResolver(f, &resolverHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
+	adapter := fake.New(bin, rebaseScript("first", "fixed\n", resolvedResult, "done", 7)).WithPause(2, release)
+	useResolver(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
 	f.want(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -930,7 +1275,7 @@ func TestRebaseResolverSurvivesRestarts(t *testing.T) {
 	cancel()
 	waitForAttempts(t, r)
 
-	f.reloadResolverRunner(t, t.Context(), manager)
+	f.reloadRebaseRunner(t, t.Context(), manager)
 	writeTestFile(t, release, "done")
 	waitForAttempts(t, f.repo.r)
 	r = f.repo.r
@@ -939,7 +1284,7 @@ func TestRebaseResolverSurvivesRestarts(t *testing.T) {
 		t.Fatal("resolver did not leave the resolution waiting for event acknowledgement")
 	}
 
-	f.reloadResolverRunner(t, t.Context(), manager)
+	f.reloadRebaseRunner(t, t.Context(), manager)
 	r = f.repo.r
 	waitForAttempts(t, r) // Recover the unacknowledged events before uploading them.
 	checked := make(chan string, 1)
@@ -957,10 +1302,10 @@ func TestRebaseResolverSurvivesRestarts(t *testing.T) {
 	}
 	cancelCheck()
 	waitForAttempts(t, r)
-	f.reloadResolverRunner(t, t.Context(), manager)
+	f.reloadRebaseRunner(t, t.Context(), manager)
 	syncOnce(t, f.repo.r)
 	waitForAttempts(t, f.repo.r)
-	f.reloadResolverRunner(t, t.Context(), manager)
+	f.reloadRebaseRunner(t, t.Context(), manager)
 	f.applyPush(t)
 	report := onlyReport(t, f.repo.r)
 	record := f.complete(t, id, true)
@@ -969,6 +1314,13 @@ func TestRebaseResolverSurvivesRestarts(t *testing.T) {
 		t.Fatalf("restarted lease ran %d resolver units and returned %+v", manager.startCount(unitPrefix+id), record.RebaseResult)
 	}
 
+	after := f.replayRebaseReport(t, report, record)
+	requireResolverUsage(t, after, 7)
+}
+
+func (f *rebaseFixture) replayRebaseReport(t *testing.T, report *apiv1.AttemptReport, record controlplane.AttemptRecord) controlplane.AttemptRecord {
+	t.Helper()
+	id := record.ID
 	if err := f.sys.store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -989,13 +1341,16 @@ func TestRebaseResolverSurvivesRestarts(t *testing.T) {
 	if _, err := f.sys.client.Sync(call, req); err != nil {
 		t.Fatal(err)
 	}
+	f.moveBranch(t)
 	after := f.sys.check(t, id, measures.StateEnded)
-	requireResolverUsage(t, after, 7)
 	pushes, err := store.Pushes(t.Context(), id)
-	if head, moves := f.branch.state(); err != nil || len(pushes) != 1 || moves != 1 ||
-		head != record.RebaseResult.Commit || after.Turns[0].Sequence != record.Turns[0].Sequence {
+	if head, moves := f.branch.state(); err != nil || len(pushes) != 1 || pushes[0].Outcome != controlplane.PushMoved || moves != 1 ||
+		head != record.RebaseResult.Commit || !slices.EqualFunc(after.Turns, record.Turns, func(a, b controlplane.TurnRecord) bool {
+		return a.Role == b.Role && a.Sequence == b.Sequence
+	}) {
 		t.Fatalf("replayed lease has pushes %+v (%v), branch %q after %d moves, usage %+v", pushes, err, head, moves, after.Turns)
 	}
+	return after
 }
 
 func TestRebaseResolverStopDuringRepair(t *testing.T) {
@@ -1005,10 +1360,10 @@ func TestRebaseResolverStopDuringRepair(t *testing.T) {
 	r.cfg.Agent.Prices = map[string]agent.Price{"model-a": {Input: 1}}
 	r.cfg.UsageStep = 0.000001
 	bin := buildHarnessExecutable(t)
-	first := fake.New(bin, resolverScript("", "", `{"status":"judgment","reason":null}`, "done", 7))
-	repair := fake.New(bin, resolverScript("first", "fixed", resolvedResult, "done", 13)).
+	first := fake.New(bin, rebaseScript("", "", `{"status":"judgment","reason":null}`, "done", 7))
+	repair := fake.New(bin, rebaseScript("first", "fixed", resolvedResult, "done", 13)).
 		WithPause(2, filepath.Join(t.TempDir(), "never-release"))
-	useResolver(f, &resolverHarness{Harness: first, script: func(brief string) agent.Harness {
+	useResolver(f, &rebaseHarness{Harness: first, script: func(brief string) agent.Harness {
 		if strings.Contains(brief, "reason") {
 			return repair
 		}
@@ -1044,9 +1399,9 @@ func TestRebaseResolverPreparationFailureAppendsLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapter := fake.New(bin, resolverScript("first", "fixed", resolvedResult, "done", 7))
+	adapter := fake.New(bin, rebaseScript("first", "fixed", resolvedResult, "done", 7))
 	withLog := stderrHarness{Harness: adapter, bash: bash}
-	useResolver(f, &resolverHarness{Harness: adapter, script: func(string) agent.Harness { return withLog }})
+	useResolver(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return withLog }})
 	f.want(t)
 	id := f.grant(t, t.Context(), false)
 	waitForAttempts(t, r)
@@ -1061,7 +1416,7 @@ func TestRebaseResolverPreparationFailureAppendsLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.cfg.Remote = filepath.Join(t.TempDir(), "missing")
-	f.advanceResolver(t)
+	f.advanceRebaseTurn(t)
 	syncOnce(t, r)
 	record := f.complete(t, id, false)
 	log, err := f.sys.store.AttemptLog(t.Context(), id)

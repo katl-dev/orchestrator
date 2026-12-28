@@ -122,9 +122,9 @@ func writePush(db stateWriter, lease *apiv1.Lease, commit, kind, environment str
 	return nil
 }
 
-// finishPassingPush persists the checked commit, its environment and its
-// successful result together. Recovery can publish that same push and replay
-// the ended attempt.
+// finishPassingPush persists the commit that may move the branch, its check
+// environment (empty for a rebase pushed after its fixer failed) and its
+// result together. Recovery can publish that push and replay the ended attempt.
 // The caller holds mu and writePush detects a repeat of the same commit.
 func (r *Runner) finishPassingPush(a *attempt, commit, environment string, result *apiv1.AttemptResult) error {
 	result, valid := r.screenResult(a, result)

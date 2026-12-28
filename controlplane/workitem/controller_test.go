@@ -557,6 +557,7 @@ func fixtureAgents(primaryOff bool) *agent.Config {
 			debugger:     {{Harness: "fixture", Model: "debug", Effort: "high"}},
 			logread.Role: {{Harness: "fixture", Model: "plan", Effort: "low"}},
 			resolver:     {{Harness: "fixture", Model: "plan", Effort: "low"}},
+			fixer:        {{Harness: "fixture", Model: "write", Effort: "low"}},
 			journeyJudge: {{Harness: "fixture", Model: "plan", Effort: "low"}},
 		},
 		Pools: map[string]agent.Pool{
@@ -1590,6 +1591,7 @@ func TestNextRoleIgnoresRecordedRebaseTurns(t *testing.T) {
 		WorkItem: "7", Runner: "worker", Role: controlplane.RebaseRole,
 		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "base", Turns: []controlplane.TurnGrant{
 			{Role: "resolver", Profile: "test/m/default"},
+			{Role: "fixer", Profile: "test/n/default"},
 		}}},
 	})
 	if err != nil {
@@ -1603,11 +1605,18 @@ func TestNextRoleIgnoresRecordedRebaseTurns(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := leases.RecordTurnUsage(ctx, "worker", rebase.ID, rebase.Generation, controlplane.TurnUsage{
+		Role: "fixer", Usage: controlplane.UsageSnapshot{
+			Sequence: 1, Usage: map[string]agent.Tokens{"n": {Input: 20}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if expired, err := store.ExpireAttempt(ctx, rebase.ID); err != nil || !expired {
 		t.Fatalf("expire rebase = %t (%v)", expired, err)
 	}
 	attempts, err := store.WorkItemAttempts(ctx, "7")
-	if err != nil || len(attempts) != 2 || attempts[1].ID != rebase.ID || len(attempts[1].Turns) != 1 {
+	if err != nil || len(attempts) != 2 || attempts[1].ID != rebase.ID || len(attempts[1].Turns) != 2 {
 		t.Fatalf("work item attempts = %+v (%v)", attempts, err)
 	}
 	if got := nextRole(ToImplement, Facts{Attempts: attempts}); got != implementer {

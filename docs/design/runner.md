@@ -360,6 +360,8 @@ This section rests on the attempt records of [control-plane.md](control-plane.md
 3. Otherwise moves nothing. The commit is the salvage copy.
 4. Once the outcome is recorded with the push, acknowledges the report, saying whether the branch moved, which tells the runner the head its next round replaces.
 
+A rebase pushed after its fixer failed is reported as a passing round with no check environment. The branch move lets CI start the ordinary fix round if its checks fail.
+
 After any `updateRefs` error or lost response, the worker reads the branch again. Only that read determines the outcome. The error's message and type play no part. A stale `beforeOid` and an exact repeat of a completed move returned the same generic error in the [GitHub refs spike](../spikes/188-runner-kernel-and-github-refs.md).
 
 - A branch at the commit counts as moved.

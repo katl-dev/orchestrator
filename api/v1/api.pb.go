@@ -806,10 +806,12 @@ type PushReport struct {
 	// The head the commit replaces: the lease's start head, or the commit the
 	// branch was last moved to. All zeros when the branch must not exist yet.
 	Replaces string `protobuf:"bytes,5,opt,name=replaces,proto3" json:"replaces,omitempty"`
-	// "passing" for a round that passed its checks, "salvage" otherwise.
+	// "passing" for a round that may move the branch: a checked round or a
+	// rebase pushed after its fixer failed. "salvage" keeps only the attempt ref.
 	Kind string `protobuf:"bytes,6,opt,name=kind,proto3" json:"kind,omitempty"`
-	// The identity of the environment the passing check ran in. Empty for a
-	// salvage push or a push recorded before the runner kept this identity.
+	// The identity of the environment in which the check passed. Empty for a
+	// salvage push, a rebase pushed after its fixer failed or an older push
+	// recorded without this identity.
 	Environment   string `protobuf:"bytes,7,opt,name=environment,proto3" json:"environment,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
