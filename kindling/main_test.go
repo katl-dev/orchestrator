@@ -7,6 +7,38 @@ import (
 	"testing"
 )
 
+// Reject letting flag.Parse stop at the issue and choose a different instance.
+func TestCriticalPathIssueAndConfig(t *testing.T) {
+	t.Setenv("KINDLING_CONFIG", "missing.toml")
+	for _, args := range [][]string{
+		{"12", "-config", "other.toml"},
+		{"-config", "other.toml", "12"},
+		{"-config", "first.toml", "12", "-config", "other.toml"},
+	} {
+		fs := flag.NewFlagSet("critical-path", flag.ContinueOnError)
+		fs.String("config", "kindling.toml", "")
+		issue, err := parseCriticalPathIssue(fs, args)
+		if err != nil || issue != 12 {
+			t.Fatalf("parse %v = %d, %v, want issue 12", args, issue, err)
+		}
+		if got, err := resolveConfigPath(fs); err != nil || got != "other.toml" {
+			t.Errorf("config for %v = %q, %v, want other.toml", args, got, err)
+		}
+	}
+}
+
+func TestCriticalPathRejectsInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{
+		nil, {"-config", "other.toml"}, {"0"}, {"-2"}, {"12", "13"}, {"12", "-config", "other.toml", "13"},
+	} {
+		fs := flag.NewFlagSet("critical-path", flag.ContinueOnError)
+		fs.String("config", "kindling.toml", "")
+		if _, err := parseCriticalPathIssue(fs, args); err == nil {
+			t.Errorf("parse %v accepted invalid arguments", args)
+		}
+	}
+}
+
 func TestResolveConfigPath(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("other.toml", nil, 0o600); err != nil {

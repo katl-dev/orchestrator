@@ -165,6 +165,7 @@ observes. These commands query a running process.
 ```
 kindling status -config kindling/kindling.toml      # slots, job activities, started issues and dependency stalls
 kindling status -v -config kindling/kindling.toml   # every issue and what it is waiting for
+kindling critical-path 12 -config kindling/kindling.toml   # the longest chain of open work leading to issue 12
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 kindling reload -config kindling/kindling.toml   # read the configuration and role instructions again
 ```
@@ -178,6 +179,14 @@ When another direct merge may have moved the default branch during a pass, kindl
 When Kindling records a dependency link during another issue's pass, it observes that issue again before taking its next step.
 
 `status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. Until then, issues it has not yet looked at go ahead of those it has, so work that keeps returning to the queue cannot hold up the first sync. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
+
+`critical-path` waits for the first sync as `status` does. It reads the last
+completed poll's graph and prints the longest chain in work order, with each
+issue's status. Issues wait for their open blockers, and open epics with
+sub-issues also wait for their open sub-issues in this repository. Open epics
+pass their blockers down to their sub-issues. A reachable dependency cycle
+is printed in place of the chain. If an open issue is newer than the poll,
+run `kindling resync` and retry after the poll completes.
 
 Both status modes report the issues kindling has seen merge since it started.
 They show cost per merged pull request, the share of implementer attempts that

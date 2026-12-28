@@ -194,7 +194,9 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 // kindling has seen the better-ranked ones.
 func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
 	s := &Kindling{queue: newQueue(nil)}
-	s.awaitFirstSync([]github.Issue{{Number: 3}, {Number: 5}})
+	s.mu.Lock()
+	s.awaitFirstSyncLocked([]github.Issue{{Number: 3}, {Number: 5}})
+	s.mu.Unlock()
 
 	o := lanePR(5)
 	s.noteLane(&o)

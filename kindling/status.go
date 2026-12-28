@@ -15,6 +15,26 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
+func printCriticalPath(out io.Writer, issue int, path control.CriticalPath) error {
+	if len(path.Cycles) > 0 {
+		if _, err := fmt.Fprintf(out, "#%d has no critical path because of a dependency cycle\n", issue); err != nil {
+			return err
+		}
+		for _, cycle := range path.Cycles {
+			if _, err := fmt.Fprintln(out, cycle.Text); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "ISSUE\tTITLE\tACTION\tREASON")
+	for _, i := range path.Path {
+		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t%s\n", i.Number, truncate(i.Title, 40), i.Action, i.Reason)
+	}
+	return w.Flush()
+}
+
 // printStatus shows slots, running jobs, started issues and dependency stalls.
 // Verbose mode adds every issue kindling tracks.
 func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) error {

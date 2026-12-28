@@ -546,6 +546,7 @@ func (s *Kindling) serve() (*http.Server, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", s.serveStatus)
+	mux.HandleFunc("GET /critical-path/{issue}", s.serveCriticalPath)
 	mux.HandleFunc("POST /resync", func(w http.ResponseWriter, r *http.Request) {
 		// Asked for by the maintainer, so every ready issue is looked at.
 		s.mu.Lock()

@@ -118,3 +118,58 @@ func TestFindStallsGroupsDeadEnds(t *testing.T) {
 		t.Errorf("dead ends = %+v, want %+v", got.DeadEnds, want)
 	}
 }
+
+// Reject following the first blocker, listing all blockers, or resolving ties
+// by something other than the given edge order.
+func TestLongestChain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		edges map[int][]int
+		want  []int
+	}{
+		{"longest branch", map[int][]int{1: {2, 3, 4}, 2: {7}, 3: {5}, 5: {6}}, []int{6, 5, 3, 1}},
+		{"equal branches", map[int][]int{1: {3, 2}, 3: {5, 4}, 2: {7}}, []int{5, 3, 1}},
+		{"unreachable cycle", map[int][]int{1: {2}, 3: {4}, 4: {3}}, []int{2, 1}},
+		{"target alone", nil, []int{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, cycles := LongestChain(1, tc.edges)
+			if !slices.Equal(got, tc.want) || len(cycles) != 0 {
+				t.Errorf("chain %v, cycles %v, want chain %v", got, cycles, tc.want)
+			}
+		})
+	}
+}
+
+// Reject reporting a path when a short side branch cycles, and ignoring a
+// self-link.
+func TestLongestChainReportsReachableCycles(t *testing.T) {
+	edges := map[int][]int{1: {2, 7, 9}, 2: {3}, 3: {4}, 4: {5}, 7: {8}, 8: {7}, 9: {9}}
+	want := []Cycle[int]{
+		{Members: []int{7, 8}, Edges: [][2]int{{7, 8}, {8, 7}}},
+		{Members: []int{9}, Edges: [][2]int{{9, 9}}},
+	}
+	chain, cycles := LongestChain(1, edges)
+	if len(chain) != 0 || !reflect.DeepEqual(cycles, want) {
+		t.Errorf("chain %v, cycles %v, want cycles %v", chain, cycles, want)
+	}
+}
+
+// An unmemoised walk would revisit each layer once for every route to it.
+func TestLongestChainSharesWorkAcrossBranches(t *testing.T) {
+	const layers = 40
+	edges := map[int][]int{1: {2, 3}}
+	for n := 2; n < 2*layers; n++ {
+		next := 2 * (n/2 + 1)
+		edges[n] = []int{next, next + 1}
+	}
+	want := []int{1}
+	for n := 2; n <= 2*layers; n += 2 {
+		want = append(want, n)
+	}
+	slices.Reverse(want)
+	got, cycles := LongestChain(1, edges)
+	if !slices.Equal(got, want) || len(cycles) != 0 {
+		t.Errorf("chain %v, cycles %v, want chain %v", got, cycles, want)
+	}
+}

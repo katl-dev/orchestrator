@@ -400,31 +400,37 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		ready[n] = true
 	}
-	// Ranked before anything is queued, so the queue never orders by stale keys.
-	keys := rankKeys(issues, selected, started, withSubIssueEdges(blockedBy, issues, func(n int) bool {
+	edges := withSubIssueEdges(blockedBy, issues, func(n int) bool {
 		p, ok := lineages[n]
 		return ok && p.issue.State == "open" && isParent(p.issue)
-	}))
+	})
+	// Ranked before anything is queued, so the queue never orders by stale keys.
+	keys := rankKeys(issues, selected, started, edges)
+	var graph *waitGraph
+	if len(unreadableLineage) == 0 {
+		graph = newWaitGraph(issues, edges, blockersOf)
+	}
 	if ctx.Err() != nil {
 		return
 	}
-	// awaitFirstSync must run before any issue is queued, so the first
-	// sync is never reported done while a queued issue is unawaited.
 	var readyIssues []github.Issue
 	for _, i := range chosen {
 		if ready[i.Number] {
 			readyIssues = append(readyIssues, i)
 		}
 	}
-	s.awaitFirstSync(readyIssues)
 	s.mu.Lock()
 	s.setRanksLocked(keys)
 	s.selected = selected
 	s.listedPRs = openPR
 	s.epicOf = epicOf
-	if len(unreadableLineage) == 0 {
+	if graph != nil {
 		s.recordStalls(report)
+		s.waitGraph = graph
 	}
+	// Publish the graph before reporting first sync, and record what to
+	// await before queuing any of it.
+	s.awaitFirstSyncLocked(readyIssues)
 	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] || !selected[n] })
 	// Count listed pull requests before queuing any issue, so a fresh task
 	// sees the cap even if its pass finishes first. The pull request's pass
@@ -549,12 +555,10 @@ func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 	return nil
 }
 
-// awaitFirstSync records the issues the first resync is about to queue, so that
-// status can say when kindling has looked at each of them once. It must run
-// before they are queued, or one could be reconciled before it is awaited.
-func (s *Kindling) awaitFirstSync(ready []github.Issue) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// awaitFirstSyncLocked records the issues the first resync is about to queue,
+// so status can say when kindling has looked at each of them once.
+// The caller holds mu.
+func (s *Kindling) awaitFirstSyncLocked(ready []github.Issue) {
 	if s.awaiting != nil {
 		return
 	}
