@@ -301,13 +301,45 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 	return nil
 }
 
-func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing) error {
-	marker, err := encodeMarker(kindClosing, Closing{})
-	if err != nil {
-		return err
+func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old display, c completion) error {
+	if old.ID == 0 {
+		// The legacy POST may have landed without recording its address.
+		comments, err := s.gh.Comments(ctx, n)
+		if err != nil {
+			return err
+		}
+		expected := old.text()
+		i := slices.IndexFunc(comments, func(comment github.Comment) bool {
+			return s.trusts(comment.User.Login) && comment.Body == expected
+		})
+		if i >= 0 {
+			old.setAddress(comments[i])
+		}
+	}
+	old.Marker, old.Pending = keyMarker(kindClosing, c.key()), true
+	// Save the new key with the old address so publication retries edit the
+	// same comment even across a restart.
+	return s.store.edit(n, func(d *issueDocument) { d.Closing = &old })
+}
+
+func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing, c *completion) error {
+	var marker string
+	var pending *pendingCompletion
+	if c == nil {
+		var err error
+		marker, err = encodeMarker(kindClosing, Closing{})
+		if err != nil {
+			return err
+		}
+	} else {
+		count, err := s.reopenCount(ctx, n)
+		if err != nil {
+			return err
+		}
+		pending = &pendingCompletion{completion: *c, Reopened: count}
+		marker = keyMarker(kindClosing, c.key())
 	}
 	if moved != nil {
-		marker = keyMarker(kindClosing, "obsolete")
 		if len(body)+len(marker)+len("\n\n\n") > maxCommentBody {
 			return refusal("The closing account exceeds GitHub's comment limit.")
 		}
@@ -315,6 +347,7 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 	var expected string
 	if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
 		d.MovedRequirements = moved
+		d.Completing = pending
 		if d.Closing != nil && d.Closing.Marker != marker {
 			d.Closing = nil
 		}

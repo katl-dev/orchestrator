@@ -247,8 +247,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		localByNumber[i.Number] = lineages[i.Number].issue
 	}
 	// Recovery revisits merged pull requests whose issues may have closed
-	// early. The store detects completion from a published closing account
-	// or a legacy account already verified for the PR.
+	// early. Only a completion for the PR and a settled display end recovery.
 	var recovery []int
 	// landed holds the open issues whose pull request has merged. Their drafts
 	// and closing are due, and the merge does not move the issue's fingerprint.
@@ -258,20 +257,17 @@ func (s *Kindling) resync(ctx context.Context) {
 		if !pr.Merged || !ok {
 			continue
 		}
-		if _, open := localByNumber[n]; open {
-			landed[n] = true
-			continue
-		}
 		doc, err := s.store.load(n)
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
 			continue
 		}
-		if doc.Closing != nil {
-			if !doc.Closing.Pending {
-				continue
-			}
-		} else if doc.PullRequests[pr.Number].LegacyClosingRecorded {
+		completed := doc.Ledger.completedPR(pr.Number)
+		if _, open := localByNumber[n]; open {
+			landed[n] = landed[n] || !completed
+			continue
+		}
+		if completed && doc.Completing == nil && (doc.Closing == nil || !doc.Closing.Pending) {
 			continue
 		}
 		recovery = append(recovery, n)
@@ -289,14 +285,14 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 
-	// The open graph excludes issues closed while Kindling was switching,
-	// including those that never had a pull request.
-	suspended, err := s.store.suspendedIssues(ctx)
+	// A close can land without a response, and work can be suspended when
+	// an issue closes. Neither needs a PR to be recovered.
+	interrupted, err := s.store.interruptedIssues(ctx)
 	releaseComplete := err == nil
 	if err != nil {
-		s.log.Error("list suspended issues", "err", err)
+		s.log.Error("list interrupted issues", "err", err)
 	}
-	for _, n := range suspended {
+	for _, n := range interrupted {
 		live[n] = true
 		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
 			recovery = append(recovery, n)
@@ -370,7 +366,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			started[n] = true
 		}
 		if err == nil && !membership.homes[n] && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
-			doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
+			doc.Push == nil && doc.Completing == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
 			o := observed{issue: i, ledger: doc.Ledger.withoutSpentDiagnosis(), blockedBy: blockedBy[n]}

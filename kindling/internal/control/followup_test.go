@@ -433,6 +433,34 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 	}
 }
 
+// An unrecorded head cannot raise a hold for drafts already filed before
+// reopening. Its own review still files and the issue closes.
+func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
+	f := newFiling(t)
+	started := time.Now()
+	mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
+	f.postDrafts(started, leaseDraft())
+	f.must()
+	f.reopenIssue()
+	f.edit(func(st *ghState) {
+		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
+	})
+	if err := f.s.recordReview(t.Context(), 7, 71, Review{
+		Head: "unrecorded", Verdict: outcomeApprove, Findings: []Finding{followUpAt("a.go", 1, tableDraft())},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.must()
+	f.must()
+
+	assertNotHeld(t, f)
+	filed := f.created()
+	if len(filed) != 2 || filed[0].Title != leaseDraft().Title || filed[1].Title != tableDraft().Title ||
+		f.state().Issue.State != "closed" || len(f.closings()) != 2 {
+		t.Fatalf("second merge did not file and close independently: filed %v, writes %v", filed, f.state().Writes)
+	}
+}
+
 // Wrong implementation: validating a fixer's drafts without the set they join,
 // which would be refused only at merge.
 func TestFixerMayNotReuseAKeyInForce(t *testing.T) {

@@ -691,7 +691,7 @@ func step(o observed, limits config.Limits) action {
 				}
 				return stop
 			}
-		case last.Outcome == outcomeMet && last.Met != nil && !last.Met.Closed:
+		case last.Outcome == outcomeMet && last.Met != nil && !last.completedIssue():
 			reason := "the " + last.Role + " found the Done-when met"
 			if o.pr == nil {
 				return action{kind: actCloseMet, reason: reason}
@@ -905,18 +905,15 @@ func planFirst(o observed, limits config.Limits, stop action) action {
 // without its plan means the planner must write it again.
 // Earlier ledgers recorded the planner as the architect, which counts.
 func (o observed) planInForce() bool {
-	// Reopening a met issue calls for a new plan based on the maintainer's comments.
-	if o.plan != nil && slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
-		return a.closedMet() && !a.Started.Before(o.plan.Started)
-	}) {
+	if o.plan == nil || o.ledger.supersededPlan(o.plan) {
 		return false
 	}
 	if o.replan != nil {
 		// observe only supplies the plan named by the ledger after a replan.
-		return o.plan != nil
+		return true
 	}
 	planned := o.ledger.lastPlanned()
-	return o.plan != nil && (planned == nil || o.plan.Started.Equal(planned.Started))
+	return planned == nil || o.plan.Started.Equal(planned.Started)
 }
 
 // planScope identifies the replacement plan for deliveries and reviews. Older

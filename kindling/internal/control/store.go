@@ -27,7 +27,8 @@ const (
 	// Version 7 retires acceptance drafts from interrupted filing registrations.
 	// Version 8 protects the squash's checked decisions and correction cohorts.
 	// Version 9 protects retired spread names, their successors and unit levels.
-	storeVersion          = 9
+	// Version 10 protects issue completions and pending closes.
+	storeVersion          = 10
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -63,6 +64,7 @@ type issueDocument struct {
 	PullRequests        map[int]pullRequestRecords     `json:"pull_requests,omitempty"`
 	Blocked             *display                       `json:"blocked,omitempty"`
 	Closing             *display                       `json:"closing,omitempty"`
+	Completing          *pendingCompletion             `json:"completing,omitempty"`
 	MovedRequirements   *Closing                       `json:"moved_requirements,omitempty"`
 	ClosureAssessments  []displayRecord[closureResult] `json:"closure_assessments,omitempty"`
 	Duplicates          []display                      `json:"duplicates,omitempty"`

@@ -24,7 +24,7 @@ func (s *Kindling) setBuildCommit(commit string) {
 
 func (f *fixture) closeBeforeFiling() {
 	f.edit(func(st *ghState) {
-		st.Issue.State = "closed"
+		st.setIssueState(7, "closed", "completed")
 		st.Issue.User.Login = "me"
 		st.ListGraph = true
 		st.update(40, func(i *github.Issue) {

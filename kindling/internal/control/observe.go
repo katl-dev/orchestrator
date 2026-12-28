@@ -148,6 +148,9 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	case planned != nil:
 		o.plan = doc.latestPlan(planned.Started)
 	}
+	if o.plan != nil && o.ledger.supersededPlan(o.plan) {
+		o.plan = nil
+	}
 	risk := s.config().Risk.Label
 	o.noPlan = o.issue.HasLabel(labelNoPlan) && (risk == "" || !o.issue.HasLabel(risk))
 	o.spawned = s.trusts(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
@@ -157,29 +160,11 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			o.generation = mark.generation()
 		}
 	}
-	pr := v.PR
-	if o.issue.State == "closed" && pr != nil && pr.Merged && !o.spike() {
-		o.closingRecorded = doc.Closing != nil || doc.PullRequests[pr.Number].LegacyClosingRecorded
-		if !o.closingRecorded {
-			n := o.issue.Number
-			legacy, err := s.legacyClosing(ctx, n, s.trusts)
-			if err != nil {
-				return o, err
-			}
-			if legacy != nil {
-				// Save the filing confirmation by PR. No closing account
-				// from a child is needed when deriving its epic's state.
-				if _, err := s.store.update(n, func(d *issueDocument) bool {
-					if d.Closing != nil || d.PullRequests[pr.Number].LegacyClosingRecorded {
-						return false
-					}
-					d.editPR(pr.Number, func(p *pullRequestRecords) { p.LegacyClosingRecorded = true })
-					return true
-				}); err != nil {
-					return o, err
-				}
-				o.closingRecorded = true
-			}
+	pr := o.ledger.withoutCompletedPR(o.issue, v.PR)
+	if pr != nil && pr.Merged && o.issue.State == "closed" && !o.spike() {
+		o.closingRecorded, err = s.observeClosing(ctx, o.issue.Number, pr, doc)
+		if err != nil {
+			return o, err
 		}
 	}
 	if o.spike() && pr != nil && pr.Merged {
@@ -806,6 +791,35 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 	}
 	o.pendingMembership, err = s.store.pendingFiling(o.issue.Number)
 	return err
+}
+
+func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc issueDocument) (bool, error) {
+	if doc.Ledger.completedPR(pr.Number) ||
+		doc.Completing != nil && doc.Completing.PR == pr.Number {
+		return true, nil
+	}
+	if legacy, _ := doc.legacyCompletion(pr, s.config().Repo, s.defaultBranch); legacy != nil && legacy.PR == pr.Number {
+		return true, nil
+	}
+	if last, _ := doc.Ledger.lastCompletion(); last != nil || doc.Closing != nil {
+		return false, nil
+	}
+	legacy, err := s.legacyClosing(ctx, n, s.trusts)
+	if err != nil || legacy == nil {
+		return false, err
+	}
+	// Preserve the legacy filing confirmation under its PR identity so a
+	// later observation does not need the closing comment.
+	var recorded bool
+	_, err = s.store.update(n, func(d *issueDocument) bool {
+		if last, _ := d.Ledger.lastCompletion(); last != nil || d.Closing != nil {
+			recorded = d.Ledger.completedPR(pr.Number)
+			return false
+		}
+		recorded = d.recordCompletion(completion{PR: pr.Number})
+		return recorded
+	})
+	return recorded, err
 }
 
 // legacyClosing reads closing markers from authors trusted by the caller.

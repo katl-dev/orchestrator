@@ -113,9 +113,10 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				}
 			}
 			attempts := f.ledger()
-			if len(attempts) != 1 || attempts[0].Role != tc.role || attempts[0].Outcome != outcomeMet ||
-				attempts[0].Met == nil || !attempts[0].Met.Closed || len(h.specs) != 1 {
-				t.Errorf("attempts = %+v, harness calls = %d, want one met attempt marked closed", attempts, len(h.specs))
+			if len(attempts) != 2 || attempts[0].Role != tc.role || attempts[0].Outcome != outcomeMet ||
+				attempts[0].Met == nil || attempts[0].Met.Closed || attempts[1].Outcome != outcomeCompleted ||
+				attempts[1].Completion == nil || !attempts[1].Completion.Decision.Equal(attempts[0].Started) || len(h.specs) != 1 {
+				t.Errorf("attempts = %+v, harness calls = %d, want one met attempt and its completion", attempts, len(h.specs))
 			}
 		})
 	}
@@ -158,10 +159,10 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 
 	f.replanStep(actImplement)
 	f.replanStep(actCloseMet)
-	if last := f.document().Ledger.last(); f.state().Issue.State != "closed" || !last.closedMet() {
+	if last := f.document().Ledger.last(); f.state().Issue.State != "closed" || last.Outcome != outcomeCompleted {
 		t.Fatalf("eighth attempt did not close the issue as met: %+v", last)
 	}
-	f.edit(func(st *ghState) { st.Issue.State, st.Issue.StateReason = "open", "" })
+	f.reopenIssue()
 	f.replanStep(actPlan)
 	briefHas(t, h.specs[1].Brief, nil, []string{oldGuidance})
 	if next := f.next(); next.kind != actTriage || !next.final {

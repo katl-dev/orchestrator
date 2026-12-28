@@ -416,7 +416,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		return err
 	}
 
-	return s.finishClosure(ctx, n, target, r, verified, filed)
+	return s.finishClosure(ctx, n, decision, r, verified, filed)
 }
 
 func (s *Kindling) closureDestinations(ctx context.Context, moves []closureReplacement) ([]github.Issue, error) {
@@ -491,7 +491,8 @@ func (s *Kindling) transferClosureLinks(ctx context.Context, deps directDependen
 	return s.applyLinks(ctx, links)
 }
 
-func (s *Kindling) finishClosure(ctx context.Context, n int, target *triageTarget, r closureResult, destinations []github.Issue, filed []standing) error {
+func (s *Kindling) finishClosure(ctx context.Context, n int, decision *Attempt, r closureResult, destinations []github.Issue, filed []standing) error {
+	target := decision.TriageTarget
 	var moved []int
 	for _, i := range destinations {
 		moved = append(moved, i.Number)
@@ -525,7 +526,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, target *triageTarge
 
 	// The keyed comment and a fresh issue read settle a replay. The close
 	// request is the last write after the account and its transfers are visible.
-	if err := s.publishClosing(ctx, n, b.String(), &closing); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), &closing, &completion{Decision: decision.Started}); err != nil {
 		return err
 	}
 	if open, err := s.closureSourceOpen(ctx, n, target); err != nil || !open {
@@ -535,10 +536,13 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, target *triageTarge
 		return err
 	}
 	current, err := s.gh.Issue(ctx, n)
-	if err == nil && (current.State != "closed" || current.StateReason != "not_planned") {
+	if err != nil {
+		return err
+	}
+	if current.State != "closed" || current.StateReason != "not_planned" {
 		return fmt.Errorf("issue #%d is not yet closed as not planned", n)
 	}
-	return err
+	return s.store.settleCompletion(n, true, nil)
 }
 
 func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *triageTarget) (bool, error) {
