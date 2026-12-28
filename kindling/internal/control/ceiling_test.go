@@ -2,10 +2,12 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1243,6 +1245,14 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 
 func ceilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
+	f, h := setupCeilingSplitFixture(t, withPR, plans...)
+	f.replanStep(actDiagnose)
+	f.replanStep(actTriage)
+	return f, h
+}
+
+func setupCeilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, *scriptedReviewer) {
+	t.Helper()
 	disposition := ""
 	verdict := ""
 	if withPR {
@@ -1259,9 +1269,85 @@ func ceilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, 
 		st.Issue.Body = formBody("Read leases and expire them.", decision.MovedOutcome+" the queue expires leases.")
 	})
 	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+	return f, h
+}
+
+// A spent restricted triage must still allow grouping. Dropping the
+// reservation or skipping placement would leave the filing unfinished.
+func TestCeilingSplitGroupsFullEpic(t *testing.T) {
+	f, h := setupCeilingSplitFixture(t, true, splitResult(t, 1000, 1001))
+	f.fillEpic(30)
 	f.replanStep(actDiagnose)
 	f.replanStep(actTriage)
-	return f, h
+
+	createdIssue := func(title string) int {
+		t.Helper()
+		for _, issue := range f.created() {
+			if issue.Title == title {
+				return issue.Number
+			}
+		}
+		t.Fatalf("issue %q was not created", title)
+		return 0
+	}
+
+	requireNext(t, f, actUnblock)
+	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
+		t.Fatalf("first filing = %v, want pending placement", err)
+	}
+	part := createdIssue(replanDecision(triageSplit, prClose).Title)
+	st := f.state()
+	if st.parentOf(part) != 0 || len(st.Edges[7]) != 0 || st.PR.State != "open" || f.splitPlan() == nil {
+		t.Fatalf("filing did not pause with the part unattached and the PR open: %v", st.Writes)
+	}
+
+	f.restartReplan()
+	f.waitForSplitReservation()
+	f.replanStep(actAssessEpicSplit)
+	f.replanStep(actUnblock)
+	f.assertSplitWaiterQueued()
+	if next := f.next(); next.kind != actWait || next.reason != fmt.Sprintf("waiting for ceiling split part #%d", part) {
+		t.Fatalf("next = %s (%s), want to wait for part #%d", next.kind, next.reason, part)
+	}
+	f.replanStep(actWait)
+
+	group := createdIssue("Related completed work")
+	st = f.state()
+	if st.parentOf(part) != 30 || st.parentOf(group) != 30 || st.parentOf(1000) != group || st.parentOf(1001) != group {
+		t.Fatalf("part #%d and group #%d are misplaced: %v", part, group, st.Parents)
+	}
+	if !slices.Equal(st.Edges[7], []int{part}) {
+		t.Fatalf("source blockers = %v, want only #%d", st.Edges[7], part)
+	}
+	doc := f.document()
+	if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || doc.CompletedEpicSplits[0].Refused {
+		t.Fatalf("expected one completed grouping and no pending placement: %+v, %+v", doc.CompletedEpicSplits, doc.EpicSplit)
+	}
+	completions := 0
+	for _, a := range doc.Ledger.Attempts {
+		if a.Replan != nil {
+			completions++
+			if a.Replan.SplitPart != part {
+				t.Fatalf("recorded split part = #%d, want #%d", a.Replan.SplitPart, part)
+			}
+		}
+	}
+	if completions != 1 || st.PR.State != "closed" || len(h.specs) != 3 {
+		t.Fatalf("got %d completions, PR %s, and %d model calls, want 1, closed, and 3", completions, st.PR.State, len(h.specs))
+	}
+	assertNotHeld(t, f)
+}
+
+// Grouping requires a new model grant and must still stop at the outer cap.
+func TestCeilingSplitGroupingHonorsSpendCap(t *testing.T) {
+	o := observed{
+		issue:     openIssue(),
+		epicSplit: &epicSplit{},
+		spend:     issueSpend{outcome: issues.AtCap},
+	}
+	if next := derive(o, spendLimits()); next.kind != actEscalate || next.statement == nil || next.statement.Cause != causeSpend {
+		t.Fatalf("next = %s (%s), want a spend hold", next.kind, next.reason)
+	}
 }
 
 // A guard only on diagnosis would still let a recorded split dispose of a
