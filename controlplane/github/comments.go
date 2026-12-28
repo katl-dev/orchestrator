@@ -26,6 +26,7 @@ const (
 type Comment struct {
 	ID        int64
 	Kind      string
+	State     string // Set only for reviews.
 	Body      string
 	URL       string
 	Author    Actor
@@ -104,7 +105,7 @@ const reviewsQuery = `query Reviews($owner: String!, $repo: String!, $number: In
 			reviews(first: 100, after: $after) {
 				pageInfo { hasNextPage endCursor }
 				nodes {
-					` + commentFields + `
+					state ` + commentFields + `
 					comments(first: 100) { totalCount nodes { ` + commentFields + ` } }
 				}
 			}
@@ -113,6 +114,7 @@ const reviewsQuery = `query Reviews($owner: String!, $repo: String!, $number: In
 }`
 
 type graphComment struct {
+	State          string
 	FullDatabaseID json.Number // A BigInt, which GraphQL serialises as a string.
 	Body           string
 	URL            string
@@ -231,6 +233,7 @@ func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 			if err != nil {
 				return Reviews{}, err
 			}
+			body.State = review.State
 			result.Comments = append(result.Comments, body)
 			for _, node := range review.Comments.Nodes {
 				nested, err := node.comment(KindReviewComment)

@@ -395,13 +395,8 @@ func (c *Cache) resync(ctx context.Context, full bool) error {
 	}
 
 	prs := make(map[int]PR)
-	prHigh, err := scan(ctx, full, prWater, func(after *string) (connection[graphPR], error) {
-		data, err := graphQuery[struct{ PullRequests connection[graphPR] }](ctx, c.client, prsQuery,
-			map[string]any{"after": after, "states": prStates})
-		return data.PullRequests, err
-	}, func(node graphPR) time.Time { return node.UpdatedAt }, func(node graphPR) error {
-		prs[node.Number] = node.snapshot()
-		return nil
+	prHigh, err := c.client.scanPRs(ctx, full, prWater, prStates, func(pr PR) {
+		prs[pr.Number] = pr
 	})
 	if err != nil {
 		return err

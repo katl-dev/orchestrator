@@ -109,7 +109,7 @@ const branchPRsQuery = `query BranchPRs($owner: String!, $repo: String!, $branch
 // Deliberate duplication: PRForBranch in kindling/internal/github/github.go
 // also reads a branch's pull requests, then prefers an open one. Share the
 // lookup when both clients can use the same transport and branch scope.
-// Cache.resync in controlplane/github/cache.go pages through repository-wide
+// scanPRs in controlplane/github/pulls.go pages through repository-wide
 // pull requests. Share that traversal if another reader needs both an exhaustive
 // branch lookup and a scan bounded by an update watermark.
 func (c *Client) BranchPullRequests(ctx context.Context, branch string) ([]PR, error) {

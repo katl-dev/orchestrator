@@ -28,20 +28,23 @@ func (t Text) String() string { return t.s }
 
 // Comment is an admitted comment, review body or review comment.
 type Comment struct {
-	ID       int64
-	Kind     string
-	AuthorID int64
-	Body     Text
+	ID          int64
+	Kind, State string
+	AuthorID    int64
+	Body        Text
+	CreatedAt   time.Time
 }
 
 // Material is what a brief may hold of one issue or pull request. When
-// Admitted is false the title, body and comments are all absent. Withheld
-// counts the comments and review texts left out, for the event log.
+// Admitted is false the title and body are absent. A pull request can
+// still have admitted comments. Withheld counts unadmitted texts for the
+// event log. AppTexts counts non-empty App comments and reviews left out.
 type Material struct {
 	Admitted    bool
 	Title, Body Text
 	Comments    []Comment
 	Withheld    int
+	AppTexts    int
 }
 
 // Admitter applies the admission rule to what GitHub holds.
@@ -144,22 +147,50 @@ func prAdmitted(pr github.PR, appID int64, recordedTitle, recordedBody string) b
 		pr.Title == recordedTitle && pr.Body == recordedBody
 }
 
-// admitComments keeps the admitted comments and counts the others. What the
-// App wrote is dropped uncounted: it reaches a brief from the store's records
-// and never from the comment's raw body. A comment with no text holds nothing
-// to withhold.
-func admitComments(comments []github.Comment, t trust) (admitted []Comment, withheld int) {
+// admitComments keeps admitted comments and counts two kinds of omissions.
+// The App's text reaches a model from the store's records.
+func admitComments(m *Material, comments []github.Comment, t trust) {
 	for _, c := range comments {
 		switch {
 		case c.Body == "":
 		case c.Author.ID == t.app:
+			m.AppTexts++
 		case commentAdmitted(c, t):
-			admitted = append(admitted, Comment{ID: c.ID, Kind: c.Kind, AuthorID: c.Author.ID, Body: Text{c.Body}})
+			m.Comments = append(m.Comments, Comment{
+				ID: c.ID, Kind: c.Kind, State: c.State, AuthorID: c.Author.ID,
+				Body: Text{c.Body}, CreatedAt: c.CreatedAt,
+			})
 		default:
-			withheld++
+			m.Withheld++
 		}
 	}
-	return admitted, withheld
+}
+
+// ListedPR pairs a snapshot with the matching text recorded for its WorkItem.
+type ListedPR struct {
+	PR          github.PR
+	Title, Body string
+}
+
+// ListedMaterial recomputes admission for a collection with one trust read.
+// Its result only contains the admitted titles and bodies.
+func (a *Admitter) ListedMaterial(ctx context.Context, issues map[int]github.Issue, readyLabel string, prs []ListedPR) (map[int]Material, error) {
+	t, err := a.trust(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[int]Material, len(issues)+len(prs))
+	for _, issue := range issues {
+		if issueAdmitted(issue, t, readyLabel) {
+			result[issue.Number] = Material{Admitted: true, Title: Text{issue.Title}, Body: Text{issue.Body}}
+		}
+	}
+	for _, pair := range prs {
+		if prAdmitted(pair.PR, t.app, pair.Title, pair.Body) {
+			result[pair.PR.Number] = Material{Admitted: true, Title: Text{pair.PR.Title}, Body: Text{pair.PR.Body}}
+		}
+	}
+	return result, nil
 }
 
 // IssueAdmitted checks a supplied issue snapshot without refreshing it.
@@ -195,10 +226,9 @@ func (a *Admitter) IssueMaterial(ctx context.Context, n int, readyLabel string) 
 	if err != nil {
 		return Material{}, err
 	}
-	admitted, withheld := admitComments(comments, t)
-	return Material{
-		Admitted: true, Title: Text{issue.Title}, Body: Text{issue.Body}, Comments: admitted, Withheld: withheld,
-	}, nil
+	m := Material{Admitted: true, Title: Text{issue.Title}, Body: Text{issue.Body}}
+	admitComments(&m, comments, t)
+	return m, nil
 }
 
 // PRMaterial returns what a brief may hold of pull request n: its text when it
@@ -222,8 +252,9 @@ func (a *Admitter) PRMaterial(ctx context.Context, n int, recordedTitle, recorde
 	if err != nil {
 		return Material{}, err
 	}
-	admitted, withheld := admitComments(append(conversation, reviews.Comments...), t)
-	m := Material{Admitted: prAdmitted(pr, t.app, recordedTitle, recordedBody), Comments: admitted, Withheld: withheld + reviews.Unread}
+	m := Material{Admitted: prAdmitted(pr, t.app, recordedTitle, recordedBody), Withheld: reviews.Unread}
+	admitComments(&m, conversation, t)
+	admitComments(&m, reviews.Comments, t)
 	if m.Admitted {
 		m.Title, m.Body = Text{pr.Title}, Text{pr.Body}
 	} else {
