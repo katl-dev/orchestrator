@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -1134,6 +1135,169 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	if err != nil || origin == nil || origin.Key != "review-finding-1-2" {
 		t.Errorf("want a distinct generated origin key, got %+v, %v", origin, err)
 	}
+	author, err := f.s.store.load(filed[0].Number)
+	if err != nil || len(author.FiledReviewFollowUps) != 0 {
+		t.Fatalf("the author's review-like key got review provenance: %+v, %v", author.FiledReviewFollowUps, err)
+	}
+	record := f.filedReviewFollowUp(filed[1].Number)
+	if record.Key != "review-finding-1-2" || record.Origin.Finding != 1 || record.Exclusion != "" {
+		t.Fatalf("the renamed key lost its review finding: %+v", record)
+	}
+}
+
+func trialReviewFinding() (finderFinding, findingCheck) {
+	f := finderFinding{
+		templateFinding: templateFinding{
+			At: Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
+			Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
+			DoneWhen: "The runner polls again after an expired lease.",
+		},
+		Facts: reviewpolicy.Facts{Question: reviewpolicy.Defect},
+	}
+	c := findingCheck{
+		Holds: true,
+		Check: reviewpolicy.Check{Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult},
+	}
+	return f, c
+}
+
+// Drafting every verified finding as a task is insufficient evidence that it
+// was an ordinary, single-site follow-up with all the finding text intact.
+func TestStoredReviewFollowUpProvenance(t *testing.T) {
+	site, err := field.NewLocation("lease_test.go", 3, func(string) (int, bool) { return 10, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, exclusion string
+		additionalSites int
+	}{
+		{name: "intact"},
+		{name: "grouped", exclusion: "grouped-findings"},
+		{name: "architectural with an additional site", exclusion: "architectural-finding", additionalSites: 1},
+		{name: "capped blocker", exclusion: "capped-blocker"},
+		{name: "risky review", exclusion: "risky-review"},
+		{name: "non-ordinary source review", exclusion: "non-ordinary-review"},
+		{name: "truncated evidence", exclusion: "truncated-finding-text"},
+		{name: "missing effect", exclusion: "missing-finding-text"},
+		{name: "missing evidence", exclusion: "missing-finding-text"},
+		{name: "missing criteria", exclusion: "missing-finding-text"},
+		{name: "legacy review", exclusion: "missing-review-provenance"},
+		{name: "legacy draft", exclusion: "missing-review-provenance"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finding, check := trialReviewFinding()
+			var earlier *Review
+			switch tc.name {
+			case "architectural with an additional site":
+				check.Confirmed = []field.Location{site}
+			case "capped blocker":
+				check.Trigger = reviewpolicy.Ordinary
+				earlier = &Review{}
+			case "truncated evidence":
+				finding.Evidence = strings.Repeat("e", maxDraftBody)
+			case "missing effect":
+				finding.Effect = " "
+			case "missing evidence":
+				finding.Evidence = ""
+			case "missing criteria":
+				finding.DoneWhen = ""
+			}
+			findings, checks := []finderFinding{finding}, []findingCheck{check}
+			if tc.name == "grouped" {
+				finding.At.Line++
+				checks[0].Group, check.Group = "lease expiry", "lease expiry"
+				findings, checks = append(findings, finding), append(checks, check)
+			}
+			r := judgeReview(reviewerResult{Findings: findings}, checks, earlier, map[string]map[int]bool{}, true, nil)
+			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
+			switch tc.name {
+			case "risky review":
+				r.ReviewerRole, r.Risky = config.RoleRiskyReviewer, true
+			case "non-ordinary source review":
+				r.ReviewerRole = config.RoleDesignReviewer
+			case "legacy review":
+				r.ReviewerRole = ""
+			case "legacy draft":
+				r.Findings[0].DraftEvidence = nil
+			}
+
+			f := newMergedReviewFiling(t, r)
+			f.reopenStore()
+			f.must()
+			filed := f.created()
+			if len(filed) != 1 || f.state().Issue.State != "closed" || filed[0].HasLabel(labelNoPlan) {
+				t.Fatalf("expected normal filing and closure, got %+v", filed)
+			}
+			got := f.filedReviewFollowUp(filed[0].Number)
+			if got.SourcePR != 70 || got.Origin.Head != r.Head || got.Origin.Round != 1 || got.Origin.Finding != 1 ||
+				got.Origin.At != findings[0].At || got.Origin.AdditionalSites != tc.additionalSites || got.Exclusion != tc.exclusion ||
+				got.Revision != reviewIssueRevision(filed[0].Title, filed[0].Body) {
+				t.Fatalf("filed provenance = %+v, want exclusion %q and %d additional sites", got, tc.exclusion, tc.additionalSites)
+			}
+			if tc.exclusion == "" {
+				for _, want := range []string{finding.Effect, finding.Evidence, finding.DoneWhen} {
+					if !strings.Contains(filed[0].Body, want) {
+						t.Errorf("eligible issue lost %q", want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A representative draft can have one rendered finding and still cover other
+// verified findings. Counting only the rendered findings admits that draft.
+func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
+	confirmed, err := field.NewLocation("lease_test.go", 3, func(string) (int, bool) { return 10, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"ordinary", "capped", "architectural", "transitive", "same site"} {
+		t.Run(mode, func(t *testing.T) {
+			finding, check := trialReviewFinding()
+			duplicate, duplicateCheck := finding, check
+			if mode != "same site" {
+				duplicate.At.Line++
+			}
+			duplicateCheck.Duplicate = "1"
+			wantSites := []Location{duplicate.At}
+			var earlier *Review
+			switch mode {
+			case "capped":
+				duplicateCheck.Trigger = reviewpolicy.Ordinary
+				earlier = &Review{}
+			case "architectural":
+				duplicateCheck.Confirmed = []field.Location{confirmed}
+				wantSites = append(wantSites, Location{Path: confirmed.Path(), Line: confirmed.Line()})
+			}
+			findings, checks := []finderFinding{finding, duplicate}, []findingCheck{check, duplicateCheck}
+			if mode == "transitive" {
+				duplicate.At.Line++
+				duplicateCheck.Duplicate = "2"
+				findings, checks = append(findings, duplicate), append(checks, duplicateCheck)
+				wantSites = append(wantSites, duplicate.At)
+			}
+			r := judgeReview(reviewerResult{Findings: findings}, checks, earlier, map[string]map[int]bool{}, true, nil)
+			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
+			f := newMergedReviewFiling(t, r)
+			f.reopenStore()
+			f.must()
+			filed := f.created()
+			if len(filed) != 1 || r.Verdict != outcomeApprove {
+				t.Fatalf("expected one filed draft and approval, got %d issues and %s", len(filed), r.Verdict)
+			}
+			got := f.filedReviewFollowUp(filed[0].Number)
+			wantAdditionalSites := len(wantSites)
+			if mode == "same site" {
+				wantAdditionalSites = 0
+			}
+			if got.Exclusion != "covered-findings" || got.Origin.At != finding.At || got.Origin.AdditionalSites != wantAdditionalSites ||
+				!slices.Equal(got.Origin.CoveredSites, wantSites) {
+				t.Fatalf("filed provenance = %+v, want covered-findings with sites %v and %d additional sites", got, wantSites, wantAdditionalSites)
+			}
+		})
+	}
 }
 
 // Oversized evidence must leave space for all group members' criteria and
@@ -1153,7 +1317,7 @@ func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
 			elsewhere: []Location{{Path: "confirmed.go", Line: i}},
 		})
 	}
-	d := findingDraft(members...)
+	d, _ := findingDraft(members...)
 	for _, match := range []bool{false, true} {
 		t.Run(fmt.Sprintf("match=%t", match), func(t *testing.T) {
 			f := newFiling(t)

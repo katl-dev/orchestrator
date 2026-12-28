@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -104,6 +105,8 @@ type draft struct {
 	Distinct   bool `json:"-"` // a split or closure draft requires its own issue
 	// NoPlan files a task with labelNoPlan. Set when code files a task whose plan is already settled or unnecessary.
 	NoPlan bool `json:"-"`
+	// Only reviewFollowUps attaches the stored finding to a filing draft.
+	reviewOrigin *reviewFollowUpOrigin
 }
 
 func (d draft) originKey() string {
@@ -233,11 +236,15 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	}
 	var saved *epicSplit
 	var previous *epicSplit
+	var reviewFilings map[string]reviewFiling
+	var savedStanding map[string]int
 	if home > 0 {
 		doc, err := s.store.load(home)
 		if err != nil {
 			return nil, err
 		}
+		reviewFilings = doc.ReviewFilings[source]
+		savedStanding = doc.Filed[source]
 		if doc.EpicSplit.belongsTo(registration) {
 			saved = doc.EpicSplit
 		} else {
@@ -396,7 +403,21 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				endpoints = append(endpoints, filingEndpoint{number: parent, epic: true})
 			}
 		}
-		if i, ok := filedFor[d.originKey()]; ok {
+		key := d.originKey()
+		i, filed := filedFor[key]
+		filing := reviewFilings[key]
+		var matchedNumber int
+		if d.reviewOrigin != nil {
+			if filing.Origin.equal(*d.reviewOrigin) {
+				matchedNumber = filing.Matched
+			}
+			if matchedNumber == 0 && !filed {
+				// An older filing can already have bound a standing issue
+				// without recording how intake found it.
+				matchedNumber = savedStanding[key]
+			}
+		}
+		if filed && matchedNumber == 0 {
 			stood[k] = standing{Issue: i, Matched: home == 0 && !s.ownedByBatch(i, source, batch)}
 			if !stood[k].Matched {
 				endpoints = append(endpoints, filingEndpoint{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic})
@@ -409,7 +430,18 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 
 		draftNote := note
-		if !d.Distinct {
+		var matched github.Issue
+		if matchedNumber != 0 {
+			// Intake already chose this issue. Changes to its text after
+			// an interrupted filing do not make the draft a new issue.
+			matched = known[matchedNumber]
+			if matched.Number == 0 {
+				matched, err = s.gh.Issue(ctx, matchedNumber)
+				if err != nil {
+					return nil, err
+				}
+			}
+		} else if !d.Distinct {
 			corpus := map[int]github.Issue{}
 			for _, i := range all {
 				if s.comparableTo(i, d, source, home, parent, now) && !s.ownedByBatch(i, source, batch) {
@@ -419,18 +451,20 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			near := func(n int) bool { return parent != 0 && parents[n] == parent }
 			// A repeat within the batch is caught by the draft's key, and the
 			// drafts of a batch are distinct work, so none is compared with another.
-			matched, ok := duplicateIssue(issues.Text{Title: d.Title, Body: d.Body}, corpus, near)
-			if ok && matched.State == "open" {
-				if isEpic(matched) {
-					destinations[matched.Number] = true
-					endpoints = append(endpoints, filingEndpoint{number: matched.Number, epic: true})
-				}
-				stood[k] = standing{Issue: matched, Matched: true}
-				continue
-			}
-			if ok {
+			var ok bool
+			matched, ok = duplicateIssue(issues.Text{Title: d.Title, Body: d.Body}, corpus, near)
+			if ok && matched.State != "open" {
 				draftNote = fmt.Sprintf("%s\n\nThis resembles #%d, closed within the last 30 days, which no longer stands for it.", note, matched.Number)
+				matched = github.Issue{} // Only open matches stand on the first pass.
 			}
+		}
+		if matched.Number != 0 {
+			if isEpic(matched) && matched.State == "open" {
+				destinations[matched.Number] = true
+				endpoints = append(endpoints, filingEndpoint{number: matched.Number, epic: true})
+			}
+			stood[k] = standing{Issue: matched, Matched: true}
+			continue
 		}
 
 		notes[k] = draftNote
@@ -493,6 +527,13 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 		if stood[k].Matched {
 			matched := stood[k].Issue
+			if d.reviewOrigin != nil {
+				if err := s.store.rememberReviewFiling(home, source, d.originKey(), reviewFiling{
+					Origin: *d.reviewOrigin, Matched: matched.Number, Revision: reviewIssueRevision(matched.Title, matched.Body),
+				}); err != nil {
+					return nil, err
+				}
+			}
 			if home == 0 {
 				// Persist the match before publishing its display.
 				if err := s.store.editSpread(func(doc *spreadDocument) {
@@ -509,7 +550,18 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if stood[k].Issue.Number > 0 {
 			continue
 		}
-		i, err := s.createDraft(ctx, source, notes[k], d)
+		title, body, err := draftIssueText(source, notes[k], d)
+		if err != nil {
+			return nil, err
+		}
+		if d.reviewOrigin != nil {
+			if err := s.store.rememberReviewFiling(home, source, d.originKey(), reviewFiling{
+				Origin: *d.reviewOrigin, Revision: reviewIssueRevision(title, body),
+			}); err != nil {
+				return nil, err
+			}
+		}
+		i, err := s.submitDraft(ctx, d, title, body)
 		if err != nil {
 			return nil, err
 		}
@@ -783,13 +835,36 @@ func hasDoneWhen(body string) bool {
 	return issues.HasSection(body, doneWhenName)
 }
 
+func draftIssueText(source int, note string, d draft) (title, body string, err error) {
+	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey(), Generation: d.Generation})
+	if err != nil {
+		return "", "", err
+	}
+	body = neutralise(d.Body) + "\n\n"
+	if d.Workflow != nil {
+		// Keep the workflow outside the submitted body's acceptance section
+		// and any Markdown fence it leaves open.
+		body = d.Workflow.Markdown() + body
+	}
+	body += fmt.Sprintf("%s\n\n%s\n", note, marker)
+	return neutralise(oneLine(d.Title, 200)), body, nil
+}
+
+func reviewIssueRevision(title, body string) filedIssueRevision {
+	return filedIssueRevision{Title: title, Body: tracker.BodyRevision(stripMarkers(body))}
+}
+
 // createDraft opens the issue for d. A repeat is detected by the next pass,
 // which finds the origin marker in the issue kindling authored.
 func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft) (github.Issue, error) {
-	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey(), Generation: d.Generation})
+	title, text, err := draftIssueText(source, note, d)
 	if err != nil {
 		return github.Issue{}, err
 	}
+	return s.submitDraft(ctx, d, title, text)
+}
+
+func (s *Kindling) submitDraft(ctx context.Context, d draft, title, text string) (github.Issue, error) {
 	var labels []string
 	typ := ""
 	switch d.Kind {
@@ -815,13 +890,6 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	})
 	slices.Sort(labels)
 	labels = slices.Compact(labels)
-	text := neutralise(d.Body) + "\n\n"
-	if d.Workflow != nil {
-		// Keep the workflow outside the submitted body's acceptance section
-		// and any Markdown fence it leaves open.
-		text = d.Workflow.Markdown() + text
-	}
-	text += fmt.Sprintf("%s\n\n%s\n", note, marker)
 	option := priorityOptions[s.draftPriority(d)]
 	var fields map[int64]string
 	var fieldID int64
@@ -832,7 +900,6 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 			fields = map[int64]string{fieldID: option}
 		}
 	}
-	title := neutralise(oneLine(d.Title, 200))
 	i, err := s.gh.CreateIssue(ctx, title, text, labels, typ, fields)
 	if len(fields) != 0 && github.IsRefused(err) {
 		// This 4xx refusal means GitHub created nothing, so the second create

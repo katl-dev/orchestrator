@@ -470,6 +470,108 @@ func TestFilingSurvivesARestart(t *testing.T) {
 	}
 }
 
+func newMergedReviewFiling(t *testing.T, r Review) *fixture {
+	t.Helper()
+	f := newFiling(t)
+	f.edit(func(st *ghState) {
+		pr := &github.PR{Number: 70, State: "closed", Merged: true}
+		pr.Head.Ref, pr.Head.SHA = branchName(7), r.Head
+		st.PR = pr
+	})
+	f.record(implemented(r.Head, 1))
+	f.seedReview(r)
+	return f
+}
+
+func (f *fixture) filedReviewFollowUp(number int) filedReviewFollowUp {
+	f.t.Helper()
+	doc, err := f.s.store.load(number)
+	if err != nil || len(doc.FiledReviewFollowUps) != 1 {
+		f.t.Fatalf("issue %d has review follow-ups %+v, want exactly one: %v", number, doc.FiledReviewFollowUps, err)
+	}
+	return doc.FiledReviewFollowUps[0]
+}
+
+// Reject re-creating a matched draft after intake loses the match, crediting
+// a previously filed issue without creation evidence, or using edited text
+// as the original revision after an interrupted create.
+func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
+	for _, mode := range []string{"lost create", "unverified placement", "edited title", "edited body", "edited match", "pre-existing origin"} {
+		t.Run(mode, func(t *testing.T) {
+			finding, check := trialReviewFinding()
+			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
+			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
+			f := newMergedReviewFiling(t, r)
+			d := *r.Findings[0].Draft
+			number, wantCreates, exclusion := 100, 1, ""
+			switch mode {
+			case "lost create", "edited title", "edited body":
+				f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues", true })
+			case "unverified placement":
+				f.addEpic(40)
+				f.edit(func(st *ghState) { st.Parent, st.HideParent = 40, 40 })
+			case "edited match":
+				number, wantCreates, exclusion = 50, 0, "matched-issue"
+				f.add(github.Issue{Number: number, Title: d.Title, Body: d.Body})
+				f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/50/comments", true })
+			case "pre-existing origin":
+				number, wantCreates, exclusion = 50, 0, "unverified-creation"
+				title, body, err := draftIssueText(70, note, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.add(github.Issue{Number: number, Title: title, Body: body})
+			}
+
+			if mode != "pre-existing origin" {
+				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" {
+					t.Fatalf("expected an interrupted filing: %v, writes %v", err, f.state().Writes)
+				}
+				if mode != "edited match" {
+					i := f.state().view(number)
+					mark, err := f.s.originOf(i)
+					if err != nil || mark == nil {
+						t.Fatalf("expected the created issue to survive: %v, writes %v", err, f.state().Writes)
+					}
+					if claimed, err := f.s.store.claimEpic(number, mark); err != nil || claimed {
+						t.Fatalf("created issue was released before filing completed: claim %t, %v", claimed, err)
+					}
+				}
+			}
+			original := f.state().view(number)
+			f.reopenStore()
+			f.edit(func(st *ghState) {
+				st.HideParent = 0
+				st.update(number, func(i *github.Issue) {
+					if mode == "edited match" || mode == "edited title" {
+						i.Title = "Rotate transport logs"
+					}
+					if mode == "edited match" || mode == "edited body" {
+						i.Body = strings.Replace(i.Body, stripMarkers(original.Body), "Rotate logs weekly.", 1)
+					}
+				})
+			})
+			if mode == "edited title" || mode == "edited body" {
+				exclusion = "changed-revision"
+			}
+			f.must()
+			f.reopenStore()
+			f.must()
+			if f.writes("POST issues") != wantCreates || f.state().Issue.State != "closed" {
+				t.Fatalf("filing did not close using the original issue: %v", f.state().Writes)
+			}
+			if mode == "edited match" && len(f.commentsOn(number, markerPrefix(kindDraft))) != 1 {
+				t.Fatal("the original match should get one comment")
+			}
+			got := f.filedReviewFollowUp(number)
+			if got.SourcePR != 70 || got.Key != d.Key || got.Origin.At != finding.At || got.Exclusion != exclusion ||
+				got.Revision != reviewIssueRevision(original.Title, original.Body) {
+				t.Fatalf("recovered provenance = %+v, want original revision and exclusion %q", got, exclusion)
+			}
+		})
+	}
+}
+
 func TestDuplicateIsNotFiled(t *testing.T) {
 	existing := leaseDraft()
 	existing.Title = "Parse the lease file"

@@ -33,12 +33,13 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, 
 	review := Review{Summary: result.Summary}
 	var dispositions []reviewpolicy.Disposition
 	type group struct {
-		first   int
-		members []draftFinding
+		first        int
+		members      []draftFinding
+		coveredSites []Location
 	}
 	var groups []group
 	groupIndex := map[string]int{}
-	covered := make([]bool, len(result.Findings))
+	coverage := map[int]int{} // finder number to draft group, or -1 for an author draft
 	for i, f := range result.Findings {
 		check := checks[i]
 		body := f.Effect + "\n\n" + f.Evidence
@@ -94,9 +95,11 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, 
 			finding.Severity = severityNit
 		}
 		if fileFollowUps && finding.Severity == severityFollowUp {
-			finding.CoveredBy = duplicateCoverage(check.Duplicate, result.Findings, covered)
+			var at int
+			finding.CoveredBy, at = duplicateCoverage(check.Duplicate, result.Findings, coverage)
 			if finding.CoveredBy == "" {
-				at, found := groupIndex[check.Group]
+				var found bool
+				at, found = groupIndex[check.Group]
 				if !found {
 					at = len(groups)
 					groups = append(groups, group{first: len(review.Findings)})
@@ -106,43 +109,57 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, 
 				}
 				member := draftFinding{number: i + 1, finding: f.templateFinding, elsewhere: finding.Verified.Elsewhere}
 				groups[at].members = append(groups[at].members, member)
+			} else if at >= 0 {
+				groups[at].coveredSites = append(groups[at].coveredSites, f.At)
+				groups[at].coveredSites = append(groups[at].coveredSites, finding.Verified.Elsewhere...)
 			}
-			covered[i] = true
+			coverage[i+1] = at
 		}
 		review.Findings = append(review.Findings, finding)
 	}
 	for _, group := range groups {
-		d := findingDraft(group.members...)
+		d, evidence := findingDraft(group.members...)
+		evidence.CoveredSites = group.coveredSites
 		key := d.Key
 		for suffix := 2; slices.ContainsFunc(authorDrafts, func(a draft) bool { return a.Key == d.Key }); suffix++ {
 			d.Key = fmt.Sprintf("%s-%d", key, suffix)
 		}
 		review.Findings[group.first].Draft = &d
+		review.Findings[group.first].DraftEvidence = &evidence
 	}
 	review.Verdict = string(reviewpolicy.VerdictOf(dispositions, result.OpenDecision))
 	return review
 }
 
-// duplicateCoverage names the other draft only if it will represent the work.
+// duplicateCoverage describes an earlier citation and returns the group that
+// represents it, or -1 when there is no group.
 // Validation has already checked that the citation is earlier or an author key.
-func duplicateCoverage(duplicate string, findings []finderFinding, covered []bool) string {
+func duplicateCoverage(duplicate string, findings []finderFinding, coverage map[int]int) (string, int) {
 	if duplicate == "" {
-		return ""
+		return "", -1
 	}
 	number, err := strconv.Atoi(duplicate)
 	if err != nil {
-		return fmt.Sprintf("author follow-up %q", duplicate)
+		return fmt.Sprintf("author follow-up %q", duplicate), -1
 	}
-	if covered[number-1] {
-		return fmt.Sprintf("finding %d at %s in this review", number, located(findings[number-1].At))
+	if group, ok := coverage[number]; ok {
+		return fmt.Sprintf("finding %d at %s in this review", number, located(findings[number-1].At)), group
 	}
-	return ""
+	return "", -1
 }
 
 type draftFinding struct {
 	number    int
 	finding   templateFinding
 	elsewhere []Location
+}
+
+// A missing DraftEvidence in a stored review means the filing text was
+// rendered without a record of whether it retained the verified finding.
+type reviewDraftEvidence struct {
+	Members      int        `json:"members"`
+	CoveredSites []Location `json:"covered_sites,omitempty"` // sites of duplicate findings represented by the draft
+	Exclusion    string     `json:"exclusion,omitempty"`
 }
 
 // findingDraft renders one issue for the findings that a single change fixes.
@@ -158,7 +175,7 @@ type draftFinding struct {
 // preserves author-supplied draft text and metadata. This path builds the body
 // from verified findings. Revisit if both sources need the same body layout
 // or a third role produces drafts.
-func findingDraft(members ...draftFinding) draft {
+func findingDraft(members ...draftFinding) (draft, reviewDraftEvidence) {
 	var criteria strings.Builder
 	criteria.WriteString(doneWhenHeading)
 	kindlingChange := false
@@ -173,10 +190,15 @@ func findingDraft(members ...draftFinding) draft {
 	// Share the remaining space across effects and evidence from every member.
 	// The caller checks the result in case the sites and criteria alone overflow.
 	budget := (maxDraftBody-len(required))/(2*len(members)) - len("> \n\n…")
-	if budget > 0 {
-		for _, member := range members {
-			for _, prose := range []string{member.finding.Effect, member.finding.Evidence} {
+	truncated := budget <= 0
+	missing := false
+	for _, member := range members {
+		missing = missing || strings.TrimSpace(member.finding.DoneWhen) == ""
+		for _, prose := range []string{member.finding.Effect, member.finding.Evidence} {
+			missing = missing || strings.TrimSpace(prose) == ""
+			if budget > 0 {
 				quoted := strings.ReplaceAll(neutralise(prose), "\n", "\n> ")
+				truncated = truncated || len(quoted) > budget
 				fmt.Fprintf(&body, "> %s\n\n", truncateBytes(quoted, budget))
 			}
 		}
@@ -185,7 +207,18 @@ func findingDraft(members ...draftFinding) draft {
 	first := members[0]
 	d := draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: draftTask}
 	d.KindlingChange = kindlingChange || mentionsKindling(d.Title, required)
-	return d
+	evidence := reviewDraftEvidence{Members: len(members)}
+	switch {
+	case missing:
+		evidence.Exclusion = "missing-finding-text"
+	case truncated:
+		evidence.Exclusion = "truncated-finding-text"
+	}
+	return d, evidence
+}
+
+func (f Finding) filesFollowUp() bool {
+	return f.Severity == severityFollowUp && f.Draft != nil
 }
 
 // followUpDrafts returns the stored drafts in finding order. A grouped draft
@@ -193,7 +226,7 @@ func findingDraft(members ...draftFinding) draft {
 func followUpDrafts(findings []Finding) []draft {
 	var drafts []draft
 	for _, f := range findings {
-		if f.Severity == severityFollowUp && f.Draft != nil {
+		if f.filesFollowUp() {
 			drafts = append(drafts, *f.Draft)
 		}
 	}
