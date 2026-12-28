@@ -27,7 +27,8 @@ func (removal MergeRemoval) needsJudgeOrRebase() bool {
 	}
 }
 
-func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr *PRFact, issue int, attempts []controlplane.AttemptRecord) error {
+func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, issue int, f Facts, judgeDue bool) error {
+	pr, attempts := f.PR, f.Attempts
 	record, row, err := LoadMerge(ctx, r.store, key)
 	if err != nil {
 		return err
@@ -37,10 +38,18 @@ func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr 
 		if removal.PR != pr.Number || removal.Head != pr.Head || removal.Settled != "" || removal.Hold != "" {
 			continue
 		}
-		if removal.Reason == "merge_conflict" {
-			return r.stepRebaseRemoval(ctx, key, row, record, i, issue, pr, attempts)
-		}
-		if removal.needsJudgeOrRebase() {
+		if removal.Reason == "merge_conflict" || removal.needsJudgeOrRebase() {
+			if judgeDue {
+				return r.dispatchJourneyJudge(ctx, key, f, SettleRemoval)
+			}
+			if slices.ContainsFunc(attempts, func(attempt controlplane.AttemptRecord) bool {
+				return judgesJourney(attempt) && busy(attempt)
+			}) {
+				return nil
+			}
+			if removal.Reason == "merge_conflict" {
+				return r.stepRebaseRemoval(ctx, key, row, record, i, issue, pr, attempts)
+			}
 			return r.stepJudgedRemoval(ctx, key, row, record, i, issue, pr, attempts)
 		}
 		if removal.Reason == "manual" {

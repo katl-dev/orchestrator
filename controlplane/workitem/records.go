@@ -142,8 +142,13 @@ func (item *itemRecord) selectJourney(generation int64, head string, spec *roles
 
 // An unknown closing PR needs live observation before ruling out a merged journey.
 func (item itemRecord) journeyOutstandingAtClose() bool {
-	return item.JourneyRequired && item.Journey == nil &&
-		(item.ClosedMergedPR == nil || *item.ClosedMergedPR > 0)
+	if item.ClosedMergedPR != nil && *item.ClosedMergedPR == 0 {
+		return false
+	}
+	return item.JourneyRequired && item.Journey == nil ||
+		slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool {
+			return run.needsJudge() && (item.ClosedMergedPR == nil || *item.ClosedMergedPR == run.PR)
+		})
 }
 
 func (item itemRecord) needsJourneySpec(pr *PRFact) bool {

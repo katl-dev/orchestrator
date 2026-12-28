@@ -23,7 +23,10 @@ import (
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
-const journeyJudge = "journey-judge"
+const (
+	journeyJudge        = "journey-judge"
+	invalidJudgeVerdict = "The Journey judge produced no valid verdict."
+)
 
 const removalEvidenceLimit = apitransport.MaxMessageSize / 4
 
@@ -119,7 +122,8 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 
 func findRemovalAttempt(attempts []controlplane.AttemptRecord, generation int64, kind controlplane.LeaseKind, role, head string) *controlplane.AttemptRecord {
 	for i := range attempts {
-		if generation != 0 && attempts[i].Generation == generation && attempts[i].Kind() == kind && (role == "" || attempts[i].Role == role) && attempts[i].StartHead == head {
+		if generation != 0 && attempts[i].Generation == generation && attempts[i].Kind() == kind &&
+			(role == "" || attempts[i].Role == role) && attempts[i].StartHead == head && !judgesJourney(attempts[i]) {
 			return &attempts[i]
 		}
 	}
@@ -161,7 +165,7 @@ func (cut *LogCut) useFallback() {
 }
 
 func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) error {
-	if attempt.State == measures.StateOpen {
+	if attempt.State == measures.StateOpen || judgesJourney(attempt) {
 		return nil
 	}
 	record, row, err := LoadMerge(ctx, r.store, key)
@@ -224,24 +228,32 @@ func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.K
 	return err
 }
 
-func (removal *MergeRemoval) applyJudgement(attempt controlplane.AttemptRecord) {
-	removal.Verdict, removal.Settled = "real", "real"
-	removal.VerdictReason = "The Journey judge produced no valid verdict."
+type judgeResult struct {
+	Judgements []struct {
+		Surprise, Answer, Reason string
+		Calls                    []string
+	}
+	Cause *struct{ Title, Body string }
+}
+
+func decodeJudgement(attempt controlplane.AttemptRecord) (judgeResult, bool) {
+	var result judgeResult
 	if attempt.State != measures.StateEnded || attempt.Outcome != measures.OutcomeDone || attempt.EnvironmentError != "" {
-		return
+		return result, false
 	}
 	template, err := roles.Load(journeyJudge)
 	if err != nil || template.ValidateStored(attempt.Result) != nil {
-		return
+		return result, false
 	}
-	var result struct {
-		Judgements []struct {
-			Surprise, Answer, Reason string
-			Calls                    []string
-		}
-		Cause *struct{ Title, Body string }
-	}
-	if json.Unmarshal(attempt.Result, &result) != nil || len(result.Judgements) == 0 {
+	err = json.Unmarshal(attempt.Result, &result)
+	return result, err == nil && len(result.Judgements) != 0
+}
+
+func (removal *MergeRemoval) applyJudgement(attempt controlplane.AttemptRecord) {
+	removal.Verdict, removal.Settled = "real", "real"
+	removal.VerdictReason = invalidJudgeVerdict
+	result, valid := decodeJudgement(attempt)
+	if !valid {
 		return
 	}
 	verdict := "flake"
