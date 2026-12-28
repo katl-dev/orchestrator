@@ -183,8 +183,7 @@ func replayCommit(ctx context.Context, git []string, original, tree, parent stri
 	if date == "" {
 		return "", fmt.Errorf("commit %s has no author date", original)
 	}
-	env := append(os.Environ(), "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email, "GIT_AUTHOR_DATE="+date,
-		"GIT_COMMITTER_NAME="+runnerCommitName, "GIT_COMMITTER_EMAIL="+runnerCommitEmail)
+	env := append(os.Environ(), "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email, "GIT_AUTHOR_DATE="+date)
 	return runGitInput(ctx, env, bytes.NewReader(message), append(git, "-c", "commit.gpgsign=false",
 		"-c", "i18n.commitEncoding="+encoding, "commit-tree", tree, "-p", parent, "-F", "-")...)
 }

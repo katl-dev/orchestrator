@@ -902,8 +902,7 @@ func (r *Runner) commitDelivery(ctx context.Context, lease *apiv1.Lease, tree st
 		return "", err
 	}
 	env := append(os.Environ(),
-		"GIT_AUTHOR_NAME="+runnerCommitName, "GIT_AUTHOR_EMAIL="+runnerCommitEmail,
-		"GIT_COMMITTER_NAME="+runnerCommitName, "GIT_COMMITTER_EMAIL="+runnerCommitEmail)
+		"GIT_AUTHOR_NAME="+runnerCommitName, "GIT_AUTHOR_EMAIL="+runnerCommitEmail)
 	return runGitInput(call, env, strings.NewReader(finished),
 		"--git-dir", r.layout.mirror(), "-c", "commit.gpgsign=false",
 		"commit-tree", tree, "-p", lease.GetStartHead(), "-F", "-")
