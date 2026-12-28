@@ -165,6 +165,9 @@ kindling reload -config kindling/kindling.toml   # read the configuration and ro
 
 Each poll lists the open issues, and reconciles a ready issue only when it has a pull request or is a parent (an epic with a sub-issue), or when GitHub's record of it or its open blockers changed since kindling last reconciled it without error. Every 15 minutes, and on `kindling resync`, it reconciles every ready issue, since a wait can end with time alone. Repeated reads are sent conditionally, which GitHub does not count against the rate limit, and when a rate limit is spent kindling sends nothing against it until it resets and logs that once.
 
+Kindling observes up to four queued issues at once and takes their steps one at a time.
+When another direct merge may have moved the default branch during a pass, kindling queues a fresh pass before merging that pull request.
+
 `status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. Until then, issues it has not yet looked at go ahead of those it has, so work that keeps returning to the queue cannot hold up the first sync. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 
 Both status modes report the issues kindling has seen merge since it started.
@@ -173,7 +176,8 @@ passed their first check among those that reached a check, rounds per pull
 request and fresh implementer starts per pull request.
 
 Stop it with Ctrl+C or SIGTERM. The first signal drains. The resync loop
-stops and kindling admits no new jobs. Jobs already admitted can take slots
+stops, kindling finishes the issue passes in hand, and it takes no more issues
+from the queue or admits new jobs. Jobs already admitted can take slots
 to finish their attempts, pushes, pull requests and comments before kindling
 exits 0. Completed attempts retain their normal costs. `status` keeps answering
 and says it is draining. A job that ends while draining is not requeued.
@@ -854,7 +858,7 @@ and an issue waits for one of them, no job is running, or 30 minutes have passed
 since kindling first saw a change it lacks. The 30-minute window matches the
 build retry delay and lets a burst of merges share one switch while slots are
 busy. Kindling starts the build when it next checks that an update is due and
-checks again when the build is ready. The drain finishes the issue pass in hand
+checks again when the build is ready. The drain finishes the issue passes in hand
 and stops taking issues from the queue. Interrupted writing rounds resume in
 their retained worktrees.
 

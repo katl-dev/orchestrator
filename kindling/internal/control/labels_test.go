@@ -82,16 +82,23 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
+			reconcile := func() {
+				t.Helper()
+				n := nextPriorityIssue(t, ctx, f.s)
+				if n != 7 {
+					t.Fatalf("queued #%d, want #7", n)
+				}
+				if err := f.reconcileQueued(ctx, n); err != nil {
+					t.Fatal(err)
+				}
+			}
 			pass := func(selected bool) {
 				t.Helper()
 				f.s.resync(ctx)
 				if f.s.selected[7] != selected {
 					t.Fatalf("selected = %t, want %t", f.s.selected[7], selected)
 				}
-				if n := nextPriorityIssue(t, ctx, f.s); n != 7 {
-					t.Fatalf("queued #%d, want #7", n)
-				}
-				f.must()
+				reconcile()
 			}
 			pass(true)
 			if !f.state().PR.HasLabel(tc.removed) {
@@ -114,10 +121,7 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 			f.edit(func(st *ghState) {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kindling/skip"})
 			})
-			if n := nextPriorityIssue(t, ctx, f.s); n != 7 {
-				t.Fatalf("queued #%d before exclusion, want #7", n)
-			}
-			f.must()
+			reconcile()
 			f.s.resync(ctx)
 			if f.s.queue.len() != 0 || !f.state().PR.HasLabel("area/x") || len(f.state().Writes) != before+1 {
 				t.Fatalf("excluded issue was worked: %v", f.state().Writes[before:])

@@ -36,8 +36,14 @@ func setupPriorityFixture(f *fixture) *fixture {
 	return f
 }
 
+// nextPriorityIssue dequeues for a test that runs one pass at a time, so asking
+// for the next issue ends the pass in hand. Otherwise a test that polls the
+// same issue again would wait on its own unfinished pass.
 func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 	t.Helper()
+	s.queue.mu.Lock()
+	clear(s.queue.current)
+	s.queue.mu.Unlock()
 	n, ok := s.queue.get(ctx)
 	if !ok {
 		t.Fatal("queue did not return an issue")
@@ -207,7 +213,7 @@ touch %q
 	step := func() int {
 		t.Helper()
 		n := nextPriorityIssue(t, ctx, f.s)
-		if err := f.s.reconcile(ctx, n); err != nil {
+		if err := f.reconcileQueued(ctx, n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -354,7 +360,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	}
 	for f.s.queue.len() > 0 {
 		n := nextPriorityIssue(t, ctx, f.s)
-		if err := f.s.reconcile(ctx, n); err != nil {
+		if err := f.reconcileQueued(ctx, n); err != nil {
 			t.Fatal(err)
 		}
 		f.s.jobs.Wait()
@@ -394,7 +400,7 @@ func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
 	if n != 7 {
 		t.Fatalf("dequeued issue %d, want design 7", n)
 	}
-	if err := f.s.reconcile(ctx, n); err != nil {
+	if err := f.reconcileQueued(ctx, n); err != nil {
 		t.Fatal(err)
 	}
 	for _, issue := range f.s.snapshot().Issues {

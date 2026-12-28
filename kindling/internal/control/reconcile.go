@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
@@ -32,6 +33,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	s.mu.Unlock()
 
+	merges := s.merges.Load()
 	v, err := s.gh.Observe(ctx, n, branchName(n))
 	if err != nil {
 		return err
@@ -112,6 +114,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	s.stepMu.Lock()
+	unlockStep := sync.OnceFunc(s.stepMu.Unlock)
+	defer unlockStep()
 	if selected != nil && !s.selects(o.issue) {
 		return nil
 	}
@@ -156,6 +161,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
+	}
+	if act.kind == actMerge && s.merges.Load() != merges {
+		s.queue.add(n)
+		act = action{kind: actWait, waitStage: prStage(o, act), reason: "the default branch moved during this pass"}
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
 	if o.suspended != nil {
@@ -221,6 +230,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		stage = prStage(o, action{kind: actDiagnose})
 	}
 	defer func() {
+		unlockStep()
 		if o.held() {
 			return
 		}
@@ -287,9 +297,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actTriage:
 		return start("triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
 	case actMerge:
-		// Inline rather than a job, because the queue reconciles one issue at
-		// a time: the next issue's observation sees the default branch this
-		// merge produced, so two PRs are never merged on the same check.
+		// The step lock serializes merges. Each merge needs an observation
+		// begun after the previous merge call, which may have landed even if
+		// its response was lost. A fresh pass sees that the PR already merged.
 		if o.pr.Draft {
 			if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
 				return err
@@ -300,7 +310,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 		title, body := squashMessage(msg, n, o.pr.Number)
-		if err := s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA, title, body); err != nil {
+		err = s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA, title, body)
+		s.merges.Add(1)
+		if err != nil {
 			return err
 		}
 		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
@@ -404,9 +416,9 @@ func (s *Kindling) familyRelation(writer *string, profile string) (relation, aut
 	}
 }
 
-// endPass ends the pass over issue n. An issue that asked for no slot no longer
-// contends for one, and neither does one whose job had ended: what the pass
-// observed has replaced the guess. The slots they leave are offered again.
+// endPass updates which issues contend for slots. A finished job and a pass
+// that asked for no slot stop contending. The dispatcher keeps the issue
+// current until it has settled the pass result.
 func (s *Kindling) endPass(n int, requestedSlot bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -414,7 +426,6 @@ func (s *Kindling) endPass(n int, requestedSlot bool) {
 		delete(s.waiting, n)
 	}
 	delete(s.returning, n)
-	s.queue.done(n)
 	s.grantLocked()
 }
 

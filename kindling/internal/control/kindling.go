@@ -51,13 +51,15 @@ type Kindling struct {
 	// mainSeen is the default-branch head the resync loop last read. Only that
 	// loop reads or writes it.
 	mainSeen string
-	// failures counts each issue's consecutive failed reconciles. Only the
-	// main loop reads or writes it.
+	// failures counts each issue's consecutive failed reconciles, guarded by mu.
 	failures   map[int]int
 	windowBusy bool // repository review job in flight, guarded by mu
 	tracker    *tracker.Server
 
 	queue *queue
+
+	stepMu sync.Mutex    // serializes reconcile steps, acquired before placementMu or mu
+	merges atomic.Uint64 // direct merge calls completed, including errors
 
 	jobs      sync.WaitGroup // jobs in flight, awaited before Run returns
 	drainOnce sync.Once
@@ -463,7 +465,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	}
 	defer func() { _ = s.tracker.Close() }()
 
-	// loop ends with the hard stop or a drain; jobs and the step in hand use ctx.
+	// loop ends with the hard stop or a drain; jobs and passes in hand use ctx.
 	loop, stopLoop := context.WithCancel(ctx)
 	defer stopLoop()
 	go func() {
@@ -489,8 +491,18 @@ func (s *Kindling) Run(ctx context.Context) error {
 	return err
 }
 
+const maxPasses = 4
+
 func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
+	permits := make(chan struct{}, maxPasses)
+	var passes sync.WaitGroup
+	defer passes.Wait()
 	for {
+		select {
+		case permits <- struct{}{}:
+		case <-loop.Done():
+			return
+		}
 		// The drain may close while a pass is finishing, before the
 		// goroutine that cancels loop has run.
 		select {
@@ -502,15 +514,23 @@ func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
 		if !ok {
 			return
 		}
-		reconcileErr := s.reconcileListed(ctx, n)
-		if ctx.Err() != nil {
-			reconcileErr = nil
-		}
-		s.settleReconcile(n, reconcileErr)
-		s.reconciled(n)
-		if s.queue.len() == 0 {
-			s.logIfIdle()
-		}
+		passes.Go(func() {
+			defer func() { <-permits }()
+			reconcileErr := s.reconcileListed(ctx, n)
+			if ctx.Err() != nil {
+				reconcileErr = nil
+			}
+			s.settleReconcile(n, reconcileErr)
+			s.reconciled(n)
+			// Keep n in flight until its fingerprint and retry state are settled.
+			s.mu.Lock()
+			s.queue.done(n)
+			s.grantLocked()
+			s.mu.Unlock()
+			if s.queue.idle() {
+				s.logIfIdle()
+			}
+		})
 	}
 }
 
@@ -523,7 +543,9 @@ func (s *Kindling) settleReconcile(n int, err error) {
 		s.retrySoon(n, err)
 		return
 	}
+	s.mu.Lock()
 	delete(s.failures, n)
+	s.mu.Unlock()
 }
 
 // retryDelays are the waits before a failed reconcile is queued again, for a
@@ -535,8 +557,13 @@ var retryDelays = []time.Duration{5 * time.Second, 15 * time.Second}
 // rate limit is left to the resync, since an early retry would only spend more.
 func (s *Kindling) retrySoon(n int, err error) {
 	var limited *github.ErrRateLimited
+	if errors.As(err, &limited) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	failed := s.failures[n]
-	if errors.As(err, &limited) || failed >= len(retryDelays) {
+	if failed >= len(retryDelays) {
 		return
 	}
 	if s.failures == nil {
