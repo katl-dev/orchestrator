@@ -49,26 +49,28 @@ type issueStore struct {
 }
 
 type issueDocument struct {
-	EpicSplit           *epicSplit                     `json:"epic_split,omitempty"`
-	CompletedEpicSplits []epicSplit                    `json:"completed_epic_splits,omitempty"`
-	Ingest              *ingestion                     `json:"ingest,omitempty"`
-	Push                *pendingPush                   `json:"push,omitempty"`
-	Running             []Attempt                      `json:"running,omitempty"`
-	Suspended           *suspendedJob                  `json:"suspended,omitempty"`
-	Ledger              Ledger                         `json:"ledger"`
-	LedgerDisplay       *display                       `json:"ledger_display,omitempty"`
-	Plans               []displayRecord[Plan]          `json:"plans,omitempty"`
-	Drafts              []displayRecord[attemptDrafts] `json:"drafts,omitempty"`
-	Requirements        []displayRecord[time.Time]     `json:"requirements,omitempty"`
-	Statements          []displayRecord[Statement]     `json:"statements,omitempty"`
-	PullRequests        map[int]pullRequestRecords     `json:"pull_requests,omitempty"`
-	Blocked             *display                       `json:"blocked,omitempty"`
-	Closing             *display                       `json:"closing,omitempty"`
-	Completing          *pendingCompletion             `json:"completing,omitempty"`
-	MovedRequirements   *Closing                       `json:"moved_requirements,omitempty"`
-	ClosureAssessments  []displayRecord[closureResult] `json:"closure_assessments,omitempty"`
-	Duplicates          []display                      `json:"duplicates,omitempty"`
-	Filed               map[int]map[string]int         `json:"filed,omitempty"`
+	EpicSplit            *epicSplit                      `json:"epic_split,omitempty"`
+	CompletedEpicSplits  []epicSplit                     `json:"completed_epic_splits,omitempty"`
+	Ingest               *ingestion                      `json:"ingest,omitempty"`
+	Push                 *pendingPush                    `json:"push,omitempty"`
+	Running              []Attempt                       `json:"running,omitempty"`
+	Suspended            *suspendedJob                   `json:"suspended,omitempty"`
+	Ledger               Ledger                          `json:"ledger"`
+	LedgerDisplay        *display                        `json:"ledger_display,omitempty"`
+	Plans                []displayRecord[Plan]           `json:"plans,omitempty"`
+	Drafts               []displayRecord[attemptDrafts]  `json:"drafts,omitempty"`
+	Requirements         []displayRecord[time.Time]      `json:"requirements,omitempty"`
+	Statements           []displayRecord[Statement]      `json:"statements,omitempty"`
+	PullRequests         map[int]pullRequestRecords      `json:"pull_requests,omitempty"`
+	Blocked              *display                        `json:"blocked,omitempty"`
+	Closing              *display                        `json:"closing,omitempty"`
+	Completing           *pendingCompletion              `json:"completing,omitempty"`
+	MovedRequirements    *Closing                        `json:"moved_requirements,omitempty"`
+	ClosureAssessments   []displayRecord[closureResult]  `json:"closure_assessments,omitempty"`
+	Duplicates           []display                       `json:"duplicates,omitempty"`
+	Filed                map[int]map[string]int          `json:"filed,omitempty"`
+	ReviewFilings        map[int]map[string]reviewFiling `json:"review_filings,omitempty"`
+	FiledReviewFollowUps []filedReviewFollowUp           `json:"filed_review_follow_ups,omitempty"`
 	// SpreadPaths records the original cohort of surviving candidates for
 	// each spread correction, indexed by the same source and key as Filed.
 	SpreadPaths  map[int]map[string][]string `json:"spread_paths,omitempty"`
@@ -834,6 +836,73 @@ type filingEndpoint struct {
 	key    string
 	number int
 	epic   bool
+}
+
+type reviewFollowUpOrigin struct {
+	Head            string   `json:"head"`
+	Round           int      `json:"round"`
+	Finding         int      `json:"finding"`
+	At              Location `json:"at"`
+	AdditionalSites int      `json:"additional_sites,omitempty"`
+	Exclusion       string   `json:"exclusion,omitempty"`
+}
+
+type filedIssueRevision struct {
+	Title string `json:"title"`
+	Body  string `json:"body_revision"`
+}
+
+// reviewFiling belongs to the home issue and is written while the filing
+// registration holds. It pins either the text about to be sent to create, or
+// the existing issue selected by intake matching.
+type reviewFiling struct {
+	Origin   reviewFollowUpOrigin `json:"origin"`
+	Revision filedIssueRevision   `json:"revision,omitzero"`
+	Matched  int                  `json:"matched,omitempty"`
+}
+
+// filedReviewFollowUp belongs to the resulting issue. Multiple source drafts
+// can match it, so an exclusion from one source cannot replace another's record.
+type filedReviewFollowUp struct {
+	SourcePR  int                  `json:"source_pr"`
+	Key       string               `json:"key"`
+	Origin    reviewFollowUpOrigin `json:"origin"`
+	Revision  filedIssueRevision   `json:"revision"`
+	Exclusion string               `json:"exclusion,omitempty"`
+}
+
+func (s *issueStore) rememberReviewFiling(home, source int, key string, filing reviewFiling) error {
+	_, err := s.update(home, func(d *issueDocument) bool {
+		if previous, ok := d.ReviewFilings[source][key]; ok {
+			// A create intent is not proof of an issue. Intake can find an
+			// existing match on retry, and that selection stays pinned.
+			if previous.Matched != 0 || filing.Matched == 0 {
+				return false
+			}
+		}
+		if d.ReviewFilings == nil {
+			d.ReviewFilings = map[int]map[string]reviewFiling{}
+		}
+		if d.ReviewFilings[source] == nil {
+			d.ReviewFilings[source] = map[string]reviewFiling{}
+		}
+		d.ReviewFilings[source][key] = filing
+		return true
+	})
+	return err
+}
+
+func (s *issueStore) recordReviewFollowUp(number int, record filedReviewFollowUp) error {
+	_, err := s.update(number, func(d *issueDocument) bool {
+		for _, r := range d.FiledReviewFollowUps {
+			if r.SourcePR == record.SourcePR && r.Key == record.Key {
+				return false
+			}
+		}
+		d.FiledReviewFollowUps = append(d.FiledReviewFollowUps, record)
+		return true
+	})
+	return err
 }
 
 // retireAcceptanceFilings moves interrupted author registrations to the

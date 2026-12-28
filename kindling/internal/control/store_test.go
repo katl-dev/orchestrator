@@ -677,6 +677,11 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	requirementLink := published(117)
 	requirementLink.Destination = 70
 	nitLine := Location{Path: "kindling/main.go", Line: 6}
+	reviewDraft := draft{Key: "review-finding-1", Title: "Verify restart", Body: "**Done when:** The runner resumes after import.", Kind: draftTask}
+	reviewOrigin := reviewFollowUpOrigin{
+		Head: "old", Round: 1, Finding: 1, At: Location{Path: "kindling/main.go", Line: 4}, Exclusion: "capped-blocker",
+	}
+	filedRevision := reviewIssueRevision(reviewDraft.Title, reviewDraft.Body)
 	quote := "\t// Check it."
 	pr := pullRequestRecords{
 		Labels:                []string{"kind/task", "area/control-plane"},
@@ -698,10 +703,11 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		Reviews: []displayRecord[Review]{{
 			Value: Review{
 				PlanStarted: start, Head: "old", Verdict: outcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
-				Nits: reviewNits{Status: nitPending},
+				Nits: reviewNits{Status: nitPending}, ReviewerRole: config.RoleReviewer,
 				Findings: []Finding{{
-					Path: "kindling/main.go", Line: 4, Severity: "follow-up", Body: "Verify restart.",
-					Ground: "Restart changed", Carries: 1, Capped: true, Draft: &followUp,
+					Location: reviewOrigin.At, Severity: severityFollowUp, Body: "Verify restart.",
+					Ground: "Restart changed", Carries: 1, Capped: true, Draft: &reviewDraft,
+					DraftEvidence: &reviewDraftEvidence{Members: 1},
 				}, {
 					Location: nitLine, Severity: severityNit, Disposition: "nit", Body: "Name the check.",
 					Edits: []templateLineEdit{{At: nitLine, Text: &quote, Replace: []string{"\t// Check the lease."}}},
@@ -787,7 +793,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 				Display: published(110),
 			}},
 			Duplicates:  []display{published(111)},
-			Filed:       map[int]map[string]int{70: {followUp.Key: 41, "spread-lease": 42}},
+			Filed:       map[int]map[string]int{70: {followUp.Key: 41, "spread-lease": 42, reviewDraft.Key: 8}},
 			SpreadPaths: map[int]map[string][]string{70: {"spread-lease": {"kindling/lease.go", "kindling/new.go", "kindling/store.go", "kindling/main.go"}}},
 			SpreadMerges: map[int]spreadMerge{70: {
 				Revision: "squash",
@@ -798,10 +804,16 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 				},
 				Cohorts: map[string][]spread.HeadIdentity{"spread-lease": {{ID: "lease", Kind: spread.RepeatedEdit}}},
 			}},
+			ReviewFilings: map[int]map[string]reviewFiling{70: {
+				reviewDraft.Key: {Origin: reviewOrigin, Revision: filedRevision},
+			}},
 		},
 		{
 			Running:       []Attempt{attemptRow(config.RoleDesigner, withProfile("one/a/low"), withStarted(start.Add(time.Minute)))},
 			LedgerDisplay: &pending,
+			FiledReviewFollowUps: []filedReviewFollowUp{{
+				SourcePR: 70, Key: reviewDraft.Key, Origin: reviewOrigin, Revision: filedRevision, Exclusion: reviewOrigin.Exclusion,
+			}},
 		},
 		{
 			Suspended: &suspendedJob{
@@ -963,6 +975,36 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 
 // The exclusion is transactional and belongs to a batch, so one filing's
 // completion never releases another's reservation of the same epic.
+// A replay must preserve the first revision and exclusion for the same
+// source and key. A different source can match the same issue and key.
+func TestStoreKeepsOriginalFiledReviewFollowUp(t *testing.T) {
+	f := newFixture(t)
+	const issue = 100
+	first := filedReviewFollowUp{
+		SourcePR: 70, Key: "review-finding-1",
+		Origin:   reviewFollowUpOrigin{Head: "merged-head", Round: 1, Finding: 1, At: Location{Path: "lease.go", Line: 7}},
+		Revision: reviewIssueRevision("Refresh the lease", "The runner polls again."),
+	}
+	if err := f.s.store.recordReviewFollowUp(issue, first); err != nil {
+		t.Fatal(err)
+	}
+	f.reopenStore()
+	replay := first
+	replay.Exclusion, replay.Revision = "changed-revision", reviewIssueRevision("Edited", "Edited body.")
+	if err := f.s.store.recordReviewFollowUp(issue, replay); err != nil {
+		t.Fatal(err)
+	}
+	match := replay
+	match.SourcePR, match.Exclusion = 71, "matched-issue"
+	if err := f.s.store.recordReviewFollowUp(issue, match); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := f.s.store.load(issue)
+	if err != nil || !slices.Equal(doc.FiledReviewFollowUps, []filedReviewFollowUp{first, match}) {
+		t.Fatalf("stored review follow-ups = %+v, %v", doc.FiledReviewFollowUps, err)
+	}
+}
+
 func TestStoreOrdersFilingAndEpicClaims(t *testing.T) {
 	f := newFixture(t)
 	s := f.s.store

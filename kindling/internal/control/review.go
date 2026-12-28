@@ -112,12 +112,13 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, 
 		review.Findings = append(review.Findings, finding)
 	}
 	for _, group := range groups {
-		d := findingDraft(group.members...)
+		d, evidence := findingDraft(group.members...)
 		key := d.Key
 		for suffix := 2; slices.ContainsFunc(authorDrafts, func(a draft) bool { return a.Key == d.Key }); suffix++ {
 			d.Key = fmt.Sprintf("%s-%d", key, suffix)
 		}
 		review.Findings[group.first].Draft = &d
+		review.Findings[group.first].DraftEvidence = &evidence
 	}
 	review.Verdict = string(reviewpolicy.VerdictOf(dispositions, result.OpenDecision))
 	return review
@@ -145,6 +146,13 @@ type draftFinding struct {
 	elsewhere []Location
 }
 
+// A missing DraftEvidence in a stored review means the filing text was
+// rendered without a record of whether it retained the verified finding.
+type reviewDraftEvidence struct {
+	Members   int    `json:"members"`
+	Exclusion string `json:"exclusion,omitempty"`
+}
+
 // findingDraft renders one issue for the findings that a single change fixes.
 //
 // Deliberate duplication: renderReviewDraft in controlplane/workitem/review_followups.go
@@ -158,7 +166,7 @@ type draftFinding struct {
 // preserves author-supplied draft text and metadata. This path builds the body
 // from verified findings. Revisit if both sources need the same body layout
 // or a third role produces drafts.
-func findingDraft(members ...draftFinding) draft {
+func findingDraft(members ...draftFinding) (draft, reviewDraftEvidence) {
 	var criteria strings.Builder
 	criteria.WriteString(doneWhenHeading)
 	kindlingChange := false
@@ -173,10 +181,15 @@ func findingDraft(members ...draftFinding) draft {
 	// Share the remaining space across effects and evidence from every member.
 	// The caller checks the result in case the sites and criteria alone overflow.
 	budget := (maxDraftBody-len(required))/(2*len(members)) - len("> \n\n…")
-	if budget > 0 {
-		for _, member := range members {
-			for _, prose := range []string{member.finding.Effect, member.finding.Evidence} {
+	truncated := budget <= 0
+	missing := false
+	for _, member := range members {
+		missing = missing || strings.TrimSpace(member.finding.DoneWhen) == ""
+		for _, prose := range []string{member.finding.Effect, member.finding.Evidence} {
+			missing = missing || strings.TrimSpace(prose) == ""
+			if budget > 0 {
 				quoted := strings.ReplaceAll(neutralise(prose), "\n", "\n> ")
+				truncated = truncated || len(quoted) > budget
 				fmt.Fprintf(&body, "> %s\n\n", truncateBytes(quoted, budget))
 			}
 		}
@@ -185,7 +198,14 @@ func findingDraft(members ...draftFinding) draft {
 	first := members[0]
 	d := draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: draftTask}
 	d.KindlingChange = kindlingChange || mentionsKindling(d.Title, required)
-	return d
+	evidence := reviewDraftEvidence{Members: len(members)}
+	switch {
+	case missing:
+		evidence.Exclusion = "missing-finding-text"
+	case truncated:
+		evidence.Exclusion = "truncated-finding-text"
+	}
+	return d, evidence
 }
 
 // followUpDrafts returns the stored drafts in finding order. A grouped draft

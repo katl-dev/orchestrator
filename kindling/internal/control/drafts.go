@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -287,7 +288,13 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 			drafts[i].NoPlan = true
 		}
 	}
-	stood, err := s.fileDrafts(ctx, source, n, note, drafts)
+	var hooks []filingHooks
+	if slices.ContainsFunc(drafts, func(d draft) bool { return d.reviewOrigin != nil }) {
+		hooks = append(hooks, filingHooks{verify: func(stood []standing) error {
+			return s.recordFiledReviewFollowUps(n, source, drafts, stood)
+		}})
+	}
+	stood, err := s.fileDrafts(ctx, source, n, note, drafts, hooks...)
 	var r refusal
 	if errors.As(err, &r) {
 		return s.mergedFilingRefusal(ctx, o, r, hold)
@@ -442,8 +449,87 @@ func reusedKey(drafts, kept []draft) (string, bool) {
 // for may already be in the change.
 func reviewFollowUps(o observed) []draft {
 	for i := len(o.reviews) - 1; i >= 0; i-- {
-		if o.reviews[i].Head == o.pr.Head.SHA {
-			return followUpDrafts(o.reviews[i].Findings)
+		r := o.reviews[i]
+		if r.Head != o.pr.Head.SHA {
+			continue
+		}
+		var drafts []draft
+		for j, f := range r.Findings {
+			if f.Severity != severityFollowUp || f.Draft == nil {
+				continue
+			}
+			d := *f.Draft
+			d.reviewOrigin = &reviewFollowUpOrigin{
+				Head: r.Head, Round: i + 1, Finding: j + 1, At: f.Location,
+				Exclusion: reviewFollowUpExclusion(r, f),
+			}
+			if f.Verified != nil {
+				d.reviewOrigin.AdditionalSites = len(f.Verified.Elsewhere)
+			}
+			drafts = append(drafts, d)
+		}
+		return drafts
+	}
+	return nil
+}
+
+func reviewFollowUpExclusion(r Review, f Finding) string {
+	switch {
+	case r.Risky || r.ReviewerRole == config.RoleRiskyReviewer:
+		return "risky-review"
+	case r.ReviewerRole == "" || r.Head == "" || f.DraftEvidence == nil || f.Verified == nil || f.Path == "" || f.Line <= 0:
+		return "missing-review-provenance"
+	case r.ReviewerRole != config.RoleReviewer:
+		return "non-ordinary-review"
+	case f.DraftEvidence.Members != 1:
+		return "grouped-findings"
+	case f.Disposition == reviewpolicy.ArchitectureFollowUp:
+		return "architectural-finding"
+	case f.Capped:
+		return "capped-blocker"
+	case f.Disposition != reviewpolicy.FollowUp:
+		return "non-follow-up-disposition"
+	case len(f.Verified.Elsewhere) > 0:
+		return "additional-sites"
+	default:
+		return f.DraftEvidence.Exclusion
+	}
+}
+
+// The filing verify hook runs while new issues are still reserved. Replaying
+// the same source and key leaves the original revision and exclusion in place.
+func (s *Kindling) recordFiledReviewFollowUps(home, source int, drafts []draft, stood []standing) error {
+	doc, err := s.store.load(home)
+	if err != nil {
+		return err
+	}
+	for k, d := range drafts {
+		if d.reviewOrigin == nil {
+			continue
+		}
+		st := stood[k]
+		revision := reviewIssueRevision(st.Issue.Title, st.Issue.Body)
+		r := filedReviewFollowUp{
+			SourcePR: source, Key: d.originKey(), Origin: *d.reviewOrigin, Revision: revision,
+			Exclusion: d.reviewOrigin.Exclusion,
+		}
+		filing := doc.ReviewFilings[source][r.Key]
+		mark, markErr := s.originOf(st.Issue)
+		switch {
+		case st.Matched:
+			r.Exclusion = "matched-issue"
+			if filing.Origin == r.Origin && filing.Matched == st.Issue.Number {
+				r.Revision = filing.Revision
+			}
+		case markErr != nil || mark == nil || mark.For != source || mark.key() != r.Key || st.Issue.User.Login != s.self ||
+			filing.Origin != r.Origin || filing.Matched != 0 || filing.Revision.Body == "":
+			r.Exclusion = "unverified-creation"
+		case revision != filing.Revision:
+			r.Revision = filing.Revision
+			r.Exclusion = "changed-revision"
+		}
+		if err := s.store.recordReviewFollowUp(st.Issue.Number, r); err != nil {
+			return err
 		}
 	}
 	return nil

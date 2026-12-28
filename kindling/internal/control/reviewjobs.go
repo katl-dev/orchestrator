@@ -174,6 +174,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	}
 	review.Head, review.Profile, review.PlanStarted = head, rec.Profile, o.planScope()
 	_, review.RequirementRevision = o.ledger.requirementDirection()
+	review.ReviewerRole = rec.Role
 	review.Risky = rec.Role == config.RoleRiskyReviewer
 	review.Family, review.Author = s.familyRelation(o.ledger.writer(head), rec.Profile)
 	if checked {
@@ -326,7 +327,7 @@ func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []fi
 	var problems []string
 	for i, f := range findings {
 		path := fmt.Sprintf("findings[%d]", i)
-		d := findingDraft(draftFinding{number: i + 1, finding: f.templateFinding, elsewhere: f.Elsewhere})
+		d, _ := findingDraft(draftFinding{number: i + 1, finding: f.templateFinding, elsewhere: f.Elsewhere})
 		drafts := []draft{d}
 		if strings.TrimSpace(f.DoneWhen) == "" {
 			problems = append(problems, path+".done_when: state the observable behaviour the follow-up requires")

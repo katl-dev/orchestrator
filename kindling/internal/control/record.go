@@ -1619,6 +1619,7 @@ type Review struct {
 	Findings            []Finding        `json:"findings"`
 	Refuted             []refutedFinding `json:"refuted,omitempty"`
 	Profile             string           `json:"profile"`
+	ReviewerRole        string           `json:"reviewer_role,omitempty"`
 	Risky               bool             `json:"risky,omitempty"`
 	Family              string           `json:"family,omitempty"` // same or unknown relative to the author
 	Author              string           `json:"author,omitempty"`
@@ -1699,16 +1700,17 @@ type scoutReport struct {
 
 type Finding struct {
 	Location
-	Severity    string                   `json:"severity"` // blocking, nit or follow-up
-	Disposition reviewpolicy.Disposition `json:"disposition,omitempty"`
-	Body        string                   `json:"body"`
-	Ground      string                   `json:"ground,omitempty"`  // why a blocking finding blocks
-	Carries     int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
-	Capped      bool                     `json:"capped,omitempty"`  // the later-round rule capped a block to a follow-up
-	Verified    *verifiedFinding         `json:"verified,omitempty"`
-	Draft       *draft                   `json:"draft,omitempty"` // the issue this finding starts at merge
-	Edits       []templateLineEdit       `json:"edit,omitempty"`
-	CoveredBy   string                   `json:"covered_by,omitempty"` // another follow-up represents this finding
+	Severity      string                   `json:"severity"` // blocking, nit or follow-up
+	Disposition   reviewpolicy.Disposition `json:"disposition,omitempty"`
+	Body          string                   `json:"body"`
+	Ground        string                   `json:"ground,omitempty"`  // why a blocking finding blocks
+	Carries       int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
+	Capped        bool                     `json:"capped,omitempty"`  // the later-round rule capped a block to a follow-up
+	Verified      *verifiedFinding         `json:"verified,omitempty"`
+	Draft         *draft                   `json:"draft,omitempty"` // the issue this finding starts at merge
+	DraftEvidence *reviewDraftEvidence     `json:"draft_evidence,omitempty"`
+	Edits         []templateLineEdit       `json:"edit,omitempty"`
+	CoveredBy     string                   `json:"covered_by,omitempty"` // another follow-up represents this finding
 }
 
 type verifiedFinding struct {
