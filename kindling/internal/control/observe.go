@@ -427,16 +427,22 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records []mergeInterruption) error {
 	pr, head := o.pr.Number, o.pr.Head.SHA
 	first, ownCause := true, false
+	recorded := false
 	for _, r := range records {
 		if r.matches(head, o.mergeQueue.Added) {
-			if !first {
-				cause, err := s.recordedIssue(ctx, r.Cause)
-				if err != nil {
-					return err
-				}
-				if cause.State == "open" {
-					o.waitForInterruption = cause.Number
-				}
+			if first {
+				return nil
+			}
+			if r.Cause == o.issue.Number {
+				ownCause, recorded = true, true
+				break
+			}
+			cause, err := s.recordedIssue(ctx, r.Cause)
+			if err != nil {
+				return err
+			}
+			if cause.State == "open" {
+				o.waitForInterruption = cause.Number
 			}
 			return nil
 		}
@@ -457,7 +463,8 @@ func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records [
 	if len(group.failed) == 0 && len(group.interrupted) == 0 {
 		return nil
 	}
-	if sha != "" {
+	// A later base move does not change the routing of a recorded interruption.
+	if sha != "" && !recorded {
 		behind, err := s.gh.Behind(ctx, s.defaultBranch, sha)
 		if err != nil {
 			return err

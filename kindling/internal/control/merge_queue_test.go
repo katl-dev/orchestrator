@@ -320,6 +320,55 @@ func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 	}
 }
 
+// When the recorded cause changes to the issue being worked, waiting would
+// block the fix that can close that issue. The author still needs the evidence
+// from the recorded group after a restart, even if the base has advanced.
+func TestReconcileFixesRecordedRepeatInterruptionOfOwnIssue(t *testing.T) {
+	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
+	ownMarker, err := encodeMarker(kindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherMarker, err := encodeMarker(kindOrigin, origin{Key: "merge-interrupted-de07d072-42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const otherCause = 8
+	f.add(github.Issue{Number: otherCause, Body: otherMarker})
+	f.edit(func(st *ghState) {
+		interruptedWithSummary(st, "cancelled", dependentSummary)
+		st.Issue.User.Login = "me"
+		st.Issue.Body += "\n\n" + ownMarker
+	})
+	f.must()
+	f.must()
+	records := f.document().PullRequests[70].Interruptions
+	if st := f.state(); st.Enqueued != 1 || !st.Queued || len(records) != 1 || records[0].Cause != otherCause {
+		t.Fatalf("writes = %q, records = %+v, want one retry after recording cause #%d", st.Writes, records, otherCause)
+	}
+
+	f.edit(func(st *ghState) {
+		secondInterruption(st)
+		st.MergeGroupRuns[1].Jobs = st.MergeGroupRuns[1].Jobs[:1]
+	})
+	f.must()
+	records = f.document().PullRequests[70].Interruptions
+	if len(records) != 2 || records[1].Cause != 7 {
+		t.Fatalf("records = %+v, want a repeat with cause #7", records)
+	}
+
+	f.edit(func(st *ghState) { st.BehindHeads = map[string]int{records[1].Group: 1} })
+	f.reopenStore()
+	f.must()
+	f.s.jobs.Wait()
+	if st := f.state(); st.Enqueued != 1 || st.Queued || h.calls != 1 {
+		t.Fatalf("repeat writes = %q, harness calls = %d, want one fix without another enqueue", st.Writes, h.calls)
+	}
+	if brief := h.readBrief(t, 1); !strings.Contains(brief, "Interrupted jobs") || !strings.Contains(brief, "Checks") {
+		t.Errorf("brief omits interruption evidence:\n%s", brief)
+	}
+}
+
 func TestReconcileRetriesMergeGroupWorkflowRead(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Merge.Queue = true
