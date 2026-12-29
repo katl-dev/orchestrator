@@ -31,8 +31,11 @@ jobs:
       # lint caches are kept. Only main saves them: a pull request reads the default
       # branch's cache but cannot share its own with another, so saving from one
       # would only use up the repository's cache quota. The key names the toolchain
-      # and dependencies; the build cache is content addressed, so a restore from an
-      # older key still saves most of the work.
+      # and dependencies, and the day, because a saved cache is never overwritten and
+      # one that is not renewed falls behind the code. The build cache is content
+      # addressed, so a restore from an older key still saves most of the work.
+      - id: today
+        run: date -u +date=%F >> "$GITHUB_OUTPUT"
       - id: gocache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -40,8 +43,10 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
             ~/.cache/golangci-lint
-          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'flake.lock') }}
-          restore-keys: go-${{ runner.os }}-
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'flake.lock') }}-${{ steps.today.outputs.date }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ hashFiles('go.sum', 'flake.lock') }}
+            go-${{ runner.os }}-
       # TestSandboxHidesHost needs unprivileged user namespaces for Nix's bwrap.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Runner-host tests need a systemd user manager and access to KVM.
