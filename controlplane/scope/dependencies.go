@@ -12,18 +12,18 @@ import (
 // publishDependencies walks all open local vertices, including those Scope
 // cannot work. Only selected vertices can be representatives.
 func (r reconciler) publishDependencies(generation uint64, view scopeView, holds []decisions.HoldView) bool {
-	graph := make(map[int][]int, len(view.issues))
+	graph := make(map[int][]int, len(view.Issues))
 	facts := make(map[int]controlplane.DependencyFact)
-	for _, issue := range view.issues {
+	for _, issue := range view.Issues {
 		graph[issue.Number] = nil
 	}
-	for _, issue := range view.issues {
+	for _, issue := range view.Issues {
 		for _, b := range issue.Blockers {
 			if _, open := graph[b]; open {
 				graph[issue.Number] = append(graph[issue.Number], b)
 			}
 		}
-		waiting, selected := len(graph[issue.Number]) != 0, view.selected[issue.Number]
+		waiting, selected := len(graph[issue.Number]) != 0, view.Selected[issue.Number]
 		if waiting || selected {
 			facts[issue.Number] = controlplane.DependencyFact{Waiting: waiting, Selected: selected}
 		}
@@ -32,8 +32,8 @@ func (r reconciler) publishDependencies(generation uint64, view scopeView, holds
 	for _, cycle := range issues.FindStalls(nil, graph, nil).Cycles {
 		representative := 0
 		for _, member := range cycle.Members {
-			facts[member] = controlplane.DependencyFact{Waiting: true, Selected: view.selected[member], Cycle: cycle}
-			if representative == 0 && view.selected[member] {
+			facts[member] = controlplane.DependencyFact{Waiting: true, Selected: view.Selected[member], Cycle: cycle}
+			if representative == 0 && view.Selected[member] {
 				representative = member
 			}
 		}

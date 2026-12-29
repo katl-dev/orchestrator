@@ -18,8 +18,6 @@ import (
 const (
 	prefix          = issues.ToolPrefix
 	actionNeeded    = issues.ActionNeededLabel
-	controlKind     = "control-issue"
-	controlKey      = "scope"
 	strayNoticeKind = "control-issue-duplicate"
 	controlTitle    = "seter control issue"
 	controlBody     = "Add the `" + actionNeeded + "` label to pause new work and releases. " +
@@ -36,25 +34,12 @@ type controlGitHub interface {
 	CreateComment(context.Context, int, string) (int64, error)
 }
 
-func hasControlMarker(issue github.Issue) bool {
-	key, ok := issues.MarkerKey(issue.Body, prefix, controlKind)
-	return ok && key == controlKey
-}
-
-func skipsNumber(record control.Record, number int) bool {
-	return number == int(record.Issue.ObjectID) || record.Strays[number] != nil
-}
-
-func skipsIssue(record control.Record, issue github.Issue, app int64) bool {
-	return skipsNumber(record, issue.Number) || hasControlMarker(issue) && (app == 0 || issue.Author.ID == app)
-}
-
 // stepControl returns the numbers seen during the keyed lookup so they can be
 // retired as duplicates once a checkpoint exists.
 func (r reconciler) stepControl(ctx context.Context, record *control.Record, now time.Time) (github.Progress, []int, error) {
 	create := record.Issue
 	var seen []int
-	progress, err := create.Step(ctx, now, controlKind, controlKey, github.Scope{
+	progress, err := create.Step(ctx, now, control.IssueKind, control.IssueMarkerKey, github.Scope{
 		Repeat: true,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			found, err := r.github.AppIssuesSince(ctx, create.IssueLookupSince())
@@ -63,16 +48,16 @@ func (r reconciler) stepControl(ctx context.Context, record *control.Record, now
 			}
 			var objects []github.Keyed
 			for _, issue := range found {
-				if hasControlMarker(issue) {
+				if control.HasMarker(issue) {
 					seen = append(seen, issue.Number)
-					objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: controlKind, Key: controlKey})
+					objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: control.IssueKind, Key: control.IssueMarkerKey})
 				}
 			}
 			return objects, nil
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// The fixed marker lets a lookup find a create whose response was lost.
-			return r.github.CreateIssue(ctx, controlTitle, controlBody+"\n\n"+issues.Marker(prefix, controlKind, controlKey), 0, nil, nil)
+			return r.github.CreateIssue(ctx, controlTitle, controlBody+"\n\n"+issues.Marker(prefix, control.IssueKind, control.IssueMarkerKey), 0, nil, nil)
 		},
 		Save: func(ctx context.Context) error {
 			previous := record.Issue
@@ -101,13 +86,13 @@ func (r reconciler) stepControl(ctx context.Context, record *control.Record, now
 
 func (r reconciler) retireStrays(ctx context.Context, record *control.Record, now time.Time, seen []int, open []github.Issue, app int64) (time.Duration, error) {
 	for _, issue := range open {
-		if app != 0 && issue.Author.ID == app && hasControlMarker(issue) {
+		if app != 0 && issue.Author.ID == app && control.HasMarker(issue) {
 			seen = append(seen, issue.Number)
 		}
 	}
 	discovered := false
 	for _, n := range seen {
-		if skipsNumber(*record, n) {
+		if control.SkipsNumber(*record, n) {
 			continue
 		}
 		if record.Strays == nil {

@@ -18,7 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
-	"github.com/katl-dev/orchestrator/controlplane/scope"
+	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
@@ -416,7 +416,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	repository := r.store.Identity().Repository
 	for _, issue := range open {
-		entry, blockers, _ := scope.OrderEntry(cfg, repository, issue)
+		entry, blockers, _ := selection.OrderEntry(cfg, repository, issue)
 		order.Open = append(order.Open, entry)
 		if len(blockers) != 0 {
 			order.BlockedBy[issue.Number] = blockers

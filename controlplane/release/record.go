@@ -108,16 +108,32 @@ func issueMarker(issue github.Issue) (string, bool) {
 // IssueSkipper identifies checkpointed release issues even after a body edit
 // and identifies marked issues even when their checkpoints have been lost.
 func IssueSkipper(ctx context.Context, store *controlplane.Store, app int64) (func(github.Issue) bool, error) {
+	releases, err := listReleases(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	return issueSkipper(releases, app), nil
+}
+
+func listReleases(ctx context.Context, store *controlplane.Store) ([]storedRelease, error) {
 	keys, err := store.List(ctx, controlplane.Release)
 	if err != nil {
 		return nil, err
 	}
-	checkpoints := make(map[int]bool, len(keys))
+	releases := make([]storedRelease, 0, len(keys))
 	for _, key := range keys {
 		rec, err := read(ctx, store, key)
 		if err != nil {
 			return nil, err
 		}
+		releases = append(releases, rec)
+	}
+	return releases, nil
+}
+
+func issueSkipper(releases []storedRelease, app int64) func(github.Issue) bool {
+	checkpoints := make(map[int]bool, len(releases))
+	for _, rec := range releases {
 		if rec.Issue.ObjectID != 0 {
 			checkpoints[int(rec.Issue.ObjectID)] = true
 		}
@@ -125,5 +141,5 @@ func IssueSkipper(ctx context.Context, store *controlplane.Store, app int64) (fu
 	return func(issue github.Issue) bool {
 		_, marked := issueMarker(issue)
 		return checkpoints[issue.Number] || marked && (app == 0 || issue.Author.ID == app)
-	}, nil
+	}
 }

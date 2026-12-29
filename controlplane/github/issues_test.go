@@ -57,7 +57,10 @@ func TestIssueTimelinePreservesOrderAcrossPages(t *testing.T) {
 			return
 		}
 		if query.Get("page") == "2" {
-			_, _ = w.Write([]byte(`[{"id":42,"event":"unlabeled","label":{"name":"seter/action-needed"},"created_at":"2026-12-07T21:00:00Z"}]`))
+			_, _ = w.Write([]byte(`[
+				{"id":42,"event":"unlabeled","label":{"name":"seter/action-needed"},"created_at":"2026-12-07T21:00:00Z"},
+				{"id":43,"event":"milestoned","milestone":{"title":"next-release"},"actor":{"id":16},"created_at":"2026-12-07T21:00:00Z"}
+			]`))
 			return
 		}
 		query.Set("page", "2")
@@ -68,9 +71,31 @@ func TestIssueTimelinePreservesOrderAcrossPages(t *testing.T) {
 	at := time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC)
 	removal := IssueEvent{ID: 42, Event: "unlabeled", CreatedAt: at}
 	removal.Label.Name = "seter/action-needed"
-	want := []IssueEvent{{ID: 70, Event: "commented", CreatedAt: at}, removal}
+	assignment := IssueEvent{ID: 43, Event: "milestoned", CreatedAt: at}
+	assignment.Actor.ID = 16
+	assignment.Milestone.Title = "next-release"
+	want := []IssueEvent{{ID: 70, Event: "commented", CreatedAt: at}, removal, assignment}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("IssueTimeline = (%+v, %v), want %+v", got, err, want)
+	}
+}
+
+// Reject omitting the field or sending zero when clearing a milestone.
+func TestSetIssueMilestoneSendsExplicitNull(t *testing.T) {
+	api := fakeGitHub(t, false, nil)
+	api.rest = func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+			t.Error(err)
+		}
+		if r.Method != http.MethodPatch || r.URL.Path != "/repos/o/r/issues/7" ||
+			len(data) != 1 || string(data["milestone"]) != "null" {
+			t.Errorf("milestone write = %s %s %s", r.Method, r.URL.Path, data["milestone"])
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := api.SetIssueMilestone(t.Context(), 7, 0); err != nil {
+		t.Fatal(err)
 	}
 }
 

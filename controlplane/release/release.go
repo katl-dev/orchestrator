@@ -27,13 +27,14 @@ type reconciler struct {
 	client   *github.Client
 	admitter *admission.Admitter
 	holds    *decisions.Decisions
+	branch   func(int) string
 	now      func() time.Time
 }
 
 // NewController creates the release controller. It waits for release
 // configuration and the control issue before opening the first release.
-func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions) (*controlplane.Controller, error) {
-	r := reconciler{store: store, cache: cache, client: client, admitter: admitter, holds: holds, now: time.Now}
+func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, branch func(int) string) (*controlplane.Controller, error) {
+	r := reconciler{store: store, cache: cache, client: client, admitter: admitter, holds: holds, branch: branch, now: time.Now}
 	return controlplane.NewController(store, controlplane.Release, interval, r.reconcile)
 }
 
@@ -75,9 +76,17 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
 	if phase := phaseFor(rec.Record, held); string(phase) != rec.row.Phase {
-		return after, rec.save(ctx, r.store, phase, "release issue or plan changed")
+		if err := rec.save(ctx, r.store, phase, "release issue or plan changed"); err != nil {
+			return after, err
+		}
 	}
-	return after, nil
+	if issue.State != "OPEN" || held || rec.Plan != nil || !r.cache.HasResynced() {
+		return after, nil
+	}
+	if _, err := cfg.Priority.CheckFields(r.cache.IssueFields()); err != nil {
+		return after, err
+	}
+	return after, r.plan(ctx, cfg, &rec)
 }
 
 func (r reconciler) allowsWork(ctx context.Context) (bool, error) {

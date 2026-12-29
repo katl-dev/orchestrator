@@ -424,7 +424,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				defer func() { <-scopeDone }()
 			}
 			if holds != nil {
-				releases, err := release.NewController(store, cache, cfg.githubClient, issueAdmitter, holds)
+				releases, err := release.NewController(store, cache, cfg.githubClient, issueAdmitter, holds, workitem.Branch)
 				if err != nil {
 					log.Error("start Release controller", "error", err)
 				} else {

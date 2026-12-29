@@ -1,4 +1,4 @@
-// Package githubtest supplies the HTTP fixture shared by filing and grooming tests.
+// Package githubtest supplies the HTTP fixture shared by controller tests.
 package githubtest
 
 import (
@@ -71,6 +71,8 @@ type Server struct {
 	Lookups            []time.Time
 	Created            []PostedIssue
 	IssueOutcomes      []string
+	IssueEvents        map[int][]github.IssueEvent
+	LosePatchResponse  int
 	HideComment        bool
 	FailNextComment    bool
 	HideIssueLookup    bool
@@ -95,7 +97,8 @@ func New(t *testing.T) (*Server, *github.Client) {
 		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
 		Comments: make(map[int][]TestComment), Labels: make(map[int]string), LabelActors: make(map[int]int),
 		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
-		ListStatus: make(map[string]int),
+		ListStatus:  make(map[string]int),
+		IssueEvents: make(map[int][]github.IssueEvent),
 	}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
@@ -175,6 +178,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 			States []string
 			Number int
 			After  string
+			Branch string
 		}
 	}
 	g.decode(r, &request)
@@ -191,24 +195,26 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		response["defaultBranchRef"] = map[string]any{"target": map[string]any{
 			"oid": "config", "file": map[string]any{"object": map[string]string{"text": "config"}},
 		}}
-	case strings.HasPrefix(request.Query, "query PRs("):
-		response["pullRequests"] = map[string]any{"nodes": []any{}}
+	case strings.HasPrefix(request.Query, "query PRs("), strings.HasPrefix(request.Query, "query BranchPRs("):
+		var nodes []map[string]any
+		for _, pr := range g.PullRequests {
+			if request.Variables.Branch != "" && pr.HeadRef != request.Variables.Branch {
+				continue
+			}
+			if len(request.Variables.States) != 0 && !slices.Contains(request.Variables.States, pr.State) {
+				continue
+			}
+			nodes = append(nodes, map[string]any{
+				"number": pr.Number, "state": pr.State, "merged": pr.Merged,
+				"mergedAt": pr.MergedAt, "headRefOid": pr.HeadOID, "headRefName": pr.HeadRef,
+				"isCrossRepository": pr.IsCrossRepository, "updatedAt": pr.UpdatedAt,
+			})
+		}
+		response["pullRequests"] = map[string]any{"nodes": nodes}
 	case strings.HasPrefix(request.Query, "query Issue("):
 		for _, issue := range g.Issues {
 			if issue.Number == n {
-				var values []map[string]any
-				for name, value := range g.FieldValues[n] {
-					values = append(values, map[string]any{
-						"__typename": "IssueFieldSingleSelectValue",
-						"name":       value, "field": map[string]string{"name": name},
-					})
-				}
-				response["issue"] = map[string]any{
-					"number": n, "issueFieldValues": map[string]any{"nodes": values},
-					"blockedBy": g.blockerPage(n, ""), "labels": map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
-					"title": issue.Title, "body": issue.Body, "state": issue.State, "author": actor(issue.AuthorID),
-					"stateReason": strings.ToUpper(issue.StateReason), "milestone": g.issueMilestone(issue), "timelineItems": g.timeline(n),
-				}
+				response["issue"] = g.issueNode(issue)
 				break
 			}
 		}
@@ -233,13 +239,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		var nodes []map[string]any
 		for _, issue := range g.Issues {
 			if len(request.Variables.States) != 1 || issue.State == request.Variables.States[0] {
-				nodes = append(nodes, map[string]any{
-					"number": issue.Number, "title": issue.Title, "body": issue.Body,
-					"state": issue.State, "author": actor(issue.AuthorID),
-					"stateReason": strings.ToUpper(issue.StateReason), "milestone": g.issueMilestone(issue),
-					"updatedAt": issue.Updated, "closedAt": issue.ClosedAt,
-					"issueType": map[string]string{"name": issue.IssueType}, "issueFieldValues": map[string]any{"nodes": []any{}},
-				})
+				nodes = append(nodes, g.issueNode(issue))
 			}
 		}
 		response["issues"] = map[string]any{"nodes": nodes}
@@ -249,15 +249,6 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 			parent = map[string]any{"number": ref.Number, "repository": map[string]string{"nameWithOwner": ref.Repository}}
 		}
 		response["issue"] = map[string]any{"parent": parent}
-	case strings.HasPrefix(request.Query, "query BranchPRs("):
-		var nodes []map[string]any
-		for _, pr := range g.PullRequests {
-			nodes = append(nodes, map[string]any{
-				"number": pr.Number, "state": pr.State, "merged": pr.Merged,
-				"mergedAt": pr.MergedAt, "headRefOid": pr.HeadOID,
-			})
-		}
-		response["pullRequests"] = map[string]any{"nodes": nodes}
 	case strings.HasPrefix(request.Query, "query IssueComments("):
 		var nodes []map[string]any
 		for _, c := range g.Comments[n] {
@@ -273,6 +264,24 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		g.T.Errorf("unexpected GraphQL request %s", request.Query)
 	}
 	g.reply(w, map[string]any{"data": map[string]any{"repository": response}})
+}
+
+func (g *Server) issueNode(issue TestIssue) map[string]any {
+	n := issue.Number
+	var values []map[string]any
+	for name, value := range g.FieldValues[n] {
+		values = append(values, map[string]any{
+			"__typename": "IssueFieldSingleSelectValue",
+			"name":       value, "field": map[string]string{"name": name},
+		})
+	}
+	return map[string]any{
+		"number": n, "issueFieldValues": map[string]any{"nodes": values},
+		"blockedBy": g.blockerPage(n, ""), "labels": map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
+		"title": issue.Title, "body": issue.Body, "state": issue.State, "author": actor(issue.AuthorID),
+		"stateReason": strings.ToUpper(issue.StateReason), "milestone": g.issueMilestone(issue), "timelineItems": g.timeline(n),
+		"updatedAt": issue.Updated, "closedAt": issue.ClosedAt, "issueType": map[string]string{"name": issue.IssueType},
+	}
 }
 
 func labelNodes(labels []string, extra string) []map[string]string {
@@ -408,7 +417,9 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 		g.Issues = append(g.Issues, TestIssue{PostedIssue: issue, AuthorID: AppID, State: "CLOSED"})
 		w.WriteHeader(http.StatusInternalServerError)
 	default:
-		g.Issues = append(g.Issues, TestIssue{PostedIssue: issue, AuthorID: AppID, State: "OPEN"})
+		opened := TestIssue{PostedIssue: issue, AuthorID: AppID, State: "OPEN"}
+		g.Issues = append(g.Issues, opened)
+		g.appendMilestoneEvent(opened, "milestoned")
 		g.reply(w, map[string]int{"number": issue.Number})
 	}
 }
@@ -489,27 +500,7 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		g.wrote(fmt.Sprintf("link-%d-%d", n, blocker))
 		g.reply(w, nil)
 	case "PATCH ":
-		var request struct {
-			State       string
-			StateReason string `json:"state_reason"`
-			DuplicateID int    `json:"duplicate_issue_id"`
-		}
-		g.decode(r, &request)
-		if request.State != "closed" {
-			g.T.Errorf("unexpected issue state %q", request.State)
-		}
-		for i := range g.Issues {
-			if g.Issues[i].Number == n {
-				g.Issues[i].State = "CLOSED"
-				g.Issues[i].StateReason = request.StateReason
-			}
-		}
-		if request.StateReason == "duplicate" {
-			g.wrote(fmt.Sprintf("duplicate-%d-of-%d", n, request.DuplicateID-1000))
-		} else {
-			g.wrote(fmt.Sprintf("close-%d", n))
-		}
-		g.reply(w, nil)
+		g.patchIssue(w, r, n)
 	case "GET ":
 		g.reply(w, map[string]int{"id": 1000 + n})
 	case "POST sub_issues":
@@ -565,7 +556,7 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	case "GET timeline":
-		g.reply(w, []github.IssueEvent{})
+		g.reply(w, g.IssueEvents[n])
 	case "GET labels", "POST labels":
 		if r.Method == http.MethodPost {
 			var request struct{ Labels []string }
@@ -586,6 +577,66 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 	default:
 		g.T.Errorf("unexpected issue request %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (g *Server) patchIssue(w http.ResponseWriter, r *http.Request, n int) {
+	var request struct {
+		State       string
+		StateReason string `json:"state_reason"`
+		DuplicateID int    `json:"duplicate_issue_id"`
+		Milestone   json.RawMessage
+		Body        *string
+	}
+	g.decode(r, &request)
+	i := slices.IndexFunc(g.Issues, func(issue TestIssue) bool { return issue.Number == n })
+	if i < 0 {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	issue := &g.Issues[i]
+	switch {
+	case request.Milestone != nil:
+		var milestone int
+		if err := json.Unmarshal(request.Milestone, &milestone); err != nil {
+			g.T.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if issue.Milestone != milestone {
+			g.appendMilestoneEvent(*issue, "demilestoned")
+			issue.Milestone = milestone
+			g.appendMilestoneEvent(*issue, "milestoned")
+		}
+		g.wrote(fmt.Sprintf("milestone-%d-to-%d", n, milestone))
+	case request.Body != nil:
+		issue.Body = *request.Body
+		g.wrote(fmt.Sprintf("body-%d", n))
+	case request.State == "closed":
+		issue.State = "CLOSED"
+		issue.StateReason = request.StateReason
+		if request.StateReason == "duplicate" {
+			g.wrote(fmt.Sprintf("duplicate-%d-of-%d", n, request.DuplicateID-1000))
+		} else {
+			g.wrote(fmt.Sprintf("close-%d", n))
+		}
+	default:
+		g.T.Errorf("unexpected issue patch %+v", request)
+	}
+	if g.LosePatchResponse == n {
+		g.LosePatchResponse = 0
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	g.reply(w, nil)
+}
+
+func (g *Server) appendMilestoneEvent(issue TestIssue, kind string) {
+	if m := g.issueMilestone(issue); m != nil {
+		event := github.IssueEvent{Event: kind}
+		event.Actor.ID = int64(g.AccountID)
+		event.Milestone.Title = m.Title
+		g.IssueEvents[issue.Number] = append(g.IssueEvents[issue.Number], event)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/release"
+	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -255,7 +256,7 @@ func TestScopeAdmitsBlockingSpikes(t *testing.T) {
 			// Reject selecting every spike or walking from a task that cannot be selected.
 			name: "unselected spikes",
 			open: []github.Issue{
-				{Number: 1, Labels: map[string]github.Attribution{skipLabel: {}}, BlockedBy: blockedBy(2)},
+				{Number: 1, Labels: map[string]github.Attribution{selection.SkipLabel: {}}, BlockedBy: blockedBy(2)},
 				{Number: 2, Labels: spike},
 				{Number: 3, Labels: map[string]github.Attribution{"excluded": {}}, BlockedBy: blockedBy(4)},
 				{Number: 4, Labels: spike},
@@ -330,7 +331,7 @@ func TestScopeStopsAtIneligibleSpikeBlockers(t *testing.T) {
 			}
 			labels := map[string]github.Attribution{"spike": {}}
 			if tc.skipped {
-				labels[skipLabel] = github.Attribution{}
+				labels[selection.SkipLabel] = github.Attribution{}
 			}
 			store := recordedStore(t, config)
 			source := &fakeSource{open: []github.Issue{

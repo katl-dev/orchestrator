@@ -36,6 +36,24 @@ func (c *Client) CreateIssue(ctx context.Context, title, body string, milestone 
 	return result.Number, err
 }
 
+// SetIssueMilestone assigns an issue to a milestone, or clears it when zero.
+// The caller observes the live milestone before writing or retrying.
+func (c *Client) SetIssueMilestone(ctx context.Context, n, milestone int) error {
+	var value *int
+	if milestone != 0 {
+		value = &milestone
+	}
+	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), map[string]*int{"milestone": value}, nil)
+	return err
+}
+
+// SetIssueBody replaces the issue body. The caller compares the live body
+// with the desired text before writing or retrying.
+func (c *Client) SetIssueBody(ctx context.Context, n int, body string) error {
+	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), map[string]string{"body": body}, nil)
+	return err
+}
+
 // SetIssueField sets one single-select field, preserving all other fields.
 // The caller reads the field before writing and on retry after a lost response.
 func (c *Client) SetIssueField(ctx context.Context, n int, value IssueFieldValue) error {
@@ -257,6 +275,12 @@ func (c *Client) Labels(ctx context.Context, n int) ([]string, error) {
 type IssueEvent struct {
 	ID    int64  `json:"id"`
 	Event string `json:"event"`
+	Actor struct {
+		ID int64 `json:"id"`
+	} `json:"actor"`
+	Milestone struct {
+		Title string `json:"title"`
+	} `json:"milestone"`
 	Label struct {
 		Name string `json:"name"`
 	} `json:"label"`

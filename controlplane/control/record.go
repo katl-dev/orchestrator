@@ -11,6 +11,27 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+const (
+	IssueKind      = "control-issue"
+	IssueMarkerKey = "scope"
+)
+
+// HasMarker reports whether the issue carries the control issue's marker.
+func HasMarker(issue github.Issue) bool {
+	key, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, IssueKind)
+	return ok && key == IssueMarkerKey
+}
+
+// SkipsNumber reports whether the issue is a checkpointed control issue or stray.
+func SkipsNumber(record Record, number int) bool {
+	return number == int(record.Issue.ObjectID) || record.Strays[number] != nil
+}
+
+// SkipsIssue also recognizes App control issues that lost their checkpoints.
+func SkipsIssue(record Record, issue github.Issue, app int64) bool {
+	return SkipsNumber(record, issue.Number) || HasMarker(issue) && (app == 0 || issue.Author.ID == app)
+}
+
 // Record is the Scope row that checkpoints the control issue.
 type Record struct {
 	Issue  github.KeyedCreate `json:"issue"`

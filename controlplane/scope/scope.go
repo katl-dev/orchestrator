@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -16,14 +15,12 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/release"
+	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
 
-const (
-	interval  = time.Minute
-	skipLabel = prefix + "/skip"
-)
+const interval = time.Minute
 
 type issueSource interface {
 	OpenIssues() []github.Issue
@@ -110,7 +107,7 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	if priorityErr != nil {
 		// Membership does not depend on rank, but selection cannot rely on
 		// priorities until the configured field has been read in full.
-		view.selected = nil
+		view.Selected = nil
 	}
 	if !r.publishDependencies(generation, view, holds) {
 		return after, cleanupErr
@@ -125,94 +122,38 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, view, record, holds, generation))
 }
 
-type scopeIssueKind struct {
-	index int
-	kind  string
-}
-
 type scopeView struct {
-	issues     []issues.ScopeIssue
-	order      controlplane.OrderInput
-	foreign    map[int]bool
-	selected   map[int]bool
+	selection.View
 	admissible []int
 }
 
 func (r reconciler) collect(ctx context.Context, cfg target.Config, open []github.Issue, record control.Record, app int64) (scopeView, error) {
-	repository := r.store.Identity().Repository
-	scopeIssues := make([]issues.ScopeIssue, 0, len(open))
-	issueKinds := make(map[int]scopeIssueKind, len(open))
-	order := controlplane.OrderInput{
-		Open:        make([]controlplane.OrderIssue, 0, len(open)),
-		BlockedBy:   make(map[int][]int),
-		TopPriority: cfg.Priority.TopRank(),
-	}
-	foreignBlockers := make(map[int]bool)
-	var milestone int
 	skipRelease, err := release.IssueSkipper(ctx, r.store, app)
 	if err != nil {
 		return scopeView{}, err
 	}
-	for _, snapshot := range open {
-		// The list can still include a snapshot that a webhook invalidated.
-		// Refresh every vertex before its labels and links affect the graph.
-		issue, err := r.source.Issue(ctx, snapshot.Number)
-		if errors.Is(err, github.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return scopeView{}, fmt.Errorf("read open issue #%d: %w", snapshot.Number, err)
-		}
-		if issue.State != "OPEN" {
-			continue
-		}
-		if cfg.Scope.Milestone != "" && issue.Milestone.Title == cfg.Scope.Milestone {
-			milestone = issue.Milestone.Number
-		}
-		labels := slices.Collect(maps.Keys(issue.Labels))
-		facts := cfg.Labels.Read(labels, issue.Type)
-		entry, blockers, foreign := orderEntry(cfg, repository, issue, facts)
-		foreignBlockers[issue.Number] = foreign
-		issueKinds[issue.Number] = scopeIssueKind{index: len(scopeIssues), kind: facts.Kind}
-		skipped := skipsIssue(record, issue, app) || skipRelease(issue) || facts.Excluded || slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, skipLabel) })
-		admitted := false
-		if !skipped {
-			admitted, err = r.admitter.IssueAdmitted(ctx, issue, cfg.Work.ReadyLabel)
-			if err != nil {
-				return scopeView{}, fmt.Errorf("check cached admission of issue #%d: %w", issue.Number, err)
-			}
-		}
-		entry.Selected = entry.Selected && admitted && !skipped
-		scopeIssues = append(scopeIssues, issues.ScopeIssue{
-			Number: issue.Number, Milestone: issue.Milestone.Number, Selected: entry.Selected,
-			Admitted: admitted, Skipped: skipped,
-			TopPriority: entry.Priority > 0 && entry.Priority == order.TopPriority, Blockers: blockers,
-		})
-		order.Open = append(order.Open, entry)
-		if len(blockers) != 0 {
-			order.BlockedBy[issue.Number] = blockers
-		}
+	view, err := selection.Collect(ctx, cfg, r.store.Identity().Repository, open, r.source, r.admitter, record, app, skipRelease)
+	if err != nil {
+		return scopeView{}, err
 	}
-
-	selected := selectBlockingSpikes(scopeIssues, order.Open, issueKinds)
 	named := cfg.Scope.Milestone != ""
-	scoped := issues.Scope(scopeIssues, named, milestone)
+	scoped := issues.Scope(view.Issues, named, view.Milestone)
 	if named {
-		maps.DeleteFunc(selected, func(n int, _ bool) bool {
+		maps.DeleteFunc(view.Selected, func(n int, _ bool) bool {
 			_, inScope := slices.BinarySearch(scoped.Admissible, n)
 			return !inScope
 		})
 	}
-	return scopeView{issues: scopeIssues, order: order, foreign: foreignBlockers, selected: selected, admissible: scoped.Admissible}, nil
+	return scopeView{View: view, admissible: scoped.Admissible}, nil
 }
 
 func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView, record control.Record, holds []decisions.HoldView, generation uint64) error {
-	order := view.order
-	for i, issue := range view.issues {
+	order := view.Order
+	for i, issue := range view.Issues {
 		_, inScope := slices.BinarySearch(view.admissible, issue.Number)
 		// Apply the supported issue selection to milestone blockers too. Any
 		// blocker outside this repository leaves the issue waiting.
-		if !inScope || !issue.Selected || view.foreign[issue.Number] || r.store.DependencyWaiting(issue.Number) {
+		if !inScope || !issue.Selected || view.Foreign[issue.Number] || r.store.DependencyWaiting(issue.Number) {
 			continue
 		}
 		if slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
@@ -262,63 +203,9 @@ func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView
 	return nil
 }
 
-// selectBlockingSpikes extends selection through eligible open design and spike blockers.
-// It returns graph selection, including design blockers that do not gain admission.
-func selectBlockingSpikes(scopeIssues []issues.ScopeIssue, orderIssues []controlplane.OrderIssue, issueKinds map[int]scopeIssueKind) map[int]bool {
-	var walk []int
-	seen := make(map[int]bool)
-	for i, issue := range scopeIssues {
-		if issue.Selected && issue.Admitted && !issue.Skipped {
-			seen[issue.Number] = true
-			walk = append(walk, i)
-		}
-	}
-	for len(walk) > 0 {
-		i := walk[len(walk)-1]
-		walk = walk[:len(walk)-1]
-		for _, n := range scopeIssues[i].Blockers {
-			blocker, open := issueKinds[n]
-			if !open || seen[n] || (blocker.kind != "spike" && blocker.kind != "design") {
-				continue
-			}
-			issue := &scopeIssues[blocker.index]
-			if !issue.Admitted || issue.Skipped {
-				continue
-			}
-			seen[n] = true
-			if blocker.kind == "spike" {
-				issue.Selected = true
-				orderIssues[blocker.index].Selected = true
-			}
-			walk = append(walk, blocker.index)
-		}
-	}
-	return seen
-}
-
-// OrderEntry derives the work order's issue facts and local dependency edges.
-// Foreign blockers prevent admission but cannot raise a local issue's rank.
-func OrderEntry(cfg target.Config, repository string, issue github.Issue) (entry controlplane.OrderIssue, blockers []int, foreign bool) {
-	labels := slices.Collect(maps.Keys(issue.Labels))
-	return orderEntry(cfg, repository, issue, cfg.Labels.Read(labels, issue.Type))
-}
-
-func orderEntry(cfg target.Config, repository string, issue github.Issue, facts issues.LabelFacts) (entry controlplane.OrderIssue, blockers []int, foreign bool) {
-	priority := cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field])
-	selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && priority > 0))
-	for _, ref := range issue.BlockedBy {
-		if strings.EqualFold(ref.Repository, repository) {
-			blockers = append(blockers, ref.Number)
-		} else {
-			foreign = true
-		}
-	}
-	return controlplane.OrderIssue{Number: issue.Number, Priority: priority, Selected: selected}, blockers, foreign
-}
-
 func (r reconciler) blockersMerged(ctx context.Context, numbers []int, record control.Record) (bool, error) {
 	for _, n := range numbers {
-		if skipsNumber(record, n) {
+		if control.SkipsNumber(record, n) {
 			return false, nil
 		}
 		issue, err := r.source.Issue(ctx, n)
