@@ -104,7 +104,10 @@ func measureSpread(git func(...string) ([]byte, error), read spreadread.Request)
 
 func measureSpreadHead(git func(...string) ([]byte, error), read spreadread.Request) (spreadread.HeadResult, error) {
 	result := spreadread.HeadResult{}
-	pins := []string{read.Base, read.End}
+	pins := []string{read.End}
+	if read.Base != "" {
+		pins = append(pins, read.Base)
+	}
 	if read.Prior != "" {
 		pins = append(pins, read.Prior)
 	}
@@ -124,14 +127,24 @@ func measureSpreadHead(git func(...string) ([]byte, error), read spreadread.Requ
 	}
 	// The PR base can be another work branch. Resolve the pinned merge
 	// base rather than including the stack parent's changes in the diff.
-	raw, err := git("merge-base", read.Base, read.End)
-	if err != nil {
-		return result, err
+	var base string
+	if read.Merged {
+		steps, err := gitdiff.FirstParents(git, read.End, 1)
+		if err != nil {
+			return result, err
+		}
+		base = steps[0].Parent
+	} else {
+		raw, err := git("merge-base", read.Base, read.End)
+		if err != nil {
+			return result, err
+		}
+		base = strings.TrimSpace(string(raw))
 	}
-	base := strings.TrimSpace(string(raw))
 	if !gitdiff.IsObjectID(base) {
-		return result, errors.New("git merge-base did not report a commit")
+		return result, errors.New("spread head comparison has no base commit")
 	}
+
 	head, err := spread.MeasureHead(git, base, read.End, read.Paths.Classify, read.Settings, accounts...)
 	if err != nil {
 		return result, err

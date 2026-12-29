@@ -16,7 +16,7 @@ import (
 
 func (r reviewController) publishReviews(ctx context.Context, key controlplane.Key, f Facts, cfg target.Config) (time.Duration, error) {
 	item, err := r.store.Get(ctx, key)
-	if err != nil || item.Phase == controlplane.WorkItemDone {
+	if err != nil {
 		return 0, err
 	}
 	rounds, err := itemReviews(ctx, r.store, key)
@@ -27,14 +27,30 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 	slices.SortFunc(rounds, func(a, b Review) int { return cmp.Compare(a.Generation, b.Generation) })
 	latest := make(map[string]int64)
 	byGeneration := make(map[int64]*Review)
-	checkpoints := make(map[string]*Review)
+	checkpoints := make(map[string]*github.ReviewRecord)
 	for i := range rounds {
 		rv := &rounds[i]
 		latest[rv.Head] = max(latest[rv.Head], rv.Generation)
 		byGeneration[rv.Generation] = rv
 		if rv.Reviewer != "" {
-			checkpoints[github.ReviewKey(rv.PR, rv.Reviewer)] = rv
+			checkpoints[github.ReviewKey(rv.PR, rv.Reviewer)] = &rv.Post
 		}
+	}
+
+	architecture, err := r.architectureRows(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	for _, stored := range architecture {
+		for i := range stored.record.Rounds {
+			round := &stored.record.Rounds[i]
+			if round.Reviewer != "" {
+				checkpoints[github.ReviewKey(stored.record.PR, round.Reviewer)] = &round.Post
+			}
+		}
+	}
+	if item.Phase == controlplane.WorkItemDone {
+		return r.publishArchitectureReviews(ctx, key, architecture, checkpoints)
 	}
 
 	// Include any round just recorded by applyReviews in the same pass.
@@ -78,10 +94,11 @@ func (r reviewController) publishReviews(ctx context.Context, key controlplane.K
 			publishErr = errors.Join(publishErr, err)
 		}
 	}
-	return wait, publishErr
+	archWait, archErr := r.publishArchitectureReviews(ctx, key, architecture, checkpoints)
+	return controlplane.Sooner(wait, archWait), errors.Join(publishErr, archErr)
 }
 
-func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*Review, f Facts, source *Review, conclude bool, cfg target.Config) (github.Progress, error) {
+func (r reviewController) publishReview(ctx context.Context, key controlplane.Key, row *gateCheckRow, record *reviewRecord, checkpoints map[string]*github.ReviewRecord, f Facts, source *Review, conclude bool, cfg target.Config) (github.Progress, error) {
 	now := r.now()
 	rv := &record.Review
 	var progress github.Progress
@@ -105,26 +122,8 @@ func (r reviewController) publishReview(ctx context.Context, key controlplane.Ke
 		if err != nil {
 			return progress, err
 		}
-		// KeepReview recovers a pending or submitted review by its attempt marker.
-		progress, err = r.repo.KeepReview(ctx, now, issues.ToolPrefix, rv.PR, rv.Reviewer, reviewOutput(cfg, *rv, found, checks), &rv.Post, github.Scope{
-			Save: func(ctx context.Context) error {
-				delayRefusedCreate(&rv.Post.Create, now)
-				if err := row.write(ctx, r.store, row.phase, record); err != nil {
-					return err
-				}
-				*checkpoints[github.ReviewKey(rv.PR, rv.Reviewer)] = *rv
-				return nil
-			},
-			Checkpointed: func(_ context.Context, _, marker string) (int64, time.Time, bool, error) {
-				if other := checkpoints[marker]; other != nil && other.Post.Create.ObjectID != 0 {
-					return other.Post.Create.ObjectID, other.Post.Create.IntentAt, true, nil
-				}
-				return 0, time.Time{}, false, nil
-			},
-			Retired: func(ctx context.Context, _, _ string, id int64, delay time.Duration) error {
-				return r.store.RecordEvent(ctx, key, fmt.Sprintf("stray review %d retired %s after intent", id, delay))
-			},
-		})
+		progress, err = r.keepRecordedReview(ctx, key, rv.PR, rv.Reviewer, reviewOutput(cfg, *rv, found, checks), &rv.Post, checkpoints,
+			func(ctx context.Context) error { return row.write(ctx, r.store, row.phase, record) })
 		if err != nil || !rv.Post.Submitted {
 			return progress, err
 		}
@@ -147,6 +146,30 @@ func (r reviewController) publishReview(ctx context.Context, key controlplane.Ke
 		err = row.write(ctx, r.store, row.phase, record)
 	}
 	return progress, err
+}
+
+func (r reviewController) keepRecordedReview(ctx context.Context, key controlplane.Key, pr int, attempt string, output github.ReviewOutput, post *github.ReviewRecord, checkpoints map[string]*github.ReviewRecord, save func(context.Context) error) (github.Progress, error) {
+	now := r.now()
+	// KeepReview recovers a pending or submitted review by its attempt marker.
+	return r.repo.KeepReview(ctx, now, issues.ToolPrefix, pr, attempt, output, post, github.Scope{
+		Save: func(ctx context.Context) error {
+			delayRefusedCreate(&post.Create, now)
+			if err := save(ctx); err != nil {
+				return err
+			}
+			*checkpoints[github.ReviewKey(pr, attempt)] = *post
+			return nil
+		},
+		Checkpointed: func(_ context.Context, _, marker string) (int64, time.Time, bool, error) {
+			if other := checkpoints[marker]; other != nil && other.Create.ObjectID != 0 {
+				return other.Create.ObjectID, other.Create.IntentAt, true, nil
+			}
+			return 0, time.Time{}, false, nil
+		},
+		Retired: func(ctx context.Context, _, _ string, id int64, delay time.Duration) error {
+			return r.store.RecordEvent(ctx, key, fmt.Sprintf("stray review %d retired %s after intent", id, delay))
+		},
+	})
 }
 
 func (r reviewController) queueReviewCheck(ctx context.Context, f Facts) (github.Progress, error) {

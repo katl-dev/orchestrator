@@ -79,6 +79,7 @@ type Facts struct {
 	priorityLabels                  priorityLabelChanges
 	// Spike reports that the issue's configured kind labels make it a spike.
 	Spike                    bool
+	designReport             bool
 	StaleReport              bool
 	investigation            *mergedReport
 	groomHolds               []decisions.HoldView

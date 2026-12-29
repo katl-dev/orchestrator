@@ -5632,9 +5632,11 @@ func (x *ResultContext_Finding) GetSites() []*ResultContext_Finding_Site {
 }
 
 type ResultContext_Architecture struct {
-	state         protoimpl.MessageState                  `protogen:"open.v1"`
-	Window        bool                                    `protobuf:"varint,1,opt,name=window,proto3" json:"window,omitempty"`
-	Candidates    []*ResultContext_Architecture_Candidate `protobuf:"bytes,2,rep,name=candidates,proto3" json:"candidates,omitempty"`
+	state      protoimpl.MessageState                  `protogen:"open.v1"`
+	Window     bool                                    `protobuf:"varint,1,opt,name=window,proto3" json:"window,omitempty"`
+	Candidates []*ResultContext_Architecture_Candidate `protobuf:"bytes,2,rep,name=candidates,proto3" json:"candidates,omitempty"`
+	// The brief includes separately admitted duplicate evidence.
+	Duplicates    bool `protobuf:"varint,3,opt,name=duplicates,proto3" json:"duplicates,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5681,6 +5683,13 @@ func (x *ResultContext_Architecture) GetCandidates() []*ResultContext_Architectu
 		return x.Candidates
 	}
 	return nil
+}
+
+func (x *ResultContext_Architecture) GetDuplicates() bool {
+	if x != nil {
+		return x.Duplicates
+	}
+	return false
 }
 
 type ResultContext_Finding_Site struct {
@@ -6153,7 +6162,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\aprofile\x18\x02 \x01(\tR\aprofile\"<\n" +
 	"\fJourneySetup\x12\x14\n" +
 	"\x05nodes\x18\x01 \x01(\x05R\x05nodes\x12\x16\n" +
-	"\x06config\x18\x02 \x01(\tR\x06config\"\xca\v\n" +
+	"\x06config\x18\x02 \x01(\tR\x06config\"\xea\v\n" +
 	"\rResultContext\x12\x1f\n" +
 	"\vlater_round\x18\x01 \x01(\bR\n" +
 	"laterRound\x12)\n" +
@@ -6176,12 +6185,15 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05sites\x18\x01 \x03(\v2+.orchestrator.v1.ResultContext.Finding.SiteR\x05sites\x1a.\n" +
 	"\x04Site\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
-	"\x04line\x18\x02 \x01(\x03R\x04line\x1a\xb1\x05\n" +
+	"\x04line\x18\x02 \x01(\x03R\x04line\x1a\xd1\x05\n" +
 	"\fArchitecture\x12\x16\n" +
 	"\x06window\x18\x01 \x01(\bR\x06window\x12U\n" +
 	"\n" +
 	"candidates\x18\x02 \x03(\v25.orchestrator.v1.ResultContext.Architecture.CandidateR\n" +
-	"candidates\x1a\xb1\x04\n" +
+	"candidates\x12\x1e\n" +
+	"\n" +
+	"duplicates\x18\x03 \x01(\bR\n" +
+	"duplicates\x1a\xb1\x04\n" +
 	"\tCandidate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\ameasure\x18\x02 \x01(\tR\ameasure\x12V\n" +

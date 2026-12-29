@@ -205,10 +205,15 @@ func (c *Client) KeepReview(ctx context.Context, now time.Time, prefix string, p
 		return c.deletePendingReview(ctx, pr, id)
 	}
 	scope.Prepare = func(ctx context.Context) error {
-		diff, err := c.reviewDiffLines(ctx, pr, record.Head)
-		if err != nil {
-			return err
+		var diff reviewDiff
+		if output.Architecture == nil {
+			var err error
+			diff, err = c.reviewDiffLines(ctx, pr, record.Head)
+			if err != nil {
+				return err
+			}
 		}
+		var err error
 		body, comments, err = renderReview(output, diff, issues.Marker(prefix, reviewMarkerKind, key))
 		if err != nil {
 			return err

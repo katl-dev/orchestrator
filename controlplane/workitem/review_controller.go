@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -35,7 +36,7 @@ func isReviewerRole(role string) bool {
 }
 
 func isReviewRole(role string) bool {
-	return isReviewerRole(role) || role == checker || role == rechecker
+	return isReviewerRole(role) || role == checker || role == rechecker || role == roles.ArchitectureRole
 }
 
 func heldReviewResult(attempt controlplane.AttemptRecord) bool {
@@ -57,7 +58,7 @@ func NewReviewController(store *controlplane.Store, leases *controlplane.Leases,
 }
 
 func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
-	cfg, _, configured := r.store.Target()
+	cfg, configCommit, configured := r.store.Target()
 	if !configured {
 		r.leases.WithdrawReview(key.ID)
 		return interval, nil
@@ -80,7 +81,7 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 	settled, stepErr := r.applyReviews(ctx, key, item, f)
 	var wanted bool
 	if stepErr == nil && !settled {
-		wanted, stepErr = r.stepReview(ctx, key, item, f, cfg)
+		wanted, stepErr = r.stepReview(ctx, key, item, f, cfg, configCommit)
 	}
 	if !wanted || stepErr != nil {
 		r.leases.WithdrawReview(key.ID)
@@ -90,7 +91,7 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 	return controlplane.Sooner(controlplane.Sooner(interval, after), filingAfter), errors.Join(stepErr, postErr, filingErr)
 }
 
-func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config) (bool, error) {
+func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config, configCommit string) (bool, error) {
 	if f.IssueClosed || f.pendingTriage() != nil || f.PR == nil || f.PR.Closed || f.PR.Merged {
 		return false, nil
 	}
@@ -132,6 +133,10 @@ func (r reviewController) stepReview(ctx context.Context, key controlplane.Key, 
 			return len(cfg.Gates[gate.Gate].Command) != 0 && gate.Result != ciPass
 		}) {
 			return false, nil
+		}
+		ready, wanted, err := r.stepHeadArchitecture(ctx, key, item, f, cfg, configCommit)
+		if err != nil || !ready {
+			return wanted, err
 		}
 		recheck, err = r.recheckSource(ctx, key, item.Issue, f)
 		if err != nil {
@@ -253,6 +258,13 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		return false, err
+	}
+	if isReviewerRole(role) || role == rechecker {
+		architecture, err := r.architectureReviewBrief(ctx, key, *f.PR)
+		if err != nil {
+			return false, err
+		}
+		brief += architecture
 	}
 	var investigation *spikeInvestigation
 	if role == spikeReviewer || role == checker && f.Spike {

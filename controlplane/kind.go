@@ -33,8 +33,9 @@ type KindInputs interface {
 
 // RoleInputs identifies a lease that runs a role.
 type RoleInputs struct {
-	Architecture    *roles.ArchitectureContext `json:"architecture,omitempty"`
-	RequiredSection string                     `json:"required_section,omitempty"`
+	Architecture           *roles.ArchitectureContext `json:"architecture,omitempty"`
+	RequiredSection        string                     `json:"required_section,omitempty"`
+	ArchitectureComparison string                     `json:"architecture_comparison,omitempty"`
 }
 
 // RebaseInputs identifies the new base and the model turns the lease may run.
@@ -166,9 +167,9 @@ func init() {
 					context := *job.ResultContext
 					context.Architecture = context.Architecture.Clone()
 					job.ResultContext = &context
-					job.Inputs = LeaseInputs{RoleInputs{
-						Architecture: context.Architecture, RequiredSection: context.RequiredSection,
-					}}
+					inputs, _ := job.Inputs.KindInputs.(RoleInputs)
+					inputs.Architecture, inputs.RequiredSection = context.Architecture, context.RequiredSection
+					job.Inputs = LeaseInputs{inputs}
 				}
 				return true, validateGrant(job.Grant)
 			},

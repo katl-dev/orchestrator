@@ -445,6 +445,7 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.NoPlan = labelFacts.NoPlan
 	f.Spike = labelFacts.Kind == "spike"
+	f.designReport = labelFacts.Kind == "design"
 	if f.pendingTriage() != nil {
 		err = r.readSteering(ctx, item.Issue, f)
 		return observed, err

@@ -33,6 +33,9 @@ func (r reviewController) applyReviews(ctx context.Context, key controlplane.Key
 		if !endedReview(a) {
 			continue
 		}
+		if a.Role == roles.ArchitectureRole {
+			return r.applyHeadArchitecture(ctx, key, a)
+		}
 		if !heldReviewResult(a) {
 			return r.store.SettleApplied(ctx, a.ID)
 		}

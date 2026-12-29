@@ -25,7 +25,7 @@ import (
 )
 
 // Reject reads from the current ref instead of the lease's pins, counting
-// the stack parent's edits, treating a truncated window as a measurement,
+// the stack parent's edits, taking the wrong parent of a squash, treating a truncated window as a measurement,
 // and losing checked sites on the way to the evidence reader.
 // Run through the real runner scheduler, Sync transport and attempt store.
 func TestSpreadLeaseReadsPinnedMirror(t *testing.T) {
@@ -172,6 +172,13 @@ group_overlap_percent = 12
 	wantHead, err := spread.MeasureHead(git, parent, head, req.Paths.Classify, req.Settings)
 	if err != nil || len(wantHead.Candidates) != 1 || h.MergeBase != parent || !reflect.DeepEqual(h.Head, wantHead) {
 		t.Fatalf("stack head result = %+v, want %+v: %v", h, wantHead, err)
+	}
+	merged := frozen
+	merged.Mode, merged.End, merged.Merged = spreadread.Head, end, true
+	var squash spreadread.HeadResult
+	read(merged, &squash)
+	if squash.MergeBase != first || squash.Head.Revision != end || len(squash.Head.Paths) != 2 {
+		t.Fatalf("merged spread must compare the squash against its own parent: %+v", squash)
 	}
 
 	req = frozen

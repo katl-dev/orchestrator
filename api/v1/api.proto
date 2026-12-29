@@ -401,6 +401,8 @@ message ResultContext {
 
     bool window = 1;
     repeated Candidate candidates = 2;
+    // The brief includes separately admitted duplicate evidence.
+    bool duplicates = 3;
   }
 
   bool later_round = 1;

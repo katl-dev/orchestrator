@@ -53,6 +53,7 @@ type Request struct {
 	Paths           target.SpreadPaths
 	Prior           string                              `json:",omitempty"`
 	Account         *spread.DecisionAccount             `json:",omitempty"`
+	Merged          bool                                `json:",omitempty"`
 	Finding         *PinnedFinding                      `json:",omitempty"`
 	Keys            []spread.Key                        `json:",omitempty"`
 	Evidence        bool                                `json:",omitempty"`
@@ -79,6 +80,9 @@ func (r Request) Validate() error {
 	}
 	if r.Account != nil && (r.Mode != Head || !gitdiff.IsObjectID(r.Account.Revision)) {
 		return errors.New("spread decision account requires a pinned head read")
+	}
+	if r.Merged && (r.Mode != Head || r.Base != "") {
+		return errors.New("a merged spread read uses the squash commit's parent")
 	}
 	if r.Prior != "" && (r.Mode != Head || !gitdiff.IsObjectID(r.Prior)) {
 		return errors.New("spread prior revision requires a pinned head read")
@@ -107,7 +111,7 @@ func (r Request) Validate() error {
 	}
 	switch r.Mode {
 	case Head:
-		if r.Base != "" && r.Limit == 0 {
+		if (r.Base != "" || r.Merged) && r.Limit == 0 {
 			return nil
 		}
 	case Window:
@@ -197,6 +201,11 @@ func (p Report) Matches(r Request) bool {
 		return false
 	}
 	return p.Size > PageBytes || (json.Valid(p.Data) && contentDigest(p.Data) == p.Digest)
+}
+
+// FinalPage reports whether this matching data page ends the result.
+func (p Report) FinalPage(r Request) bool {
+	return len(p.Data) == p.Size-r.Page*PageBytes
 }
 
 func (r Request) Result(data []byte) Report {

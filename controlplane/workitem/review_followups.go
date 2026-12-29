@@ -24,6 +24,13 @@ func (r reviewController) stepReviewFollowups(ctx context.Context, key controlpl
 	if err != nil {
 		return 0, err
 	}
+	architecture, err := r.architectureRows(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	for _, stored := range architecture {
+		rounds = append(rounds, Review{PR: stored.record.PR})
+	}
 	// Review rows still identify the PRs after WorkItem has observed closure.
 	seen := make(map[int]bool)
 	var after time.Duration
@@ -68,11 +75,12 @@ func (r reviewController) fileReviewFollowups(ctx context.Context, key controlpl
 	if err != nil {
 		return 0, err
 	}
-	drafts, err := reviewDrafts(cfg, rv, attempts)
+	drafts, duplicates, err := reviewDrafts(cfg, rv, attempts)
 	if err != nil {
 		return 0, err
 	}
 	cause := fmt.Sprintf("no review follow-ups for #%d", number)
+	var filed filing.Result
 	if len(drafts) > 0 {
 		if r.filer == nil {
 			return 0, errors.New("review follow-up filing is unavailable")
@@ -80,6 +88,7 @@ func (r reviewController) fileReviewFollowups(ctx context.Context, key controlpl
 		// The stable draft keys and PR origin marker detect repeats before
 		// this step is recorded, including a create whose response was lost.
 		result, after, err := r.filer.File(ctx, filing.Batch{Source: number, Home: issue, Drafts: drafts, Found: true})
+		filed = result
 		switch {
 		case err != nil:
 			return after, err
@@ -99,6 +108,10 @@ func (r reviewController) fileReviewFollowups(ctx context.Context, key controlpl
 		default:
 			return after, nil
 		}
+	}
+	complete, after, err := r.fileHeadArchitecture(ctx, key, issue, pr, duplicates, filed)
+	if err != nil || !complete {
+		return after, err
 	}
 	_, err = r.store.RecordEventOnce(ctx, key, step, cause)
 	return 0, err
@@ -124,23 +137,38 @@ func mergedReview(pr github.PR, rounds []Review) (Review, error) {
 	return last, nil
 }
 
-func reviewDrafts(cfg target.Config, rv Review, attempts []controlplane.AttemptRecord) ([]filing.Draft, error) {
+func reviewDrafts(cfg target.Config, rv Review, attempts []controlplane.AttemptRecord) (drafts, duplicates []filing.Draft, err error) {
 	if rv.Reviewer == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	found, checks, err := recordedReviewResults(rv, attempts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var drafts []filing.Draft
-	planned, _ := planReviewFollowups(cfg, rv, found, checks)
-	for _, issue := range planned {
+	planned, duplicateOf := planReviewFollowups(cfg, rv, found, checks)
+	architecture := make(map[int]bool)
+	for i, disposition := range rv.Dispositions {
+		if disposition == review.ArchitectureFollowUp && checks[i].Holds != "no" {
+			number := i + 1
+			for duplicateOf[number] != 0 {
+				number = duplicateOf[number]
+			}
+			architecture[number] = true
+		}
+	}
+	duplicates = make([]filing.Draft, len(planned))
+	for i, issue := range planned {
 		drafts = append(drafts, issue.draft)
+		if slices.ContainsFunc(issue.members, func(number int) bool {
+			return architecture[number]
+		}) {
+			duplicates[i] = issue.draft
+		}
 	}
 	if rv.Verdict == review.Approve && found.OpenDecision != "" {
 		drafts = append(drafts, renderReviewDecision(cfg, rv.Generation, found.OpenDecision))
 	}
-	return drafts, nil
+	return drafts, duplicates, nil
 }
 
 type plannedReviewIssue struct {

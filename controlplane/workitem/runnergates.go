@@ -196,6 +196,10 @@ func gateRetryDelay(now time.Time, attempts []controlplane.AttemptRecord, head, 
 			backoff = min(2*backoff, 30*time.Minute)
 		}
 	}
+	return attemptRetryDelay(now, last, backoff)
+}
+
+func attemptRetryDelay(now time.Time, last controlplane.AttemptRecord, backoff time.Duration) time.Duration {
 	if last.ID == "" {
 		return 0
 	}
