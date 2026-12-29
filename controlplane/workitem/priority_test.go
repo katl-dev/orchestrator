@@ -124,23 +124,14 @@ func TestWorkItemDefersPriorityLabelsDuringHold(t *testing.T) {
 			f.openCIHead()
 			pr := &f.repo.prs[0]
 			pr.Labels = []string{"priority/p0"}
-			holdKey := controlplane.Key{Kind: controlplane.Decision, ID: "hold/7/spend/cap"}
-			writeHold := func(phase string, revision int64) {
-				t.Helper()
-				if _, err := f.store.Write(t.Context(), holdKey, controlplane.Change{
-					ExpectedRevision: revision, Phase: phase, Cause: phase,
-					Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`),
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
+			var releaseHold func()
 			switch source {
 			case "issue label":
 				f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
 			case "pull request label":
 				pr.Labels = append(pr.Labels, issues.ActionNeededLabel)
 			case "recorded hold", "recorded hold on closed issue":
-				writeHold("held", 0)
+				releaseHold = f.recordSpendHold()
 				if source == "recorded hold on closed issue" {
 					f.repo.state = "CLOSED"
 				}
@@ -156,7 +147,7 @@ func TestWorkItemDefersPriorityLabelsDuringHold(t *testing.T) {
 			case "pull request label":
 				pr.Labels = []string{"priority/p0"}
 			case "recorded hold", "recorded hold on closed issue":
-				writeHold("released", 1)
+				releaseHold()
 			}
 			f.pass()
 			f.pass()
@@ -166,4 +157,20 @@ func TestWorkItemDefersPriorityLabelsDuringHold(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f *fixture) recordSpendHold() (release func()) {
+	f.t.Helper()
+	key := controlplane.Key{Kind: controlplane.Decision, ID: "hold/7/spend/cap"}
+	write := func(phase string, revision int64) {
+		f.t.Helper()
+		if _, err := f.store.Write(f.t.Context(), key, controlplane.Change{
+			ExpectedRevision: revision, Phase: phase, Cause: phase,
+			Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`),
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	write("held", 0)
+	return func() { write("released", 1) }
 }

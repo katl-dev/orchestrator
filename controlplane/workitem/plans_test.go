@@ -78,30 +78,40 @@ func assertPlanComment(t *testing.T, comment github.Comment, grant controlplane.
 
 // Reject pausing settlement with publication, or dropping the held plan.
 func TestWorkItemDefersPlanCommentDuringHold(t *testing.T) {
-	f := setup(t)
-	f.pass()
-	grant := f.grant(planner, 1)
-	f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
-	reportPlan(f, grant, planText)
-	f.pass()
-	f.pass()
-	_, item := f.phase(WaitMaintainer)
-	if len(item.Plans) != 1 || item.Plans[0].Attempt != grant.ID || item.Plans[0].Text != planText {
-		t.Fatalf("plans while held = %+v, want the completed plan", item.Plans)
+	for _, source := range []string{"issue label", "recorded hold"} {
+		t.Run(source, func(t *testing.T) {
+			f := setup(t)
+			f.pass()
+			grant := f.grant(planner, 1)
+			var release func()
+			if source == "issue label" {
+				f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+				release = func() { delete(f.repo.liveLabels, issues.ActionNeededLabel) }
+			} else {
+				release = f.recordSpendHold()
+			}
+			reportPlan(f, grant, planText)
+			f.pass()
+			f.pass()
+			_, item := f.phase(WaitMaintainer)
+			if len(item.Plans) != 1 || item.Plans[0].Attempt != grant.ID || item.Plans[0].Text != planText {
+				t.Fatalf("plans while held = %+v, want the completed plan", item.Plans)
+			}
+			if attempt := f.requireAttempts(1)[0]; attempt.State != measures.StateSettled {
+				t.Fatalf("attempt state = %s, want settled", attempt.State)
+			}
+			if f.repo.creates != 0 || f.repo.patches != 0 || f.repo.commentReads != 0 || f.repo.deletes != 0 {
+				t.Fatalf("plan calls while held = %d creates, %d patches, %d reads, %d deletes", f.repo.creates, f.repo.patches, f.repo.commentReads, f.repo.deletes)
+			}
+			release()
+			f.pass()
+			f.pass()
+			if f.repo.creates != 1 || len(f.repo.comments) != 1 {
+				t.Fatalf("published %d plans in %d creates after release, want one", len(f.repo.comments), f.repo.creates)
+			}
+			assertPlanComment(t, f.repo.comments[0], grant, planText)
+		})
 	}
-	if attempt := f.requireAttempts(1)[0]; attempt.State != measures.StateSettled {
-		t.Fatalf("attempt state = %s, want settled", attempt.State)
-	}
-	if f.repo.creates != 0 || f.repo.commentReads != 0 || f.repo.deletes != 0 {
-		t.Fatalf("plan calls while held = %d creates, %d reads, %d deletes", f.repo.creates, f.repo.commentReads, f.repo.deletes)
-	}
-	delete(f.repo.liveLabels, issues.ActionNeededLabel)
-	f.pass()
-	f.pass()
-	if f.repo.creates != 1 || len(f.repo.comments) != 1 {
-		t.Fatalf("published %d plans in %d creates after release, want one", len(f.repo.comments), f.repo.creates)
-	}
-	assertPlanComment(t, f.repo.comments[0], grant, planText)
 }
 
 // Returning a post refusal inside the phase step would withdraw the implementer.

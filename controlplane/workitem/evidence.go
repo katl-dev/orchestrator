@@ -21,30 +21,6 @@ type evidencePublication struct {
 	Published string             `json:"published,omitempty"`
 }
 
-func (checks *headChecks) eligibleForPublication() bool {
-	return checks != nil && checks.PR != 0 && slices.ContainsFunc(checks.Gates, func(gate ciGateResult) bool {
-		return gate.Check != ""
-	})
-}
-
-func (previous previousEvidence) eligibleForPublication() bool {
-	return previous.Body != ""
-}
-
-// evidencePending reports whether publication still needs to run after closure.
-func (item itemRecord) evidencePending(now time.Time) bool {
-	if checks := item.Checks; checks.eligibleForPublication() &&
-		(checks.Evidence.Watching(now) || checks.Published != evidenceDigest(renderEvidence(*checks))) {
-		return true
-	}
-	for _, previous := range item.PreviousEvidence {
-		if previous.eligibleForPublication() {
-			return true
-		}
-	}
-	return false
-}
-
 func (r reconciler) publishEvidence(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	row, err := r.store.Get(ctx, key)
 	if err != nil || row.Revision == 0 {
@@ -58,7 +34,7 @@ func (r reconciler) publishEvidence(ctx context.Context, key controlplane.Key) (
 		return r.saveItemProgress(ctx, key, &row, item)
 	}
 	var after time.Duration
-	if checks := item.Checks; checks.eligibleForPublication() {
+	if checks := item.Checks; checks != nil && checks.PR != 0 && slices.ContainsFunc(checks.Gates, func(gate ciGateResult) bool { return gate.Check != "" }) {
 		after, err = r.stepEvidence(ctx, key, &item, &checks.evidencePublication, checks.PR, evidenceKey(*checks), renderEvidence(*checks), save)
 	}
 	for _, markerKey := range slices.Sorted(maps.Keys(item.PreviousEvidence)) {
@@ -66,7 +42,7 @@ func (r reconciler) publishEvidence(ctx context.Context, key controlplane.Key) (
 			break
 		}
 		previous := item.PreviousEvidence[markerKey]
-		if !previous.eligibleForPublication() {
+		if previous.Body == "" {
 			continue
 		}
 		savePrevious := func(ctx context.Context) error {

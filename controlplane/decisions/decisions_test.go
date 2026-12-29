@@ -1080,23 +1080,15 @@ func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
 			t.Fatalf("hold after the pull request's label was removed = %s", state)
 		}
 	})
-	t.Run("cycle with replacement", func(t *testing.T) {
+	t.Run("later", func(t *testing.T) {
 		f := setup(t)
 		f.gh.openPR = map[int]int{7: 70}
-		cycle := issues.Cycle[int]{Members: []int{7}, Edges: [][2]int{{7, 7}}}
-		r := decisions.HoldRequest{Number: 7, Category: decisions.HoldDependencyCycle, Cause: "self-cycle", Cycle: &cycle}
-		if !f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), map[int]controlplane.DependencyFact{
-			7: {Waiting: true, Raise: r.Cause, Cycle: cycle},
-		}) {
-			t.Fatal("could not record the dependency cycle")
-		}
-		f.raiseHold(r)
+		r := holdRequest()
+		f.holdPass(r)
 		f.gh.openPR[7] = 71
-		delete(f.gh.labels, 7)
-		if state := f.holdPass(r); state != decisions.Held {
-			t.Fatalf("hold with an unlabelled replacement = %s, want held", state)
-		}
+		f.raiseHold(r)
 		f.gh.labels[71] = []string{actionLabel}
+		delete(f.gh.labels, 7)
 		f.gh.removeLabel(70)
 		if state := f.raiseHold(r); state != decisions.Held {
 			t.Fatalf("hold with the label on a later pull request = %s", state)
@@ -1106,24 +1098,6 @@ func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
 			t.Fatalf("hold with no label = %s", state)
 		}
 		f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
-	})
-	t.Run("missing", func(t *testing.T) {
-		f := setup(t)
-		f.gh.openPR = map[int]int{7: 70}
-		r := holdRequest()
-		f.raiseHold(r)
-		delete(f.gh.openPR, 7)
-		delete(f.gh.labels, 7)
-		unavailable := &ghapi.StatusError{Status: http.StatusServiceUnavailable}
-		f.gh.labelErrors = map[int]error{70: unavailable}
-		if state, _, err := f.decisions.Hold(t.Context(), r); state != decisions.Held || !errors.Is(err, unavailable) {
-			t.Fatalf("failed read returned %s, %v, want held with the read error", state, err)
-		}
-		delete(f.gh.labels, 70)
-		f.gh.labelErrors[70] = &ghapi.StatusError{Status: http.StatusNotFound}
-		if state := f.holdPass(r); state != decisions.Released {
-			t.Fatalf("hold with no recorded pull request = %s, want released", state)
-		}
 	})
 }
 

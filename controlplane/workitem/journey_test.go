@@ -461,6 +461,73 @@ func TestJourneyRunResults(t *testing.T) {
 	}
 }
 
+// Reject reading only holds for a closed issue, which would let a merged
+// change request a journey spec or judge while its Decision is unanswered.
+func TestClosedIssueJourneyDispatchWaitsForDecision(t *testing.T) {
+	waitForDecision := func(f *fixture) (answer func()) {
+		f.t.Helper()
+		key := controlplane.Key{Kind: controlplane.Decision, ID: "7/journey-direction/fixture"}
+		data := json.RawMessage(fmt.Sprintf(`{"question":{"Target":%d}}`, issueNumber))
+		if _, err := f.store.Write(f.t.Context(), key, controlplane.Change{
+			Phase: "waiting", Cause: "waiting for a decision", Data: data,
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		return func() {
+			f.t.Helper()
+			if _, err := f.store.Write(f.t.Context(), key, controlplane.Change{
+				ExpectedRevision: 1, Phase: "answered", Cause: "decision answered", Data: data,
+			}); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("spec request", func(t *testing.T) {
+		f := setup(t, journeyLabels)
+		f.markedHead(true)
+		answer := waitForDecision(f)
+		f.pass()
+		f.pass()
+		_, item := f.phase(Done)
+		if item.JourneyRequest != nil {
+			t.Fatalf("requested a spec while the Decision was unanswered: %+v", item.JourneyRequest)
+		}
+		f.noGrant()
+
+		answer()
+		f.pass()
+		_, item = f.phase(Done)
+		if item.JourneyRequest == nil || item.JourneyRequest.Head != deliveryHead {
+			t.Fatalf("spec request after answer = %+v", item.JourneyRequest)
+		}
+		f.grant(planner, 1)
+	})
+
+	t.Run("judge", func(t *testing.T) {
+		f := setupJourney(t, plannedJourney, true, journeyConfig)
+		f.approveJourneyHead(1)
+		f.pass()
+		grant := f.journeyGrant(1)
+		f.repo.prs[0].State, f.repo.state = "MERGED", "CLOSED"
+		f.pass()
+		answer := waitForDecision(f.fixture)
+		f.endJourney(grant, journeyReportBody(journeyFail, journeyBlocking, journeyFailedState))
+		f.pass()
+		f.pass()
+		f.phase(Done)
+		f.requireState(grant, measures.StateSettled)
+		if run := f.requireJourneyRuns(journeyFailed)[0]; run.JudgeGeneration != 0 {
+			t.Fatalf("judge generation while the Decision was unanswered = %d", run.JudgeGeneration)
+		}
+		f.noJourneyGrant()
+
+		answer()
+		f.pass()
+		f.grant(journeyJudge, 2)
+	})
+}
+
 // Reject a duplicate lease when the controller loses in-memory demand or
 // restarts before applying the recorded outcome to the attempt.
 func TestJourneyRunRestarts(t *testing.T) {

@@ -159,7 +159,7 @@ func (r reconciler) displayPublicationClear(ctx context.Context, key controlplan
 	if err != nil {
 		return false, err
 	}
-	// Deliberate duplication: readRecordedHolds also matches active holds by
+	// Deliberate duplication: readSteering also matches active holds by
 	// issue. Share the filter when another caller needs only active matches.
 	return !slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
 		return hold.Active() && strconv.Itoa(hold.Number) == key.ID
@@ -209,11 +209,12 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return 0, false, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
 	}
-	facts, err := r.observe(ctx, key, item, cfg, false)
+	observed, err := r.observeItem(ctx, key, item, cfg, false)
 	if err != nil {
 		return 0, false, err
 	}
-	displayClear = !facts.Hold
+	facts := observed.Facts
+	displayClear = !facts.Hold && !observed.holdUnknown
 	if facts.pendingTriage() != nil {
 		after, err := r.advance(ctx, key, row, item, facts, cfg, configCommit, nil)
 		return after, displayClear, err
@@ -307,25 +308,33 @@ func readyHead(f Facts) (int, string) {
 }
 
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
-	f := Facts{
+	observed, err := r.observeItem(ctx, key, item, cfg, liveIssue)
+	return observed.Facts, err
+}
+
+type itemObservation struct {
+	Facts
+	holdUnknown bool // The issue's labels were unavailable for display writes.
+}
+
+func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (itemObservation, error) {
+	var observed itemObservation
+	f := &observed.Facts
+	*f = Facts{
 		Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds, headRisk: item.HeadRisk,
 	}
 	f.DependencyWaiting, f.dependencyPendingOnly = r.store.DependencyWait(item.Issue)
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
-		return Facts{}, err
+		return itemObservation{}, err
 	}
 	f.Attempts = attempts
 
 	if item.ClosedObserved && !liveIssue && pendingTriage(item.TriageDecisions, true) == nil && !item.journeyOutstandingAtClose() {
 		// After confirming closure, rely on the repository resync or an issue
-		// webhook to surface a reopen. Read live facts after a cache miss only
-		// if evidence can still be published. Attempts still need settlement.
+		// webhook to surface a reopen. A cold cache or an evicted closed issue
+		// needs no individual lookup. Attempts still need settlement.
 		issue, err := item.cachedIssue(ctx, r.issues)
-		evidencePending := item.evidencePending(r.now())
-		if errors.Is(err, github.ErrNotFound) && evidencePending {
-			issue, err = r.issues.Issue(ctx, item.Issue)
-		}
 		if errors.Is(err, github.ErrNotFound) || err == nil && issue.State == "CLOSED" {
 			f.IssueClosed = true
 			labels := slices.Collect(maps.Keys(issue.Labels))
@@ -335,25 +344,26 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			f.Hold = slices.ContainsFunc(labels, isActionNeeded)
 			f.IssueUserFacing = cfg.Labels.Read(labels, issue.Type).UserFacing
 			lateMark, markErr := r.observeLateJourneyMark(ctx, item, cfg.Labels)
-			if markErr != nil || !lateMark && !evidencePending {
-				return f, markErr
+			if markErr != nil || !lateMark {
+				observed.holdUnknown = errors.Is(err, github.ErrNotFound)
+				return observed, markErr
 			}
-			// Confirm a late mark against the merged change and check any
-			// reopened pull request for a hold before publishing evidence.
+			// Confirm the merged change from live facts before recording a
+			// mark or commissioning a Planner for it.
 			err = nil
 		}
 		if err != nil {
-			return Facts{}, err
+			return itemObservation{}, err
 		}
 	}
 
 	prs, err := r.branchPullRequests(ctx, item)
 	if err != nil {
-		return Facts{}, fmt.Errorf("list pull requests for WorkItem %s: %w", key.ID, err)
+		return itemObservation{}, fmt.Errorf("list pull requests for WorkItem %s: %w", key.ID, err)
 	}
 	merge, row, err := LoadMerge(ctx, r.store, key)
 	if err != nil {
-		return Facts{}, err
+		return itemObservation{}, err
 	}
 	// The removal holds the item from the moment its statement is decided
 	// until release is recorded, even if the Decision or the PR is absent.
@@ -402,15 +412,16 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	snapshot, err := read(ctx, item.Issue)
 	if errors.Is(err, github.ErrNotFound) {
 		f.IssueClosed = true
+		observed.holdUnknown = true
 		f.PR = nil
 		if f.pendingTriage() != nil {
-			err = r.readSteering(ctx, item.Issue, &f)
-			return f, err
+			err = r.readSteering(ctx, item.Issue, f)
+			return observed, err
 		}
-		return f, nil
+		return observed, nil
 	}
 	if err != nil {
-		return Facts{}, fmt.Errorf("read WorkItem issue %s: %w", key.ID, err)
+		return itemObservation{}, fmt.Errorf("read WorkItem issue %s: %w", key.ID, err)
 	}
 	if !liveIssue && f.PR != nil && !f.PR.Merged && isOpenPullRequest(pr) {
 		f.priorityLabels = r.priorityLabels(item, pr, cfg.Priority, snapshot.FieldValues[cfg.Priority.Field])
@@ -419,7 +430,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	if f.PR != nil && f.PR.Merged && !f.IssueClosed {
 		f.ReopenedAfterMerge, err = r.store.StepRecorded(ctx, key, closeStep(f.PR.Number))
 		if err != nil {
-			return Facts{}, err
+			return itemObservation{}, err
 		}
 	}
 	f.otherHold = f.Hold
@@ -431,20 +442,18 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.Spike = labelFacts.Kind == "spike"
 	if f.pendingTriage() != nil {
-		err = r.readSteering(ctx, item.Issue, &f)
-		return f, err
+		err = r.readSteering(ctx, item.Issue, f)
+		return observed, err
 	}
 	if f.IssueClosed {
-		if !liveIssue || f.PR != nil && f.PR.Merged {
-			// Pending evidence and PR labels respect recorded holds. A
-			// recorded stop or grooming hold can still be released after closure.
-			err = r.readRecordedHolds(ctx, item.Issue, &f)
-		}
-		return f, err
+		// Display writes respect recorded holds after closure, and
+		// journey dispatch waits for unanswered Decisions and Approvals.
+		err = r.readSteering(ctx, item.Issue, f)
+		return observed, err
 	}
 	f.headRisk, err = r.observeHeadRisk(ctx, item.HeadRisk, f.PR, cfg.Risk.Paths)
 	if err != nil {
-		return Facts{}, err
+		return itemObservation{}, err
 	}
 	f.risk = riskMarks{
 		Paths: f.PR != nil && f.headRisk != nil && f.headRisk.Head == f.PR.Head && f.headRisk.Paths,
@@ -468,19 +477,19 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		}
 	}
 	f.P0 = controlplane.EffectiveTop(order, item.Issue)
-	if err := r.readSteering(ctx, item.Issue, &f); err != nil {
-		return Facts{}, err
+	if err := r.readSteering(ctx, item.Issue, f); err != nil {
+		return itemObservation{}, err
 	}
 	if f.Spike && f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge {
-		f.investigation, err = r.mergedInvestigation(ctx, f)
+		f.investigation, err = r.mergedInvestigation(ctx, *f)
 		if err != nil {
-			return Facts{}, err
+			return itemObservation{}, err
 		}
 		f.StaleReport = f.StaleReport || f.supersededReport()
 	}
 	reviews, err := itemReviews(ctx, r.store, key)
 	f.setReviews(reviews)
-	return f, err
+	return observed, err
 }
 
 type priorityLabelChanges struct {
@@ -575,35 +584,6 @@ func isActionNeeded(label string) bool {
 }
 
 func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error {
-	if err := r.readRecordedHolds(ctx, issue, f); err != nil {
-		return err
-	}
-	asks, err := decisions.ListDecisions(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	pending := f.pendingTriage()
-	targetsItem := func(number int) bool {
-		return number == issue || f.PR != nil && number == f.PR.Number ||
-			pending != nil && pending.PR != 0 && number == pending.PR
-	}
-	f.Unanswered = slices.ContainsFunc(asks, func(ask decisions.DecisionView) bool {
-		return targetsItem(ask.Target) && ask.Unanswered()
-	})
-	if f.Unanswered {
-		return nil
-	}
-	approvals, err := decisions.ListApprovals(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	f.Unanswered = slices.ContainsFunc(approvals, func(approval decisions.ApprovalView) bool {
-		return targetsItem(approval.Number) && approval.Open()
-	})
-	return nil
-}
-
-func (r reconciler) readRecordedHolds(ctx context.Context, issue int, f *Facts) error {
 	holds, err := decisions.ListHolds(ctx, r.store)
 	if err != nil {
 		return err
@@ -637,28 +617,37 @@ func (r reconciler) readRecordedHolds(ctx context.Context, issue int, f *Facts) 
 			}
 		}
 	}
+	asks, err := decisions.ListDecisions(ctx, r.store)
+	if err != nil {
+		return err
+	}
+	pending := f.pendingTriage()
+	targetsItem := func(number int) bool {
+		return number == issue || f.PR != nil && number == f.PR.Number ||
+			pending != nil && pending.PR != 0 && number == pending.PR
+	}
+	f.Unanswered = slices.ContainsFunc(asks, func(ask decisions.DecisionView) bool {
+		return targetsItem(ask.Target) && ask.Unanswered()
+	})
+	if f.Unanswered {
+		return nil
+	}
+	approvals, err := decisions.ListApprovals(ctx, r.store)
+	if err != nil {
+		return err
+	}
+	f.Unanswered = slices.ContainsFunc(approvals, func(approval decisions.ApprovalView) bool {
+		return targetsItem(approval.Number) && approval.Open()
+	})
 	return nil
 }
 
-// advance settles attempts, dispatches work and maintains holds.
+// advance settles attempts, dispatches work and maintains stopped-attempt holds.
 func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, cfg target.Config, configCommit string, checks *checkObservation) (after time.Duration, err error) {
 	var oversized bool
 	defer func() {
-		if err != nil {
-			return
-		}
-		after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
-		if !f.IssueClosed {
-			return
-		}
-		// A closed spike no longer enters grooming, but pending evidence
-		// still waits for its grooming hold to observe label removal.
-		for _, hold := range f.groomHolds {
-			if hold.Category == decisions.HoldGrooming {
-				_, next, pollErr := r.decisions.PollHold(ctx, item.Issue, hold.Category, hold.Cause)
-				after = controlplane.Sooner(after, next)
-				err = errors.Join(err, pollErr)
-			}
+		if err == nil {
+			after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
 		}
 	}()
 	if d := f.pendingTriage(); d != nil {
