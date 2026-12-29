@@ -197,7 +197,14 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			case "drop without decision":
 				r.Account[0].Disposition, r.Account[0].Evidence = "dropped", ""
 			}
-			f, _ := closureFixture(t, r, true)
+			// An answer that cannot be used gets a repair turn, and the run that
+			// still has none is asked again up to the failure bound.
+			unusable := name == "missing disposition" || name == "drop without decision"
+			var again []string
+			if unusable {
+				again = []string{marshal(t, r), marshal(t, r), marshal(t, r)}
+			}
+			f, h := closureFixture(t, r, true, again...)
 			f.replanStep(actTriage)
 			f.replanStep(actAssessClosure)
 			expected := closureDestination
@@ -215,7 +222,15 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 					st.OtherPRs = []github.PR{p}
 				})
 			}
-			f.replanStep(actApplyClosure)
+			if unusable {
+				f.replanStep(actAssessClosure)
+				f.replanStep(actEscalate)
+				if len(h.specs) != 5 {
+					t.Errorf("runs = %d, want triage and two repaired assessments", len(h.specs))
+				}
+			} else {
+				f.replanStep(actApplyClosure)
+			}
 			st := f.state()
 			assertHeld(t, f)
 			if i, _ := st.find(30); i.Body != expected ||

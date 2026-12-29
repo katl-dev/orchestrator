@@ -303,7 +303,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	refuse := func(problem string) error {
 		// Once the refusal is recorded, the next pass retries cleanup and
 		// derives the fallback without retrying the same links.
-		if err := s.appendAttempt(ctx, nil, n, Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: problem, Started: time.Now()}); err != nil {
+		if err := s.appendAttempt(ctx, nil, n, refusedDecision(problem)); err != nil {
 			return err
 		}
 		if err := s.clearSplitMarker(ctx, n); err != nil {

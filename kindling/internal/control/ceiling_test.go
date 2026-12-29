@@ -2477,6 +2477,31 @@ func TestCeilingClosureStands(t *testing.T) {
 	}
 }
 
+// Rejects a second triage at the spend ceiling when the issue changes after the
+// one it was granted, and a hold that does not say what changed.
+func TestCeilingClosureOfAChangedIssueHolds(t *testing.T) {
+	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t))
+	f.s.config().Limits = spendLimits()
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.seedReplan(outcomeDesign, attemptRow(""))
+	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 6 })
+	f.replanStep(actDiagnose)
+	f.replanStep(actTriage)
+
+	f.edit(func(st *ghState) { st.Issue.Body = closureSource + "\nchanged" })
+	f.replanStep(actAssessClosure)
+	f.replanStep(actEscalate)
+
+	assertHeld(t, f)
+	if statements := f.statements(); len(statements) != 1 || !strings.Contains(statements[0], "The source issue scope changed after triage.") {
+		t.Fatalf("statements = %q, want the change named", statements)
+	}
+	if len(h.specs) != 2 {
+		t.Fatalf("runs = %d, want the diagnosis and one triage", len(h.specs))
+	}
+}
+
 func TestCeilingReadyPR(t *testing.T) {
 	f, h := diagnosisFixture(t)
 	f.s.config().Limits = spendLimits()
@@ -2745,7 +2770,7 @@ func TestCeilingRemainderPlannerResult(t *testing.T) {
 // At the ordinary filing bound, a closure assessment may account for work
 // already delivered or transferred to existing issues but cannot file drafts.
 func TestCeilingClosureFilingBound(t *testing.T) {
-	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t), marshal(t, moveQueueRequirements()))
+	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t), marshal(t, moveQueueRequirements()), marshal(t, moveQueueRequirements()))
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.Triages = 0
 	f.s.config().Limits.FiledDrafts = 20
@@ -2760,7 +2785,8 @@ func TestCeilingClosureFilingBound(t *testing.T) {
 	briefHas(t, h.specs[2].Brief, []string{"Return no new drafts"}, nil)
 	f.replanStep(actApplyClosure)
 	assertHeld(t, f)
-	if len(h.specs) != 3 || len(f.created()) != 0 || f.state().PR.State != "open" || !branchPushed(f) {
+	// The fourth run is the repair turn. The ceiling grants no second assessment.
+	if len(h.specs) != 4 || len(f.created()) != 0 || f.state().PR.State != "open" || !branchPushed(f) {
 		t.Fatalf("bounded assessment wrote transfers: %v", f.state().Writes)
 	}
 }

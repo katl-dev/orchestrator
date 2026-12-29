@@ -327,7 +327,11 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			result.Account = append(result.Account, requirementDisposition{
 				Quote: backoffRequirement, Disposition: "dropped", Evidence: tc.evidence,
 			})
-			f, h := closureFixture(t, result, true)
+			var again []string
+			if tc.evidence == "" {
+				again = []string{marshal(t, result), marshal(t, result), marshal(t, result)}
+			}
+			f, h := closureFixture(t, result, true, again...)
 			f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
 			f.add(github.Issue{Number: 40, Title: "Waits on reports"})
 			f.add(github.Issue{Number: 50, State: "closed", Title: "Drop retry backoff reporting", Body: "Backoff is no longer reported."})
@@ -344,9 +348,17 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			}) {
 				t.Fatalf("closure assessment changed the source state or transferred requirements: %v", before.Writes)
 			}
-			f.replanStep(actApplyClosure)
+			runs := 2
+			if tc.evidence == "" {
+				// A drop with no decision is no usable answer: repaired, then asked again.
+				f.replanStep(actAssessClosure)
+				f.replanStep(actEscalate)
+				runs = 5
+			} else {
+				f.replanStep(actApplyClosure)
+			}
 
-			if len(h.specs) != 2 {
+			if len(h.specs) != runs {
 				t.Errorf("got %d model calls, want only triage and closure assessment: %s", len(h.specs), f.outcomes())
 			}
 			st := f.state()
