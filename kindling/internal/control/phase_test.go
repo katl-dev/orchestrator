@@ -749,6 +749,99 @@ func TestOneProfileLadder(t *testing.T) {
 	}
 }
 
+// Reject rebasing on a validation refusal, reusing check failures that
+// predate the rejection or rebase, or rebasing when the author cannot retry.
+func TestDeriveRebaseRejectedHeadAfterFailedCheck(t *testing.T) {
+	const role = config.RoleImplementer
+	withFixes := func(n int) rowOption { return func(a *Attempt) { a.FixRounds = new(n) } }
+	refused := func(a *Attempt) { a.Refused = true }
+	delivery := doneRow(role, withHead("h1"))
+	review := reviewRow(config.RoleReviewer, outcomeChanges, "h1")
+	failure := endedRow(role, outcomeChecksFailed, withFixes(1))
+	handover := Need{Kind: needHandover, Suggest: "retry"}
+	fault := kindlingRow(outcomeDeferred, func(a *Attempt) {
+		a.CeilingDiagnosis = &ceilingDiagnosis{Head: "h1", Role: role}
+	})
+	replacement := func(a *Attempt) { a.Purpose = purposeCeilingRecovery }
+	started := endedRow(config.RoleChecker, outcomeVerified, replacement)
+	finished := reviewRow(config.RoleReviewer, outcomeApprove, "older", replacement)
+	rebased := []Attempt{review, failure, rebasedRow("h1", "h2")}
+	afterRebase := func(o *observed, _ *config.Limits) { o.pr.Head.SHA, o.review.Head = "h2", "h2" }
+	for _, tc := range []struct {
+		name string
+		rows []Attempt
+		edit func(*observed, *config.Limits)
+		want actionKind
+	}{
+		{name: "checks failed", want: actRebase},
+		{name: "no progress on checks", rows: []Attempt{review, endedRow(role, outcomeNoProgress, withFixes(1))}, want: actRebase},
+		{name: "check failed in the only round", rows: []Attempt{review, endedRow(role, outcomeChecksFailed, withFixes(0))}, want: actRebase},
+		{name: "timeout after failed check", rows: []Attempt{review, endedRow(role, outcomeTimeout, withFixes(1))}, want: actRebase},
+		{name: "retry handover", rows: []Attempt{review, stoppedRow(role, handover, withFixes(1))}, want: actRebase},
+		{name: "head CI failed", edit: func(o *observed, _ *config.Limits) { o.ci = ciFailure }, want: actRebase},
+		{name: "merge group failed", edit: func(o *observed, _ *config.Limits) {
+			o.groupFailed = []github.Job{{Name: "checks", Conclusion: "failure"}}
+		}, want: actRebase},
+		{name: "maintainer asked", edit: func(o *observed, _ *config.Limits) { o.asked = true }, want: actRebase},
+		{name: "hold released", rows: []Attempt{review, failure, kindlingRow(outcomeReleased)}, want: actRebase},
+		{name: "up to date", edit: func(o *observed, _ *config.Limits) { o.behind = false }, want: actImplement},
+		{
+			name: "spike", rows: []Attempt{review, endedRow(config.RoleInvestigator, outcomeChecksFailed, withFixes(1))},
+			edit: func(o *observed, _ *config.Limits) { o.author = config.RoleInvestigator }, want: actImplement,
+		},
+		{name: "first answer", rows: []Attempt{review}, want: actImplement},
+		{name: "failed before the rejection", rows: []Attempt{failure, review}, want: actImplement},
+		{
+			name: "handover without a failed check", rows: []Attempt{review, failure, stoppedRow(role, handover, withFixes(0))},
+			edit: func(_ *observed, limits *config.Limits) { limits.Attempts++ }, want: actImplement,
+		},
+		{name: "refusal at round limit", rows: []Attempt{review, endedRow(role, outcomeChecksFailed, withFixes(0), refused)}, want: actImplement},
+		{name: "no progress on refusals", rows: []Attempt{review, endedRow(role, outcomeNoProgress, withFixes(0))}, want: actImplement},
+		{name: "already rebased", rows: rebased, edit: afterRebase, want: actImplement},
+		{name: "maintainer still asks after rebase", rows: rebased, edit: func(o *observed, limits *config.Limits) {
+			afterRebase(o, limits)
+			o.asked = true
+		}, want: actImplement},
+		{name: "suspended author", edit: func(o *observed, _ *config.Limits) {
+			o.suspended = &suspendedJob{Kind: actImplement.String(), Expected: "h1"}
+		}, want: actImplement},
+		{name: "operator-stopped author row", rows: []Attempt{review, failure, operatorStoppedRow(role)}, want: actRebase},
+		{name: "replacement available", rows: []Attempt{review, failure, fault}, want: actRebase},
+		{name: "replacement started", rows: []Attempt{review, failure, fault, started}, want: actEscalate},
+		{name: "replacement finished", rows: []Attempt{review, failure, fault, started, finished}, want: actImplement},
+		{name: "author allowance spent", edit: func(_ *observed, limits *config.Limits) { limits.Attempts = 2 }, want: actTriage},
+		{name: "review rounds spent", edit: func(_ *observed, limits *config.Limits) { limits.ReviewRounds = 1 }, want: actTriage},
+		{name: "recovery review pending", edit: func(o *observed, _ *config.Limits) { o.rereview = true }, want: actReview},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := tc.rows
+			if rows == nil {
+				rows = []Attempt{review, failure}
+			}
+			attempts := append([]Attempt{delivery}, rows...)
+			for i := range attempts {
+				attempts[i].Started = planStarted.Add(time.Duration(i+1) * time.Second)
+			}
+			o := rejected(inForce, attempts...)
+			o.review.Verdict, o.behind = outcomeChanges, true
+			limits := withTriage
+			if tc.edit != nil {
+				tc.edit(&o, &limits)
+			}
+			got := derive(o, limits)
+			if got.kind != tc.want {
+				t.Fatalf("derive = %s (%s), want %s", got.kind, got.reason, tc.want)
+			}
+			if got.kind == actImplement && (got.fix == nil || got.fix.head != o.pr.Head.SHA) {
+				t.Fatalf("implement input = %+v, want head %s", got.fix, o.pr.Head.SHA)
+			}
+			if got.kind == actImplement && o.asked && got.fix.review != o.review {
+				t.Errorf("implement input after rebase = %+v, want the carried review", got.fix)
+			}
+		})
+	}
+}
+
 // The resolver gets one try per head; what it cannot resolve goes to the
 // implementer, and a resolution of an older head does not count.
 func TestDeriveRebaseEscalation(t *testing.T) {

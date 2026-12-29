@@ -516,8 +516,19 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.max = 3
 
 		res, err := r.run(attemptRow(""), "brief", "")
-		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 2 ||
+		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 2 || !res.record.Refused ||
 			!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") {
+			t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
+		}
+	})
+	t.Run("a check failure at the round limit is not a refusal", func(t *testing.T) {
+		r, turns := refusingRounds(t, doneJSON(t))
+		r.max = 1
+		r.check = func() (bool, string, error) { return false, "fail A", nil }
+
+		res, err := r.run(attemptRow(""), "brief", "")
+		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 1 || res.record.Refused ||
+			res.record.FixRounds == nil || *res.record.FixRounds != 0 {
 			t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 		}
 	})

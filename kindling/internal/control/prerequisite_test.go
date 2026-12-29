@@ -153,6 +153,85 @@ func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
 	assertNoStatements(t, f)
 }
 
+// Reject retrying on the stale head, rebasing again when the base moves, or
+// sending the conflict to the author before the resolver has tried it.
+func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
+	need := Need{
+		Kind: needHandover, Summary: "Retry when the base has the fixture",
+		What: "Wrote a partial answer.", Why: "The check still needs the fixture.",
+		State: "The fixture check fails.", Suggest: "retry",
+	}
+	for _, tc := range []struct {
+		name     string
+		conflict bool
+	}{
+		{name: "clean rebase"},
+		{name: "conflict", conflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := []string{replanDelivery, mustTemplated(implementerResult{Status: outcomeStopped, Need: need})}
+			scripts := []string{"printf 'unfinished answer\n' > partial.txt", ""}
+			files := map[string]string{"fixture.txt": "available\n"}
+			answer := "test -f fixture.txt; test -f old-pr.txt; touch answer.txt"
+			if tc.conflict {
+				results = append(results, marshal(t, implementerResult{Status: outcomeStopped, Need: Need{
+					Kind: needDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+				}}))
+				scripts = append(scripts, "")
+				files["a.txt"] = "one\nTWO from default\nthree\n"
+				answer += "; printf 'resolved\n' > a.txt"
+			}
+			f, h, head := rejectedPrerequisite(t, append(results, replanDelivery), append(scripts, answer)...)
+			f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f fixture.txt"}
+			f.replanStep(actImplement)
+			last := f.document().Ledger.last()
+			if last.Outcome != outcomeStopped || last.Need == nil || last.Need.Suggest != "retry" ||
+				last.Head != "" || last.FixRounds == nil || *last.FixRounds != 1 {
+				t.Fatalf("expected an undelivered handover after a failed check, got %+v", last)
+			}
+			base := f.repo.commit("main", files, "add the check fixture")
+			f.edit(func(st *ghState) { st.Behind = 1 })
+			f.replanStep(actRebase)
+
+			author := 2
+			if tc.conflict {
+				if next := f.next(); next.kind != actRebase || !next.escalated {
+					t.Fatalf("next = %+v, want escalated rebase after the resolver; ledger %q", next, f.outcomes())
+				}
+				if len(h.specs) != 3 {
+					t.Fatalf("expected the resolver to launch after the two author turns, got %d launches", len(h.specs))
+				}
+				briefHas(t, h.specs[2].Brief, []string{"These files hold conflict markers:", "- a.txt"}, []string{prerequisiteFinding})
+				author++
+				f.replanStep(actRebase)
+			} else {
+				rebased := f.issueBranchHead()
+				if rebased == head {
+					t.Fatal("rebase did not move the pull request")
+				}
+				f.repo.commit("main", map[string]string{"later.txt": "another change\n"}, "move the base again")
+				f.edit(func(st *ghState) { st.Behind = 1 })
+				if next := f.next(); next.kind != actImplement || next.fix == nil || next.fix.head != rebased {
+					t.Fatalf("next = %+v, want author on rebased head %s", next, rebased)
+				}
+				f.replanStep(actImplement)
+			}
+			if len(h.specs) != author+1 || f.document().Ledger.last().Outcome != outcomeDone {
+				t.Fatalf("author did not deliver from the new base: %d launches, ledger %q", len(h.specs), f.outcomes())
+			}
+			spec := h.specs[author]
+			briefHas(t, spec.Brief, []string{"## Review findings", prerequisiteFinding, "## Handovers", need.What, need.State, "/launch/kept.patch"}, nil)
+			patch, err := os.ReadFile(filepath.Join(spec.LaunchHostDir, "kept.patch"))
+			if err != nil || !strings.Contains(string(patch), "+unfinished answer\n") {
+				t.Fatalf("kept.patch = %q, err = %v", patch, err)
+			}
+			final := f.issueBranchHead()
+			f.repo.run(f.repo.origin, "merge-base", "--is-ancestor", base, final)
+		})
+	}
+}
+
 // Reject resuming on the old head after a hold or carrying spent allowances
 // into the renewed attempt window to preserve prerequisite evidence.
 func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
