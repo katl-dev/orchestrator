@@ -190,8 +190,37 @@ func diagnosed(o observed) action {
 // diagnoseJob asks why kindling is about to hand the issue over. Any failure
 // is recorded as a spent diagnosis, so the issue is handed over rather than
 // retried by a kindling that may be what is broken.
-func (s *Kindling) diagnoseJob(ctx context.Context, j *job, o observed, st Statement, ceiling *ceilingDiagnosis) error {
-	n := o.issue.Number
+type diagnoseJob struct {
+	cfg    func() *config.Config
+	base   func() string
+	family func(profile string) string
+	facts  diagnosisFacts
+}
+
+// diagnosisFacts is what the diagnoser is told of the stop.
+type diagnosisFacts interface {
+	stopStreams(n int) (map[string]string, error)
+	diagnosisBrief(ctx context.Context, o observed, st Statement, files map[string]string) (string, error)
+}
+
+// diagnoseOrder is the stop the loop would otherwise raise.
+type diagnoseOrder struct {
+	stop    Statement
+	ceiling *ceilingDiagnosis // set when the stop is the spend ceiling
+}
+
+func (j *diagnoseJob) with(o diagnoseOrder) modelJob { return diagnoseWork{j, o} }
+
+type diagnoseWork struct {
+	*diagnoseJob
+	diagnoseOrder
+}
+
+func (j diagnoseWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	rec := Attempt{Role: config.RoleDiagnoser, Started: time.Now(), Statement: &j.stop}
+	if j.ceiling != nil {
+		rec.Purpose, rec.CeilingDiagnosis = purposeCeilingDiagnosis, j.ceiling
+	}
 	// The attempt that stopped may have met a broken harness, so prefer the other.
 	var stopped *string
 	for _, a := range o.ledger.Attempts {
@@ -199,75 +228,68 @@ func (s *Kindling) diagnoseJob(ctx context.Context, j *job, o observed, st State
 			stopped = &a.Profile
 		}
 	}
-	profile, err := shared.SelectIndependent(s.config().Roles[config.RoleDiagnoser].Profiles, stopped, "", s.family)
+	profile, err := shared.SelectIndependent(j.cfg().Roles[config.RoleDiagnoser].Profiles, stopped, "", j.family)
 	if err != nil {
-		if ceiling == nil {
-			return err
+		if j.ceiling == nil {
+			return nil, err
 		}
-		return s.appendAttempt(ctx, j, n, Attempt{
-			Role: config.RoleDiagnoser, Purpose: purposeCeilingDiagnosis, Started: time.Now(),
-			CeilingDiagnosis: ceiling, Statement: &st, Outcome: outcomeFailed, Detail: err.Error(),
-		})
+		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		return completed{rec}, nil
 	}
-	rec := Attempt{Role: config.RoleDiagnoser, Profile: profile, Started: time.Now(), Statement: &st}
+	rec.Profile = profile
 
-	if ceiling != nil {
-		rec.Purpose = purposeCeilingDiagnosis
-		rec.CeilingDiagnosis = ceiling
-	}
-	t, err := s.diagnose(ctx, j, o, st, &rec)
+	t, err := j.decide(ctx, c, o, &rec)
 	switch {
 	case stopping(ctx, err):
-		return err
+		return nil, err
 	case err != nil:
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	case t != nil:
 		rec.Outcome, rec.Detail, rec.Triage = outcomeDone, t.Action+": "+t.Reason, t
 	}
-	return s.appendAttempt(ctx, j, n, rec)
+	return completed{rec}, nil
 }
 
-// diagnose returns the decision, or nil with the outcome recorded on rec when
+// decide returns the decision, or nil with the outcome recorded on rec when
 // the attempt ended without a result.
-func (s *Kindling) diagnose(ctx context.Context, j *job, o observed, st Statement, rec *Attempt) (*Triage, error) {
-	n := o.issue.Number
-	files, err := s.stopStreams(n)
+func (j diagnoseWork) decide(ctx context.Context, c jobContext, o observed, rec *Attempt) (*Triage, error) {
+	files, err := j.facts.stopStreams(o.issue.Number)
 	if err != nil {
 		return nil, err
 	}
-	work, env, _, err := s.readOnlyCheckout(ctx, j, s.defaultRef())
+	work, err := c.open(ctx, j.base())
 	if err != nil {
 		return nil, err
 	}
-	rec.EnvID = env.ID
-	brief, err := s.diagnosisBrief(ctx, o, st, files)
-	if err != nil {
+	turn := jobTurn{files: files}
+	if turn.text, err = j.facts.diagnosisBrief(ctx, o, j.stop, files); err != nil {
 		return nil, err
 	}
-
-	var schema []json.RawMessage
-	if rec.CeilingDiagnosis != nil {
-		brief += ceilingDiagnosisBrief(o, *rec.CeilingDiagnosis)
-		ceilingSchema, err := ceilingDiagnoserSchema()
-		if err != nil {
+	if j.ceiling != nil {
+		turn.text += ceilingDiagnosisBrief(o, *j.ceiling)
+		if turn.schema, err = ceilingDiagnoserSchema(); err != nil {
 			return nil, err
 		}
-		schema = append(schema, ceilingSchema)
 	}
-	run, err := s.runAgent(ctx, j, rec, env, work, agentTurn{text: brief}, nil, files, schema...)
+
+	var reply jobReply
+	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
+		reply, err = slot.ask(ctx, work, rec, turn)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if run.outcome != "" {
-		rec.Outcome, rec.Detail = run.outcome, run.detail
+	if reply.outcome != "" {
+		rec.Outcome, rec.Detail = reply.outcome, reply.detail
 		return nil, nil
 	}
 	var t Triage
-	if err := json.Unmarshal(run.result, &t); err != nil {
+	if err := json.Unmarshal(reply.result, &t); err != nil {
 		return nil, fmt.Errorf("result does not match the schema: %w", err)
 	}
 	if rec.CeilingDiagnosis != nil {
-		if err := rec.CeilingDiagnosis.readResult(o, t, run.result); err != nil {
+		if err := rec.CeilingDiagnosis.readResult(o, t, reply.result); err != nil {
 			return nil, err
 		}
 		return &t, nil

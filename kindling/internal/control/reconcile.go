@@ -307,7 +307,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		requestedSlot = true
 		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason}
 		stage = prStage(o, diagnose)
-		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context, j *job) error { return s.diagnoseJob(ctx, j, o, st, nil) })
+		return s.start(ctx, o, diagnose, "diagnosis", s.perform(s.diagnose.with(diagnoseOrder{stop: st}), o))
 	}
 	switch act.kind {
 	case actNone, actWait:
@@ -325,7 +325,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actApplyRequirement:
 		return s.applyRequirement(ctx, o)
 	case actDiagnose:
-		return start("diagnosis", func(ctx context.Context, j *job) error { return s.diagnoseJob(ctx, j, o, *act.statement, act.ceiling) })
+		return start("diagnosis", s.perform(s.diagnose.with(diagnoseOrder{stop: *act.statement, ceiling: act.ceiling}), o))
 	case actUnblock:
 		return s.unblock(ctx, o, limits)
 	case actAssessEpicSplit:
@@ -396,7 +396,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actImplement:
 		return start(actImplement.String(), func(ctx context.Context, j *job) error { return s.implementJob(ctx, j, o, act) })
 	case actScout:
-		return start("scout", func(ctx context.Context, j *job) error { return s.scoutJob(ctx, j, o, act) })
+		return start("scout", s.perform(s.scout.with(*act.scout), o))
 	case actArchReview:
 		profile, err := s.independentProfile(o, config.RoleArchitecture, o.ledger.lastProfile(config.RoleArchitecture))
 		if err != nil {
@@ -424,7 +424,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		return start(kind, func(ctx context.Context, j *job) error { return s.review(ctx, j, o, profile, checker) })
 	case actJudgeRisk:
-		return start("risk", func(ctx context.Context, j *job) error { return s.judgeRiskJob(ctx, j, o) })
+		return start("risk", s.perform(s.risk, o))
 	case actFix:
 		return start("fix", func(ctx context.Context, j *job) error { return s.fixChecksJob(ctx, j, o, act) })
 	case actRebase:
@@ -540,7 +540,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		head = o.pr.Head.SHA
 	}
 	remainder := o.ledger.ceilingRemainder() != nil
-	j := &job{issue: n, recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
+	j := &job{issue: n, slotted: slot, recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.

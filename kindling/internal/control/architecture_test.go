@@ -243,7 +243,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %v, want scout", act)
 			}
-			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
+			if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o = observe()
@@ -413,7 +413,7 @@ func TestScoutSiteFiltering(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %+v, want scout", act)
 			}
-			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
+			if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			if tc.repair {
@@ -973,7 +973,7 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 					t.Fatalf("action = %+v, want %v", act, want)
 				}
 				if act.kind == actScout {
-					err = f.s.scoutJob(ctx, jobOf(o), o, act)
+					err = f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o))
 				} else {
 					err = f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low")
 				}
@@ -1216,7 +1216,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			prior := reviewRow(config.RoleArchitecture, outcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("Search for display name resolvers."))
 			f.record(initial, prior)
 			ctx := context.Background()
-			if err := f.s.recordScout(ctx, &job{issue: 7}, 70, scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}, initial); err != nil {
+			if err := f.s.storeUpdate(ctx, &job{issue: 7}, scouted{pr: 70, report: scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}, rec: initial}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1228,7 +1228,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if act.kind != actScout || act.scout.trigger != scoutMore {
 				t.Fatalf("next action = %+v, want scout triggered by %s", act, scoutMore)
 			}
-			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
+			if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o, err = f.s.observe(ctx, 7)
@@ -1351,7 +1351,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			f.record(prior, scout)
 			ctx := context.Background()
 			report := scoutReport{Head: head, Started: scout.Started, Searched: []string{"repo name"}, Candidates: []Candidate{duplicateCandidate()}}
-			if err := f.s.recordScout(ctx, &job{issue: 7}, 70, report, scout); err != nil {
+			if err := f.s.storeUpdate(ctx, &job{issue: 7}, scouted{pr: 70, report: report, rec: scout}); err != nil {
 				t.Fatal(err)
 			}
 			o, err := f.s.observe(ctx, 7)

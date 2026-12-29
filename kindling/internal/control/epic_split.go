@@ -265,7 +265,7 @@ func (s *Kindling) assessEpicSplit(ctx context.Context, j *job, o observed) erro
 	rec := Attempt{Role: role, Profile: escalate(o.ledger, role, s.config().Roles[role].Profiles, 0), Started: time.Now(), EnvID: env.ID, Purpose: purposeEpicSplit}
 	var groups []issues.SplitGroup
 	var plan issues.SplitPlan
-	read := func(run agentRun) ([]string, error) {
+	read := func(run jobReply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.outcome, run.detail
 		if run.outcome != "" {
 			return nil, nil

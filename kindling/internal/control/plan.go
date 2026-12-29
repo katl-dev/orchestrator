@@ -39,13 +39,14 @@ func (s *Kindling) planJob(ctx context.Context, j *job, o observed) error {
 	if ceilingRemainder {
 		rec.Purpose = purposeCeilingRemainder
 	}
-	run, err := s.runAgent(ctx, j, &rec, env, work, agentTurn{text: brief}, nil, nil)
+	slot, tree, turn := &heldSlot{s: s, j: j}, workTree{dir: work, env: env}, jobTurn{text: brief}
+	reply, err := slot.ask(ctx, tree, &rec, turn)
 	if err != nil {
 		return err
 	}
 
 	var result plannerResult
-	read := func(run agentRun) ([]string, error) {
+	read := func(run jobReply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.outcome, run.detail
 		if run.outcome != "" {
 			return nil, nil
@@ -71,11 +72,11 @@ func (s *Kindling) planJob(ctx context.Context, j *job, o observed) error {
 		}
 		return nil, nil
 	}
-	problems, err := read(run)
+	problems, err := read(reply)
 	if err != nil {
 		return err
 	}
-	if err := s.repairResult(ctx, j, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
+	if err := askRepair(ctx, slot, tree, &rec, turn, "result", reply, problems, read); err != nil {
 		return s.recordRepairError(ctx, j, rec, err)
 	}
 	if rec.Outcome != outcomeDone {

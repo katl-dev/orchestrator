@@ -14,7 +14,8 @@ const updatingGitHub = "updating GitHub"
 // it; the job function and the attempt runner write it.
 type job struct {
 	// Fixed before the job is visible to anything but its creator.
-	issue     int // windowJob for the window review
+	issue     int  // windowJob for the window review
+	slotted   bool // admitted holding a slot, which it keeps to its end
 	remainder bool
 	atCeiling bool
 	risky     bool   // risk class observed when this job was admitted

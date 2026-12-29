@@ -79,7 +79,7 @@ func (s *Kindling) reviewJob(ctx context.Context, j *job, o observed, profile, c
 	validation.HeadLine = counts.headLine
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
-	read := func(run agentRun) ([]string, error) {
+	read := func(run jobReply) ([]string, error) {
 		if run.outcome != "" {
 			rec.Outcome, rec.Detail = run.outcome, run.detail
 			return nil, nil
@@ -140,7 +140,7 @@ func (s *Kindling) reviewJob(ctx context.Context, j *job, o observed, profile, c
 		for _, d := range o.headFollowUps {
 			c.FollowUpKeys = append(c.FollowUpKeys, d.Key)
 		}
-		readChecks := func(run agentRun) ([]string, error) {
+		readChecks := func(run jobReply) ([]string, error) {
 			checker.Outcome, checker.Detail = run.outcome, run.detail
 			if run.outcome != "" {
 				return nil, nil
@@ -328,84 +328,6 @@ func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []fi
 	return problems, nil
 }
 
-// scoutJob stores a finished report with its attempt before publishing it.
-func (s *Kindling) scoutJob(ctx context.Context, j *job, o observed, act action) error {
-	n, head := o.issue.Number, o.pr.Head.SHA
-	rec := Attempt{Role: config.RoleScout, Profile: s.scoutProfile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: act.scout.trigger}
-	work, env, diff, err := s.readOnlyCheckout(ctx, j, head)
-	if err != nil {
-		return err
-	}
-	rec.EnvID = env.ID
-	files := map[string]string{"diff.patch": diff}
-	if o.scout != nil {
-		// The scouted head must still be an ancestor: after a rebase the
-		// changes since it would mix in the default branch's work.
-		descends, err := s.ws.Ancestor(ctx, work, o.scout.Head, "HEAD")
-		if err != nil {
-			return err
-		}
-		if descends {
-			changes, err := s.ws.ChangesSince(ctx, work, o.scout.Head)
-			if err != nil {
-				return err
-			}
-			files["changes.patch"] = changes
-		}
-	}
-	marks, err := s.ws.Marked(ctx, head, s.config().Architecture.Marker)
-	if err != nil {
-		return err
-	}
-	_, haveChanges := files["changes.patch"]
-	brief, err := s.scoutBrief(ctx, o, *act.scout, marks, haveChanges)
-	if err != nil {
-		return err
-	}
-	added, err := s.ws.ChangeAdded(ctx, work, s.defaultRef())
-	if err != nil {
-		return err
-	}
-	docs, err := s.ws.Matching(ctx, work, s.config().Architecture.Docs)
-	if err != nil {
-		return err
-	}
-
-	var result scoutResult
-	read := func(run agentRun) ([]string, error) {
-		result = scoutResult{}
-		if !readArchitectureResult(&rec, run, &result) {
-			return nil, nil
-		}
-		counts := headLines{ws: s.ws, ctx: ctx, rev: head, counts: map[string]int{}}
-		for _, c := range result.Candidates {
-			counts.read(c.Added.Path)
-			for _, site := range c.Sites {
-				counts.read(site.At.Path)
-				for _, at := range site.Callers {
-					counts.read(at.Path)
-				}
-			}
-			for _, at := range c.Designs {
-				counts.read(at.Path)
-			}
-		}
-		rec.Outcome = outcomeDone
-		kept, problems := validateCandidates(counts.counts, added, docs, result.Candidates)
-		result.Candidates = kept
-		return problems, counts.err
-	}
-	if err := s.runWithRepair(ctx, j, &rec, env, work, brief, files, read); err != nil {
-		return s.recordRepairError(ctx, j, rec, err)
-	}
-	if rec.Outcome != outcomeDone {
-		return s.appendAttempt(ctx, j, n, rec)
-	}
-	rec.Candidates = len(result.Candidates)
-	report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
-	return s.recordScout(ctx, j, o.pr.Number, report, rec)
-}
-
 func (s *Kindling) archReviewJob(ctx context.Context, j *job, o observed, profile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	rec := Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope(), PR: o.pr.Number}
@@ -482,7 +404,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, j *job, o observed, profil
 
 	var result archResult
 	var judgedLines []string
-	read := func(run agentRun) ([]string, error) {
+	read := func(run jobReply) ([]string, error) {
 		result = archResult{}
 		if !readArchitectureResult(&rec, run, &result) {
 			return nil, nil
@@ -550,7 +472,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, j *job, o observed, profil
 	return s.recordArchitecture(ctx, j, n, o.pr.Number, rec)
 }
 
-func readArchitectureResult(rec *Attempt, run agentRun, result any) bool {
+func readArchitectureResult(rec *Attempt, run jobReply, result any) bool {
 	rec.Outcome, rec.Detail = run.outcome, run.detail
 	if rec.Outcome != "" {
 		return false
@@ -562,9 +484,13 @@ func readArchitectureResult(rec *Attempt, run agentRun, result any) bool {
 	return true
 }
 
+type blobReader interface {
+	BlobLines(ctx context.Context, rev, path string) ([]string, bool, error)
+}
+
 // headLines memoizes reads during validation and retains the first git error.
 type headLines struct {
-	ws       *gitws.Workspace
+	ws       blobReader
 	ctx      context.Context
 	rev      string
 	counts   map[string]int

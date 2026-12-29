@@ -98,7 +98,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 				if act.kind != actScout {
 					t.Fatalf("first action = %+v", act)
 				}
-				if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
+				if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
 					t.Fatal(err)
 				}
 				o = spreadObserve(t, f)
@@ -184,7 +184,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %+v", act)
 			}
-			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
+			if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o = spreadObserve(t, f)

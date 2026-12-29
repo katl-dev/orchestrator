@@ -637,7 +637,7 @@ func (s *Kindling) judgeWindow(ctx context.Context, j *job, doc spreadDocument, 
 	rec := Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: env.ID}
 	var result windowResult
 	var drafts []draft
-	read := func(run agentRun) ([]string, error) {
+	read := func(run jobReply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.outcome, run.detail
 		if run.outcome != "" {
 			return nil, nil
