@@ -237,7 +237,7 @@ func (k actionKind) String() string {
 type action struct {
 	kind           actionKind
 	waitStage      string
-	scout          *scoutInput
+	scout          *scoutOrder
 	reason         string
 	waitOnBlockers bool
 	followClosure  bool
@@ -1173,11 +1173,6 @@ func (o observed) mergedDrafts() []draft {
 	return joinDrafts(o.followUps, reviewFollowUps(o), o.archFollowUps)
 }
 
-type scoutInput struct {
-	trigger string
-	line    string
-}
-
 func (o observed) scoutRan(head, trigger string) bool {
 	return slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
 		return a.Role == config.RoleScout && a.Outcome == outcomeDone && a.Head == head && a.Trigger == trigger
@@ -1221,7 +1216,7 @@ func architectureStep(o observed, head string) action {
 		return action{}
 	}
 	scout := func(trigger, line string) action {
-		return action{kind: actScout, reason: "scout " + shortSHA(head) + " for similar code", scout: &scoutInput{trigger: trigger, line: line}}
+		return action{kind: actScout, reason: "scout " + shortSHA(head) + " for similar code", scout: &scoutOrder{trigger: trigger, line: line}}
 	}
 	archOnHead := o.arch != nil && o.ledger.keptChange(head, o.arch.Head)
 	spreadSettledOnHead := archOnHead && len(o.arch.SpreadCandidates) > 0 && o.arch.Outcome != outcomeMore
@@ -1250,13 +1245,6 @@ func (o observed) structureFinding() bool {
 	return o.review != nil && slices.ContainsFunc(o.review.Findings, func(f Finding) bool {
 		return f.Verified != nil && f.Verified.Question == reviewpolicy.QuestionStructure
 	})
-}
-
-func (s *Kindling) scoutProfile(o observed) string {
-	misses := o.ledger.sincePlan(o.planScope(), func(a Attempt) bool {
-		return a.Role == config.RoleArchitecture && a.Outcome == outcomeMore && a.class().active(kindJudge)
-	})
-	return escalate(o.ledger, config.RoleScout, s.config().Roles[config.RoleScout].Profiles, misses)
 }
 
 // replaceNote tells o's author how its result relates to the drafts in force.

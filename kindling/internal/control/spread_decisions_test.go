@@ -94,7 +94,7 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 		t.Fatalf("action = %+v, want scout", act)
 	} else {
 		h.results = append(h.results, mustJSON(scoutResult{Searched: []string{"role"}}))
-		if err := f.s.scoutJob(t.Context(), jobOf(o), o, act); err != nil {
+		if err := f.s.perform(f.s.scout.with(*act.scout), o)(t.Context(), jobOf(o)); err != nil {
 			t.Fatal(err)
 		}
 	}

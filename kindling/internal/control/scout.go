@@ -1,0 +1,174 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
+)
+
+// scoutJob searches a pull request's head for existing code like what the
+// change adds.
+type scoutJob struct {
+	cfg  func() *config.Config
+	base func() string
+	git  scoutGit
+	text interface {
+		issueText(ctx context.Context, o observed) (string, error)
+	}
+}
+
+// scoutGit is the Git that the scout reads.
+type scoutGit interface {
+	blobReader
+	Ancestor(ctx context.Context, dir, a, b string) (bool, error)
+	ChangeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error)
+	ChangesSince(ctx context.Context, dir, prev string) (string, error)
+	Diff(ctx context.Context, dir, base string) (string, error)
+	Marked(ctx context.Context, rev, marker string) ([]gitws.Mark, error)
+	Matching(ctx context.Context, dir string, patterns []string) (map[string]bool, error)
+}
+
+// scoutOrder is what the loop decided when it chose the scout.
+type scoutOrder struct {
+	trigger string // why this head is scouted
+	line    string // what the architectural review found missing from the last report
+}
+
+func (j *scoutJob) with(o scoutOrder) modelJob { return scoutWork{j, o} }
+
+type scoutWork struct {
+	*scoutJob
+	scoutOrder
+}
+
+func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	head := o.pr.Head.SHA
+	rec := Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: j.trigger}
+	work, err := c.open(ctx, head)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := j.git.Diff(ctx, work.dir, j.base())
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{"diff.patch": diff}
+	if o.scout != nil {
+		// The scouted head must still be an ancestor: after a rebase the
+		// changes since it would mix in the default branch's work.
+		descends, err := j.git.Ancestor(ctx, work.dir, o.scout.Head, "HEAD")
+		if err != nil {
+			return nil, err
+		}
+		if descends {
+			changes, err := j.git.ChangesSince(ctx, work.dir, o.scout.Head)
+			if err != nil {
+				return nil, err
+			}
+			files["changes.patch"] = changes
+		}
+	}
+	marks, err := j.git.Marked(ctx, head, j.cfg().Architecture.Marker)
+	if err != nil {
+		return nil, err
+	}
+	_, haveChanges := files["changes.patch"]
+	brief, err := j.brief(ctx, o, marks, haveChanges)
+	if err != nil {
+		return nil, err
+	}
+	added, err := j.git.ChangeAdded(ctx, work.dir, j.base())
+	if err != nil {
+		return nil, err
+	}
+	docs, err := j.git.Matching(ctx, work.dir, j.cfg().Architecture.Docs)
+	if err != nil {
+		return nil, err
+	}
+
+	var result scoutResult
+	read := func(reply jobReply) ([]string, error) {
+		result = scoutResult{}
+		if !readArchitectureResult(&rec, reply, &result) {
+			return nil, nil
+		}
+		counts := headLines{ws: j.git, ctx: ctx, rev: head, counts: map[string]int{}}
+		for _, c := range result.Candidates {
+			counts.read(c.Added.Path)
+			for _, site := range c.Sites {
+				counts.read(site.At.Path)
+				for _, at := range site.Callers {
+					counts.read(at.Path)
+				}
+			}
+			for _, at := range c.Designs {
+				counts.read(at.Path)
+			}
+		}
+		rec.Outcome = outcomeDone
+		kept, problems := validateCandidates(counts.counts, added, docs, result.Candidates)
+		result.Candidates = kept
+		return problems, counts.err
+	}
+	err = c.withSlot(ctx, func(slot jobSlot) error {
+		return askChecked(ctx, slot, work, &rec, jobTurn{text: brief, files: files}, read)
+	})
+	if err != nil {
+		return failedRepair(ctx, rec, err)
+	}
+	if rec.Outcome != outcomeDone {
+		return completed{rec}, nil
+	}
+
+	rec.Candidates = len(result.Candidates)
+	report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
+	return scouted{pr: o.pr.Number, report: report, rec: rec}, nil
+}
+
+// scouted stores a finished report with the attempt that produced it.
+type scouted struct {
+	pr     int
+	report scoutReport
+	rec    Attempt
+}
+
+func (r scouted) apply(n int, d *issueDocument) {
+	d.completeAttempt(n, r.rec)
+	d.editPR(r.pr, func(p *pullRequestRecords) {
+		addRecord(&p.Scouts, r.report, r.pr, keyMarker(kindScout, timeKey(r.report.Started)), renderScoutReport(r.report))
+	})
+}
+
+func (j scoutWork) brief(ctx context.Context, o observed, marks []gitws.Mark, haveChanges bool) (string, error) {
+	text, err := j.text.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, "\n# Task\n\nScout pull request #%d for existing code that does what its change adds. /work is the read-only head. /launch/diff.patch shows what the change adds against the merge base.\n", o.pr.Number)
+	if haveChanges {
+		b.WriteString("The changes since the last scout report are in /launch/changes.patch.\n")
+	}
+	if j.line != "" {
+		fmt.Fprintf(&b, "\nSearch for what this finding identified as missing from the report.\n\n%s\n", j.line)
+	}
+	if len(marks) > 0 {
+		b.WriteString("\n## Recorded duplications\n\n")
+		for _, m := range marks {
+			fmt.Fprintf(&b, "%s:%d: %s\n", m.Path, m.Line, m.Text)
+		}
+	}
+	return b.String(), nil
+}
+
+func (j *scoutJob) profile(o observed) string {
+	misses := o.ledger.sincePlan(o.planScope(), func(a Attempt) bool {
+		return a.Role == config.RoleArchitecture && a.Outcome == outcomeMore && a.class().active(kindJudge)
+	})
+	return escalate(o.ledger, config.RoleScout, j.cfg().Roles[config.RoleScout].Profiles, misses)
+}

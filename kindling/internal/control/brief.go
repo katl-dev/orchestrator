@@ -764,29 +764,6 @@ func (s *Kindling) writeOpenBlockerChains(b *strings.Builder, drafts []draft) {
 	}
 }
 
-func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput, marks []gitws.Mark, haveChanges bool) (string, error) {
-	text, err := s.issueText(ctx, o)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(text)
-	fmt.Fprintf(&b, "\n# Task\n\nScout pull request #%d for existing code that does what its change adds. /work is the read-only head. /launch/diff.patch shows what the change adds against the merge base.\n", o.pr.Number)
-	if haveChanges {
-		b.WriteString("The changes since the last scout report are in /launch/changes.patch.\n")
-	}
-	if input.line != "" {
-		fmt.Fprintf(&b, "\nSearch for what this finding identified as missing from the report.\n\n%s\n", input.line)
-	}
-	if len(marks) > 0 {
-		b.WriteString("\n## Recorded duplications\n\n")
-		for _, m := range marks {
-			fmt.Fprintf(&b, "%s:%d: %s\n", m.Path, m.Line, m.Text)
-		}
-	}
-	return b.String(), nil
-}
-
 func (s *Kindling) archBrief(ctx context.Context, o observed, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []Instance) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {

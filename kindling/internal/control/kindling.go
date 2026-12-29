@@ -33,6 +33,9 @@ type Kindling struct {
 	// reconcile chose. They are fields so that tests can observe that choice.
 	review    func(ctx context.Context, j *job, o observed, profile, checkerProfile string) error
 	recheck   func(ctx context.Context, j *job, o observed, profile string) error
+	scout     *scoutJob
+	risk      *riskJob
+	diagnose  *diagnoseJob
 	cfg       *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh        *github.Client
 	store     *issueStore
@@ -208,6 +211,9 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.buildUpdate = s.build
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
+	s.scout = &scoutJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
+	s.risk = &riskJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
+	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.family, facts: s}
 	s.warnConfig(cfg)
 	s.built, s.builtTree = readBuildIdentity()
 	if s.built == "" && s.builtTree == "" {

@@ -89,46 +89,6 @@ type riskVerdict struct {
 	Reason   string `json:"reason"`
 }
 
-// judgeRiskJob asks a cheap model which reviewer the head's change needs. The
-// ledger entry is the only record of the verdict, so a repeat after a crash
-// costs at most one more judgment.
-func (s *Kindling) judgeRiskJob(ctx context.Context, j *job, o observed) error {
-	n, head := o.issue.Number, o.pr.Head.SHA
-	profile := escalate(o.ledger, config.RoleRiskJudge, s.config().Roles[config.RoleRiskJudge].Profiles, 0)
-	rec := Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
-	work, env, diff, err := s.readOnlyCheckout(ctx, j, head)
-	if err != nil {
-		return err
-	}
-	rec.EnvID = env.ID
-	text, err := s.issueText(ctx, o)
-	if err != nil {
-		return err
-	}
-	brief := text + fmt.Sprintf("\n# Task\n\nJudge the change pull request #%d makes for this issue. It is in /launch/diff.patch, and /work holds its head, read-only.\n", o.pr.Number)
-	run, err := s.runAgent(ctx, j, &rec, env, work, agentTurn{text: brief}, nil, map[string]string{"diff.patch": diff})
-	if err != nil {
-		return err
-	}
-
-	rec.Outcome, rec.Detail = run.outcome, run.detail
-	if run.outcome == "" {
-		var result riskVerdict
-		err := json.Unmarshal(run.result, &result)
-		switch {
-		case err != nil:
-			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		case result.Verdict == outcomeOrdinary:
-			rec.Outcome, rec.Detail = outcomeOrdinary, result.Reason
-		case result.Verdict == outcomeRisky:
-			rec.Outcome, rec.Detail = outcomeRisky, fmt.Sprintf("%s in %s: %s", result.Category, result.Path, result.Reason)
-		default:
-			rec.Outcome, rec.Detail = outcomeFailed, fmt.Sprintf("unknown verdict %q", result.Verdict)
-		}
-	}
-	return s.appendAttempt(ctx, j, n, rec)
-}
-
 func (s *Kindling) writeRisk(b *strings.Builder, o observed) {
 	if !o.risk.risky() {
 		return
@@ -178,4 +138,63 @@ func splitLowRisk(raw json.RawMessage) (rest json.RawMessage, reason string, pro
 	var reasonText *string
 	rest, problems = splitProperty(raw, lowRiskField, &reasonText)
 	return rest, strings.TrimSpace(deref(reasonText)), problems
+}
+
+// riskJob asks a cheap model which reviewer the head's change needs. The
+// ledger entry is the only record of the verdict, so a repeat after a crash
+// costs at most one more judgment.
+type riskJob struct {
+	cfg  func() *config.Config
+	base func() string
+	git  interface {
+		Diff(ctx context.Context, dir, base string) (string, error)
+	}
+	text interface {
+		issueText(ctx context.Context, o observed) (string, error)
+	}
+}
+
+func (j *riskJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	head := o.pr.Head.SHA
+	profile := escalate(o.ledger, config.RoleRiskJudge, j.cfg().Roles[config.RoleRiskJudge].Profiles, 0)
+	rec := Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
+	work, err := c.open(ctx, head)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := j.git.Diff(ctx, work.dir, j.base())
+	if err != nil {
+		return nil, err
+	}
+	text, err := j.text.issueText(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	brief := text + fmt.Sprintf("\n# Task\n\nJudge the change pull request #%d makes for this issue. It is in /launch/diff.patch, and /work holds its head, read-only.\n", o.pr.Number)
+
+	var reply jobReply
+	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
+		reply, err = slot.ask(ctx, work, &rec, jobTurn{text: brief, files: map[string]string{"diff.patch": diff}})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	rec.Outcome, rec.Detail = reply.outcome, reply.detail
+	if reply.outcome == "" {
+		var result riskVerdict
+		err := json.Unmarshal(reply.result, &result)
+		switch {
+		case err != nil:
+			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		case result.Verdict == outcomeOrdinary:
+			rec.Outcome, rec.Detail = outcomeOrdinary, result.Reason
+		case result.Verdict == outcomeRisky:
+			rec.Outcome, rec.Detail = outcomeRisky, fmt.Sprintf("%s in %s: %s", result.Category, result.Path, result.Reason)
+		default:
+			rec.Outcome, rec.Detail = outcomeFailed, fmt.Sprintf("unknown verdict %q", result.Verdict)
+		}
+	}
+	return completed{rec}, nil
 }

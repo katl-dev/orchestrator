@@ -619,51 +619,6 @@ func (s *Kindling) runCommand(caller context.Context, j *job, name string, argv 
 	return false, fmt.Sprintf("`%s` failed (%v). Last lines of its output:\n\n```\n%s\n```", strings.Join(argv, " "), runErr, lastLines(out.String(), 40)), nil
 }
 
-// repairResult gives a refused result one correction turn and reads it again.
-func (s *Kindling) repairResult(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief, what string,
-	run agentRun, files map[string]string, problems []string, read func(agentRun) ([]string, error),
-	readOnlySchema ...json.RawMessage,
-) error {
-	if len(problems) == 0 {
-		return nil
-	}
-	refused := "result refused"
-	if what == "result" {
-		refused = "need refused"
-	}
-	fresh := rec.Role == config.RoleRequirementJudge
-	if !fresh && (run.session == "" || !s.canResume(rec.Profile)) {
-		rec.Outcome, rec.Detail = outcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
-		rec.Refused = true
-		return nil
-	}
-	fix := repairBrief(problems, what)
-	turn := agentTurn{
-		text: fix, resume: run.session,
-		freshBrief: brief + "\n\n## Result to repair\n\n" + string(run.result) + "\n\n" + fix,
-	}
-	// The resumed report includes the first run's usage. The judge gets a
-	// fresh format repair without resuming even its own session.
-	baseline := run.sessionUsage
-	if fresh {
-		turn.text, turn.resume, baseline = turn.freshBrief, "", nil
-	}
-	repair, err := s.runAgent(ctx, j, rec, env, work, turn, baseline, files, readOnlySchema...)
-	if err != nil {
-		if stopping(ctx, err) {
-			return err
-		}
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
-		return err
-	}
-	problems, err = read(repair)
-	if err == nil && len(problems) > 0 {
-		rec.Outcome, rec.Detail = outcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
-		rec.Refused = true
-	}
-	return err
-}
-
 // recordRepairError completes a failed repair launch. Other errors leave
 // settlement to the job, including when the operator stopped the attempt.
 func (s *Kindling) recordRepairError(ctx context.Context, j *job, rec Attempt, err error) error {
@@ -673,17 +628,14 @@ func (s *Kindling) recordRepairError(ctx context.Context, j *job, rec Attempt, e
 	return err
 }
 
-// runWithRepair gives a result refused by read one format repair.
-func (s *Kindling) runWithRepair(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error), readOnlySchema ...json.RawMessage) error {
-	run, err := s.runAgent(ctx, j, rec, env, work, agentTurn{text: brief}, nil, files, readOnlySchema...)
-	if err != nil {
-		return err
+// runWithRepair is askChecked for the jobs that still hold their own worktree
+// and slot.
+func (s *Kindling) runWithRepair(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(jobReply) ([]string, error), readOnlySchema ...json.RawMessage) error {
+	turn := jobTurn{text: brief, files: files}
+	if len(readOnlySchema) > 0 {
+		turn.schema = readOnlySchema[0]
 	}
-	problems, err := read(run)
-	if err != nil {
-		return err
-	}
-	return s.repairResult(ctx, j, rec, env, work, brief, "review", run, files, problems, read, readOnlySchema...)
+	return askChecked(ctx, &heldSlot{s: s, j: j}, workTree{dir: work, env: env}, rec, turn, read)
 }
 
 func (s *Kindling) canResume(profile string) bool {

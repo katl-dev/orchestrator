@@ -122,7 +122,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			name: "record scout", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
 				rec := doneRow(config.RoleScout, withHead(o.pr.Head.SHA), withStarted(time.Now()))
-				return s.recordScout(ctx, j, o.pr.Number, scoutReport{Started: rec.Started, Head: rec.Head}, rec)
+				return s.storeUpdate(ctx, j, scouted{pr: o.pr.Number, report: scoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
 		{

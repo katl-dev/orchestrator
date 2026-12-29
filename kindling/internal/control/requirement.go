@@ -275,7 +275,7 @@ func (s *Kindling) askRequirement(ctx context.Context, j *job, o observed, stop 
 		}
 		files = map[string]string{"diff.patch": patch}
 	}
-	read := func(run agentRun) ([]string, error) {
+	read := func(run jobReply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.outcome, run.detail
 		if run.outcome != "" {
 			return nil, nil

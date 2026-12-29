@@ -224,7 +224,7 @@ func TestArchitectureCountClass(t *testing.T) {
 			}
 
 			o := observed{plan: inForce, replan: &Attempt{}, ledger: Ledger{Attempts: []Attempt{scout, more}}}
-			if got := s.scoutProfile(o); got != tc.profile {
+			if got := (&scoutJob{cfg: s.config}).profile(o); got != tc.profile {
 				t.Errorf("scout profile = %q, want %q", got, tc.profile)
 			}
 		})

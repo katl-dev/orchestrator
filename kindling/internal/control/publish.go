@@ -253,18 +253,6 @@ func (d *issueDocument) dropNits(pr int, source Review, reason string) {
 	})
 }
 
-// The attempt's marker deduplicates each report in addRecord and on GitHub
-// when publish retries a comment whose address was not yet stored.
-func (s *Kindling) recordScout(ctx context.Context, j *job, pr int, report scoutReport, rec Attempt) error {
-	n := j.issue
-	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
-		d.completeAttempt(n, rec)
-		d.editPR(pr, func(p *pullRequestRecords) {
-			addRecord(&p.Scouts, report, pr, keyMarker(kindScout, timeKey(report.Started)), renderScoutReport(report))
-		})
-	})
-}
-
 // addRecord deduplicates a repeated pass by the attempt's start-time marker.
 func (s *Kindling) recordArchitecture(ctx context.Context, j *job, n, pr int, attempts ...Attempt) error {
 	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
