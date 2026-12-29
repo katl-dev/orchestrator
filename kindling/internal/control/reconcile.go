@@ -106,6 +106,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 	}
 	if v.Issue.State == "open" && doc.Ledger.raised() {
+		s.mu.Lock()
+		s.releaseImplementationLocked(n)
+		s.mu.Unlock()
 		return s.finishHold(ctx, v.Issue, v.PR)
 	}
 	if err := s.publishPending(ctx, n); err != nil {
@@ -232,13 +235,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	capWait, atLimit := atCap(o, s.config().Limits)
 	s.mu.Lock()
 	if atLimit && o.pr == nil && act == capWait {
-		if s.capped == nil {
-			s.capped = map[int]bool{}
-		}
-		s.capped[n] = true
+		s.markCappedLocked(n)
 	} else {
 		delete(s.capped, n)
 	}
+	s.settleImplementationLocked(o, act)
 	if o.needsBuild != nil {
 		s.awaitingBuild[n] = true
 	} else {
@@ -378,7 +379,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actFileDrafts:
 		return s.fileMerged(ctx, o, hold)
 	case actImplement:
-		return start("implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
+		return start(actImplement.String(), func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actScout:
 		return start("scout", func(ctx context.Context) error { return s.scoutJob(ctx, o, act) })
 	case actArchReview:
@@ -488,6 +489,17 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		s.mu.Unlock()
 		return nil
 	}
+	firstImplementation := act.kind == actImplement && o.pr == nil
+	if firstImplementation {
+		o.openPRs = s.countLaneLocked(n)
+		if wait, capped := atCap(o, s.config().Limits); capped {
+			s.markCappedLocked(n)
+			delete(s.waiting, n)
+			s.mu.Unlock()
+			s.setStatus(o, wait)
+			return nil
+		}
+	}
 	if slot {
 		// A free slot is left to the contenders that rank ahead of n. The queue
 		// hands them out next, and n is offered the slot if they leave it.
@@ -503,6 +515,9 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		}
 		delete(s.waiting, n)
 		s.holdLocked(n)
+	}
+	if firstImplementation {
+		s.setLaneLocked(n, laneEntry{owned: true})
 	}
 	head := o.branchHead
 	if o.pr != nil {

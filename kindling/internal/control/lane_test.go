@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -389,6 +390,406 @@ func TestOpenPullRequestCap(t *testing.T) {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
 	})
+}
+
+func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixture, context.Context) {
+	t.Helper()
+	f := priorityFixture(t, labelTask, labelNoPlan)
+	cfg := f.s.config()
+	cfg.Slots, cfg.Limits.OpenPRs = 4, cap
+	cfg.Models, cfg.Roles = independenceConfig()
+	cfg.Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.fakeDelivery(h)
+	f.edit(func(st *ghState) { st.TrackPR, st.CIStatus = true, "in_progress" })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(func() {
+		cancel()
+		f.s.jobs.Wait()
+	})
+	return f, ctx
+}
+
+func (f *fixture) listCapPR(n int) {
+	f.t.Helper()
+	f.add(labelled(n, labelTask))
+	head := f.repo.commit(branchName(n), map[string]string{"change.txt": "change\n"}, "change")
+	pr := openPR(head, true)
+	pr.Number, pr.Base.Ref, pr.Head.Ref = 70+n, "main", branchName(n)
+	f.edit(func(st *ghState) { st.OtherPRs = append(st.OtherPRs, *pr) })
+}
+
+func (f *fixture) requireCapWait(n, count int) {
+	f.t.Helper()
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	st := f.s.status[n]
+	if f.s.running[n] != nil || !f.s.capped[n] || f.s.waiting[n] || st.Action != actWait.String() ||
+		!strings.Contains(st.Reason, fmt.Sprintf("%d open", count)) || !strings.Contains(st.Reason, "limits.open_prs is") {
+		f.t.Fatalf("issue #%d: running %t, capped %t, waiting for slot %t, status %+v. Want a cap wait with count %d",
+			n, f.s.running[n] != nil, f.s.capped[n], f.s.waiting[n], st, count)
+	}
+}
+
+func (f *fixture) stepCapQueue(ctx context.Context) int {
+	f.t.Helper()
+	n, ok := f.s.queue.get(ctx)
+	if !ok {
+		f.t.Fatal("expected a queued issue")
+	}
+	if err := f.reconcileQueued(ctx, n); err != nil {
+		f.t.Fatalf("reconcile #%d: %v", n, err)
+	}
+	return n
+}
+
+func capMetResult() string {
+	return mustTemplated(implementerResult{Status: outcomeMet, Met: metClaim{
+		Account: "The default branch already contains the change.", Refs: []string{"a.txt"},
+	}})
+}
+
+// Reject admitting both first implementations from observations of the same
+// last place, or treating the second issue as waiting for a slot.
+func TestImplementationCapRecountsStaleObservations(t *testing.T) {
+	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
+	f, ctx := implementationCapFixture(t, 2, h)
+	f.listCapPR(11)
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.s.resync(ctx)
+	var observations []observed
+	var actions []action
+	for _, n := range []int{7, 8} {
+		o, err := f.s.observe(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.s.noteLane(&o)
+		act := derive(o, f.s.config().Limits)
+		if act.kind != actImplement {
+			t.Fatalf("issue #%d: %s (%s), want implement", n, act.kind, act.reason)
+		}
+		observations, actions = append(observations, o), append(actions, act)
+	}
+	for i, o := range observations {
+		act := actions[i]
+		if err := f.s.start(ctx, o, act, act.kind.String(), func(ctx context.Context) error {
+			return f.s.implementJob(ctx, o, act)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	f.requireCapWait(8, 2)
+}
+
+// Reject pruning a running implementation during resync, or releasing its
+// place after it ends without promptly reconsidering capped issues.
+func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
+	h := &scriptedReviewer{results: []string{capMetResult(), capMetResult()}, scripts: []string{holdChild, holdChild}}
+	f, ctx := implementationCapFixture(t, 1, h)
+	f.s.resync(ctx)
+	if n := f.stepCapQueue(ctx); n != 7 {
+		t.Fatalf("first issue = #%d, want #7", n)
+	}
+	work := f.s.ws.issueWorktree(7)
+	waitSwitchMarker(t, work, "ready")
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(9, labelTask, labelNoPlan))
+	f.s.resync(ctx)
+	for f.s.queue.len() > 0 {
+		f.stepCapQueue(ctx)
+	}
+	f.requireCapWait(8, 1)
+	f.requireCapWait(9, 1)
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+	if n := f.stepCapQueue(ctx); n != 7 {
+		t.Fatalf("finished issue = #%d, want #7", n)
+	}
+	if st := f.state(); st.PR != nil || st.Issue.State != "closed" {
+		t.Fatalf("the first issue ended with state %q and PR %v, want closure without a PR", st.Issue.State, st.PR)
+	}
+	for _, want := range []int{8, 9} {
+		if n := f.stepCapQueue(ctx); n != want {
+			t.Fatalf("after release: issue #%d, want #%d", n, want)
+		}
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(8), "ready")
+	f.requireCapWait(9, 1)
+}
+
+// Reject releasing at job end when a push landed but the PR write failed.
+func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
+	h := &scriptedReviewer{results: []string{replanDelivery}, scripts: []string{"printf finished > result.txt"}}
+	f, ctx := implementationCapFixture(t, 1, h)
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.edit(func(st *ghState) { st.FailOn = "POST pulls" })
+	f.s.resync(ctx)
+	if n, ok := f.s.queue.get(ctx); !ok || n != 7 {
+		t.Fatalf("first issue = #%d, want #7", n)
+	}
+	if err := f.s.reconcileListed(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	f.s.queue.done(7)
+	f.s.jobs.Wait()
+	if st, last := f.state(), f.document().Ledger.lastAuthor(config.RoleImplementer); st.FailOn != "" || st.PR != nil || last == nil || last.Outcome != outcomeDone || last.Head == "" {
+		t.Fatalf("want a delivered branch and failed PR creation. PR = %v, fail = %q, author = %+v", st.PR, st.FailOn, last)
+	}
+	if n := f.stepCapQueue(ctx); n != 8 {
+		t.Fatalf("after the failed job: issue #%d, want #8", n)
+	}
+	f.requireCapWait(8, 1)
+	f.s.resync(ctx)
+	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("resync did not queue the branch awaiting its PR")
+	}
+	f.must()
+	if f.state().PR == nil {
+		t.Fatal("the next pass did not open the PR")
+	}
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	f.requireCapWait(8, 1)
+}
+
+type capPRGate struct {
+	fakeGitHub
+	created chan struct{}
+	release chan struct{}
+}
+
+func (g capPRGate) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := g.fakeGitHub.RoundTrip(r)
+	if r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/pulls" && err == nil && resp.StatusCode < 300 {
+		close(g.created)
+		select {
+		case <-g.release:
+		case <-r.Context().Done():
+		}
+	}
+	return resp, err
+}
+
+// Reject counting a newly listed PR alongside its still-running job, or
+// losing or duplicating that place when the job's next pass records the PR.
+func TestImplementationCapCountsPRAndRunningJobOnce(t *testing.T) {
+	h := &scriptedReviewer{results: []string{replanDelivery, capMetResult()}, scripts: []string{"printf finished > result.txt", holdChild}}
+	f, ctx := implementationCapFixture(t, 2, h)
+	tracker := capPRGate{fakeGitHub{file: f.file, origin: f.repo.origin}, make(chan struct{}), make(chan struct{})}
+	gh, err := github.New("o/r", testApp(t), tracker, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.gh = gh
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tracker.created:
+	case <-ctx.Done():
+		t.Fatal("the implementation did not create its PR")
+	}
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(9, labelTask, labelNoPlan))
+	f.s.resync(ctx)
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(8), "ready")
+	checkThird := func() {
+		t.Helper()
+		if err := f.s.reconcile(ctx, 9); err != nil {
+			t.Fatal(err)
+		}
+		f.requireCapWait(9, 2)
+	}
+	checkThird()
+	close(tracker.release)
+	eventually(t, "first implementation finished", func() bool {
+		f.s.mu.Lock()
+		defer f.s.mu.Unlock()
+		return f.s.running[7] == nil
+	})
+	f.must()
+	checkThird()
+}
+
+// Reject keeping a closed pull request in the cap or leaving capped work
+// waiting after the close has been observed.
+func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
+	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
+	f, ctx := implementationCapFixture(t, 1, h)
+	f.listCapPR(11)
+	f.add(labelled(12))
+	f.s.resync(ctx)
+	for f.s.queue.len() > 0 {
+		f.stepCapQueue(ctx)
+	}
+	f.requireCapWait(7, 1)
+	f.edit(func(st *ghState) {
+		st.OtherPRs[0].State = "closed"
+		st.Edges = map[int][]int{11: {12}}
+	})
+	if err := f.s.reconcile(ctx, 11); err != nil {
+		t.Fatal(err)
+	}
+	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("the capped issue was not requeued after the close")
+	}
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+}
+
+// Reject recovering a place from an old delivery while its replacement plan
+// is running after triage closed the original pull request.
+func TestImplementationCapSkipsRunningReplan(t *testing.T) {
+	f, _ := setupReplanFixture(priorityFixture(t), []string{
+		triageResult(t, triageChange, prClose), planResult(t), capMetResult(),
+	}, "", holdChild, holdChild)
+	f.s.config().Slots, f.s.config().Limits.OpenPRs = 4, 1
+	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelTask}) })
+	f.seedReplan(outcomeDesign, attemptRow(""))
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	if f.state().PR.State != "closed" || branchPushed(f) {
+		t.Fatal("triage did not close the PR and delete its branch")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(func() {
+		cancel()
+		f.s.jobs.Wait()
+	})
+	if next := f.next(); next.kind != actPlan {
+		t.Fatalf("next = %s (%s), want replacement plan", next.kind, next.reason)
+	}
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.s.resync(ctx)
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	f.s.mu.Lock()
+	fresh, status := f.s.running[8], f.s.status[8]
+	f.s.mu.Unlock()
+	if fresh == nil || fresh.Kind != actImplement.String() {
+		t.Fatalf("fresh issue did not start while the planner was running: %s (%s)", status.Action, status.Reason)
+	}
+}
+
+// Reject runtime-only places for suspended work and refusing the suspended
+// implementation admission when the cap is otherwise full.
+func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
+	resumed := strings.NewReplacer("ready", "resumed", "release", "release-resumed").Replace(holdChild)
+	h := &scriptedReviewer{results: []string{capMetResult(), capMetResult()}, scripts: []string{holdChild, resumed}}
+	f, ctx := implementationCapFixture(t, 1, h)
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	work := f.s.ws.issueWorktree(7)
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+	if d := f.document(); d.Suspended == nil {
+		t.Fatal("the switch did not save the running implementation")
+	}
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.restartReplan()
+	f.s.resync(ctx)
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	f.requireCapWait(8, 1)
+	f.listCapPR(11)
+	f.s.resync(ctx)
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, work, "resumed")
+}
+
+// Reject losing persisted delivery places until their first reconcile after
+// restart, including a finished branch whose PR creation was interrupted.
+func TestImplementationCapRestoresDeliveryPlace(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "finished branch"
+		if pending {
+			name = "pending push"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
+			f.add(labelled(8, labelTask, labelNoPlan))
+			head := f.repo.commit(branchName(7), map[string]string{"change.txt": "change\n"}, "change")
+			f.seed(func(d *issueDocument) {
+				d.Ledger.Attempts = []Attempt{doneRow(config.RoleImplementer, withHead(head))}
+				if pending {
+					d.Ledger.Attempts[0].Outcome = outcomePushing
+					d.Push = &pendingPush{End: 1, Outcome: outcomeDone}
+				}
+			})
+			f.restartReplan()
+			f.s.resync(ctx)
+			if err := f.s.reconcile(ctx, 8); err != nil {
+				t.Fatal(err)
+			}
+			f.requireCapWait(8, 1)
+			f.must()
+			if pr := f.state().PR; pr == nil || pr.Head.SHA != head {
+				t.Fatalf("PR = %+v, want a PR at recovered head %s", pr, head)
+			}
+		})
+	}
+}
+
+// Reject applying the cap to p0 or exempting a running p0 from the count.
+func TestImplementationCapLetsP0StartAndCountsIt(t *testing.T) {
+	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
+	f, ctx := implementationCapFixture(t, 1, h)
+	f.listCapPR(11)
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p0") })
+	f.s.resync(ctx)
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	f.requireCapWait(8, 2)
+}
+
+// Reject reserving places for suspended implementations that are held or
+// blocked on a prerequisite when Kindling restarts.
+func TestImplementationCapSkipsHeldOrBlockedSuspension(t *testing.T) {
+	for _, name := range []string{"held", "blocked"} {
+		t.Run(name, func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
+			f, ctx := implementationCapFixture(t, 1, h)
+			f.seed(func(d *issueDocument) { d.Suspended = &suspendedJob{Kind: actImplement.String()} })
+			f.add(labelled(8, labelTask, labelNoPlan))
+			if name == "held" {
+				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded}) })
+			} else {
+				f.add(labelled(11))
+				f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {11}} })
+			}
+			f.restartReplan()
+			f.s.resync(ctx)
+			if err := f.s.reconcile(ctx, 8); err != nil {
+				t.Fatal(err)
+			}
+			waitSwitchMarker(t, f.s.ws.issueWorktree(8), "ready")
+		})
+	}
 }
 
 // Reject relying only on reconciled pull requests or on first-sync completion
