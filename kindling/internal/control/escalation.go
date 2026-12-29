@@ -195,11 +195,8 @@ func (s *Kindling) removalAfterComment(ctx context.Context, n int, removal, comm
 	return removed > posted, nil
 }
 
-// recordHold completes the ledger for a labelled issue or open PR: with the
-// statement kindling posted for it, or as a hold applied by hand. It records
-// the open PR if that carries the label, so that closing the PR does not end
-// the hold. It is the one write made while the label is set, and only if the
-// ledger lacks the hold or needs to record the PR now carrying it.
+// recordHold completes the ledger for a labelled issue or open PR and records
+// each open PR seen carrying the label so it can keep the hold after closing.
 func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 	n := o.issue.Number
 	var pr int
@@ -211,14 +208,19 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 		return err
 	}
 	if doc.Ledger.escalated() {
-		if !o.needsHoldPR() {
+		if pr == 0 {
 			return nil
 		}
 		_, err := s.store.update(n, func(d *issueDocument) bool {
-			if !d.Ledger.escalated() || d.Ledger.last().PR != o.ledger.last().PR {
+			if !d.Ledger.escalated() {
 				return false
 			}
-			d.Ledger.last().PR = pr
+			hold := d.Ledger.last()
+			// A repeat finds the PR already covered by the stored hold.
+			if slices.Contains(hold.coveredPRs(), pr) {
+				return false
+			}
+			hold.AdditionalHoldPRs = append(hold.AdditionalHoldPRs, pr)
 			return true
 		})
 		return err
@@ -234,39 +236,38 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 	return s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeEscalated, PR: pr, Statement: st, Started: time.Now()})
 }
 
-// recordedPRHeld reports whether the pull request of a recorded hold still
-// carries the label, even if it is closed or merged. Only the label's removal
-// ends the hold. Skip the read when a live label already holds the issue,
-// unless a labelled replacement may need to take over the record.
+// recordedPRHeld checks whether any covered PR still carries the label, even
+// if it is closed or merged. Skip the reads when the issue or open PR already
+// holds the issue.
 //
 // Deliberate duplication: labelHolds in controlplane/decisions/hold.go checks
 // the same coverage rule. Join the rule when both controllers can share the
 // observation in #1780.
 func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l Ledger) (bool, error) {
-	if !l.escalated() || l.last().PR == 0 {
+	if !l.escalated() || held(v.Issue, v.PR) {
 		return false, nil
 	}
-	pr, recorded := v.PR, l.last().PR
-	replacementHeld := pr != nil && pr.Number != recorded && held(github.Issue{}, pr)
-	if held(v.Issue, pr) && !replacementHeld {
-		return false, nil
-	}
-	if pr == nil || pr.Number != recorded {
-		var err error
-		pr, err = s.gh.PR(ctx, recorded)
-		if github.IsNotFound(err) {
-			// Nothing is left to remove the label from.
-			return false, nil
+	for _, n := range l.last().coveredPRs() {
+		pr := v.PR
+		if pr == nil || pr.Number != n {
+			var err error
+			pr, err = s.gh.PR(ctx, n)
+			if github.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return false, fmt.Errorf("observe held pull request #%d: %w", n, err)
+			}
 		}
-		if err != nil {
-			return false, fmt.Errorf("observe held pull request #%d: %w", recorded, err)
+		if pr.HasLabel(labelActionNeeded) {
+			return true, nil
 		}
 	}
-	return pr.HasLabel(labelActionNeeded), nil
+	return false, nil
 }
 
-// release records that neither the issue, its open PR nor the hold's recorded
-// PR carries the label.
+// release records that the label is gone from the issue, its open PR and all
+// covered PRs.
 // A repeat finds the ledger no longer ending with the hold.
 func (s *Kindling) release(ctx context.Context, o observed) error {
 	n := o.issue.Number
