@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -694,10 +695,68 @@ func (s *Kindling) writeReviewSource(ctx context.Context, b *strings.Builder, o 
 			b.WriteString("\n## Drafts in force\n\nThe designer has no drafts in force. Consider whether the design requires any.\n")
 		}
 		writeDrafts(b, drafts, "These are the designer's drafts. They are part of the design under review.")
+		s.writeOpenBlockerChains(b, drafts)
 	} else {
 		writeDrafts(b, o.headFollowUps, draftsNote)
 	}
 	return nil
+}
+
+func (s *Kindling) writeOpenBlockerChains(b *strings.Builder, drafts []draft) {
+	seen := map[int]bool{}
+	var blockers []int
+	for _, d := range drafts {
+		for _, n := range d.BlockedBy {
+			if !seen[n] {
+				seen[n] = true
+				blockers = append(blockers, n)
+			}
+		}
+	}
+	if len(blockers) == 0 {
+		return
+	}
+
+	// The published graph is immutable, so the walk and rendering need no lock.
+	s.mu.Lock()
+	g := s.waitGraph
+	s.mu.Unlock()
+
+	b.WriteString("\n## Open blocker chains\n\n")
+	if g == nil {
+		b.WriteString("No complete issue graph has been published. The review continues without chains.\n")
+		return
+	}
+	b.WriteString("These chains come from the last complete poll. Each lists work in the order it can start and ends at the named blocker. A parent waits on its open sub-issues.\n")
+	for _, n := range blockers {
+		fmt.Fprintf(b, "\n### Blocker #%d\n\n", n)
+		id, listed := g.listed[n]
+		if !listed {
+			b.WriteString("This issue was absent from the last complete poll's list of open issues. It may be closed or may have opened since that poll, so no chain is shown.\n")
+			continue
+		}
+		chain, cycles := issues.LongestChain(id, g.edges)
+		if len(cycles) > 0 {
+			b.WriteString("A dependency cycle prevents a chain from being shown.\n\n")
+			for _, cycle := range cycles {
+				fmt.Fprintf(b, "- %s\n", renderCycle(cycle, g.nodes, "waits for").Text)
+			}
+			continue
+		}
+		for i, id := range chain {
+			node := g.nodes[id]
+			repo := s.gh.RepositoryOf(node)
+			if strings.EqualFold(repo, s.gh.Repo) {
+				repo = ""
+			}
+			fmt.Fprintf(b, "%d. %s#%d", i+1, repo, node.Number)
+			if title, admitted := s.render(node.User.Login, node.Title); admitted {
+				fmt.Fprintf(b, " %s\n", title)
+			} else {
+				b.WriteString(" (its text is not passed on)\n")
+			}
+		}
+	}
 }
 
 func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput, marks []Mark, haveChanges bool) (string, error) {

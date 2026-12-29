@@ -15,7 +15,14 @@ Run no tests, builds, linters or repository checks.
    `rule` for a contradiction or missing decision.
 3. Check that the drafts cover the work the design proposes and each point it
    leaves undecided. Check their kind, dependency order and checkable
-   Done-when. Use `done_when` for a gap.
+   Done-when. Use `done_when` for a gap. For each link in the drafts, check
+   whether the waiting issue needs the blocker's whole outcome. Use
+   `done_when` when it needs only a part that can be tested and merged alone,
+   or when a draft combines work that waiting issues need with work they do
+   not. Name the waiting issue, the blocker and the part to separate. Use the
+   brief's Open blocker chains section to help find links that cover more
+   work than the waiting issue needs. Chain length alone and a missing chain
+   are insufficient grounds for a finding.
 
 For a failed criterion, use origin `change`, trigger `ordinary`, consequence
 `wrong_result`, and an empty `elsewhere` list. Cite a line in the design for

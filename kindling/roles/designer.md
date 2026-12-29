@@ -148,13 +148,36 @@ requirement costs and what relaxing it would allow.
   that change and the approach, the existing code to call or extend, and the
   plausible wrong implementation a test must reject. Leave no design decision
   to the implementer: draft a `design` issue for one that is still open.
-- Search the tracker first. Do not draft work that an open issue already
-  covers: a task that needs it names that issue in `blocked_by`.
-  An issue whose work builds on the change of another open issue that has not
-  merged (its pull request is open, or it has none yet) names that issue in
-  `blocked_by`; kindling links it as blocked by it, so it is not worked before
-  that change is on the default branch. When the work belongs to another epic,
-  name the one issue in that epic that the task needs, never the epic.
+- Search the tracker first. Draft work an open issue already covers only when
+  separating a prerequisite as described below. A task that needs the whole
+  outcome of an open issue lists it in `blocked_by` and waits for its change
+  to merge. The task's body says what it needs from each issue in
+  `blocked_by`. When the work belongs to another epic, name the one issue in
+  that epic that the task needs, never the epic.
+- Before returning drafts, consider the drafts themselves, the open issues
+  waiting on this design issue, and the open issues the drafts would block.
+  For each dependency, name the work the waiting issue needs from its blocker.
+  If it needs only a part that can be tested and merged on its own, draft that
+  part as a task and put it before the work that needs it. When several issues
+  need the same part, separate it once and put it first so they can start as
+  early as possible. Keep a link to the whole issue when the waiting issue
+  needs its complete outcome. Leave a part in place if nothing waits on it or
+  it cannot be verified on its own.
+- When a separated part comes from an existing open issue, list that issue in
+  the new draft's `blocks`. Name the open issue in the draft's body and say
+  which part it takes over so the work is built once. A task that needs the
+  part lists the new draft in `after` and omits the open issue from
+  `blocked_by`. The numbers in `after` are one-based draft positions.
+
+  For example, draft 1 takes the release limits out of the washup in #20.
+  Draft 2 needs those limits to report found work.
+
+  ```json
+  [
+    {"kind": "task", "key": "release-limits", "blocks": [20], "body": "Take over the release limits for found work from the washup in #20.\n\n**Done when:**\nThe limits are enforced when admitting found work to a release."},
+    {"kind": "task", "key": "report-found-work", "after": [1], "blocked_by": []}
+  ]
+  ```
 - Work in another epic that no issue covers and that is not yet designed: draft
   an `epic` whose `parent` is the other epic and a `design` draft whose
   `parent_draft` is that epic, with a title and the requirements the task has
@@ -169,7 +192,8 @@ requirement costs and what relaxing it would allow.
   Group larger deliverables into child epics while there is room. Link only
   explicit prerequisites.
 - Name in `blocks` each open issue that waits on this design issue and cannot
-  start until the draft is done.
+  start until the draft is done. Also name the open issue when the draft takes
+  over part of its work.
 - `key` is a short slug for the draft's content, such as `lease-renewal`, and
   stays the same when you run again. Use 0 in `parent` when using
   `parent_draft`. When both fields are 0, the draft goes under this issue's
