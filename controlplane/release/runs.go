@@ -77,7 +77,7 @@ func (rec *Record) FinalDispatch(run github.WorkflowRun, version, commit string,
 	return nil
 }
 
-func (r reconciler) stepRuns(ctx context.Context, rec *storedRelease, held bool) (time.Duration, error) {
+func (r reconciler) stepRuns(ctx context.Context, rec *storedRelease, dispatchBlocked bool) (time.Duration, error) {
 	var after time.Duration
 	var result error
 	for i, dispatch := range rec.Dispatches {
@@ -86,7 +86,7 @@ func (r reconciler) stepRuns(ctx context.Context, rec *storedRelease, held bool)
 			continue
 		case dispatch.Create.ObjectID != 0:
 			result = errors.Join(result, r.readRun(ctx, rec, i))
-		case !held:
+		case !dispatchBlocked:
 			delay, err := r.stepDispatch(ctx, rec, i)
 			after = controlplane.Sooner(after, delay)
 			result = errors.Join(result, err)
@@ -101,7 +101,8 @@ func (r reconciler) stepDispatch(ctx context.Context, rec *storedRelease, i int)
 	dispatch := rec.Dispatches[i]
 	now := r.now()
 	progress, err := dispatch.Create.Step(ctx, now, kind, key, github.Scope{
-		Repeat: dispatch.Create.RepeatedAt.IsZero(),
+		Repeat:        dispatch.Create.RepeatedAt.IsZero(),
+		KeepObserving: true,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			runs, err := r.client.AppWorkflowRuns(ctx, dispatch.Workflow, dispatch.Ref, dispatch.Create.LookupSince())
 			if err != nil {

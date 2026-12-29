@@ -75,7 +75,8 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if err != nil {
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
-	runDelay, runErr := r.stepRuns(ctx, &rec, held)
+	abandoned := issue.State == "CLOSED" && issue.StateReason == "NOT_PLANNED"
+	runDelay, runErr := r.stepRuns(ctx, &rec, held || abandoned)
 	after = controlplane.Sooner(after, runDelay)
 	if phase := phaseFor(rec.Record, held); string(phase) != rec.row.Phase {
 		if err := rec.save(ctx, r.store, phase, "release issue or plan changed"); err != nil {

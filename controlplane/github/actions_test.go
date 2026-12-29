@@ -1,9 +1,60 @@
 package github
 
 import (
+	"io"
 	"net/http"
 	"testing"
+	"time"
 )
+
+// Reject treating a missing or null run collection as an empty observation.
+func TestAppWorkflowRunsRequiresArray(t *testing.T) {
+	for _, body := range []string{`{}`, `{"workflow_runs":null}`, `{"workflow_runs":[]}`} {
+		t.Run(body, func(t *testing.T) {
+			fake := fakeGitHub(t, false, func(http.ResponseWriter, fakeQuery) {})
+			fake.accountID = 42
+			fake.rest = func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/o/r/actions/workflows/release.yml/runs" {
+					t.Errorf("unexpected run list read %s", r.URL)
+				}
+				_, _ = io.WriteString(w, body)
+			}
+			runs, err := fake.AppWorkflowRuns(t.Context(), ".github/workflows/release.yml", "main", time.Time{})
+			if wantError := body != `{"workflow_runs":[]}`; (err != nil) != wantError || len(runs) != 0 {
+				t.Fatalf("run list = %v, %v, want no runs and error = %t", runs, err, wantError)
+			}
+		})
+	}
+}
+
+// Reject returning a partial job list when a later page omits its collection.
+func TestWorkflowJobsRequiresArrayOnEveryPage(t *testing.T) {
+	const jobsPath = "/repos/o/r/actions/runs/102/jobs"
+	for _, body := range []string{`{}`, `{"jobs":null}`, `{"jobs":[]}`} {
+		t.Run(body, func(t *testing.T) {
+			fake := fakeGitHub(t, false, func(http.ResponseWriter, fakeQuery) {})
+			fake.rest = func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != jobsPath {
+					t.Errorf("unexpected jobs read %s", r.URL)
+				}
+				if r.URL.Query().Get("page") == "2" {
+					_, _ = io.WriteString(w, body)
+					return
+				}
+				w.Header().Set("Link", "<"+fake.baseURL+jobsPath+"?page=2>; rel=\"next\"")
+				_, _ = io.WriteString(w, `{"jobs":[{"name":"Build","conclusion":"failure"}]}`)
+			}
+			jobs, err := fake.WorkflowJobs(t.Context(), 102)
+			if body == `{"jobs":[]}` {
+				if err != nil || len(jobs) != 1 || jobs[0] != (WorkflowJob{Name: "Build", Conclusion: "failure"}) {
+					t.Fatalf("jobs with an empty last page = %v, %v, want the failed Build job", jobs, err)
+				}
+			} else if len(jobs) != 0 || err == nil {
+				t.Fatalf("jobs with an unusable last page = %v, %v, want only an error", jobs, err)
+			}
+		})
+	}
+}
 
 // Reject a loose version match, a draft or a non-prerelease as a candidate,
 // or using target_commitish instead of resolving the tag.

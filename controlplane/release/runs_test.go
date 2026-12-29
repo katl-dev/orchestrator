@@ -189,8 +189,8 @@ func TestReleaseDispatchRepeatsAfterEmptyWindow(t *testing.T) {
 	}
 }
 
-// Reject a third POST when neither dispatch response names a run.
-func TestReleaseDispatchStopsRepeatingAfterSecondLostResponse(t *testing.T) {
+// Reject a third POST or stopping observation while the repeated run is hidden.
+func TestReleaseDispatchRecoversAfterSecondObservationWindow(t *testing.T) {
 	f, key := seedDispatches(t, finalIntent())
 	f.api.DispatchOutcomes = []string{"missing", "missing"}
 	delay := f.pass(key)
@@ -205,8 +205,43 @@ func TestReleaseDispatchStopsRepeatingAfterSecondLostResponse(t *testing.T) {
 		f.advance(5 * time.Minute)
 		f.pass(key)
 	}
-	if posts, listed, _, _ := f.workflowCounts(); posts != 2 || listed < 10 {
-		t.Fatalf("after two lost responses: %d POSTs, %d lists, want 2 POSTs and at least 10 lists", posts, listed)
+	late := appRun(102, f.release(Working).Dispatches[0].Create.RepeatedAt)
+	late.Status, late.Conclusion = "completed", "failure"
+	f.api.Mu.Lock()
+	f.api.WorkflowRuns = []github.WorkflowRun{late}
+	f.api.WorkflowJobs[late.ID] = []github.WorkflowJob{{Name: "Publish", Conclusion: "failure"}}
+	f.api.Mu.Unlock()
+	f.advance(5 * time.Minute)
+	f.pass(key)
+	f.pass(key)
+	posts, listed, _, _ := f.workflowCounts()
+	got := f.release(Working).Dispatches[0]
+	if posts != 2 || listed <= 10 || got.Create.ObjectID != late.ID || !got.Completed || got.Conclusion != late.Conclusion {
+		t.Fatalf("late recovery after %d POSTs and %d lookups: %+v", posts, listed, got)
+	}
+}
+
+// Reject repeating an unresolved dispatch after the maintainer abandons the release.
+func TestReleaseDispatchDoesNotRepeatAfterAbandonment(t *testing.T) {
+	f, key := seedDispatches(t, finalIntent())
+	f.api.DispatchOutcomes = []string{"missing"}
+	delay := f.pass(key)
+	for range 4 {
+		f.advance(delay)
+		delay = f.pass(key)
+	}
+	f.api.Mu.Lock()
+	for i := range f.api.Issues {
+		if f.api.Issues[i].Number == runReleaseIssue {
+			f.api.Issues[i].State = "CLOSED"
+			f.api.Issues[i].StateReason = "NOT_PLANNED"
+		}
+	}
+	f.api.Mu.Unlock()
+	f.advance(delay)
+	f.pass(key)
+	if posts, _, _, _ := f.workflowCounts(); posts != 1 {
+		t.Fatalf("abandoned release made %d POSTs, want only the original POST", posts)
 	}
 }
 

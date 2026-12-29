@@ -84,6 +84,9 @@ func (g *Server) dispatch(w http.ResponseWriter, r *http.Request, workflow strin
 }
 
 func actionsPage[T any](g *Server, w http.ResponseWriter, r *http.Request, field string, rows []T) {
+	if rows == nil {
+		rows = []T{}
+	}
 	query := r.URL.Query()
 	start, _ := strconv.Atoi(query.Get("offset"))
 	end := len(rows)

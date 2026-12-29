@@ -92,12 +92,18 @@ func (c *Client) AppWorkflowRuns(ctx context.Context, workflow, ref string, sinc
 			Runs []WorkflowRun `json:"workflow_runs"`
 		}
 		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
+		if err != nil {
+			return "", err
+		}
+		if page.Runs == nil {
+			return "", errors.New("GitHub response is missing the workflow_runs array")
+		}
 		for _, run := range page.Runs {
 			if run.AppDispatch(appID, workflow, ref, since) {
 				runs = append(runs, run)
 			}
 		}
-		return link, err
+		return link, nil
 	})
 	if err != nil {
 		return nil, err
@@ -121,8 +127,14 @@ func (c *Client) WorkflowJobs(ctx context.Context, id int64) ([]WorkflowJob, err
 			Jobs []WorkflowJob `json:"jobs"`
 		}
 		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
+		if err != nil {
+			return "", err
+		}
+		if page.Jobs == nil {
+			return "", errors.New("GitHub response is missing the jobs array")
+		}
 		jobs = append(jobs, page.Jobs...)
-		return link, err
+		return link, nil
 	})
 	if err != nil {
 		return nil, err
