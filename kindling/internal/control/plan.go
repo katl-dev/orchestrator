@@ -3,9 +3,15 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
@@ -17,6 +23,10 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles, 0)
 	started := time.Now()
 	work, env, _, err := s.readOnlyCheckout(ctx, n, s.defaultRef())
+	if err != nil {
+		return err
+	}
+	base, err := s.ws.head(ctx, work)
 	if err != nil {
 		return err
 	}
@@ -71,7 +81,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if rec.Outcome != outcomeDone {
 		return s.appendAttempt(ctx, n, rec)
 	}
-	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, ExcludedOutcome: result.ExcludedOutcome}
+	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, Base: base, ExcludedOutcome: result.ExcludedOutcome}
 	if ceilingRemainder {
 		// Preserve the recorded quote for the scope check in remainderAction.
 		plan.ExcludedOutcome = o.replan.Triage.MovedOutcome
@@ -80,6 +90,143 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		d.completeAttempt(n, rec)
 		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
 	})
+}
+
+const maxPlanCommits = 20
+
+type planHistory struct {
+	commits []planCommit
+	total   int
+}
+
+type planCommit struct {
+	hash, subject string
+	paths         []string
+}
+
+func (s *Kindling) planHistory(ctx context.Context, n int, plan *Plan, head string) planHistory {
+	if plan == nil || plan.Base == "" {
+		return planHistory{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	history, err := readPlanHistory(s.ws.literalMirrorGit(ctx), plan, head, s.defaultRef())
+	if err != nil {
+		s.log.Warn("read merges since the plan", "issue", n, "base", plan.Base, "err", err)
+		return planHistory{}
+	}
+	return history
+}
+
+func readPlanHistory(git func(...string) ([]byte, error), plan *Plan, head, defaultRef string) (planHistory, error) {
+	var history planHistory
+	common, err := git("merge-base", head, defaultRef)
+	if err != nil {
+		return history, err
+	}
+	end := strings.TrimSpace(string(common))
+	if end == plan.Base {
+		return history, nil
+	}
+	names := planFileNames(plan.Text)
+	paths := make(map[string]bool)
+	for _, tree := range []string{plan.Base, end} {
+		entries, err := gitdiff.TreeEntries(git, tree)
+		if err != nil {
+			return history, err
+		}
+		for _, entry := range entries {
+			if names[entry.Path] && gitdiff.RegularFileMode(entry.Mode) {
+				paths[entry.Path] = true
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return history, nil
+	}
+	// A pathspec can also include descendants where a file became a directory.
+	// Read the first-parent diffs in the same log and count only exact matches.
+	args := []string{
+		"log", "--first-parent", "--no-show-signature", "--diff-merges=first-parent",
+		"--no-renames", "--name-only", "-z", "--format=%x00%H%x00%s", plan.Base + ".." + end, "--",
+	}
+	args = append(args, slices.Sorted(maps.Keys(paths))...)
+	out, err := git(args...)
+	if err != nil {
+		return history, err
+	}
+	return matchingPlanCommits(string(out), paths)
+}
+
+func planFileNames(text string) map[string]bool {
+	names := make(map[string]bool)
+	for _, name := range strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./+@", r)
+	}) {
+		name = strings.TrimPrefix(strings.TrimPrefix(name, "/work/"), "./")
+		names[strings.TrimRight(name, ".")] = true
+	}
+	return names
+}
+
+func matchingPlanCommits(log string, paths map[string]bool) (planHistory, error) {
+	var history planHistory
+	// Each record starts with a NUL, followed by the hash, subject and paths.
+	// Git adds a newline before the first path in the NUL-delimited diff.
+	for log != "" {
+		header, marked := strings.CutPrefix(log, "\x00")
+		hash, rest, hasHash := strings.Cut(header, "\x00")
+		subject, rest, hasSubject := strings.Cut(rest, "\x00")
+		if !marked || !hasHash || hash == "" || !hasSubject {
+			return planHistory{}, fmt.Errorf("invalid Git plan history record")
+		}
+		rest = strings.TrimPrefix(rest, "\n")
+		commit := planCommit{hash: hash, subject: subject}
+		matches := false
+		for rest != "" && rest[0] != 0 {
+			path, next, ok := strings.Cut(rest, "\x00")
+			if !ok {
+				return planHistory{}, fmt.Errorf("invalid Git plan history path")
+			}
+			if paths[path] {
+				matches = true
+				if history.total < maxPlanCommits {
+					commit.paths = append(commit.paths, path)
+				}
+			}
+			rest = next
+		}
+		if matches {
+			history.total++
+			if len(commit.paths) > 0 {
+				history.commits = append(history.commits, commit)
+			}
+		}
+		log = rest
+	}
+	return history, nil
+}
+
+func writePlanHistory(b *strings.Builder, history planHistory, author bool) {
+	if len(history.commits) == 0 {
+		return
+	}
+	b.WriteString("\n## Merges since the plan\n\n")
+	if author {
+		b.WriteString("These commits landed after the plan was written. Check the parts of the plan that touch these files against the checkout. The plan's scope, design decisions and Done-when still bind. If repository evidence disproves a planned detail, correct it within those constraints and test the required behaviour. Stop with a `design` need if the correction requires a new design decision.\n\n")
+	} else {
+		b.WriteString("The plan predates these commits, which changed files it names.\n\n")
+	}
+	for _, commit := range history.commits {
+		fmt.Fprintf(b, "- `%s` %s", shortSHA(commit.hash), neutralise(oneLine(commit.subject, 200)))
+		for _, path := range commit.paths {
+			fmt.Fprintf(b, " %s", field.CodeSpan(neutralise(path)))
+		}
+		b.WriteByte('\n')
+	}
+	if omitted := history.total - len(history.commits); omitted > 0 {
+		fmt.Fprintf(b, "\nOmitted %d of %d matching commits.\n", omitted, history.total)
+	}
 }
 
 // planStop records the one plan an unplanned issue gets in place of triage. The

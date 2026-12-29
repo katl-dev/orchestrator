@@ -65,13 +65,14 @@ type observed struct {
 	openPRs         int
 	p0              bool
 	ledger          Ledger
-	spend           issueSpend // includes the lower crossing for scope resolution
-	reviews         []Review   // every review of the PR, oldest first
-	review          *Review    // the latest applicable review, of whichever head
-	rereview        bool       // a diagnosed rejection needs a fresh review
-	plan            *Plan      // the plan in force, if its comment exists
-	replan          *Attempt   // the latest accepted triage decision
-	latestReview    *Review    // prior review for triage and profile selection, regardless of plan
+	spend           issueSpend  // includes the lower crossing for scope resolution
+	reviews         []Review    // every review of the PR, oldest first
+	review          *Review     // the latest applicable review, of whichever head
+	rereview        bool        // a diagnosed rejection needs a fresh review
+	plan            *Plan       // the plan in force, if its comment exists
+	planHistory     planHistory // matching merges up to the job's checkout base
+	replan          *Attempt    // the latest accepted triage decision
+	latestReview    *Review     // prior review for triage and profile selection, regardless of plan
 	ci              ciState
 	ciFailed        []github.Job // the failing Actions jobs, when ci is ciFailure
 	queueConfigured bool

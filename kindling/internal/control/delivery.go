@@ -48,6 +48,14 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 	if o.spike() {
 		d.brief, d.dependants, err = s.investigateBrief(ctx, o, act.fix, profile)
 	} else {
+		if o.plan != nil && o.plan.Base != "" {
+			head, err := s.ws.head(ctx, work)
+			if err != nil {
+				s.log.Warn("read checkout head for plan history", "issue", o.issue.Number, "base", o.plan.Base, "err", err)
+			} else {
+				o.planHistory = s.planHistory(ctx, o.issue.Number, o.plan, head)
+			}
+		}
 		d.brief, err = s.implementBrief(ctx, o, act.fix)
 	}
 	if err != nil {

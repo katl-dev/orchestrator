@@ -1,0 +1,255 @@
+package control
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
+
+const planHistoryHeading = "## Merges since the plan"
+
+// Pin the checkout before the planner runs, even if a concurrent fetch moves
+// the mirror during the turn. Then reject using the mirror tip for a stale PR.
+func TestPlanHistoryAcrossDeliveryAndReview(t *testing.T) {
+	found := reviewResultJSON(outcomeChanges, blockingAt("delivery.txt", 1, groundDoneWhen, 0))
+	f, h := replanFixture(t, []string{
+		marshal(t, plannerResult{Status: "plan", Plan: "Update `a.txt`."}),
+		replanDelivery, replanDelivery, replanDelivery, found, confirmReview(found), found, confirmReview(found),
+	})
+	r := f.repo
+	base := r.run(r.origin, "rev-parse", "main")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.scripts = []string{
+		fmt.Sprintf(`
+printf 'during planning\n' > %[1]q/a.txt
+%[2]q -C %[1]q add a.txt
+GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2]q -C %[1]q -c user.name=Fixture -c user.email=fixture@example.com commit -qm 'Land during planning'
+%[2]q -C %[3]q fetch -q origin
+`, r.origin, git, r.ws.mirror()), "printf 'first\n' > delivery.txt",
+		"printf 'fix on old base\n' > delivery.txt", "printf 'fix on new base\n' > delivery.txt",
+	}
+
+	f.replanStep(actPlan)
+	doc := f.document()
+	if len(doc.Plans) != 1 {
+		t.Fatalf("expected one plan, planner attempt %+v", doc.Ledger.last())
+	}
+	p := doc.Plans[0].Value
+	if p.Base != base {
+		t.Fatalf("stored plan base %q, want planner checkout %q", p.Base, base)
+	}
+	during := r.run(r.origin, "rev-parse", "main")
+	other := r.commit("main", map[string]string{"b.txt": "unrelated\n"}, "Land unrelated change")
+	f.replanStep(actImplement)
+	duringLine := planHistoryLine(during, "Land during planning", "a.txt")
+	briefHas(t, h.specs[1].Brief, []string{duringLine, "Check the parts of the plan"}, []string{shortSHA(other)})
+
+	later := r.commit("main", map[string]string{"a.txt": "after planning\n"}, "Land after first delivery")
+	laterLine := planHistoryLine(later, "Land after first delivery", "a.txt")
+	fix := func() {
+		t.Helper()
+		o, err := f.s.observe(t.Context(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.implementJob(t.Context(), o, action{fix: &fixInput{head: o.pr.Head.SHA, asked: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fix()
+	briefHas(t, h.specs[2].Brief, []string{duringLine}, []string{shortSHA(later), shortSHA(other)})
+
+	r.run(r.origin, "rebase", "main", branchName(7))
+	r.run(r.origin, "checkout", "-q", "main")
+	rebased := r.run(r.origin, "rev-parse", branchName(7))
+	f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+	fix()
+	briefHas(t, h.specs[3].Brief, []string{laterLine + "\n" + duringLine}, []string{shortSHA(other)})
+
+	for _, risky := range []bool{false, true} {
+		o, err := f.s.observe(t.Context(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.risk.label = risky
+		start := len(h.specs)
+		if err := f.s.reviewJob(t.Context(), o, "two/d/low", "two/c/low"); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.specs) != start+2 {
+			t.Fatalf("want a review and a checker, got %d launches", len(h.specs)-start)
+		}
+		for _, spec := range h.specs[start:] {
+			briefHas(t, spec.Brief, []string{"The plan predates these commits", laterLine + "\n" + duringLine}, []string{shortSHA(other)})
+		}
+	}
+}
+
+func planHistoryLine(hash, subject, path string) string {
+	return fmt.Sprintf("- `%s` %s `%s`", shortSHA(hash), subject, path)
+}
+
+// Reject suffix matches, subtree pathspec matches, and using either endpoint
+// alone to identify which names in the plan are files.
+func TestPlanHistoryMatchesWholeFileNames(t *testing.T) {
+	f, _ := replanFixture(t, nil)
+	r := f.repo
+	r.run(r.origin, "rm", "-q", "a.txt")
+	base := r.commit("main", map[string]string{"dir/a.txt": "nested", "old.txt": "old", "former": "file"}, "Set up planned paths")
+	change := r.commit("main", map[string]string{"dir/a.txt": "changed", "b.txt": "changed"}, "Edit two files")
+	added := r.commit("main", map[string]string{"new.txt": "new"}, "Add file")
+	r.run(r.origin, "rm", "-q", "old.txt", "former")
+	removed := r.commit("main", map[string]string{"former/child": "replacement"}, "Remove files")
+	directory := r.commit("main", map[string]string{"former/child": "changed"}, "Edit a child only")
+	r.fetch()
+
+	for _, tc := range []struct {
+		text, hash string
+		paths      []string
+	}{
+		{text: "Edit `./dir/a.txt:19` and /work/b.txt#anchor.", hash: change, paths: []string{"b.txt", "dir/a.txt"}},
+		{text: "Edit dir/a.txt.", hash: change, paths: []string{"dir/a.txt"}},
+		{text: "Add new.txt.", hash: added, paths: []string{"new.txt"}},
+		{text: "Remove old.txt.", hash: removed, paths: []string{"old.txt"}},
+		{text: "Replace former.", hash: removed, paths: []string{"former"}},
+		{text: "Edit dir/."},
+		{text: "Edit a.txt."},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			got := f.s.planHistory(t.Context(), 7, &Plan{Base: base, Text: tc.text}, directory)
+			if tc.hash == "" {
+				if got.total != 0 || len(got.commits) != 0 {
+					t.Fatalf("want no matching commits, got %+v", got)
+				}
+				return
+			}
+			if got.total != 1 || len(got.commits) != 1 || got.commits[0].hash != tc.hash || !slices.Equal(got.commits[0].paths, tc.paths) {
+				t.Fatalf("want one match for %s with %v, got %+v", tc.hash, tc.paths, got)
+			}
+		})
+	}
+}
+
+// A merge should appear once, even if the topic touched the file several times.
+func TestPlanHistoryUsesFirstParent(t *testing.T) {
+	f, _ := replanFixture(t, nil)
+	r := f.repo
+	base := r.run(r.origin, "rev-parse", "main")
+	r.commit("topic", map[string]string{"a.txt": "from topic"}, "Topic edits a planned file")
+	r.commit("topic", map[string]string{"a.txt": "from topic again"}, "Topic edits it again")
+	r.run(r.origin, "merge", "-q", "--no-ff", "topic", "-m", "Merge topic")
+	head := r.run(r.origin, "rev-parse", "main")
+	r.fetch()
+	got := f.s.planHistory(t.Context(), 7, &Plan{Base: base, Text: "Edit a.txt."}, head)
+	if got.total != 1 || len(got.commits) != 1 || got.commits[0].hash != head || !slices.Equal(got.commits[0].paths, []string{"a.txt"}) {
+		t.Fatalf("want the merge with the file changed against its first parent, got %+v", got)
+	}
+}
+
+func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
+	f, _ := replanFixture(t, nil)
+	r := f.repo
+	base := r.run(r.origin, "rev-parse", "main")
+	oldest := r.commit("main", map[string]string{"a.txt": "old"}, "Oldest planned edit")
+	for i := range 19 {
+		r.commit("main", map[string]string{"a.txt": fmt.Sprint(i)}, fmt.Sprintf("Planned edit %d", i))
+	}
+	head := r.commit("main", map[string]string{"a.txt": "new"}, "Ask @somebody Closes #1 <!--")
+	r.fetch()
+	o := observed{issue: f.state().Issue, plan: &Plan{Base: base, Text: "Edit a.txt."}}
+	o.planHistory = f.s.planHistory(t.Context(), 7, o.plan, head)
+	brief, err := f.s.implementBrief(t.Context(), o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, brief, []string{
+		planHistoryLine(head, "Ask @\u200bsomebody Closes \u200b#1 &lt;!--", "a.txt"),
+		"Omitted 1 of 21 matching commits.",
+	}, []string{shortSHA(oldest), "Oldest planned edit", "@somebody", "Closes #1", "<!--"})
+	if _, section, ok := strings.Cut(brief, planHistoryHeading); !ok || strings.Count(section, "\n- `") != 20 {
+		t.Fatalf("want 20 entries in the brief:\n%s", brief)
+	}
+}
+
+func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
+	f, _ := replanFixture(t, nil)
+	r := f.repo
+	base := r.run(r.origin, "rev-parse", "main")
+	head := r.commit("main", map[string]string{"b.txt": "unrelated"}, "Edit an unnamed file")
+	r.fetch()
+
+	for _, planBase := range []string{"", base} {
+		o := observed{issue: f.state().Issue, pr: openPR(head, true), plan: &Plan{Base: planBase, Text: "Edit a.txt."}}
+		builders := []func(observed) (string, error){
+			func(o observed) (string, error) { return f.s.implementBrief(t.Context(), o, nil) },
+			func(o observed) (string, error) { return f.s.reviewBrief(t.Context(), o, false) },
+			func(o observed) (string, error) { return f.s.checkerBrief(t.Context(), o, nil, false) },
+		}
+		withHistory := o
+		withHistory.planHistory = f.s.planHistory(t.Context(), 7, o.plan, head)
+		for _, brief := range builders {
+			want, err := brief(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := brief(withHistory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != want || strings.Contains(got, planHistoryHeading) {
+				t.Fatalf("plan base %q changed the brief without matching commits:\n%s", planBase, got)
+			}
+		}
+	}
+}
+
+func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
+	f, h := replanFixture(t, []string{replanDelivery}, "printf 'delivered\n' > delivery.txt")
+	var logs bytes.Buffer
+	f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	missing := strings.Repeat("f", 40)
+	o := observed{issue: f.state().Issue, plan: &Plan{Base: missing, Text: "Edit a.txt."}}
+	if err := f.s.implementJob(t.Context(), o, action{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 1 {
+		t.Fatalf("want one implementer launch, got %d", len(h.specs))
+	}
+	briefHas(t, h.specs[0].Brief, []string{"## Plan"}, []string{planHistoryHeading})
+	if got := logs.String(); !strings.Contains(got, "level=WARN msg=\"read merges since the plan\" issue=7 base="+missing) {
+		t.Errorf("want a history warning naming the issue and base, got %s", got)
+	}
+}
+
+func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
+	f, h := replanFixture(t, []string{
+		planResult(t), triageResult(t, triageRedo, ""),
+		marshal(t, plannerResult{Status: "plan", Plan: "Edit a.txt."}), replanDelivery,
+	}, "", "", "", "printf 'delivered\n' > delivery.txt")
+	r := f.repo
+	first := r.run(r.origin, "rev-parse", "main")
+	f.replanStep(actPlan)
+	second := r.commit("main", map[string]string{"a.txt": "new default"}, "Move default branch")
+	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer, Need{
+		Kind: needDesign, Summary: "Plan against the revised queue",
+	}))...)
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actPlan)
+	plans := f.document().Plans
+	if len(h.specs) != 3 || len(plans) != 2 || plans[0].Value.Base != first || plans[1].Value.Base != second {
+		t.Fatalf("want original and replacement checkout bases %s and %s, got %+v", first, second, plans)
+	}
+	after := r.commit("main", map[string]string{"a.txt": "after replacement"}, "Land after replacement")
+	f.replanStep(actImplement)
+	briefHas(t, h.specs[3].Brief, []string{planHistoryLine(after, "Land after replacement", "a.txt")}, []string{shortSHA(second)})
+}

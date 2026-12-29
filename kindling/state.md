@@ -56,7 +56,7 @@ The store belongs to one repository. A second machine with its own store would w
 | Attempts: role, profile, session, outcome, rounds, environment, tokens, rates, spend, heads written and rewritten | The issue's document | The ledger comment, a table rendered from the document |
 | Requirement judgments: author stop, bound issue and comment revisions, PR head, checkout, judge attempt, result and disposition | The issue's document | One decision comment on the issue and a link from its open PR |
 | The writer of each head kindling pushed | The issue's document | Nothing |
-| Plans | The issue's document | One comment per plan |
+| Plans, with the default-branch commit the planner read | The issue's document | One comment per plan |
 | Reviews, with findings, follow-ups and whether nits are pending, made or dropped | The issue's document | One comment per review on the pull request |
 | An author attempt's drafts or follow-ups | The issue's document, in the attempt's record | One comment per attempt whose head was pushed, for every designer attempt and for any other that returned drafts |
 | Triage decisions, holds and their statements, releases, and the replan decision kindling records itself to plan an unplanned issue once before triage | The issue's document | The statement comment and the comment saying what blocks the issue; none for the replan decision |

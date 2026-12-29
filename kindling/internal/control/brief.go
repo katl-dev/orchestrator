@@ -170,6 +170,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		writeCompletedPrerequisites(&b, o)
 		writeTriageGuidance(&b, o, o.authorRole())
 		writePlan(&b, o.plan)
+		writePlanHistory(&b, o.planHistory, true)
 		writeHandovers(&b, o.ledger, o.authorRole())
 		return b.String(), nil
 	}
@@ -186,6 +187,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		b.WriteString("\nFollow the plan below. The review holds the change to it.\n")
 	}
 	writePlan(&b, o.plan)
+	writePlanHistory(&b, o.planHistory, true)
 	if fix != nil {
 		writeAuthorDrafts(&b, o, o.replaceNote())
 	}
@@ -596,6 +598,7 @@ the default branch is in /launch/diff.patch.
 `, o.pr.Number, purpose, o.pr.Head.SHA)
 	s.writeRisk(&b, o)
 	writePlan(&b, o.plan)
+	writePlanHistory(&b, o.planHistory, false)
 	if err := s.writeReviewSource(ctx, &b, o, reviewDraftsNote); err != nil {
 		return "", err
 	}
@@ -635,6 +638,7 @@ func (s *Kindling) checkerBrief(ctx context.Context, o observed, findings []find
 	b.WriteString(text)
 	fmt.Fprintf(&b, "\n# Task\n\nVerify the findings for pull request #%d at head %s. /work is read-only and /launch/diff.patch holds the change against the default branch.\n", o.pr.Number, o.pr.Head.SHA)
 	writePlan(&b, o.plan)
+	writePlanHistory(&b, o.planHistory, false)
 	if err := s.writeReviewSource(ctx, &b, o, "These are the author's follow-ups that will be filed at merge. Cite the draft's key if a finding duplicates it."); err != nil {
 		return "", err
 	}

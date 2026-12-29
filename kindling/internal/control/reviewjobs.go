@@ -32,6 +32,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	if err != nil {
 		return err
 	}
+	o.planHistory = s.planHistory(ctx, n, o.plan, head)
 	files := map[string]string{"diff.patch": diff}
 	fileFollowUps := !o.spike() && !o.design()
 	var archDrafts []draft

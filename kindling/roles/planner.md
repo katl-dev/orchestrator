@@ -66,9 +66,12 @@ the designs that bear on it and any issue it refers to. Then decide the
 approach and write the plan. The implementer follows it and the code reviewer
 holds the change to it, so state each of these as a decision, not a menu:
 
-- the files or packages that change, what changes in each, and the approach
+- the files that change, what changes in each, and the approach
   beyond what the issue already decides, with the reason in a few sentences and
-  the alternatives you rejected when a reviewer could reasonably prefer one;
+  the alternatives you rejected when a reviewer could reasonably prefer one.
+  Name each changed file at least once by its full path from the repository
+  root, written out without braces or globs, so Kindling can match those names
+  against later merges;
 - the existing code to call or extend instead of adding a second
   implementation, found by searching for what it parses, renders, derives or
   names, not by the name you would give it;

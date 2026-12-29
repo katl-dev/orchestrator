@@ -367,6 +367,9 @@ it files them, since the designer drafts those to a plan's standard; it applies
 it to no other draft. You can add or remove it on any issue. An issue without it
 is planned, and a replan plans whatever the label.
 
+When a plan records its starting commit, Kindling gives the implementer, reviewer, risky-change reviewer and checker up to 20 matching merges between that commit and the checkout's base, with a count of any earlier matches omitted.
+The list matches whole repository-relative file paths in the plan, and a failed history read is logged while the job continues.
+
 **Dead ends and cycles.** Status lists each open blocker that kindling cannot
 work as one dead end, with all the selected issues it holds up directly or
 through worked issues. A blocker with an open pull request or a job in flight
