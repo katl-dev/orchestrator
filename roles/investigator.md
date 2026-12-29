@@ -88,6 +88,12 @@ type = "Prose"
 doc = "The issue's body. It must hold the required acceptance section line named in the brief, with observable criteria."
 
 [[group.followup]]
+name = "workflow"
+group = "workflow"
+optional = true
+doc = "The complete public route for a task that changes what an operator does or sees. Use null for other tasks and for every design or spike."
+
+[[group.followup]]
 name = "blocks"
 type = "Issue reference"
 list = 20
@@ -165,6 +171,10 @@ In `after`, give the one-based positions of earlier follow-ups that must land
 first, as strings of ASCII decimal digits. A rerun replaces the follow-ups
 whole. Keep the key for each one that still applies.
 
+Check each follow-up independently against the public commands and
+documentation. Include its full workflow if it changes operator actions,
+progress, errors or recovery.
+
 In each follow-up body, use the target's `[intake].required_section` name from
 the brief, with its exact spelling and case. Write the section once, outside
 any code fence, on a line beginning exactly `**<section name>:**`. Follow it
@@ -190,6 +200,7 @@ For example, a report on issue 23 with dependant 42 could return this result.
       "kind": "task",
       "title": "Allow empty input",
       "body": "Enable the supported parser option.\n\n**Done when:** Empty input parses successfully.",
+      "workflow": null,
       "blocks": [42],
       "after": []
     },
@@ -198,6 +209,7 @@ For example, a report on issue 23 with dependant 42 could return this result.
       "kind": "task",
       "title": "Document empty input",
       "body": "Describe the resulting behaviour.\n\n**Done when:** The documentation explains how to pass empty input.",
+      "workflow": null,
       "blocks": [42],
       "after": ["1"]
     }

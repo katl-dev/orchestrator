@@ -571,8 +571,8 @@ func TestReviewerRepairsInvalidResult(t *testing.T) {
 // A triager must start a fresh repair turn even if its harness can resume.
 func TestTriagerRepairsResultFileInFreshSession(t *testing.T) {
 	const (
-		original    = `{"action":"change","reason":"The first reading.","guidance":"Use the existing parser.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
-		body        = `{"action":"change","reason":"The requirements are clear.","guidance":"Use the existing parser.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
+		original    = `{"action":"change","reason":"The first reading.","guidance":"Use the existing parser.","blocked_by":null,"release_dependants":null,"draft":null,"parts":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
+		body        = `{"action":"change","reason":"The requirements are clear.","guidance":"Use the existing parser.","blocked_by":null,"release_dependants":null,"draft":null,"parts":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
 		name        = "replacement.md"
 		replacement = "**Done when:** The parser accepts the input.\n"
 	)

@@ -119,6 +119,8 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"diagnoser":             diagnoserProblems,
 	DecisionRole:            decisionAnswerProblems,
 	"washup":                washupProblems,
+	"designer":              designerDraftProblems,
+	"designer-closure":      designerDraftProblems,
 	"designer-split":        designerSplitProblems,
 	"investigator":          investigatorProblems,
 	ArchitectureRole:        architectureProblems,
@@ -675,7 +677,7 @@ func checkWorkflow(group document, kind, path string, checkProse bool) []Problem
 	return problems
 }
 
-func stoppedIssueProblems(doc document, _ Context) []Problem {
+func stoppedIssueProblems(doc document, c Context) []Problem {
 	var problems []Problem
 	check := func(object document, parent string, names ...string) {
 		for _, name := range names {
@@ -688,10 +690,23 @@ func stoppedIssueProblems(doc document, _ Context) []Problem {
 	draft, _ := doc["draft"].(document)
 	check(draft, "draft", "title", "body")
 	kind, _ := doc["action"].(string)
-	if kind == "split" {
-		kind = "task"
-	}
 	problems = append(problems, workflowProblems(draft["workflow"], kind, "draft.workflow")...)
+	if kind == "split" {
+		if doc["pr_disposition"] == "keep" {
+			problems = append(problems, Problem{"pr_disposition", "a split closes the source pull request"})
+		}
+		parts, _ := doc["parts"].([]any)
+		keys := make(map[string]bool, len(parts))
+		for i, item := range parts {
+			part, ok := item.(document)
+			if !ok {
+				continue
+			}
+			path := fmt.Sprintf("parts[%d]", i)
+			check(part, path, "title", "body", "outcome", "design")
+			problems = append(problems, issueDraftProblems(part, c, "task", path, keys)...)
+		}
+	}
 	statement, _ := doc["statement"].(document)
 	check(statement, "statement", "missing", "blocks", "why", "steps")
 	return problems
@@ -978,14 +993,8 @@ func (c Context) callKind(text string) (string, bool) {
 }
 
 func washupProblems(doc document, c Context) []Problem {
-	var problems []Problem
 	drafts, _ := doc["drafts"].([]any)
-	// Deliberate duplication: checkResultDrafts in kindling/internal/control/drafts.go
-	// also enforces a configured draft cap. Share the check when both paths use
-	// the same rules for counting drafts already in force against the cap.
-	if c.DraftCap > 0 && len(drafts) > c.DraftCap {
-		problems = append(problems, Problem{"drafts", fmt.Sprintf("expected at most %d drafts, got %d", c.DraftCap, len(drafts))})
-	}
+	problems := draftCapProblems(drafts, c)
 	// Deliberate duplication: TopRank in issues/priority.go also treats the
 	// first configured priority as the highest. Share the lookup when Washup and
 	// issue filing use the same priority representation.
@@ -1052,6 +1061,49 @@ func designerSplitProblems(doc document, c Context) []Problem {
 	return nil
 }
 
+func designerDraftProblems(doc document, c Context) []Problem {
+	drafts, _ := doc["drafts"].([]any)
+	problems := draftCapProblems(drafts, c)
+	keys := make(map[string]bool, len(drafts))
+	for i, item := range drafts {
+		draft, ok := item.(document)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("drafts[%d]", i)
+		kind, _ := draft["kind"].(string)
+		problems = append(problems, issueDraftProblems(draft, c, kind, path, keys)...)
+	}
+	return problems
+}
+
+func draftCapProblems(drafts []any, c Context) []Problem {
+	// Deliberate duplication: checkResultDrafts in kindling/internal/control/drafts.go
+	// also enforces a configured draft cap. Share the check when both paths use
+	// the same rules for counting drafts already in force against the cap.
+	if c.DraftCap > 0 && len(drafts) > c.DraftCap {
+		return []Problem{{"drafts", fmt.Sprintf("expected at most %d drafts, got %d", c.DraftCap, len(drafts))}}
+	}
+	return nil
+}
+
+func issueDraftProblems(draft document, c Context, kind, path string, keys map[string]bool) []Problem {
+	problems := workflowProblems(draft["workflow"], kind, path+".workflow")
+	if key, ok := draft["key"].(string); ok {
+		switch {
+		case !issues.ValidDraftKey(key):
+			problems = append(problems, Problem{path + ".key", "must use a key of lower-case words joined by hyphens"})
+		case keys[key]:
+			problems = append(problems, Problem{path + ".key", "must use a unique key"})
+		}
+		keys[key] = true
+	}
+	if body, ok := draft["body"].(string); ok {
+		problems = append(problems, draftSectionProblems(body, c.RequiredSection, path+".body")...)
+	}
+	return problems
+}
+
 func investigatorProblems(doc document, c Context) []Problem {
 	var problems []Problem
 	followups, _ := doc["followups"].([]any)
@@ -1062,15 +1114,8 @@ func investigatorProblems(doc document, c Context) []Problem {
 			continue
 		}
 		path := fmt.Sprintf("followups[%d]", i)
-		if key, ok := followup["key"].(string); ok {
-			switch {
-			case strings.TrimSpace(key) == "":
-				problems = append(problems, Problem{path + ".key", "must not be blank"})
-			case keys[key]:
-				problems = append(problems, Problem{path + ".key", "must use a unique key"})
-			}
-			keys[key] = true
-		}
+		kind, _ := followup["kind"].(string)
+		problems = append(problems, issueDraftProblems(followup, c, kind, path, keys)...)
 		after, _ := followup["after"].([]any)
 		for j, value := range after {
 			text, ok := value.(string)
@@ -1095,9 +1140,6 @@ func investigatorProblems(doc document, c Context) []Problem {
 		}
 		if followup["kind"] == "spike" && c.SpikeFiledByLoop {
 			problems = append(problems, Problem{path + ".kind", "a spike filed by the control loop may not raise another spike"})
-		}
-		if body, ok := followup["body"].(string); ok {
-			problems = append(problems, draftSectionProblems(body, c.RequiredSection, path+".body")...)
 		}
 	}
 	return problems

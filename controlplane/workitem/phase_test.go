@@ -109,8 +109,8 @@ func TestCompute(t *testing.T) {
 		{"current review before carried", Facts{PR: pr, Reviews: changes, CarriedReview: &approve[0], ChecksPassed: true}, ToFix, 15},
 		{"highest review generation", Facts{PR: pr, Reviews: append(approve, Review{Head: "a", Generation: 2, Verdict: review.Design}), ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
 		{"current plan", Facts{Plans: plan}, ToImplement, 18},
-		{"designer drafted", Facts{DesignerDrafted: true}, Ready, 18},
-		{"risk outranks designer draft", Facts{DesignerDrafted: true, risk: riskMarks{Label: true}}, ToPlan, 18},
+		{"direct task", Facts{NoPlan: true}, Ready, 18},
+		{"risk outranks direct mode", Facts{NoPlan: true, risk: riskMarks{Label: true}}, ToPlan, 18},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.facts.ReviewRounds == 0 {

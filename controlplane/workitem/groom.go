@@ -50,9 +50,9 @@ type mergedReport struct {
 type investigationResult struct {
 	Status, Answer, Report, Summary string
 	Followups                       []struct {
-		Key, Kind, Title, Body string
-		Blocks                 []int
-		After                  []string
+		keyedDraft
+		Blocks []int
+		After  []string
 	}
 }
 
@@ -107,7 +107,7 @@ func (r reconciler) mergedInvestigation(ctx context.Context, f Facts) (*mergedRe
 		}
 		// Settlement validated the required section at the time of delivery.
 		// Intake checks it under the current target configuration when filing.
-		if template.Validate(attempt.Result, resultContext(attempt.Grant, "")) != nil ||
+		if template.ValidateStoredUnder(attempt.Result, resultContext(attempt.Grant, "")) != nil ||
 			json.Unmarshal(attempt.Result, &report.result) != nil || report.result.Status != "done" ||
 			report.result.Report == "" || report.result.Summary == "" {
 			report.problem = "The merged head has no consistent stored investigation result."
@@ -200,15 +200,12 @@ func (r reconciler) groom(ctx context.Context, key controlplane.Key, row control
 	batch := filing.Batch{Source: item.Issue, Home: item.Issue, Investigation: report.attempt.ID}
 	areas := cfg.Labels.Read(slices.Sorted(maps.Keys(snapshot.Labels)), snapshot.Type).Areas
 	for _, followup := range result.Followups {
-		title, err := field.NewLine(followup.Title, field.LineCap)
+		draft, err := followup.filingDraft(followup.Key, followup.Kind)
 		if err != nil {
-			return hold("The stored follow-up title is invalid.")
+			return hold("The stored follow-up is invalid. " + field.Neutralise(err.Error()))
 		}
-		body, err := field.NewProse(followup.Body, field.ProseCap)
-		if err != nil {
-			return hold("The stored follow-up body is invalid.")
-		}
-		batch.Drafts = append(batch.Drafts, filing.Draft{Key: followup.Key, Kind: followup.Kind, Title: title, Body: body, Areas: areas})
+		draft.Areas = areas
+		batch.Drafts = append(batch.Drafts, draft)
 	}
 	if len(batch.Drafts) > 0 {
 		if r.filer == nil {

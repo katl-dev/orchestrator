@@ -83,7 +83,7 @@ func (g *groomFixture) reopen() {
 		g.t.Fatal(err)
 	}
 	cfg := strings.Replace(fixtureTarget, `spike = ["spike"]`, `spike = ["kind/question"]`, 1)
-	cfg = strings.Replace(cfg, "[labels]", "[labels]\ntask = [\"kind/task\"]", 1)
+	cfg = strings.Replace(cfg, "[labels]", "[labels]\ntask = [\"kind/task\"]\n"+journeyLabels, 1)
 	if err := store.RecordTarget([]byte(cfg), defaultHead); err != nil {
 		g.t.Fatal(err)
 	}
@@ -254,7 +254,8 @@ const secondSpikeFollowup = `{"key":"document-choice","kind":"design","title":"S
 // Refuses to release a dependant on an accepted, but unobserved write. The
 // second dependant was added after grant and must wait on both follow-ups.
 func TestGroomMergedSpikeLinksAndClosesLast(t *testing.T) {
-	g := setupGroom(t, spikeResult(spikeFollowUp, secondSpikeFollowup), 0)
+	task := strings.TrimSuffix(spikeFollowUp, "}") + `,"workflow":` + draftWorkflowJSON(t, "restart") + "}"
+	g := setupGroom(t, spikeResult(task, secondSpikeFollowup), 0)
 	g.api.HideNextLink = true
 	g.advanceOnce(g.facts())
 	if g.api.HideNextLink {
@@ -272,6 +273,14 @@ func TestGroomMergedSpikeLinksAndClosesLast(t *testing.T) {
 	}
 	if !slices.Contains(g.api.Created[0].Labels, "kind/task") || !slices.Contains(g.api.Created[0].Labels, "area/ui") {
 		t.Fatalf("follow-up labels: %v", g.api.Created[0].Labels)
+	}
+	if !slices.Contains(g.api.Created[0].Labels, "workflow") || !strings.Contains(g.api.Created[0].Body, "worker restart example") ||
+		slices.Contains(g.api.Created[1].Labels, "workflow") {
+		t.Fatalf("follow-up workflows: %+v", g.api.Created)
+	}
+	g.checkFiledWorkflow(100, "fix-it", "worker restart example")
+	for _, number := range []int{issueNumber, 12, 13, 101} {
+		g.checkFiledWorkflow(number, "", "")
 	}
 	comment := g.api.Comments[issueNumber][0].Body
 	for _, want := range []string{"answered", spikeSummary, "docs/spikes/7-question.md", "#12 waits on #100", "#13 waits on #101"} {
@@ -390,7 +399,7 @@ func TestGroomSpikeFilingHoldAndRelease(t *testing.T) {
 // A new investigation can reuse a key, but intake must compare its new text
 // even if an earlier report filed that key and hit a grooming hold.
 func TestGroomSpikeReusedDraftKey(t *testing.T) {
-	const original = `{"key":"follow-up","kind":"task","title":"Gateway request timeout","body":"**Done when:** HTTP gateway requests stop when the gateway deadline expires.","blocks":[12],"after":[]}`
+	original := `{"key":"follow-up","kind":"task","title":"Gateway request timeout","body":"**Done when:** HTTP gateway requests stop when the gateway deadline expires.","blocks":[12],"after":[],"workflow":` + draftWorkflowJSON(t, "connect") + "}"
 	const revised = `{"key":"follow-up","kind":"design","title":"Choose a database backup schedule","body":"**Done when:** The retention tiers cover hourly snapshots and weekly archives.","blocks":[12],"after":[]}`
 	for _, tc := range []struct {
 		name, draft string
@@ -434,6 +443,8 @@ func TestGroomSpikeReusedDraftKey(t *testing.T) {
 				if got := g.api.Created[1]; got.Title != "Choose a database backup schedule" || !strings.Contains(got.Body, "hourly snapshots") {
 					t.Fatalf("filed old text instead of the revised draft: %+v", got)
 				}
+				g.checkFiledWorkflow(100, "follow-up", "worker connect example")
+				g.checkFiledWorkflow(101, "", "")
 			default:
 				g.checkClosed([]string{"issue", "comment-100", "link-12-100", "link-13-100", "comment-7", "close-7"})
 			}
@@ -442,7 +453,8 @@ func TestGroomSpikeReusedDraftKey(t *testing.T) {
 }
 
 func TestGroomSpikeUncertainCreateResumesSameBatch(t *testing.T) {
-	g := setupGroom(t, spikeResult(spikeFollowUp), 0)
+	task := strings.TrimSuffix(spikeFollowUp, "}") + `,"workflow":` + draftWorkflowJSON(t, "restart") + "}"
+	g := setupGroom(t, spikeResult(task), 0)
 	g.api.IssueOutcomes = []string{"missing"}
 	g.until(g.held)
 	g.api.Issues = append(g.api.Issues, githubtest.TestIssue{PostedIssue: g.api.Created[0], AuthorID: githubtest.AppID, State: "OPEN"})
@@ -450,6 +462,7 @@ func TestGroomSpikeUncertainCreateResumesSameBatch(t *testing.T) {
 	g.reopen()
 	g.until(g.closed)
 	g.checkClosed([]string{"issue", "link-12-100", "link-13-100", "comment-7", "close-7"})
+	g.checkFiledWorkflow(100, "fix-it", "worker restart example")
 	if g.facts().StaleReport {
 		t.Fatal("filing release invalidated report")
 	}

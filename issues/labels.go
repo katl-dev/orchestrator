@@ -35,6 +35,7 @@ type LabelFacts struct {
 	Kind       string
 	Defect     bool
 	UserFacing bool
+	NoPlan     bool
 	Areas      []string
 	Excluded   bool
 }
@@ -46,6 +47,7 @@ func (l Labels) Read(labels []string, issueType string) LabelFacts {
 	facts := LabelFacts{
 		Defect:     hasAnyLabel(labels, l.Bug),
 		UserFacing: hasAnyLabel(labels, l.UserFacing),
+		NoPlan:     labelIndex(labels, NoPlanLabel) >= 0,
 		Excluded:   hasAnyLabel(labels, l.Exclude),
 	}
 	switch {

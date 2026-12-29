@@ -384,6 +384,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
+	f.NoPlan = labelFacts.NoPlan
 	f.Spike = labelFacts.Kind == "spike"
 	if f.pendingTriage() != nil {
 		err = r.readSteering(ctx, item.Issue, &f)
@@ -929,10 +930,7 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if err != nil {
 		return triageDecision{}, err
 	}
-	var result struct {
-		Action        string `json:"action"`
-		PRDisposition string `json:"pr_disposition"`
-	}
+	var result triageResult
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return triageDecision{}, err
 	}
@@ -962,10 +960,20 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if replacement, ok := files["replacement.md"]; ok && name != "" && !issues.HasSection(string(replacement), name) {
 		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "replacement.md", Message: fmt.Sprintf("replacement needs a nonempty %q section", name)}}}
 	}
-	return triageDecision{
+	decision := triageDecision{
 		Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"]),
 		Input: attempt.Triage, PR: attempt.BriefPR, Head: attempt.BriefPRHead, JourneyRequestGeneration: attempt.JourneyRequestGeneration,
-	}, nil
+	}
+	if result.Draft != nil && name != "" && !issues.HasSection(result.Draft.Body, name) {
+		return triageDecision{}, invalidStop("draft.body", fmt.Sprintf("must contain the required %q section", name))
+	}
+	for i, part := range result.Parts {
+		if name != "" && !issues.HasSection(part.Body, name) {
+			return triageDecision{}, invalidStop(fmt.Sprintf("parts[%d].body", i), fmt.Sprintf("must contain the required %q section", name))
+		}
+		decision.SplitParts = append(decision.SplitParts, part.checkedPart())
+	}
+	return decision, nil
 }
 
 func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {

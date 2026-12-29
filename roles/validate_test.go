@@ -24,10 +24,13 @@ const followUp = `{"key":"parse-empty-input","title":"Follow up","body":"The wor
 func TestValidateInvestigator(t *testing.T) {
 	template := loadRole(t, "investigator")
 	const result = `{"status":"done","answer":%q,"report":"docs/spikes/23-parser.md","summary":"The report.","commit":{"subject":"Report parser capability","body":"Record the evidence."},"followups":[%s],"need":null}`
-	const first = `{"key":"update-parser","kind":"task","title":"Update parser","body":"**Done when:** Empty input parses.","blocks":[12],"after":[]}`
-	const second = `{"key":"choose-policy","kind":"design","title":"Choose policy","body":"**Done when:** The policy is decided.","blocks":[14],"after":[]}`
-	const third = `{"key":"document-policy","kind":"task","title":"Document policy","body":"**Done when:** The policy is documented.","blocks":[12],"after":["1","2"]}`
+	const first = `{"key":"update-parser","kind":"task","title":"Update parser","body":"**Done when:** Empty input parses.","workflow":null,"blocks":[12],"after":[]}`
+	const second = `{"key":"choose-policy","kind":"design","title":"Choose policy","body":"**Done when:** The policy is decided.","workflow":null,"blocks":[14],"after":[]}`
+	const third = `{"key":"document-policy","kind":"task","title":"Document policy","body":"**Done when:** The policy is documented.","workflow":null,"blocks":[12],"after":["1","2"]}`
 	context := Context{SpikeDependants: []int{12, 14}, RequiredSection: "Done when"}
+	withWorkflow := func(draft string) string {
+		return strings.Replace(draft, `"workflow":null`, `"workflow":`+completeWorkflow, 1)
+	}
 	spike := strings.Replace(second, `"design"`, `"spike"`, 1)
 	answer := strings.Join([]string{first, second, third}, ",")
 	for _, tc := range []struct {
@@ -35,6 +38,8 @@ func TestValidateInvestigator(t *testing.T) {
 		filedByLoop                      bool
 	}{
 		{name: "answered", answer: "answered", followups: answer},
+		{name: "task workflow", followups: withWorkflow(first) + "," + second},
+		{name: "design cannot take a workflow", followups: first + "," + withWorkflow(second), problem: "followups[1].workflow"},
 		{name: "inconclusive", answer: "inconclusive", followups: second},
 		{name: "no followups", answer: "answered"},
 		{name: "six followups", followups: strings.Join([]string{
@@ -79,7 +84,7 @@ func TestValidateInvestigator(t *testing.T) {
 	})
 	t.Run("stored result uses the grant snapshot", func(t *testing.T) {
 		historical := strings.Replace(result, `,"need":null`, "", 1)
-		body := fmt.Appendf(nil, historical, "answered", first)
+		body := fmt.Appendf(nil, historical, "answered", strings.Replace(first, `,"workflow":null`, "", 1))
 		assertProblems(t, template.ValidateStoredUnder(body, context))
 		c := context
 		c.SpikeDependants = []int{14}
@@ -880,7 +885,7 @@ func TestValidateImplementer(t *testing.T) {
 func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
 	const implementer = `{"status":"done","summary":"Summary: reuse the parser.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":["First risk.","Second risk."],"decisions":[],"follow_ups":[],"need":null,"met":null,"workflow":null,"journey":null}`
 	const debugger = `{"status":"done","commit":{"subject":"Fix the input","body":"The old input fails."},"cause":"Missing value","workflow":null,"ruled_out":"The input was readable","need":null}`
-	const investigator = `{"status":"done","answer":"answered","report":"docs/spikes/7-input.md","summary":"Report the input question.","commit":{"subject":"Fix the input","body":"The question needs an answer."},"followups":[{"key":"fix-input","kind":"task","title":"Fix input","body":"Fix it.\n\n**Done when:** it works.","blocks":[12],"after":[]}],"need":null}`
+	const investigator = `{"status":"done","answer":"answered","report":"docs/spikes/7-input.md","summary":"Report the input question.","commit":{"subject":"Fix the input","body":"The question needs an answer."},"followups":[{"key":"fix-input","kind":"task","title":"Fix input","body":"Fix it.\n\n**Done when:** it works.","workflow":null,"blocks":[12],"after":[]}],"need":null}`
 	for _, tc := range []struct {
 		role, result, body string
 	}{
@@ -1110,6 +1115,19 @@ func TestValidateTriager(t *testing.T) {
 		"mode_reason": "The approach is decided.", "pr_disposition": "keep",
 		"evidence": "The default branch already handles the input.", "statement": statement,
 	}
+	spec, err := decodeDocument([]byte(completeWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := func(key string, workflow any) document {
+		p := draft("none", nil)
+		delete(p, "blocked_by")
+		p["key"], p["workflow"] = key, workflow
+		p["design"] = "docs/design/issues.md"
+		p["outcome"] = "The prerequisite check passes."
+		return p
+	}
+	fields["parts"] = []document{part("first", spec), part("second", nil)}
 	base := document{"action": nil, "reason": "The check report identifies the obstacle."}
 	for name := range fields {
 		base[name] = nil
@@ -1153,9 +1171,9 @@ func TestValidateTriager(t *testing.T) {
 		{action: "change", values: document{"guidance": fields["guidance"]}, replacement: true},
 		{action: "redo", values: document{"guidance": fields["guidance"], "pr_disposition": "keep"}, replacement: true},
 		{action: "split", values: document{
-			"draft": draft("fails_check", 13), "mode": "direct", "mode_reason": fields["mode_reason"],
+			"parts":    fields["parts"],
 			"guidance": fields["guidance"], "release_dependants": []int{14}, "pr_disposition": "close",
-		}, replacement: true},
+		}},
 		{action: "close_issue", values: document{"evidence": fields["evidence"]}},
 		{action: "maintainer", values: document{"statement": statement}},
 	} {
@@ -1195,7 +1213,7 @@ func TestValidateTriager(t *testing.T) {
 
 			required := []string{"reason"}
 			for _, name := range slices.Sorted(maps.Keys(fields)) {
-				if name == "pr_disposition" && tc.replacement {
+				if name == "pr_disposition" && (tc.replacement || tc.action == "split") {
 					continue
 				}
 				if valid[name] != nil {

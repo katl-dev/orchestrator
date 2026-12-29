@@ -82,6 +82,7 @@ type checkedFindingFacts struct {
 type triageDecision struct {
 	Generation               int64                     `json:"generation"`
 	Result                   json.RawMessage           `json:"result"`
+	SplitParts               []checkedTriagePart       `json:"split_parts,omitempty"`
 	Replacement              string                    `json:"replacement,omitempty"`
 	Input                    *controlplane.TriageInput `json:"input,omitempty"`
 	PR                       int                       `json:"pr,omitempty"`

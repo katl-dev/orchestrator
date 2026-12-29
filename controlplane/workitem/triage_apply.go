@@ -27,7 +27,9 @@ var (
 // workflow validation apply to each draft before a replacement can be staged.
 type checkedTriagePart struct {
 	issues.ReplacementPart
-	Workflow *roles.OperatorWorkflow `json:"workflow"`
+	Workflow          *roles.OperatorWorkflow `json:"workflow"`
+	FailsCheck        bool                    `json:"fails_check,omitempty"`
+	DefectPullRequest int                     `json:"defect_pull_request,omitempty"`
 }
 
 func (part checkedTriagePart) validateWorkflow() error {

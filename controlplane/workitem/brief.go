@@ -163,7 +163,7 @@ func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant
 	}
 
 	fmt.Fprintf(brief, "\n## Intake and replan options\n\nRequired section: %s\n\n", requiredSection)
-	brief.WriteString("Replan decisions on offer: `redo`, `split`")
+	brief.WriteString("Scope decisions on offer: `redo`, `split`")
 	if canChangePlan(plan) {
 		brief.WriteString(", `change`")
 	}
