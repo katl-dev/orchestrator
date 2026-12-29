@@ -889,12 +889,10 @@ type filedReviewFollowUp struct {
 
 func (s *issueStore) rememberReviewFiling(home, source int, key string, filing reviewFiling) error {
 	_, err := s.update(home, func(d *issueDocument) bool {
-		if previous, ok := d.ReviewFilings[source][key]; ok {
-			// A create intent is not proof of an issue. Intake can find an
-			// existing match on retry, and that selection stays pinned.
-			if previous.Matched != 0 || filing.Matched == 0 {
-				return false
-			}
+		// A create intent describes the create about to be sent. A match
+		// for the same origin stays pinned to the text intake selected.
+		if previous := d.ReviewFilings[source][key]; previous.Matched != 0 && previous.Origin.equal(filing.Origin) {
+			return false
 		}
 		if d.ReviewFilings == nil {
 			d.ReviewFilings = map[int]map[string]reviewFiling{}
