@@ -27,10 +27,9 @@ type approvalRecord struct {
 	Request ApprovalRequest `json:"request"`
 	// PR is the WorkItem's open pull request when the approval was raised, or 0.
 	PR int `json:"pr,omitempty"`
-	// LabelledPR is a later pull request recorded as covered because it carried
-	// the label when the one in PR no longer did, or 0. PR still locates the pointer.
-	LabelledPR int                           `json:"labelled_pr,omitempty"`
-	Posts      map[string]github.KeyedCreate `json:"posts,omitempty"`
+	// AdditionalHoldPRs records later pull requests seen open with the label.
+	AdditionalHoldPRs []int                         `json:"additional_hold_prs,omitempty"`
+	Posts             map[string]github.KeyedCreate `json:"posts,omitempty"`
 }
 
 func (d *Decisions) Approve(ctx context.Context, r ApprovalRequest) (ApprovalState, time.Duration, error) {
@@ -57,7 +56,7 @@ func (d *Decisions) Approve(ctx context.Context, r ApprovalRequest) (ApprovalSta
 	}
 	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
 		number: record.Request.Number, pr: record.PR, kind: "approval", pointerKind: approvalPointer,
-		terminal: "granted", body: d.renderApproval(record.Request, record.PR), labelledPR: &record.LabelledPR,
+		terminal: "granted", body: d.renderApproval(record.Request, record.PR), additionalHoldPRs: &record.AdditionalHoldPRs,
 	})
 	if finished {
 		return Granted, after, err

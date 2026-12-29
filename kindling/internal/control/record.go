@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -330,10 +331,7 @@ type Attempt struct {
 // coveredPRs returns the pull requests recorded for the hold, starting with PR
 // when set. PR remains the original pull request as later ones are added.
 func (a *Attempt) coveredPRs() []int {
-	if a.PR == 0 {
-		return a.AdditionalHoldPRs
-	}
-	return append([]int{a.PR}, a.AdditionalHoldPRs...)
+	return issues.CoveredHoldPRs(a.PR, a.AdditionalHoldPRs)
 }
 
 func (a *Attempt) UnmarshalJSON(data []byte) error {

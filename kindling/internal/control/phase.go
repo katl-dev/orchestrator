@@ -318,7 +318,7 @@ func (o observed) openPRHeld() bool { return held(github.Issue{}, o.pr) }
 
 // needsHoldPR reports whether the labelled open PR needs to join the recorded hold.
 func (o observed) needsHoldPR() bool {
-	return o.ledger.escalated() && o.openPRHeld() && !slices.Contains(o.ledger.last().coveredPRs(), o.pr.Number)
+	return o.ledger.escalated() && o.openPRHeld() && issues.ShouldCoverHoldPR(o.ledger.last().coveredPRs(), o.pr.Number)
 }
 
 func escalation(cause, reason string, facts ...string) action {

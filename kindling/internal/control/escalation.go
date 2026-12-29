@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -131,38 +131,20 @@ func (s *Kindling) finishHold(ctx context.Context, issue github.Issue, pr *githu
 	return s.publishPending(ctx, n)
 }
 
-// holdLabelRemoved reports whether kindling/action-needed was removed from any
-// of the issues or pull requests after the hold's statement was posted. Both
-// times are GitHub's, so the local clock does not matter, and an earlier hold's
-// removal does not count.
-//
-// Deliberate duplication: holdLabelRemoved in controlplane/decisions/hold.go
-// checks the same removal rule. Join the rule when both controllers can share
-// the observation in #1780.
+// holdLabelRemoved checks each unlabelled item for a removal during the raise.
 func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issueDocument, hold *Attempt) (bool, error) {
 	raised := hold.Statement.Raised
 	statement := doc.statementRecord(raised).Display
 	for _, n := range items {
-		events, err := s.gh.IssueEvents(ctx, n)
+		timeline, err := s.gh.IssueTimeline(ctx, n)
 		if err != nil {
 			return false, err
 		}
-		var event github.IssueEvent
-		for _, e := range slices.Backward(events) {
-			if e.Label.Name == labelActionNeeded && (e.Event == "labeled" || e.Event == "unlabeled") {
-				event = e
-				break
-			}
+		events := make([]issues.HoldTimelineEvent, len(timeline))
+		for i, event := range timeline {
+			events[i] = issues.HoldTimelineEvent{ID: event.ID, Event: event.Event, Label: event.Label.Name, CreatedAt: event.CreatedAt}
 		}
-		if event.Event != "unlabeled" {
-			continue
-		}
-		switch event.CreatedAt.Compare(statement.CreatedAt) {
-		case 1:
-			return true, nil
-		case 0:
-			// Comment IDs and label event IDs are distinct sequences. The
-			// item's timeline orders both even if their timestamps tie.
+		removed, err := issues.HoldLabelRemoved(events, labelActionNeeded, func() (time.Time, int64, error) {
 			comment := statement.ID
 			if n == hold.PR {
 				comment = 0
@@ -173,26 +155,16 @@ func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issueD
 					}
 				}
 			}
-			after, err := s.removalAfterComment(ctx, n, event.ID, comment)
-			if err != nil || after {
-				return after, err
-			}
+			return statement.CreatedAt, comment, nil
+		})
+		if err != nil {
+			return false, fmt.Errorf("check hold label removal on #%d: %w", n, err)
+		}
+		if removed {
+			return true, nil
 		}
 	}
 	return false, nil
-}
-
-func (s *Kindling) removalAfterComment(ctx context.Context, n int, removal, comment int64) (bool, error) {
-	timeline, err := s.gh.IssueTimeline(ctx, n)
-	if err != nil {
-		return false, err
-	}
-	removed := slices.IndexFunc(timeline, func(e github.IssueEvent) bool { return e.Event == "unlabeled" && e.ID == removal })
-	posted := slices.IndexFunc(timeline, func(e github.IssueEvent) bool { return e.Event == "commented" && e.ID == comment })
-	if removed < 0 || posted < 0 {
-		return false, fmt.Errorf("timeline for #%d does not yet order hold comment %d and label removal %d", n, comment, removal)
-	}
-	return removed > posted, nil
 }
 
 // recordHold completes the ledger for a labelled issue or open PR and records
@@ -217,7 +189,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 			}
 			hold := d.Ledger.last()
 			// A repeat finds the PR already covered by the stored hold.
-			if slices.Contains(hold.coveredPRs(), pr) {
+			if !issues.ShouldCoverHoldPR(hold.coveredPRs(), pr) {
 				return false
 			}
 			hold.AdditionalHoldPRs = append(hold.AdditionalHoldPRs, pr)
@@ -239,31 +211,21 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 // recordedPRHeld checks whether any covered PR still carries the label, even
 // if it is closed or merged. Skip the reads when the issue or open PR already
 // holds the issue.
-//
-// Deliberate duplication: labelHolds in controlplane/decisions/hold.go checks
-// the same coverage rule. Join the rule when both controllers can share the
-// observation in #1780.
 func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l Ledger) (bool, error) {
 	if !l.escalated() || held(v.Issue, v.PR) {
 		return false, nil
 	}
-	for _, n := range l.last().coveredPRs() {
+	return issues.CoveredHoldPRHeld(l.last().coveredPRs(), func(n int) (bool, error) {
 		pr := v.PR
 		if pr == nil || pr.Number != n {
 			var err error
 			pr, err = s.gh.PR(ctx, n)
-			if github.IsNotFound(err) {
-				continue
-			}
 			if err != nil {
-				return false, fmt.Errorf("observe held pull request #%d: %w", n, err)
+				return false, err
 			}
 		}
-		if pr.HasLabel(labelActionNeeded) {
-			return true, nil
-		}
-	}
-	return false, nil
+		return pr.HasLabel(labelActionNeeded), nil
+	}, github.IsNotFound)
 }
 
 // release records that the label is gone from the issue, its open PR and all

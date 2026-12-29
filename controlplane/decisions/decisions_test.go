@@ -1384,6 +1384,42 @@ func TestLabelGateRecordsLabelledReplacement(t *testing.T) {
 	})
 }
 
+// Reject waiting for the original label to disappear before recording a later
+// PR, replacing the original PR, or ending the search at a missing PR.
+func TestLabelGateKeepsAllCoveredPullRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		clear     int
+		remaining int
+		missing   bool
+	}{
+		{name: "later PR still labelled", clear: 70, remaining: 71},
+		{name: "original PR still labelled", clear: 71, remaining: 70},
+		{name: "original PR missing", clear: 70, remaining: 71, missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testLabelGates(t, func(g *labelGateFixture) {
+				g.raise()
+				g.gh.openPR[7] = 71
+				g.gh.addLabel(71, actionLabel)
+				g.pass(false)
+				delete(g.gh.openPR, 7)
+				g.gh.removeLabel(7)
+				g.pass(false)
+				if tc.missing {
+					g.gh.labelErrors = map[int]error{tc.clear: &ghapi.StatusError{Status: http.StatusNotFound}}
+				} else {
+					g.gh.removeLabel(tc.clear)
+				}
+				g.pass(false)
+				g.gh.removeLabel(tc.remaining)
+				g.pass(true)
+				g.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+			})
+		})
+	}
+}
+
 // Reject treating a failed observation as a missing pull request.
 func TestLabelGateMissingCoveredPullRequest(t *testing.T) {
 	g := setupLabelGate(t, "hold")
