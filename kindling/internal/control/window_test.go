@@ -42,7 +42,7 @@ func windowFixture(t *testing.T, h *scriptedReviewer) *fixture {
 }
 
 func (f *fixture) windowStep(path string, i int) string {
-	return f.repo.commit("main", map[string]string{path: fmt.Sprintf("var a = %d\n", i)}, "window change")
+	return f.repo.Commit("main", map[string]string{path: fmt.Sprintf("var a = %d\n", i)}, "window change")
 }
 
 func (f *fixture) windowDoc() spreadDocument {
@@ -117,7 +117,7 @@ func TestWindowScopeSignalsCompete(t *testing.T) {
 				for _, path := range tc.paths {
 					files[path] = path + "\n" + text
 				}
-				f.repo.commit("main", files, "extend the unit")
+				f.repo.Commit("main", files, "extend the unit")
 			}
 			f.reserveSpread()
 			doc := f.windowDoc()
@@ -153,7 +153,7 @@ func TestWindowScopeRowsSurviveWithoutAReview(t *testing.T) {
 	f.windowStep("unclassified", 1)
 	f.windowStep("unclassified", 2)
 	for _, content := range []string{"base\n", "base\naddition\n"} {
-		f.repo.commit("main", map[string]string{
+		f.repo.Commit("main", map[string]string{
 			"unit/a.go": "a\n" + content, "unit/b.go": "b\n" + content, "unit/c.go": "c\n" + content,
 		}, "grow the unit")
 	}
@@ -195,7 +195,7 @@ func TestWindowCrossingsAndRestart(t *testing.T) {
 		t.Fatalf("below threshold: %d calls, %+v", len(h.specs), f.windowDoc())
 	}
 	// Both keys cross together after the window slides.
-	f.repo.commit("main", map[string]string{"a.go": "var a = 5\n", "b.go": "var b = 5\n"}, "both crossing")
+	f.repo.Commit("main", map[string]string{"a.go": "var a = 5\n", "b.go": "var b = 5\n"}, "both crossing")
 	f.reserveSpread()
 	p := f.windowDoc().Pending
 	if p == nil || len(p.Selected) != 2 {
@@ -227,7 +227,7 @@ func TestWindowPendingAcrossSettingsUpgrade(t *testing.T) {
 	f.windowStep("unclassified", 1)
 	f.windowStep("unclassified", 2)
 	for i := range 2 {
-		f.repo.commit("main", map[string]string{"a.go": fmt.Sprintf("var a = %d\n", i), "b.go": fmt.Sprintf("var b = %d\n", i)}, "both crossing")
+		f.repo.Commit("main", map[string]string{"a.go": fmt.Sprintf("var a = %d\n", i), "b.go": fmt.Sprintf("var b = %d\n", i)}, "both crossing")
 	}
 	f.reserveSpread()
 	doc := f.windowDoc()
@@ -278,7 +278,7 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 	f.windowStep("unclassified", 1)
 	f.windowStep("unclassified", 2)
 	for i := range 2 {
-		f.repo.commit("main", map[string]string{"a.go": fmt.Sprintf("var a = %d\n", i), "b.go": fmt.Sprintf("var b = %d\n", i)}, "both crossing")
+		f.repo.Commit("main", map[string]string{"a.go": fmt.Sprintf("var a = %d\n", i), "b.go": fmt.Sprintf("var b = %d\n", i)}, "both crossing")
 	}
 	f.reserveSpread()
 	if p := f.windowDoc().Pending; p == nil || len(p.Selected) != 2 {
@@ -318,7 +318,7 @@ func TestWindowDeferredOverflowAcrossReopen(t *testing.T) {
 		for _, path := range paths {
 			files[path] = fmt.Sprintf("var a = %d\n", i)
 		}
-		f.repo.commit("main", files, "initial crossings")
+		f.repo.Commit("main", files, "initial crossings")
 	}
 	f.reserveSpread()
 	doc := f.windowDoc()
@@ -359,7 +359,7 @@ func TestWindowDeferredOverflowAcrossReopen(t *testing.T) {
 		for _, path := range []string{"0.go", "1.go", "2.go", "3.go", "4.go"} {
 			files[path] = fmt.Sprintf("var a = %d\n", i)
 		}
-		f.repo.commit("main", files, "new crossings")
+		f.repo.Commit("main", files, "new crossings")
 	}
 	f.reopenStore()
 	f.reserveSpread()
@@ -467,7 +467,7 @@ func TestWindowStartedRecovery(t *testing.T) {
 				cancel()
 				<-done
 			}()
-			waitSwitchMarker(t, f.s.ws.issueWorktree(windowJob), "ready")
+			waitSwitchMarker(t, f.s.ws.IssueWorktree(windowJob), "ready")
 			wantErr, wantOutcome, wantRaw := errSlotInterrupted, outcomeFailed, "null"
 			if tc.completed {
 				cancel()
@@ -706,15 +706,15 @@ func TestWindowShallowHistory(t *testing.T) {
 		f.windowStep("a.go", i)
 	}
 	ws := f.s.ws
-	if err := ws.sync(ctx); err != nil {
+	if err := ws.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	mirror := ws.mirror()
+	mirror := ws.Mirror()
 	// Four changes and their base are visible at depth five.
-	if _, err := ws.git(ctx, mirror, nil, "fetch", "--depth=5", "origin"); err != nil {
+	if _, err := ws.Git(ctx, mirror, nil, "fetch", "--depth=5", "origin"); err != nil {
 		t.Fatal(err)
 	}
-	shallow, err := ws.git(ctx, mirror, nil, "rev-parse", "--is-shallow-repository")
+	shallow, err := ws.Git(ctx, mirror, nil, "rev-parse", "--is-shallow-repository")
 	if err != nil || shallow != "true" {
 		t.Fatalf("shallow mirror setup = %q, %v, want true", shallow, err)
 	}
@@ -791,10 +791,10 @@ func TestWindowUndispatchedShellIsSpent(t *testing.T) {
 	for i := range 3 {
 		f.windowStep("a.go", i)
 	}
-	end := f.repo.commit("main", map[string]string{"a.go": "var a = 3\n", "broken-shell": ""}, "broken window shell")
+	end := f.repo.Commit("main", map[string]string{"a.go": "var a = 3\n", "broken-shell": ""}, "broken window shell")
 	f.reserveSpread()
-	f.repo.run(f.repo.origin, "rm", "broken-shell")
-	next := f.repo.commit("main", nil, "repair shell")
+	f.repo.Run(f.repo.Origin, "rm", "broken-shell")
+	next := f.repo.Commit("main", nil, "repair shell")
 	for i := 1; i < windowDispatchLimit; i++ {
 		err := f.s.reconcileSpreadWindow(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "window shell:") {
@@ -880,15 +880,15 @@ func TestWindowBoundaryCitations(t *testing.T) {
 	files := func(text string) map[string]string {
 		return map[string]string{"unit/a.go": "dispatch " + text + "\n", "unit/b.go": "register " + text + "\n", "zunit/z.go": "select " + text + "\n"}
 	}
-	first := f.repo.commit("main", files("first"), "add a choice")
+	first := f.repo.Commit("main", files("first"), "add a choice")
 	secondChanges := files("first")
 	for path, content := range files("second") {
 		secondChanges[path] += content
 	}
-	second := f.repo.commit("main", secondChanges, "add another choice")
+	second := f.repo.Commit("main", secondChanges, "add another choice")
 	f.windowStep("unclassified", 3)
 	end := f.windowStep("unclassified", 4)
-	if err := f.s.ws.sync(context.Background()); err != nil {
+	if err := f.s.ws.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	cfg := f.s.config()

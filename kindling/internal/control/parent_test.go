@@ -394,8 +394,8 @@ func TestInvestigatorBriefListsSubIssues(t *testing.T) {
 	f := newFiling(t, "kind/spike")
 	f.followUp(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
 	ctx := context.Background()
-	f.repo.fetch()
-	if _, err := f.s.ws.checkout(ctx, 7, "origin/main"); err != nil {
+	f.repo.Fetch()
+	if _, err := f.s.ws.Checkout(ctx, 7, "origin/main"); err != nil {
 		t.Fatal(err)
 	}
 	o, err := f.s.observe(ctx, 7)

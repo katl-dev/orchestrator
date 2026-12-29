@@ -46,7 +46,7 @@ func authorSpreadFixture(t *testing.T, minAdded int) (*fixture, *scriptedReviewe
 	files["a.go"] += "var roles = []string{\"newRole\"}\n"
 	files["b.go"] += "const dispatchNewRole = 1\n"
 	files["c.go"] += "func registerNewRole() {}\n"
-	head := f.repo.commit(decisionBranch, files, "extend unlike role lists")
+	head := f.repo.Commit(decisionBranch, files, "extend unlike role lists")
 	// The fixture's first delivery was setup for a repeated edit. The work
 	// under test starts with the checked author delivery.
 	f.record()
@@ -127,10 +127,10 @@ func squashSpreadHead(t *testing.T, f *fixture) {
 
 func squashSpreadTree(t *testing.T, f *fixture, editTree func()) string {
 	t.Helper()
-	f.repo.run(f.repo.origin, "merge", "--squash", decisionBranch)
+	f.repo.Run(f.repo.Origin, "merge", "--squash", decisionBranch)
 	editTree()
-	f.repo.run(f.repo.origin, "commit", "-m", "squash")
-	merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.Run(f.repo.Origin, "commit", "-m", "squash")
+	merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.edit(func(st *ghState) {
 		st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
 	})
@@ -152,10 +152,10 @@ func TestMixedDecisionSpreadSharesCap(t *testing.T) {
 		after[path] += fmt.Sprintf("roleList%d()\n", i)
 		sites = append(sites, roles.DecisionSite{Path: path, Line: 6})
 	}
-	f.repo.commit("main", before, "base calls")
-	f.repo.run(f.repo.origin, "checkout", "-q", "main")
-	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, "main")
-	head := f.repo.commit(decisionBranch, after, "extend five calls and role lists")
+	f.repo.Commit("main", before, "base calls")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
+	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, "main")
+	head := f.repo.Commit(decisionBranch, after, "extend five calls and role lists")
 	recordSpreadHead(f, decisionDelivery(head, after, sites...))
 	o := spreadObserve(t, f)
 	if len(o.spreadHead.Candidates) != 5 || len(o.spreadHead.Identities) != 6 ||
@@ -180,24 +180,24 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	c := o.spreadHead.Candidates[0]
 	answer := spreadIssue(c)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
-	f.repo.commit("main", map[string]string{"unrelated.txt": "advance base\n"}, "new base")
-	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
-	f.repo.run(f.repo.origin, "rebase", "main")
-	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+	f.repo.Commit("main", map[string]string{"unrelated.txt": "advance base\n"}, "new base")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
+	f.repo.Run(f.repo.Origin, "rebase", "main")
+	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	recordSpreadHead(f, rebasedRow(a, rebased))
 	if got := spreadObserve(t, f).spreadHead; len(got.Candidates) != 0 {
 		t.Fatalf("unchanged rebase demanded another judgment: %+v", got)
 	}
-	f.repo.run(f.repo.origin, "mv", "a.go", "renamed.go")
-	f.repo.run(f.repo.origin, "commit", "-m", "rename cited file")
-	b := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")
+	f.repo.Run(f.repo.Origin, "commit", "-m", "rename cited file")
+	b := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(rebased, b))
 	if got := spreadObserve(t, f).spreadHead; len(got.Candidates) != 0 || len(got.Discarded) != 0 {
 		t.Fatalf("rename lost the decision or its judgment: %+v", got)
 	}
 	files["renamed.go"] = strings.Replace(files["a.go"], "package fixture\n\nvar a = resolveOld()", "package moved\n\nvar other = fixtureResolver()", 1)
-	head := f.repo.commit(decisionBranch, map[string]string{"renamed.go": files["renamed.go"]}, "edit renamed file")
+	head := f.repo.Commit(decisionBranch, map[string]string{"renamed.go": files["renamed.go"]}, "edit renamed file")
 	sites := threeDecisionFiles()
 	sites[0].Path = "renamed.go"
 	recordSpreadHead(f, decisionDelivery(head, files, sites...))
@@ -205,7 +205,7 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID == c.ID {
 		t.Fatalf("delivery after rename did not carry judgment: %+v", got)
 	}
-	git := f.s.ws.literalMirrorGit(t.Context())
+	git := f.s.ws.LiteralMirrorGit(t.Context())
 	translation, err := spread.ReadTreeTranslation(git, a, head, f.s.config().Architecture.Classify)
 	if err != nil || len(spread.MatchHead(o.spreadHead, got, translation)) != 0 {
 		t.Fatalf("fixture must defeat endpoint matching: %v", err)
@@ -231,7 +231,7 @@ func TestDecisionSpreadRechecksSquash(t *testing.T) {
 			f, h, _, files := authorSpreadFixture(t, 100)
 			if filesBefore == 4 {
 				files["d.go"] += "func listNewRole() {}\n"
-				head := f.repo.commit(decisionBranch, files, "add a fourth decision site")
+				head := f.repo.Commit(decisionBranch, files, "add a fourth decision site")
 				sites := append(threeDecisionFiles(), roles.DecisionSite{Path: "d.go", Line: 4})
 				recordSpreadHead(f, decisionDelivery(head, files, sites...))
 			}
@@ -241,9 +241,9 @@ func TestDecisionSpreadRechecksSquash(t *testing.T) {
 			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
 			merge := squashSpreadTree(t, f, func() {
 				if filesBefore == 4 {
-					f.repo.run(f.repo.origin, "rm", "-f", "a.go")
+					f.repo.Run(f.repo.Origin, "rm", "-f", "a.go")
 				} else {
-					f.repo.run(f.repo.origin, "restore", "--source=HEAD", "--staged", "--worktree", "a.go")
+					f.repo.Run(f.repo.Origin, "restore", "--source=HEAD", "--staged", "--worktree", "a.go")
 				}
 			})
 			// The merge's parent must work even when the original base ref is gone.
@@ -357,7 +357,7 @@ func TestDecisionSpreadOversizedSquashEvidence(t *testing.T) {
 	answer.NextEdit += strings.Repeat("x", field.ProseCap-len(d.Body)-100)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
 	merge := squashSpreadTree(t, f, func() {
-		f.repo.run(f.repo.origin, "mv", "a.go", strings.Repeat("a", 200)+".go")
+		f.repo.Run(f.repo.Origin, "mv", "a.go", strings.Repeat("a", 200)+".go")
 	})
 	f.must()
 	doc := f.document()
@@ -418,12 +418,12 @@ func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 	a := spreadIssue(c)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{a})
 
-	pushed := f.repo.commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
-	f.repo.commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
-	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
-	f.repo.run(f.repo.origin, "rebase", "main")
-	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	pushed := f.repo.Commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
+	f.repo.Commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
+	f.repo.Run(f.repo.Origin, "rebase", "main")
+	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(pushed, rebased))
 	got := spreadObserve(t, f).spreadHead
 	if len(got.Identities) != 1 || got.Identities[0].ID != c.ID {
@@ -454,11 +454,11 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	o := spreadObserve(t, f)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(o.spreadHead.Candidates[0], "leave")})
 
-	f.repo.commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
-	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
-	f.repo.run(f.repo.origin, "rebase", "main")
-	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	f.repo.Commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
+	f.repo.Run(f.repo.Origin, "rebase", "main")
+	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 
 	missing := strings.Repeat("f", len(judged))
 	attempts := f.ledger()
@@ -472,14 +472,14 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	}
 	f.record(append(attempts, rebasedRow(missing, rebased))...)
 	f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
-	if err := f.s.ws.sync(ctx); err != nil {
+	if err := f.s.ws.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if f.s.ws.hasCommit(ctx, missing) || !f.s.ws.hasCommit(ctx, rebased) {
+	if f.s.ws.HasCommit(ctx, missing) || !f.s.ws.HasCommit(ctx, rebased) {
 		t.Fatal("fixture mirror must hold only the rebased head of the two recorded heads")
 	}
 	tokenCalls := 0
-	f.s.ws.token = func(context.Context) (string, error) {
+	f.repo.Token = func(context.Context) (string, error) {
 		tokenCalls++
 		return "", fmt.Errorf("unexpected network operation")
 	}
@@ -501,7 +501,7 @@ func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, Attempt, st
 	t.Helper()
 	f, h, _, files := authorSpreadFixture(t, 100)
 	files["d.go"] += "func documentRole() {}\n"
-	a := f.repo.commit(decisionBranch, files, "extend a fourth role list")
+	a := f.repo.Commit(decisionBranch, files, "extend a fourth role list")
 	sites := append(threeDecisionFiles(), roles.DecisionSite{Path: "d.go", Line: 4})
 	recordSpreadHead(f, decisionDelivery(a, files, sites...))
 	o := spreadObserve(t, f)
@@ -512,7 +512,7 @@ func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, Attempt, st
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
 
 	fixed := strings.Replace(files["d.go"], "documentRole()", "documentNewRole()", 1)
-	nit := implemented(f.repo.commit(decisionBranch, map[string]string{"d.go": fixed}, "make the role name explicit"), 0)
+	nit := implemented(f.repo.Commit(decisionBranch, map[string]string{"d.go": fixed}, "make the role name explicit"), 0)
 	nit.From, nit.Nit = a, true
 	recordSpreadHead(f, nit)
 	got := spreadObserve(t, f).spreadHead
@@ -526,11 +526,11 @@ func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, Attempt, st
 // A clean rebase must carry the nit exclusion with the surviving identity.
 func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
 	f, _, nit, nitID := nitExcludedDecision(t)
-	f.repo.commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
-	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
-	f.repo.run(f.repo.origin, "rebase", "main")
-	rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	f.repo.Commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
+	f.repo.Run(f.repo.Origin, "rebase", "main")
+	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(nit.Head, rebased))
 	got := spreadObserve(t, f).spreadHead
 	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID != nitID {
@@ -539,7 +539,7 @@ func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
 }
 
 func recordNitRestore(f *fixture, nit Attempt) {
-	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, nit.From)
+	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, nit.From)
 	recordSpreadHead(f, kindlingRow(outcomeRestored, withFrom(nit.Head), withHead(nit.From)))
 }
 
@@ -550,7 +550,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	for _, path := range []string{"a.go", "b.go", "c.go", "d.go"} {
 		files[path] = strings.Replace(files[path], "resolveOld", "resolveNew", 1)
 	}
-	a := f.repo.commit(decisionBranch, files, "switch all callers and register the role")
+	a := f.repo.Commit(decisionBranch, files, "switch all callers and register the role")
 	recordSpreadHead(f, decisionDelivery(a, files, threeDecisionFiles()...))
 	o := spreadObserve(t, f)
 	var repeatID, decisionID string
@@ -571,7 +571,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 
 	fixed := strings.Replace(files["a.go"], "resolveNew", "resolveExplicit", 1)
 	fixed = strings.Replace(fixed, "newRole", "explicitRole", 1)
-	nit := implemented(f.repo.commit(decisionBranch, map[string]string{"a.go": fixed}, "make the resolver and role names explicit"), 0)
+	nit := implemented(f.repo.Commit(decisionBranch, map[string]string{"a.go": fixed}, "make the resolver and role names explicit"), 0)
 	nit.From, nit.Nit = a, true
 	recordSpreadHead(f, nit)
 	if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
@@ -579,7 +579,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	}
 	recordNitRestore(f, nit)
 
-	pushed := f.repo.commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
+	pushed := f.repo.Commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = pushed })
 	got := spreadObserve(t, f).spreadHead
 	if len(got.Identities) != 1 || got.Identities[0].ID != repeatID || len(got.Candidates) != 0 {
@@ -587,8 +587,8 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	}
 
 	// Take the delivery route from the same restored head and ledger.
-	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, a)
-	c := f.repo.commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
+	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, a)
+	c := f.repo.Commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
 	recordSpreadHead(f, decisionDelivery(c, files, threeDecisionFiles()...))
 	got = spreadObserve(t, f).spreadHead
 	if !spreadIDs(got)[decisionID] || len(got.Candidates) != 0 {
@@ -600,7 +600,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 func TestDecisionSpreadDiscardsExclusionAfterNitRestore(t *testing.T) {
 	f, files, nit, nitID := nitExcludedDecision(t)
 	recordNitRestore(f, nit)
-	c := f.repo.commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
+	c := f.repo.Commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
 	recordSpreadHead(f, decisionDelivery(c, files, threeDecisionFiles()...))
 	got := spreadObserve(t, f).spreadHead
 	if len(got.Candidates) != 1 || got.Candidates[0].ID != nitID {
@@ -620,7 +620,7 @@ func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
 			h := &scriptedReviewer{}
 			f, _, old := spreadFixture(t, h, false, 100)
 			o := spreadObserve(t, f)
-			a := f.repo.commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
+			a := f.repo.Commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
 			if judgeApproved {
 				f.edit(func(st *ghState) { st.PR.Head.SHA = a })
 				o = spreadObserve(t, f)
@@ -631,7 +631,7 @@ func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
 			candidate := o.spreadHead.Candidates[0]
 			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(candidate, "leave")})
 
-			nit := implemented(f.repo.commit(decisionBranch, map[string]string{"a.go": old["a.go"]}, "keep the original caller"), 0)
+			nit := implemented(f.repo.Commit(decisionBranch, map[string]string{"a.go": old["a.go"]}, "keep the original caller"), 0)
 			nit.From, nit.Nit = a, true
 			recordSpreadHead(f, nit)
 			if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
@@ -639,7 +639,7 @@ func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
 			}
 			recordNitRestore(f, nit)
 
-			c := f.repo.commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
+			c := f.repo.Commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
 			recordSpreadHead(f, implemented(c, 0))
 			got := spreadObserve(t, f).spreadHead
 			if len(got.Identities) != 1 || got.Identities[0].ID != candidate.ID || len(got.Candidates) != 0 {
@@ -660,12 +660,12 @@ func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
 	for _, site := range threeDecisionFiles() {
 		old[site.Path] = strings.Join(strings.SplitN(files[site.Path], "\n", 4)[:3], "\n") + "\n"
 	}
-	b := f.repo.commit(decisionBranch, old, "retire role additions")
+	b := f.repo.Commit(decisionBranch, old, "retire role additions")
 	recordSpreadHead(f, implemented(b, 0))
 	if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
 		t.Fatalf("intermediate head still has the role decision: %+v", got)
 	}
-	head := f.repo.commit(decisionBranch, files, "restore role additions")
+	head := f.repo.Commit(decisionBranch, files, "restore role additions")
 	recordSpreadHead(f, decisionDelivery(head, files, threeDecisionFiles()...))
 	o = spreadObserve(t, f)
 	if len(o.spreadHead.Candidates) != 1 || o.spreadHead.Candidates[0].ID != c.ID {
@@ -699,9 +699,9 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 				files[path] += line + "\n"
 				lines = append(lines, line)
 			}
-			f.repo.commit("main", old, "lengthen existing callers")
-			f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, "main")
-			head := f.repo.commit(decisionBranch, files, "change callers and extend roles")
+			f.repo.Commit("main", old, "lengthen existing callers")
+			f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, "main")
+			head := f.repo.Commit(decisionBranch, files, "change callers and extend roles")
 			f.record()
 			recordSpreadHead(f, decisionDelivery(head, files, threeDecisionFiles()...))
 			const matchesPerCandidate = 5
@@ -788,9 +788,9 @@ func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
 		before[path] = "package fixture\n\n" + line + "\n"
 		after[path] = strings.Replace(before[path], "registerLegacy", "registerCurrent", 1)
 	}
-	f.repo.commit("main", before, "add legacy role registrations")
-	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, "main")
-	head := f.repo.commit(decisionBranch, after, "switch role registrations and resolvers")
+	f.repo.Commit("main", before, "add legacy role registrations")
+	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, "main")
+	head := f.repo.Commit(decisionBranch, after, "switch role registrations and resolvers")
 	recordSpreadHead(f, implemented(head, 0))
 	o := spreadObserve(t, f)
 	candidates := o.spreadHead.Candidates
@@ -842,7 +842,7 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 				}
 				files[path] = fmt.Sprintf("package fixture\n\nvar %c = resolveNew()\n%s", 'a'+i, trailing)
 			}
-			head := f.repo.commit(decisionBranch, files, "cite long role evidence")
+			head := f.repo.Commit(decisionBranch, files, "cite long role evidence")
 			recordSpreadHead(f, decisionDelivery(head, files, threeDecisionFiles()...))
 			o := spreadObserve(t, f)
 			if len(o.spreadHead.Candidates) != 2 {
@@ -888,21 +888,21 @@ func TestRepeatedSpreadFilesAfterRename(t *testing.T) {
 	for i := range 8 {
 		callers["a.go"] += fmt.Sprintf("var keep%d = %d\n", i, i)
 	}
-	f.repo.commit("main", map[string]string{"a.go": callers["a.go"]}, "preserve caller context")
-	f.repo.run(f.repo.origin, "branch", "-f", decisionBranch, "main")
+	f.repo.Commit("main", map[string]string{"a.go": callers["a.go"]}, "preserve caller context")
+	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, "main")
 	for path, text := range callers {
 		callers[path] = strings.Replace(text, "resolveOld", "resolveNew", 1)
 	}
-	oldHead := f.repo.commit(decisionBranch, callers, "change all resolvers")
+	oldHead := f.repo.Commit(decisionBranch, callers, "change all resolvers")
 	recordSpreadHead(f, implemented(oldHead, 0))
 	o := spreadObserve(t, f)
 	a := spreadIssue(o.spreadHead.Candidates[0])
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{a})
-	f.repo.run(f.repo.origin, "checkout", "-q", decisionBranch)
-	f.repo.run(f.repo.origin, "mv", "a.go", "renamed.go")
-	f.repo.run(f.repo.origin, "commit", "-m", "rename caller")
-	head := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-	f.repo.run(f.repo.origin, "checkout", "-q", "main")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
+	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")
+	f.repo.Run(f.repo.Origin, "commit", "-m", "rename caller")
+	head := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(oldHead, head))
 	if got := spreadObserve(t, f).spreadHead; len(got.Candidates) != 0 {
 		t.Fatalf("rename demanded another judgment: %+v", got)

@@ -454,7 +454,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 			// closes no pull request revises a plan that mostly holds, so its
 			// work stays. This precedes the completion row, and a repeated
 			// drop finds no kept work.
-			if err := s.ws.drop(ctx, n); err != nil {
+			if err := s.ws.Drop(ctx, n); err != nil {
 				return err
 			}
 		}
@@ -746,12 +746,12 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *Attempt, expla
 		if err := s.checkStackBase(ctx, n, target.PR); err != nil {
 			return err
 		}
-		if err := s.ws.sync(ctx); err != nil {
+		if err := s.ws.Sync(ctx); err != nil {
 			return err
 		}
 		// The lease binds deletion to the recorded head even if the ref
 		// changes between observation and push.
-		if err := s.ws.push(ctx, s.ws.mirror(), branch, target.Head, ""); err != nil {
+		if err := s.ws.Push(ctx, s.ws.Mirror(), branch, target.Head, ""); err != nil {
 			return err
 		}
 	default:

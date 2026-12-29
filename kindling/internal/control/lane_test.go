@@ -165,7 +165,7 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 			})
 			var logs bytes.Buffer
 			log := slog.New(slog.NewTextHandler(&logs, nil))
-			gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: f.repo.origin}, log)
+			gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: f.repo.Origin}, log)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -495,7 +495,7 @@ func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixt
 func (f *fixture) listCapPR(n int) {
 	f.t.Helper()
 	f.add(labelled(n, labelTask))
-	head := f.repo.commit(branchName(n), map[string]string{"change.txt": "change\n"}, "change")
+	head := f.repo.Commit(branchName(n), map[string]string{"change.txt": "change\n"}, "change")
 	pr := openPR(head, true)
 	pr.Number, pr.Base.Ref, pr.Head.Ref = 70+n, "main", branchName(n)
 	f.edit(func(st *ghState) { st.OtherPRs = append(st.OtherPRs, *pr) })
@@ -729,7 +729,7 @@ func TestImplementationCapRecountsStaleObservations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 	f.requireCapWait(8, 2)
 }
 
@@ -742,7 +742,7 @@ func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
 	if n := f.stepCapQueue(ctx); n != 7 {
 		t.Fatalf("first issue = #%d, want #7", n)
 	}
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
 	f.add(labelled(8, labelTask, labelNoPlan))
 	f.add(labelled(9, labelTask, labelNoPlan))
@@ -765,7 +765,7 @@ func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
 			t.Fatalf("after release: issue #%d, want #%d", n, want)
 		}
 	}
-	waitSwitchMarker(t, f.s.ws.issueWorktree(8), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(8), "ready")
 	f.requireCapWait(9, 1)
 }
 
@@ -828,7 +828,7 @@ func (g capPRGate) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestImplementationCapCountsPRAndRunningJobOnce(t *testing.T) {
 	h := &scriptedReviewer{results: []string{replanDelivery, capMetResult()}, scripts: []string{"printf finished > result.txt", holdChild}}
 	f, ctx := implementationCapFixture(t, 2, h)
-	tracker := capPRGate{fakeGitHub{file: f.file, origin: f.repo.origin}, make(chan struct{}), make(chan struct{})}
+	tracker := capPRGate{fakeGitHub{file: f.file, origin: f.repo.Origin}, make(chan struct{}), make(chan struct{})}
 	gh, err := github.New("o/r", testApp(t), tracker, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -848,7 +848,7 @@ func TestImplementationCapCountsPRAndRunningJobOnce(t *testing.T) {
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
 	}
-	waitSwitchMarker(t, f.s.ws.issueWorktree(8), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(8), "ready")
 	checkThird := func() {
 		t.Helper()
 		if err := f.s.reconcile(ctx, 9); err != nil {
@@ -892,7 +892,7 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 }
 
 // Reject recovering a place from an old delivery while its replacement plan
@@ -921,7 +921,7 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 	f.add(labelled(8, labelTask, labelNoPlan))
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
@@ -944,7 +944,7 @@ func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
@@ -978,7 +978,7 @@ func TestImplementationCapRestoresDeliveryPlace(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
 			f.add(labelled(8, labelTask, labelNoPlan))
-			head := f.repo.commit(branchName(7), map[string]string{"change.txt": "change\n"}, "change")
+			head := f.repo.Commit(branchName(7), map[string]string{"change.txt": "change\n"}, "change")
 			f.seed(func(d *issueDocument) {
 				d.Ledger.Attempts = []Attempt{doneRow(config.RoleImplementer, withHead(head))}
 				if pending {
@@ -1011,7 +1011,7 @@ func TestImplementationCapLetsP0StartAndCountsIt(t *testing.T) {
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
 	}
@@ -1038,7 +1038,7 @@ func TestImplementationCapSkipsHeldOrBlockedSuspension(t *testing.T) {
 			if err := f.s.reconcile(ctx, 8); err != nil {
 				t.Fatal(err)
 			}
-			waitSwitchMarker(t, f.s.ws.issueWorktree(8), "ready")
+			waitSwitchMarker(t, f.s.ws.IssueWorktree(8), "ready")
 		})
 	}
 }
@@ -1056,7 +1056,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f.s.config().Limits.OpenPRs = 1
 		f.s.config().Slots = 0
 		f.add(labelled(12, labelTask, labelNoPlan))
-		head := f.repo.commit(branchName(12), map[string]string{path: "change\n"}, "change")
+		head := f.repo.Commit(branchName(12), map[string]string{path: "change\n"}, "change")
 		pr := openPR(head, true)
 		pr.Number, pr.Base.Ref, pr.Head.Ref = 82, "main", branchName(12)
 		f.edit(func(st *ghState) {

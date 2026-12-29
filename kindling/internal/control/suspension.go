@@ -122,7 +122,7 @@ func (s *Kindling) suspendJob(ctx context.Context, n int, j *job) error {
 	if sj.Work == "" {
 		return errors.New("job has no worktree")
 	}
-	head, err := s.ws.head(ctx, sj.Work)
+	head, err := s.ws.Head(ctx, sj.Work)
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func (s *Kindling) restoreSuspended(ctx context.Context, n int, j *job, sj *susp
 	}
 	resume := sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != ""
 	if resume {
-		head, err := s.ws.head(ctx, sj.Work)
+		head, err := s.ws.Head(ctx, sj.Work)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -190,10 +190,10 @@ func (s *Kindling) jobCheckout(ctx context.Context, n int, rev string) (string, 
 		return sj.Work, nil
 	}
 	defer s.step(n, "checking out the worktree")()
-	if err := s.ws.sync(ctx); err != nil {
+	if err := s.ws.Sync(ctx); err != nil {
 		return "", err
 	}
-	work, err := s.ws.checkout(ctx, n, rev)
+	work, err := s.ws.Checkout(ctx, n, rev)
 	if err == nil {
 		s.noteWork(n, work)
 	}

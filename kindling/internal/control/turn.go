@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -217,7 +218,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	p, model := cfg.Profile(profile)
 	brief, resume := turn.text, turn.resume
 	h := s.harnesses[p.Harness]
-	dir := s.ws.issueDir(n)
+	dir := s.ws.IssueDir(n)
 	reports := filepath.Join(dir, "reports")
 	launches := filepath.Join(dir, "launch")
 	if err := os.MkdirAll(launches, 0o755); err != nil {
@@ -610,7 +611,7 @@ func (s *Kindling) runCommand(caller context.Context, n int, name string, argv [
 		return false, "", err
 	}
 	defer closeFiles()
-	reports := filepath.Join(s.ws.issueDir(n), "reports")
+	reports := filepath.Join(s.ws.IssueDir(n), "reports")
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		return false, "", err
 	}
@@ -629,7 +630,7 @@ func (s *Kindling) runCommand(caller context.Context, n int, name string, argv [
 	if err := caller.Err(); runErr != nil && errors.Is(err, context.Canceled) {
 		return false, "", err
 	}
-	if _, ok := gitExit(runErr); runErr != nil && !ok {
+	if _, ok := gitws.GitExit(runErr); runErr != nil && !ok {
 		return false, "", fmt.Errorf("%s: %w", name, runErr)
 	}
 	if runErr == nil {

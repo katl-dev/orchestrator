@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -218,8 +219,8 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 					"two/c":      {ID: "review", Family: "independent"},
 				}
 			})
-			f.repo.commit("main", map[string]string{"a.go": "package example\n\n" + existing}, "existing responsibility")
-			head := f.repo.commit("kindling/issue-7", map[string]string{"b.go": "package example\n\n" + added}, "duplicate responsibility")
+			f.repo.Commit("main", map[string]string{"a.go": "package example\n\n" + existing}, "existing responsibility")
+			head := f.repo.Commit("kindling/issue-7", map[string]string{"b.go": "package example\n\n" + added}, "duplicate responsibility")
 			f.edit(func(st *ghState) {
 				st.PR = openPR(head, true)
 				st.PR.Head.Ref = "kindling/issue-7"
@@ -318,9 +319,9 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 			f := newFixture(t)
 			f.fakeDelivery(h)
 			f.s.config().Models = map[string]config.Model{"two/c": {ID: "review"}}
-			f.repo.commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "name lookup")
+			f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "name lookup")
 			const branch = "kindling/issue-7"
-			head := f.repo.commit(branch, map[string]string{"b.go": "package fixture\n\nfunc appName() {}\nfunc stationName() {}\n"}, "add callers")
+			head := f.repo.Commit(branch, map[string]string{"b.go": "package fixture\n\nfunc appName() {}\nfunc stationName() {}\n"}, "add callers")
 			f.edit(func(st *ghState) {
 				st.PR = openPR(head, true)
 				st.PR.Head.Ref = branch
@@ -387,8 +388,8 @@ func TestScoutSiteFiltering(t *testing.T) {
 				c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low"}}}
 			})
 			const stable = "var stable = true\n"
-			f.repo.commit("main", map[string]string{"a.go": pkg + existing, "b.go": pkg + stable}, "existing code")
-			head := f.repo.commit("kindling/issue-7", map[string]string{
+			f.repo.Commit("main", map[string]string{"a.go": pkg + existing, "b.go": pkg + stable}, "existing code")
+			head := f.repo.Commit("kindling/issue-7", map[string]string{
 				"a.go": pkg + existing + "var anotherAddedSite = true\n",
 				"b.go": pkg + added + stable + droppedExcerpt + "var alsoNew = true\n",
 			}, "add another resolver")
@@ -465,13 +466,13 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 	const pkg = "package example\n\n"
 	const existing = "func repoName() string { return \"repo\" }\n"
 	const added = "func projectName() string { return \"repo\" }\n"
-	f.repo.commit("main", map[string]string{"a.go": pkg + existing}, "existing code")
-	head := f.repo.commit(branch, map[string]string{"b.go": pkg + added}, "duplicate code")
-	fix := f.repo.commit(branch, map[string]string{"b.go": pkg + "// Required documentation.\n" + added}, "fix comment check")
-	f.repo.commit("main", map[string]string{"a.go": pkg + "// Document existing code.\n" + existing}, "advance default")
-	rebased := f.repo.commit("rebased", map[string]string{"b.go": pkg + "// Required documentation.\n" + added}, "preserve fix on new base")
-	removed := f.repo.commit(branch, map[string]string{"b.go": pkg + "// Required documentation.\n"}, "remove duplicate")
-	f.repo.fetch()
+	f.repo.Commit("main", map[string]string{"a.go": pkg + existing}, "existing code")
+	head := f.repo.Commit(branch, map[string]string{"b.go": pkg + added}, "duplicate code")
+	fix := f.repo.Commit(branch, map[string]string{"b.go": pkg + "// Required documentation.\n" + added}, "fix comment check")
+	f.repo.Commit("main", map[string]string{"a.go": pkg + "// Document existing code.\n" + existing}, "advance default")
+	rebased := f.repo.Commit("rebased", map[string]string{"b.go": pkg + "// Required documentation.\n" + added}, "preserve fix on new base")
+	removed := f.repo.Commit(branch, map[string]string{"b.go": pkg + "// Required documentation.\n"}, "remove duplicate")
+	f.repo.Fetch()
 
 	scout := doneRow(config.RoleScout, withHead(head), withStarted(planStarted))
 	scout.Trigger = scoutAdded
@@ -540,14 +541,14 @@ func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
 	f := newFiling(t)
 	const branch = "kindling/issue-7"
 	const kept = "// Keep this resolver"
-	f.repo.commit("main", map[string]string{"a.go": "package fixture\n"}, "existing resolver")
-	old := f.repo.commit("abandoned", map[string]string{"b.go": "package fixture\n// Removed\n" + kept + "\n"}, "unrebased head")
-	ancestor := f.repo.commit(branch, map[string]string{"c.go": "package fixture\n// Observer\n"}, "judged ancestor of merged head")
-	head := f.repo.commit(branch, map[string]string{"b.go": "package fixture\n" + kept + "\n"}, "rebased head")
-	f.repo.run(f.repo.origin, "branch", "-D", "abandoned")
-	f.repo.run(f.repo.origin, "update-ref", "refs/pull/70/head", head)
-	f.repo.run(f.repo.origin, "branch", "-D", branch)
-	if f.s.ws.hasCommit(context.Background(), old) || f.s.ws.hasCommit(context.Background(), head) {
+	f.repo.Commit("main", map[string]string{"a.go": "package fixture\n"}, "existing resolver")
+	old := f.repo.Commit("abandoned", map[string]string{"b.go": "package fixture\n// Removed\n" + kept + "\n"}, "unrebased head")
+	ancestor := f.repo.Commit(branch, map[string]string{"c.go": "package fixture\n// Observer\n"}, "judged ancestor of merged head")
+	head := f.repo.Commit(branch, map[string]string{"b.go": "package fixture\n" + kept + "\n"}, "rebased head")
+	f.repo.Run(f.repo.Origin, "branch", "-D", "abandoned")
+	f.repo.Run(f.repo.Origin, "update-ref", "refs/pull/70/head", head)
+	f.repo.Run(f.repo.Origin, "branch", "-D", branch)
+	if f.s.ws.HasCommit(context.Background(), old) || f.s.ws.HasCommit(context.Background(), head) {
 		t.Fatal("the fixture mirror already has a head")
 	}
 	legacy := duplicateInstance()
@@ -688,20 +689,20 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent = 40 })
 	const branch = "kindling/issue-7"
-	f.repo.commit("main", map[string]string{
+	f.repo.Commit("main", map[string]string{
 		"kindling/owners.go": "package fixture\n// Existing name resolver\n",
 		"owners.go":          "package fixture\n// Existing display formatter\n",
 	}, "existing sites")
-	earlier := f.repo.commit(branch, map[string]string{
+	earlier := f.repo.Commit(branch, map[string]string{
 		"b.go": "package fixture\n// Removed line\n// Settled line\n// Kept line\n",
 	}, "earlier duplicates")
-	head := f.repo.commit(branch, map[string]string{
+	head := f.repo.Commit(branch, map[string]string{
 		"b.go": "package fixture\n// Settled line\n\t// Kept line\n// New name resolver\n// New display formatter\n// Leave this line\n",
 	}, "replace and add sites")
 	// Only the earlier head is in the mirror when the merged PR reaches observe.
 	// Fetch it first by putting the earlier head at a separate local ref.
-	f.repo.run(f.repo.origin, "branch", "earlier", earlier)
-	f.repo.run(f.repo.ws.mirror(), "fetch", "-q", "origin", "earlier")
+	f.repo.Run(f.repo.Origin, "branch", "earlier", earlier)
+	f.repo.Run(f.repo.WS.Mirror(), "fetch", "-q", "origin", "earlier")
 
 	instance := func(line int, title, decision, other string) Instance {
 		in := duplicateInstance()
@@ -785,11 +786,11 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 	f.fakeDelivery(h)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.repo.commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
+	f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
 	const branch = "kindling/issue-7"
 	const retained = "package fixture\n\n" + reusable + "\n// Independent display\n// Large duplicate\n"
-	earlier := f.repo.commit(branch, map[string]string{"b.go": retained + "// Removed duplicate\n"}, "judged head")
-	head := f.repo.commit(branch, map[string]string{"b.go": retained, "c.txt": "fixture\n"}, "remove obsolete caller")
+	earlier := f.repo.Commit(branch, map[string]string{"b.go": retained + "// Removed duplicate\n"}, "judged head")
+	head := f.repo.Commit(branch, map[string]string{"b.go": retained, "c.txt": "fixture\n"}, "remove obsolete caller")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
 		st.PR.Head.Ref = branch
@@ -873,14 +874,14 @@ func TestReportedConsolidationsAffectFilingAtMerge(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFiling(t)
-			f.repo.commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
+			f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
 			const branch = "kindling/issue-7"
 			const aLine = "// Duplicate name resolver"
 			const bLine = "// Duplicate display formatter"
 			const retained = "package fixture\n\n" + aLine + "\n" + bLine + "\n"
-			judged := f.repo.commit(branch, map[string]string{"b.go": retained}, "judged head")
-			fixed := f.repo.commit(branch, map[string]string{"b.go": retained + "// First fix\n"}, "first fix")
-			head := f.repo.commit(branch, map[string]string{"b.go": retained + "// First fix\n// Second fix\n"}, "second fix")
+			judged := f.repo.Commit(branch, map[string]string{"b.go": retained}, "judged head")
+			fixed := f.repo.Commit(branch, map[string]string{"b.go": retained + "// First fix\n"}, "first fix")
+			head := f.repo.Commit(branch, map[string]string{"b.go": retained + "// First fix\n// Second fix\n"}, "second fix")
 			a, b := duplicateInstance(), duplicateInstance()
 			b.Added.Line, b.What = 4, "Share the formatter"
 			first := implemented(fixed, 0)
@@ -1009,7 +1010,7 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 // Reject dropping the compatibility path for a judgment already in the store.
 func TestStoredRestructureStillRendersAndProceeds(t *testing.T) {
 	f := newFixture(t)
-	head := f.repo.commit("kindling/issue-7", map[string]string{"b.go": "package fixture\n\n// Added\n"}, "first change")
+	head := f.repo.Commit("kindling/issue-7", map[string]string{"b.go": "package fixture\n\n// Added\n"}, "first change")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
 		st.PR.Head.Ref = "kindling/issue-7"
@@ -1033,15 +1034,15 @@ func TestStoredRestructureStillRendersAndProceeds(t *testing.T) {
 func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 	f := newFixture(t)
 	f.configure(func(c *config.Config) { c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1} })
-	head := f.repo.commit("kindling/issue-7", map[string]string{"a.go": "package example\n"}, "add code")
-	fix := f.repo.commit("kindling/issue-7", map[string]string{"docs/fix.md": "notes\n"}, "fix documentation")
-	f.repo.commit("main", map[string]string{"base.txt": "base changed\n"}, "advance default")
-	rebased := f.repo.commit("rebased", map[string]string{
+	head := f.repo.Commit("kindling/issue-7", map[string]string{"a.go": "package example\n"}, "add code")
+	fix := f.repo.Commit("kindling/issue-7", map[string]string{"docs/fix.md": "notes\n"}, "fix documentation")
+	f.repo.Commit("main", map[string]string{"base.txt": "base changed\n"}, "advance default")
+	rebased := f.repo.Commit("rebased", map[string]string{
 		"a.go": "package example\n", "docs/fix.md": "notes\n",
 	}, "preserve the change on the new base")
 	scout := doneRow(config.RoleScout, withHead(head))
 	scout.Trigger = scoutAdded
-	f.repo.fetch()
+	f.repo.Fetch()
 	for _, tt := range []struct {
 		head     string
 		attempts []Attempt
@@ -1074,13 +1075,13 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 	const existing = "package example\n\nfunc repoName() string { return \"repo\" }\n"
 	const added = "package example\n\nfunc projectName() string { return \"repo\" }\n"
 	const markedAdded = added + "\n// " + marker + " see a.go.\n"
-	f.repo.commit("main", map[string]string{"a.go": existing}, "existing code")
-	head := f.repo.commit(branch, map[string]string{"b.go": added}, "code to scout")
-	oneMark := f.repo.commit(branch, map[string]string{"b.go": markedAdded}, "record added site")
-	bothMarks := f.repo.commit(branch, map[string]string{"a.go": existing + "\n// " + marker + " see b.go.\n"}, "record existing site")
-	oneLine := f.repo.commit(branch, map[string]string{"b.go": markedAdded + "// package information\nvar alias = projectName // inline comment\n"}, "add one code line")
-	twoLines := f.repo.commit(branch, map[string]string{"b.go": markedAdded + "// package information\nvar alias = projectName // inline comment\nvar name = alias\n"}, "add another code line")
-	f.repo.fetch()
+	f.repo.Commit("main", map[string]string{"a.go": existing}, "existing code")
+	head := f.repo.Commit(branch, map[string]string{"b.go": added}, "code to scout")
+	oneMark := f.repo.Commit(branch, map[string]string{"b.go": markedAdded}, "record added site")
+	bothMarks := f.repo.Commit(branch, map[string]string{"a.go": existing + "\n// " + marker + " see b.go.\n"}, "record existing site")
+	oneLine := f.repo.Commit(branch, map[string]string{"b.go": markedAdded + "// package information\nvar alias = projectName // inline comment\n"}, "add one code line")
+	twoLines := f.repo.Commit(branch, map[string]string{"b.go": markedAdded + "// package information\nvar alias = projectName // inline comment\nvar name = alias\n"}, "add another code line")
+	f.repo.Fetch()
 
 	in := duplicateInstance()
 	in.Decision = decisionLeave
@@ -1123,7 +1124,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 // An unavailable head exposes both an unused size read and a skipped required read.
 func TestObserveArchitectureSizeGate(t *testing.T) {
 	f := newFixture(t)
-	f.repo.fetch()
+	f.repo.Fetch()
 	const head = "1111111111111111111111111111111111111111"
 	const earlier = "2222222222222222222222222222222222222222"
 	pr := openPR(head, true)
@@ -1197,11 +1198,11 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low", "two/c/medium"}}}
 			})
 			f.configure(func(c *config.Config) { c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}} })
-			f.repo.commit("main", map[string]string{
+			f.repo.Commit("main", map[string]string{
 				"a.go": "package example\n\nfunc repoName() string { return \"repo\" }\n// Deliberate duplication: see b.go.\n",
 				"c.go": "package example\n\nfunc displayName() string { return \"display\" }\n",
 			}, "existing resolvers")
-			head := f.repo.commit("kindling/issue-7", map[string]string{
+			head := f.repo.Commit("kindling/issue-7", map[string]string{
 				"b.go": "package example\n\nfunc projectName() string { return \"repo\" }\nfunc label() string { return \"display\" }\n// Deliberate duplication: see a.go.\n",
 			}, "add similar resolvers")
 			f.edit(func(st *ghState) {
@@ -1330,14 +1331,14 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 				c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}}
 			})
 			const branch = "kindling/issue-7"
-			f.repo.commit("main", map[string]string{"a.go": pkg + "\n" + existing}, "existing resolver")
-			earlier := f.repo.commit(branch, map[string]string{"b.go": pkg + "\n" + added}, "add duplicate resolver")
+			f.repo.Commit("main", map[string]string{"a.go": pkg + "\n" + existing}, "existing resolver")
+			earlier := f.repo.Commit(branch, map[string]string{"b.go": pkg + "\n" + added}, "add duplicate resolver")
 			files := map[string]string{"c.go": pkg + "\nconst maxResults = 10\n"}
 			if tt.records {
 				files["a.go"] = pkg + existingRecord + existing
 				files["b.go"] = pkg + addedRecord + added
 			}
-			head := f.repo.commit(branch, files, "revise the change after architectural review")
+			head := f.repo.Commit(branch, files, "revise the change after architectural review")
 			f.edit(func(st *ghState) {
 				st.PR = openPR(head, true)
 				st.PR.Head.Ref = branch
@@ -1423,4 +1424,17 @@ func (f *fixture) configure(edit func(*config.Config)) {
 	next := *f.s.config()
 	edit(&next)
 	f.s.cfg.Store(&next)
+}
+
+// An excerpt must preserve whitespace, even at the ends of a file.
+func TestExcerptPreservesWhitespace(t *testing.T) {
+	r := gitwstest.NewRepo(t)
+	const contents = "  package example\n\t// Deliberate duplication: see b.go.  \n\n"
+	head := r.Commit("feature", map[string]string{"pkg/a.go": contents}, "site")
+	r.Fetch()
+
+	got, err := excerpt(context.Background(), r.WS, head, Range{Path: "pkg/a.go", Line: 1, Lines: 3})
+	if err != nil || got != contents {
+		t.Errorf("excerpt = %q, %v, want %q", got, err, contents)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -23,12 +24,12 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	}
 	sj, resuming := s.resumedWork(n)
 	if !resuming {
-		if err := s.ws.sync(ctx); err != nil {
+		if err := s.ws.Sync(ctx); err != nil {
 			return err
 		}
 	}
 	patterns := s.config().Roles[config.RoleImplementer].Paths
-	allowed, err := s.ws.branchChanges(ctx, s.defaultRef(), from, globPathspecs(patterns))
+	allowed, err := s.ws.BranchChanges(ctx, s.defaultRef(), from, gitws.GlobPathspecs(patterns))
 	if err != nil {
 		return err
 	}
@@ -52,7 +53,7 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	}
 	work := sj.Work
 	if !resuming {
-		work, err = s.ws.checkout(ctx, n, from)
+		work, err = s.ws.Checkout(ctx, n, from)
 		if err != nil {
 			return err
 		}
@@ -80,7 +81,7 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	if err != nil || edit.Outcome != outcomeDone {
 		return s.dropNits(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}
-	edit.Head, err = s.ws.amend(ctx, work)
+	edit.Head, err = s.ws.Amend(ctx, work)
 	if err != nil {
 		return s.dropNits(ctx, o, err.Error(), edit)
 	}
@@ -89,7 +90,7 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	}
 	// Bound the delivered tree after amending so the check's fix commands
 	// are subject to the same file limit as the implementer's edits.
-	changed, err := s.ws.changes(ctx, from, edit.Head, nil)
+	changed, err := s.ws.Changes(ctx, from, edit.Head, nil)
 	if err != nil {
 		return s.dropNits(ctx, o, "Could not check the paths changed by the nit edit: "+err.Error(), edit)
 	}
@@ -161,7 +162,7 @@ func (s *Kindling) dropNits(ctx context.Context, o observed, reason string, atte
 func (s *Kindling) restoreNits(ctx context.Context, o observed) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	nit := o.ledger.nitDelivery(head)
-	if err := s.ws.sync(ctx); err != nil {
+	if err := s.ws.Sync(ctx); err != nil {
 		return err
 	}
 	doc, err := s.store.load(n)
@@ -190,7 +191,7 @@ func (s *Kindling) restoreNits(ctx context.Context, o observed) error {
 		source.Nits = reviewNits{Status: nitDropped, Reason: reason}
 		rec := Attempt{Role: roleKindling, From: head, Head: nit.From, Outcome: outcomeRestored, Started: time.Now()}
 		carry := &pushReview{PR: o.pr.Number, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
-		return s.pushDelivery(ctx, n, s.ws.mirror(), head, []Attempt{rec}, 0, nil, carry)
+		return s.pushDelivery(ctx, n, s.ws.Mirror(), head, []Attempt{rec}, 0, nil, carry)
 	}
 	return fmt.Errorf("no carried nit review recorded for %s", shortSHA(head))
 }

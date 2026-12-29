@@ -29,7 +29,7 @@ func (g mergeObservationGitHub) RoundTrip(r *http.Request) (*http.Response, erro
 func setMergeObservationHook(f *fixture, hook func(*http.Request)) {
 	f.t.Helper()
 	transport := mergeObservationGitHub{
-		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 		onRequest:  hook,
 	}
 	gh, err := github.New("o/r", testApp(f.t), transport, nil)
@@ -51,7 +51,7 @@ func prepareMergePair(f *fixture) (firstHead, peerHead string) {
 			f.t.Fatal(err)
 		}
 	})
-	peerHead = f.repo.commit(branchName(6), map[string]string{"other/second.go": "package other\n"}, "second change")
+	peerHead = f.repo.Commit(branchName(6), map[string]string{"other/second.go": "package other\n"}, "second change")
 	peer := openPR(peerHead, false)
 	peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", branchName(6)
 	issue := openIssue()
@@ -167,7 +167,7 @@ func newDependencyObservationFixture(t *testing.T, task, blocked int, method, pa
 	}
 
 	transport := &dependencyObservationGitHub{
-		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 		method:     method,
 		path:       path,
 		afterDependency: func() {

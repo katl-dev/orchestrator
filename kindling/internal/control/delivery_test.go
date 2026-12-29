@@ -169,7 +169,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			}
 			writes := make(map[string]string)
 			transport := publicationGitHub{
-				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 				recordWrite: func(r *http.Request) error {
 					writes[r.Method+" "+r.URL.Path] = activity()
 					return nil
@@ -223,22 +223,22 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 			f.fakeDelivery(h)
 
 			ctx := context.Background()
-			f.repo.fetch()
-			work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+			f.repo.Fetch()
+			work, err := f.s.ws.Checkout(ctx, 7, "origin/main")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(work, "partial.txt"), []byte("unfinished\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.ws.keep(ctx, work, 7, "origin/main"); err != nil {
+			if err := f.s.ws.Keep(ctx, work, 7, "origin/main"); err != nil {
 				t.Fatal(err)
 			}
-			base := f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
-			f.repo.fetch()
+			base := f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
+			f.repo.Fetch()
 
 			for i := range 2 {
-				work, err := f.s.ws.checkout(ctx, 7, base)
+				work, err := f.s.ws.Checkout(ctx, 7, base)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -289,7 +289,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, err := f.s.ws.checkout(ctx, 7, base)
+	work, err := f.s.ws.Checkout(ctx, 7, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	if got == nil || got.Outcome != outcomeDone || !got.Resumed || got.Rounds != 1 {
 		t.Fatalf("attempt = %+v, want a resumed delivery with one round", got)
 	}
-	if content := f.repo.run(f.repo.origin, "show", branchName(7)+":delivery.txt"); content != "unfinished" {
+	if content := f.repo.Run(f.repo.Origin, "show", branchName(7)+":delivery.txt"); content != "unfinished" {
 		t.Errorf("pushed file = %q", content)
 	}
 }
@@ -341,7 +341,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		work, err := f.s.ws.checkout(ctx, 7, base)
+		work, err := f.s.ws.Checkout(ctx, 7, base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -353,10 +353,10 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			if got := f.repo.run(f.repo.origin, "rev-parse", branchName(7)); got != base {
+			if got := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); got != base {
 				t.Fatalf("stopped attempt pushed %s, want the original %s", got, base)
 			}
-			if content := f.repo.run(f.repo.ws.mirror(), "show", ref+":partial.txt"); content != "unfinished" {
+			if content := f.repo.Run(f.repo.WS.Mirror(), "show", ref+":partial.txt"); content != "unfinished" {
 				t.Fatalf("kept file = %q", content)
 			}
 		}
@@ -365,10 +365,10 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		!strings.Contains(h.specs[1].Brief, "work is applied to /work, uncommitted") {
 		t.Fatalf("harness turns = %+v", h.specs)
 	}
-	if content := f.repo.run(f.repo.origin, "show", branchName(7)+":partial.txt"); content != "unfinished" {
+	if content := f.repo.Run(f.repo.Origin, "show", branchName(7)+":partial.txt"); content != "unfinished" {
 		t.Errorf("pushed file = %q", content)
 	}
-	if got := f.repo.run(f.repo.ws.mirror(), "for-each-ref", "--format=%(refname)", ref); got != "" {
+	if got := f.repo.Run(f.repo.WS.Mirror(), "for-each-ref", "--format=%(refname)", ref); got != "" {
 		t.Errorf("kept ref survived push: %s", got)
 	}
 	if got := f.document().Ledger.last(); got == nil || got.Outcome != outcomeDone || got.Role != config.RoleImplementer {

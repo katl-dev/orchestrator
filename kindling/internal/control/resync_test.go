@@ -181,15 +181,15 @@ func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
 			f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
-			f.repo.run(f.repo.origin, "commit", "--allow-empty", "-qm", "same build tree")
-			built := f.repo.run(f.repo.origin, "rev-parse", "main")
+			f.repo.Run(f.repo.Origin, "commit", "--allow-empty", "-qm", "same build tree")
+			built := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			if identity == "tree" {
 				f.s.setBuildCommit("")
-				f.s.builtTree = f.repo.run(f.repo.origin, "rev-parse", "main^{tree}")
+				f.s.builtTree = f.repo.Run(f.repo.Origin, "rev-parse", "main^{tree}")
 			} else {
 				f.s.setBuildCommit(built)
 			}
-			first := f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
+			first := f.repo.Commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
 			ctx := context.Background()
 			const warning = "holds changes under self.sources"
 
@@ -203,7 +203,7 @@ func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
 				t.Errorf("behind = %q, want %q, build warning = %q", st.Behind, want, st.Build)
 			}
 
-			second := f.repo.commit("main", map[string]string{"docs/x.md": "Notes\n"}, "update docs")
+			second := f.repo.Commit("main", map[string]string{"docs/x.md": "Notes\n"}, "update docs")
 			f.s.resync(ctx)
 			if got := strings.Count(logs.String(), warning); got != 2 || !strings.Contains(f.s.snapshot().Behind, shortSHA(second)) {
 				t.Errorf("new head was not reported once: %s", &logs)
@@ -244,14 +244,14 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
 			f.seedReplan("", stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry is missing."}))
 			f.add(github.Issue{Number: 9, Title: "Fix expiry"})
-			built := f.repo.run(f.repo.origin, "rev-parse", "main")
+			built := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			absent := strings.Repeat("a", len(built))
 			switch tc.identity {
 			case "revision":
 				f.s.setBuildCommit(built)
 			case "tree":
 				f.s.setBuildCommit("")
-				f.s.builtTree = f.repo.run(f.repo.origin, "rev-parse", "main^{tree}")
+				f.s.builtTree = f.repo.Run(f.repo.Origin, "rev-parse", "main^{tree}")
 			case "unmatched":
 				f.s.setBuildCommit("")
 				f.s.builtTree = absent
@@ -264,10 +264,10 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			f.replanStep(actTriage)
 			f.replanStep(actUnblock)
 			f.replanStep(actWait)
-			prHead := f.repo.commit(branchName(9), map[string]string{tc.path: "blocker's change\n"}, "deliver blocker")
-			f.repo.commit("main", map[string]string{"kindling/unrelated.go": "package main\n"}, "update kindling independently")
-			f.repo.run(f.repo.origin, "merge", "--no-ff", "-q", "-m", "merge blocker", branchName(9))
-			merged := f.repo.run(f.repo.origin, "rev-parse", "main")
+			prHead := f.repo.Commit(branchName(9), map[string]string{tc.path: "blocker's change\n"}, "deliver blocker")
+			f.repo.Commit("main", map[string]string{"kindling/unrelated.go": "package main\n"}, "update kindling independently")
+			f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-q", "-m", "merge blocker", branchName(9))
+			merged := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			f.edit(func(st *ghState) {
 				st.update(9, func(i *github.Issue) { i.State = "closed" })
 				pr := openPR(prHead, false)

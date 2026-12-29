@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -370,7 +371,7 @@ func (s *Kindling) checkReloaded(ctx context.Context, n int, env *sandbox.Env, w
 // checkWork fails on any conflict marker left in conflicted, then runs the fix
 // commands and the check on work.
 func (s *Kindling) checkWork(ctx context.Context, n int, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
-	markers, err := conflictMarkers(work, conflicted)
+	markers, err := gitws.ConflictMarkers(work, conflicted)
 	if err != nil {
 		return false, "", err
 	}

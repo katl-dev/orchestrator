@@ -39,7 +39,7 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 		Defect: defectMerged, KindlingChange: true, Guidance: "Cite the whole function.",
 	}))
 	f.record(refusedScouts()...)
-	reports := filepath.Join(f.s.ws.issueDir(7), "reports")
+	reports := filepath.Join(f.s.ws.IssueDir(7), "reports")
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		t.Fatal(err)
 	}

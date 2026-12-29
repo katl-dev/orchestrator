@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 // Reject carrying the review only after the original rebase job pushes.
@@ -22,7 +23,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	f.clearReviews()
 	source := Review{Head: from, Profile: "two/d/low", Verdict: outcomeApprove, Summary: "The queue change preserves work."}
 	f.seedReview(source)
-	f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	f.edit(func(st *ghState) { st.Behind, st.TrackPR = 1, true })
 
 	o, err := f.s.observe(t.Context(), 7)
@@ -33,7 +34,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 		t.Fatalf("rebase setup did not select the review of %s: %+v", from, o.review)
 	}
 	marker, log := f.stallPush(false)
-	cancelGitAt(t, marker, nil, func(ctx context.Context) error {
+	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
 		return f.s.rebaseJob(ctx, o, action{})
 	})
 	doc := f.document()
@@ -88,7 +89,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 	ctx := context.Background()
 	rebase := func(baseContent string) display {
 		t.Helper()
-		f.repo.commit("main", map[string]string{"base.txt": baseContent}, "move base")
+		f.repo.Commit("main", map[string]string{"base.txt": baseContent}, "move base")
 		o, err := f.s.observe(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
@@ -96,7 +97,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
 			t.Fatal(err)
 		}
-		head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+		head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
 		if head == o.pr.Head.SHA {
 			t.Fatal("rebase did not move the remote head")
 		}

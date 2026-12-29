@@ -11,7 +11,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -37,6 +39,40 @@ const (
 
 func validRange(r Range, lines int) bool {
 	return filepath.IsLocal(r.Path) && r.Line >= 1 && r.Lines >= 1 && r.Lines <= maxScoutRangeLines && r.Line <= lines-r.Lines+1
+}
+
+// currentRange maps a cited range onto head and refuses one that grew past
+// the scout limit.
+func currentRange(shifts gitws.LineChanges, r Range) (Range, bool) {
+	line, count, ok := gitdiff.TranslateRange(r.Line, r.Lines, shifts[r.Path])
+	if !ok {
+		return Range{}, false
+	}
+	r.Line, r.Lines = line, count
+	return r, r.Lines <= maxScoutRangeLines
+}
+
+func currentLocations(shifts gitws.LineChanges, old []Location) []Location {
+	var current []Location
+	for _, at := range old {
+		r, ok := currentRange(shifts, Range{Path: at.Path, Line: at.Line, Lines: 1})
+		if ok {
+			current = append(current, Location{Path: r.Path, Line: r.Line})
+		}
+	}
+	return current
+}
+
+// excerpt returns the cited lines of a file at rev.
+func excerpt(ctx context.Context, w *gitws.Workspace, rev string, r Range) (string, error) {
+	lines, found, err := w.BlobLines(ctx, rev, r.Path)
+	if err != nil {
+		return "", err
+	}
+	if !found || !validRange(r, len(lines)) {
+		return "", fmt.Errorf("range %s:%d (%d lines) is outside the file", r.Path, r.Line, r.Lines)
+	}
+	return strings.Join(lines[r.Line-1:r.Line-1+r.Lines], ""), nil
 }
 
 func (r Range) overlaps(other Range) bool {
@@ -186,10 +222,10 @@ func (s *Kindling) carryScoutReport(ctx context.Context, report *scoutReport, he
 			paths[at.Path] = true
 		}
 	}
-	if len(paths) > 0 && !s.ws.hasCommit(ctx, report.Head) {
+	if len(paths) > 0 && !s.ws.HasCommit(ctx, report.Head) {
 		return nil, nil
 	}
-	shifts, err := s.ws.lineChanges(ctx, report.Head, head, slices.Sorted(maps.Keys(paths)))
+	shifts, err := s.ws.LineChanges(ctx, report.Head, head, slices.Sorted(maps.Keys(paths)))
 	if err != nil {
 		return nil, err
 	}
@@ -198,20 +234,20 @@ func (s *Kindling) carryScoutReport(ctx context.Context, report *scoutReport, he
 	carried.Candidates = slices.Clone(report.Candidates)
 	for i, c := range carried.Candidates {
 		var ok bool
-		c.Added, ok = shifts.currentRange(c.Added)
+		c.Added, ok = currentRange(shifts, c.Added)
 		if !ok {
 			return nil, nil
 		}
 		c.Sites = slices.Clone(c.Sites)
 		for j, site := range c.Sites {
-			site.At, ok = shifts.currentRange(site.At)
+			site.At, ok = currentRange(shifts, site.At)
 			if !ok {
 				return nil, nil
 			}
-			site.Callers = shifts.currentLocations(site.Callers)
+			site.Callers = currentLocations(shifts, site.Callers)
 			c.Sites[j] = site
 		}
-		c.Designs = shifts.currentLocations(c.Designs)
+		c.Designs = currentLocations(shifts, c.Designs)
 		carried.Candidates[i] = c
 	}
 	return &carried, nil
@@ -488,22 +524,22 @@ func renderArchitecture(a Attempt) string {
 // while the PR head is missing. The head brings its ancestors with it, and a
 // rewritten head missing from the mirror is on neither ref we fetch.
 func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev string, synced *bool) (bool, error) {
-	found := s.ws.hasCommit(ctx, rev)
+	found := s.ws.HasCommit(ctx, rev)
 	head := o.pr.Head.SHA
-	if !found && !*synced && !s.ws.hasCommit(ctx, head) {
-		if err := s.ws.sync(ctx); err != nil {
+	if !found && !*synced && !s.ws.HasCommit(ctx, head) {
+		if err := s.ws.Sync(ctx); err != nil {
 			return false, err
 		}
 		*synced = true
-		if !s.ws.hasCommit(ctx, head) {
+		if !s.ws.HasCommit(ctx, head) {
 			// Fetching the PR ref is safe to repeat. Check the pinned
 			// revision below in case the observed head has changed.
 			ref := fmt.Sprintf("refs/pull/%d/head", o.pr.Number)
-			if _, err := s.ws.git(ctx, s.ws.mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
+			if _, err := s.ws.Git(ctx, s.ws.Mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
 				return false, err
 			}
 		}
-		found = s.ws.hasCommit(ctx, rev)
+		found = s.ws.HasCommit(ctx, rev)
 	}
 	if !found && rev == head {
 		return false, fmt.Errorf("PR head %s is missing after fetching PR #%d", rev, o.pr.Number)
@@ -534,7 +570,7 @@ func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o observed)
 		if !available[rev] {
 			return nil, nil
 		}
-		lines, _, err := s.ws.blobLines(ctx, rev, path)
+		lines, _, err := s.ws.BlobLines(ctx, rev, path)
 		return lines, err
 	})
 }

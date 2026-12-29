@@ -7,24 +7,26 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 // Reject a hash of the raw source directory, a tree in the wrong object
 // format, and a build identity reader that only uses VCS metadata.
 func TestPackagedSourceTree(t *testing.T) {
 	t.Setenv("GIT_DEFAULT_HASH", "sha256")
-	r := newGitRepo(t)
-	r.commit("main", map[string]string{
+	r := gitwstest.NewRepo(t)
+	r.Commit("main", map[string]string{
 		".gitignore":    "kindling/kindling.toml\n",
 		"kindling/tool": "#!/bin/sh\n",
 	}, "package files")
-	r.run(r.origin, "update-index", "--chmod=+x", "kindling/tool")
-	r.run(r.origin, "commit", "-qm", "mark tool executable")
-	want := r.run(r.origin, "rev-parse", "main^{tree}")
-	format := r.run(r.origin, "rev-parse", "--show-object-format")
+	r.Run(r.Origin, "update-index", "--chmod=+x", "kindling/tool")
+	r.Run(r.Origin, "commit", "-qm", "mark tool executable")
+	want := r.Run(r.Origin, "rev-parse", "main^{tree}")
+	format := r.Run(r.Origin, "rev-parse", "--show-object-format")
 
 	source := filepath.Join(t.TempDir(), "source")
-	r.run("", "clone", "-q", r.origin, source)
+	r.Run("", "clone", "-q", r.Origin, source)
 	if err := os.RemoveAll(filepath.Join(source, ".git")); err != nil {
 		t.Fatal(err)
 	}
@@ -64,10 +66,10 @@ func TestResolveBuildRetriesOnDefaultBranch(t *testing.T) {
 	f.s.config().Self.Sources = []string{"kindling/"}
 	f.s.setBuildCommit("")
 	const topic = "build-source"
-	f.repo.commit(topic, map[string]string{"kindling/x.go": "package main\n"}, "build source")
-	f.s.builtTree = f.repo.run(f.repo.origin, "rev-parse", topic+"^{tree}")
-	f.repo.commit("main", map[string]string{"docs/x.md": "Notes\n"}, "independent change")
-	f.repo.run(f.repo.origin, "merge", "--no-ff", "-qm", "merge build source", topic)
+	f.repo.Commit(topic, map[string]string{"kindling/x.go": "package main\n"}, "build source")
+	f.s.builtTree = f.repo.Run(f.repo.Origin, "rev-parse", topic+"^{tree}")
+	f.repo.Commit("main", map[string]string{"docs/x.md": "Notes\n"}, "independent change")
+	f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-qm", "merge build source", topic)
 
 	ctx := context.Background()
 	if err := f.s.checkBuild(ctx); err != nil {
@@ -77,8 +79,8 @@ func TestResolveBuildRetriesOnDefaultBranch(t *testing.T) {
 		t.Fatalf("side branch tree gave build status %q, want a warning", got)
 	}
 
-	f.repo.run(f.repo.origin, "restore", "--source="+topic, "--staged", "--worktree", ".")
-	f.repo.run(f.repo.origin, "commit", "-qm", "match the build tree")
+	f.repo.Run(f.repo.Origin, "restore", "--source="+topic, "--staged", "--worktree", ".")
+	f.repo.Run(f.repo.Origin, "commit", "-qm", "match the build tree")
 	if err := f.s.checkBuild(ctx); err != nil {
 		t.Fatal(err)
 	}

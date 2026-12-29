@@ -141,7 +141,7 @@ func worktreeGitAt(worktree, gitDir string) []string {
 	return []string{"-C", worktree, "--git-dir", gitDir, "--work-tree", worktree}
 }
 
-// Deliberate duplication: worktreeTree in kindling/internal/control/workspace.go
+// Deliberate duplication: WorktreeTree in kindling/internal/gitws/workspace.go
 // also snapshots a worktree with a temporary index. Share the Git sequence when
 // both callers can use the same repository addressing and index lifecycle.
 //

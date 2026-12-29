@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -366,7 +367,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 	if len(consolidations) == 0 {
 		return nil
 	}
-	paths, err := s.ws.branchChanges(ctx, s.defaultRef(), o.pr.Head.SHA, nil)
+	paths, err := s.ws.BranchChanges(ctx, s.defaultRef(), o.pr.Head.SHA, nil)
 	if err != nil {
 		return err
 	}
@@ -394,7 +395,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 	n := o.issue.Number
 	if fix == nil {
 		fmt.Fprintf(&b, "\n# Task\n\nInvestigate the question this spike asks. /work is a clean checkout of the default branch. Write the report as exactly one file `docs/spikes/%d-<slug>.md`.\n", n)
-		paths, err := s.ws.gitRaw(ctx, s.ws.issueWorktree(n), nil, "ls-files", "-z", "--", spikeReportPattern(n))
+		paths, err := s.ws.GitRaw(ctx, s.ws.IssueWorktree(n), nil, "ls-files", "-z", "--", spikeReportPattern(n))
 		if err != nil {
 			return "", nil, err
 		}
@@ -763,7 +764,7 @@ func (s *Kindling) writeOpenBlockerChains(b *strings.Builder, drafts []draft) {
 	}
 }
 
-func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput, marks []Mark, haveChanges bool) (string, error) {
+func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput, marks []gitws.Mark, haveChanges bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -786,7 +787,7 @@ func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput,
 	return b.String(), nil
 }
 
-func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, moreAllowed, haveChanges bool, earlierInstances []Instance) (string, error) {
+func (s *Kindling) archBrief(ctx context.Context, o observed, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []Instance) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -824,7 +825,7 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 	}
 
 	writeRange := func(r Range) error {
-		code, err := s.ws.excerpt(ctx, head, r)
+		code, err := excerpt(ctx, s.ws, head, r)
 		if err != nil {
 			return err
 		}

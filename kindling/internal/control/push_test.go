@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 // Reject saving cancellation as a rejection, losing checked work on restart,
@@ -31,7 +32,7 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cancelGitAt(t, marker, nil, func(ctx context.Context) error {
+			gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
 				return f.s.implementJob(ctx, o, action{kind: actImplement})
 			})
 			doc := f.document()
@@ -81,7 +82,7 @@ func TestPendingPushDeadlineLeavesNoError(t *testing.T) {
 	marker, log := f.stallPush(false)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := f.s.pushPending(ctx, 7, f.s.ws.mirror(), "", head); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err := f.s.pushPending(ctx, 7, f.s.ws.Mirror(), "", head); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("stalled push returned %v with context error %v, want deadline", err, ctx.Err())
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -96,11 +97,11 @@ func TestPendingPushDeadlineLeavesNoError(t *testing.T) {
 // Reject settling with a stale observation or retrying an answered push.
 func TestRepeatedPushRejectionSettlesOnNextPass(t *testing.T) {
 	f := newFixture(t)
-	lease := f.repo.run(f.repo.origin, "rev-parse", "main")
-	f.repo.run(f.repo.origin, "branch", branchName(7), lease)
+	lease := f.repo.Run(f.repo.Origin, "rev-parse", "main")
+	f.repo.Run(f.repo.Origin, "branch", branchName(7), lease)
 	head := f.seedPendingPush(lease)
 	const diagnostic = "fixture rejects the resumed push"
-	hook := filepath.Join(f.repo.origin, ".git", "hooks", "pre-receive")
+	hook := filepath.Join(f.repo.Origin, ".git", "hooks", "pre-receive")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\ncat >> offered-refs\necho '"+diagnostic+"' >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestRepeatedPushRejectionSettlesOnNextPass(t *testing.T) {
 	if got := f.issueBranchHead(); got != lease {
 		t.Fatalf("rejected push changed the branch to %s, want %s", got, lease)
 	}
-	if got, err := os.ReadFile(filepath.Join(f.repo.origin, ".git", "offered-refs")); err != nil ||
+	if got, err := os.ReadFile(filepath.Join(f.repo.Origin, ".git", "offered-refs")); err != nil ||
 		string(got) != lease+" "+head+" refs/heads/"+branchName(7)+"\n" {
 		t.Fatalf("offered updates = %q (%v), want one offer of %s", got, err, head)
 	}
@@ -137,7 +138,7 @@ func TestPendingPushEligibility(t *testing.T) {
 		wantPush   bool
 	}{
 		{name: "moved branch", branch: true, change: func(f *fixture) {
-			f.repo.commit(branchName(7), map[string]string{"moved.txt": "other work\n"}, "move branch")
+			f.repo.Commit(branchName(7), map[string]string{"moved.txt": "other work\n"}, "move branch")
 		}},
 		{name: "closed issue", branch: true, change: func(f *fixture) {
 			f.edit(func(st *ghState) { st.Issue.State = "closed" })
@@ -160,7 +161,7 @@ func TestPendingPushEligibility(t *testing.T) {
 			f := newSerialFixture(t)
 			var lease string
 			if tc.branch {
-				f.repo.run(f.repo.origin, "branch", branchName(7), "main")
+				f.repo.Run(f.repo.Origin, "branch", branchName(7), "main")
 			}
 			if !tc.emptyLease {
 				lease = f.issueBranchHead()
@@ -189,13 +190,13 @@ func TestPendingPushEligibility(t *testing.T) {
 func (f *fixture) seedPendingPush(lease string) string {
 	f.t.Helper()
 	ctx := f.t.Context()
-	base := f.repo.run(f.repo.origin, "rev-parse", "main")
-	work, err := f.s.ws.checkout(ctx, 7, base)
+	base := f.repo.Run(f.repo.Origin, "rev-parse", "main")
+	work, err := f.s.ws.Checkout(ctx, 7, base)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	write(f.t, "checked.txt")(work)
-	head, err := f.s.ws.commit(ctx, work, "Checked change")
+	head, err := f.s.ws.Commit(ctx, work, "Checked change")
 	if err != nil || head == "" {
 		f.t.Fatalf("commit in mirror worktree = %q, %v", head, err)
 	}
@@ -209,7 +210,7 @@ func (f *fixture) seedPendingPush(lease string) string {
 
 func (f *fixture) issueBranchHead() string {
 	f.t.Helper()
-	return f.repo.run(f.repo.origin, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branchName(7))
+	return f.repo.Run(f.repo.Origin, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branchName(7))
 }
 
 func requirePushes(t *testing.T, log, head string, count int) {
@@ -224,33 +225,6 @@ func requirePushes(t *testing.T, log, head string, count int) {
 	}
 }
 
-func cancelGitAt(t *testing.T, marker string, atMarker func(), run func(context.Context) error) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	var err error
-	go func() {
-		defer close(done)
-		err = run(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	eventually(t, marker, func() bool {
-		_, err := os.Stat(marker)
-		return err == nil
-	})
-	if atMarker != nil {
-		atMarker()
-	}
-	cancel()
-	<-done
-	if err == nil {
-		t.Fatal("cancelled Git operation returned success")
-	}
-}
-
 // A rejected rebase must keep the diagnostic across restart, leave the
 // harness allowance alone, and go directly to the maintainer when repeated.
 func TestRejectedRebasePush(t *testing.T) {
@@ -258,11 +232,11 @@ func TestRejectedRebasePush(t *testing.T) {
 	f.s.config().Limits = withTriage
 	f.fakeDelivery(deliveryHarness{})
 	lease := f.approvedPR(write(t, "file.txt"))
-	f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	f.edit(func(st *ghState) { st.Behind = 1 })
 
 	const diagnostic = "fixture denies the branch update"
-	hook := filepath.Join(f.repo.origin, ".git", "hooks", "pre-receive")
+	hook := filepath.Join(f.repo.Origin, ".git", "hooks", "pre-receive")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho '"+diagnostic+"' >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

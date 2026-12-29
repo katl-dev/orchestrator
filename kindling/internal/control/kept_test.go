@@ -13,25 +13,26 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
 
 // keptCommit returns the commit issue 7's kept ref names, or "" without one.
 func (f *fixture) keptCommit() string {
 	f.t.Helper()
-	return f.repo.run(f.repo.ws.mirror(), "for-each-ref", "--format=%(objectname)", keptRef(7))
+	return f.repo.Run(f.repo.WS.Mirror(), "for-each-ref", "--format=%(objectname)", gitws.KeptRef(7))
 }
 
 // keepUnfinished records a stopped attempt's snapshot on top of rev.
 func (f *fixture) keepUnfinished(rev string) string {
 	f.t.Helper()
 	ctx := context.Background()
-	f.repo.fetch()
-	work, err := f.s.ws.checkout(ctx, 7, rev)
+	f.repo.Fetch()
+	work, err := f.s.ws.Checkout(ctx, 7, rev)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	write(f.t, "unfinished.txt")(work)
-	if err := f.s.ws.keep(ctx, work, 7, rev); err != nil {
+	if err := f.s.ws.Keep(ctx, work, 7, rev); err != nil {
 		f.t.Fatal(err)
 	}
 	return f.keptCommit()
@@ -68,7 +69,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			f.seedReplan("", attemptRow(""))
 			if tc.olderPatch {
 				f.keepUnfinished("origin/main")
-				f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base before delivery")
+				f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base before delivery")
 			}
 			gate := blockAfterCommit(t, tc.blockAt)
 			ctx := t.Context()
@@ -98,7 +99,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			}
 
 			if tc.moveBase {
-				f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base after delivery")
+				f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base after delivery")
 			}
 			if err := f.runAuthor(); err != nil {
 				t.Fatal(err)
@@ -206,10 +207,10 @@ exec "$KINDLING_TEST_GIT" "$@"
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref := keptRef(7)
+	ref := gitws.KeptRef(7)
 	t.Setenv("KINDLING_TEST_GIT", git)
 	t.Setenv("KINDLING_TEST_REF", ref)
-	t.Setenv("KINDLING_TEST_REF_LOCK", filepath.Join(f.s.ws.mirror(), ref+".lock"))
+	t.Setenv("KINDLING_TEST_REF_LOCK", filepath.Join(f.s.ws.Mirror(), ref+".lock"))
 	t.Setenv("KINDLING_TEST_REF_MODE", mode)
 	t.Setenv("KINDLING_TEST_REF_STALL", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -260,7 +261,7 @@ func TestStalledKeptDropRetriesSettlement(t *testing.T) {
 	if !branchPushed(f) || f.document().Push == nil {
 		t.Fatal("landed push should still be pending after the failed drop")
 	}
-	head := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
 	if got := f.keptCommit(); got != head {
 		t.Fatalf("kept work = %q, want the delivered head %s", got, head)
 	}
@@ -320,7 +321,7 @@ func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 func TestLandedPushUsesLinkedAttempt(t *testing.T) {
 	f := newFixture(t)
 	head := f.approvedPR(write(t, "file.txt"))
-	previous := f.repo.run(f.repo.origin, "rev-parse", head+"^")
+	previous := f.repo.Run(f.repo.Origin, "rev-parse", head+"^")
 	const linked = 1
 	f.seed(func(d *issueDocument) {
 		d.Ledger.Attempts = []Attempt{
@@ -331,8 +332,8 @@ func TestLandedPushUsesLinkedAttempt(t *testing.T) {
 		d.Push = donePush(1, 3, linked)
 		d.Push.Outcome = outcomeRebased
 	})
-	f.repo.fetch()
-	if err := f.s.ws.setKept(context.Background(), 7, head); err != nil {
+	f.repo.Fetch()
+	if err := f.s.ws.SetKept(context.Background(), 7, head); err != nil {
 		t.Fatal(err)
 	}
 
@@ -355,7 +356,7 @@ func TestMissedPushKeepsWork(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "kept")
 	f, h := setupReplanFixture(newSerialFiling(t), []string{replanDelivery, stoppedResult()},
 		"printf 'delivered\\n' > delivery.txt",
-		"test \"$(cat delivery.txt)\" = delivered\ngit rev-parse "+keptRef(7)+" > '"+seen+"'")
+		"test \"$(cat delivery.txt)\" = delivered\ngit rev-parse "+gitws.KeptRef(7)+" > '"+seen+"'")
 	f.seedReplan("", attemptRow(""))
 	f.interruptPush(false)
 	f.replanStep(actImplement)
@@ -399,7 +400,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	f.fakeDelivery(deliveryHarness{})
 	before := f.approvedPR(write(t, "file.txt"))
 	kept := f.keepUnfinished(before)
-	f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	f.edit(func(st *ghState) { st.Behind = 1 })
 
 	ctx := context.Background()
@@ -410,7 +411,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
 		t.Fatal(err)
 	}
-	if after := f.repo.run(f.repo.origin, "rev-parse", branchName(7)); after == before || f.document().Push != nil {
+	if after := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); after == before || f.document().Push != nil {
 		t.Fatalf("the rebase did not land: branch at %s", after)
 	}
 	if got := f.keptCommit(); got != kept {

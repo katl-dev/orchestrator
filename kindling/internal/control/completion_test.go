@@ -312,7 +312,7 @@ func TestIssueCompletionFilesMergeAfterEarlierClose(t *testing.T) {
 // active work again. GitHub dependencies still get their usual wait.
 func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	f := newFiling(t, labelNoPlan)
-	head := f.repo.commit(branchName(7), map[string]string{"delivered": "old work"}, "Deliver the old change")
+	head := f.repo.Commit(branchName(7), map[string]string{"delivered": "old work"}, "Deliver the old change")
 	started := time.Now().Add(-time.Minute)
 	pl := Plan{Started: started, Text: "Old guidance"}
 	d := triageRow(Triage{Action: triageChange, PRDisposition: prKeep}, withStarted(started.Add(-time.Minute)))

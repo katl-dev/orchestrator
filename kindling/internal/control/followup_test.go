@@ -518,7 +518,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			f.s.config().Slots = 1
 			f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 			f.approvedPR(write(t, "a.txt"))
-			f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
+			f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
 			ctx := context.Background()
 			o, err := f.s.observe(ctx, 7)
@@ -737,7 +737,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	f.s.config().Slots = 1
 	f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 	f.approvedPR(write(t, "a.txt"))
-	f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
@@ -807,7 +807,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 	f.s.config().Slots = 1
 	f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 	f.approvedPR(write(t, "a.txt"))
-	f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)

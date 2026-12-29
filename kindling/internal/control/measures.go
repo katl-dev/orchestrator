@@ -58,7 +58,7 @@ func (s *Kindling) historyGit(ctx context.Context) func(...string) ([]byte, erro
 	return func(args ...string) ([]byte, error) {
 		command, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		return s.ws.gitOutput(command, s.ws.mirror(), "", nil, args...)
+		return s.ws.GitOutput(command, s.ws.Mirror(), "", nil, args...)
 	}
 }
 

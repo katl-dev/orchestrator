@@ -46,7 +46,7 @@ func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[s
 	base := s.spreadBase(o)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	git := s.ws.literalMirrorGit(ctx)
+	git := s.ws.LiteralMirrorGit(ctx)
 	if selected != nil {
 		return spread.SurvivingHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, selected, accounts...)
 	}
@@ -458,11 +458,11 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 			o.pr = &pr
 		}
 		// Fetch the squash before measuring source heads against its parent.
-		if !s.ws.hasCommit(readCtx, o.pr.MergeCommitSHA) {
-			if err := s.ws.sync(readCtx); err != nil {
+		if !s.ws.HasCommit(readCtx, o.pr.MergeCommitSHA) {
+			if err := s.ws.Sync(readCtx); err != nil {
 				return nil, err
 			}
-			if !s.ws.hasCommit(readCtx, o.pr.MergeCommitSHA) {
+			if !s.ws.HasCommit(readCtx, o.pr.MergeCommitSHA) {
 				return nil, fmt.Errorf("merge commit %s for PR #%d is missing after fetch", o.pr.MergeCommitSHA, o.pr.Number)
 			}
 		}
@@ -521,7 +521,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 		}
 	}
 	if len(evidence.decisions) > 0 && evidence.from != evidence.to {
-		evidence.squash, err = spread.ReadTreeTranslation(s.ws.literalMirrorGit(readCtx), evidence.from, evidence.to, cfg.Classify)
+		evidence.squash, err = spread.ReadTreeTranslation(s.ws.LiteralMirrorGit(readCtx), evidence.from, evidence.to, cfg.Classify)
 		if err != nil {
 			return nil, err
 		}
@@ -763,13 +763,13 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 	}
 
 	cfg := m.s.config()
-	git, base := m.s.ws.literalMirrorGit(ctx), m.s.spreadBase(m.o)
+	git, base := m.s.ws.LiteralMirrorGit(ctx), m.s.spreadBase(m.o)
 	var h spread.Head
 	for _, rev := range append(revisions, revision) {
 		if cached, seen := m.heads[rev]; seen {
 			h = cached
 		} else {
-			if rev == revision || m.s.ws.hasCommit(ctx, rev) {
+			if rev == revision || m.s.ws.HasCommit(ctx, rev) {
 				h, err = spread.MeasureHead(git, base, rev, cfg.Architecture.Classify, cfg.Spread, account)
 				if err != nil {
 					return spread.Head{}, err
@@ -891,7 +891,7 @@ func (m *spreadMeasurement) carry(ctx context.Context, byHead map[string][]sprea
 			var matches map[string]string
 			known, present := spreadIDs(previous), spreadIDs(head)
 			if len(known) > 0 && len(present) > 0 {
-				translation, err := spread.ReadTreeTranslation(m.s.ws.literalMirrorGit(ctx), previous.Revision, revision, m.s.config().Architecture.Classify)
+				translation, err := spread.ReadTreeTranslation(m.s.ws.LiteralMirrorGit(ctx), previous.Revision, revision, m.s.config().Architecture.Classify)
 				if err != nil {
 					return nil, err
 				}

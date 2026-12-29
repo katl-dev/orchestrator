@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
@@ -35,7 +36,7 @@ type Kindling struct {
 	cfg       *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh        *github.Client
 	store     *issueStore
-	ws        *workspace
+	ws        *gitws.Workspace
 	harnesses map[string]agent.Harness
 	log       *slog.Logger
 	CA        string   // pinned certificate bundle from the installation
@@ -230,7 +231,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		cfg:           holding(cfg),
 		gh:            gh,
 		store:         newIssueStore(cfg.StateDir),
-		ws:            &workspace{root: cfg.StateDir, repo: cfg.Repo, token: gh.Token},
+		ws:            gitws.New(cfg.StateDir, cfg.Repo, gh.Token),
 		harnesses:     harnesses,
 		log:           log,
 		drained:       make(chan struct{}),
@@ -338,18 +339,18 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 }
 
 // defaultRef returns the remote-tracking ref for the configured default branch.
-// Its prefix must change together with the fetch refspec configured by workspace.sync.
+// Its prefix must change together with the fetch refspec configured by gitws.Workspace.Sync.
 func (s *Kindling) defaultRef() string {
 	return "origin/" + s.defaultBranch
 }
 
 // newerSources compares a build commit with the default branch in the mirror.
 func (s *Kindling) newerSources(ctx context.Context, built string, sources []string) (string, bool, error) {
-	head, err := s.ws.git(ctx, s.ws.mirror(), nil, "rev-parse", s.defaultRef())
+	head, err := s.ws.Git(ctx, s.ws.Mirror(), nil, "rev-parse", s.defaultRef())
 	if err != nil {
 		return "", false, err
 	}
-	differs, err := s.ws.differs(ctx, built, head, sources)
+	differs, err := s.ws.Differs(ctx, built, head, sources)
 	return head, differs, err
 }
 
@@ -480,7 +481,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.ws.ident = account
+	s.ws.SetIdentity(account)
 	s.self = account.Login
 	cfg := s.config()
 	s.trusted = cfg.GitHub.Trusted
@@ -489,7 +490,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if s.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
 		return err
 	}
-	if err := s.ws.sync(ctx); err != nil {
+	if err := s.ws.Sync(ctx); err != nil {
 		return err
 	}
 	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.self, "account_id", account.ID, "labels", s.config().Issues.Labels, "slots", s.config().Slots)

@@ -32,7 +32,7 @@ func (s *Kindling) checkMet(ctx context.Context, work string, claim metClaim, re
 			}
 			switch {
 			case metCommit.MatchString(ref):
-				if ok, err := s.ws.contains(ctx, work, base, ref); err != nil || !ok {
+				if ok, err := s.ws.Contains(ctx, work, base, ref); err != nil || !ok {
 					rec.Met.Unchecked = fmt.Sprintf("could not verify commit %q on the default branch", ref)
 				}
 			case !filepath.IsLocal(ref) || strings.HasPrefix(ref, "-") ||
@@ -40,7 +40,7 @@ func (s *Kindling) checkMet(ctx context.Context, work string, claim metClaim, re
 				slices.Contains(strings.Split(ref, "/"), ".."):
 				rec.Met.Unchecked = fmt.Sprintf("invalid reference %q", ref)
 			default:
-				if _, err := s.ws.git(ctx, work, nil, "cat-file", "-e", base+":"+ref); err != nil {
+				if _, err := s.ws.Git(ctx, work, nil, "cat-file", "-e", base+":"+ref); err != nil {
 					rec.Met.Unchecked = fmt.Sprintf("could not verify path %q in the default branch tree", ref)
 				}
 			}

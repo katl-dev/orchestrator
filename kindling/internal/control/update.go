@@ -81,7 +81,7 @@ func (s *Kindling) recoveryUpdateError(ctx context.Context, merged string) (stri
 	if commit == "" {
 		return "", nil
 	}
-	contains, err := s.ws.contains(ctx, s.ws.mirror(), commit, merged)
+	contains, err := s.ws.Contains(ctx, s.ws.Mirror(), commit, merged)
 	if err != nil || !contains {
 		return "", err
 	}
@@ -173,7 +173,7 @@ func (s *Kindling) rebuildAfterDrain(ctx context.Context) {
 	// Watch for a stop because the drain signal is already closed.
 	ctx, cancel := updateContext(ctx, s.stop)
 	defer cancel()
-	if err := s.ws.sync(ctx); err != nil {
+	if err := s.ws.Sync(ctx); err != nil {
 		s.log.Error("fetch the default branch after draining", "err", err)
 		return
 	}
@@ -214,7 +214,7 @@ func (s *Kindling) build(ctx context.Context, commit string) (string, error) {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(source) }()
-	if err := s.ws.materializeTree(ctx, s.ws.mirror(), commit, source); err != nil {
+	if err := s.ws.MaterializeTree(ctx, s.ws.Mirror(), commit, source); err != nil {
 		return "", err
 	}
 

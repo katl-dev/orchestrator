@@ -318,7 +318,7 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 	f.issueStatus()
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.approvedPR(write(t, "change.txt"))
-	f.repo.commit("main", map[string]string{"change.txt": "conflicting change\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"change.txt": "conflicting change\n"}, "move base")
 	f.add(github.Issue{Number: 30})
 	f.edit(func(st *ghState) { st.PR.Mergeable, st.PR.MergeableState = new(false), "dirty" })
 	f.s.mu.Lock()

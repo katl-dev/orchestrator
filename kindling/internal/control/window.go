@@ -15,12 +15,13 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
 // windowJob is a repository slot claimant, never an issue number or queue item.
-const windowJob = -1
+const windowJob = gitws.RepositoryDir
 
 const windowDispatchLimit = 3
 
@@ -169,7 +170,7 @@ func (s *Kindling) reserveWindow(ctx context.Context, doc spreadDocument) error 
 	}
 	// Read the mirror outside the issue resync lock.
 	syncCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	err := s.ws.sync(syncCtx)
+	err := s.ws.Sync(syncCtx)
 	cancel()
 	if err != nil {
 		return err

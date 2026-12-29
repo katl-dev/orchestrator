@@ -20,13 +20,13 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 	f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
 	old := f.approvedPR(write(t, "a.txt"))
-	f.repo.commit("main", map[string]string{"other.txt": "main\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"other.txt": "main\n"}, "move base")
 	f.edit(func(st *ghState) {
 		st.Behind, st.CIConclusion = 1, "failure"
 	})
 	f.replanStep(actRebase)
 
-	head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
 	fixer := f.lastAttempt(config.RoleFixer)
 	if head == old || fixer.Outcome != outcomeChecksFailed || len(h.specs) != 1 {
 		t.Fatalf("head %s, fixer %+v, calls %d", head, fixer, len(h.specs))
@@ -35,7 +35,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.Equal(fixer.Started) {
 		t.Fatalf("delivery %+v does not identify failed fixer", delivery)
 	}
-	if got := f.repo.run(f.repo.origin, "ls-tree", "--name-only", head); strings.Contains(got, "partial-repair") {
+	if got := f.repo.Run(f.repo.Origin, "ls-tree", "--name-only", head); strings.Contains(got, "partial-repair") {
 		t.Fatalf("pushed discarded edits: %s", got)
 	}
 	f.edit(func(st *ghState) {
@@ -46,7 +46,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	if next := f.next(); next.kind != actImplement || next.fix.head != head || len(next.fix.ci) != 1 {
 		t.Fatalf("next = %+v, want CI repair on delivered head", next)
 	}
-	f.repo.commit("main", map[string]string{"another.txt": "main again\n"}, "move base again")
+	f.repo.Commit("main", map[string]string{"another.txt": "main again\n"}, "move base again")
 	f.edit(func(st *ghState) { st.Behind = 1 })
 	f.restartReplan()
 	f.replanStep(actImplement)
@@ -66,14 +66,14 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 		"rm .git")
 	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 	f.approvedPR(write(t, "change.txt"))
-	f.repo.commit("main", map[string]string{"base.txt": "first base\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"base.txt": "first base\n"}, "move base")
 	f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 1, "failure" })
 	f.replanStep(actRebase)
 	delivery := f.lastAttempt(roleKindling)
 	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.IsZero() {
 		t.Fatalf("clean delivery = %+v, want explicit absence of a failed repair", delivery)
 	}
-	f.repo.commit("main", map[string]string{"base.txt": "second base\n"}, "move base again")
+	f.repo.Commit("main", map[string]string{"base.txt": "second base\n"}, "move base again")
 	f.s.config().Commands.Check = []string{"false"}
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
@@ -88,7 +88,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 		ledger.last().From == delivery.Head || ledger.failedRebaseRepair(delivery.Head) != nil {
 		t.Fatalf("calls %d, ledger %q, want standalone failed fixer with no delivery", len(h.specs), f.outcomes())
 	}
-	if head := f.repo.run(f.repo.origin, "rev-parse", branchName(7)); head != delivery.Head {
+	if head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); head != delivery.Head {
 		t.Fatalf("branch moved to %s, want %s", head, delivery.Head)
 	}
 	f.restartReplan()
@@ -103,10 +103,10 @@ func TestCheckPreparesTheShellDeclaredAfterFix(t *testing.T) {
 	f.s.config().Commands.Fix = [][]string{{"bash", "-ec", ": > updated-shell"}}
 	f.s.config().Commands.Refresh = []string{"bash", "-ec", `printf '%s' "$SHELL_SETTING" > prepared`}
 	f.s.config().Commands.Check = []string{"bash", "-ec", `test "$SHELL_SETTING" = new && test "$(cat prepared)" = new`}
-	f.repo.commit("main", map[string]string{".gitignore": "prepared\n"}, "ignore refresh output")
-	f.repo.fetch()
+	f.repo.Commit("main", map[string]string{".gitignore": "prepared\n"}, "ignore refresh output")
+	f.repo.Fetch()
 	ctx := context.Background()
-	work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+	work, err := f.s.ws.Checkout(ctx, 7, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,9 +126,9 @@ func TestRefreshFailureKeepsTheNewShellForRepair(t *testing.T) {
 	f.fakeDelivery(deliveryHarness{})
 	f.s.config().Commands.Refresh = []string{"bash", "-ec", "exit 1"}
 	f.s.config().Commands.Check = []string{"bash", "-ec", ": > ran-check"}
-	f.repo.fetch()
+	f.repo.Fetch()
 	ctx := context.Background()
-	work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+	work, err := f.s.ws.Checkout(ctx, 7, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			f.fakeDelivery(deliveryHarness{"d": tc.fix})
 			f.s.config().Slots = 1
 			f.approvedPR(breakShell(t))
-			f.repo.commit("main", map[string]string{"other.txt": "main\n"}, "move base")
+			f.repo.Commit("main", map[string]string{"other.txt": "main\n"}, "move base")
 
 			ctx := context.Background()
 			o, err := f.s.observe(ctx, 7)
@@ -177,14 +177,14 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 				t.Fatalf("rebase failed instead of handing the shell to the fixer: %v", err)
 			}
 
-			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
 			l := f.document().Ledger
 			last := l.Attempts[len(l.Attempts)-1]
 			if tc.repaired {
 				if last.Role != config.RoleFixer || last.Outcome != outcomeDone {
 					t.Errorf("last attempt = %+v, want a successful fixer", last)
 				}
-				if got := f.repo.run(f.repo.origin, "ls-tree", "--name-only", head); strings.Contains(got, "broken-shell") {
+				if got := f.repo.Run(f.repo.Origin, "ls-tree", "--name-only", head); strings.Contains(got, "broken-shell") {
 					t.Errorf("pushed tree still holds broken-shell:\n%s", got)
 				}
 				return
@@ -209,7 +209,7 @@ func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, err := f.s.ws.checkout(ctx, 7, old)
+	work, err := f.s.ws.Checkout(ctx, 7, old)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,11 +217,11 @@ func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 		t.Fatalf("delivery failed instead of starting in the base's shell: %v", err)
 	}
 
-	head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
 	if head == old {
 		t.Fatal("the branch was not updated")
 	}
-	if got := f.repo.run(f.repo.origin, "ls-tree", "--name-only", head); strings.Contains(got, "broken-shell") {
+	if got := f.repo.Run(f.repo.Origin, "ls-tree", "--name-only", head); strings.Contains(got, "broken-shell") {
 		t.Errorf("pushed tree still holds broken-shell:\n%s", got)
 	}
 }

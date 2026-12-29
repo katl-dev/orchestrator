@@ -290,7 +290,7 @@ touch %q
 	if a.Session != "completed" || len(a.Usage) != 1 || a.Usage[0].Tokens.Input != 12 {
 		t.Errorf("session %q, usage %v, want completed session and all 12 reported tokens", a.Session, a.Usage)
 	}
-	if got := f.repo.run(f.repo.origin, "show", branchName(7)+":result.txt"); got != "unique interrupted edit" {
+	if got := f.repo.Run(f.repo.Origin, "show", branchName(7)+":result.txt"); got != "unique interrupted edit" {
 		t.Errorf("pushed result %q does not contain the retained edit", got)
 	}
 }

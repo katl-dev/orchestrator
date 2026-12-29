@@ -48,7 +48,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			var mu sync.Mutex
 			var reads []string
 			transport := drainGitHub{
-				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 				readIssue: func(n string) {
 					mu.Lock()
 					reads = append(reads, n)
@@ -124,7 +124,7 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		hold, release := context.WithCancel(t.Context())
 		defer release()
 		transport := drainGitHub{
-			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 			readIssue: func(n string) {
 				reads <- n
 				<-hold.Done()
@@ -201,7 +201,7 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 		reads := make(chan string, count)
 		release := make(chan struct{})
 		transport := drainGitHub{
-			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 			readIssue: func(n string) {
 				reads <- n
 				<-release

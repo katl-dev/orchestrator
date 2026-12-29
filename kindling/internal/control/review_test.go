@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -189,7 +190,7 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 	f.fakeDelivery(h)
 
 	r := f.repo
-	r.commit("main", map[string]string{"kindling/main.go": "package main\n"}, "kindling")
+	r.Commit("main", map[string]string{"kindling/main.go": "package main\n"}, "kindling")
 	lines := func(five string) string {
 		var b strings.Builder
 		for i := 1; i <= 10; i++ {
@@ -201,10 +202,10 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 		}
 		return b.String()
 	}
-	reviewed := r.commit("kindling/issue-7", map[string]string{"a.go": lines("line 5")}, "first")
+	reviewed := r.Commit("kindling/issue-7", map[string]string{"a.go": lines("line 5")}, "first")
 	head := reviewed
 	if earlier {
-		head = r.commit("kindling/issue-7", map[string]string{"a.go": lines("line five")}, "second")
+		head = r.Commit("kindling/issue-7", map[string]string{"a.go": lines("line five")}, "second")
 	}
 	f.edit(func(st *ghState) {
 		pr := openPR(head, true)
@@ -548,7 +549,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 		t.Fatalf("first later review = %+v, want a capped follow-up with a draft", approval)
 	}
 
-	f.repo.commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
+	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
 	if err != nil {
@@ -558,15 +559,15 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 		t.Fatal(err)
 	}
 	branch := branchName(7)
-	rebased := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branch)
+	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branch)
 	reviews = f.postedReviews()
 	carried := reviews[len(reviews)-1]
 	if rebased == head || carried.Head != rebased || carried.Carried == nil ||
 		carried.Verdict != outcomeApprove || !carried.Findings[0].Capped {
 		t.Fatalf("rebased review = %+v, want the carried approval on a new head", carried)
 	}
-	lines := f.repo.run(f.repo.origin, "show", rebased+":a.go") + "\n"
-	head = f.repo.commit(branch, map[string]string{"a.go": strings.Replace(lines, "\nline five\n", "\nline FIVE\n", 1)}, "another change")
+	lines := f.repo.Run(f.repo.Origin, "show", rebased+":a.go") + "\n"
+	head = f.repo.Commit(branch, map[string]string{"a.go": strings.Replace(lines, "\nline five\n", "\nline FIVE\n", 1)}, "another change")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
@@ -610,16 +611,16 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 	f, reviewed := reviewFixture(t, h, false, "")
 	r := f.repo
 	// The earlier head must already be in the mirror when the branch moves.
-	r.fetch()
-	r.commit("main", map[string]string{"b.go": "package example\n"}, "main moves")
+	r.Fetch()
+	r.Commit("main", map[string]string{"b.go": "package example\n"}, "main moves")
 	branch := branchName(7)
-	r.run(r.origin, "checkout", "-q", branch)
-	r.run(r.origin, "rebase", "-q", "main")
-	r.run(r.origin, "checkout", "-q", "main")
+	r.Run(r.Origin, "checkout", "-q", branch)
+	r.Run(r.Origin, "rebase", "-q", "main")
+	r.Run(r.Origin, "checkout", "-q", "main")
 
-	lines := r.run(r.origin, "show", reviewed+":a.go") + "\n"
+	lines := r.Run(r.Origin, "show", reviewed+":a.go") + "\n"
 	fixed := strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)
-	head := r.commit(branch, map[string]string{"a.go": fixed}, "fix")
+	head := r.Commit(branch, map[string]string{"a.go": fixed}, "fix")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 	f.seedReview(Review{
 		Head: reviewed, Verdict: outcomeChanges, Profile: "one/a/high",
@@ -642,7 +643,7 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]map[int]bool{"a.go": {5: true}, "b.go": {1: true}}
-	if got := addedLines(string(diff)); !maps.EqualFunc(got, want, maps.Equal) {
+	if got := gitws.AddedLines(string(diff)); !maps.EqualFunc(got, want, maps.Equal) {
 		t.Errorf("added lines in the reviewer's patch = %v, want %v", got, want)
 	}
 
@@ -784,7 +785,7 @@ func TestAddedLines(t *testing.T) {
 		"a.go":   {3: true, 7: true, 8: true, 9: true},
 		"new.go": {40: true, 41: true, 42: true},
 	}
-	got := addedLines(diff)
+	got := gitws.AddedLines(diff)
 	if !maps.EqualFunc(got, want, maps.Equal) {
 		t.Errorf("added = %v, want %v", got, want)
 	}
@@ -838,7 +839,7 @@ func TestReviewUsesVerifiedFindings(t *testing.T) {
 			}
 			if tc.later {
 				patch, err := os.ReadFile(filepath.Join(h.specs[1].LaunchHostDir, "changes.patch"))
-				if err != nil || !addedLines(string(patch))["a.go"][5] {
+				if err != nil || !gitws.AddedLines(string(patch))["a.go"][5] {
 					t.Fatalf("checker did not see the fix line: %s, %v", patch, err)
 				}
 			}

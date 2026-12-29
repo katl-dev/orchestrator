@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 func TestMain(m *testing.M) {
@@ -11,19 +13,9 @@ func TestMain(m *testing.M) {
 }
 
 func runControlTests(m *testing.M) int {
-	// The tests see no user or system git configuration, as on CI.
-	for key, value := range map[string]string{
-		"GIT_CONFIG_GLOBAL":   "/dev/null",
-		"GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_AUTHOR_NAME":     "t",
-		"GIT_AUTHOR_EMAIL":    "t@t",
-		"GIT_COMMITTER_NAME":  "t",
-		"GIT_COMMITTER_EMAIL": "t@t",
-	} {
-		if err := os.Setenv(key, value); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
+	if err := gitwstest.IsolateGit(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 
 	// Delivery tests share the default shell and sandbox stubs. Tests that

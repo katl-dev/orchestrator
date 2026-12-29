@@ -104,11 +104,11 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	}
 	f.must()
 	f.s.jobs.Wait()
-	fixed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
-	if fixed == start || !strings.HasPrefix(f.repo.run(f.repo.origin, "show", fixed+":a.go"), "Line 1\n") {
+	fixed := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	if fixed == start || !strings.HasPrefix(f.repo.Run(f.repo.Origin, "show", fixed+":a.go"), "Line 1\n") {
 		t.Fatalf("nit edit was not pushed: %s", fixed)
 	}
-	if f.repo.run(f.repo.origin, "show", "-s", "--format=%P%n%B", fixed) != f.repo.run(f.repo.origin, "show", "-s", "--format=%P%n%B", start) {
+	if f.repo.Run(f.repo.Origin, "show", "-s", "--format=%P%n%B", fixed) != f.repo.Run(f.repo.Origin, "show", "-s", "--format=%P%n%B", start) {
 		t.Fatal("nit edit must amend the last commit and keep its message")
 	}
 	edit := f.lastAttempt(config.RoleImplementer)
@@ -346,9 +346,9 @@ func TestNitEditDoesNotStartFirstScout(t *testing.T) {
 	}
 	f, _ := nitFixture(t, h)
 	const code = "package answer\n\nvar value = 42 // answer\n"
-	f.repo.commit("main", map[string]string{"a.go": code}, "add answer")
-	start := f.repo.commit("comment-only", map[string]string{"a.go": code + "\n// Another comment.\n"}, "add comment")
-	f.repo.run(f.repo.origin, "branch", "-f", branchName(7), start)
+	f.repo.Commit("main", map[string]string{"a.go": code}, "add answer")
+	start := f.repo.Commit("comment-only", map[string]string{"a.go": code + "\n// Another comment.\n"}, "add comment")
+	f.repo.Run(f.repo.Origin, "branch", "-f", branchName(7), start)
 	f.edit(func(st *ghState) { st.PR.Head.SHA = start })
 	f.record(doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead(start)))
 	f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1}
@@ -474,7 +474,7 @@ func TestNitEditReportsUneditableFindings(t *testing.T) {
 			if brief := h.specs[0].Brief; !strings.Contains(brief, "### a.go:1") || strings.Contains(brief, "### "+tc.path+":") {
 				t.Fatalf("brief should contain only the editable nit, got %q", brief)
 			}
-			fixed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			fixed := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
 			if fixed == head {
 				t.Fatal("nit edit was not pushed")
 			}
@@ -760,7 +760,7 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 			f.seedPendingNit(start)
 			f.must()
 			f.s.jobs.Wait()
-			fixed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			fixed := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
 			if fixed == start {
 				t.Fatal("fixture never pushed the edit")
 			}
@@ -781,7 +781,7 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 			f.must()
 			f.s.jobs.Wait()
 			requireDroppedNit(t, f, start, "validate")
-			if f.repo.run(f.repo.origin, "rev-parse", branchName(7)) != start || f.document().Ledger.rewriteOf(start, fixed) {
+			if f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)) != start || f.document().Ledger.rewriteOf(start, fixed) {
 				t.Fatal("the original head must be restored without a rewrite edge")
 			}
 			f.edit(func(st *ghState) {
@@ -805,7 +805,7 @@ func TestNitPushRecovery(t *testing.T) {
 			h := &scriptedReviewer{results: []string{doneResult(t)}, scripts: []string{makeNit}}
 			f, start := nitFixture(t, h)
 			f.seedPendingNit(start)
-			hook := filepath.Join(f.repo.origin, ".git", "hooks", "pre-receive")
+			hook := filepath.Join(f.repo.Origin, ".git", "hooks", "pre-receive")
 			if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -827,7 +827,7 @@ func TestNitPushRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = doc.Ledger.Attempts[doc.Push.Attempt].Head
-				if err := f.s.ws.push(ctx, f.s.ws.mirror(), branchName(7), start, want); err != nil {
+				if err := f.s.ws.Push(ctx, f.s.ws.Mirror(), branchName(7), start, want); err != nil {
 					t.Fatal(err)
 				}
 			}

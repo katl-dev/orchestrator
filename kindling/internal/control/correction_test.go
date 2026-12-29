@@ -40,8 +40,8 @@ func TestWindowCorrectionStatus(t *testing.T) {
 
 	immediatelyBefore := f.windowStep("a.go", 3)
 	f.windowPass()
-	f.repo.run(f.repo.origin, "mv", "a.go", "renamed.go")
-	correction := f.repo.commit("main", nil, "move the affected file")
+	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")
+	correction := f.repo.Commit("main", nil, "move the affected file")
 	f.edit(func(st *ghState) {
 		st.update(issue, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, correction, "manual-correction"))

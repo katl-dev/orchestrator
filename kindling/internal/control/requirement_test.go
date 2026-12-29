@@ -472,7 +472,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 			if err := f.s.reconcile(ctx, 7); err != nil {
 				t.Fatal(err)
 			}
-			work := filepath.Join(f.s.ws.issueDir(7), "base")
+			work := filepath.Join(f.s.ws.IssueDir(7), "base")
 			waitSwitchMarker(t, work, "ready")
 			if tc.switching {
 				f.s.drainForSwitch()
