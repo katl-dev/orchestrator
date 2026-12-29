@@ -184,7 +184,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	writeTriageGuidance(&b, o, o.authorRole())
 	if o.plan != nil {
-		b.WriteString("\nFollow the plan below. The review holds the change to it.\n")
+		b.WriteString("\nFollow the plan below. The review holds the change to its scope and decisions, and accepts a corrected detail or choice of package that you explain.\n")
 	}
 	writePlan(&b, o.plan)
 	writePlanHistory(&b, o.planHistory, true)

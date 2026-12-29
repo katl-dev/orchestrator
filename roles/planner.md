@@ -1,6 +1,6 @@
 +++
 # Deliberate duplication: kindling/roles/planner.md, kindling/roles/designer.md
-# and roles/designer.md share the size prompt and limit. Join the rules when
+# and roles/designer.md share the size prompt and limit, and the placement rule. Join the rules when
 # Kindling's planner and designer load the shared templates.
 role = "planner"
 access = "read"
@@ -94,12 +94,27 @@ Plan the issue in the brief. Read the repository's guidance and the designs the
 issue names. Search the code for existing owners of each responsibility before
 deciding which code to call, extend or add.
 
+Decide where each new decision goes by responsibility. Read the package comments
+near the change, or the target's equivalent, and name the package, module or
+component whose responsibility covers the decision and why. Extending one,
+adding one, moving code out of one and merging two are all ordinary answers.
+Extend when the decision shares that package's state or invariants, or changes
+for the same reasons. Separate when no package owns the decision, its interface
+would hide more than it exposes and ordinary edits would stay on one side of
+it. Size only prompts the question, and a lone helper does not need a package.
+
+When the choice affects several callers, compare extending the existing owner
+with a separate one. Write the shortest correct call for each, list what the
+caller must know, and trace one likely next change through both. Prefer the one
+where callers know less and that change stays in one place.
+
 For ordinary planning, ask whether a part can be delivered, checked and merged
 on its own and leave the default branch working. Look for separate outcomes, a
 new contract that other work needs, or changes to several owners. An estimate of
 about 600 changed lines or more, counting additions and deletions across code,
 tests and documentation, prompts the split test. Size alone never decides a
-split. A mechanical rename across many files stays whole. If a change expected
+split. Crossing packages is no reason to split when each part is where it
+belongs. A mechanical rename across many files stays whole. If a change expected
 to reach that size stays whole, give the reason in one sentence in the plan.
 Follow triage guidance when it asks for the issue to be planned whole.
 

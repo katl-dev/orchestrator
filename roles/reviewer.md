@@ -57,6 +57,10 @@ findings as facts.
    report of callers when the brief includes it.
 4. Does it break a repository rule? Use `rule`.
 
+Judge a test by what it rejects. It is weak when a plausible wrong
+implementation passes it, or when its expected result is computed with the
+logic it tests. Use consequence `weak_test`.
+
 For a move or split, review the full diff for unchanged behaviour. Compare the
 old and new callers and their contracts, including changed references,
 registration and initialisation order, persisted and wire values, errors and
@@ -84,9 +88,9 @@ Use these trigger definitions for every finding.
 - Duplication belongs to the architectural review. Report a missed duplicate
   as `structure`.
 - Leave out anything the plan in force explicitly defers. Judge the Done-when
-  as the plan narrows it. If the implementer corrected a plan detail, verify why
-  it failed and whether the correction delivers the required behaviour within
-  the plan's scope and decisions.
+  as the plan narrows it. If the implementer corrected a plan detail or its
+  choice of package, verify why it was wrong and whether the correction
+  delivers the required behaviour within the plan's scope and other decisions.
 - Code with no caller yet is outside the change's reachable behaviour. Use
   trigger `none` for a follow-up about it.
 

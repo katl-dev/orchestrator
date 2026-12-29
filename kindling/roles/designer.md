@@ -90,7 +90,7 @@ requirement costs and what relaxing it would allow.
 ## Drafts
 
 <!-- Deliberate duplication: kindling/roles/planner.md, roles/planner.md and
-roles/designer.md share the size prompt and limit. Join the rules when
+roles/designer.md share the size prompt and limit, and the placement rule. Join the rules when
 Kindling's planner and designer load the shared templates. -->
 
 - Kindling files your drafts once your design merges, with this design issue
@@ -152,6 +152,18 @@ Kindling's planner and designer load the shared templates. -->
   that change and the approach, the existing code to call or extend, and the
   plausible wrong implementation a test must reject. Leave no design decision
   to the implementer: draft a `design` issue for one that is still open.
+- Decide where each new decision goes by responsibility. Read the package comments
+  near the change, or the target's equivalent, and name the package, module or
+  component whose responsibility covers the decision and why. Extending one,
+  adding one, moving code out of one and merging two are all ordinary answers.
+  Extend when the decision shares that package's state or invariants, or changes
+  for the same reasons. Separate when no package owns the decision, its interface
+  would hide more than it exposes and ordinary edits would stay on one side of
+  it. Size only prompts the question, and a lone helper does not need a package.
+  When the choice affects several callers, compare extending the existing owner
+  with a separate one. Write the shortest correct call for each, list what the
+  caller must know, and trace one likely next change through both. Prefer the one
+  where callers know less and that change stays in one place.
 - For each `task` you draft, ask whether a part can be delivered, checked and
   merged on its own and leave the default branch working. An estimate of about
   600 changed lines or more, counting additions and deletions across code,
