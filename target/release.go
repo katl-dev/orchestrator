@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -134,6 +135,17 @@ func checkTemplate(raw string) error {
 // Fill replaces every {version} and {revision}.
 func (t Template) Fill(version, revision string) string {
 	return strings.NewReplacer("{version}", version, "{revision}", revision).Replace(string(t))
+}
+
+// RefPattern returns the literal prefix for a ref lookup and an anchored
+// regexp for the branch name. version is a regexp fragment.
+func (t Template) RefPattern(version string) (prefix, pattern string) {
+	prefix, _, _ = strings.Cut(string(t), "{")
+	pattern = strings.NewReplacer(
+		regexp.QuoteMeta("{version}"), "(?:"+version+")",
+		regexp.QuoteMeta("{revision}"), "[0-9a-fA-F]+",
+	).Replace(regexp.QuoteMeta(string(t)))
+	return prefix, "^" + pattern + "$"
 }
 
 func (r *Release) validate() error {

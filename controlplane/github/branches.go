@@ -20,14 +20,27 @@ const updateRefsMutation = `mutation UpdateRefs($input: UpdateRefsInput!) {
 
 const absentRefOID = "0000000000000000000000000000000000000000"
 
-// BranchHead returns the commit the branch holds, or "" when it does not exist.
-func (c *Client) BranchHead(ctx context.Context, branch string) (string, error) {
-	segments := strings.Split(branch, "/")
+func escapeRefPath(ref string) string {
+	segments := strings.Split(ref, "/")
 	for i, segment := range segments {
 		segments[i] = url.PathEscape(segment)
 	}
-	path := "/repos/" + c.auth.repositoryPath + "/git/ref/heads/" + strings.Join(segments, "/")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	return strings.Join(segments, "/")
+}
+
+// MatchingRefs returns full ref names for a prefix such as "heads/release/".
+func (c *Client) MatchingRefs(ctx context.Context, prefix string) ([]string, error) {
+	var refs []string
+	err := readRESTList(ctx, c, c.repoURL("/git/matching-refs/"+escapeRefPath(prefix)), func(row struct{ Ref string }) bool {
+		refs = append(refs, row.Ref)
+		return true
+	})
+	return refs, err
+}
+
+// BranchHead returns the commit the branch holds, or "" when it does not exist.
+func (c *Client) BranchHead(ctx context.Context, branch string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.repoURL("/git/ref/heads/"+escapeRefPath(branch)), nil)
 	if err != nil {
 		return "", err
 	}

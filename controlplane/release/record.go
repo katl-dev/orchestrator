@@ -28,6 +28,7 @@ const issueKind = "release-issue"
 type Record struct {
 	Key          string             `json:"key"`
 	Milestone    int                `json:"milestone"`
+	Version      string             `json:"version,omitempty"`
 	Issue        github.KeyedCreate `json:"issue"`
 	Plan         []int              `json:"plan"` // An empty plan still records a decision.
 	HoldSequence int                `json:"hold_sequence,omitempty"`

@@ -1,0 +1,98 @@
+package release
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/target"
+)
+
+const calendarPatch = `(0|[1-9][0-9]*)`
+
+var versionMilestone = regexp.MustCompile(`^v[1-9][0-9]*\.(?:[1-9]|1[0-2])\.` + calendarPatch + `$`)
+
+func (r reconciler) nextVersion(ctx context.Context, branch target.Template, milestones []github.Milestone) (string, error) {
+	now := r.now().UTC()
+	month := fmt.Sprintf("%d.%d.", now.Year(), now.Month())
+	tags, err := r.client.MatchingRefs(ctx, "tags/v"+month)
+	if err != nil {
+		return "", fmt.Errorf("list release tags: %w", err)
+	}
+	version := regexp.QuoteMeta(month) + calendarPatch
+	prefix, pattern := branch.RefPattern(version)
+	branches, err := r.client.MatchingRefs(ctx, "heads/"+prefix)
+	if err != nil {
+		return "", fmt.Errorf("list release branches: %w", err)
+	}
+
+	tagPattern := regexp.MustCompile(`^refs/tags/v` + version + `(?:-.*)?$`)
+	branchPattern := regexp.MustCompile(pattern)
+	milestonePattern := regexp.MustCompile(`^v` + version + `$`)
+	highest := -1
+	for _, tag := range tags {
+		highest = max(highest, matchingPatch(tagPattern, tag))
+	}
+	for _, ref := range branches {
+		if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+			highest = max(highest, matchingPatch(branchPattern, name))
+		}
+	}
+	for _, milestone := range milestones {
+		highest = max(highest, matchingPatch(milestonePattern, milestone.Title))
+	}
+	// A patch outside int would be ignored by later lookups.
+	if highest == math.MaxInt {
+		return "", fmt.Errorf("no representable patch after %s%d", month, highest)
+	}
+	return month + strconv.Itoa(highest+1), nil
+}
+
+// matchingPatch reads the patch from the pattern's first capture, or returns -1
+// if the name does not match or the patch does not fit in an int.
+func matchingPatch(pattern *regexp.Regexp, name string) int {
+	if match := pattern.FindStringSubmatch(name); match != nil {
+		if patch, err := strconv.Atoi(match[1]); err == nil {
+			return patch
+		}
+	}
+	return -1
+}
+
+func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template) error {
+	// A repeat finds the version already checkpointed on the release record.
+	if rec.Version != "" {
+		return nil
+	}
+	milestones, err := r.client.AllMilestones(ctx)
+	if err != nil {
+		return fmt.Errorf("list release milestones: %w", err)
+	}
+	index := slices.IndexFunc(milestones, func(m github.Milestone) bool { return m.Number == rec.Milestone })
+	// Its title may already hold the version, so taking another could spend two.
+	if index < 0 {
+		return fmt.Errorf("release milestone %d not found", rec.Milestone)
+	}
+	title := milestones[index].Title
+	cause := "release version read from milestone"
+	if matchingPatch(versionMilestone, title) >= 0 {
+		rec.Version = strings.TrimPrefix(title, "v")
+	} else {
+		version, err := r.nextVersion(ctx, branch, milestones)
+		if err != nil {
+			return err
+		}
+		rec.Version = version
+		cause = "release version taken"
+	}
+	if err := rec.save(ctx, r.store, Phase(rec.row.Phase), cause); err != nil {
+		rec.Version = ""
+		return err
+	}
+	return nil
+}
