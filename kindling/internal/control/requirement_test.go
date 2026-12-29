@@ -689,7 +689,7 @@ func (h *compactingJudge) Decode(r io.Reader, emit func(agent.Event) error) erro
 func TestRequirementCompactionStopsTheTurn(t *testing.T) {
 	f, script := requirementFixture(t, []string{requirementResult(t, requirementDecide)})
 	h := &compactingJudge{scriptedReviewer: script}
-	f.s.harnesses[h.Name()] = h
+	f.harnesses[h.Name()] = h
 	recordRequirementStop(f, requirementLocal)
 	f.replanStep(actJudgeRequirement)
 	a := f.document().Ledger.last()

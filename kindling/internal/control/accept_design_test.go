@@ -10,7 +10,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
 // The fake harness checks the designer's linked work and path limits, and
@@ -51,7 +50,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 		f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"AGENTS.md"}}
 		// The designer writes another file in its second round, so that the
 		// reports differ and the attempt ends as failed checks, not no progress.
-		f.s.harnesses = map[string]agent.Harness{"two": &straysHarness{h}}
+		f.useHarnesses(map[string]agent.Harness{"two": &straysHarness{h}})
 		f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 2
 
 		if next := f.next(); next.kind != actImplement {
@@ -160,17 +159,13 @@ func launches(specs []agent.Spec, instructions string) []agent.Spec {
 // The returned slice gathers every launch the harness is given. The tracker is
 // a running server, as in kindling, so that its URL and token are real.
 func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
-	f, _ := newDesign(t, designResult(t))
+	t.Parallel()
+	f := buildFixture(t, true, "kind/design")
+	t.Cleanup(func() { _ = f.tracker.Close() })
+	setupDesign(setupFiling(f), designResult(t))
 	specs := new([]agent.Spec)
 	h := roleHarness{name: "two", result: designResult(t), specs: specs, leavesBroken: !repairs}
-	f.s.harnesses = map[string]agent.Harness{"two": h, "one": roleHarness{name: "one", result: h.result, specs: specs}}
-	srv, err := tracker.Start(f.s.gh, f.s.render, f.s.log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Close() })
-	f.s.tracker = srv
-
+	f.useHarnesses(map[string]agent.Harness{"two": h, "one": roleHarness{name: "one", result: h.result, specs: specs}})
 	cfg := f.s.config()
 	cfg.Slots = 1
 	cfg.Instructions = map[string]string{
@@ -199,7 +194,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 // goes to the fixer on its head, and a green head needs design review.
 func designMergesGreen(t *testing.T) {
 	f, launched := designFixture(t, true)
-	f.s.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(outcomeApprove), specs: launched}
+	f.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(outcomeApprove), specs: launched}
 	head := func() string { return f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)) }
 	step := func(want actionKind) {
 		t.Helper()
@@ -268,7 +263,7 @@ func designMergesGreen(t *testing.T) {
 			len(launches(*launched, fixerText)), len(launches(*launched, designerText)), last, approved)
 	}
 	f.edit(func(st *ghState) { st.CIConclusion = "success" })
-	f.s.harnesses["one"] = roleHarness{name: "one", result: `{"verdict":"holds","summary":"The link repair keeps the design."}`, specs: launched}
+	f.harnesses["one"] = roleHarness{name: "one", result: `{"verdict":"holds","summary":"The link repair keeps the design."}`, specs: launched}
 	step(actRecheck)
 	if last := f.lastAttempt(config.RoleRechecker); last.Head != green || last.Outcome != outcomeHolds {
 		t.Fatalf("recheck attempt = %+v, want approval carried to %s", last, green)

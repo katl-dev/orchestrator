@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // Reject a check that never reports its activity, or keeps reporting it after
@@ -175,11 +174,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 					return nil
 				},
 			}
-			gh, err := github.New("o/r", testApp(t), transport, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.gh = gh
+			f.transport.use(transport)
 
 			var publishErr error
 			var after string

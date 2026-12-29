@@ -32,11 +32,7 @@ func setMergeObservationHook(f *fixture, hook func(*http.Request)) {
 		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 		onRequest:  hook,
 	}
-	gh, err := github.New("o/r", testApp(f.t), transport, nil)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.s.gh = gh
+	f.transport.use(transport)
 }
 
 const (
@@ -181,11 +177,7 @@ func newDependencyObservationFixture(t *testing.T, task, blocked int, method, pa
 			}
 		},
 	}
-	gh, err := github.New("o/r", testApp(t), transport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.gh = gh
+	f.transport.use(transport)
 	return f
 }
 

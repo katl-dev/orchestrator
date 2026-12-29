@@ -148,7 +148,7 @@ func TestIssueStatusWriteFailure(t *testing.T) {
 	f, h := replanFixture(t, []string{planResult(t)})
 	f.issueStatus()
 	var log bytes.Buffer
-	f.s.log = slog.New(slog.NewTextHandler(&log, nil))
+	f.logs.capture(&log, slog.LevelInfo)
 	f.edit(func(st *ghState) {
 		st.IssueStatusID = "option-Todo"
 		st.FailOn = "status update"

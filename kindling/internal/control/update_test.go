@@ -144,7 +144,7 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 	s.running[8] = &job{Kind: "implement"}
 	s.holdLocked(8) // the fixture has one slot
 	var logs bytes.Buffer
-	s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	f.logs.capture(&logs, slog.LevelInfo)
 
 	checkBeforeDue := func() {
 		t.Helper()
@@ -294,7 +294,7 @@ func TestRebuildAfterDrain(t *testing.T) {
 				return tc.buildErr
 			})
 			var logs bytes.Buffer
-			f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
+			f.logs.capture(&logs, slog.LevelInfo)
 			f.checkBuild()
 			f.s.jobs.Wait()
 			if f.s.Next() != updateBinary(head) || !f.s.snapshot().Draining {

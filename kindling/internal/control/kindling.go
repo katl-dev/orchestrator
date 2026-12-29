@@ -227,11 +227,28 @@ func (s *Kindling) noteAttempt(n int, a *Attempt) {
 }
 
 func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
+	return newKindling(cfg, gh, harnesses, log, handles{})
+}
+
+// handles are what New builds or leaves for later, which a caller in this
+// package can supply at construction instead.
+type handles struct {
+	ws      *gitws.Workspace
+	tracker *tracker.Server // replaced when Run starts its own
+	CA      string
+}
+
+func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger, h handles) *Kindling {
+	if h.ws == nil {
+		h.ws = gitws.New(cfg.StateDir, cfg.Repo, gh.Token)
+	}
 	s := &Kindling{
 		cfg:           holding(cfg),
 		gh:            gh,
 		store:         newIssueStore(cfg.StateDir),
-		ws:            gitws.New(cfg.StateDir, cfg.Repo, gh.Token),
+		ws:            h.ws,
+		tracker:       h.tracker,
+		CA:            h.CA,
 		harnesses:     harnesses,
 		log:           log,
 		drained:       make(chan struct{}),

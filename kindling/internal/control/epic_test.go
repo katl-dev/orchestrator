@@ -122,7 +122,7 @@ func TestEpicLabelFollowsType(t *testing.T) {
 func TestEpicTypeNotSetIsAnError(t *testing.T) {
 	f := newFixture(t)
 	var logged bytes.Buffer
-	f.s.log = slog.New(slog.NewTextHandler(&logged, nil))
+	f.logs.capture(&logged, slog.LevelInfo)
 	f.add(github.Issue{Number: 21, Labels: labelsNamed(labelEpic, "kind/task")})
 	f.edit(func(st *ghState) { st.DropType = true })
 

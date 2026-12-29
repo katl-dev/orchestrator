@@ -164,12 +164,7 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 				st.FailFieldLookup = tc.failLookup
 			})
 			var logs bytes.Buffer
-			log := slog.New(slog.NewTextHandler(&logs, nil))
-			gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: f.repo.Origin}, log)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.s.gh = gh
+			f.clientLogs.capture(&logs, slog.LevelInfo)
 			o, err := f.s.observe(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
@@ -829,11 +824,7 @@ func TestImplementationCapCountsPRAndRunningJobOnce(t *testing.T) {
 	h := &scriptedReviewer{results: []string{replanDelivery, capMetResult()}, scripts: []string{"printf finished > result.txt", holdChild}}
 	f, ctx := implementationCapFixture(t, 2, h)
 	tracker := capPRGate{fakeGitHub{file: f.file, origin: f.repo.Origin}, make(chan struct{}), make(chan struct{})}
-	gh, err := github.New("o/r", testApp(t), tracker, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.s.gh = gh
+	f.transport.use(tracker)
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}

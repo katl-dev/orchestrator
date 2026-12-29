@@ -2289,11 +2289,7 @@ func TestCeilingSplitPreservesEditsDuringWrites(t *testing.T) {
 					trigger:    trigger,
 					edit:       edit,
 				}
-				gh, err := github.New("o/r", testApp(t), transport, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				f.s.gh = gh
+				f.transport.use(transport)
 			}
 			if tc.replay {
 				// Arm the failure after the marker write so the response
@@ -2637,11 +2633,7 @@ func TestCeilingRemainderObservation(t *testing.T) {
 					}
 				},
 			}
-			gh, err := github.New("o/r", testApp(t), transport, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.s.gh = gh
+			f.transport.use(transport)
 
 			o, err := f.s.observe(t.Context(), 7)
 			if err != nil {

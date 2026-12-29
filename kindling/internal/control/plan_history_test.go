@@ -215,7 +215,7 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 	f, h := replanFixture(t, []string{replanDelivery}, "printf 'delivered\n' > delivery.txt")
 	var logs bytes.Buffer
-	f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	f.logs.capture(&logs, slog.LevelInfo)
 	missing := strings.Repeat("f", 40)
 	o := observed{issue: f.state().Issue, plan: &Plan{Base: missing, Text: "Edit a.txt."}}
 	if err := f.s.implementJob(t.Context(), o, action{}); err != nil {
