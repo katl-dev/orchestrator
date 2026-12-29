@@ -572,6 +572,70 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 	}
 }
 
+// Reject carrying a failed create's revision or another origin's filing into a
+// new create, which would exclude the issue despite its intact review text.
+func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		retry   bool
+		matched int
+	}{
+		{name: "failed create with changed note", retry: true},
+		{name: "intent from another origin"},
+		{name: "match from another origin", matched: 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finding, check := trialReviewFinding()
+			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
+			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
+			f := newMergedReviewFiling(t, r)
+			d := *r.Findings[0].Draft
+			key := d.originKey()
+			origin := reviewFollowUpOrigin{Head: r.Head, Round: 1, Finding: 1, At: finding.At}
+			if tc.retry {
+				now := time.Now()
+				closed := now.Add(-24 * time.Hour)
+				f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, State: "closed", ClosedAt: &closed})
+				f.edit(func(st *ghState) { st.FailOn = "POST issues" })
+				if err := f.reconcile(); err == nil || len(f.created()) != 0 || f.state().Issue.State != "open" {
+					t.Fatalf("expected a failed create with no new issue: %v, writes %v", err, f.state().Writes)
+				}
+				intent, ok := f.document().ReviewFilings[70][key]
+				if !ok || intent.Matched != 0 || !intent.Origin.equal(origin) || intent.Revision.Body == "" {
+					t.Fatalf("expected a stored create intent, got %+v", intent)
+				}
+				f.reopenStore()
+				older := now.Add(-recentlyClosed - 24*time.Hour)
+				f.edit(func(st *ghState) {
+					st.update(50, func(i *github.Issue) { i.ClosedAt = &older })
+				})
+			} else {
+				stale := origin
+				stale.Head = "earlier-head"
+				if err := f.s.store.rememberReviewFiling(7, 70, key, reviewFiling{
+					Origin: stale, Matched: tc.matched, Revision: reviewIssueRevision("Earlier title", "Earlier body"),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			f.must()
+			filed := f.created()
+			if len(filed) != 1 || f.state().Issue.State != "closed" {
+				t.Fatalf("expected one created issue and a closed source, writes %v", f.state().Writes)
+			}
+			if tc.retry && strings.Contains(filed[0].Body, "This resembles #50") {
+				t.Errorf("filed body mentions the expired lookalike: %q", filed[0].Body)
+			}
+			got := f.filedReviewFollowUp(filed[0].Number)
+			wantRevision := reviewIssueRevision(filed[0].Title, filed[0].Body)
+			if got.SourcePR != 70 || got.Key != key || !got.Origin.equal(origin) || got.Exclusion != "" || got.Revision != wantRevision {
+				t.Fatalf("filed provenance = %+v, want origin %+v, revision %+v and no exclusion", got, origin, wantRevision)
+			}
+		})
+	}
+}
+
 func TestDuplicateIsNotFiled(t *testing.T) {
 	existing := leaseDraft()
 	existing.Title = "Parse the lease file"
