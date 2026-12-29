@@ -26,8 +26,8 @@ func (a coverageAdmission) ListedMaterial(_ context.Context, open map[int]github
 	return map[int]admission.Material{17: {Admitted: true}, 18: {}}, nil
 }
 
-// Reject using head author preference for a window or letting a related
-// issue number qualify as coverage when its text failed admission.
+// Rejects using head author preference for a window, sending ineligible issues
+// to admission, or offering coverage whose text failed admission.
 func TestPrepareArchitectureModes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.db")
 	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
@@ -49,7 +49,11 @@ func TestPrepareArchitectureModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	author := first.String()
-	cfg := target.Config{Spread: spread.Defaults(), Work: target.Work{ReadyLabel: "ready"}}
+	cfg := target.Config{
+		Spread: spread.Defaults(),
+		Work:   target.Work{ReadyLabel: "ready"},
+		Labels: target.Labels{Exclude: []string{"excluded"}},
+	}
 	job := controlplane.Job{Grant: controlplane.Grant{WorkItem: "1", StartHead: "pinned"}}
 	head, ok, err := Prepare(t.Context(), job, spread.ReviewEvidence{End: "pinned", Head: &spread.Head{Revision: "pinned"}},
 		&author, 1, nil, cfg, nil, profiles)
@@ -58,7 +62,7 @@ func TestPrepareArchitectureModes(t *testing.T) {
 	}
 	window, ok, err := Prepare(t.Context(), job, spread.ReviewEvidence{
 		End: "pinned", Window: []spread.WindowReviewCandidate{{
-			ID: "parser", Key: spread.Key{Measure: spread.Hot, Path: "parser.go"}, Related: []int{17, 18, 19, 20},
+			ID: "parser", Key: spread.Key{Measure: spread.Hot, Path: "parser.go"}, Related: []int{17, 18, 19, 20, 21},
 			Evidence: spread.WindowEvidence{Count: 30, Denominator: 100, Threshold: 10},
 		}},
 	}, &author, 1, []github.Issue{
@@ -67,6 +71,7 @@ func TestPrepareArchitectureModes(t *testing.T) {
 		{Number: 18, State: "OPEN"},
 		{Number: 19, State: "CLOSED"},
 		{Number: 20, State: "OPEN", Type: "Epic"},
+		{Number: 21, State: "OPEN", Labels: map[string]github.Attribution{"excluded": {}}},
 	}, cfg, coverageAdmission{t}, profiles)
 	if err != nil || !ok || window.Profile != first.String() || window.WritesBranch {
 		t.Fatalf("window review profile = %q, available %t, err %v", window.Profile, ok, err)

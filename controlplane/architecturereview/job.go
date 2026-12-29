@@ -8,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -45,8 +45,7 @@ func Prepare(ctx context.Context, job controlplane.Job, evidence spread.ReviewEv
 	}
 	eligible := make(map[int]github.Issue)
 	for _, issue := range open {
-		facts := cfg.Labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type)
-		if issue.Number > 0 && issue.Number != source && issue.State == "OPEN" && facts.Kind != "epic" && !facts.Excluded {
+		if issue.Number > 0 && issue.Number != source && filing.MayCoverSpread(cfg, issue) {
 			eligible[issue.Number] = issue
 		}
 	}
