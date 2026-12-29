@@ -447,7 +447,8 @@ func (s *Kindling) resync(ctx context.Context) {
 		if _, known := s.lane[n]; known {
 			continue
 		}
-		if _, seen := s.seen[n]; pr == 0 && (seen || !ready[n]) {
+		// A running first implementation already claimed its place at launch.
+		if _, seen := s.seen[n]; pr == 0 && (seen || !ready[n] || s.running[n] != nil) {
 			continue
 		}
 		s.setLaneLocked(n, laneEntry{pr: pr, owned: true})

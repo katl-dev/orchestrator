@@ -644,6 +644,46 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
 }
 
+// Reject recovering a place from an old delivery while its replacement plan
+// is running after triage closed the original pull request.
+func TestImplementationCapSkipsRunningReplan(t *testing.T) {
+	f, _ := setupReplanFixture(priorityFixture(t), []string{
+		triageResult(t, triageChange, prClose), planResult(t), capMetResult(),
+	}, "", holdChild, holdChild)
+	f.s.config().Slots, f.s.config().Limits.OpenPRs = 4, 1
+	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelTask}) })
+	f.seedReplan(outcomeDesign, attemptRow(""))
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	if f.state().PR.State != "closed" || branchPushed(f) {
+		t.Fatal("triage did not close the PR and delete its branch")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(func() {
+		cancel()
+		f.s.jobs.Wait()
+	})
+	if next := f.next(); next.kind != actPlan {
+		t.Fatalf("next = %s (%s), want replacement plan", next.kind, next.reason)
+	}
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.s.resync(ctx)
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	f.s.mu.Lock()
+	fresh, status := f.s.running[8], f.s.status[8]
+	f.s.mu.Unlock()
+	if fresh == nil || fresh.Kind != actImplement.String() {
+		t.Fatalf("fresh issue did not start while the planner was running: %s (%s)", status.Action, status.Reason)
+	}
+}
+
 // Reject runtime-only places for suspended work and refusing the suspended
 // implementation admission when the cap is otherwise full.
 func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
