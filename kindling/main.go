@@ -275,11 +275,11 @@ func harnesses(ctx context.Context, cfg *config.Config, runtime agent.Runtime) (
 	env := sandbox.Env{Vars: map[string]string{"PATH": strings.Join(path, ":")}, Closure: closure}
 	probe := func(ctx context.Context, argv, harnessClosure []string) (string, error) {
 		box := sandbox.Box{Env: env, CA: runtime.CA, Work: work, Harness: harnessClosure}
-		cmd, args, err := box.Command(ctx, argv)
+		cmd, closeFiles, err := box.Command(ctx, argv)
 		if err != nil {
 			return "", err
 		}
-		defer func() { _ = args.Close() }()
+		defer closeFiles()
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		output, err := cmd.Output()
