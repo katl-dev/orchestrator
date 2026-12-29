@@ -19,9 +19,25 @@ func (f jobFunc) run(ctx context.Context, c jobContext, o observed) (jobUpdate, 
 type fakeContext struct {
 	ask   func(*Attempt, jobTurn) (jobReply, error)
 	turns []jobTurn
+
+	tree     workTree // what open and checkout return
+	resuming bool
 }
 
-func (c *fakeContext) open(context.Context, string) (workTree, error) { return workTree{}, nil }
+func (c *fakeContext) open(context.Context, string) (workTree, error) { return c.worktree(), nil }
+
+func (c *fakeContext) checkout(context.Context, string) (workTree, error) { return c.worktree(), nil }
+
+func (c *fakeContext) worktree() workTree {
+	if c.tree == nil {
+		return &fakeTree{}
+	}
+	return c.tree
+}
+
+func (c *fakeContext) resume(string, any) bool { return c.resuming }
+
+func (c *fakeContext) save(string, any) {}
 
 func (c *fakeContext) withSlot(_ context.Context, fn func(jobSlot) error) error {
 	return fn(fakeSlot{c})
@@ -80,7 +96,7 @@ func TestJobAsksOnlyWithASlot(t *testing.T) {
 		t.Fatalf("a job that holds the only slot could not use it: %v", err)
 	}
 
-	if _, err := kept.ask(t.Context(), workTree{}, &Attempt{Role: config.RoleScout}, jobTurn{}); !errors.Is(err, errSlotReleased) {
+	if _, err := kept.ask(t.Context(), &issueTree{}, &Attempt{Role: config.RoleScout}, jobTurn{}); !errors.Is(err, errSlotReleased) {
 		t.Errorf("asking with a slot kept after its call = %v, want %v", err, errSlotReleased)
 	}
 }
@@ -126,7 +142,9 @@ func TestDiagnosisSpendsAFailureButNotAStop(t *testing.T) {
 				t.Fatalf("update %+v, err %v; want a spent diagnosis", update, err)
 			}
 			var d issueDocument
-			update.apply(7, &d)
+			if err := update.apply(7, &d); err != nil {
+				t.Fatal(err)
+			}
 			if len(d.Ledger.Attempts) != 1 {
 				t.Fatalf("ledger = %+v, want one attempt", d.Ledger.Attempts)
 			}

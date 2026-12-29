@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -126,7 +125,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, j *job, o observed, act action
 		}
 		var rec Attempt
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, _, err = s.mechanical(ctx, j, o, config.RoleResolver, from, env, work, brief, false, files, func() (bool, string, error) {
+			rec, _, err = s.mechanical(ctx, j, o, config.RoleResolver, from, env, work, brief, files, func() (bool, string, error) {
 				markers, err := gitws.ConflictMarkers(work, conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
@@ -194,7 +193,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, j *job, o observed, act action
 		var rec Attempt
 		var fixerChanged bool
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, followUps, err = s.mechanical(ctx, j, o, config.RoleFixer, rebased, env, work, phase.FixerBrief, false, nil, func() (bool, string, error) {
+			rec, followUps, err = s.mechanical(ctx, j, o, config.RoleFixer, rebased, env, work, phase.FixerBrief, nil, func() (bool, string, error) {
 				// Only changes between the model's start and end count as
 				// its work. Either check can also change the worktree.
 				after, err := s.ws.WorktreeTree(ctx, work)
@@ -254,83 +253,11 @@ func (s *Kindling) rebaseJob(ctx context.Context, j *job, o observed, act action
 	return nil
 }
 
-// mechanical runs one agent attempt on work and then check, and returns its
-// ledger entry, with outcome done only when check passed. A need that kindling
-// can act on sends ordinary work to the implementer and drops a nit edit.
+// mechanical is mechanic.attempt for the jobs that still hold their own
+// worktree, shell and slot.
 func (s *Kindling) mechanical(ctx context.Context, j *job, o observed, role, from string, env sandbox.Env, work, brief string,
-	nit bool, files map[string]string, check func() (bool, string, error),
+	files map[string]string, check func() (bool, string, error),
 ) (Attempt, []draft, error) {
-	n := o.issue.Number
-	profiles := s.config().Roles[role].Profiles
-	profile := profiles[0]
-	if !nit {
-		profile = escalate(o.ledger, role, profiles, 0)
-	}
-	rec := Attempt{Role: role, Profile: profile, From: from, EnvID: env.ID, Started: time.Now(), Nit: nit}
-	if nit {
-		rec.PlanStarted = o.planScope()
-		rec.PR = o.pr.Number
-	}
-	r := rounds{
-		max:       1,
-		role:      role,
-		canResume: s.canResume,
-		reloads:   s.config().Limits.Reloads,
-		reload: func(tools []string) (string, error) {
-			return s.reloadEnvironment(ctx, j, work, &env, tools)
-		},
-		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
-			run, err := s.runAgent(ctx, j, rec, env, work, turn, rec.SessionUsage, files)
-			if err == nil && run.progress != nil && run.progress.ReloadedResult != nil {
-				// The replay returns the saved report. Restore the shell the
-				// next turn will use, since this process started from HEAD.
-				next, report, loadErr := s.loadEnv(ctx, j, work, true)
-				if loadErr != nil {
-					return run, loadErr
-				}
-				if report == "" {
-					env = next
-				}
-			}
-			return run, err
-		},
-		check: check,
-		halt:  s.switchHalt,
-	}
-	if nit {
-		r.reloads = 0
-	}
-	if role == config.RoleImplementer {
-		template := s.config().Templates[role]
-		r.decode = func(raw json.RawMessage) (implementerResult, []string) {
-			return decodeImplementer(template, raw, nil)
-		}
-		r.refusalRound = true
-	}
-	// Only the fixer for an ordinary issue can add follow-ups. They
-	// join those in force, so a key in force may not be reused.
-	keeps := !nit && role == config.RoleFixer && !o.design() && !o.spike()
-	if keeps {
-		r.refusalRound = true
-		r.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
-			return s.checkResultDrafts(ctx, n, role, res.Drafts, s.config().Limits.AuthorFollowUps, o.followUps)
-		}
-	}
-	res, err := r.run(rec, brief, "")
-	rec = res.record
-	if (rec.Outcome == outcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != needMaintainer)) ||
-		(nit && rec.Outcome == outcomeMet) {
-		rec.Outcome = outcomeNotMechanical
-	}
-	if err != nil && !stopping(ctx, err) {
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
-	}
-	if role == config.RoleImplementer && rec.Outcome == outcomeDone {
-		rec.Decisions = res.result.Decisions
-	}
-	var drafts []draft
-	if keeps && rec.Outcome == outcomeDone {
-		drafts = res.result.Drafts
-	}
-	return rec, drafts, err
+	return s.mechanic.attempt(ctx, &heldSlot{s: s, j: j}, o, &issueTree{s: s, j: j, path: work, env: &env},
+		mechanicalTask{role: role, from: from, brief: brief, files: files, check: check})
 }

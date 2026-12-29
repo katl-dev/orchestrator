@@ -162,7 +162,7 @@ func (j *riskJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 	if err != nil {
 		return nil, err
 	}
-	diff, err := j.git.Diff(ctx, work.dir, j.base())
+	diff, err := j.git.Diff(ctx, work.dir(), j.base())
 	if err != nil {
 		return nil, err
 	}

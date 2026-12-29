@@ -824,7 +824,8 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		},
 		{
 			Suspended: &suspendedJob{
-				Kind: "implement", Work: "/state/work/issue-9/src", Head: "base", Expected: "old",
+				State: map[string]json.RawMessage{"brief": json.RawMessage(`"Apply the plan."`)},
+				Kind:  "implement", Work: "/state/work/issue-9/src", Head: "base", Expected: "old",
 				Brief: "Apply the plan.",
 				Attempts: []suspendedAttempt{{
 					Attempt: Attempt{

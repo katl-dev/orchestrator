@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -25,6 +26,16 @@ type jobContext interface {
 	// open checks out rev for the job, or returns the worktree a suspended
 	// predecessor left. A head whose shell does not load gets the base's.
 	open(ctx context.Context, rev string) (workTree, error)
+	// checkout is open without the shell, for a job that prepares the tree it
+	// is going to change.
+	checkout(ctx context.Context, rev string) (workTree, error)
+	// resume loads what a suspended run saved under key, leaving state as it
+	// is when there is none, and reports whether this run continues one. A nil
+	// state only asks.
+	resume(key string, state any) bool
+	// save names what to hand to the run that continues this one. The loop
+	// reads state only after run has returned.
+	save(key string, state any)
 	// withSlot calls fn while the job holds a slot, waiting for one if the
 	// job was admitted without.
 	withSlot(ctx context.Context, fn func(jobSlot) error) error
@@ -37,40 +48,44 @@ type jobSlot interface {
 	ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn) (jobReply, error)
 }
 
-// workTree is a checkout and the development shell its agents run in.
-type workTree struct {
-	dir string
-	env sandbox.Env
-}
-
 type jobTurn struct {
 	text    string
 	session string            // continue this session, from an earlier reply
 	fresh   string            // the whole brief, for when session cannot be continued
 	files   map[string]string // placed in /launch
 	schema  json.RawMessage   // nil for the role's own; a turn with one is read-only
+	// progress is stored with the turn and returned when it is replayed. The
+	// job may keep updating it until the next turn.
+	progress *roundProgress
 }
 
 type jobReply struct {
-	outcome string // "" when the agent returned a result, else failed or timeout
-	detail  string
-	result  json.RawMessage
-	session string // "" when the session cannot be continued
+	outcome  string // "" when the agent returned a result, else failed or timeout
+	detail   string
+	result   json.RawMessage
+	session  string         // "" when the session cannot be continued
+	progress *roundProgress // that of the replayed or interrupted turn
 }
 
+// briefState keys the brief of a job's agent, which records written before
+// keyed state hold in suspendedJob.Brief.
+const briefState = "brief"
+
 // jobUpdate is what a job decided, as a change to its issue's document. apply
-// runs inside a store transaction, so it does no I/O.
+// runs inside a store transaction, so it does no I/O. An error means that the
+// document no longer supports the change, and nothing is stored.
 type jobUpdate interface {
-	apply(n int, d *issueDocument)
+	apply(n int, d *issueDocument) error
 }
 
 // completed stores attempts that produced no other record.
 type completed []Attempt
 
-func (c completed) apply(n int, d *issueDocument) {
+func (c completed) apply(n int, d *issueDocument) error {
 	for _, a := range c {
 		d.completeAttempt(n, a)
 	}
+	return nil
 }
 
 // failedRepair is what a job returns when askChecked fails. A repair turn that
@@ -154,8 +169,15 @@ func (s *Kindling) perform(m modelJob, o observed) func(context.Context, *job) e
 // the attempts already completed, repeats a push only under its lease and finds
 // each published display by its marker.
 func (s *Kindling) storeUpdate(ctx context.Context, j *job, update jobUpdate) error {
-	if err := s.store.edit(j.issue, func(d *issueDocument) { update.apply(j.issue, d) }); err != nil {
+	var refused error
+	if _, err := s.store.update(j.issue, func(d *issueDocument) bool {
+		refused = update.apply(j.issue, d)
+		return refused == nil
+	}); err != nil {
 		return err
+	}
+	if refused != nil {
+		return refused
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -174,13 +196,40 @@ type jobRun struct {
 }
 
 func (r jobRun) open(ctx context.Context, rev string) (workTree, error) {
+	tree, err := r.checkout(ctx, rev)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tree.shell(ctx, false)
+	return tree, err
+}
+
+func (r jobRun) checkout(ctx context.Context, rev string) (workTree, error) {
 	dir, err := r.s.jobCheckout(ctx, r.j, rev)
 	if err != nil {
-		return workTree{}, err
+		return nil, err
 	}
-	env, _, err := r.s.loadEnv(ctx, r.j, dir, false)
-	return workTree{dir: dir, env: env}, err
+	return &issueTree{s: r.s, j: r.j, path: dir, env: new(sandbox.Env)}, nil
 }
+
+func (r jobRun) resume(key string, state any) bool {
+	sj, ok := r.j.resumedWork()
+	if !ok || state == nil {
+		return ok
+	}
+	raw := sj.State[key]
+	if brief, isText := state.(*string); raw == nil && key == briefState && isText {
+		*brief = sj.Brief
+	}
+	if raw != nil {
+		if err := json.Unmarshal(raw, state); err != nil {
+			r.s.log.Warn("read suspended state", "issue", r.j.issue, "key", key, "err", err)
+		}
+	}
+	return true
+}
+
+func (r jobRun) save(key string, state any) { r.j.save(key, state) }
 
 func (r jobRun) withSlot(ctx context.Context, fn func(jobSlot) error) error {
 	held := func() error {
@@ -206,7 +255,11 @@ func (h *heldSlot) ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn)
 	if h.released {
 		return jobReply{}, errSlotReleased
 	}
-	turn := agentTurn{text: t.text, resume: t.session, freshBrief: t.fresh}
+	tree, ok := w.(*issueTree)
+	if !ok {
+		return jobReply{}, fmt.Errorf("no agent can run in a %T", w)
+	}
+	turn := agentTurn{text: t.text, resume: t.session, freshBrief: t.fresh, progress: t.progress}
 	// A resumed session reports its usage from the start, so the turn is
 	// charged only for what it adds to what rec already holds.
 	baseline := slices.Clone(rec.SessionUsage)
@@ -218,8 +271,11 @@ func (h *heldSlot) ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn)
 		schema = append(schema, t.schema)
 	}
 
-	run, err := h.s.runAgent(ctx, h.j, rec, w.env, w.dir, turn, baseline, t.files, schema...)
-	reply := jobReply{outcome: run.outcome, detail: run.detail, result: run.result, session: run.session}
+	run, err := h.s.runAgent(ctx, h.j, rec, *tree.env, tree.path, turn, baseline, t.files, schema...)
+	reply := jobReply{outcome: run.outcome, detail: run.detail, result: run.result, session: run.session, progress: run.progress}
+	if reply.session == "" {
+		reply.session = run.resume
+	}
 	if reply.session != "" && !h.s.canResume(rec.Profile) {
 		reply.session = ""
 	}

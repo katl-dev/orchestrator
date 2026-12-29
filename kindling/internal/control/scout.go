@@ -52,7 +52,7 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate
 	if err != nil {
 		return nil, err
 	}
-	diff, err := j.git.Diff(ctx, work.dir, j.base())
+	diff, err := j.git.Diff(ctx, work.dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
@@ -60,12 +60,12 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate
 	if o.scout != nil {
 		// The scouted head must still be an ancestor: after a rebase the
 		// changes since it would mix in the default branch's work.
-		descends, err := j.git.Ancestor(ctx, work.dir, o.scout.Head, "HEAD")
+		descends, err := j.git.Ancestor(ctx, work.dir(), o.scout.Head, "HEAD")
 		if err != nil {
 			return nil, err
 		}
 		if descends {
-			changes, err := j.git.ChangesSince(ctx, work.dir, o.scout.Head)
+			changes, err := j.git.ChangesSince(ctx, work.dir(), o.scout.Head)
 			if err != nil {
 				return nil, err
 			}
@@ -81,11 +81,11 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate
 	if err != nil {
 		return nil, err
 	}
-	added, err := j.git.ChangeAdded(ctx, work.dir, j.base())
+	added, err := j.git.ChangeAdded(ctx, work.dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
-	docs, err := j.git.Matching(ctx, work.dir, j.cfg().Architecture.Docs)
+	docs, err := j.git.Matching(ctx, work.dir(), j.cfg().Architecture.Docs)
 	if err != nil {
 		return nil, err
 	}
@@ -136,11 +136,12 @@ type scouted struct {
 	rec    Attempt
 }
 
-func (r scouted) apply(n int, d *issueDocument) {
+func (r scouted) apply(n int, d *issueDocument) error {
 	d.completeAttempt(n, r.rec)
 	d.editPR(r.pr, func(p *pullRequestRecords) {
 		addRecord(&p.Scouts, r.report, r.pr, keyMarker(kindScout, timeKey(r.report.Started)), renderScoutReport(r.report))
 	})
+	return nil
 }
 
 func (j scoutWork) brief(ctx context.Context, o observed, marks []gitws.Mark, haveChanges bool) (string, error) {

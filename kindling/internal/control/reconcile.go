@@ -436,13 +436,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actJudgeRisk:
 		return start("risk", s.perform(s.risk, o))
 	case actFix:
-		return start("fix", func(ctx context.Context, j *job) error { return s.fixChecksJob(ctx, j, o, act) })
+		return start("fix", s.perform(s.fix.with(fixOrder{fix: *act.fix}), o))
 	case actRebase:
 		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context, j *job) error { return s.rebaseJob(ctx, j, o, act) })
 	case actNits:
-		return start("nits", func(ctx context.Context, j *job) error { return s.nitJob(ctx, j, o) })
+		return start("nits", s.perform(s.nits, o))
 	case actRestoreNits:
-		return s.startFree(ctx, o, act, "restore-nits", func(ctx context.Context, j *job) error { return s.restoreNits(ctx, j, o) })
+		return s.startFree(ctx, o, act, "restore-nits", s.perform(s.restoreNits, o))
 	case actRecheck:
 		profile, err := s.independentProfile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
 		if err != nil {

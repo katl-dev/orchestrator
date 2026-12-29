@@ -27,6 +27,8 @@ type suspendedJob struct {
 	StartingTree string              `json:"starting_tree,omitempty"`
 	DesignFix    *suspendedDesignFix `json:"design_fix,omitempty"`
 	Attempts     []suspendedAttempt  `json:"attempts"`
+	// State is what the job saved under its own keys for its successor.
+	State map[string]json.RawMessage `json:"state,omitempty"`
 }
 
 type suspendedAttempt struct {
@@ -118,7 +120,10 @@ func (s *issueStore) interruptedIssues(ctx context.Context) ([]int, error) {
 }
 
 func (s *Kindling) suspendJob(ctx context.Context, j *job) error {
-	sj, attempts, runs := j.handover()
+	sj, attempts, runs, err := j.handover()
+	if err != nil {
+		return err
+	}
 	if sj.Work == "" {
 		return errors.New("job has no worktree")
 	}

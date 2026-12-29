@@ -31,19 +31,24 @@ import (
 type Kindling struct {
 	// review and recheck are the jobs that judge a head, run with the profile
 	// reconcile chose. They are fields so that tests can observe that choice.
-	review    func(ctx context.Context, j *job, o observed, profile, checkerProfile string) error
-	recheck   func(ctx context.Context, j *job, o observed, profile string) error
-	scout     *scoutJob
-	risk      *riskJob
-	diagnose  *diagnoseJob
-	cfg       *atomic.Pointer[config.Config] // replaced by Reload; read through config
-	gh        *github.Client
-	store     *issueStore
-	ws        *gitws.Workspace
-	harnesses map[string]agent.Harness
-	log       *slog.Logger
-	CA        string   // pinned certificate bundle from the installation
-	shells    sync.Map // Git tree to *shellRealization
+	review   func(ctx context.Context, j *job, o observed, profile, checkerProfile string) error
+	recheck  func(ctx context.Context, j *job, o observed, profile string) error
+	scout    *scoutJob
+	risk     *riskJob
+	mechanic *mechanic
+	fix      *fixJob
+	nits     *nitsJob
+	// restoreNits asks no agent and runs without a slot.
+	restoreNits *restoreNitsJob
+	diagnose    *diagnoseJob
+	cfg         *atomic.Pointer[config.Config] // replaced by Reload; read through config
+	gh          *github.Client
+	store       *issueStore
+	ws          *gitws.Workspace
+	harnesses   map[string]agent.Harness
+	log         *slog.Logger
+	CA          string   // pinned certificate bundle from the installation
+	shells      sync.Map // Git tree to *shellRealization
 
 	self          string   // the gh user kindling acts as
 	trusted       []string // configured trusted logins
@@ -212,6 +217,10 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
 	s.scout = &scoutJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
+	s.mechanic = &mechanic{cfg: s.config, canResume: s.canResume, halt: s.switchHalt, text: s}
+	s.fix = &fixJob{mechanic: s.mechanic, git: s.ws, text: s}
+	s.nits = &nitsJob{cfg: s.config, base: s.defaultRef, mechanic: s.mechanic, git: s.ws}
+	s.restoreNits = &restoreNitsJob{git: s.ws}
 	s.risk = &riskJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
 	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.family, facts: s}
 	s.warnConfig(cfg)
