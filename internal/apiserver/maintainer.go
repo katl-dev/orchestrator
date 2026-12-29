@@ -10,6 +10,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/issues"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -195,6 +196,56 @@ func (service) ListEvents(ctx context.Context, req *apiv1.ListEventsRequest) (*a
 		response.NextAfter = event.Sequence
 	}
 	return response, nil
+}
+
+func (service) ListWorkItems(ctx context.Context, req *apiv1.ListWorkItemsRequest) (*apiv1.ListWorkItemsResponse, error) {
+	if req.GetAfter() < 0 {
+		return nil, status.Error(codes.InvalidArgument, "after must be nonnegative")
+	}
+	limit, err := pageLimit(req.GetLimit(), 100)
+	if err != nil {
+		return nil, err
+	}
+	store := storeFromContext(ctx)
+	items, err := store.ListWorkItems(ctx, req.GetAfter(), limit)
+	if err != nil {
+		return nil, storeStatus(err)
+	}
+
+	repository := store.Identity().Repository
+	response := &apiv1.ListWorkItemsResponse{NextAfter: req.GetAfter()}
+	for _, item := range items {
+		response.WorkItems = append(response.WorkItems, &apiv1.WorkItem{
+			Issue: int64(item.Issue), Phase: item.Phase, Url: issues.URL(repository, item.Issue),
+		})
+		response.NextAfter = int64(item.Issue)
+	}
+	return response, nil
+}
+
+func (service) GetReleaseInWork(ctx context.Context, _ *apiv1.GetReleaseInWorkRequest) (*apiv1.GetReleaseInWorkResponse, error) {
+	store := storeFromContext(ctx)
+	record, phase, err := release.InWork(ctx, store)
+	if err != nil {
+		return nil, storeStatus(err)
+	}
+	if record == nil {
+		return &apiv1.GetReleaseInWorkResponse{}, nil
+	}
+
+	message := &apiv1.Release{
+		Key: record.Key, Milestone: int64(record.Milestone), Issue: record.Issue.ObjectID, Phase: string(phase),
+	}
+	if message.Issue != 0 {
+		message.Url = issues.URL(store.Identity().Repository, int(message.Issue))
+	}
+	if record.Plan != nil {
+		message.Plan = &apiv1.ReleasePlan{}
+		for _, issue := range record.Plan {
+			message.Plan.Issues = append(message.Plan.Issues, int64(issue))
+		}
+	}
+	return &apiv1.GetReleaseInWorkResponse{Release: message}, nil
 }
 
 func pageLimit(limit, fallback int32) (int, error) {

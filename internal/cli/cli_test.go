@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
@@ -22,6 +24,8 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -374,15 +378,129 @@ func TestApproveRecordsEscalationChoice(t *testing.T) {
 	}
 }
 
-// A CLI request must use the maintainer credential, even for log reads.
+// A CLI request must use the maintainer credential, including for reads.
 func TestMaintainerVerbsRequireMaintainerToken(t *testing.T) {
 	f := setup(t)
-	for _, args := range [][]string{{"decide"}, {"approve"}, {"logs", "attempt-id"}} {
+	for _, args := range [][]string{{"decide"}, {"approve"}, {"logs", "attempt-id"}, {"status"}} {
 		t.Run(args[0], func(t *testing.T) {
 			assertText(t, f.run(runner, 1, args...), "PermissionDenied")
 			assertText(t, f.run("", 1, args...), "Unauthenticated")
 		})
 	}
+}
+
+func (f *fixture) seedWorkItem(issue int, phase string) {
+	f.t.Helper()
+	if _, err := f.store.Write(f.t.Context(), controlplane.IssueKey(issue), controlplane.Change{
+		Phase: phase, Cause: "seed WorkItem",
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) seedRelease(phase release.Phase, issue int64, plan []int) {
+	f.t.Helper()
+	record := release.Record{Key: "4-0", Milestone: 4, Issue: github.KeyedCreate{ObjectID: issue}, Plan: plan}
+	data, err := json.Marshal(record)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.store.Write(f.t.Context(), controlplane.Key{Kind: controlplane.Release, ID: record.Key}, controlplane.Change{
+		Phase: string(phase), Data: data, Cause: "seed release",
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// Status must use the stored phases of both resources and omit done WorkItems.
+func TestStatusShowsWorkItemsAndRelease(t *testing.T) {
+	f := setup(t)
+	f.seedWorkItem(9, "to-plan")
+	f.seedWorkItem(10, controlplane.WorkItemDone)
+	f.seedWorkItem(100, "to-implement")
+	f.seedRelease(release.Working, 42, []int{9, 100})
+
+	output := f.run(token, 0, "status")
+	assertText(t, output, "Release 4-0 (working)", "Milestone #4", "Issue #42 https://github.com/example/project/issues/42",
+		"Plan #9 #100", "#9 to-plan https://github.com/example/project/issues/9\n",
+		"#100 to-implement https://github.com/example/project/issues/100\n")
+	if strings.Contains(output, "/issues/10\n") || !strings.HasPrefix(output, "Release ") {
+		t.Fatalf("status should show the release first and omit the done issue, got %q", output)
+	}
+}
+
+// A single page, textual ordering, or an early return with no release loses work.
+func TestStatusReadsEveryPageWithoutARelease(t *testing.T) {
+	f := setup(t)
+	for issue := range 501 {
+		f.seedWorkItem(issue+1, "to-plan")
+	}
+	output := f.run(token, 0, "status")
+	assertText(t, output, "No release has opened.")
+	var items []string
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.HasPrefix(line, "#") {
+			items = append(items, line)
+		}
+	}
+	if len(items) != 501 {
+		t.Fatalf("status showed %d WorkItems, want 501", len(items))
+	}
+	for i, line := range items {
+		want := fmt.Sprintf("#%d to-plan https://github.com/example/project/issues/%d", i+1, i+1)
+		if line != want {
+			t.Fatalf("status WorkItem line %d = %q, want %q", i+1, line, want)
+		}
+	}
+}
+
+// A release in opening has no link, and an empty plan still records a decision.
+func TestStatusDistinguishesMissingReleaseDetails(t *testing.T) {
+	for _, tc := range []struct {
+		phase release.Phase
+		issue int64
+		plan  []int
+		want  string
+	}{
+		{phase: release.Opening, want: "Release issue has not opened yet."},
+		{phase: release.Planning, issue: 42, want: "Plan has not been recorded yet."},
+		{phase: release.Working, issue: 42, plan: []int{}, want: "Plan is empty."},
+	} {
+		t.Run(string(tc.phase), func(t *testing.T) {
+			f := setup(t)
+			f.seedRelease(tc.phase, tc.issue, tc.plan)
+			output := f.run(token, 0, "status")
+			assertText(t, output, "Release 4-0 ("+string(tc.phase)+")", tc.want, "No WorkItems in work.")
+			if tc.issue == 0 && (strings.Contains(output, "#0") || strings.Contains(output, "/issues/0")) {
+				t.Fatalf("opening release printed an issue link or number: %q", output)
+			}
+		})
+	}
+}
+
+// Printing the release or the first page immediately would leave partial output.
+func TestStatusReportsPageFailureWithoutPartialOutput(t *testing.T) {
+	f := setup(t, grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any,
+		conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption,
+	) error {
+		if query, ok := req.(*apiv1.ListWorkItemsRequest); ok && query.GetAfter() != 0 {
+			return status.Error(codes.Unavailable, "test page failure")
+		}
+		return invoke(ctx, method, req, reply, conn, opts...)
+	}))
+	f.seedWorkItem(9, "to-plan")
+	f.seedRelease(release.Working, 42, []int{9})
+	var out, stderr bytes.Buffer
+	code := cli.New(f.conn, token, &out, &stderr).Run(t.Context(), []string{"status"})
+	if code != 1 || out.Len() != 0 {
+		t.Fatalf("status exited %d with stdout %q, want 1 and no stdout", code, out.String())
+	}
+	assertText(t, stderr.String(), "Unavailable", "test page failure")
+}
+
+func TestStatusRejectsArguments(t *testing.T) {
+	f := setup(t)
+	assertText(t, f.run(token, 2, "status", "extra"), "Usage: seter status")
 }
 
 // A regressing cursor repeats events, and a terminal-state check can miss a

@@ -873,6 +873,38 @@ func (s *Store) FilingKeys(ctx context.Context, standing int) ([]Key, error) {
 	`, standing)
 }
 
+// WorkItemView is the issue number and stored phase of a WorkItem.
+type WorkItemView struct {
+	Issue int
+	Phase string
+}
+
+// ListWorkItems returns up to limit unfinished WorkItems in ascending issue
+// order after the cursor. WorkItem IDs are issue numbers, as set by IssueKey.
+func (s *Store) ListWorkItems(ctx context.Context, after int64, limit int) ([]WorkItemView, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT CAST(id AS INTEGER) AS issue, phase
+		FROM `+string(WorkItem)+`
+		WHERE phase <> ? AND CAST(id AS INTEGER) > ?
+		ORDER BY issue
+		LIMIT ?
+	`, WorkItemDone, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var items []WorkItemView
+	for rows.Next() {
+		var item WorkItemView
+		if err := rows.Scan(&item.Issue, &item.Phase); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 // Event records a resource phase change or an observation within a phase.
 type Event struct {
 	Sequence        int64

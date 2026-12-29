@@ -95,6 +95,8 @@ func TestPing(t *testing.T) {
 		{apiv1.API_ListAttempts_FullMethodName, &apiv1.ListAttemptsRequest{}},
 		{apiv1.API_GetAttempt_FullMethodName, &apiv1.GetAttemptRequest{}},
 		{apiv1.API_ListEvents_FullMethodName, &apiv1.ListEventsRequest{}},
+		{apiv1.API_ListWorkItems_FullMethodName, &apiv1.ListWorkItemsRequest{}},
+		{apiv1.API_GetReleaseInWork_FullMethodName, &apiv1.GetReleaseInWorkRequest{}},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -139,6 +141,59 @@ func TestPing(t *testing.T) {
 			t.Fatalf("tokenless Ping = %v, want Unauthenticated", err)
 		}
 	})
+}
+
+// Filtering done items after limiting a page can leave the caller with no
+// cursor to reach open issues beyond a run of done items.
+func TestListWorkItemsPagesAcrossDoneItems(t *testing.T) {
+	store := testSyncStore(t)
+	for _, issue := range []int{101, 10, 9, 100, 11} {
+		phase := "to-plan"
+		if issue == 10 || issue == 11 {
+			phase = controlplane.WorkItemDone
+		}
+		if _, err := store.Write(t.Context(), controlplane.IssueKey(issue), controlplane.Change{
+			Phase: phase, Cause: "seed WorkItem",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server, err := apiserver.NewServer("maintainer-token", nil, func() (*controlplane.Store, error) {
+		return store, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	ctx, cancel := apitransport.CallContext(t.Context(), "maintainer-token", false)
+	defer cancel()
+
+	if _, err := client.ListWorkItems(ctx, &apiv1.ListWorkItemsRequest{After: -1}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("negative cursor returned %v, want InvalidArgument", err)
+	}
+	req := &apiv1.ListWorkItemsRequest{Limit: 2}
+	for _, tc := range []struct {
+		issues []int64
+		next   int64
+	}{
+		{issues: []int64{9, 100}, next: 100},
+		{issues: []int64{101}, next: 101},
+		{next: 101},
+	} {
+		page, err := client.ListWorkItems(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var numbers []int64
+		for _, item := range page.GetWorkItems() {
+			numbers = append(numbers, item.GetIssue())
+		}
+		if !slices.Equal(numbers, tc.issues) || page.GetNextAfter() != tc.next {
+			t.Fatalf("page after %d = issues %v, cursor %d, want issues %v, cursor %d",
+				req.After, numbers, page.GetNextAfter(), tc.issues, tc.next)
+		}
+		req.After = page.GetNextAfter()
+	}
 }
 
 func testSyncStore(t *testing.T) *controlplane.Store {
