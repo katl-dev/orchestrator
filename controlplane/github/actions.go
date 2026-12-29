@@ -148,6 +148,18 @@ type releasePublication struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
+// PublishedFinalTags lists the tags of published releases that are not pre-releases.
+func (c *Client) PublishedFinalTags(ctx context.Context) ([]string, error) {
+	var tags []string
+	err := readRESTList(ctx, c, c.repoURL("/releases?per_page=100"), func(release releasePublication) bool {
+		if !release.Draft && !release.Prerelease {
+			tags = append(tags, release.Tag)
+		}
+		return true
+	})
+	return tags, err
+}
+
 // CandidatePublished reports whether a published candidate for the version
 // points at the given commit.
 func (c *Client) CandidatePublished(ctx context.Context, version, commit string) (bool, error) {

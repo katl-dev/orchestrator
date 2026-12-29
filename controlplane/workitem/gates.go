@@ -22,8 +22,8 @@ func gateLabels(cfg target.Config, base string, changed github.ChangedPaths) []s
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 		gate := cfg.Gates[name]
 		if labelledGateApplies(gate, base) &&
-			(gate.Paths == nil || diffMatches(gate.Paths, changed)) &&
-			diffMatches(gate.Label.Paths, changed) &&
+			(gate.Paths == nil || changed.Matches(gate.Paths)) &&
+			changed.Matches(gate.Label.Paths) &&
 			!slices.ContainsFunc(labels, func(label string) bool {
 				return issues.SameLabel(label, gate.Label.Name)
 			}) {
@@ -31,13 +31,6 @@ func gateLabels(cfg target.Config, base string, changed github.ChangedPaths) []s
 		}
 	}
 	return labels
-}
-
-func diffMatches(globs []string, changed github.ChangedPaths) bool {
-	// An omitted path can mark a head risky, require a gate or invalidate a carried pass.
-	return changed.Truncated || slices.ContainsFunc(changed.Paths, func(name string) bool {
-		return target.MatchPath(globs, name)
-	})
 }
 
 func (r reconciler) labelBeforeMove(ctx context.Context, branch, commit string) error {

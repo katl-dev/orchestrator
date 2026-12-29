@@ -65,6 +65,14 @@ type Server struct {
 	Labels             map[int]string
 	LabelActors        map[int]int
 	Milestones         []TestMilestone
+	LoseMilestonePatch bool
+	DefaultBranch      string
+	BranchHeads        map[string]string
+	CommitParents      map[string][]string
+	CommitReads        []string
+	Comparisons        map[string]TestComparison
+	CheckRuns          map[string][]TestCheckRun
+	Releases           []TestRelease
 	Refs               []string // Full names, including refs/.
 	ListStatus         map[string]int
 	Writes             []string
@@ -105,9 +113,14 @@ func New(t *testing.T) (*Server, *github.Client) {
 		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
 		Comments: make(map[int][]TestComment), Labels: make(map[int]string), LabelActors: make(map[int]int),
 		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
-		ListStatus:   make(map[string]int),
-		IssueEvents:  make(map[int][]github.IssueEvent),
-		WorkflowJobs: make(map[int64][]github.WorkflowJob),
+		ListStatus:    make(map[string]int),
+		IssueEvents:   make(map[int][]github.IssueEvent),
+		WorkflowJobs:  make(map[int64][]github.WorkflowJob),
+		DefaultBranch: "main",
+		BranchHeads:   make(map[string]string),
+		CommitParents: make(map[string][]string),
+		Comparisons:   make(map[string]TestComparison),
+		CheckRuns:     make(map[string][]TestCheckRun),
 	}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
@@ -152,6 +165,12 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/repos/o/r/milestones":
 		g.milestones(w, r)
+	case "/repos/o/r":
+		g.reply(w, map[string]string{"default_branch": g.DefaultBranch})
+	case "/repos/o/r/commits":
+		g.commits(w, r)
+	case "/repos/o/r/releases":
+		g.reply(w, g.Releases)
 	case "/repos/o/r/issues":
 		if r.Method == http.MethodPost {
 			g.createIssue(w, r)
@@ -163,6 +182,14 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.matchingRefs(w, prefix)
 		} else if action, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/actions/"); ok {
 			g.actions(w, r, action)
+		} else if branch, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/git/ref/heads/"); ok {
+			g.branchHead(w, branch)
+		} else if key, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/compare/"); ok {
+			g.compare(w, key)
+		} else if commit, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/commits/"); ok && strings.HasSuffix(commit, "/check-runs") {
+			g.checkRuns(w, r, strings.TrimSuffix(commit, "/check-runs"))
+		} else if number, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/milestones/"); ok && r.Method == http.MethodPatch {
+			g.patchMilestone(w, r, number)
 		} else {
 			g.issueRoute(w, r)
 		}
@@ -179,6 +206,13 @@ func (g *Server) matchingRefs(w http.ResponseWriter, prefix string) {
 			matches = append(matches, row{Ref: ref})
 		}
 	}
+	for branch := range g.BranchHeads {
+		ref := "refs/heads/" + branch
+		if strings.HasPrefix(ref, "refs/"+prefix) && !slices.Contains(g.Refs, ref) {
+			matches = append(matches, row{Ref: ref})
+		}
+	}
+	slices.SortFunc(matches, func(a, b row) int { return cmp.Compare(a.Ref, b.Ref) })
 	g.reply(w, matches)
 }
 
@@ -286,11 +320,15 @@ func (g *Server) issueNode(issue TestIssue) map[string]any {
 			"name":       value, "field": map[string]string{"name": name},
 		})
 	}
+	var milestone any
+	if m := g.issueMilestone(issue); m != nil {
+		milestone = map[string]any{"number": m.Number, "title": m.Title}
+	}
 	return map[string]any{
 		"number": n, "issueFieldValues": map[string]any{"nodes": values},
 		"blockedBy": g.blockerPage(n, ""), "labels": map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
 		"title": issue.Title, "body": issue.Body, "state": issue.State, "author": actor(issue.AuthorID),
-		"stateReason": strings.ToUpper(issue.StateReason), "milestone": g.issueMilestone(issue), "timelineItems": g.timeline(n),
+		"stateReason": strings.ToUpper(issue.StateReason), "milestone": milestone, "timelineItems": g.timeline(n),
 		"updatedAt": issue.Updated, "closedAt": issue.ClosedAt, "issueType": map[string]string{"name": issue.IssueType},
 	}
 }

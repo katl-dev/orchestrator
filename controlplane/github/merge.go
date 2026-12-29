@@ -152,6 +152,28 @@ type MergeCheckRun struct {
 	Title      string `json:"-"`
 }
 
+// LatestCheckRun returns the latest run reported by app for check, or a zero
+// run when that App has not reported the check.
+func LatestCheckRun(runs []MergeCheckRun, app, check string) MergeCheckRun {
+	var latest MergeCheckRun
+	for _, run := range runs {
+		if run.AppSlug == app && run.Name == check && run.ID > latest.ID {
+			latest = run
+		}
+	}
+	return latest
+}
+
+// CheckPassed reports whether a CI check conclusion satisfies a gate.
+func CheckPassed(conclusion string) bool {
+	switch conclusion {
+	case "success", "neutral", "skipped":
+		return true
+	default:
+		return false
+	}
+}
+
 // MergeCheckRuns reads all pages of check runs for one commit.
 func (c *Client) MergeCheckRuns(ctx context.Context, commit string) ([]MergeCheckRun, error) {
 	listed, err := c.listCheckRuns(ctx, commit, "")

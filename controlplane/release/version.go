@@ -1,6 +1,7 @@
 package release
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -16,6 +17,28 @@ import (
 const calendarPatch = `(0|[1-9][0-9]*)`
 
 var versionMilestone = regexp.MustCompile(`^v[1-9][0-9]*\.(?:[1-9]|1[0-2])\.` + calendarPatch + `$`)
+
+func latestFinalTag(tags []string) string {
+	var latest string
+	for _, tag := range tags {
+		if versionMilestone.MatchString(tag) && (latest == "" || compareCalendarTags(tag, latest) > 0) {
+			latest = tag
+		}
+	}
+	return latest
+}
+
+// Calendar components have no leading zeros, so comparing their length
+// and then their digits gives numeric order without imposing an integer limit.
+func compareCalendarTags(a, b string) int {
+	left, right := strings.Split(a, "."), strings.Split(b, ".")
+	for i, component := range left {
+		if order := cmp.Or(cmp.Compare(len(component), len(right[i])), cmp.Compare(component, right[i])); order != 0 {
+			return order
+		}
+	}
+	return 0
+}
 
 func (r reconciler) nextVersion(ctx context.Context, branch target.Template, milestones []github.Milestone) (string, error) {
 	now := r.now().UTC()

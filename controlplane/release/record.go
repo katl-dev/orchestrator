@@ -20,6 +20,7 @@ const (
 	Held     Phase = "held"
 	Planning Phase = "planning"
 	Working  Phase = "working"
+	Cutting  Phase = "cutting"
 )
 
 const issueKind = "release-issue"
@@ -29,6 +30,10 @@ type Record struct {
 	Key          string             `json:"key"`
 	Milestone    int                `json:"milestone"`
 	Version      string             `json:"version,omitempty"`
+	CutRevision  string             `json:"cut_revision,omitempty"`
+	CutVerified  bool               `json:"cut_verified,omitempty"`
+	CutBranch    string             `json:"cut_branch,omitempty"`
+	DueDeferral  *dueDeferral       `json:"due_deferral,omitempty"`
 	Issue        github.KeyedCreate `json:"issue"`
 	Plan         []int              `json:"plan"` // An empty plan still records a decision.
 	HoldSequence int                `json:"hold_sequence,omitempty"`
@@ -97,8 +102,10 @@ func phaseFor(rec Record, issueHeld bool) Phase {
 		return Held
 	case rec.Plan == nil:
 		return Planning
-	default:
+	case rec.Version == "":
 		return Working
+	default:
+		return Cutting
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // ComparedFile is a changed file on the first page of a comparison.
@@ -185,6 +186,13 @@ func (c *Client) CompareFiles(ctx context.Context, base, commit string) (Compare
 type ChangedPaths struct {
 	Paths     []string
 	Truncated bool
+}
+
+// Matches reports whether a path matches a glob or an omitted path could match.
+func (changed ChangedPaths) Matches(globs []string) bool {
+	return changed.Truncated || slices.ContainsFunc(changed.Paths, func(name string) bool {
+		return target.MatchPath(globs, name)
+	})
 }
 
 // ChangedPaths reads the diff from the merge base of base and commit.

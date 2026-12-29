@@ -24,6 +24,7 @@ func seedDispatches(t *testing.T, dispatches ...Dispatch) (*fixture, controlplan
 	t.Helper()
 	f := setup(t)
 	f.checkpointControl()
+	f.api.Milestones = []githubtest.TestMilestone{{Number: 1, Title: milestoneTitle}}
 	f.api.Issues = append(f.api.Issues, releaseIssue(runReleaseIssue, 1, "1-0", githubtest.AppID, ""))
 	rec := storedRelease{Record: Record{
 		Key: "1-0", Milestone: 1, Issue: github.KeyedCreate{ObjectID: runReleaseIssue},
