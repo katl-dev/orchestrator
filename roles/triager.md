@@ -1,8 +1,9 @@
 +++
 # The Triager role. See docs/design/issues.md#triage.
-# Deliberate duplication: roles/diagnoser.md states the same draft planning,
-# defect, workflow and acceptance rules. Share the instructions when the role
-# format supports including prose for a subset of roles.
+# Deliberate duplication: roles/diagnoser.md and roles/release-planner.md
+# state the same draft planning, workflow and acceptance rules.
+# roles/diagnoser.md also states the same defect rules. Share the instructions
+# when the role format supports including prose for a subset of roles.
 role = "triager"
 access = "read"
 web = false

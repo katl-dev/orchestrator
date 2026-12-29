@@ -54,6 +54,11 @@ type Context struct {
 	SpikeFiledByLoop bool
 	// RequiredSection names the target's configured intake acceptance section.
 	RequiredSection string
+	// ReleaseCandidates lists the issue numbers shown to the Release planner.
+	ReleaseCandidates []int
+	// ReleaseCapacity is the configured release.size. That setting must be
+	// positive, so zero means the lease lost the value and permits no issues.
+	ReleaseCapacity int
 	// Architecture is the evidence frozen with an architecture review grant.
 	Architecture *ArchitectureContext
 }
@@ -118,6 +123,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"triager":               stoppedIssueProblems,
 	"diagnoser":             diagnoserProblems,
 	DecisionRole:            decisionAnswerProblems,
+	"release-planner":       releasePlannerProblems,
 	"washup":                washupProblems,
 	"designer":              designerDraftProblems,
 	"designer-closure":      designerDraftProblems,
@@ -989,6 +995,58 @@ func (c Context) callKind(text string) (string, bool) {
 	}
 	kind, ok := c.CallKinds[number]
 	return kind, ok
+}
+
+func releasePlannerProblems(doc document, c Context) []Problem {
+	if doc["status"] != "plan" {
+		return nil
+	}
+	var problems []Problem
+	issues, _ := doc["issues"].([]any)
+	if len(issues) > c.ReleaseCapacity {
+		problems = append(problems, Problem{"issues", fmt.Sprintf("expected at most %d planned issues, got %d", c.ReleaseCapacity, len(issues))})
+	}
+	planned := make(map[int]bool, len(issues))
+	for i, item := range issues {
+		issue, _ := item.(document)
+		number, ok := issue["number"].(json.Number)
+		if !ok {
+			continue
+		}
+		id, valid := citedNumber(string(number))
+		switch {
+		case !valid || !slices.Contains(c.ReleaseCandidates, id):
+			problems = append(problems, Problem{fmt.Sprintf("issues[%d].number", i), "must name a release candidate shown in the brief"})
+		case planned[id]:
+			problems = append(problems, Problem{fmt.Sprintf("issues[%d].number", i), "must not repeat a planned issue"})
+		}
+		if valid {
+			planned[id] = true
+		}
+	}
+	drafts, _ := doc["drafts"].([]any)
+	keys := make(map[string]bool, len(drafts))
+	for i, item := range drafts {
+		draft, ok := item.(document)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("drafts[%d]", i)
+		kind, _ := draft["kind"].(string)
+		problems = append(problems, issueDraftProblems(draft, c, kind, path, keys)...)
+		blocks, _ := draft["blocks"].([]any)
+		for j, value := range blocks {
+			number, ok := value.(json.Number)
+			if !ok {
+				continue
+			}
+			id, valid := citedNumber(string(number))
+			if !valid || !planned[id] {
+				problems = append(problems, Problem{fmt.Sprintf("%s.blocks[%d]", path, j), "must name an issue in this release plan"})
+			}
+		}
+	}
+	return problems
 }
 
 func washupProblems(doc document, c Context) []Problem {

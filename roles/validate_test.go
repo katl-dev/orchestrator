@@ -1041,6 +1041,74 @@ func TestValidateJourneyRunner(t *testing.T) {
 	}
 }
 
+// Shape checks alone would accept issues outside the candidate list or below
+// the template limit but above capacity. Checking blocks against the candidates
+// would let a draft name an issue the plan leaves out.
+func TestValidateReleasePlanner(t *testing.T) {
+	role := loadRole(t, "release-planner")
+	const task = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"**Acceptance criteria:** CI resumes after a retry.","workflow":null,"blocks":[12],"mode":"direct","reason":"The affected check is known."}`
+	const design = `{"key":"settle-ci-ownership","kind":"design","title":"Settle CI ownership","body":"**Acceptance criteria:** The retry owner is decided.","workflow":null,"blocks":[12],"mode":null,"reason":null}`
+	const stopped = `{"status":"stopped","issues":null,"drafts":null,"summary":null,"need":{"kind":"environment","missing":"Test command","blocks":null,"why":null,"issue":null,"commands":["test"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"scope":null,"steps":null}}`
+	plan := func(entries []string, drafts ...string) string {
+		return fmt.Sprintf(`{"status":"plan","issues":[%s],"drafts":[%s],"summary":"Restore reliable CI.","need":null}`,
+			strings.Join(entries, ","), strings.Join(drafts, ","))
+	}
+	entry := func(number int) string {
+		return fmt.Sprintf(`{"number":%d,"reason":"Unblocks a release check."}`, number)
+	}
+	var manyCandidates []int
+	var manyEntries []string
+	for i := 1; i <= 101; i++ {
+		manyCandidates = append(manyCandidates, i)
+		manyEntries = append(manyEntries, entry(i))
+	}
+	single := []string{entry(12)}
+	candidates := []int{12, 13, 14}
+	for _, tc := range []struct {
+		name, result, path string
+		capacity           int
+		candidates         []int
+	}{
+		{name: "task and design", result: plan(single, task, design), capacity: 1, candidates: candidates},
+		{name: "no drafts", result: plan(single), capacity: 1, candidates: candidates},
+		{name: "empty plan", result: plan(nil), capacity: 2, candidates: candidates},
+		{name: "stopped", result: stopped},
+		{name: "non-candidate", result: plan([]string{entry(15)}), capacity: 2, candidates: candidates, path: "issues[0].number"},
+		{name: "issue number overflows int", result: plan([]string{`{"number":99999999999999999999,"reason":"Too large."}`}), capacity: 2, candidates: candidates, path: "issues[0].number"},
+		{name: "repeat", result: plan([]string{entry(12), entry(12)}), capacity: 2, candidates: candidates, path: "issues[1].number"},
+		{name: "over capacity", result: plan([]string{entry(12), entry(13), entry(14)}), capacity: 2, candidates: candidates, path: "issues"},
+		{name: "at template limit", result: plan(manyEntries[:100]), capacity: 200, candidates: manyCandidates},
+		{name: "over template limit", result: plan(manyEntries), capacity: 200, candidates: manyCandidates, path: "issues"},
+		{name: "lost capacity", result: plan(single), candidates: candidates, path: "issues"},
+		{name: "empty plan with lost capacity", result: plan(nil), candidates: candidates},
+		{name: "blocks an unplanned candidate", result: plan(single, strings.Replace(task, "[12]", "[13]", 1)), capacity: 2, candidates: candidates, path: "drafts[0].blocks[0]"},
+		{name: "blocks issue number overflows int", result: plan(single, strings.Replace(task, "[12]", "[99999999999999999999]", 1)), capacity: 2, candidates: candidates, path: "drafts[0].blocks[0]"},
+		{name: "blocks nothing", result: plan(single, strings.Replace(task, "[12]", "[]", 1)), capacity: 2, candidates: candidates, path: "drafts[0].blocks"},
+		{name: "direct without reason", result: plan(single, strings.Replace(task, `"The affected check is known."`, "null", 1)), capacity: 1, candidates: candidates, path: "drafts[0].reason"},
+		{name: "design with mode", result: plan(single, strings.Replace(design, `"mode":null`, `"mode":"plan"`, 1)), capacity: 1, candidates: candidates, path: "drafts[0].mode"},
+		{name: "design with workflow", result: plan(single, strings.Replace(design, `"workflow":null`, `"workflow":`+completeWorkflow, 1)), capacity: 1, candidates: candidates, path: "drafts[0].workflow"},
+		{name: "wrong acceptance section", result: plan(single, strings.Replace(task, "**Acceptance criteria:**", "**Done when:**", 1)), capacity: 1, candidates: candidates, path: "drafts[0].body"},
+		{name: "malformed key", result: plan(single, strings.Replace(task, "fix-ci-wait", "fix--ci-wait", 1)), capacity: 1, candidates: candidates, path: "drafts[0].key"},
+		{name: "duplicate key", result: plan(single, task, task), capacity: 1, candidates: candidates, path: "drafts[1].key"},
+		{name: "four drafts", result: plan(single, task, design, strings.Replace(task, "fix-ci-wait", "third", 1),
+			strings.Replace(task, "fix-ci-wait", "fourth", 1)), capacity: 1, candidates: candidates, path: "drafts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := Context{ReleaseCandidates: tc.candidates, ReleaseCapacity: tc.capacity, RequiredSection: "Acceptance criteria"}
+			var paths []string
+			if tc.path != "" {
+				paths = []string{tc.path}
+			}
+			assertProblems(t, role.Validate([]byte(tc.result), ctx), paths...)
+		})
+	}
+	t.Run("task workflow", func(t *testing.T) {
+		checkDraftWorkflow(t, role, []byte(plan(single, task)), Context{
+			ReleaseCandidates: candidates, ReleaseCapacity: 1, RequiredSection: "Acceptance criteria",
+		}, "drafts[0].workflow")
+	})
+}
+
 func TestValidateWashup(t *testing.T) {
 	role := loadRole(t, "washup")
 	const task = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"The same check stalled across changes.","workflow":null,"priority":"priority/p1","evidence":[12,13],"mode":"direct","reason":"The affected check is known."}`

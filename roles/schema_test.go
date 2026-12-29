@@ -527,6 +527,7 @@ func TestOperatorWorkflowSchema(t *testing.T) {
 		{"triager", "draft"},
 		{"triager", "parts"},
 		{"washup", "drafts"},
+		{"release-planner", "drafts"},
 		{"designer", "drafts"},
 		{"designer-closure", "drafts"},
 		{"investigator", "followups"},

@@ -417,6 +417,9 @@ message ResultContext {
   bool marked = 10;
   bool has_workflow = 11;
   Architecture architecture = 12;
+  // The issue numbers and configured capacity shown to the Release planner.
+  repeated int64 release_candidates = 13;
+  int64 release_capacity = 14;
 }
 
 message Command {

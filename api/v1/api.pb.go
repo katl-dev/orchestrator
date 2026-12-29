@@ -2466,8 +2466,11 @@ type ResultContext struct {
 	Marked          bool                        `protobuf:"varint,10,opt,name=marked,proto3" json:"marked,omitempty"`
 	HasWorkflow     bool                        `protobuf:"varint,11,opt,name=has_workflow,json=hasWorkflow,proto3" json:"has_workflow,omitempty"`
 	Architecture    *ResultContext_Architecture `protobuf:"bytes,12,opt,name=architecture,proto3" json:"architecture,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The issue numbers and configured capacity shown to the Release planner.
+	ReleaseCandidates []int64 `protobuf:"varint,13,rep,packed,name=release_candidates,json=releaseCandidates,proto3" json:"release_candidates,omitempty"`
+	ReleaseCapacity   int64   `protobuf:"varint,14,opt,name=release_capacity,json=releaseCapacity,proto3" json:"release_capacity,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ResultContext) Reset() {
@@ -2582,6 +2585,20 @@ func (x *ResultContext) GetArchitecture() *ResultContext_Architecture {
 		return x.Architecture
 	}
 	return nil
+}
+
+func (x *ResultContext) GetReleaseCandidates() []int64 {
+	if x != nil {
+		return x.ReleaseCandidates
+	}
+	return nil
+}
+
+func (x *ResultContext) GetReleaseCapacity() int64 {
+	if x != nil {
+		return x.ReleaseCapacity
+	}
+	return 0
 }
 
 type Command struct {
@@ -5733,8 +5750,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\aprofile\x18\x02 \x01(\tR\aprofile\"<\n" +
 	"\fJourneySetup\x12\x14\n" +
 	"\x05nodes\x18\x01 \x01(\x05R\x05nodes\x12\x16\n" +
-	"\x06config\x18\x02 \x01(\tR\x06config\"\xd6\n" +
-	"\n" +
+	"\x06config\x18\x02 \x01(\tR\x06config\"\xb0\v\n" +
 	"\rResultContext\x12\x1f\n" +
 	"\vlater_round\x18\x01 \x01(\bR\n" +
 	"laterRound\x12)\n" +
@@ -5749,7 +5765,9 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x06marked\x18\n" +
 	" \x01(\bR\x06marked\x12!\n" +
 	"\fhas_workflow\x18\v \x01(\bR\vhasWorkflow\x12O\n" +
-	"\farchitecture\x18\f \x01(\v2+.orchestrator.v1.ResultContext.ArchitectureR\farchitecture\x1a|\n" +
+	"\farchitecture\x18\f \x01(\v2+.orchestrator.v1.ResultContext.ArchitectureR\farchitecture\x12-\n" +
+	"\x12release_candidates\x18\r \x03(\x03R\x11releaseCandidates\x12)\n" +
+	"\x10release_capacity\x18\x0e \x01(\x03R\x0freleaseCapacity\x1a|\n" +
 	"\aFinding\x12A\n" +
 	"\x05sites\x18\x01 \x03(\v2+.orchestrator.v1.ResultContext.Finding.SiteR\x05sites\x1a.\n" +
 	"\x04Site\x12\x12\n" +

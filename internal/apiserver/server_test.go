@@ -538,6 +538,7 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 		LaterRound: true, EarlierFindings: 3,
 		Elsewhere: [][]field.Location{{site}, nil}, FollowUpKeys: []string{"fix-parser"},
 		SpikeDependants: []int{12}, SpikeFiledByLoop: true, RequiredSection: "Done when",
+		ReleaseCandidates: []int{18, 14}, ReleaseCapacity: 3,
 	}
 	for _, job := range []controlplane.Job{
 		{Grant: controlplane.Grant{WorkItem: "a", Role: "checker"}, ResultContext: resultContext},
@@ -552,6 +553,8 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 	resultContext.Elsewhere[1] = []field.Location{site}
 	resultContext.FollowUpKeys[0] = "changed"
 	resultContext.SpikeDependants[0] = 13
+	resultContext.ReleaseCandidates[0] = 22
+	resultContext.ReleaseCapacity = 1
 
 	granted := sync(&apiv1.SyncRequest{}).GetGranted()
 	if len(granted) != 2 || granted[0].GetWorkItem() != "a" || granted[1].GetWorkItem() != "b" {
@@ -560,6 +563,7 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 	want := &apiv1.ResultContext{
 		LaterRound: true, EarlierFindings: 3, FollowUpKeys: []string{"fix-parser"},
 		SpikeDependants: []int64{12}, SpikeFiledByLoop: true, RequiredSection: "Done when",
+		ReleaseCandidates: []int64{18, 14}, ReleaseCapacity: 3,
 		Elsewhere: []*apiv1.ResultContext_Finding{{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 2}}}, {}},
 	}
 	if got := granted[0].GetResultContext(); !proto.Equal(got, want) {
