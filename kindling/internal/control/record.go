@@ -308,7 +308,10 @@ type Attempt struct {
 	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
-	PR        int        `json:"pr,omitempty"`        // pull request the hold covers or the architecture attempt reviews
+	PR        int        `json:"pr,omitempty"`        // original pull request of the hold or pull request the architecture attempt reviews
+	// AdditionalHoldPRs lists the pull requests later seen open with the hold
+	// label. They keep the hold in force with PR. Numbers are only appended.
+	AdditionalHoldPRs []int `json:"additional_hold_prs,omitempty"`
 
 	ContinuesCodeHead bool `json:"continues_code_head,omitempty"` // author continued a head that owes code review
 
@@ -322,6 +325,15 @@ type Attempt struct {
 	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`
 	SpreadAnswers    []roles.SpreadAnswer `json:"spread_answers,omitempty"`
 	JudgedLines      []string             `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
+}
+
+// coveredPRs returns the pull requests recorded for the hold, starting with PR
+// when set. PR remains the original pull request as later ones are added.
+func (a *Attempt) coveredPRs() []int {
+	if a.PR == 0 {
+		return a.AdditionalHoldPRs
+	}
+	return append([]int{a.PR}, a.AdditionalHoldPRs...)
 }
 
 func (a *Attempt) UnmarshalJSON(data []byte) error {

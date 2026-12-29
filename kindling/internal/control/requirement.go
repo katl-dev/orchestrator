@@ -510,13 +510,16 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l Ledger
 	if o.pr != nil && o.pr.State == "open" && !o.pr.Merged {
 		numbers = append(numbers, o.pr.Number)
 	}
-	// The hold's recorded PR kept it in force even after closing.
-	if hold.PR != 0 && !slices.Contains(numbers, hold.PR) {
-		numbers = append(numbers, hold.PR)
+	// Covered PRs kept the hold in force even after closing.
+	covered := hold.coveredPRs()
+	for _, n := range covered {
+		if !slices.Contains(numbers, n) {
+			numbers = append(numbers, n)
+		}
 	}
 	for _, n := range numbers {
 		events, err := s.gh.IssueEvents(ctx, n)
-		if n == hold.PR && github.IsNotFound(err) {
+		if github.IsNotFound(err) && slices.Contains(covered, n) {
 			continue
 		}
 		if err != nil {

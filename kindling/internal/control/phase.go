@@ -47,7 +47,7 @@ type observed struct {
 	conflict    bool     // the open PR conflicts with its base
 	behind      bool     // the open PR's head lacks commits the default branch has
 	labelCopies []string // labels kindling recorded as its copies on pr
-	// recordedPRHeld says the pull request of the recorded hold still carries
+	// recordedPRHeld says a pull request covered by the hold still carries
 	// kindling/action-needed, even if it is closed or merged.
 	recordedPRHeld bool
 	// laneAhead is the pull request this one waits behind to be rebased, or
@@ -309,17 +309,16 @@ func (o observed) prerequisiteToLink(limits config.Limits) *Attempt {
 	return stop
 }
 
-// held reports whether a label holds the issue. The recorded pull request only
-// keeps a hold in force; its label starts none once it is closed.
+// held reports whether a label holds the issue. A covered pull request can
+// keep a hold in force after it closes.
 func (o observed) held() bool { return o.recordedPRHeld || held(o.issue, o.pr) }
 
 // openPRHeld reports whether the open pull request itself carries the label.
 func (o observed) openPRHeld() bool { return held(github.Issue{}, o.pr) }
 
-// needsHoldPR records a late or replacement PR without dropping a PR whose
-// label still holds the issue.
+// needsHoldPR reports whether the labelled open PR needs to join the recorded hold.
 func (o observed) needsHoldPR() bool {
-	return o.ledger.escalated() && o.openPRHeld() && o.ledger.last().PR != o.pr.Number && !o.recordedPRHeld
+	return o.ledger.escalated() && o.openPRHeld() && !slices.Contains(o.ledger.last().coveredPRs(), o.pr.Number)
 }
 
 func escalation(cause, reason string, facts ...string) action {
@@ -385,7 +384,7 @@ func deriveNext(o observed, limits config.Limits) action {
 	switch {
 	case o.issue.State != "open" && (isEpic(o.issue) || !o.unfinishedFiling()):
 		return action{kind: actNone, reason: "issue closed"}
-	// While either label is set, kindling only completes the hold record.
+	// While any hold label is set, kindling only completes the hold record.
 	case o.held() && (!o.ledger.escalated() || o.needsHoldPR()):
 		return action{kind: actRecordHold, reason: "labelled " + labelActionNeeded}
 	case o.held():

@@ -495,27 +495,48 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 	}
 }
 
-// Reject ending the hold's interval at the issue label's removal while the
-// closed pull request still holds, which drops the direction given after it.
+// Reject ending the hold's interval when the issue or original pull request
+// loses its label while a closed pull request still holds.
 func TestRequirementReversalReadsClosedPullRequestHold(t *testing.T) {
-	f, _ := requirementFixture(t, []string{requirementResult(t, requirementDecide)})
-	f.approvedPR(write(t, "split.txt"))
-	recordRequirementStop(f, requirementLocal)
-	f.replanStep(actJudgeRequirement)
-	f.replanStep(actApplyRequirement)
-	f.edit(func(st *ghState) {
-		st.Issue.Labels = st.addLabel(7, st.Issue.Labels, labelActionNeeded, "a")
-		st.addPRLabel(labelActionNeeded, "a")
-	})
-	f.replanStep(actRecordHold)
-	f.closePR()
-	f.removeLabel(labelActionNeeded)
-	f.replanStep(actNone)
-	f.edit(func(st *ghState) { st.comment(7, "a", "Use the maintainer's replacement.") })
-	f.removePRLabel(labelActionNeeded)
-	f.replanStep(actRelease)
-	if r := f.document().Ledger.last().Reversal; r == nil || r.Comment.Body != "Use the maintainer's replacement." {
-		t.Fatalf("reversal = %+v, want the direction given while the closed pull request held", r)
+	for _, tc := range []struct {
+		name        string
+		replacement bool
+	}{
+		{"original", false},
+		{"replacement", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := requirementFixture(t, []string{requirementResult(t, requirementDecide)})
+			f.approvedPR(write(t, "split.txt"))
+			recordRequirementStop(f, requirementLocal)
+			f.replanStep(actJudgeRequirement)
+			f.replanStep(actApplyRequirement)
+			f.edit(func(st *ghState) {
+				st.Issue.Labels = st.addLabel(7, st.Issue.Labels, labelActionNeeded, "a")
+				st.addPRLabel(labelActionNeeded, "a")
+			})
+			f.replanStep(actRecordHold)
+			if tc.replacement {
+				f.replacePR(71)
+				f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+				f.replanStep(actRecordHold)
+			}
+			f.closePR()
+			f.removeLabel(labelActionNeeded)
+			if tc.replacement {
+				f.edit(func(st *ghState) {
+					old := &st.OtherPRs[0]
+					old.Labels = st.dropLabel(old.Number, old.Labels, labelActionNeeded, "a")
+				})
+			}
+			f.replanStep(actNone)
+			f.edit(func(st *ghState) { st.comment(7, "a", "Use the maintainer's replacement.") })
+			f.removePRLabel(labelActionNeeded)
+			f.replanStep(actRelease)
+			if r := f.document().Ledger.last().Reversal; r == nil || r.Comment.Body != "Use the maintainer's replacement." {
+				t.Fatalf("reversal = %+v, want the direction given while the closed pull request held", r)
+			}
+		})
 	}
 }
 

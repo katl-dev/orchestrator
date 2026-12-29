@@ -230,6 +230,16 @@ func (f *fixture) closePR() {
 	f.edit(func(st *ghState) { st.PR.State = "closed" })
 }
 
+func (f *fixture) replacePR(number int) {
+	f.edit(func(st *ghState) {
+		st.PR.State = "closed"
+		st.OtherPRs = append(st.OtherPRs, *st.PR)
+		pr := openPR(st.PR.Head.SHA, true)
+		pr.Number, pr.Head.Ref = number, st.PR.Head.Ref
+		st.PR = pr
+	})
+}
+
 func (f *fixture) removeLabel(name string) {
 	f.edit(func(st *ghState) {
 		st.Issue.Labels = st.dropLabel(st.Issue.Number, st.Issue.Labels, name, "a")

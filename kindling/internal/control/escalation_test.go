@@ -315,29 +315,22 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
 	}
 	// Another pull request on the branch hides the recorded one from the observation.
-	replace := func(f *fixture) {
-		f.closePR()
-		f.edit(func(st *ghState) {
-			st.OtherPRs = []github.PR{*st.PR}
-			st.PR = openPR(st.PR.Head.SHA, true)
-			st.PR.Number, st.PR.Head.Ref = 71, branchName(7)
-		})
-	}
-	// Reject keeping the previous PR in the ledger after its label is removed
-	// and the replacement is the only one still holding the issue.
+	replace := func(f *fixture) { f.replacePR(71) }
 	replaceWithHold := func(f *fixture) {
+		f.t.Helper()
 		replace(f)
 		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
 		f.must()
-		if pr := f.document().Ledger.last().PR; pr != 70 {
-			t.Fatalf("recorded PR = %d while the original still holds the issue", pr)
+		hold := f.document().Ledger.last()
+		if got := hold.coveredPRs(); hold.PR != 70 || !slices.Equal(got, []int{70, 71}) {
+			f.t.Fatalf("hold covers %v with original PR %d, want [70 71] with original PR 70", got, hold.PR)
 		}
+	}
+	removeOldLabel := func(f *fixture) {
 		f.edit(func(st *ghState) {
 			old := &st.OtherPRs[0]
 			old.Labels = st.dropLabel(old.Number, old.Labels, labelActionNeeded, "a")
 		})
-		f.must()
-		f.closePR()
 	}
 	for _, tt := range []struct {
 		name  string
@@ -347,7 +340,30 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		{"applied by hand, closed", byHand, (*fixture).closePR},
 		{"applied by hand, merged", byHand, merge},
 		{"applied by hand, replaced", byHand, replace},
-		{"applied by hand, labelled replacement closes", byHand, replaceWithHold},
+		// Reject recording the replacement only after the old label is gone,
+		// or only while the replacement is still open.
+		{"old label removed before replacement closes", byHand, func(f *fixture) {
+			replaceWithHold(f)
+			removeOldLabel(f)
+			f.closePR()
+		}},
+		{"old label removed after replacement closes", byHand, func(f *fixture) {
+			replaceWithHold(f)
+			f.closePR()
+			f.must()
+			removeOldLabel(f)
+		}},
+		// Reject replacing the original PR or stopping at the first missing PR.
+		{"replacement label removed first", byHand, func(f *fixture) {
+			replaceWithHold(f)
+			f.closePR()
+			f.removePRLabel(labelActionNeeded)
+		}},
+		{"original pull request is missing", byHand, func(f *fixture) {
+			replaceWithHold(f)
+			f.closePR()
+			f.edit(func(st *ghState) { st.OtherPRs = nil })
+		}},
 		{"raised by kindling, closed", byKindling, (*fixture).closePR},
 		{"raised by kindling, merged", byKindling, merge},
 		{"added late, closed", late, (*fixture).closePR},
