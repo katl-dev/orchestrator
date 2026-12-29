@@ -1,0 +1,113 @@
+package control
+
+import "github.com/katl-dev/orchestrator/kindling/internal/config"
+
+// cascade is derive with the job values its steps are built from. A branch
+// that chooses a model job builds it, with its order, onto the action. The
+// cascade only holds the jobs: deciding does no I/O.
+type cascade struct{ jobs jobSet }
+
+type jobSet struct {
+	implement   *implementJob
+	fix         *fixJob
+	rebase      *rebaseJob
+	nits        *nitsJob
+	restoreNits *restoreNitsJob
+	plan        *planJob
+	scout       *scoutJob
+	archReview  *archReviewJob
+	risk        *riskJob
+	review      *reviewJob
+	recheck     *recheckJob
+	triage      *triageJob
+	diagnose    *diagnoseJob
+	requirement *requirementJob
+	grouping    *epicSplitJob
+	closure     *closureJob
+}
+
+func (s *Kindling) cascade() cascade {
+	return cascade{jobSet{
+		implement: s.implement, fix: s.fix, rebase: s.rebase, nits: s.nits, restoreNits: s.restoreNits,
+		plan: s.plan, scout: s.scout, archReview: s.archReview, risk: s.risk, review: s.review, recheck: s.recheck,
+		triage: s.triage, diagnose: s.diagnose, requirement: s.requirement, grouping: s.grouping, closure: s.closure,
+	}}
+}
+
+// repair is what a change to an open pull request answers, which its stage
+// names.
+type repair int
+
+const (
+	repairNone repair = iota
+	repairFindings
+	repairCI
+)
+
+// implementStep has the author write the change, on an open pull request to
+// answer fix.
+func (c cascade) implementStep(reason string, fix *fixInput, freshAuthor bool) action {
+	act := action{kind: actImplement, reason: reason, job: c.jobs.implement.with(implementOrder{fix: fix, freshAuthor: freshAuthor})}
+	switch {
+	case fix == nil:
+	case len(fix.ci) > 0 || fix.group:
+		act.repairs = repairCI
+	default:
+		act.repairs = repairFindings
+	}
+	return act
+}
+
+// withFreshAuthor has an implement step start the author's session anew. Any
+// other step is returned as it is.
+func (c cascade) withFreshAuthor(act action, fix *fixInput) action {
+	if act.kind != actImplement {
+		return act
+	}
+	return c.implementStep(act.reason, fix, true)
+}
+
+func (c cascade) fixStep(reason string, fix fixInput) action {
+	return action{kind: actFix, reason: reason, job: c.jobs.fix.with(fixOrder{fix: fix})}
+}
+
+// rebaseStep is admitted without a slot, which a rebase takes only around its
+// agents. escalated has the author resolve what the resolver could not.
+func (c cascade) rebaseStep(reason string, escalated bool) action {
+	return action{kind: actRebase, reason: reason, escalated: escalated, job: c.jobs.rebase, free: true}
+}
+
+// triageStep runs a triage on the order's terms, for the order's reason.
+func (c cascade) triageStep(order triageOrder) action {
+	return action{kind: actTriage, reason: order.reason, restricted: order.restricted, job: c.jobs.triage.with(order)}
+}
+
+// ordinaryTriageStep is a triage that is final once the issue's allowance is
+// spent.
+func (c cascade) ordinaryTriageStep(o observed, limits config.Limits, reason string) action {
+	return c.triageStep(triageOrder{reason: reason, final: !triageable(o, limits)})
+}
+
+// jobName is what status shows for a step's job, and what a suspended run
+// records it as.
+func jobName(o observed, k actionKind) string {
+	switch k {
+	case actReview:
+		if o.reviewRole() == config.RoleRiskyReviewer {
+			return "risky-review"
+		}
+	case actArchReview:
+		return "architecture"
+	case actJudgeRisk:
+		return "risk"
+	case actJudgeRequirement:
+		return "requirement judge"
+	case actDiagnose:
+		return "diagnosis"
+	case actAssessEpicSplit:
+		return "epic split designer"
+	case actAssessClosure:
+		return "closure designer"
+	}
+	return k.String()
+}

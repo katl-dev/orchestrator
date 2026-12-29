@@ -8,7 +8,7 @@ import (
 
 // runImplement runs the author as the loop would for act, without admission.
 func runImplement(s *Kindling, ctx context.Context, j *job, o observed, act action) error {
-	return s.perform(s.implement.with(implementOrder{fix: act.fix, freshAuthor: act.freshAuthor}), o)(ctx, j)
+	return s.perform(s.implement.with(implementOrder{fix: fixOf(act), freshAuthor: freshAuthorOf(act)}), o)(ctx, j)
 }
 
 // runRebase runs the rebase as the loop would, without admission. It reads

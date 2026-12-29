@@ -188,7 +188,7 @@ func (l Ledger) scopeDiagnosis() *Attempt {
 	return nil
 }
 
-func ceilingAction(o observed, act action, limits config.Limits) action {
+func (c cascade) ceilingAction(o observed, act action, limits config.Limits) action {
 	d, refused := o.ledger.lastDiagnosis()
 	fault, grants := o.ledger.ceilingFault()
 	closure, assessment := o.pendingClosure()
@@ -228,7 +228,7 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		return act
 	}
 	if remainder := o.ledger.ceilingRemainder(); remainder != nil {
-		return remainderAction(o, act, remainder, limits)
+		return c.remainderAction(o, act, remainder, limits)
 	}
 	if decision := o.ledger.ceilingTriage(); decision != nil {
 		reason := "The restricted triage is spent. " + decision.Detail
@@ -299,7 +299,7 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		if act.kind == actWait {
 			return act
 		}
-		if resume := o.suspendedReplacement(); resume.kind != actNone && resume.kind != act.kind {
+		if resume := c.suspendedReplacement(o); resume.kind != actNone && resume.kind != act.kind {
 			return resume
 		}
 		role := o.faultRole(*f)
@@ -333,13 +333,16 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 		return act
 	}
 	if scope := o.ledger.scopeDiagnosis(); scope != nil {
-		return action{kind: actTriage, restricted: true, allowFiling: triageable(o, limits), reason: scope.Triage.Reason}
+		return c.triageStep(triageOrder{restricted: true, allowFiling: triageable(o, limits), reason: scope.Triage.Reason})
 	}
 	if d != nil {
 		return ceilingHold(o, "The diagnosis allowance is spent. "+d.Detail+" "+refused)
 	}
 	st := ceilingHold(o, "The next step would be "+act.reason)
-	return action{kind: actDiagnose, reason: st.reason, statement: st.statement, ceiling: ceilingStop(o, act)}
+	return action{
+		kind: actDiagnose, reason: st.reason, statement: st.statement, atCeiling: true,
+		job: c.jobs.diagnose.with(diagnoseOrder{stop: *st.statement, ceiling: ceilingStop(o, act)}),
+	}
 }
 
 // ceilingFault returns the applied diagnosis and the replacement grants
@@ -525,24 +528,26 @@ func (o observed) continuesSuspended(act action) bool {
 
 // Finish a granted replacement on its retained head before work introduced
 // by a base move. The checkpoint supplies the brief and inputs on resume.
-func (o observed) suspendedReplacement() action {
+func (c cascade) suspendedReplacement(o observed) action {
 	suspended := o.suspended
 	if suspended == nil || len(suspended.Attempts) == 0 ||
 		suspended.Attempts[0].Attempt.Purpose != purposeCeilingRecovery ||
 		o.pr == nil || suspended.Expected != o.pr.Head.SHA {
 		return action{}
 	}
-	act := action{recovery: true, reason: "continue the replacement interrupted by a build switch"}
+	var act action
+	const reason = "continue the replacement interrupted by a build switch"
 	switch suspended.Kind {
 	case actImplement.String():
-		act.kind, act.fix = actImplement, &fixInput{head: o.pr.Head.SHA}
+		act = c.implementStep(reason, &fixInput{head: o.pr.Head.SHA}, false)
 	case actFix.String():
-		act.kind, act.fix = actFix, &fixInput{head: o.pr.Head.SHA}
+		act = c.fixStep(reason, fixInput{head: o.pr.Head.SHA})
 	case actRebase.String():
-		act.kind, act.escalated = actRebase, true
+		act = c.rebaseStep(reason, true)
 	default:
 		return action{}
 	}
+	act.recovery = true
 	return act
 }
 
@@ -568,7 +573,7 @@ func (o observed) rejectedAttempts() []Attempt {
 
 // A completion and the current part state, independent of ordinary split
 // credits, admit delivery of the smaller scope.
-func remainderAction(o observed, act action, completion *Attempt, limits config.Limits) action {
+func (c cascade) remainderAction(o observed, act action, completion *Attempt, limits config.Limits) action {
 	part := o.remainderPart
 	if part.State == "open" {
 		return action{kind: actWait, reason: fmt.Sprintf("waiting for ceiling split part #%d", part.Number)}
@@ -590,7 +595,7 @@ func remainderAction(o observed, act action, completion *Attempt, limits config.
 	case actTriage, actPlanStop, actDiagnose, actEscalate, actUnblock, actJudgeRequirement:
 		reason := act.reason
 		if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
-			if stop := step(o, limits); stop.statement != nil {
+			if stop := c.step(o, limits); stop.statement != nil {
 				reason = stop.statement.Blocks
 			}
 		}

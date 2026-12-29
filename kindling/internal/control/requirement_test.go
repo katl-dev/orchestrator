@@ -311,10 +311,10 @@ func TestReleasedRequirementRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			act := derive(o, f.s.config().Limits)
-			if act.kind != actImplement || !act.freshAuthor {
+			if act.kind != actImplement || !freshAuthorOf(act) {
 				t.Fatalf("want a fresh implementer after release, got %+v", act)
 			}
-			brief, err := f.s.implementBrief(t.Context(), o, act.fix)
+			brief, err := f.s.implementBrief(t.Context(), o, fixOf(act))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -808,5 +808,21 @@ func TestRequirementObservesTheIssueAgainBeforeAsking(t *testing.T) {
 	a := f.document().Ledger.last()
 	if len(h.specs) != 0 || a.Outcome != outcomeFailed || !strings.Contains(a.Detail, "changed before judgment") {
 		t.Fatalf("launches = %d, judgment = %+v", len(h.specs), a)
+	}
+}
+
+// Rejects starting a judge that has no profile to run on.
+func TestRequirementStopWithoutAJudgeProfileHolds(t *testing.T) {
+	f, h := requirementFixture(t, nil)
+	recordRequirementStop(f, requirementLocal)
+	requireNext(t, f, actJudgeRequirement)
+	f.s.config().Roles[config.RoleRequirementJudge] = config.RoleSpec{}
+
+	f.must()
+	f.s.jobs.Wait()
+
+	assertHeld(t, f)
+	if got := strings.Join(f.statements(), "\n"); len(h.specs) != 0 || !strings.Contains(got, "No Requirement judge profile is available.") {
+		t.Fatalf("launches = %d, hold = %q", len(h.specs), got)
 	}
 }

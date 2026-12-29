@@ -298,7 +298,7 @@ func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
 			}
 
 			f.replanStep(actPlan)
-			if next := f.next(); next.kind != actTriage || !next.final {
+			if next := f.next(); next.kind != actTriage || !triageOf(next).final {
 				t.Fatalf("next = %+v, want final triage", next)
 			}
 			f.replanStep(actTriage)

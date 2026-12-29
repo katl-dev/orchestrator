@@ -205,7 +205,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		act := action{kind: actImplement, fix: &fixInput{head: head, review: &review}}
+		act := implementing(&fixInput{head: head, review: &review})
 		if err := s.start(ctx, o, act, "implement", func(ctx context.Context, j *job) error {
 			return runImplement(s, ctx, j, o, act)
 		}); err != nil {
@@ -554,10 +554,11 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				act := action{kind: actImplement}
+				var fix *fixInput
 				if o.pr != nil {
-					act.fix = &fixInput{head: o.pr.Head.SHA}
+					fix = &fixInput{head: o.pr.Head.SHA}
 				}
+				act := implementing(fix)
 				if err := s.start(t.Context(), o, act, "implement", func(ctx context.Context, j *job) error {
 					return runImplement(s, ctx, j, o, act)
 				}); err != nil {

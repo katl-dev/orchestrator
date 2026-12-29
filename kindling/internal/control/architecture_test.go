@@ -243,7 +243,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %v, want scout", act)
 			}
-			if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
+			if err := f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o = observe()
@@ -413,7 +413,7 @@ func TestScoutSiteFiltering(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %+v, want scout", act)
 			}
-			if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
+			if err := f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			if tc.repair {
@@ -515,8 +515,8 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 			if act.kind != tt.want || o.addedSince != 0 {
 				t.Fatalf("next action = %s, added = %d, want %s after no code additions", act.kind, o.addedSince, tt.want)
 			}
-			if tt.want == actScout && act.scout.trigger != scoutUnrecorded {
-				t.Fatalf("scout trigger = %s, want report replacement", act.scout.trigger)
+			if tt.want == actScout && scoutOf(act).trigger != scoutUnrecorded {
+				t.Fatalf("scout trigger = %s, want report replacement", scoutOf(act).trigger)
 			}
 			if tt.want != actArchReview {
 				return
@@ -820,7 +820,7 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	act := derive(o, f.s.config().Limits)
-	if act.kind != actImplement || act.fix == nil {
+	if act.kind != actImplement || fixOf(act) == nil {
 		t.Fatalf("next action = %+v, want a blocking fix round", act)
 	}
 	if err := runImplement(f.s, ctx, jobOf(o), o, act); err != nil {
@@ -973,7 +973,7 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 					t.Fatalf("action = %+v, want %v", act, want)
 				}
 				if act.kind == actScout {
-					err = f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o))
+					err = f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o))
 				} else {
 					err = runArchReview(f.s, ctx, jobOf(o), o, "two/c/low")
 				}
@@ -1122,7 +1122,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 				t.Fatalf("addedSince = %d, want %d", o.addedSince, tt.added)
 			}
 			act := derive(o, testLimits)
-			if act.kind != tt.want || tt.want == actScout && act.scout.trigger != scoutAdded {
+			if act.kind != tt.want || tt.want == actScout && scoutOf(act).trigger != scoutAdded {
 				t.Errorf("next action = %+v, want %s", act, tt.want)
 			}
 		})
@@ -1233,10 +1233,10 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				t.Fatal(err)
 			}
 			act := derive(o, f.s.config().Limits)
-			if act.kind != actScout || act.scout.trigger != scoutMore {
+			if act.kind != actScout || scoutOf(act).trigger != scoutMore {
 				t.Fatalf("next action = %+v, want scout triggered by %s", act, scoutMore)
 			}
-			if err := f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o)); err != nil {
+			if err := f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o, err = f.s.observe(ctx, 7)

@@ -38,7 +38,7 @@ type scoutOrder struct {
 	line    string // what the architectural review found missing from the last report
 }
 
-func (j *scoutJob) with(o scoutOrder) modelJob { return scoutWork{j, o} }
+func (j *scoutJob) with(o scoutOrder) modelJob { return &scoutWork{j, o} }
 
 type scoutWork struct {
 	*scoutJob

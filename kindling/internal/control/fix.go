@@ -30,7 +30,7 @@ type fixJob struct {
 // fixOrder is what the loop decided when it chose the fixer.
 type fixOrder struct{ fix fixInput }
 
-func (j *fixJob) with(o fixOrder) modelJob { return fixWork{j, o} }
+func (j *fixJob) with(o fixOrder) modelJob { return &fixWork{j, o} }
 
 type fixWork struct {
 	*fixJob

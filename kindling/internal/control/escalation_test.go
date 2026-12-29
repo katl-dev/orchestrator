@@ -568,7 +568,7 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				t.Fatalf("ledger %q, labels %q, statements %q, edges %v", f.outcomes(), f.labels(), f.statements(), f.state().Edges)
 			}
 			next := f.next()
-			if next.kind != actTriage || next.final != (tc.limit == 1) ||
+			if next.kind != actTriage || triageOf(next).final != (tc.limit == 1) ||
 				!strings.Contains(next.reason, "cannot finish linking leases") ||
 				!strings.Contains(next.reason, "Kindling could not carry out the previous decision (existing):") ||
 				!strings.Contains(next.reason, tc.problem) {

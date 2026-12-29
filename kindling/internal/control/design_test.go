@@ -155,7 +155,7 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 			a := endedRow(role, outcomeChecksFailed)
 			o := observed{author: config.RoleDesigner, issue: openIssue(), ledger: Ledger{Attempts: []Attempt{a, a, a}}}
 			act := derive(o, limits)
-			if act.kind != actTriage || !act.final || !strings.Contains(act.reason, "3 designer attempts") {
+			if act.kind != actTriage || !triageOf(act).final || !strings.Contains(act.reason, "3 designer attempts") {
 				t.Errorf("after 3 attempts: %v %q, want final triage naming designer attempts", act.kind, act.reason)
 			}
 			o.ledger.Attempts = o.ledger.Attempts[:2]
@@ -296,7 +296,7 @@ func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
 func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	o := designPR(ciFailure, designDone("h1"))
 	act := derive(o, testLimits)
-	if act.kind != actFix || act.fix == nil || act.fix.head != "h1" || len(act.fix.ci) != 1 {
+	if act.kind != actFix || fixOf(act) == nil || fixOf(act).head != "h1" || len(fixOf(act).ci) != 1 {
 		t.Fatalf("CI failure on a design PR: %+v, want the fixer on h1 with the failing job", act)
 	}
 
@@ -310,7 +310,7 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 
 	// A fixer that left the head failing the checks sends it to final triage.
 	o = designPR(ciFailure, designDone("h1"), fixed(outcomeChecksFailed, "h1", ""))
-	if act := derive(o, testLimits); act.kind != actTriage || !act.final {
+	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).final {
 		t.Errorf("after the fixer failed: %v, want final triage", act.kind)
 	}
 
@@ -318,7 +318,7 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	o = designPR(ciFailure, designDone("h1"),
 		fixDone("h1", "h2"), fixDone("h2", "h3"), fixDone("h3", "h4"))
 	o.pr = openPR("h4", false)
-	if act := derive(o, testLimits); act.kind != actTriage || !act.final {
+	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).final {
 		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
 	}
 

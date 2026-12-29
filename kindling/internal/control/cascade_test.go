@@ -1,0 +1,131 @@
+package control
+
+import (
+	"testing"
+
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// testCascade holds jobs that reach nothing, which is all deciding needs.
+func testCascade() cascade {
+	return cascade{jobSet{
+		implement: &implementJob{}, fix: &fixJob{}, rebase: &rebaseJob{}, nits: &nitsJob{}, restoreNits: &restoreNitsJob{},
+		plan: &planJob{}, scout: &scoutJob{}, archReview: &archReviewJob{}, risk: &riskJob{}, review: &reviewJob{}, recheck: &recheckJob{},
+		triage: &triageJob{}, diagnose: &diagnoseJob{}, requirement: &requirementJob{}, grouping: &epicSplitJob{}, closure: &closureJob{},
+	}}
+}
+
+func derive(o observed, limits config.Limits) action { return testCascade().derive(o, limits) }
+
+func deriveNext(o observed, limits config.Limits) action { return testCascade().deriveNext(o, limits) }
+
+func step(o observed, limits config.Limits) action { return testCascade().step(o, limits) }
+
+func triaged(o observed, limits config.Limits) action { return testCascade().triaged(o, limits) }
+
+func ceilingAction(o observed, act action, limits config.Limits) action {
+	return testCascade().ceilingAction(o, act, limits)
+}
+
+func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
+	return testCascade().implement(o, limits, fix, reason)
+}
+
+// The orders the decided job was built with.
+func fixOf(a action) *fixInput {
+	switch w := a.job.(type) {
+	case *implementWork:
+		return w.fix
+	case *fixWork:
+		return &w.fix
+	}
+	return nil
+}
+
+func freshAuthorOf(a action) bool {
+	w, ok := a.job.(*implementWork)
+	return ok && w.freshAuthor
+}
+
+func triageOf(a action) triageOrder {
+	if w, ok := a.job.(*triageWork); ok {
+		return w.order
+	}
+	return triageOrder{}
+}
+
+func scoutOf(a action) *scoutOrder {
+	if w, ok := a.job.(*scoutWork); ok {
+		return &w.scoutOrder
+	}
+	return nil
+}
+
+// implementing is the implement step a test runs without deciding it.
+func implementing(fix *fixInput) action { return testCascade().implementStep("", fix, false) }
+
+func architectureStep(o observed, head string) action { return testCascade().architectureStep(o, head) }
+
+// Rejects renaming a job: status shows these names, and a suspended record is
+// adopted only by a job of the same name.
+func TestJobNames(t *testing.T) {
+	ordinary := observed{}
+	risky := observed{risk: riskMarks{label: true}}
+	for _, tc := range []struct {
+		kind actionKind
+		o    observed
+		want string
+	}{
+		{actImplement, ordinary, "implement"},
+		{actFix, ordinary, "fix"},
+		{actRebase, ordinary, "rebase"},
+		{actNits, ordinary, "nits"},
+		{actRestoreNits, ordinary, "restore-nits"},
+		{actPlan, ordinary, "plan"},
+		{actScout, ordinary, "scout"},
+		{actArchReview, ordinary, "architecture"},
+		{actJudgeRisk, ordinary, "risk"},
+		{actReview, ordinary, "review"},
+		{actReview, risky, "risky-review"},
+		{actRecheck, ordinary, "recheck"},
+		{actTriage, ordinary, "triage"},
+		{actDiagnose, ordinary, "diagnosis"},
+		{actJudgeRequirement, ordinary, "requirement judge"},
+		{actAssessEpicSplit, ordinary, "epic split designer"},
+		{actAssessClosure, ordinary, "closure designer"},
+	} {
+		if got := jobName(tc.o, tc.kind); got != tc.want {
+			t.Errorf("jobName(%s) = %q, want %q", tc.kind, got, tc.want)
+		}
+	}
+}
+
+// Rejects losing what an implement step answers, which only its stage shows.
+func TestImplementStepStage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fix  *fixInput
+		want string
+	}{
+		{"a new delivery", nil, "Updating PR"},
+		{"review findings", &fixInput{head: "h"}, "Fixing findings"},
+		{"failed CI", &fixInput{head: "h", ci: []github.Job{{}}}, "Fixing CI"},
+		{"a failed merge group", &fixInput{head: "h", group: true}, "Fixing CI"},
+	} {
+		if got := prStage(observed{}, implementing(tc.fix)); got != tc.want {
+			t.Errorf("%s: stage = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Rejects launching a diagnosis the ceiling asked for as ordinary work, which
+// the ceiling would refuse.
+func TestCeilingDiagnosisIsMarkedAtTheCeiling(t *testing.T) {
+	o := observed{issue: openIssue(), spend: issueSpend{outcome: issues.AtCeiling, ceiling: 5}}
+	got := ceilingAction(o, action{kind: actImplement, reason: "no pull request yet"}, spendLimits())
+	if got.kind != actDiagnose || !got.atCeiling || got.job == nil {
+		t.Fatalf("next = %+v, want a diagnosis job granted at the ceiling", got)
+	}
+}

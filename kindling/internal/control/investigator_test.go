@@ -150,7 +150,7 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	act := derive(o, f.s.config().Limits)
-	if act.kind != actImplement || act.fix == nil {
+	if act.kind != actImplement || fixOf(act) == nil {
 		t.Fatalf("action = %+v, want a review fix", act)
 	}
 	if err := runImplement(f.s, ctx, jobOf(o), o, act); err != nil {
