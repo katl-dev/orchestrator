@@ -65,6 +65,8 @@ type Server struct {
 	Labels             map[int]string
 	LabelActors        map[int]int
 	Milestones         []TestMilestone
+	Refs               []string // Full names, including refs/.
+	ListStatus         map[string]int
 	Writes             []string
 	Lookups            []time.Time
 	Created            []PostedIssue
@@ -93,6 +95,7 @@ func New(t *testing.T) (*Server, *github.Client) {
 		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
 		Comments: make(map[int][]TestComment), Labels: make(map[int]string), LabelActors: make(map[int]int),
 		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
+		ListStatus: make(map[string]int),
 	}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
@@ -113,6 +116,10 @@ func New(t *testing.T) (*Server, *github.Client) {
 func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.Mu.Lock()
 	defer g.Mu.Unlock()
+	if status := g.ListStatus[r.URL.Path]; r.Method == http.MethodGet && status != 0 {
+		w.WriteHeader(status)
+		return
+	}
 	switch r.URL.Path {
 	case "/repos/o/r/installation":
 		g.reply(w, map[string]int{"id": 123})
@@ -140,8 +147,25 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.lookupIssues(w, r)
 		}
 	default:
-		g.issueRoute(w, r)
+		if prefix, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/git/matching-refs/"); ok && r.Method == http.MethodGet {
+			g.matchingRefs(w, prefix)
+		} else {
+			g.issueRoute(w, r)
+		}
 	}
+}
+
+func (g *Server) matchingRefs(w http.ResponseWriter, prefix string) {
+	type row struct {
+		Ref string `json:"ref"`
+	}
+	matches := make([]row, 0)
+	for _, ref := range g.Refs {
+		if strings.HasPrefix(ref, "refs/"+prefix) {
+			matches = append(matches, row{Ref: ref})
+		}
+	}
+	g.reply(w, matches)
 }
 
 func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
@@ -329,26 +353,27 @@ func (g *Server) milestones(w http.ResponseWriter, r *http.Request) {
 		g.reply(w, milestone)
 		return
 	}
-	if r.Method != http.MethodGet || r.URL.Query().Get("state") != "open" {
+	state := r.URL.Query().Get("state")
+	if r.Method != http.MethodGet || (state != "open" && state != "all") {
 		g.T.Errorf("invalid milestone list request %s %s", r.Method, r.URL)
 	}
-	open := make([]TestMilestone, 0, len(g.Milestones))
+	listed := make([]TestMilestone, 0, len(g.Milestones))
 	for _, milestone := range g.Milestones {
-		if !milestone.Closed {
-			open = append(open, milestone)
+		if state == "all" || !milestone.Closed {
+			listed = append(listed, milestone)
 		}
 	}
 	if g.PageSize > 0 {
 		start, _ := strconv.Atoi(r.URL.Query().Get("after"))
-		end := min(len(open), start+g.PageSize)
-		if end < len(open) {
+		end := min(len(listed), start+g.PageSize)
+		if end < len(listed) {
 			query := r.URL.Query()
 			query.Set("after", strconv.Itoa(end))
 			w.Header().Set("Link", "<"+g.URL+r.URL.Path+"?"+query.Encode()+">; rel=\"next\"")
 		}
-		open = open[start:end]
+		listed = listed[start:end]
 	}
-	g.reply(w, open)
+	g.reply(w, listed)
 }
 
 func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {

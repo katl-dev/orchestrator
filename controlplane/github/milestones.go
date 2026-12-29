@@ -8,8 +8,17 @@ import (
 
 // OpenMilestones lists every open milestone of the target repository.
 func (c *Client) OpenMilestones(ctx context.Context) ([]Milestone, error) {
+	return c.milestones(ctx, "open")
+}
+
+// AllMilestones lists the target repository's open and closed milestones.
+func (c *Client) AllMilestones(ctx context.Context) ([]Milestone, error) {
+	return c.milestones(ctx, "all")
+}
+
+func (c *Client) milestones(ctx context.Context, state string) ([]Milestone, error) {
 	var milestones []Milestone
-	err := readRESTList(ctx, c, c.repoURL("/milestones?state=open&per_page=100"), func(m Milestone) bool {
+	err := readRESTList(ctx, c, c.repoURL("/milestones?state="+state+"&per_page=100"), func(m Milestone) bool {
 		milestones = append(milestones, m)
 		return true
 	})

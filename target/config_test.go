@@ -3,6 +3,7 @@ package target
 import (
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -938,6 +939,34 @@ func TestTemplateFill(t *testing.T) {
 	// A filled value that looks like a placeholder is not filled again.
 	if got, want := Template("{version}").Fill("{revision}", "x"), "{revision}"; got != want {
 		t.Errorf("Fill = %q, want %q", got, want)
+	}
+}
+
+func TestTemplateRefPattern(t *testing.T) {
+	template := Template("rel.+/{revision}/v{version}-$")
+	prefix, pattern := template.RefPattern(`2026\.12\.(1|2)`)
+	if prefix != "rel.+/" {
+		t.Fatalf("literal prefix = %q, want rel.+/", prefix)
+	}
+	match, err := regexp.Compile(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := match.FindStringSubmatch("rel.+/aF09/v2026.12.2-$"); !slices.Equal(got, []string{"rel.+/aF09/v2026.12.2-$", "2"}) {
+		t.Errorf("regexp match = %q, want the full branch name and patch 2", got)
+	}
+	for _, name := range []string{
+		"relx/aF09/v2026.12.2-$",
+		"rel.+/gx/v2026.12.2-$",
+		"rel.+//v2026.12.2-$",
+		"rel.+/aF09/v2026.12.3-$",
+		"rel.+/aF09/v2026.12.2-",
+		"x/rel.+/aF09/v2026.12.2-$",
+		"rel.+/aF09/v2026.12.2-$/extra",
+	} {
+		if match.MatchString(name) {
+			t.Errorf("regexp matched %q", name)
+		}
 	}
 }
 

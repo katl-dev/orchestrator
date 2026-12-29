@@ -2,7 +2,9 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
@@ -61,6 +63,34 @@ func TestBranchHead(t *testing.T) {
 	status = http.StatusInternalServerError
 	if head, err := fake.BranchHead(t.Context(), "wi/1"); err == nil {
 		t.Fatalf("server error read as head %q", head)
+	}
+}
+
+func TestMatchingRefs(t *testing.T) {
+	fake := fakeGitHub(t, false, func(http.ResponseWriter, fakeQuery) {})
+	fake.rest = func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/repos/o/r/git/matching-refs/heads/rel%23line/":
+			reply(t, w, []map[string]string{{"ref": "refs/heads/rel#line/2026.12.1"}})
+		case "/repos/o/r/git/matching-refs/tags/v2026.12.":
+			reply(t, w, []map[string]string{})
+		case "/repos/o/r/git/matching-refs/heads/missing/":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Errorf("unexpected ref list path %q", r.URL.EscapedPath())
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}
+	got, err := fake.MatchingRefs(t.Context(), "heads/rel#line/")
+	if want := []string{"refs/heads/rel#line/2026.12.1"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("escaped ref list = %q, %v, want %q", got, err, want)
+	}
+	if got, err := fake.MatchingRefs(t.Context(), "tags/v2026.12."); err != nil || len(got) != 0 {
+		t.Fatalf("empty ref list = %q, %v", got, err)
+	}
+	var status *StatusError
+	if _, err := fake.MatchingRefs(t.Context(), "heads/missing/"); !errors.As(err, &status) || status.Status != http.StatusNotFound {
+		t.Fatalf("missing list error = %v, want HTTP 404", err)
 	}
 }
 
