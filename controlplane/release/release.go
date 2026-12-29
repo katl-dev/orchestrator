@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -22,19 +23,23 @@ const (
 )
 
 type reconciler struct {
-	store    *controlplane.Store
-	cache    *github.Cache
-	client   *github.Client
-	admitter *admission.Admitter
-	holds    *decisions.Decisions
-	branch   func(int) string
-	now      func() time.Time
+	store     *controlplane.Store
+	cache     *github.Cache
+	client    *github.Client
+	admitter  *admission.Admitter
+	holds     *decisions.Decisions
+	branch    func(int) string
+	now       func() time.Time
+	leases    *controlplane.Leases
+	pacing    *budget.Budget
+	filer     planFiler
+	timelines map[int]timelineSnapshot
 }
 
 // NewController creates the release controller. It waits for release
 // configuration and the control issue before opening the first release.
-func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, branch func(int) string) (*controlplane.Controller, error) {
-	r := reconciler{store: store, cache: cache, client: client, admitter: admitter, holds: holds, branch: branch, now: time.Now}
+func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, branch func(int) string, filer planFiler, leases *controlplane.Leases, pacing *budget.Budget) (*controlplane.Controller, error) {
+	r := reconciler{store: store, cache: cache, client: client, admitter: admitter, holds: holds, branch: branch, now: time.Now, filer: filer, leases: leases, pacing: pacing, timelines: make(map[int]timelineSnapshot)}
 	return controlplane.NewController(store, controlplane.Release, interval, r.reconcile)
 }
 
@@ -75,6 +80,11 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if err != nil {
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
+	canPlan := issue.State == "OPEN" && !held && rec.Version == ""
+	if !canPlan {
+		r.leases.WithdrawRelease(rec.plannerItem())
+		clear(r.timelines)
+	}
 	runDelay, runErr := r.stepRuns(ctx, &rec, held || issue.State != "OPEN")
 	after = controlplane.Sooner(after, runDelay)
 	if phase := phaseFor(rec.Record, held); string(phase) != rec.row.Phase {
@@ -86,15 +96,21 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 		return after, runErr
 	}
 	if rec.Plan != nil {
-		return after, errors.Join(runErr, r.cut(ctx, cfg, &rec))
+		// A recorded plan is cut when its rule holds. Until then the planner
+		// still runs, so a maintainer's comment can replace the plan.
+		cutErr := r.cut(ctx, cfg, &rec)
+		if cutErr != nil || rec.Version != "" {
+			return after, errors.Join(runErr, cutErr)
+		}
 	}
-	if !r.cache.HasResynced() {
+	if !canPlan || !r.cache.HasResynced() {
 		return after, runErr
 	}
 	if _, err := cfg.Priority.CheckFields(r.cache.IssueFields()); err != nil {
 		return after, errors.Join(runErr, err)
 	}
-	return after, errors.Join(runErr, r.plan(ctx, cfg, &rec))
+	planDelay, planErr := r.stepPlanner(ctx, cfg, &rec, issue)
+	return controlplane.Sooner(after, planDelay), errors.Join(runErr, planErr)
 }
 
 func (r reconciler) allowsWork(ctx context.Context) (bool, error) {

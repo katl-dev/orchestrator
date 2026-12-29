@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/katl-dev/orchestrator/controlplane/dependency"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -72,7 +73,7 @@ func (t triageTransfer) checkCycle(cycle bool, err error) error {
 	if cycle {
 		return triageRefusal(fmt.Sprintf("Linking #%d to #%d would create a dependency cycle.", t.Waiting, t.Successor))
 	}
-	if errors.Is(err, errExternalBlocker) {
+	if errors.Is(err, dependency.ErrExternalBlocker) {
 		return triageRefusal(fmt.Sprintf("Cannot verify the dependencies of #%d outside this repository.", t.Successor))
 	}
 	return err

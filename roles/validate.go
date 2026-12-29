@@ -126,7 +126,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"triager":               stoppedIssueProblems,
 	"diagnoser":             diagnoserProblems,
 	DecisionRole:            decisionAnswerProblems,
-	"release-planner":       releasePlannerProblems,
+	ReleasePlannerRole:      releasePlannerProblems,
 	"washup":                washupProblems,
 	"designer":              designerDraftProblems,
 	"designer-closure":      designerDraftProblems,

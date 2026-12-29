@@ -35,7 +35,7 @@ type TestIssue struct {
 	PostedIssue
 	AuthorID                      int
 	State, StateReason, IssueType string
-	Updated, ClosedAt             time.Time
+	CreatedAt, Updated, ClosedAt  time.Time
 }
 
 type TestMilestone struct {
@@ -57,6 +57,7 @@ type Server struct {
 	Mu  sync.Mutex
 	URL string
 
+	Now                func() time.Time
 	AccountID          int
 	Issues             []TestIssue
 	PullRequests       []github.PR
@@ -80,6 +81,9 @@ type Server struct {
 	Created            []PostedIssue
 	IssueOutcomes      []string
 	IssueEvents        map[int][]github.IssueEvent
+	IssueReads         []int
+	CommentReads       []int
+	TimelineReads      []int
 	LosePatchResponse  int
 	Dispatches         []PostedDispatch
 	DispatchOutcomes   []string
@@ -257,6 +261,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		}
 		response["pullRequests"] = map[string]any{"nodes": nodes}
 	case strings.HasPrefix(request.Query, "query Issue("):
+		g.IssueReads = append(g.IssueReads, n)
 		for _, issue := range g.Issues {
 			if issue.Number == n {
 				response["issue"] = g.issueNode(issue)
@@ -295,6 +300,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		}
 		response["issue"] = map[string]any{"parent": parent}
 	case strings.HasPrefix(request.Query, "query IssueComments("):
+		g.CommentReads = append(g.CommentReads, n)
 		var nodes []map[string]any
 		for _, c := range g.Comments[n] {
 			if !c.Hidden {
@@ -329,7 +335,7 @@ func (g *Server) issueNode(issue TestIssue) map[string]any {
 		"blockedBy": g.blockerPage(n, ""), "labels": map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
 		"title": issue.Title, "body": issue.Body, "state": issue.State, "author": actor(issue.AuthorID),
 		"stateReason": strings.ToUpper(issue.StateReason), "milestone": milestone, "timelineItems": g.timeline(n),
-		"updatedAt": issue.Updated, "closedAt": issue.ClosedAt, "issueType": map[string]string{"name": issue.IssueType},
+		"createdAt": issue.CreatedAt, "updatedAt": issue.Updated, "closedAt": issue.ClosedAt, "issueType": map[string]string{"name": issue.IssueType},
 	}
 }
 
@@ -467,8 +473,16 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	default:
 		opened := TestIssue{PostedIssue: issue, AuthorID: AppID, State: "OPEN"}
+		if g.Now != nil {
+			opened.CreatedAt = g.Now()
+			opened.Updated = opened.CreatedAt
+		}
 		g.Issues = append(g.Issues, opened)
 		g.appendMilestoneEvent(opened, "milestoned")
+		if outcome == "lost" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		g.reply(w, map[string]int{"number": issue.Number})
 	}
 }
@@ -605,6 +619,7 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	case "GET timeline":
+		g.TimelineReads = append(g.TimelineReads, n)
 		g.reply(w, g.IssueEvents[n])
 	case "GET labels", "POST labels":
 		if r.Method == http.MethodPost {
@@ -683,6 +698,9 @@ func (g *Server) patchIssue(w http.ResponseWriter, r *http.Request, n int) {
 func (g *Server) appendMilestoneEvent(issue TestIssue, kind string) {
 	if m := g.issueMilestone(issue); m != nil {
 		event := github.IssueEvent{Event: kind}
+		if g.Now != nil {
+			event.CreatedAt = g.Now()
+		}
 		event.Actor.ID = int64(g.AccountID)
 		event.Milestone.Title = m.Title
 		g.IssueEvents[issue.Number] = append(g.IssueEvents[issue.Number], event)

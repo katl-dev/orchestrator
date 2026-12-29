@@ -21,15 +21,7 @@ type draftText struct {
 }
 
 func (d draftText) filingDraft(key, kind string) (filing.Draft, error) {
-	title, err := field.NewLine(d.Title, field.LineCap)
-	if err != nil {
-		return filing.Draft{}, fmt.Errorf("draft %q title: %w", key, err)
-	}
-	body, err := field.NewProse(d.Body, field.ProseCap)
-	if err != nil {
-		return filing.Draft{}, fmt.Errorf("draft %q body: %w", key, err)
-	}
-	return filing.Draft{Key: key, Kind: kind, Title: title, Body: body, Workflow: d.Workflow}, nil
+	return filing.NewDraft(key, kind, d.Title, d.Body, d.Workflow)
 }
 
 type keyedDraft struct {

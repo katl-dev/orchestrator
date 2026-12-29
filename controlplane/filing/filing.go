@@ -58,6 +58,7 @@ type Batch struct {
 	Found  bool // Apply the release's limits for work no open issue waits on.
 	// Investigation scopes a spike's batch to the attempt that delivered its report.
 	Investigation string
+	Batch         string // Scopes a Release planner batch to its attempt.
 	Drafts        []Draft
 
 	spreadReview string // Separate checkpoint and report refusals without a hold.
@@ -67,6 +68,9 @@ func (b Batch) id() string {
 	source := strconv.Itoa(b.Source)
 	if b.spreadReview != "" {
 		return source + "-" + b.spreadReview
+	}
+	if b.Batch != "" {
+		return source + "-" + b.Batch
 	}
 	if b.Investigation != "" {
 		return source + "-" + b.Investigation
@@ -96,6 +100,19 @@ type Draft struct {
 	Workflow  *roles.OperatorWorkflow
 	// NoPlan is set for direct tasks, including tasks drafted by the Designer.
 	NoPlan bool
+}
+
+// NewDraft checks the display text before it can be used in intake or a preview.
+func NewDraft(key, kind, titleText, bodyText string, workflow *roles.OperatorWorkflow) (Draft, error) {
+	title, err := field.NewLine(titleText, field.LineCap)
+	if err != nil {
+		return Draft{}, fmt.Errorf("draft %q title: %w", key, err)
+	}
+	body, err := field.NewProse(bodyText, field.ProseCap)
+	if err != nil {
+		return Draft{}, fmt.Errorf("draft %q body: %w", key, err)
+	}
+	return Draft{Key: key, Kind: kind, Title: title, Body: body, Workflow: workflow}, nil
 }
 
 type State string

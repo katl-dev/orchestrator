@@ -6,7 +6,10 @@ import (
 	"strings"
 )
 
-const DecisionRole = "decision"
+const (
+	DecisionRole       = "decision"
+	ReleasePlannerRole = "release-planner"
+)
 
 func decisionAnswerProblems(doc document, _ Context) []Problem {
 	var problems []Problem

@@ -9,14 +9,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const (
@@ -66,8 +69,9 @@ timeout = "1h"
 `
 
 type fixture struct {
-	t   *testing.T
-	api *githubtest.Server
+	t    *testing.T
+	api  *githubtest.Server
+	path string
 	reconciler
 }
 
@@ -82,6 +86,7 @@ func setup(t *testing.T) *fixture {
 	f := &fixture{t: t, api: api, reconciler: reconciler{client: client, branch: func(n int) string { return fmt.Sprintf("issue-%d", n) }}}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	f.now = func() time.Time { return now }
+	f.api.Now = func() time.Time { return f.now() }
 	f.replaceStore()
 	return f
 }
@@ -93,13 +98,19 @@ func (f *fixture) replaceStore() {
 	if _, err := controlplane.Init(ctx, path, repository, false); err != nil {
 		f.t.Fatal(err)
 	}
-	store, err := controlplane.Open(ctx, path, repository)
+	f.path = path
+	f.openStore()
+	f.target(true)
+}
+
+func (f *fixture) openStore() {
+	f.t.Helper()
+	store, err := controlplane.Open(f.t.Context(), f.path, repository)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() { _ = store.Close() })
 	f.store = store
-	f.target(true)
 	f.cache = github.NewCache(f.client, nil, nil)
 	f.admitter = admission.New(f.cache, f.client, heads.New(store, f.client), []int64{maintainer})
 	f.holds, err = decisions.New(store, decisions.NewAppGitHub(f.client, f.branch),
@@ -107,6 +118,17 @@ func (f *fixture) replaceStore() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	profile := agent.Profile{Harness: "fake", Model: "model", Effort: "medium"}
+	f.pacing, err = budget.New(store, &agent.Config{
+		Roles:  map[string][]agent.Profile{roles.ReleasePlannerRole: {profile}},
+		Models: map[string]string{"fake/model": "model-id"},
+		Prices: map[string]agent.Price{"model-id": {Input: 2}},
+	}, nil, budget.Config{})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.leases = controlplane.NewLeases(store, controlplane.LeaseConfig{Now: func() time.Time { return f.now() }, Admit: f.pacing.Admits})
+	f.timelines = make(map[int]timelineSnapshot)
 }
 
 func (f *fixture) target(on bool) {
@@ -192,7 +214,7 @@ func releaseIssue(number, milestone int, key string, author int, reason string) 
 func TestReleaseStartsWithoutRows(t *testing.T) {
 	f := setup(t)
 	f.checkpointControl()
-	controller, err := NewController(f.store, f.cache, f.client, f.admitter, f.holds, f.branch)
+	controller, err := NewController(f.store, f.cache, f.client, f.admitter, f.holds, f.branch, f.filer, f.leases, f.pacing)
 	if err != nil {
 		t.Fatal(err)
 	}

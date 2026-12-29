@@ -17,20 +17,43 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
-func planningFixture(t *testing.T, size int) (*fixture, *Record) {
+func setupPlanning(t *testing.T, size int, limits string) (*fixture, *Record) {
 	t.Helper()
 	f := setup(t)
-	cfg := strings.Replace(baseConfig, `options = ["p0"]`, `options = ["p0", "p1"]`, 1) +
-		strings.Replace(releaseConfig, "[release]\n", fmt.Sprintf("[release]\nsize = %d\n", size), 1)
-	if err := f.store.RecordTarget([]byte(cfg), "planning-config"); err != nil {
-		t.Fatal(err)
-	}
+	f.config(size, limits)
 	f.checkpointControl()
 	f.pass(controlplane.ReleaseKey)
 	f.rowPass()
 	return f, f.release(Planning)
+}
+
+func (f *fixture) config(size int, limits string) {
+	f.t.Helper()
+	cfg := strings.Replace(baseConfig, `options = ["p0"]`, `options = ["p0", "p1"]`, 1) +
+		strings.Replace(releaseConfig, "[release]\n", fmt.Sprintf("[release]\nsize = %d\n%s", size, limits), 1) + "\n[intake]\nrequired_section = \"Done when\"\n"
+	if err := f.store.RecordTarget([]byte(cfg), "planning-config"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func planningFixture(t *testing.T, size int) (*fixture, *Record) {
+	t.Helper()
+	f, rec := setupPlanning(t, size, "")
+	// Start rank-order tests from an attempt that has already stopped.
+	row := storedRelease{Record: *rec}
+	row.Round = 1
+	attempt, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: row.plannerItem(), Role: roles.ReleasePlannerRole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.store.EndAttempt(t.Context(), attempt.ID, controlplane.AttemptResult{Outcome: measures.OutcomeStopped}); err != nil {
+		t.Fatal(err)
+	}
+	return f, rec
 }
 
 func (f *fixture) resync() {
@@ -65,7 +88,7 @@ func (f *fixture) setBlockers(n int, blockers ...int) {
 }
 
 func (f *fixture) setPlacement(n int, action string, actor int64, title string) {
-	event := github.IssueEvent{Event: action}
+	event := github.IssueEvent{Event: action, CreatedAt: f.now()}
 	event.Actor.ID = actor
 	event.Milestone.Title = title
 	f.api.IssueEvents[n] = append(f.api.IssueEvents[n], event)

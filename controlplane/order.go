@@ -52,6 +52,8 @@ type Ranked struct {
 	Place int64
 	// Top is true on the release path and at the effective top priority.
 	Top bool
+	// Unblocks counts selected issues that wait on this issue, directly or indirectly.
+	Unblocks int
 }
 
 type orderKey struct {
@@ -101,7 +103,7 @@ func WorkOrder(in OrderInput) []Ranked {
 
 	out := make([]Ranked, len(ready))
 	for i, k := range ready {
-		out[i] = Ranked{Number: k.number, Place: int64(i + 1), Top: isTop(k)}
+		out[i] = Ranked{Number: k.number, Place: int64(i + 1), Top: isTop(k), Unblocks: k.unblocks}
 	}
 	return out
 }
