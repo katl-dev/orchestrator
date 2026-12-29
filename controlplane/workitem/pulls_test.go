@@ -60,19 +60,25 @@ func (f *fixture) pushDelivery(grant controlplane.Grant, outcome controlplane.Pu
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	push := controlplane.Push{AttemptID: attempt.ID, Number: 1, Kind: controlplane.PushPassing, Commit: deliveryHead}
+	f.recordDeliveryPush(attempt.ID, outcome)
+	return attempt.ID
+}
+
+func (f *fixture) recordDeliveryPush(id string, outcome controlplane.PushOutcome) {
+	f.t.Helper()
+	ctx := f.t.Context()
+	push := controlplane.Push{AttemptID: id, Number: 1, Kind: controlplane.PushPassing, Commit: deliveryHead}
 	if got, move, err := f.store.RecordPush(ctx, push); got != controlplane.PushPending || !move || err != nil {
 		f.t.Fatalf("record push = %s, %t, %v", got, move, err)
 	}
 	if outcome != controlplane.PushPending {
-		if err := f.store.RecordPushOutcome(ctx, attempt.ID, 1, outcome); err != nil {
+		if err := f.store.RecordPushOutcome(ctx, id, push.Number, outcome); err != nil {
 			f.t.Fatal(err)
 		}
 	}
 	if outcome == controlplane.PushMoved {
 		f.repo.branch = push.Commit
 	}
-	return attempt.ID
 }
 
 func (f *fixture) deliveryState(id string, state measures.State, outcome measures.Outcome) {

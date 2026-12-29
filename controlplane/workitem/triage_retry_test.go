@@ -31,6 +31,16 @@ func (f *fixture) triageWorkStop() controlplane.LeaseGrant {
 	return f.grant(triager, 3)
 }
 
+func (f *fixture) triagePlannerStop() controlplane.LeaseGrant {
+	f.t.Helper()
+	f.pass()
+	plan := f.grant(planner, 1)
+	f.sync(reportStop(f.t, plan, "prerequisite", ""))
+	f.pass()
+	f.pass()
+	return f.grant(triager, 2)
+}
+
 func (f *fixture) reportTriage(grant controlplane.LeaseGrant, result string) {
 	f.t.Helper()
 	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(f.t, result)})
@@ -56,17 +66,16 @@ func requireRetryBrief(t *testing.T, brief string) {
 }
 
 // Reject completing when demand is merely posted, and granting a second retry
-// after a restart even if the first grant is no longer busy.
+// after a restart while the first grant is still open.
 func TestWorkItemTriageRetryCompletesAfterGrant(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		role    string
 		verdict review.Verdict
-		settle  bool
 	}{
 		{name: "work stop", role: implementer},
 		{name: "planner stop", role: planner},
-		{name: "round limit", role: implementer, verdict: review.Changes, settle: true},
+		{name: "round limit", role: implementer, verdict: review.Changes},
 		{name: "design verdict", role: implementer, verdict: review.Design},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,12 +83,7 @@ func TestWorkItemTriageRetryCompletesAfterGrant(t *testing.T) {
 			var triage controlplane.LeaseGrant
 			switch {
 			case tc.role == planner:
-				f.pass()
-				plan := f.grant(planner, 1)
-				f.sync(reportStop(t, plan, "prerequisite", ""))
-				f.pass()
-				f.pass()
-				triage = f.grant(triager, 2)
+				triage = f.triagePlannerStop()
 			case tc.verdict == "":
 				triage = f.triageWorkStop()
 			default:
@@ -102,24 +106,120 @@ func TestWorkItemTriageRetryCompletesAfterGrant(t *testing.T) {
 				t.Fatalf("brief missing the review's open decision:\n%s", retry.Brief)
 			}
 			f.requireTriageCompletion(triage.Generation, false)
-			if tc.settle {
-				if _, ok, err := f.store.EndAttempt(t.Context(), retry.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !ok {
-					t.Fatalf("end retry: %t, %v", ok, err)
-				}
-				if ok, err := f.store.SettleApplied(t.Context(), retry.ID); err != nil || !ok {
-					t.Fatalf("settle retry: %t, %v", ok, err)
-				}
-			}
 			f.restart()
 			f.pass()
 			f.requireTriageCompletion(triage.Generation, true)
 			f.noGrant()
 			f.requireAttempts(int(retry.Generation))
-			if !tc.settle {
+			f.pass()
+			f.phase(AtWork)
+			f.noGrant()
+		})
+	}
+}
+
+// Reject acknowledging an ended retry without applying its result, completing
+// triage before settling it, offering a second retry once the first is no
+// longer busy, and applying the result again after a restart.
+func TestWorkItemTriageRetrySettlesBeforeCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		role          string
+		prepare       func(*testing.T) (*fixture, controlplane.LeaseGrant)
+		report        func(*fixture, controlplane.LeaseGrant)
+		requireEffect func(*fixture, controlplane.LeaseGrant)
+		requireNext   func(*fixture, controlplane.LeaseGrant)
+	}{
+		{
+			name: "plan",
+			role: planner,
+			prepare: func(t *testing.T) (*fixture, controlplane.LeaseGrant) {
+				f := setup(t)
+				return f, f.triagePlannerStop()
+			},
+			report: func(f *fixture, retry controlplane.LeaseGrant) {
+				reportPlan(f, retry, planText)
+			},
+			requireEffect: func(f *fixture, retry controlplane.LeaseGrant) {
+				f.t.Helper()
+				plans := f.storedItem().Plans
+				if len(plans) != 1 || plans[0].Generation != retry.Generation || plans[0].Text != planText {
+					f.t.Fatalf("stored plans = %+v, want one at generation %d with text %q", plans, retry.Generation, planText)
+				}
+			},
+			requireNext: func(f *fixture, retry controlplane.LeaseGrant) {
+				f.t.Helper()
+				f.phase(ToImplement)
+				author := f.grant(implementer, retry.Generation+1)
+				if !strings.Contains(author.Brief, planText) {
+					f.t.Fatalf("implementer brief missing plan:\n%s", author.Brief)
+				}
+			},
+		},
+		{
+			name: "delivery",
+			role: implementer,
+			prepare: func(t *testing.T) (*fixture, controlplane.LeaseGrant) {
+				f := setup(t, "[work]\nreview_rounds = 3\n")
+				last := f.reviewStopFixture(true, review.Changes)
 				f.pass()
-				f.phase(AtWork)
+				return f, f.grant(triager, last+1)
+			},
+			report: func(f *fixture, retry controlplane.LeaseGrant) {
+				f.recordDeliveryPush(retry.ID, controlplane.PushMoved)
+				f.repo.prs[0].HeadOID = deliveryHead
+				f.sync(controlplane.AttemptReport{
+					ID:         retry.ID,
+					Generation: retry.Generation,
+					Result:     harnessResult(f.t, implementerResult(deliverySummary, deliveryRisk)),
+				})
+			},
+			requireEffect: func(f *fixture, _ controlplane.LeaseGrant) {
+				f.t.Helper()
+				if f.repo.prEdits != 1 || f.repo.prCreates != 0 {
+					f.t.Fatalf("pull request writes = %d edits, %d creates, want one edit", f.repo.prEdits, f.repo.prCreates)
+				}
+				published, pr := f.publishedPR(), f.repo.prs[0]
+				if published.PR != 42 || published.Title != deliveryTitle || !strings.Contains(published.Body, deliverySummary) ||
+					published.Title != pr.Title || published.Body != pr.Body {
+					f.t.Fatalf("published PR = %+v, live PR = %+v, want matching delivery text for PR 42", published, pr)
+				}
+			},
+			requireNext: func(f *fixture, retry controlplane.LeaseGrant) {
+				f.t.Helper()
+				f.phase(WaitChecks)
 				f.noGrant()
-			}
+				f.requireAttempts(int(retry.Generation))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, triage := tc.prepare(t)
+			f.reportTriage(triage, retryDecision)
+			f.pass()
+			retry := f.grant(tc.role, triage.Generation+1)
+			// Report before reconciliation can complete triage on the open grant.
+			tc.report(f, retry)
+			f.deliveryState(retry.ID, measures.StateEnded, measures.OutcomeDone)
+			f.requireTriageCompletion(triage.Generation, false)
+
+			f.restart()
+			f.pass()
+			f.deliveryState(retry.ID, measures.StateSettled, measures.OutcomeDone)
+			tc.requireEffect(f, retry)
+			f.requireTriageCompletion(triage.Generation, false)
+
+			f.restart()
+			f.pass()
+			f.requireTriageCompletion(triage.Generation, true)
+			f.noGrant()
+			f.requireAttempts(int(retry.Generation))
+
+			f.restart()
+			f.pass()
+			tc.requireEffect(f, retry)
+			f.requireTriageCompletion(triage.Generation, true)
+			tc.requireNext(f, retry)
 		})
 	}
 }
