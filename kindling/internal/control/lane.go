@@ -71,13 +71,30 @@ func (o observed) laneEntry() (laneEntry, bool) {
 }
 
 // atCap reports whether a first implementation must wait for the cap on open
-// pull requests, and the wait that says so. Planning, triage, work on an issue
-// with a pull request and a p0 issue are not held.
+// pull requests, and the wait that says so.
 func atCap(o observed, limits config.Limits) (action, bool) {
 	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs || (o.pr == nil && o.suspended.implementing()) {
 		return action{}, false
 	}
 	return action{kind: actWait, reason: fmt.Sprintf("%d open pull requests or first implementations yet to open one (limits.open_prs is %d)", o.openPRs, limits.OpenPRs)}, true
+}
+
+// atPlannedAhead holds first plans before step can choose actPlan, so the
+// direct-delivery trial cannot assign either arm while the issue is held.
+func atPlannedAhead(o observed, limits config.Limits) (action, bool) {
+	if limits.PlannedAhead == 0 || limits.OpenPRs == 0 || o.p0 ||
+		(o.suspended != nil && o.suspended.Kind == actPlan.String()) {
+		return action{}, false
+	}
+	free := max(0, limits.OpenPRs-o.openPRs)
+	waiting := max(0, o.readyImplementations-free)
+	if o.laneUnsettled {
+		return action{kind: actWait, reason: fmt.Sprintf("waiting for the first pass over ready issues (%d first implementations waiting for a place, limits.planned_ahead is %d)", waiting, limits.PlannedAhead)}, true
+	}
+	if waiting < limits.PlannedAhead {
+		return action{}, false
+	}
+	return action{kind: actWait, reason: fmt.Sprintf("%d first implementations of equal or higher priority waiting for a place (limits.planned_ahead is %d)", waiting, limits.PlannedAhead)}, true
 }
 
 func (j *suspendedJob) implementing() bool {
@@ -130,8 +147,72 @@ func (s *Kindling) markCappedLocked(n int) {
 	s.capped[n] = true
 }
 
+func (s *Kindling) settleReadyImplementationLocked(o observed, ready bool) {
+	n := o.issue.Number
+	if !ready || o.pr != nil || o.p0 || o.suspended.implementing() || len(o.blockedBy) > 0 ||
+		(s.selected != nil && !s.selected[n]) {
+		s.removeReadyImplementationLocked(n)
+		return
+	}
+	if s.readyImplementations == nil {
+		s.readyImplementations = map[int]bool{}
+	}
+	s.readyImplementations[n] = true
+}
+
+func (s *Kindling) removeReadyImplementationLocked(n int) {
+	if s.readyImplementations[n] {
+		delete(s.readyImplementations, n)
+		s.requeuePlansLocked()
+	}
+}
+
+func (s *Kindling) countReadyImplementationsLocked(n int, subject priority) int {
+	s.rankMu.Lock()
+	defer s.rankMu.Unlock()
+	count := 0
+	for m := range s.readyImplementations {
+		if p := s.rankLocked(m).priority; m != n && p != p0 && p >= subject {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Kindling) noteCapacityLocked(n int, explicit priority, o *observed) {
+	// Until the first resync's issues have each reconciled, a better-ranked
+	// pull request or a ready implementation may be missing.
+	o.laneUnsettled = s.awaiting != nil && !s.synced
+	o.openPRs = s.countLaneLocked(n)
+	p := max(explicit, s.rank(n).priority)
+	o.p0 = p == p0
+	o.readyImplementations = s.countReadyImplementationsLocked(n, p)
+}
+
+func (s *Kindling) requeuePlanIfReadyLocked(n int, explicit priority, limits config.Limits) {
+	if s.selected != nil && !s.selected[n] {
+		return
+	}
+	var o observed
+	s.noteCapacityLocked(n, explicit, &o)
+	if _, held := atPlannedAhead(o, limits); !held {
+		s.queue.add(n)
+	}
+}
+
+func (s *Kindling) requeuePlansLocked() {
+	if len(s.heldPlans) == 0 {
+		return
+	}
+	limits := s.config().Limits
+	for n, explicit := range s.heldPlans {
+		s.requeuePlanIfReadyLocked(n, explicit, limits)
+	}
+}
+
 // noteLane records o's place in the merge order and reads the order for o: the
-// pull request o waits behind, and the other issues it counts against.
+// pull request o waits behind, the other issues it counts against, and the
+// ready implementations that could hold its first plan.
 // The head of the lane is the first by laneBefore, derived from the entries
 // each time and never stored.
 func (s *Kindling) noteLane(o *observed) {
@@ -156,11 +237,8 @@ func (s *Kindling) noteLane(o *observed) {
 	if previous.owned && !entry.owned {
 		s.requeueCappedLocked()
 	}
-	// Until the first resync's issues have each reconciled, a better-ranked
-	// pull request may be missing from the entries. The resync that follows
-	// queues every pull request again.
-	o.laneUnsettled = s.awaiting != nil && !s.synced
-	o.laneAhead, o.openPRs = 0, s.countLaneLocked(n)
+	s.noteCapacityLocked(n, explicitPriority(o.issue), o)
+	o.laneAhead = 0
 	if entry.inLane {
 		best, bestIssue := entry, n
 		for m, e := range s.lane {
@@ -172,7 +250,6 @@ func (s *Kindling) noteLane(o *observed) {
 			o.laneAhead = best.pr
 		}
 	}
-	o.p0 = explicitPriority(o.issue) == p0 || s.rank(n).priority == p0
 }
 
 // laneBefore reports whether lane member a goes ahead of b: an up-to-date
@@ -219,6 +296,7 @@ func (s *Kindling) requeueCappedLocked() {
 			s.queue.add(n)
 		}
 	}
+	s.requeuePlansLocked()
 }
 
 // preferReadyOverlap finds peers in the lane or the last resync listing. Only

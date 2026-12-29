@@ -56,14 +56,18 @@ type observed struct {
 	// overlap holds current movement and complete changed-directory facts.
 	overlap spread.OverlapHead
 	// laneUnsettled says kindling has not yet seen every issue once since it
-	// started, so the merge order is still incomplete.
+	// started, so the merge order and ready implementation count are incomplete.
 	laneUnsettled bool
 	// noPlan says the issue's labels send it to the implementer without a plan.
 	noPlan bool
 	// openPRs counts the other open pull requests that kindling would merge,
 	// and p0 says the issue is exempt from the cap on them.
-	openPRs         int
-	p0              bool
+	openPRs int
+	p0      bool
+	// readyImplementations counts other issues ready for a first
+	// implementation with at least this issue's effective priority.
+	readyImplementations int
+
 	ledger          Ledger
 	spend           issueSpend // includes the lower crossing for scope resolution
 	reviews         []Review   // every review of the PR, oldest first
@@ -968,6 +972,11 @@ func plan(o observed, limits config.Limits) action {
 	if n := o.ledger.spentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts, o.blockedBy) && !o.replacesRole(config.RolePlanner) {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(causeBudget, reason, reason)
+	}
+	if o.pr == nil && o.replan == nil {
+		if wait, held := atPlannedAhead(o, limits); held {
+			return wait
+		}
 	}
 	return action{kind: actPlan, reason: "no plan for the issue"}
 }

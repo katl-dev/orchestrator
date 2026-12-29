@@ -392,6 +392,89 @@ func TestOpenPullRequestCap(t *testing.T) {
 	})
 }
 
+// Reject counting lower priority work, missing inherited priority, or using
+// slot ordering to compare issues of the same priority.
+func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
+	limits := testLimits
+	limits.OpenPRs, limits.PlannedAhead = 1, 2
+	inherited := labelled(7, labelTask)
+	issues := []github.Issue{
+		inherited,
+		labelled(11, labelTask, labelNoPlan),
+		prioritised(labelled(12, labelTask, labelNoPlan), "p2"),
+		prioritised(labelled(13), "p2"),
+		prioritised(labelled(14), "p1"),
+	}
+	s := &Kindling{
+		lane:                 map[int]laneEntry{10: {owned: true}},
+		readyImplementations: map[int]bool{11: true, 12: true},
+		ranks:                rankKeys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}}),
+	}
+	for _, tt := range []struct {
+		name  string
+		issue github.Issue
+		want  actionKind
+	}{
+		{"p0", prioritised(labelled(8), "p0"), actPlan},
+		{"p1", prioritised(labelled(8), "p1"), actPlan},
+		{"p2", prioritised(labelled(8), "p2"), actWait},
+		{"p3", prioritised(labelled(8), "p3"), actWait},
+		{"inherited p1", inherited, actPlan},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := observed{issue: tt.issue}
+			o.issue.State = "open"
+			s.noteLane(&o)
+			act := derive(o, limits)
+			if act.kind != tt.want || tt.want == actWait && !strings.Contains(act.reason, "2 first implementations") {
+				t.Errorf("next = %s (%s), want %s", act.kind, act.reason, tt.want)
+			}
+		})
+	}
+}
+
+// Reject holding replans, saved sessions or triage, and applying the limit
+// when either setting is disabled.
+func TestPlannedAheadExemptions(t *testing.T) {
+	limits := testLimits
+	limits.OpenPRs, limits.PlannedAhead = 1, 1
+	for _, tt := range []struct {
+		name string
+		edit func(*observed, *config.Limits)
+		want actionKind
+	}{
+		{"ordinary first plan", func(*observed, *config.Limits) {}, actWait},
+		{"replan with PR", func(o *observed, _ *config.Limits) {
+			o.pr = openPR("head", true)
+			o.replan = &Attempt{Triage: &Triage{Action: triageRedo}}
+		}, actPlan},
+		{"replan without PR", func(o *observed, _ *config.Limits) {
+			o.replan = &Attempt{Triage: &Triage{Action: triageRedo}}
+		}, actPlan},
+		{"saved plan", func(o *observed, _ *config.Limits) {
+			o.suspended = &suspendedJob{Kind: actPlan.String()}
+		}, actPlan},
+		{"plan before triage", func(o *observed, _ *config.Limits) {
+			o.ledger.Attempts = []Attempt{handoverStop("design")}
+		}, actPlanStop},
+		{"triage after planner budget", func(o *observed, limits *config.Limits) {
+			limits.Attempts = 1
+			o.ledger.Attempts = []Attempt{failedRow(config.RolePlanner, "")}
+		}, actTriage},
+		{"zero planning limit", func(_ *observed, limits *config.Limits) { limits.PlannedAhead = 0 }, actPlan},
+		{"zero pull request cap", func(_ *observed, limits *config.Limits) { limits.OpenPRs = 0 }, actPlan},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := observed{issue: openIssue(), openPRs: 1, readyImplementations: 1, laneUnsettled: true}
+			limits := limits
+			tt.edit(&o, &limits)
+			if act := derive(o, limits); act.kind != tt.want {
+				t.Errorf("next = %s (%s), want %s", act.kind, act.reason, tt.want)
+			}
+		})
+	}
+}
+
 func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixture, context.Context) {
 	t.Helper()
 	f := priorityFixture(t, labelTask, labelNoPlan)
@@ -446,6 +529,174 @@ func capMetResult() string {
 	return mustTemplated(implementerResult{Status: outcomeMet, Met: metClaim{
 		Account: "The default branch already contains the change.", Refs: []string{"a.txt"},
 	}})
+}
+
+func (f *fixture) requirePlanWait(n, count int) {
+	f.t.Helper()
+	st := f.s.status[n]
+	if st.Action != actWait.String() || !strings.Contains(st.Reason, "limits.planned_ahead is 1") ||
+		!strings.Contains(st.Reason, fmt.Sprintf("%d first implementations", count)) {
+		f.t.Fatalf("issue #%d status %+v, want a planning wait with count %d and limit 1", n, st, count)
+	}
+}
+
+func (f *fixture) syncPlanningQueue(ctx context.Context) {
+	f.t.Helper()
+	f.s.resync(ctx)
+	for f.s.queue.len() > 0 {
+		n, ok := f.s.queue.get(ctx)
+		if !ok {
+			f.t.Fatal("expected an issue queued by resync")
+		}
+		if err := f.s.reconcileListed(ctx, n); err != nil {
+			f.t.Fatalf("reconcile #%d: %v", n, err)
+		}
+		f.s.reconciled(n)
+		f.s.queue.done(n)
+	}
+}
+
+// Reject counting only cap waits. Once a place opens, the two ready issues
+// wait for slots instead, leaving one of them without a place.
+func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
+	f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
+	f.s.config().Slots, f.s.config().Limits.PlannedAhead = 0, 1
+	f.listCapPR(11)
+	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(9, labelTask))
+	f.syncPlanningQueue(ctx)
+	f.requirePlanWait(9, 2)
+
+	f.edit(func(st *ghState) { st.OtherPRs[0].State = "closed" })
+	f.s.requeueAfterMerge(11)
+	for f.s.queue.len() > 0 {
+		f.stepCapQueue(ctx)
+	}
+	for _, n := range []int{7, 8} {
+		if f.s.capped[n] || !f.s.waiting[n] {
+			t.Fatalf("issue #%d should now be waiting for a slot", n)
+		}
+	}
+	if err := f.s.reconcile(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+	f.requirePlanWait(9, 1)
+}
+
+// Reject requiring another resync after a merge to start a held plan.
+func TestPlannedAheadStartsAfterMerge(t *testing.T) {
+	h := &scriptedReviewer{results: []string{planResult(t)}}
+	f, ctx := implementationCapFixture(t, 1, h)
+	cfg := f.s.config()
+	cfg.Slots, cfg.Limits.PlannedAhead = 0, 1
+	cfg.Self = config.Self{}
+	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.approvedPR(write(t, "docs/merge.md"))
+	f.add(labelled(8, labelTask))
+	f.add(labelled(9, labelTask, labelNoPlan))
+	f.syncPlanningQueue(ctx)
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	f.requirePlanWait(8, 1)
+
+	f.edit(func(st *ghState) { st.CIStatus = "completed" })
+	f.must()
+	if !merged(f.state()) {
+		t.Fatalf("pull request did not merge: %+v", f.s.status[7])
+	}
+	if !f.s.queue.any(func(n int) bool { return n == 8 }, false) {
+		t.Fatal("the merge did not queue the held plan")
+	}
+	// The merged issue's filing pass is independent of the planner wakeup.
+	if n, ok := f.s.queue.get(ctx); !ok || n != 7 {
+		t.Fatalf("first queued issue after merge = #%d, want #7", n)
+	}
+	f.s.queue.done(7)
+	cfg.Slots = 1
+	if n := f.stepCapQueue(ctx); n != 8 {
+		t.Fatalf("next queued issue after merge = #%d, want #8", n)
+	}
+	f.s.jobs.Wait()
+	doc, err := f.s.store.load(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Ledger.lastPlanned() == nil {
+		t.Fatalf("issue #8 ledger %+v, want a completed plan", doc.Ledger)
+	}
+}
+
+// Reject requiring another resync after a hold or closure, and keeping
+// an implementation in the count after resync finds a new blocker.
+func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
+	for _, change := range []string{"hold", "closure", "blocker"} {
+		t.Run(change, func(t *testing.T) {
+			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
+			f.s.config().Slots, f.s.config().Limits.PlannedAhead = 0, 1
+			f.listCapPR(11)
+			f.add(labelled(8, labelTask))
+			f.add(labelled(10))
+			f.syncPlanningQueue(ctx)
+			f.requirePlanWait(8, 1)
+			switch change {
+			case "hold":
+				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded}) })
+				f.must()
+			case "closure":
+				f.edit(func(st *ghState) { st.setIssueState(7, "closed", "not_planned") })
+				f.must()
+			case "blocker":
+				f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {10}} })
+				f.s.resync(ctx)
+			}
+			if !f.s.queue.any(func(n int) bool { return n == 8 }, false) {
+				t.Fatal("the held plan was not queued")
+			}
+			for f.s.queue.len() > 0 {
+				f.stepCapQueue(ctx)
+			}
+			if st := f.s.status[8]; st.Action != actPlan.String() || !f.s.waiting[8] {
+				t.Fatalf("issue #8 status %+v, want a plan waiting for a slot", st)
+			}
+		})
+	}
+}
+
+// Reject starting the first plan against an empty backlog on startup, or
+// leaving it waiting after the last issue's pass finds room.
+func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
+	h := &scriptedReviewer{results: []string{planResult(t)}}
+	f, ctx := implementationCapFixture(t, 1, h)
+	cfg := f.s.config()
+	cfg.Slots, cfg.Limits.PlannedAhead = 1, 1
+	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(labelTask) })
+	f.add(labelled(8, labelTask, labelActionNeeded))
+	f.s.resync(ctx)
+
+	if n := f.stepCapQueue(ctx); n != 7 {
+		t.Fatalf("first pass = #%d, want #7", n)
+	}
+	f.s.reconciled(7)
+	f.requirePlanWait(7, 0)
+	if st := f.s.status[7]; !strings.Contains(st.Reason, "first pass over ready issues") {
+		t.Fatalf("issue #7 status %+v, want a startup wait", st)
+	}
+	if n := f.stepCapQueue(ctx); n != 8 {
+		t.Fatalf("second pass = #%d, want #8", n)
+	}
+	f.s.reconciled(8)
+	if f.s.queue.len() != 1 {
+		t.Fatal("the pending plan was not queued on first sync")
+	}
+	if n := f.stepCapQueue(ctx); n != 7 {
+		t.Fatalf("pass after first sync = #%d, want #7", n)
+	}
+	f.s.jobs.Wait()
+	if a := f.lastAttempt(config.RolePlanner); a.Outcome != outcomeDone {
+		t.Fatalf("planner attempt = %+v, want a completed plan", a)
+	}
 }
 
 // Reject admitting both first implementations from observations of the same

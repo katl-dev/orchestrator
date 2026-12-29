@@ -121,6 +121,12 @@ type Kindling struct {
 	lane   map[int]laneEntry
 	capped map[int]bool
 
+	// Runtime state guarded by mu. Ready first implementations can wait on
+	// either the open PR cap or a slot. Held plans record their last observed
+	// explicit priority for reconsideration between passes.
+	readyImplementations map[int]bool
+	heldPlans            map[int]priority
+
 	// listedPRs is runtime state guarded by mu. The last resync's open pull
 	// requests name overlap peers to observe and supply no readiness evidence.
 	listedPRs map[int]*github.PR
