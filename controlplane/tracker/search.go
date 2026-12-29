@@ -30,6 +30,12 @@ type corpus struct {
 	// The next catch-up covers the entire time spanned by that scan.
 	fullStarted time.Time
 
+	// Under the lock, itemsCatchUp identifies the applied catch-up and
+	// preparedCatchUp identifies the one whose scorer is ready. Zero means
+	// none. A search snapshots catchUpsBegun before taking the lock so it can
+	// reuse a preparation from a catch-up that began while it was waiting.
+	itemsCatchUp, preparedCatchUp uint64
+
 	texts  map[int]issues.Text
 	scorer *issues.Scorer
 }
@@ -112,14 +118,11 @@ func (r *Reader) refresh(ctx context.Context, full bool, start time.Time) error 
 		r.corpus.issueWater, r.corpus.prWater = time.Time{}, time.Time{}
 		r.corpus.fullStarted = start
 		r.corpus.apply(all)
+		r.corpus.itemsCatchUp = 0
 	} else if err := r.catchUp(ctx); err != nil {
 		return err
 	}
-	cfg, _, configured := r.store.Target()
-	if !configured {
-		return nil
-	}
-	return r.prepareScorer(ctx, cfg.Work.ReadyLabel)
+	return r.prepareScorer(ctx)
 }
 
 func (c *corpus) apply(batch changes) {
@@ -152,17 +155,26 @@ func (r *Reader) catchUp(ctx context.Context) error {
 	if c.issues == nil {
 		return ErrNotReady
 	}
+	number := r.catchUpsBegun.Add(1)
 	batch, err := r.changed(ctx, c.since(c.issueWater), c.since(c.prWater))
 	if err != nil {
 		return err
 	}
 	c.apply(batch)
+	c.itemsCatchUp = number
 	c.fullStarted = time.Time{}
 	return nil
 }
 
-func (r *Reader) prepareScorer(ctx context.Context, readyLabel string) error {
+func (r *Reader) prepareScorer(ctx context.Context) error {
 	c := &r.corpus
+	c.preparedCatchUp = 0
+	// Read the admission label during preparation so it is also fresh for
+	// searches that arrived before this catch-up began.
+	cfg, _, configured := r.store.Target()
+	if !configured {
+		return nil
+	}
 	prs := make([]admission.ListedPR, 0, len(c.prs))
 	for _, pr := range c.prs {
 		_, recorded, err := r.recordedPR(ctx, pr.HeadRef, pr.Number, pr.IsCrossRepository)
@@ -171,7 +183,7 @@ func (r *Reader) prepareScorer(ctx context.Context, readyLabel string) error {
 		}
 		prs = append(prs, admission.ListedPR{PR: pr, Title: recorded.Title, Body: recorded.Body})
 	}
-	admitted, err := r.admitter.ListedMaterial(ctx, c.issues, readyLabel, prs)
+	admitted, err := r.admitter.ListedMaterial(ctx, c.issues, cfg.Work.ReadyLabel, prs)
 	if err != nil {
 		return err
 	}
@@ -179,9 +191,15 @@ func (r *Reader) prepareScorer(ctx context.Context, readyLabel string) error {
 	for number, material := range admitted {
 		texts[number] = issues.Text{Title: material.Title.String(), Body: material.Body.String()}
 	}
-	if c.scorer == nil || !maps.Equal(c.texts, texts) {
-		c.texts, c.scorer = texts, issues.NewScorer(texts)
+	scorer := c.scorer
+	if scorer == nil || !maps.Equal(c.texts, texts) {
+		scorer = issues.NewScorer(texts)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.texts, c.scorer = texts, scorer
+	c.preparedCatchUp = c.itemsCatchUp
 	return nil
 }
 
@@ -200,20 +218,26 @@ func (r *Reader) SearchIssues(ctx context.Context, req SearchRequest) (string, e
 	}
 	req.Limit = min(req.Limit, maxLimit)
 
+	arrival := r.catchUpsBegun.Load()
 	if err := r.lock(ctx); err != nil {
 		return "", err
 	}
 	defer r.unlock()
-	cfg, _, configured := r.store.Target()
+	_, _, configured := r.store.Target()
 	// A successful background preparation is part of startup readiness.
 	if !configured || r.corpus.scorer == nil {
 		return "", ErrNotReady
 	}
-	if err := r.catchUp(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := r.prepareScorer(ctx, cfg.Work.ReadyLabel); err != nil {
-		return "", err
+	if r.corpus.preparedCatchUp <= arrival {
+		if err := r.catchUp(ctx); err != nil {
+			return "", err
+		}
+		if err := r.prepareScorer(ctx); err != nil {
+			return "", err
+		}
 	}
 	return r.corpus.rank(req), nil
 }

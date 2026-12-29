@@ -3,11 +3,13 @@ package tracker_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/grpc/codes"
@@ -58,6 +61,7 @@ type trackerThreads struct {
 	stamp           time.Time
 	secondPage      chan struct{}
 	releasePage     chan struct{}
+	issueReads      atomic.Int64
 	includeOutsider atomic.Bool
 	editedIssue     atomic.Bool
 	removeVouch     atomic.Bool
@@ -172,6 +176,7 @@ func itemLink(number int, state, repository string) graphNode {
 func (s *trackerThreads) graph(f *fakeGitHub, w http.ResponseWriter, req *http.Request, op string, v graphVariables) bool {
 	switch op {
 	case "Issues":
+		s.issueReads.Add(1)
 		if !slices.Equal(v.States, []string{"OPEN", "CLOSED"}) {
 			f.t.Errorf("Issues states = %v", v.States)
 		}
@@ -242,9 +247,7 @@ func (s *trackerThreads) graph(f *fakeGitHub, w http.ResponseWriter, req *http.R
 	return true
 }
 
-func (f *fixture) configureTracker(t *testing.T) {
-	t.Helper()
-	const config = `
+const trackerConfig = `
 [commands]
 check = ["test"]
 timeout = "1m"
@@ -259,7 +262,10 @@ area_prefix = "area/"
 [work]
 ready_label = "private-ready-label"
 `
-	if err := f.store.RecordTarget([]byte(config), baseHead); err != nil {
+
+func (f *fixture) configureTracker(t *testing.T) {
+	t.Helper()
+	if err := f.store.RecordTarget([]byte(trackerConfig), baseHead); err != nil {
 		t.Fatal(err)
 	}
 	for _, issue := range []int{3, 6} {
@@ -417,6 +423,134 @@ func TestSearchIssuesFreshAdmittedCorpus(t *testing.T) {
 	assertUnavailable()
 	source.failCatchUp.Store(false)
 	hasText(t, f.search(t, req, false), "#11 pull merged")
+}
+
+type searchArrival struct {
+	context.Context
+	arrived chan struct{}
+	once    sync.Once
+}
+
+func (c *searchArrival) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.arrived) })
+	return c.Context.Done()
+}
+
+// Reject a catch-up per waiting search, reuse of a catch-up that began before
+// a search arrived or failed, and preparation with a stale admission label.
+func TestSearchIssuesSharesQueuedCatchUp(t *testing.T) {
+	const waiters = 3
+	for _, tt := range []struct {
+		name string
+		fail bool
+	}{
+		{name: "shared catch-up"},
+		{name: "failed catch-up is not shared", fail: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := &trackerThreads{
+				stamp:       time.Now().UTC().Truncate(time.Second),
+				secondPage:  make(chan struct{}, 1),
+				releasePage: make(chan struct{}),
+			}
+			f := setup(t, &fakeGitHub{threads: source}, maintainer)
+			f.configureTracker(t)
+			f.startTracker(t)
+
+			var searches sync.WaitGroup
+			defer searches.Wait()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			waitFor := func(ch <-chan struct{}, event string) {
+				t.Helper()
+				select {
+				case <-ch:
+				case <-ctx.Done():
+					t.Fatalf("waiting for %s: %v", event, ctx.Err())
+				}
+			}
+			waitFor(source.secondPage, "full pass's second PR page")
+			select {
+			case source.releasePage <- struct{}{}:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+
+			type result struct {
+				text string
+				err  error
+			}
+			req := tracker.SearchRequest{Query: "tracker"}
+			first := make(chan result, 1)
+			searches.Go(func() {
+				for {
+					answer, err := f.reader.SearchIssues(ctx, req)
+					if !errors.Is(err, tracker.ErrNotReady) {
+						first <- result{answer, err}
+						return
+					}
+					select {
+					case <-ctx.Done():
+						first <- result{err: ctx.Err()}
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			})
+			waitFor(source.secondPage, "first search's second PR page")
+			reads := source.issueReads.Load()
+			if tt.fail {
+				source.failCatchUp.Store(true)
+			} else {
+				source.editedIssue.Store(true)
+				cfg := strings.Replace(trackerConfig, readyLabel, "new-ready-label", 1)
+				if err := f.store.RecordTarget([]byte(cfg), briefHead); err != nil {
+					t.Fatal(err)
+				}
+			}
+			results := make(chan result, waiters)
+			for range waiters {
+				arrival := &searchArrival{Context: ctx, arrived: make(chan struct{})}
+				searches.Go(func() {
+					answer, err := f.reader.SearchIssues(arrival, req)
+					results <- result{answer, err}
+				})
+				waitFor(arrival.arrived, "search arrival")
+			}
+			close(source.releasePage)
+			searches.Wait()
+			got := <-first
+			if got.err != nil {
+				t.Fatalf("first search: %v", got.err)
+			}
+			hasText(t, got.text, "#3 issue open")
+			if !tt.fail {
+				lacksText(t, got.text, "#6")
+			}
+
+			for range waiters {
+				got := <-results
+				if tt.fail {
+					var refused *github.StatusError
+					if !errors.As(got.err, &refused) || refused.Status != http.StatusBadRequest {
+						t.Errorf("waiting search = %q, %v; want GitHub HTTP 400", got.text, got.err)
+					}
+				} else if got.err != nil {
+					t.Errorf("waiting search: %v", got.err)
+				} else {
+					hasText(t, got.text, "#11 pull merged")
+					lacksText(t, got.text, "#3", "#6")
+				}
+			}
+			wantReads := int64(1)
+			if tt.fail {
+				wantReads = waiters
+			}
+			if got := source.issueReads.Load() - reads; got != wantReads {
+				t.Errorf("waiting searches made %d Issues reads, want %d", got, wantReads)
+			}
+		})
+	}
 }
 
 // Reject leaking raw App text, returning unadmitted material or metadata,
