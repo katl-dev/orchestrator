@@ -1321,11 +1321,7 @@ func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 	f.reopenStore()
 	ctx := context.Background()
 	if offPage {
-		gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.Origin}}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.s.gh = gh
+		f.transport.use(offPageGitHub{f.fake()})
 	} else {
 		// The home's own observation keeps the reservation during a failed page read.
 		f.edit(func(st *ghState) { st.FailOn = "GET pulls?state=closed&sort=updated&direction=desc&per_page=100" })
@@ -1546,11 +1542,7 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 		t.Fatalf("expected refusal after placement with closing pending: %v", f.state().Writes)
 	}
 
-	gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.Origin}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.s.gh = gh
+	f.transport.use(offPageGitHub{f.fake()})
 	ctx := context.Background()
 	for _, labelRemoved := range []bool{false, true} {
 		if labelRemoved {
@@ -2075,7 +2067,7 @@ func TestFilingReportsUnsetPriorityOnce(t *testing.T) {
 			f := newFiling(t)
 			f.edit(tc.setup)
 			var logs bytes.Buffer
-			f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
+			f.logs.capture(&logs, slog.LevelError)
 			d := leaseDraft()
 			d.KindlingChange = true
 

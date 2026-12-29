@@ -221,7 +221,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	}
 	f.fakeDelivery(active)
 	f.s.config().Slots = 1
-	f.s.harnesses["one"] = mountHarness{
+	f.harnesses["one"] = mountHarness{
 		name: "one", mount: agent.Mount{Host: root + "/one", Sandbox: "/sign-in/one", Write: true},
 		store: secondary,
 	}

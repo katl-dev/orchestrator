@@ -41,12 +41,20 @@ func (f *fixture) reopenStore() {
 	if err := f.s.store.close(); err != nil {
 		f.t.Fatal(err)
 	}
-	f.s.store = newIssueStore(f.s.config().StateDir)
+	// In place, so that whatever holds the store sees it reopened.
+	f.s.store.forget()
 	lock, _, err := f.s.openStore()
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	releaseFixtureStoreLock(f.t, lock)
+}
+
+// forget drops what a closed store still holds in memory, so that it reopens
+// as a new process's would.
+func (s *issueStore) forget() {
+	s.published.Clear()
+	s.locks.Clear()
 }
 
 func releaseFixtureStoreLock(t *testing.T, lock *os.File) {
@@ -475,10 +483,7 @@ func writeLegacyStore(t *testing.T, dir string, documents map[int][]byte) {
 func TestImportIsAllOrNothing(t *testing.T) {
 	f := newSerialFixture(t)
 	f.s.config().StateDir = t.TempDir()
-	if err := f.s.store.close(); err != nil {
-		t.Fatal(err)
-	}
-	f.s.store = newIssueStore(f.s.config().StateDir)
+	f.restart()
 	s := f.s.store
 	documents := map[int][]byte{
 		7: []byte(`{"ledger":{"attempts":[{"cost":7}]}}`),

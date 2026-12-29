@@ -17,7 +17,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
 // independenceConfig declares families that do not follow harness boundaries.
@@ -265,8 +264,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 
 	interrupted := errors.New("delivery interrupted after the push")
 	var exposed string
-	normal := f.s.gh
-	f.s.gh, err = github.New(f.s.config().Repo, testApp(t), fakeGitHub{
+	restore := f.transport.use(fakeGitHub{
 		file: f.file, origin: f.repo.Origin,
 		beforeRequest: func() error {
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
@@ -276,10 +274,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 			exposed = head
 			return interrupted
 		},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	err = f.s.deliver(ctx, o, delivery{work: work, expected: old, profile: "two/c/low"})
 	if !errors.Is(err, interrupted) || exposed == "" {
 		t.Fatalf("delivery returned %v with exposed head %q, want interruption after push", err, exposed)
@@ -295,7 +290,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 		t.Errorf("writer of an unrecorded head = %q", *got)
 	}
 
-	f.s.gh = normal
+	restore()
 	f.edit(func(st *ghState) { st.PR.Head.SHA = exposed })
 	if job, profile := judged(f); job != "review" || profile != "one/b/low" {
 		t.Errorf("started %s on %s, want review on one/b/low", job, profile)
@@ -398,14 +393,12 @@ func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 // namespaces.
 func (f *fixture) fakeDelivery(h agent.Harness) {
 	f.t.Helper()
-	f.s.harnesses = map[string]agent.Harness{h.Name(): h}
-	f.s.tracker = new(tracker.Server)
+	f.useHarnesses(map[string]agent.Harness{h.Name(): h})
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Commands.Check = []string{"bash", "-ec", ":"}
 	f.repo.Commit("main", map[string]string{"flake.lock": "{\"version\":7}\n"}, "fixture lock")
 
-	f.s.CA = filepath.Join(f.t.TempDir(), "fixture-ca")
-	if err := os.WriteFile(f.s.CA, []byte("fixture trust roots\n"), 0o644); err != nil {
+	if err := os.WriteFile(f.ca, []byte("fixture trust roots\n"), 0o644); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -542,7 +535,7 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 			h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 			f, head := reviewFixture(t, h, false, "")
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
-			f.s.harnesses["one"] = h
+			f.harnesses["one"] = h
 			if tc.oneFamily {
 				f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"one/a/low", "two/c/low"}}
 			}

@@ -288,15 +288,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 			t.Fatalf("an operator stop applied a label: %v", f.labels())
 		}
 		if i == 0 {
-			old := f.s
-			if err := old.store.close(); err != nil {
-				t.Fatal(err)
-			}
-			f.s = New(old.config(), old.gh, old.harnesses, old.log)
-			f.s.CA = old.CA
-			f.s.tracker = old.tracker
-			f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = old.ws, old.self, old.authors, old.defaultBranch
-			f.s.trusted = old.trusted
+			f.restart()
 			f.reopenStore()
 			t.Cleanup(f.s.jobs.Wait)
 		}

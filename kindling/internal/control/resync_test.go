@@ -68,12 +68,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			}
 			f.closeBeforeFiling()
 
-			old := f.s
-			if err := old.store.close(); err != nil {
-				t.Fatal(err)
-			}
-			f.s = New(old.config(), old.gh, nil, old.log)
-			f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = old.ws, old.self, old.authors, old.defaultBranch
+			f.restart()
 			lock, _, err := f.s.openStore()
 			if err != nil {
 				t.Fatal(err)
@@ -178,7 +173,7 @@ func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
 		t.Run(identity, func(t *testing.T) {
 			f := priorityFixture(t, labelTask)
 			var logs bytes.Buffer
-			f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			f.logs.capture(&logs, slog.LevelWarn)
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
 			f.repo.Run(f.repo.Origin, "commit", "--allow-empty", "-qm", "same build tree")
@@ -239,7 +234,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			decision := Triage{Action: triageExisting, Issue: 9, Reason: "The blocker fixes lease expiry."}
 			f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
 			var logs bytes.Buffer
-			f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
+			f.logs.capture(&logs, slog.LevelInfo)
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
 			f.seedReplan("", stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry is missing."}))

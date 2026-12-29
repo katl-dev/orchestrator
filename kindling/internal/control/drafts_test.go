@@ -182,7 +182,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	fresh.Body = "Draft deliver-leases omits expiry without renewal."
 	later := reviewResultJSON(outcomeChanges, fresh)
 	reviewer := &scriptedReviewer{results: []string{rejected, confirmReview(rejected), later, confirmReview(later)}}
-	f.s.harnesses["one"] = reviewer
+	f.harnesses["one"] = reviewer
 
 	step := func(want actionKind) {
 		t.Helper()

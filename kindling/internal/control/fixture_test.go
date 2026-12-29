@@ -6,18 +6,22 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -27,6 +31,81 @@ type fixture struct {
 	s    *Kindling
 	repo *gitwstest.Repo
 	file string
+
+	// What the Kindling was constructed with. Tests change behaviour behind
+	// these and never replace a handle on the Kindling, so whatever took a
+	// handle at construction sees the change.
+	gh         *github.Client
+	transport  *swapTransport // under gh
+	clientLogs *swapHandler   // gh's log
+	log        *slog.Logger
+	logs       *swapHandler // under log
+	harnesses  map[string]agent.Harness
+	tracker    *tracker.Server
+	ca         string // the certificate bundle's path; fakeDelivery writes it
+}
+
+// swapTransport sends requests to a transport that can be replaced while a
+// job is using it.
+type swapTransport struct {
+	current atomic.Pointer[http.RoundTripper]
+}
+
+func (s *swapTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return (*s.current.Load()).RoundTrip(r)
+}
+
+// use sends later requests to next until restore is called.
+func (s *swapTransport) use(next http.RoundTripper) (restore func()) {
+	old := s.current.Swap(&next)
+	return func() { s.current.Store(old) }
+}
+
+// swapHandler hands records to a handler that can be replaced while a job is
+// logging. Loggers derived from it follow the replacement.
+type swapHandler struct {
+	current *atomic.Pointer[slog.Handler]
+	derive  []func(slog.Handler) slog.Handler
+}
+
+func newSwapHandler(h slog.Handler) *swapHandler {
+	s := &swapHandler{current: new(atomic.Pointer[slog.Handler])}
+	s.current.Store(&h)
+	return s
+}
+
+// capture writes later records at level and above to w as text.
+func (s *swapHandler) capture(w io.Writer, level slog.Level) {
+	var h slog.Handler = slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})
+	s.current.Store(&h)
+}
+
+func (s *swapHandler) handler() slog.Handler {
+	h := *s.current.Load()
+	for _, derive := range s.derive {
+		h = derive(h)
+	}
+	return h
+}
+
+func (s *swapHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return s.handler().Enabled(ctx, level)
+}
+
+func (s *swapHandler) Handle(ctx context.Context, r slog.Record) error {
+	return s.handler().Handle(ctx, r)
+}
+
+func (s *swapHandler) with(derive func(slog.Handler) slog.Handler) slog.Handler {
+	return &swapHandler{current: s.current, derive: append(slices.Clip(s.derive), derive)}
+}
+
+func (s *swapHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return s.with(func(h slog.Handler) slog.Handler { return h.WithAttrs(attrs) })
+}
+
+func (s *swapHandler) WithGroup(name string) slog.Handler {
+	return s.with(func(h slog.Handler) slog.Handler { return h.WithGroup(name) })
 }
 
 func newFixture(t *testing.T, labels ...string) *fixture {
@@ -40,10 +119,19 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 // called t.Parallel.
 func newSerialFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
+	return buildFixture(t, false, labels...)
+}
+
+// buildFixture constructs a fixture whose Kindling has a running tracker, which
+// the caller closes, if serveTracker is set, and an idle one otherwise.
+func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
+	t.Helper()
 	repo := gitwstest.NewRepo(t)
 	f := &fixture{t: t, repo: repo, file: filepath.Join(t.TempDir(), "state.json")}
 	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)
-	gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: repo.Origin}, nil)
+	f.transport, f.clientLogs = new(swapTransport), newSwapHandler(slog.DiscardHandler)
+	f.transport.use(f.fake())
+	gh, err := github.New("o/r", testApp(t), f.transport, slog.New(f.clientLogs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,13 +149,26 @@ func newSerialFixture(t *testing.T, labels ...string) *fixture {
 			config.RoleChecker:        checkerTemplate,
 		},
 	}
-	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f.gh, f.harnesses = gh, map[string]agent.Harness{}
+	f.logs = newSwapHandler(slog.NewTextHandler(io.Discard, nil))
+	f.log = slog.New(f.logs)
+	f.ca = filepath.Join(filepath.Dir(f.file), "fixture-ca")
+	f.tracker = new(tracker.Server)
+	if serveTracker {
+		var s *Kindling
+		render := func(login, text string) (string, bool) { return s.render(login, text) }
+		if f.tracker, err = tracker.Start(gh, render, f.log); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { s = f.s }()
+	}
+	repo.Token = gh.Token
+	f.s = f.construct(cfg)
 	if _, _, err := f.s.store.create("o/r"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.s.store.close() })
-	f.s.ws, f.s.self, f.s.defaultBranch = repo.WS, "me", "main"
-	repo.Token = gh.Token
+	f.s.self, f.s.defaultBranch = "me", "main"
 	f.s.trusted = cfg.GitHub.Trusted
 	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
@@ -84,6 +185,30 @@ func newSerialFixture(t *testing.T, labels ...string) *fixture {
 	// A resync that a step started must end before the state file goes.
 	t.Cleanup(f.s.jobs.Wait)
 	return f
+}
+
+func (f *fixture) fake() fakeGitHub { return fakeGitHub{file: f.file, origin: f.repo.Origin} }
+
+func (f *fixture) construct(cfg *config.Config) *Kindling {
+	return newKindling(cfg, f.gh, f.harnesses, f.log, handles{ws: f.repo.WS, tracker: f.tracker, CA: f.ca})
+}
+
+// restart stands in for a new process over the same state directory: a new
+// Kindling with the same handles and identity. The caller opens its store.
+func (f *fixture) restart() {
+	f.t.Helper()
+	old := f.s
+	if err := old.store.close(); err != nil {
+		f.t.Fatal(err)
+	}
+	f.s = f.construct(old.config())
+	f.s.self, f.s.authors, f.s.defaultBranch, f.s.trusted = old.self, old.authors, old.defaultBranch, old.trusted
+}
+
+// useHarnesses makes these the only harnesses there are.
+func (f *fixture) useHarnesses(harnesses map[string]agent.Harness) {
+	clear(f.harnesses)
+	maps.Copy(f.harnesses, harnesses)
 }
 
 // waitForGoroutine reports whether the stack matched before done closed.

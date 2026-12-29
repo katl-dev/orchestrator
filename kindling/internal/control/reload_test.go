@@ -54,7 +54,9 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	for _, h := range cfg.UsedHarnesses() {
 		harnesses[h] = adapter{}
 	}
-	s := &Kindling{cfg: holding(cfg), harnesses: harnesses, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r := gitwstest.NewRepo(t)
+	logHandler := newSwapHandler(slog.NewTextHandler(io.Discard, nil))
+	s := &Kindling{cfg: holding(cfg), harnesses: harnesses, ws: r.WS, log: slog.New(logHandler)}
 
 	write("kindling.toml", withSlots("5"))
 	write("roles/planner.md", "Plan it anew.\n")
@@ -111,12 +113,11 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	// An empty source list must neither compare all paths nor discard the
 	// build revision needed when the rule is enabled again.
 	t.Run("rebuild sources", func(t *testing.T) {
-		r := gitwstest.NewRepo(t)
-		s.ws, s.defaultBranch = r.WS, "main"
+		s.defaultBranch = "main"
 		s.setBuildCommit(r.Run(r.Origin, "rev-parse", "main"))
 		r.Commit("main", map[string]string{"kindling/x.go": "package main\n"}, "change kindling")
 		var logs bytes.Buffer
-		s.log = slog.New(slog.NewTextHandler(&logs, nil))
+		logHandler.capture(&logs, slog.LevelInfo)
 		enabled := withSlots("5")
 		disabled := strings.Replace(enabled, "sources = [", "# sources = [", 1)
 		for _, tc := range []struct {

@@ -62,11 +62,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 					}
 				},
 			}
-			gh, err := github.New("o/r", testApp(t), transport, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.gh = gh
+			f.transport.use(transport)
 
 			const backlog = 100
 			f.edit(func(st *ghState) {
@@ -130,11 +126,7 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 				<-hold.Done()
 			},
 		}
-		gh, err := github.New("o/r", testApp(t), transport, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.gh = gh
+		f.transport.use(transport)
 		loop, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan struct{})
@@ -207,11 +199,7 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 				<-release
 			},
 		}
-		gh, err := github.New("o/r", testApp(t), transport, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.gh = gh
+		f.transport.use(transport)
 		loop, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan struct{})

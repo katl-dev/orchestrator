@@ -65,7 +65,6 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			original := f.s.gh
 			stopped := false
 			transport := publicationGitHub{
 				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
@@ -78,11 +77,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 					return nil
 				},
 			}
-			gh, err := github.New("o/r", testApp(t), transport, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.s.gh = gh
+			restore := f.transport.use(transport)
 			if err := f.s.reconcile(ctx, 7); err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +105,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 				t.Fatalf("result should be stored and awaiting publication: %+v", pending)
 			}
 
-			f.s.gh = original
+			restore()
 			f.reopenStore()
 			f.must()
 			f.s.jobs.Wait()
