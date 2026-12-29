@@ -286,17 +286,26 @@ func TestRecheckSettlementWaitsForCarry(t *testing.T) {
 	}
 }
 
-// Even when the initial author and resolver have different families, the
-// recheck judges the last writer of the rebased head.
-func TestRecheckProfileDiffersFromLastRebaseTurn(t *testing.T) {
-	f := setupReview(t)
-	f.approveHead()
-	f.moveReviewHead(controlplane.RebaseRole, "rebased",
-		controlplane.TurnGrant{Role: "resolver", Profile: "alternate/plan/low"},
-		controlplane.TurnGrant{Role: "fixer", Profile: "fixture/write/medium"})
-	f.reviewPass()
-	g := f.grant(rechecker, 3)
-	f.requireProfile(g, "alternate/plan/low", "fallback-model", agent.Price{Input: 4})
+// Both turns report usage, but only the writer of the pushed head affects the recheck.
+func TestRecheckProfileDiffersFromRebaseWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, model string
+		price                float64
+		folded               bool
+	}{
+		{"folded repair", "alternate/plan/low", "fallback-model", 4, true},
+		{"discarded repair", "fixture/plan/high", "plan-model", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupReview(t)
+			f.approveHead()
+			f.moveRebasedReviewHead("rebased", tc.folded,
+				controlplane.TurnGrant{Role: resolver, Profile: "alternate/plan/low"},
+				controlplane.TurnGrant{Role: fixer, Profile: "fixture/write/medium"})
+			f.reviewPass()
+			f.requireProfile(f.grant(rechecker, 3), tc.profile, tc.model, agent.Price{Input: tc.price})
+		})
+	}
 }
 
 // An already observed head needs no additional queued writes. Closed issues

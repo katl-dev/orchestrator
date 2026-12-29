@@ -154,7 +154,7 @@ func (r *Runner) replayRebase(ctx context.Context, lease *apiv1.Lease, a *attemp
 			}
 			resolution := a.rebaseTurns[rebaseTurnKey{role: resolverRole, original: commit}]
 			if resolution != nil && resolution.status == rebaseResolved && resolution.tree == "" {
-				resolution, err = r.captureResolution(ctx, a, resolution)
+				resolution, err = r.captureResolution(ctx, ctx, a, resolution, "")
 				if err != nil {
 					return rebaseStep{}, err
 				}
@@ -411,7 +411,7 @@ func (r *Runner) continueFixer(ctx context.Context, lease *apiv1.Lease, a *attem
 		return prepareOutcome{err: err}
 	}
 	if turn.tree == "" {
-		turn, err = r.captureResolution(fold, a, turn)
+		turn, err = r.captureResolution(ctx, fold, a, turn, originalTree)
 		if err != nil {
 			return prepareOutcome{err: err}
 		}
@@ -427,6 +427,8 @@ func (r *Runner) continueFixer(ctx context.Context, lease *apiv1.Lease, a *attem
 	outcome := r.checkRebase(ctx, lease, "rebase-fixer-check", commit, timeout)
 	if step, ok := outcome.step.(rebaseStep); ok {
 		switch step.result.GetStatus() {
+		case "pushed":
+			step.result.FixerFolded = true
 		case "checks", "environment":
 			return turn.pushWithoutFix()
 		}
@@ -585,9 +587,11 @@ func resolverBrief(ctx context.Context, git []string, onto, tip string, conflict
 	return strings.ToValidUTF8(brief.String(), "�"), nil
 }
 
-func (r *Runner) captureResolution(ctx context.Context, a *attempt, turn *rebaseTurn) (*rebaseTurn, error) {
+// A fixer's capture deadline can expire while the lease is still live. The
+// original tree is already known, so recording the fallback needs no more Git.
+func (r *Runner) captureResolution(ctx, capture context.Context, a *attempt, turn *rebaseTurn, fallbackTree string) (*rebaseTurn, error) {
 	dir := r.layout.rebaseWorktree(a.lease)
-	tree, err := r.resolutionTree(ctx, a, turn, dir)
+	tree, err := r.resolutionTree(capture, a, turn, dir)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -595,10 +599,7 @@ func (r *Runner) captureResolution(ctx context.Context, a *attempt, turn *rebase
 	if err != nil {
 		slog.Warn("could not capture rebase resolution", "attempt", a.lease.GetAttemptId(), "error", err)
 		if turn.role == fixerRole {
-			resolution.tree, err = r.commitTree(ctx, turn.conflicted)
-			if err != nil {
-				return nil, err
-			}
+			resolution.tree = fallbackTree
 		} else {
 			resolution.status = rebaseHandedOver
 		}

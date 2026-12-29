@@ -454,6 +454,9 @@ func decodeGateResult(raw *apiv1.GateResult) *controlplane.GateResult {
 
 func decodeRebaseResult(raw *apiv1.RebaseResult) *controlplane.RebaseResult {
 	result := &controlplane.RebaseResult{Status: raw.GetStatus()}
+	if raw.GetFixerFolded() && result.Status != "pushed" {
+		return nil
+	}
 	commit, log, report := raw.GetCommit(), raw.GetLog(), raw.GetReport()
 	hasConflicts := len(raw.GetConflicts()) != 0 || raw.GetOmitted() != 0
 	switch result.Status {
@@ -462,6 +465,7 @@ func decodeRebaseResult(raw *apiv1.RebaseResult) *controlplane.RebaseResult {
 			return nil
 		}
 		result.Commit = commit
+		result.FixerFolded = raw.GetFixerFolded()
 	case "conflict":
 		if commit == "" || log != "" || report != "" || !hasConflicts || raw.GetOmitted() < 0 {
 			return nil

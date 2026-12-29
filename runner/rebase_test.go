@@ -367,7 +367,8 @@ func TestRebaseFixerFoldsAndChecksCleanAndResolvedRebases(t *testing.T) {
 			f.applyPush(t)
 			record := f.complete(t, id, true)
 			requireFixerUsage(t, record, 1, resolved)
-			if head, moves := f.branch.state(); moves != 1 || head != folded || record.RebaseResult.Commit != folded || begin == folded {
+			if head, moves := f.branch.state(); moves != 1 || head != folded || record.RebaseResult.Commit != folded ||
+				!record.RebaseResult.FixerFolded || begin == folded {
 				t.Fatalf("checked %s then %s, moved to %s %d times, result %+v", begin, folded, head, moves, record.RebaseResult)
 			}
 			format := []string{"log", "-2", "--format=%an <%ae> %ai%n%B"}
@@ -405,6 +406,9 @@ func TestRebaseFixerPushesOriginalOnFailure(t *testing.T) {
 		{"broken shell", brokenFile, "broken", fixedResult, "done", 1, 1},
 		{"sign-in", "repair", signInFixtureValue, fixedResult, "done", 1, 1},
 		{"role unavailable", "", "", fixedResult, "done", 0, 1},
+		{"service launch failure", "repair", "fixed", fixedResult, "done", 0, 1},
+		{"sandbox launch failure", "repair", "fixed", fixedResult, "done", 0, 1},
+		{"capture deadline", "repair", "fixed", fixedResult, "done", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := startRebaseFixture(t, rebasePrepare, fixerCheck,
@@ -416,18 +420,35 @@ func TestRebaseFixerPushesOriginalOnFailure(t *testing.T) {
 				writeSignInFixture(t, r.cfg.Root, signInFixtureValue)
 			}
 			useFixer(f, &rebaseHarness{Harness: adapter, script: func(string) agent.Harness { return adapter }})
-			if tc.starts == 0 {
-				r.loadRole = func(string) (*roles.Template, error) { return nil, fmt.Errorf("role unavailable") }
-			}
 			manager := r.units.(*processUnits)
 			checked := make(chan string, 2)
-			r.units = checkedTreeUnits{units: manager, checked: checked}
+			checkUnits := checkedTreeUnits{units: manager, checked: checked}
+			switch tc.name {
+			case "role unavailable":
+				r.loadRole = func(string) (*roles.Template, error) { return nil, fmt.Errorf("role unavailable") }
+			case "service launch failure":
+				r.cfg.Services = map[string]Service{"tracker": {Uses: func(*roles.Template) bool { return true }}}
+				writeTestFile(t, filepath.Dir(r.layout.servicesDir("attempt")), "blocks the services directory")
+			case "sandbox launch failure":
+				// The check already built its sandbox command. The fixer cannot build its own.
+				checkUnits.beforeCheck = func() error { return os.Remove(r.cfg.Sandbox.CABundle) }
+			}
+			r.units = checkUnits
 			f.want(t)
 			id := f.grant(t, t.Context(), false)
 			waitForAttempts(t, r)
 			first := waitFor(t, checked)
+			var capturing string
+			if tc.name == "capture deadline" {
+				capturing = stallFixerCapture(t, f, id)
+			}
 			for range tc.starts {
 				f.advanceRebaseTurn(t)
+			}
+			if capturing != "" {
+				if _, err := os.Stat(capturing); err != nil {
+					t.Fatalf("fixer did not reach the stalled snapshot: %v", err)
+				}
 			}
 			if manager.startCount(checkPrefix+id) != tc.checks || manager.startCount(unitPrefix+id) != tc.starts {
 				t.Fatalf("got %d checks and %d fixer units, want %d and %d",
@@ -439,7 +460,7 @@ func TestRebaseFixerPushesOriginalOnFailure(t *testing.T) {
 				requireFixerUsage(t, record, tc.starts, false)
 			}
 			if head, moves := f.branch.state(); moves != 1 || head != first ||
-				record.RebaseResult == nil || record.RebaseResult.Status != "pushed" || record.RebaseResult.Commit != first {
+				record.RebaseResult == nil || record.RebaseResult.Status != "pushed" || record.RebaseResult.Commit != first || record.RebaseResult.FixerFolded {
 				t.Fatalf("first check ran on %s, branch moved %d times to %s, result %+v", first, moves, head, record.RebaseResult)
 			}
 			if env, known, err := f.sys.store.CommitEnvironment(t.Context(), first); err != nil || known {
@@ -447,6 +468,37 @@ func TestRebaseFixerPushesOriginalOnFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Delay Git's snapshot of the fixer checkout while keeping the lease live.
+func stallFixerCapture(t *testing.T, f *rebaseFixture, id string) string {
+	t.Helper()
+	r := f.repo.r
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "capturing")
+	if err := os.Symlink(git, filepath.Join(dir, "real-git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SETER_TEST_FIXER_WORKTREE", r.layout.rebaseWorktree(f.repo.lease))
+	t.Setenv("SETER_TEST_CAPTURE_MARKER", marker)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(`#!/bin/sh
+if test "$1" = -C && test "$2" = "$SETER_TEST_FIXER_WORKTREE" && test "$7" = read-tree; then
+	: > "$SETER_TEST_CAPTURE_MARKER"
+	exec sleep 60
+fi
+exec "${0%/*}/real-git" "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r.mu.Lock()
+	r.attempts[id].lease.CommandTimeoutMillis = 1000
+	r.mu.Unlock()
+	return marker
 }
 
 // Judgment must survive a restart with the original report and no push.

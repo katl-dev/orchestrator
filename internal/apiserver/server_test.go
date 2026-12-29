@@ -1299,6 +1299,7 @@ func TestSyncRenewsRebaseWithInvalidResult(t *testing.T) {
 		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "conflict", Commit: "commit", Omitted: -1}},
 		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "environment", Log: "failed", Commit: "commit"}},
 		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "checks", Report: "failed", Log: "log"}},
+		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "checks", Report: "failed", FixerFolded: true}},
 		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: pushed, Gate: &apiv1.GateResult{Status: "error", Error: "gate error"}},
 		{Kind: apitransport.KindRebase, Outcome: "done", Rebase: pushed, EnvironmentError: "default shell failed"},
 		{Kind: apitransport.KindRebase, Outcome: "failed", Rebase: pushed},

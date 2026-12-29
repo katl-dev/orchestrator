@@ -45,6 +45,16 @@ func (r *Runner) attemptHarness(lease *apiv1.Lease) (agent.Profile, agent.Harnes
 func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	lease, p := a.turnLease(), a.prepared
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
+	fixer := p.rebaseTurn != nil && p.rebaseTurn.role == fixerRole
+	failLaunch := func(cause apitransport.TerminalCause) error {
+		if fixer {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return r.finishPrepare(a, p.rebaseTurn.pushWithoutFix())
+		}
+		return r.finishAttemptWithCause(a, measures.OutcomeFailed, cause)
+	}
 
 	files := r.layout.reports(item, id)
 	var turn *deliveryTurn
@@ -68,7 +78,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		w, err := r.callerWorld(ctx, id)
 		if err != nil && !errors.Is(err, errNoCallerWorld) {
 			slog.Warn("find world records", "attempt", id, "err", err)
-			return r.finishAttempt(a, measures.OutcomeFailed)
+			return failLaunch(apitransport.CauseUnavailable)
 		}
 		records = r.worldCallDir(w, item, id)
 		dirs = append(dirs, records)
@@ -81,7 +91,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return r.finishAttempt(a, measures.OutcomeFailed)
+			return failLaunch(apitransport.CauseUnavailable)
 		}
 	}
 	if a.phase == waiting && a.readRepair == nil {
@@ -95,22 +105,29 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 			})
 			if err != nil {
 				slog.Warn("write lease file", "attempt", id, "file", name, "err", err)
-				return r.finishAttempt(a, measures.OutcomeFailed)
+				return failLaunch(apitransport.CauseUnavailable)
 			}
 		}
 	}
 	// Preparing a waiting attempt again replaces stdin with the same launch input.
 	if err := os.WriteFile(files.stdin, p.launch.Stdin, 0o600); err != nil {
-		return r.finishAttempt(a, measures.OutcomeFailed)
+		return failLaunch(apitransport.CauseUnavailable)
 	}
 	signIns, err := r.signInBinds(p.harnessName, p.launch.Needs)
 	if err != nil {
-		return r.finishAttempt(a, measures.OutcomeFailed)
+		return failLaunch(apitransport.CauseUnavailable)
 	}
-	a.signIn.declared = true
-	a.signIn.harness, a.signIn.needs, a.signIn.binds = p.harness, p.launch.Needs, signIns
-	if err := a.signIn.read(); err != nil {
-		return r.finishAttempt(a, measures.OutcomeFailed)
+	signIn := a.signIn
+	signIn.declared = true
+	signIn.harness, signIn.needs, signIn.binds = p.harness, p.launch.Needs, signIns
+	err = signIn.read()
+	// A fixer that could not read its sign-in has not used it. Keep the
+	// previous declaration to screen the rebase produced before this launch.
+	if err == nil || !fixer {
+		a.signIn = signIn
+	}
+	if err != nil {
+		return failLaunch(apitransport.CauseUnavailable)
 	}
 	if records != "" {
 		if err := r.saveWorldRecords(ctx, id, records); err != nil {
@@ -120,7 +137,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	services, err := r.startServices(ctx, lease, p.role)
 	if err != nil {
 		slog.Warn("start attempt services", "attempt", id, "err", err)
-		return r.finishAttempt(a, measures.OutcomeFailed)
+		return failLaunch(apitransport.CauseUnavailable)
 	}
 	box := sandbox.Box{
 		Env: p.env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
@@ -138,14 +155,14 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	if p.role.AllowsRequests() {
 		box.Requests = r.layout.requestsDir(lease)
 		if err := os.MkdirAll(box.Requests, 0o700); err != nil {
-			return r.finishAttempt(a, measures.OutcomeFailed)
+			return failLaunch(apitransport.CauseUnavailable)
 		}
 		box.RequestClient = r.executable
 		box.ExtraEnv = append(slices.Clone(box.ExtraEnv), sandboxlayout.RequestWaitEnv+"="+p.harness.Capabilities().RequestWait().String())
 	}
 	argv, err := box.Argv(p.launch.Argv)
 	if err != nil {
-		return r.finishAttemptWithCause(a, measures.OutcomeFailed, apitransport.CauseExecution)
+		return failLaunch(apitransport.CauseExecution)
 	}
 	if ctx.Err() != nil {
 		return nil

@@ -234,6 +234,8 @@ message RebaseResult {
   int64 omitted = 4;
   string log = 5;
   string report = 6;
+  // True when the pushed head includes the fixer's folded repair.
+  bool fixer_folded = 7;
 }
 
 message RebaseConflict {
