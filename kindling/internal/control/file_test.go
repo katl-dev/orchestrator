@@ -636,10 +636,11 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 	}
 }
 
-// Reject trusting a stale listing or a binding in Filed, and keeping the
-// old pin through a new match or an interrupted create.
+// Reject trusting a stale listing or a binding in Filed, keeping the old pin
+// through a new match or an interrupted create, and letting a comment on a
+// deleted match prevent filing from checking the pin.
 func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
-	for _, mode := range []string{"lost create", "saved standing only", "another match"} {
+	for _, mode := range []string{"lost create", "saved standing only", "another match", "deleted match"} {
 		t.Run(mode, func(t *testing.T) {
 			finding, check := trialReviewFinding()
 			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
@@ -662,6 +663,11 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 				f.seed(func(doc *issueDocument) { delete(doc.ReviewFilings[70], d.Key) })
 			}
 			f.edit(func(st *ghState) {
+				if mode == "deleted match" {
+					delete(st.Others, 50)
+					st.DeletedIssue = 50
+					return
+				}
 				st.setIssueState(50, "closed", reason)
 				now := time.Now()
 				st.update(50, func(i *github.Issue) { i.ClosedAt = &now })
@@ -688,6 +694,13 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 				f.add(github.Issue{Number: number, Title: d.Title, Body: d.Body})
 			}
 			f.must()
+			if mode == "deleted match" {
+				f.reopenStore()
+				f.must()
+				if f.writes(failOn) != 1 {
+					t.Errorf("duplicate comment was retried after its destination disappeared: %v", f.state().Writes)
+				}
+			}
 			if f.writes("POST issues") != wantCreates || f.state().Issue.State != "closed" {
 				t.Fatalf("filing did not complete with %d creates: %v", wantCreates, f.state().Writes)
 			}

@@ -71,6 +71,7 @@ type ghState struct {
 	Blockers           []github.Issue
 	SubIssues          map[int][]github.Issue
 	Others             map[int]otherIssue
+	DeletedIssue       int // if nonzero, its comment collection returns 404
 	Writes             []string
 	IssueStatusID      string
 	StatusSchemaError  bool
@@ -848,6 +849,10 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(append([]github.Issue{}, st.SubIssues[n]...))
 	case len(parts) == 3 && parts[2] == "comments":
 		n, _ := strconv.Atoi(parts[1])
+		if st.DeletedIssue != 0 && n == st.DeletedIssue {
+			http.NotFound(w, r)
+			return
+		}
 		out(append([]github.Comment{}, st.Comments[n]...))
 	case len(parts) == 3 && parts[0] == "issues" && parts[2] == "events":
 		n, _ := strconv.Atoi(parts[1])

@@ -110,10 +110,24 @@ func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays fu
 		}
 	}
 	selectDisplays(&doc, func(d *display) {
-		if waiting[d] || err != nil || (!d.Pending && d.ID != 0) {
+		// A duplicate display on another issue can also be settled without an
+		// address when that issue has been deleted.
+		duplicate := d.Destination != n && strings.HasPrefix(d.Marker, markerPrefix(kindDraft))
+		if waiting[d] || err != nil || (!d.Pending && (d.ID != 0 || duplicate)) {
 			return
 		}
-		if err = s.publish(ctx, d); err == nil {
+		err = s.publish(ctx, d)
+		if duplicate && github.IsNotFound(err) {
+			// Optional publication on a deleted match must not prevent filing
+			// from rechecking the pin. Confirm the issue itself is missing.
+			if _, lookupErr := s.gh.Issue(ctx, d.Destination); github.IsNotFound(lookupErr) {
+				d.Pending = false
+				err = nil
+			} else if lookupErr != nil {
+				err = lookupErr
+			}
+		}
+		if err == nil {
 			err = s.store.save(n, &doc)
 		}
 	})
