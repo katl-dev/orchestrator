@@ -740,14 +740,16 @@ func (f *fixture) recordReviewVerdict(verdict review.Verdict, risky bool) int64 
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	result := harnessResult(f.t, `{"findings":["Recorded review evidence"]}`)
+	result := harnessResult(f.t, `{"summary":"Recorded review evidence","findings":[],"open_decision":null}`)
 	if _, ok, err := f.store.EndAttempt(ctx, a.ID, *result); err != nil || !ok {
 		f.t.Fatalf("review result accepted = %v, error = %v", ok, err)
 	}
 	if ok, err := f.store.SettleApplied(ctx, a.ID); err != nil || !ok {
 		f.t.Fatalf("review settled = %v, error = %v", ok, err)
 	}
-	if err := RecordReview(ctx, f.store, issueNumber, Review{Generation: a.Generation, Head: "head", Verdict: verdict, Risky: risky}); err != nil {
+	if err := RecordReview(ctx, f.store, issueNumber, Review{
+		Generation: a.Generation, Head: "head", Reviewer: a.ID, Verdict: verdict, Risky: risky,
+	}); err != nil {
 		f.t.Fatal(err)
 	}
 	return a.Generation

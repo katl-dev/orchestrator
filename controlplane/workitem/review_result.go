@@ -151,13 +151,17 @@ func verifiedReviewFindings(rv Review, attempts []controlplane.AttemptRecord) ([
 	if err != nil {
 		return nil, err
 	}
+	return verifiedFindings(rv, found, checks), nil
+}
+
+func verifiedFindings(rv Review, found reviewerResult, checks []checkedFinding) []findingResult {
 	var verified []findingResult
 	for i, disposition := range rv.Dispositions {
 		if disposition != "" {
 			verified = append(verified, found.Findings[i].verified(checks[i], disposition))
 		}
 	}
-	return verified, nil
+	return verified
 }
 
 func (f findingResult) verified(check checkedFinding, disposition review.Disposition) findingResult {

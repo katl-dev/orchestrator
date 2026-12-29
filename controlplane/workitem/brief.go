@@ -44,7 +44,9 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 		if grant.BriefPR != 0 && f.PR != nil {
 			grant.Triage.PRBase = f.PR.Base
 		}
-		appendTriageBrief(&brief, f, *grant, requiredSection)
+		if err := appendTriageBrief(&brief, f, *grant, requiredSection); err != nil {
+			return "", false, err
+		}
 		return brief.String(), true, nil
 	}
 	if role == planner || role == implementer || role == debugger {
@@ -58,7 +60,9 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 	}
 	if role == planner && f.activeStop().phase == ToPlan {
 		appendHandovers(&brief, f)
-		appendLatestReview(&brief, f)
+		if err := appendLatestReview(&brief, f); err != nil {
+			return "", false, err
+		}
 	}
 	if role == implementer || role == debugger || isReviewRole(role) {
 		appendPlan(&brief, latestPlan(item.Plans))
@@ -138,7 +142,7 @@ func appendPlan(brief *strings.Builder, plan Plan) {
 	}
 }
 
-func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant, requiredSection string) {
+func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant, requiredSection string) error {
 	stop := f.activeStop()
 	if stop.review.Generation != 0 {
 		fmt.Fprintf(brief, "\n## Review stop\n\n%s\n", stop.reviewWhat)
@@ -149,7 +153,9 @@ func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant
 	appendHandovers(brief, f)
 	plan := latestPlan(f.Plans)
 	appendPlan(brief, plan)
-	appendLatestReview(brief, f)
+	if err := appendLatestReview(brief, f); err != nil {
+		return err
+	}
 	if grant.BriefPR != 0 {
 		fmt.Fprintf(brief, "\n## Open pull request #%d\n\nHead `%s`\n", grant.BriefPR, grant.BriefPRHead)
 	} else {
@@ -166,6 +172,7 @@ func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant
 		fmt.Fprintf(brief, "- Generation %d, role %s, state %s, outcome %s, need %s\n",
 			a.Generation, a.Role, a.State, a.Outcome, a.Need)
 	}
+	return nil
 }
 
 func appendNeed(brief *strings.Builder, need typedNeed) {
@@ -208,18 +215,28 @@ func appendHandovers(brief *strings.Builder, f Facts) {
 	}
 }
 
-func appendLatestReview(brief *strings.Builder, f Facts) {
+func appendLatestReview(brief *strings.Builder, f Facts) error {
 	latest := f.latestReview()
 	if latest.Generation == 0 {
-		return
+		return nil
 	}
 	fmt.Fprintf(brief, "\n## Latest review\n\nVerdict `%s` on head `%s`\n", latest.Verdict, latest.Head)
-	for _, a := range f.Attempts {
-		if a.Generation == latest.Generation && len(a.Result) != 0 {
-			fmt.Fprintf(brief, "\n%s\n", field.CodeBlock(string(a.Result)))
-			break
-		}
+	if latest.Reviewer == "" {
+		return nil
 	}
+	found, checks, err := recordedReviewResults(latest, f.Attempts)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(brief, "\n### Summary\n\n%s\n", reviewProse(found.Summary).Markdown())
+	if found.OpenDecision != "" {
+		fmt.Fprintf(brief, "\n### Open decision\n\n%s\n", reviewProse(found.OpenDecision).Markdown())
+	}
+	if findings := verifiedFindings(latest, found, checks); len(findings) != 0 {
+		brief.WriteString("\n### Verified findings\n")
+		appendReviewFindings(brief, findings)
+	}
+	return nil
 }
 
 // appendSpikeDependants marks links a reviewer sees that were absent from the
