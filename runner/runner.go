@@ -288,6 +288,13 @@ func New(cfg Config) (_ *Runner, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open runner state: %w", err)
 	}
+	// Opening state creates the root on first start. Git records and reports
+	// resolved paths, so the sandbox must mount the mirror at that path too.
+	r.layout.root, err = filepath.EvalSymlinks(r.layout.root)
+	if err != nil {
+		_ = r.db.Close()
+		return nil, fmt.Errorf("resolve runner root: %w", err)
+	}
 	if err := r.loadAttempts(); err != nil {
 		_ = r.db.Close()
 		return nil, fmt.Errorf("load runner attempts: %w", err)
