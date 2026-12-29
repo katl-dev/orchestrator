@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -197,7 +196,7 @@ func (s *Kindling) deliver(ctx context.Context, j *job, o observed, d delivery) 
 	}
 	runDesignFix := func() (bool, string, error) {
 		phase := designFix
-		rec, _, err := s.mechanical(ctx, j, o, config.RoleFixer, "", env, d.work, phase.Brief, false, nil, func() (bool, string, error) {
+		rec, _, err := s.mechanical(ctx, j, o, config.RoleFixer, "", env, d.work, phase.Brief, nil, func() (bool, string, error) {
 			if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
 				return false, report, err
 			}
@@ -221,7 +220,7 @@ func (s *Kindling) deliver(ctx context.Context, j *job, o observed, d delivery) 
 		role:    o.authorRole(),
 		reloads: s.config().Limits.Reloads,
 		reload: func(tools []string) (string, error) {
-			return s.reloadEnvironment(ctx, j, d.work, &env, tools)
+			return reloadEnvironment(ctx, &issueTree{s: s, j: j, path: d.work, env: &env}, tools)
 		},
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
 			run, err := s.runAgent(ctx, j, rec, env, d.work, turn, baseline, d.files)
@@ -462,7 +461,7 @@ type stagedDelivery struct {
 	open     *pullRequestText // nil when the delivery opens no pull request
 }
 
-func (t stagedDelivery) apply(n int, d *issueDocument) {
+func (t stagedDelivery) apply(n int, d *issueDocument) error {
 	a := t.batch[t.final]
 	if a.Role == config.RoleDesigner || len(t.drafts) > 0 {
 		d.addAttemptDrafts(n, a, t.drafts)
@@ -476,10 +475,11 @@ func (t stagedDelivery) apply(n int, d *issueDocument) {
 	if a.Unchanged {
 		t.open.record(&d.Ledger.Attempts[start+t.final])
 		d.showLedger(n)
-		return
+		return nil
 	}
 	d.Push = &pendingPush{Start: start, End: start + len(t.batch), Attempt: start + t.final, Outcome: a.Outcome, Expected: t.expected, Carry: t.carry, Open: t.open}
 	d.Ledger.Attempts[d.Push.Attempt].Outcome = outcomePushing
+	return nil
 }
 
 // record puts the pull request's text on the delivered row, from which a
@@ -681,66 +681,4 @@ func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string,
 	}
 	return fmt.Sprintf("The %s may change only files matching %s. Your change also touches:\n\n- %s\n\nRevert those paths.",
 		role, strings.Join(s.config().Roles[role].Paths, ", "), strings.Join(paths, "\n- ")), nil
-}
-
-// fixChecksJob has the fixer make a design head that fails CI pass again, and
-// pushes the result as the head's replacement. A repeat after a lost push finds
-// the branch moved and fails the lease; the ledger then lacks the fixer's
-// attempt, which only costs the attempt limit one spare.
-func (s *Kindling) fixChecksJob(ctx context.Context, j *job, o observed, act action) error {
-	n, head := o.issue.Number, act.fix.head
-	work, err := s.jobCheckout(ctx, j, head)
-	if err != nil {
-		return err
-	}
-	env, unloadable, err := s.prepareJobWork(ctx, j, work)
-	if err != nil {
-		return err
-	}
-	sj, resuming := j.resumedWork()
-	brief := sj.Brief
-	// A base move can hide the jobs that prompted the fix. Use their original
-	// brief when the checkpoint has one, including for a fresh session.
-	if !resuming || brief == "" {
-		var failures strings.Builder
-		if act.fix.group {
-			failures.WriteString(mergeGroupEvidence + "\n\n")
-		}
-		for _, job := range act.fix.ci {
-			fmt.Fprintf(&failures, "### %s: %s\n\n%s\n\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
-		}
-		s.writeInterruptedJobs(ctx, &failures, act.fix.interrupted, math.MaxInt)
-		if unloadable != "" {
-			failures.WriteString(unloadable + "\n\n")
-		}
-		brief, err = s.checkFixBrief(ctx, o, failures.String())
-		if err != nil {
-			return err
-		}
-	}
-	j.noteBrief(brief)
-
-	rec, drafts, err := s.mechanical(ctx, j, o, config.RoleFixer, head, env, work, brief, false, nil, func() (bool, string, error) {
-		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
-			return false, report, err
-		}
-		return s.checkReloaded(ctx, j, &env, work, nil)
-	})
-	if err == nil && rec.Outcome == outcomeDone {
-		// The fix belongs to the head's commit, whose message the merge takes.
-		var fixed string
-		if fixed, err = s.ws.Amend(ctx, work); err == nil && fixed == head {
-			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
-		} else if err == nil {
-			rec.Head = fixed
-			return s.pushDelivery(ctx, j, head, []Attempt{rec}, 0, drafts, nil, nil)
-		}
-	}
-	if err != nil {
-		if stopping(ctx, err) {
-			return err
-		}
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
-	}
-	return errors.Join(err, s.appendAttempt(ctx, j, n, rec))
 }

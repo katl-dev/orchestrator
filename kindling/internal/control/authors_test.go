@@ -1,0 +1,214 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
+)
+
+// fakeTree is a worktree with no checkout or shell.
+type fakeTree struct {
+	unloadable string // what prepare reports
+	staged     []bool // each shell load
+}
+
+func (*fakeTree) dir() string   { return "" }
+func (*fakeTree) envID() string { return "env" }
+
+func (t *fakeTree) shell(_ context.Context, staged bool) (string, error) {
+	t.staged = append(t.staged, staged)
+	return "", nil
+}
+
+func (t *fakeTree) prepare(context.Context) (string, error) { return t.unloadable, nil }
+
+func (*fakeTree) check(context.Context, []string, bool) (bool, string, error) { return true, "", nil }
+
+func (*fakeTree) provides(string) bool { return false }
+
+// Reject losing the brief of a job suspended before state was keyed, which
+// would hand its agent one rebuilt from whatever CI shows now.
+func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {
+	var old suspendedJob
+	if err := json.Unmarshal([]byte(`{"kind":"fix","work":"w","head":"h","brief":"original","attempts":[]}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	j := &job{issue: 7}
+	j.adopt(&old)
+
+	var brief string
+	if !(jobRun{j: j}).resume(briefState, &brief) || brief != "original" {
+		t.Fatalf("resumed brief = %q, want the suspended record's", brief)
+	}
+}
+
+// Reject reporting success, or staging a push, when the review that restoring
+// a head would carry is no longer recorded.
+func TestRestoreNitsWithoutItsReviewStagesNothing(t *testing.T) {
+	f := newFixture(t)
+	update := &restoredNits{pr: 70, rec: Attempt{Role: roleKindling, From: "edited", Head: "approved", Started: time.Now()}}
+
+	err := f.s.storeUpdate(t.Context(), &job{issue: 7}, update)
+
+	if err == nil || !strings.Contains(err.Error(), "no carried nit review") {
+		t.Fatalf("error = %v, want the missing review", err)
+	}
+	if doc := f.document(); doc.Push != nil || len(doc.Ledger.Attempts) != 0 {
+		t.Fatalf("stored push %+v and ledger %+v, want neither", doc.Push, doc.Ledger.Attempts)
+	}
+}
+
+func nitsUnderTest() (*nitsJob, observed) {
+	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleImplementer: {Profiles: []string{"two/c/low"}}}}
+	get := func() *config.Config { return cfg }
+	j := &nitsJob{
+		cfg: get, base: func() string { return "origin/main" }, git: nitsGit{},
+		mechanic: &mechanic{cfg: get, canResume: func(string) bool { return true }, halt: func() error { return nil }},
+	}
+	o := observed{issue: openIssue(), pr: openPR("approved", true), review: &Review{
+		Findings: []Finding{{Location: Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
+	}}
+	return j, o
+}
+
+type nitsGit struct{}
+
+func (nitsGit) Sync(context.Context) error { return nil }
+func (nitsGit) BranchChanges(context.Context, string, string, []string) ([]string, error) {
+	return []string{"a.go"}, nil
+}
+func (nitsGit) Amend(context.Context, string) (string, error) { return "", nil }
+func (nitsGit) Changes(context.Context, string, string, []string) ([]string, error) {
+	return nil, nil
+}
+
+// Reject dropping the nits of a resumed job because the shell its predecessor
+// was working in no longer loads, which abandons the edit it had started.
+func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
+	for _, resuming := range []bool{false, true} {
+		j, o := nitsUnderTest()
+		c := &fakeContext{
+			resuming: resuming, tree: &fakeTree{unloadable: "broken"},
+			ask: func(*Attempt, jobTurn) (jobReply, error) { return jobReply{}, errSwitching },
+		}
+
+		update, err := j.run(t.Context(), c, o)
+
+		if resuming && (len(c.turns) != 1 || update != nil || !errors.Is(err, errSwitching)) {
+			t.Errorf("resumed: %d turns, update %+v, err %v; want the agent asked again", len(c.turns), update, err)
+		}
+		if _, dropped := update.(droppedNits); !resuming && (len(c.turns) != 0 || !dropped) {
+			t.Errorf("fresh: %d turns, update %+v; want the nits dropped", len(c.turns), update)
+		}
+	}
+}
+
+// Reject recording dropped nits for a kindling that was told to stop, which
+// records the stop as the nits' failure.
+func TestStoppedNitsStoreNothing(t *testing.T) {
+	j, o := nitsUnderTest()
+	ctx, cancel := context.WithCancel(t.Context())
+	c := &fakeContext{ask: func(*Attempt, jobTurn) (jobReply, error) {
+		cancel()
+		return jobReply{}, context.Canceled
+	}}
+
+	update, err := j.run(ctx, c, o)
+
+	if update != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("update %+v, err %v; want only the stop", update, err)
+	}
+}
+
+// Reject running the turns after a replayed shell reload in the shell the new
+// process started with, which lacks the tools the agent was told it has.
+func TestReplayedReloadRestoresTheShell(t *testing.T) {
+	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleResolver: {Profiles: []string{"two/c/low"}}}}
+	m := &mechanic{cfg: func() *config.Config { return cfg }, canResume: func(string) bool { return true }, halt: func() error { return nil }}
+	c := &fakeContext{ask: func(*Attempt, jobTurn) (jobReply, error) {
+		return jobReply{result: json.RawMessage(`{"status":"done"}`), progress: &roundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
+	}}
+	tree := &fakeTree{}
+
+	rec, _, err := m.attempt(t.Context(), fakeSlot{c}, observed{issue: openIssue()}, tree, mechanicalTask{
+		role: config.RoleResolver, check: func() (bool, string, error) { return true, "", nil },
+	})
+
+	if err != nil || rec.Outcome != outcomeDone {
+		t.Fatalf("attempt = %+v, %v", rec, err)
+	}
+	if len(tree.staged) != 1 || !tree.staged[0] {
+		t.Errorf("shell loads = %v, want the tree the next commit would hold", tree.staged)
+	}
+}
+
+type sessionlessHarness struct{ *scriptedReviewer }
+
+func (h sessionlessHarness) Decode(stream io.Reader, emit func(agent.Event) error) error {
+	return h.scriptedReviewer.Decode(stream, func(e agent.Event) error {
+		if e.Kind == agent.EventSession {
+			return nil
+		}
+		return emit(e)
+	})
+}
+
+// Reject losing the session of a resumed turn whose harness does not name it
+// again, which starts the next turn without what the agent knows.
+func TestReplyKeepsTheResumedSession(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	f.s.config().Slots = 1
+	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c"}}
+	f.fakeDelivery(sessionlessHarness{&scriptedReviewer{results: []string{`{"status":"done"}`}}})
+	f.initStore()
+	j := &job{issue: 7, slotted: true}
+	run := jobRun{f.s, j}
+	ctx := t.Context()
+	work, err := run.open(ctx, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var reply jobReply
+	err = run.withSlot(ctx, func(slot jobSlot) (err error) {
+		rec := attemptRow(config.RoleDesigner, withProfile(interruptedProfile), withStarted(time.Now()))
+		reply, err = slot.ask(ctx, work, &rec, jobTurn{text: "go on", session: "s0"})
+		return err
+	})
+
+	if err != nil || reply.session != "s0" {
+		t.Fatalf("reply = %+v, %v; want the resumed session", reply, err)
+	}
+}
+
+// Reject a reload that fails to load replacing the shell the agent has been
+// working in with the base's, which drops the tools it declared earlier.
+func TestBrokenReloadKeepsTheShell(t *testing.T) {
+	f := newFixture(t)
+	f.fakeDelivery(deliveryHarness{})
+	ctx := t.Context()
+	work, err := jobRun{f.s, &job{issue: 7}}.open(ctx, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setting := func() string { return work.(*issueTree).env.Vars["SHELL_SETTING"] }
+	write(t, "updated-shell")(work.dir())
+	if report, err := work.shell(ctx, true); report != "" || err != nil || setting() != "new" {
+		t.Fatalf("load the updated shell: %q %s %v", setting(), report, err)
+	}
+	write(t, "broken-shell")(work.dir())
+
+	report, err := work.shell(ctx, true)
+
+	if report == "" || err != nil || setting() != "new" {
+		t.Errorf("setting = %q after report %q, err %v; want the updated shell kept with a report", setting(), report, err)
+	}
+}

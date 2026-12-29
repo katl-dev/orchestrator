@@ -1,6 +1,8 @@
 package control
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -36,6 +38,7 @@ type job struct {
 	attempts []time.Time
 	snapshot suspendedJob
 	runs     map[time.Time]*storedRun
+	saved    map[string]any
 	resume   *suspendedJob
 	adopted  map[time.Time]bool
 }
@@ -118,10 +121,14 @@ func (j *job) noteWork(work string) {
 	j.snapshot.Work = work
 }
 
-func (j *job) noteBrief(brief string) {
+// save keeps state for a successor. handover reads it.
+func (j *job) save(key string, state any) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.snapshot.Brief = brief
+	if j.saved == nil {
+		j.saved = make(map[string]any)
+	}
+	j.saved[key] = state
 }
 
 // noteDelivery remembers the inputs of an author's rounds. brief is the first
@@ -220,9 +227,21 @@ func (j *job) adoptRun(rec *Attempt) (*storedRun, bool) {
 }
 
 // handover returns what the job leaves for its successor. Call it only after
-// the job function has returned, because noteRebase shares its phase.
-func (j *job) handover() (sj suspendedJob, attempts []time.Time, runs map[time.Time]*storedRun) {
+// the job function has returned, because noteRebase and save share their state.
+func (j *job) handover() (sj suspendedJob, attempts []time.Time, runs map[time.Time]*storedRun, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.snapshot, slices.Clone(j.attempts), maps.Clone(j.runs)
+	sj = j.snapshot
+	sj.State = maps.Clone(sj.State)
+	for key, state := range j.saved {
+		raw, err := json.Marshal(state)
+		if err != nil {
+			return sj, nil, nil, fmt.Errorf("save %q for the next run: %w", key, err)
+		}
+		if sj.State == nil {
+			sj.State = make(map[string]json.RawMessage)
+		}
+		sj.State[key] = raw
+	}
+	return sj, slices.Clone(j.attempts), maps.Clone(j.runs), nil
 }

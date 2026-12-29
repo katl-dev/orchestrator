@@ -814,7 +814,7 @@ func TestNitPushRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.nitJob(ctx, jobOf(o), o); err == nil {
+			if err := f.s.perform(f.s.nits, o)(ctx, jobOf(o)); err == nil {
 				t.Fatal("expected the push to stop before settlement")
 			}
 			doc := f.document()

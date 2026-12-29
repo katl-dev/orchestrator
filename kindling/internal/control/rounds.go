@@ -279,19 +279,16 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 // running any of the commands that prepare or check a delivery. The turn may
 // have left uncommitted edits, so the shell loads the tree the next commit
 // would contain.
-func (s *Kindling) reloadEnvironment(ctx context.Context, j *job, work string, env *sandbox.Env, tools []string) (string, error) {
-	next, report, err := s.loadEnv(ctx, j, work, true)
+func reloadEnvironment(ctx context.Context, w workTree, tools []string) (string, error) {
+	report, err := w.shell(ctx, true)
 	if err != nil {
 		return "", err
-	}
-	if report == "" {
-		*env = next
 	}
 	var b strings.Builder
 	b.WriteString("Development shell reload report:\n")
 	for _, tool := range tools {
 		status := "not on PATH"
-		if report == "" && env.Has(tool) {
+		if report == "" && w.provides(tool) {
 			status = "provided"
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", tool, status)

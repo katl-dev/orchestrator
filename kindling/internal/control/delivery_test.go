@@ -134,7 +134,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "drop nits", seedReview: true,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				return s.dropNits(ctx, j, o, "The edit did not pass checks.")
+				return s.storeUpdate(ctx, j, droppedNits{pr: o.pr.Number, source: *o.review, reason: "The edit did not pass checks."})
 			},
 		},
 	} {

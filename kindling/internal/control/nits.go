@@ -13,25 +13,46 @@ import (
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
-// nitJob makes one cosmetic edit attempt on the green head the approval holds
+// nitsJob makes one cosmetic edit attempt on the green head the approval holds
 // for. The pushed commit and its approval settle together.
-func (s *Kindling) nitJob(ctx context.Context, j *job, o observed) error {
-	n, from := o.issue.Number, o.pr.Head.SHA
+type nitsJob struct {
+	cfg      func() *config.Config
+	base     func() string
+	mechanic *mechanic
+	git      interface {
+		Sync(ctx context.Context) error
+		BranchChanges(ctx context.Context, base, head string, paths []string) ([]string, error)
+		Amend(ctx context.Context, dir string) (string, error)
+		Changes(ctx context.Context, from, to string, paths []string) ([]string, error)
+	}
+}
+
+// drop gives up the nits, recording the attempts made at them. A stopped
+// kindling writes nothing, so that the loop settles the launches.
+func (j *nitsJob) drop(ctx context.Context, o observed, reason string, attempts ...Attempt) (jobUpdate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return droppedNits{pr: o.pr.Number, source: *o.review, reason: reason, attempts: attempts}, nil
+}
+
+func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	from := o.pr.Head.SHA
 	if slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
 		return a.Nit && a.From == from && a.Outcome == outcomeAbandoned
 	}) {
-		return s.dropNits(ctx, j, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
+		return j.drop(ctx, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
 	}
-	sj, resuming := j.resumedWork()
+	resuming := c.resume("nits", nil)
 	if !resuming {
-		if err := s.ws.Sync(ctx); err != nil {
-			return err
+		if err := j.git.Sync(ctx); err != nil {
+			return nil, err
 		}
 	}
-	patterns := s.config().Roles[config.RoleImplementer].Paths
-	allowed, err := s.ws.BranchChanges(ctx, s.defaultRef(), from, gitws.GlobPathspecs(patterns))
+	patterns := j.cfg().Roles[config.RoleImplementer].Paths
+	allowed, err := j.git.BranchChanges(ctx, j.base(), from, gitws.GlobPathspecs(patterns))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var editable []Finding
 	var uneditable []string
@@ -49,22 +70,18 @@ func (s *Kindling) nitJob(ctx context.Context, j *job, o observed) error {
 	uneditable = slices.Compact(uneditable)
 	bound := nitFileBound(patterns)
 	if len(editable) == 0 {
-		return s.dropNits(ctx, j, o, fmt.Sprintf("The nit files %q are outside %s.", uneditable, bound))
+		return j.drop(ctx, o, fmt.Sprintf("The nit files %q are outside %s.", uneditable, bound))
 	}
-	work := sj.Work
-	if !resuming {
-		work, err = s.ws.Checkout(ctx, n, from)
-		if err != nil {
-			return err
-		}
-		j.noteWork(work)
-	}
-	env, report, err := s.prepareJobWork(ctx, j, work)
+	work, err := c.checkout(ctx, from)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	report, err := work.prepare(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if !resuming && report != "" {
-		return s.dropNits(ctx, j, o, "The development shell did not load: "+oneLine(report, 400))
+		return j.drop(ctx, o, "The development shell did not load: "+oneLine(report, 400))
 	}
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "# Nit job\n\n/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.\n\nYou may change only these files:\n", from)
@@ -72,27 +89,34 @@ func (s *Kindling) nitJob(ctx context.Context, j *job, o observed) error {
 		fmt.Fprintf(&brief, "- %q\n", path)
 	}
 	brief.WriteString("\n" + nitList(editable))
-	edit, _, err := s.mechanical(ctx, j, o, config.RoleImplementer, from, env, work, brief.String(), true, nil, func() (bool, string, error) {
-		return s.checkReloaded(ctx, j, &env, work, nil)
-	})
-	if errors.Is(err, errSwitching) {
+
+	var edit Attempt
+	err = c.withSlot(ctx, func(slot jobSlot) error {
+		var err error
+		edit, _, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
+			role: config.RoleImplementer, from: from, brief: brief.String(), nit: true,
+			check: func() (bool, string, error) { return work.check(ctx, nil, true) },
+		})
 		return err
+	})
+	if edit.Started.IsZero() || errors.Is(err, errSwitching) {
+		return nil, err
 	}
 	if err != nil || edit.Outcome != outcomeDone {
-		return s.dropNits(ctx, j, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
+		return j.drop(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}
-	edit.Head, err = s.ws.Amend(ctx, work)
+	edit.Head, err = j.git.Amend(ctx, work.dir())
 	if err != nil {
-		return s.dropNits(ctx, j, o, err.Error(), edit)
+		return j.drop(ctx, o, err.Error(), edit)
 	}
 	if edit.Head == from {
-		return s.dropNits(ctx, j, o, "The implementer left the approved head unchanged.", edit)
+		return j.drop(ctx, o, "The implementer left the approved head unchanged.", edit)
 	}
 	// Bound the delivered tree after amending so the check's fix commands
 	// are subject to the same file limit as the implementer's edits.
-	changed, err := s.ws.Changes(ctx, from, edit.Head, nil)
+	changed, err := j.git.Changes(ctx, from, edit.Head, nil)
 	if err != nil {
-		return s.dropNits(ctx, j, o, "Could not check the paths changed by the nit edit: "+err.Error(), edit)
+		return j.drop(ctx, o, "Could not check the paths changed by the nit edit: "+err.Error(), edit)
 	}
 	var stray []string
 	for _, path := range changed {
@@ -101,7 +125,7 @@ func (s *Kindling) nitJob(ctx context.Context, j *job, o observed) error {
 		}
 	}
 	if len(stray) != 0 {
-		return s.dropNits(ctx, j, o, "The nit edit touched files outside "+bound+": "+strings.Join(stray, ", ")+".", edit)
+		return j.drop(ctx, o, "The nit edit touched files outside "+bound+": "+strings.Join(stray, ", ")+".", edit)
 	}
 	source := *o.review
 	source.Nits = reviewNits{Status: nitMade}
@@ -112,7 +136,7 @@ func (s *Kindling) nitJob(ctx context.Context, j *job, o observed) error {
 		note = "The implementer made the nits in the files it may change, the checks passed, and no further review ran."
 	}
 	carry := &pushReview{PR: o.pr.Number, Source: source, Note: note}
-	return s.pushDelivery(ctx, j, from, []Attempt{edit}, 0, nil, carry, nil)
+	return stagedDelivery{batch: []Attempt{edit}, expected: from, carry: carry}, nil
 }
 
 func nitFileBound(patterns []string) string {
@@ -135,63 +159,85 @@ func nitList(findings []Finding) string {
 	return b.String()
 }
 
-// dropNits settles the original review and its attempts before publishing.
+// droppedNits settles the original review and its attempts together.
 // Publication recovers by the review's existing comment key.
-func (s *Kindling) dropNits(ctx context.Context, j *job, o observed, reason string, attempts ...Attempt) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	n := o.issue.Number
-	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
-		for _, a := range attempts {
-			d.removeRunning(a.Started)
-			if a.Nit {
-				a.Head = ""
-			}
-			d.Ledger.Attempts = append(d.Ledger.Attempts, a)
-		}
-		d.dropNits(o.pr.Number, *o.review, oneLine(reason, 1000))
-		if len(attempts) > 0 {
-			d.showLedger(n)
-		}
-	})
+type droppedNits struct {
+	pr       int
+	source   Review
+	reason   string
+	attempts []Attempt
 }
 
-// restoreNits rolls back only the nit commit. The leased push and its carried
-// review recover together through pendingPush if the result is interrupted.
-func (s *Kindling) restoreNits(ctx context.Context, j *job, o observed) error {
-	n, head := o.issue.Number, o.pr.Head.SHA
+func (r droppedNits) apply(n int, d *issueDocument) error {
+	for _, a := range r.attempts {
+		d.removeRunning(a.Started)
+		if a.Nit {
+			a.Head = ""
+		}
+		d.Ledger.Attempts = append(d.Ledger.Attempts, a)
+	}
+	d.dropNits(r.pr, r.source, oneLine(r.reason, 1000))
+	if len(r.attempts) > 0 {
+		d.showLedger(n)
+	}
+	return nil
+}
+
+// restoreNitsJob rolls back only the nit commit, asking no agent. The leased
+// push and its carried review recover together through pendingPush if the
+// result is interrupted.
+type restoreNitsJob struct {
+	git interface {
+		Sync(ctx context.Context) error
+	}
+}
+
+func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o observed) (jobUpdate, error) {
+	head := o.pr.Head.SHA
 	nit := o.ledger.nitDelivery(head)
-	if err := s.ws.Sync(ctx); err != nil {
-		return err
+	// The push is made from the mirror, which must hold the approved head.
+	if err := j.git.Sync(ctx); err != nil {
+		return nil, err
 	}
-	doc, err := s.store.load(n)
-	if err != nil {
-		return err
+	var jobs []string
+	for _, job := range o.ciFailed {
+		jobs = append(jobs, job.Name)
 	}
-	records := doc.PullRequests[o.pr.Number]
+	reason := "Required CI failed on the nit edit."
+	if len(jobs) > 0 {
+		reason = "Required CI failed on the nit edit in " + strings.Join(jobs, ", ") + "."
+	}
+	return restoredNits{
+		pr: o.pr.Number, planStarted: nit.PlanStarted, reason: reason,
+		rec: Attempt{Role: roleKindling, From: head, Head: nit.From, Outcome: outcomeRestored, Started: time.Now()},
+	}, nil
+}
+
+// restoredNits stages the approved head for the push that replaces the nit
+// edit, carrying the review that approved it.
+type restoredNits struct {
+	pr          int
+	planStarted time.Time
+	reason      string
+	rec         Attempt
+}
+
+func (r restoredNits) apply(n int, d *issueDocument) error {
+	head := r.rec.From
+	records := d.PullRequests[r.pr]
 	for _, record := range slices.Backward(records.Reviews) {
 		source := record.Value
-		if source.Head != head || !source.PlanStarted.Equal(nit.PlanStarted) || source.Nits.Status != nitMade {
+		if source.Head != head || !source.PlanStarted.Equal(r.planStarted) || source.Nits.Status != nitMade {
 			continue
 		}
 		start := source
-		start.Head = nit.From
+		start.Head = r.rec.Head
 		if original := records.findReview(start); original != nil {
 			source.Family, source.Author = original.Value.Family, original.Value.Author
 		}
-		var jobs []string
-		for _, job := range o.ciFailed {
-			jobs = append(jobs, job.Name)
-		}
-		reason := "Required CI failed on the nit edit."
-		if len(jobs) > 0 {
-			reason = "Required CI failed on the nit edit in " + strings.Join(jobs, ", ") + "."
-		}
-		source.Nits = reviewNits{Status: nitDropped, Reason: reason}
-		rec := Attempt{Role: roleKindling, From: head, Head: nit.From, Outcome: outcomeRestored, Started: time.Now()}
-		carry := &pushReview{PR: o.pr.Number, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
-		return s.pushDelivery(ctx, j, head, []Attempt{rec}, 0, nil, carry, nil)
+		source.Nits = reviewNits{Status: nitDropped, Reason: r.reason}
+		carry := &pushReview{PR: r.pr, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
+		return stagedDelivery{batch: []Attempt{r.rec}, expected: head, carry: carry}.apply(n, d)
 	}
 	return fmt.Errorf("no carried nit review recorded for %s", shortSHA(head))
 }
