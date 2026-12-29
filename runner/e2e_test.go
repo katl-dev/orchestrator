@@ -62,16 +62,40 @@ func resultScript(t *testing.T, result string) []byte {
 		[]byte(`{"Kind":"result","Result":`+result+`}`), 1)
 }
 
+var (
+	harnessBuildMu        sync.Mutex
+	harnessExecutablePath string
+)
+
 func buildHarnessExecutable(t *testing.T) string {
 	t.Helper()
 	// Deliberate duplication: TestFakeHarness in agent/fake/fake_test.go and
 	// buildFakeHarness in agent/standalone/attempt_test.go also build the fake executable.
+	// Only this package shares the build across its tests.
 	// Share a test helper when the build needs common setup beyond one go build.
-	bin := filepath.Join(t.TempDir(), "fake-harness")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../agent/fake/cmd/fake-harness")
+	harnessBuildMu.Lock()
+	defer harnessBuildMu.Unlock()
+	if harnessExecutablePath != "" {
+		return harnessExecutablePath
+	}
+	dir, err := os.MkdirTemp("", "seter-test-harness-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if harnessExecutablePath == "" {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	bin := filepath.Join(dir, "fake-harness")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", bin, "../agent/fake/cmd/fake-harness")
+	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build fake harness: %v\n%s", err, output)
 	}
+	harnessExecutablePath = bin
 	return bin
 }
 
@@ -202,7 +226,7 @@ func startLeaseSystem(t *testing.T, extraTarget ...string) *leaseTestSystem {
 	t.Helper()
 	sys := &leaseTestSystem{start: time.Now()}
 	path := filepath.Join(t.TempDir(), "store.db")
-	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
+	if err := os.WriteFile(path, leaseStoreTemplate(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	store, err := controlplane.Open(t.Context(), path, "o/r")

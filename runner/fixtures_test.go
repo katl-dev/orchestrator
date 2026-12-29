@@ -18,9 +18,54 @@ import (
 	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if harnessExecutablePath != "" {
+		_ = os.RemoveAll(filepath.Dir(harnessExecutablePath))
+	}
+	for _, repo := range repoTemplates {
+		_ = os.RemoveAll(filepath.Dir(repo.source))
+	}
+	os.Exit(code)
+}
+
+var (
+	leaseTemplateMu sync.Mutex
+	leaseTemplate   []byte
+)
+
+func leaseStoreTemplate(t *testing.T) []byte {
+	t.Helper()
+	leaseTemplateMu.Lock()
+	defer leaseTemplateMu.Unlock()
+	if leaseTemplate != nil {
+		return leaseTemplate
+	}
+	path := filepath.Join(t.TempDir(), "template.db")
+	// Init closes the database. Copying only the main file requires that
+	// there be no outstanding WAL content.
+	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
+		t.Fatal(err)
+	}
+	wal, err := os.Stat(path + "-wal")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err == nil && wal.Size() != 0 {
+		t.Fatal("lease store template has a non-empty WAL after Init")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaseTemplate = data
+	return leaseTemplate
+}
 
 // repoFixture is a target repository on disk: a bare remote the runner mirrors
 // and a working copy the test commits from.
@@ -31,11 +76,53 @@ type repoFixture struct {
 
 const fixtureFlake = "{ outputs = _: { }; }\n"
 
+var (
+	repoTemplatesMu sync.Mutex
+	repoTemplates   = map[bool]repoFixture{}
+)
+
 // newRepo makes a repository whose main holds a flake, its lock and a
 // .gitignore. A broken main holds a file that the fake Nix cannot realise.
 func newRepo(t *testing.T, brokenMain bool) repoFixture {
 	t.Helper()
 	parent := t.TempDir()
+	prepareFixtureCleanup(t)
+	template := repoTemplate(t, brokenMain)
+	// Fixture pushes pass the remote explicitly, so neither repository
+	// stores a path that would point back to the template after copying.
+	if err := os.CopyFS(parent, os.DirFS(filepath.Dir(template.source))); err != nil {
+		t.Fatal(err)
+	}
+	return repoFixture{
+		remote: filepath.Join(parent, filepath.Base(template.remote)),
+		source: filepath.Join(parent, filepath.Base(template.source)),
+		main:   template.main,
+	}
+}
+
+func repoTemplate(t *testing.T, brokenMain bool) repoFixture {
+	t.Helper()
+	repoTemplatesMu.Lock()
+	defer repoTemplatesMu.Unlock()
+	if f, ok := repoTemplates[brokenMain]; ok {
+		return f
+	}
+	parent, err := os.MkdirTemp("", "seter-test-repo-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, ok := repoTemplates[brokenMain]; !ok {
+			_ = os.RemoveAll(parent)
+		}
+	}()
+	f := buildRepoTemplate(t, parent, brokenMain)
+	repoTemplates[brokenMain] = f
+	return f
+}
+
+func buildRepoTemplate(t *testing.T, parent string, brokenMain bool) repoFixture {
+	t.Helper()
 	f := repoFixture{remote: filepath.Join(parent, "remote.git"), source: filepath.Join(parent, "source")}
 	fixtureGit(t, parent, "init", "--bare", "--initial-branch=main", "--object-format=sha256", f.remote)
 	fixtureGit(t, parent, "init", "--initial-branch=main", "--object-format=sha256", f.source)
@@ -100,6 +187,48 @@ func testRepo(t *testing.T) repoFixture {
 		delete(repos, t)
 	})
 	return f
+}
+
+// Writing through a copy must affect neither an existing fixture nor the
+// template used to create a later fixture.
+func TestFixtureCopiesAreIsolated(t *testing.T) {
+	first := newRepo(t, false)
+	second := newRepo(t, false)
+	original := first.main
+	first.commit(t, "main", map[string]string{"flake.nix": fixtureFlake + "# edited\n"})
+	third := newRepo(t, false)
+	for _, repo := range []repoFixture{second, third} {
+		for _, dir := range []string{repo.remote, repo.source} {
+			if head := strings.TrimSpace(fixtureGit(t, dir, "rev-parse", "refs/heads/main")); head != original {
+				t.Errorf("%s main = %s, want %s", dir, head, original)
+			}
+		}
+		// Git updates refs by replacing files. An in-place write to a
+		// tracked file also exposes copies made with hardlinks.
+		path := filepath.Join(repo.source, "flake.nix")
+		if data, err := os.ReadFile(path); err != nil || string(data) != fixtureFlake {
+			t.Errorf("read %s = %q, %v, want %q", path, data, err, fixtureFlake)
+		}
+	}
+
+	firstSystem := startLeaseSystem(t)
+	secondSystem := startLeaseSystem(t)
+	ctx := t.Context()
+	key := controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}
+	change := controlplane.Change{Phase: "ready", Cause: "fixture"}
+	if changed, err := firstSystem.store.Write(ctx, key, change); err != nil || !changed {
+		t.Fatalf("write to first store = %t, %v, want a new resource", changed, err)
+	}
+	// Close the writer so its WAL is checkpointed before checking the copies.
+	if err := firstSystem.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	thirdSystem := startLeaseSystem(t)
+	for _, sys := range []*leaseTestSystem{secondSystem, thirdSystem} {
+		if got, err := sys.store.Get(ctx, key); err != nil || got.Revision != 0 {
+			t.Errorf("resource in %s = %+v, %v, want absent", sys.path, got, err)
+		}
+	}
 }
 
 // fakeNix stands in for the nix command. It records each call, realises a shell
