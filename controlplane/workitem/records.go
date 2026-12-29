@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 type Plan struct {
@@ -113,11 +114,12 @@ type itemRecord struct {
 	ClosedObserved  bool             `json:"closed_observed,omitempty"`
 	// ClosedMergedPR is the merged PR observed at issue closure, or zero
 	// when none was observed. Nil means the observation has not been recorded.
-	ClosedMergedPR *int                          `json:"closed_merged_pr,omitempty"`
-	PublishedText  *queue.Text                   `json:"published_text,omitempty"`
-	Checks         *headChecks                   `json:"checks,omitempty"`
-	Opens          map[string]github.KeyedCreate `json:"opens,omitempty"`
-	TextEdit       *textEdit                     `json:"text_edit,omitempty"`
+	ClosedMergedPR   *int                          `json:"closed_merged_pr,omitempty"`
+	ClosedMergedHead string                        `json:"closed_merged_head,omitempty"`
+	PublishedText    *queue.Text                   `json:"published_text,omitempty"`
+	Checks           *headChecks                   `json:"checks,omitempty"`
+	Opens            map[string]github.KeyedCreate `json:"opens,omitempty"`
+	TextEdit         *textEdit                     `json:"text_edit,omitempty"`
 	// PreviousEvidence holds publication state by PR/head key, excluding Checks' current key.
 	// Entries keep the rendered body while publication or stray retirement is outstanding.
 	PreviousEvidence map[string]previousEvidence `json:"previous_evidence,omitempty"`
@@ -168,15 +170,21 @@ func (item *itemRecord) selectJourney(generation int64, head string, spec *roles
 	}
 }
 
-// An unknown closing PR needs live observation before ruling out a merged journey.
-func (item itemRecord) journeyOutstandingAtClose() bool {
-	if item.ClosedMergedPR != nil && *item.ClosedMergedPR == 0 {
+func (item itemRecord) journeyOutstandingAtClose(cfg target.Journeys) bool {
+	if !item.JourneyRequired || item.ClosedMergedPR != nil && *item.ClosedMergedPR == 0 {
 		return false
 	}
-	return item.JourneyRequired && item.Journey == nil ||
-		slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool {
-			return run.needsJudge() && (item.ClosedMergedPR == nil || *item.ClosedMergedPR == run.PR)
-		})
+	// Older closed records need a live observation to learn the PR and head.
+	if item.ClosedMergedPR == nil || item.ClosedMergedHead == "" || item.Journey == nil {
+		return true
+	}
+	pr, head := *item.ClosedMergedPR, item.ClosedMergedHead
+	if slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool {
+		return run.PR == pr && run.Head == head && run.needsJudge()
+	}) {
+		return true
+	}
+	return len(cfg.Up) != 0 && item.journeyCanProgress(pr, head, true)
 }
 
 func (item itemRecord) needsJourneySpec(pr *PRFact) bool {

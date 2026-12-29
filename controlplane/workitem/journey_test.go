@@ -45,7 +45,9 @@ func setupJourney(t *testing.T, spec string, marked bool, config ...string) *rev
 	if marked {
 		f.repo.prs[0].Labels = []string{"workflow"}
 	}
-	f.selectJourneySpec(spec, 1)
+	if spec != "" {
+		f.selectJourneySpec(spec, 1)
+	}
 	return f
 }
 
@@ -61,7 +63,7 @@ func (f *reviewFixture) selectJourneySpec(spec string, gen int64) {
 	if err := json.Unmarshal([]byte(spec), &parsed); err != nil {
 		f.t.Fatal(err)
 	}
-	item, row, err := f.journeyItem(f.t.Context(), f.key)
+	item, row, err := loadJourneyItem(f.t.Context(), f.store, f.key)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -103,6 +105,336 @@ func (f *reviewFixture) noJourneyGrant() {
 	if grants := f.syncJourney(); len(grants) != 0 {
 		f.t.Fatalf("unexpected grants: %+v", grants)
 	}
+}
+
+func (f *reviewFixture) mergeJourneyPR() github.PR {
+	pr := &f.repo.prs[len(f.repo.prs)-1]
+	pr.State, pr.Merged, pr.HeadRef = "MERGED", true, Branch(issueNumber)
+	return *pr
+}
+
+func (f *reviewFixture) requireMergedJourneyPass(pr github.PR, want bool) {
+	f.t.Helper()
+	got, err := MergedJourneyPassed(f.t.Context(), f.store, pr)
+	if got != want || err != nil {
+		f.t.Fatalf("merged PR #%d at %q passed = %v, %v, want %v", pr.Number, pr.HeadOID, got, err, want)
+	}
+}
+
+func (f *reviewFixture) requireNoFurtherJourneyReads() {
+	f.t.Helper()
+	prReads, freshReads := f.repo.prReads, f.repo.freshReads
+	for range 2 {
+		f.pass()
+		f.noJourneyGrant()
+	}
+	if f.repo.prReads != prReads || f.repo.freshReads != freshReads {
+		f.t.Fatalf("closed item made %d PR reads and %d fresh issue reads", f.repo.prReads-prReads, f.repo.freshReads-freshReads)
+	}
+}
+
+// Reject limiting dispatch to live phases, delaying closure, or starting a
+// second run when dispatch or settlement is replayed after a restart.
+func TestJourneyCatchUpAfterMerge(t *testing.T) {
+	for _, state := range []string{"OPEN", "CLOSED"} {
+		t.Run(state, func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, true, journeyConfig)
+			f.repo.state = state
+			pr := f.mergeJourneyPR()
+			f.pass()
+			if state == "OPEN" {
+				f.noJourneyGrant()
+				f.requireAttempts(0)
+				if f.repo.closes != 1 || f.repo.state != "CLOSED" {
+					t.Fatalf("issue = %s after %d closes, want closed before dispatch", f.repo.state, f.repo.closes)
+				}
+				f.pass()
+			} else if f.repo.closes != 0 {
+				t.Fatalf("already closed issue was closed again %d times", f.repo.closes)
+			}
+			intent := f.requireJourneyRuns(journeyPending)[0]
+			f.requireMergedJourneyPass(pr, false)
+			f.restartJourneyController()
+			f.pass()
+			g := f.journeyGrant(intent.Generation)
+			a := f.requireState(g, measures.StateOpen)
+			if a.BriefPR != 42 || g.StartHead != pr.HeadOID || a.BriefPRHead != pr.HeadOID ||
+				g.JourneySetup == nil || *g.JourneySetup != (target.UpSetup{Nodes: 1, Config: "One node"}) ||
+				!strings.Contains(g.Brief, "Use the parser") || !strings.Contains(g.Brief, "Parse input") {
+				t.Fatalf("catch-up journey = %+v, attempt = %+v", g, a.Grant)
+			}
+			f.restartJourneyController()
+			f.pass()
+			f.noJourneyGrant()
+			body := journeyReportBody(journeyPass, "", "null")
+			f.endJourney(g, body)
+			f.pass()
+			f.requireJourneyRuns(journeyPassed)
+			f.restartJourneyController()
+			if grants := f.syncJourney(controlplane.AttemptReport{
+				ID: g.ID, Generation: g.Generation, Result: harnessResult(t, body),
+			}); len(grants) != 0 {
+				t.Fatalf("repeated report got grants: %+v", grants)
+			}
+			f.requireNoFurtherJourneyReads()
+			f.requireMergedJourneyPass(pr, true)
+			f.requireAttempts(1)
+		})
+	}
+}
+
+// Reject losing observation when a Planner supplies the spec after closure.
+func TestJourneyCatchUpAfterLateMarkAndSpec(t *testing.T) {
+	f := setupJourney(t, "", false, journeyConfig)
+	f.repo.state = "CLOSED"
+	pr := f.mergeJourneyPR()
+	f.pass()
+	f.noJourneyGrant()
+	f.repo.prs[0].Labels = []string{"workflow"}
+	f.pass()
+	plannerGrant := f.grant(planner, 1)
+	if plannerGrant.StartHead != pr.HeadOID {
+		t.Fatalf("late Planner request head = %q, want %q", plannerGrant.StartHead, pr.HeadOID)
+	}
+	reportJourney(f.fixture, plannerGrant)
+	f.pass()
+	f.requireJourney(1, deliveredJourney)
+	f.pass()
+	g := f.journeyGrant(2)
+	if g.StartHead != pr.HeadOID || g.JourneySetup == nil || *g.JourneySetup != (target.UpSetup{Nodes: 2, Config: "Two nodes"}) ||
+		!strings.Contains(g.Brief, "Both nodes recover") {
+		t.Fatalf("catch-up with late spec = %+v", g)
+	}
+}
+
+// Reject losing an in-flight result or counting a pass on the wrong head.
+func TestJourneyCatchUpUsesFinalHead(t *testing.T) {
+	for _, timing := range []string{"in progress", "passed on final head", "passed on earlier head"} {
+		t.Run(timing, func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, true, journeyConfig)
+			g := f.startJourney()
+			pass := journeyReportBody(journeyPass, "", "null")
+			if timing != "in progress" {
+				f.endJourney(g, pass)
+				f.pass()
+				f.requireJourneyRuns(journeyPassed)
+			}
+			if timing == "passed on earlier head" {
+				f.repo.prs[0].HeadOID = "final"
+			}
+			if timing == "passed on final head" {
+				f.selectJourneySpec(deliveredJourney, 2)
+			}
+			f.repo.state = "CLOSED"
+			pr := f.mergeJourneyPR()
+			f.pass()
+			switch timing {
+			case "in progress":
+				f.noJourneyGrant()
+				f.endJourney(g, pass)
+				f.pass()
+			case "passed on earlier head":
+				f.requireMergedJourneyPass(pr, false)
+				retry := f.journeyGrant(2)
+				if retry.StartHead != "final" {
+					t.Fatalf("catch-up head = %q, want final", retry.StartHead)
+				}
+				f.requireAttempts(2)
+				return
+			}
+			f.requireMergedJourneyPass(pr, true)
+			f.requireNoFurtherJourneyReads()
+			f.requireJourneyRuns(journeyPassed)
+			f.requireAttempts(1)
+		})
+	}
+}
+
+// Reject keeping a closed item live for a failed run on a head that never merged.
+func TestJourneyCatchUpIgnoresOldHeadAwaitingJudge(t *testing.T) {
+	f := setupJourney(t, plannedJourney, true, journeyConfig)
+	first := f.startJourney()
+	f.endFailedJourney(first)
+	f.repo.prs[0].HeadOID = "final"
+	f.repo.state = "CLOSED"
+	pr := f.mergeJourneyPR()
+	f.pass()
+	f.endJourney(f.journeyGrant(2), journeyReportBody(journeyPass, "", "null"))
+	f.pass()
+	runs := f.requireJourneyRuns(journeyFailed, journeyPassed)
+	if !runs[0].needsJudge() {
+		t.Fatal("the previous head's failure was settled by a judge")
+	}
+	f.requireMergedJourneyPass(pr, true)
+	f.requireNoFurtherJourneyReads()
+}
+
+// Reject dispatch without a merged, marked PR and setup command, or while held.
+func TestJourneyCatchUpEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, config         string
+		marked, merged, held bool
+	}{
+		{"unmarked", journeyConfig, false, true, false},
+		{"unmerged", journeyConfig, true, false, false},
+		{"no setup", "", true, true, false},
+		{"held", journeyConfig, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, tc.marked, tc.config)
+			f.repo.state = "CLOSED"
+			if tc.merged {
+				f.mergeJourneyPR()
+			} else {
+				f.repo.prs[0].State = "CLOSED"
+			}
+			if tc.held {
+				f.repo.liveLabels = map[string]github.Attribution{"kindling/action-needed": {}}
+			}
+			f.pass()
+			f.noJourneyGrant()
+			f.requireJourneyRuns()
+			if tc.held {
+				f.repo.liveLabels = nil
+				f.pass()
+				f.journeyGrant(1)
+			} else {
+				f.requireNoFurtherJourneyReads()
+				f.requireAttempts(0)
+			}
+		})
+	}
+}
+
+// Reject keeping terminal runs live or giving up while a fault issue is due.
+func TestJourneyCatchUpObservation(t *testing.T) {
+	for _, state := range []string{"blocking real", "flake", "errors", "refused fault filing", "pending fault filing"} {
+		t.Run(state, func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, true, journeyConfig)
+			f.repo.state = "CLOSED"
+			pr := f.mergeJourneyPR()
+			f.pass()
+			g := f.journeyGrant(1)
+			recorder := &journeyBatchRecorder{state: filing.Filed}
+			f.filer = recorder
+			switch state {
+			case "errors":
+				invalid := journeyReportBody(strings.Replace(journeyPass, `"1"`, `"2"`, 1), "", "null")
+				for gen := int64(1); gen <= 3; gen++ {
+					f.endJourney(g, invalid)
+					f.pass()
+					f.pass()
+					if gen < 3 {
+						g = f.journeyGrant(gen + 1)
+					}
+				}
+				f.requireJourneyRuns(journeyError, journeyError, journeyError)
+			case "blocking real":
+				f.judgeJourney(g, journeyFail, journeyBlocking+","+journeyNonblocking, blockingJourneyVerdict)
+				f.selectJourneySpec(deliveredJourney, 3)
+			case "flake":
+				verdict := `{"judgements":[{"surprise":"1","answer":"flake","reason":"The failure did not reproduce.","calls":["1"]}],"cause":null}`
+				f.judgeJourney(g, journeyFail, journeyBlocking, verdict)
+			default:
+				recorder.state = filing.Refused
+				if state == "pending fault filing" {
+					recorder.state, recorder.after = filing.Filing, time.Second
+				}
+				f.judgeJourney(g, journeyFail, journeyBlocking+","+journeyNonblocking, faultJourneyVerdict)
+			}
+			f.pass()
+			f.requireMergedJourneyPass(pr, false)
+			if state == "pending fault filing" {
+				prReads, freshReads := f.repo.prReads, f.repo.freshReads
+				f.pass()
+				f.noJourneyGrant()
+				if f.repo.prReads <= prReads || f.repo.freshReads <= freshReads {
+					t.Fatal("stopped reading GitHub while the environment fault filing was pending")
+				}
+				recorder.state, recorder.after = filing.Filed, 0
+				f.pass()
+				f.journeyGrant(3)
+				return
+			}
+			if state == "refused fault filing" && f.requireJourneyRuns(journeyFailed)[0].Filing != string(filing.Refused) {
+				t.Fatal("fault filing refusal was not recorded")
+			}
+			f.requireNoFurtherJourneyReads()
+		})
+	}
+}
+
+// Reject abandoning closed records that predate the merged head checkpoint.
+func TestJourneyCatchUpRecoversUnrecordedMergedHead(t *testing.T) {
+	for _, passed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("passed %t", passed), func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, true, journeyConfig)
+			f.repo.state = "CLOSED"
+			pr := f.mergeJourneyPR()
+			f.pass()
+			if passed {
+				g := f.journeyGrant(1)
+				f.endJourney(g, journeyReportBody(journeyPass, "", "null"))
+				f.pass()
+			}
+			item, row, err := loadJourneyItem(t.Context(), f.store, f.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item.ClosedMergedHead = ""
+			if err := f.saveItemProgress(t.Context(), f.key, &row, item); err != nil {
+				t.Fatal(err)
+			}
+			prReads, freshReads := f.repo.prReads, f.repo.freshReads
+			f.restartJourneyController()
+			f.pass()
+			if f.storedItem().ClosedMergedHead != pr.HeadOID ||
+				f.repo.prReads != prReads+1 || f.repo.freshReads != freshReads+1 {
+				t.Fatal("a live pass did not restore the merged head")
+			}
+			if passed {
+				f.requireNoFurtherJourneyReads()
+			} else {
+				f.journeyGrant(1)
+			}
+		})
+	}
+}
+
+// Reject attributing a pass to another PR or using only the latest merge on an issue.
+func TestMergedJourneyPassedUsesSuppliedPullRequest(t *testing.T) {
+	f := setupJourney(t, plannedJourney, true, journeyConfig)
+	f.repo.state = "CLOSED"
+	first := f.mergeJourneyPR()
+	f.pass()
+	f.endJourney(f.journeyGrant(1), journeyReportBody(journeyPass, "", "null"))
+	f.pass()
+
+	unmerged := first
+	unmerged.State, unmerged.Merged = "CLOSED", false
+	f.requireMergedJourneyPass(unmerged, false)
+	unknown := first
+	unknown.HeadRef = Branch(issueNumber + 1)
+	f.requireMergedJourneyPass(unknown, false)
+	fork := first
+	fork.IsCrossRepository = true
+	f.requireMergedJourneyPass(fork, false)
+
+	second := first
+	second.Number++
+	f.repo.prs = append(f.repo.prs, second)
+	f.requireMergedJourneyPass(second, false)
+	// A reopened issue can merge another PR on the same branch.
+	f.repo.state, f.repo.prs[1].State, f.repo.prs[1].Merged = "OPEN", "OPEN", false
+	f.pass()
+	second = f.mergeJourneyPR()
+	f.pass()
+	f.pass()
+	if item := f.storedItem(); item.ClosedMergedPR == nil || *item.ClosedMergedPR != second.Number {
+		t.Fatalf("latest closed merge was not PR #%d", second.Number)
+	}
+	f.requireMergedJourneyPass(first, true)
+	f.requireMergedJourneyPass(second, false)
 }
 
 // Reject dispatch without the mark or setup command, the wrong profile or
@@ -553,7 +885,7 @@ func TestJourneyRunRestarts(t *testing.T) {
 			if point == "record" {
 				invalid := strings.Replace(journeyPass, `"1"`, `"2"`, 1)
 				f.endJourney(g, journeyReportBody(invalid, "", "null"))
-				item, row, err := f.journeyItem(t.Context(), f.key)
+				item, row, err := loadJourneyItem(t.Context(), f.store, f.key)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1145,7 +1477,7 @@ func TestJourneyJudgeRestarts(t *testing.T) {
 			}
 			f.endReview(judge, mixedJourneyVerdict)
 			if point == "record" {
-				item, row, err := f.journeyItem(t.Context(), f.key)
+				item, row, err := loadJourneyItem(t.Context(), f.store, f.key)
 				if err != nil {
 					t.Fatal(err)
 				}

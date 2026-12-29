@@ -333,7 +333,7 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	}
 	f.Attempts = attempts
 
-	if item.ClosedObserved && !liveIssue && pendingTriage(item.TriageDecisions, true) == nil && !item.journeyOutstandingAtClose() {
+	if item.ClosedObserved && !liveIssue && pendingTriage(item.TriageDecisions, true) == nil && !item.journeyOutstandingAtClose(cfg.Journeys) {
 		// After confirming closure, rely on the repository resync or an issue
 		// webhook to surface a reopen. A cold cache or an evicted closed issue
 		// needs no individual lookup. Attempts still need settlement.
@@ -725,13 +725,13 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	closedObserved := f.IssueClosed && (f.PR == nil || f.PR.Closed || f.PR.Merged)
 	newlyClosed := closedObserved && !item.ClosedObserved
 	if !closedObserved {
-		item.ClosedMergedPR = nil
+		item.ClosedMergedPR, item.ClosedMergedHead = nil, ""
 	} else if newlyClosed || f.PR != nil || item.ClosedMergedPR == nil && (item.JourneyRequired || len(cfg.Labels.UserFacing) != 0) {
-		number := 0
+		number, head := 0, ""
 		if f.PR != nil && f.PR.Merged {
-			number = f.PR.Number
+			number, head = f.PR.Number, f.PR.Head
 		}
-		item.ClosedMergedPR = &number
+		item.ClosedMergedPR, item.ClosedMergedHead = &number, head
 	}
 	item.NextRole = role
 	item.ClosedObserved = closedObserved
@@ -786,7 +786,8 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	}
 	checkPhase := rule == fixRule+1 || rule == fixRule+2
 	runGates := !attemptBusy && checkPhase && checks != nil && len(checks.runnerGates) != 0
-	runJourney := !attemptBusy && role == "" && (phase == Queued || checkPhase && f.verdict() == review.Approve)
+	runJourney := !attemptBusy && role == "" &&
+		(phase == Queued || checkPhase && f.verdict() == review.Approve || merged && f.IssueClosed && !f.Hold && !f.Unanswered)
 	requestJourney := !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
 		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged)
 	if (role != "" || runGates || requestJourney) && f.PR != nil && !f.PR.Closed && !f.PR.Merged {

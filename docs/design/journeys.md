@@ -146,7 +146,7 @@ The runner keeps the evidence record whole: each call's number, position and kin
 
 The WorkItem controller adds a journey step when it observes a [user-facing label](issues.md#labels) on the issue or its pull request. An empty or absent `labels.user_facing` list matches nothing. A spec alone requests nothing. The controller records the requirement once for the change, so losing a label or closing the issue on merge cannot cancel a journey. A [backport](releases.md#after-the-cut) inherits the mark and can reuse the spec, but needs its own pass even when the patch is identical.
 
-Journeys run per pull request once its review approves and its runner gates are done, or catch up after merge on the branch that took the change. A WorkItem runs one attempt at a time, so a journey waits for review to finish. The merge queue can proceed while the journey is outstanding. The [next candidate](releases.md#evidence) waits for a recorded pass for each such change it contains. Release qualification runs its own set on the candidate.
+Journeys run per pull request once its review approves and its runner gates are done, or catch up after merge on the pull request's final head. A WorkItem runs one attempt at a time, so a journey waits for review to finish. The merge queue can proceed while the journey is outstanding. The [next candidate](releases.md#evidence) waits for a recorded pass for each such change it contains. Release qualification runs its own set on the candidate.
 
 **Cost.** A journey takes one `vm` slot per VM and an `agent` slot, and keeps the `vm` slots while a failed world waits for its judge. Boot time, not tokens, dominates, so per-commit image caching on each runner matters most.
 
