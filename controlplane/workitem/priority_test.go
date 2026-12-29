@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -112,4 +113,64 @@ func TestWorkItemSkipsPriorityLabelWrites(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Reject writing a mismatch before all hold sources have been observed.
+func TestWorkItemDefersPriorityLabelsDuringHold(t *testing.T) {
+	for _, source := range []string{"issue label", "pull request label", "recorded hold", "recorded hold on closed issue"} {
+		t.Run(source, func(t *testing.T) {
+			f := setup(t)
+			configurePriorityDisplay(f, fixtureTarget)
+			f.openCIHead()
+			pr := &f.repo.prs[0]
+			pr.Labels = []string{"priority/p0"}
+			var releaseHold func()
+			switch source {
+			case "issue label":
+				f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+			case "pull request label":
+				pr.Labels = append(pr.Labels, issues.ActionNeededLabel)
+			case "recorded hold", "recorded hold on closed issue":
+				releaseHold = f.recordSpendHold()
+				if source == "recorded hold on closed issue" {
+					f.repo.state = "CLOSED"
+				}
+			}
+			before := slices.Clone(pr.Labels)
+			f.pass()
+			if len(f.repo.writes) != 0 || !slices.Equal(pr.Labels, before) {
+				t.Fatalf("while held, writes = %v, labels = %v, want %v", f.repo.writes, pr.Labels, before)
+			}
+			switch source {
+			case "issue label":
+				delete(f.repo.liveLabels, issues.ActionNeededLabel)
+			case "pull request label":
+				pr.Labels = []string{"priority/p0"}
+			case "recorded hold", "recorded hold on closed issue":
+				releaseHold()
+			}
+			f.pass()
+			f.pass()
+			if !slices.Equal(pr.Labels, []string{"priority/p1"}) ||
+				!slices.Equal(f.repo.writes, []string{"label:priority/p1", "unlabel:priority/p0"}) {
+				t.Fatalf("after release, writes = %v, labels = %v", f.repo.writes, pr.Labels)
+			}
+		})
+	}
+}
+
+func (f *fixture) recordSpendHold() (release func()) {
+	f.t.Helper()
+	key := controlplane.Key{Kind: controlplane.Decision, ID: "hold/7/spend/cap"}
+	write := func(phase string, revision int64) {
+		f.t.Helper()
+		if _, err := f.store.Write(f.t.Context(), key, controlplane.Change{
+			ExpectedRevision: revision, Phase: phase, Cause: phase,
+			Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`),
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	write("held", 0)
+	return func() { write("released", 1) }
 }

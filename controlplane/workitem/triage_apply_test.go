@@ -171,7 +171,7 @@ func (f triageFixture) apply() error {
 	// keyed write's HTTP response in controller memory.
 	r := newReconciler(f.store, f.newLeases(), f.budget, f.gh, f.gh, fakeMaterial(true), f.decisions)
 	r.now = func() time.Time { return f.now }
-	_, err := r.step(ctx, f.key)
+	_, _, err := r.step(ctx, f.key)
 	f.now = f.now.Add(time.Minute)
 	return err
 }
