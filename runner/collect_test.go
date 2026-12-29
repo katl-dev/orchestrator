@@ -456,6 +456,84 @@ func TestWashupRepairsResultFiles(t *testing.T) {
 	}
 }
 
+// Reject dropping the lease's candidates or capacity, failing at the first
+// refusal, starting a fresh session, or accepting a still-invalid repair.
+func TestReleasePlannerRepairsInvalidResult(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	const (
+		first = `{"number":12,"reason":"Restore CI."}`
+		next  = `{"number":13,"reason":"Verify the release."}`
+		extra = `{"number":14,"reason":"Update the checks."}`
+		draft = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"**Done when:** CI resumes after a retry.","workflow":null,"blocks":[13],"mode":"direct","reason":"The affected check is known."}`
+	)
+	plan := func(issues, drafts string) string {
+		return `{"status":"plan","issues":[` + issues + `],"drafts":[` + drafts + `],"summary":"Restore reliable CI.","need":null}`
+	}
+	valid := plan(first+","+next, "")
+	nonCandidate := strings.Replace(valid, `"number":13`, `"number":15`, 1)
+	repeat := plan(first+","+first, "")
+	stopped := strings.Replace(washupStopped, `"drafts":null`, `"issues":null,"drafts":null,"summary":null`, 1)
+	for _, tc := range []struct {
+		name, original, problem, repair string
+		outcome                         measures.Outcome
+		need                            string
+	}{
+		{name: "plan with drafts", original: plan(first+","+next, draft), outcome: measures.OutcomeDone},
+		{name: "plan without drafts", original: valid, outcome: measures.OutcomeDone},
+		{name: "stopped", original: stopped, outcome: measures.OutcomeStopped, need: "environment"},
+		{name: "non-candidate", original: nonCandidate, problem: "issues[1].number: must name a release candidate", repair: valid, outcome: measures.OutcomeDone},
+		{name: "repeat", original: repeat, problem: "issues[1].number: must not repeat", repair: valid, outcome: measures.OutcomeDone},
+		{name: "over capacity", original: plan(first+","+next+","+extra, ""), problem: "issues: expected at most 2 planned issues", repair: valid, outcome: measures.OutcomeDone},
+		{name: "second invalid result", original: nonCandidate, problem: "issues[1].number: must name a release candidate", repair: repeat, outcome: measures.OutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			firstScript := withFileRepairSession(resultScript(t, tc.original))
+			harness := &readFileHarness{Harness: fake.New(bin, firstScript)}
+			if tc.repair != "" {
+				secondScript := withFileRepairSession(resultScript(t, tc.repair))
+				harness.Harness = harness.WithResume("repair", secondScript)
+			}
+			r := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
+			harness.runner = r
+			sys.wantRoleWithContext(t, washupWork, "release-planner", &controlplane.ResultContext{
+				ReleaseCandidates: []int{12, 13, 14}, ReleaseCapacity: 2, RequiredSection: "Done when",
+			})
+			syncOnce(t, r)
+			waitForAttempts(t, r)
+			report := onlyReport(t, r)
+			id := report.GetAttemptId()
+			turns, wantBody := 1, tc.original
+			if tc.repair != "" {
+				if report.GetResult() != nil || len(harness.specs) != 2 {
+					t.Fatalf("invalid first turn ended the attempt or prepared %d turns, want two", len(harness.specs))
+				}
+				repair := harness.specs[1]
+				if repair.Resume == nil || *repair.Resume != "repair" || !strings.Contains(repair.Brief, tc.problem) {
+					t.Fatalf("repair brief = %q, resume = %v, want %q and a resumed turn", repair.Brief, repair.Resume, tc.problem)
+				}
+				uploadOnce(t, r)
+				sys.check(t, id, measures.StateOpen)
+				waitForAttempts(t, r)
+				turns, wantBody = 2, tc.repair
+			}
+			if starts := r.units.(*processUnits).startCount(unitPrefix + id); len(harness.specs) != turns || starts != turns {
+				t.Fatalf("prepared %d turns and started %d, want %d of each", len(harness.specs), starts, turns)
+			}
+			if spec := harness.specs[0]; spec.Access != agent.ReadOnly || !spec.Web {
+				t.Fatalf("release planner launch access = %q, web = %t, want read-only access and web", spec.Access, spec.Web)
+			}
+			uploadOnce(t, r)
+			syncOnce(t, r)
+			result := sys.check(t, id, measures.StateEnded)
+			if result.Outcome != tc.outcome || result.Need != tc.need || string(result.Result) != wantBody {
+				t.Fatalf("stored outcome = %s, need = %q, body = %s, want %s, %q, %s",
+					result.Outcome, result.Need, result.Result, tc.outcome, tc.need, wantBody)
+			}
+		})
+	}
+}
+
 // Reject accepting invalid finding locations, failing at the first refusal,
 // or giving more than one repair turn to a result that stays invalid.
 func TestReviewerRepairsInvalidResult(t *testing.T) {

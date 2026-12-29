@@ -126,6 +126,9 @@ profiles = ["claude/haiku/low", "codex/luna/low"]
 [roles.groomer]
 profiles = ["claude/sonnet/low", "codex/sol/low"]
 
+[roles.release-planner]
+profiles = ["claude/opus/medium", "codex/sol/medium"]
+
 [roles.release-notes-check]
 profiles = ["claude/sonnet/medium", "codex/sol/medium"]
 

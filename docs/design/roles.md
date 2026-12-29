@@ -21,7 +21,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Journey judge | After a failed journey, a required check that failed on a head other than a [nit edit](delivery.md#nits), a removal from the merge queue for failed checks ([control-plane.md](control-plane.md#the-merge-controller)), or a failed build, qualification, cut, credential check or Release run, a release workflow's refusal included ([releases.md](releases.md#judging-a-failed-run)) | Real failure, flake or environment; for a refusal, also spent ([releases.md](releases.md#judging-a-failed-run); [template](../../roles/journey-judge.md)) |
 | Log reader | Any worker or controller with a large log | The ten lines that matter ([template](../../roles/log-reader.md)) |
 | Groomer | Scope, on a schedule | Issue updates; the priority of issues the App filed, never to the top priority and never one the maintainer set ([issues.md](issues.md#priority)) |
-| Release planner | Release, when a release is opened, and on the maintainer's comment on its issue before the cut | The release's issues in order, at most three drafts of issues they need, and a summary ([releases.md](releases.md#planning)) |
+| Release planner | Release, when a release is opened, and on the maintainer's comment on its issue before the cut | The release's issues in order, at most three drafts of issues they need, and a summary ([releases.md](releases.md#planning); [template](../../roles/release-planner.md)) |
 | Release-notes check | Release, before each publishing step | At most ten corrections, each Prose with an optional Location ([releases.md](releases.md#the-release-notes-check)) |
 | Decision | Any controller | One answer from a fixed set, with a reason ([template](../../roles/decision.md)) |
 

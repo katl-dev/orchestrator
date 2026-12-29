@@ -95,7 +95,10 @@ type ResultContext struct {
 	SpikeDependants  []int
 	SpikeFiledByLoop bool
 	RequiredSection  string
-	Architecture     *roles.ArchitectureContext
+	// ReleaseCandidates and ReleaseCapacity check the plan against what its grant showed.
+	ReleaseCandidates []int
+	ReleaseCapacity   int
+	Architecture      *roles.ArchitectureContext
 }
 
 // SyncReport holds the runner's available capacity and outstanding attempts.
@@ -312,6 +315,7 @@ func (l *Leases) Want(job Job) error {
 		}
 		resultContext.FollowUpKeys = slices.Clone(resultContext.FollowUpKeys)
 		resultContext.SpikeDependants = slices.Clone(resultContext.SpikeDependants)
+		resultContext.ReleaseCandidates = slices.Clone(resultContext.ReleaseCandidates)
 		job.ResultContext = &resultContext
 	}
 

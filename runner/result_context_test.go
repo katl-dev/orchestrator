@@ -248,6 +248,8 @@ func TestRunnerRejectsMalformedLeaseResultContext(t *testing.T) {
 		}}},
 		{"empty follow-up key", "follow_up_keys[1]", &apiv1.ResultContext{FollowUpKeys: []string{"fix-parser", ""}}},
 		{"zero spike dependant", "spike_dependants[1]", &apiv1.ResultContext{SpikeDependants: []int64{12, 0}}},
+		{"zero release candidate", "release_candidates[1]", &apiv1.ResultContext{ReleaseCandidates: []int64{14, 0}}},
+		{"negative release capacity", "release_capacity", &apiv1.ResultContext{ReleaseCapacity: -1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log bytes.Buffer
@@ -279,6 +281,16 @@ func TestDecodeResultContextKeepsSpikeFacts(t *testing.T) {
 		SpikeDependants: []int64{12, 20}, SpikeFiledByLoop: true, RequiredSection: "Done when",
 	})
 	if err != nil || !slices.Equal(got.SpikeDependants, []int{12, 20}) || !got.SpikeFiledByLoop || got.RequiredSection != "Done when" {
+		t.Fatalf("decoded context = %+v, error %v", got, err)
+	}
+}
+
+// Dropping or reordering the candidate numbers alters the grant facts.
+func TestDecodeResultContextKeepsReleaseFacts(t *testing.T) {
+	got, err := decodeResultContext(&apiv1.ResultContext{
+		ReleaseCandidates: []int64{18, 14}, ReleaseCapacity: 3,
+	})
+	if err != nil || !slices.Equal(got.ReleaseCandidates, []int{18, 14}) || got.ReleaseCapacity != 3 {
 		t.Fatalf("decoded context = %+v, error %v", got, err)
 	}
 }
