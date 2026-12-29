@@ -14,6 +14,25 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
 
+// IsolateGit gives this process and the Git commands it starts a fixed identity
+// and no user or system configuration, as on CI. A package whose tests use a
+// Repo calls it from TestMain.
+func IsolateGit() error {
+	for key, value := range map[string]string{
+		"GIT_CONFIG_GLOBAL":   "/dev/null",
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME":     "t",
+		"GIT_AUTHOR_EMAIL":    "t@t",
+		"GIT_COMMITTER_NAME":  "t",
+		"GIT_COMMITTER_EMAIL": "t@t",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Repo is a local stand-in for GitHub: an origin repository, and a kindling
 // workspace whose mirror was cloned from it.
 type Repo struct {
