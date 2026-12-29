@@ -672,6 +672,125 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	}
 }
 
+// Reject showing only the direct blocker, all its ancestors, or the chain in
+// reverse. Both review roles need the evidence, even when a missing graph,
+// closed blocker or cycle makes a chain unavailable.
+func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
+	const section = "## Open blocker chains"
+	for _, tt := range []struct {
+		name        string
+		blockedBy   []int
+		issues      []github.Issue
+		edges       map[int][]int
+		foreign     map[int][]github.Issue
+		withoutPoll bool
+		present     []string
+		absent      []string
+	}{
+		{
+			name: "longest chain in work order", blockedBy: []int{20, 19, 20},
+			issues: []github.Issue{
+				{Number: 19, Title: "Direct prerequisite"},
+				{Number: 20, Title: "Publish leases"},
+				{Number: 21, Title: "Track leases"},
+				{Number: 22, Title: "Write lease docs"},
+				{Number: 23, Title: "Store leases"},
+			},
+			edges:   map[int][]int{20: {21, 22}, 21: {23}},
+			present: []string{"### Blocker #20\n\n1. #23 Store leases\n2. #21 Track leases\n3. #20 Publish leases\n\n### Blocker #19\n\n1. #19 Direct prerequisite\n"},
+			absent:  []string{"Write lease docs", "Direct prerequisite\n\n### Blocker #20"},
+		},
+		{
+			name: "closed blocker", blockedBy: []int{20},
+			issues: []github.Issue{
+				{Number: 20, Title: "Closed prerequisite", State: "closed"},
+				{Number: 21, Title: "Former prerequisite"},
+			},
+			edges:   map[int][]int{20: {21}},
+			present: []string{"### Blocker #20", "no chain is shown"},
+			absent:  []string{"Closed prerequisite", "Former prerequisite", "\n1. #"},
+		},
+		{
+			name: "missing graph", blockedBy: []int{20}, withoutPoll: true,
+			present: []string{"No complete issue graph has been published", "review continues without chains"},
+			absent:  []string{"### Blocker", "\n1. #"},
+		},
+		{
+			name: "cycle", blockedBy: []int{20, 21},
+			issues: []github.Issue{{Number: 20, Title: "Index leases"}, {Number: 21, Title: "List leases"}},
+			edges:  map[int][]int{20: {21}, 21: {20}},
+			present: []string{
+				"### Blocker #20\n\nA dependency cycle prevents a chain",
+				"### Blocker #21\n\nA dependency cycle prevents a chain",
+				"#20 waits for #21; #21 waits for #20",
+			},
+			absent: []string{"\n1. #", "Index leases", "List leases"},
+		},
+		{
+			name: "unadmitted title", blockedBy: []int{20},
+			issues: []github.Issue{
+				{Number: 20, Title: "Publish leases"},
+				{Number: 21, Title: "Withheld title", User: github.User{Login: "outsider"}},
+				{Number: 23, Title: "Store leases"},
+			},
+			edges:   map[int][]int{20: {21}, 21: {23}},
+			present: []string{"1. #23 Store leases\n2. #21 (its text is not passed on)\n3. #20 Publish leases\n"},
+			absent:  []string{"Withheld title"},
+		},
+		{
+			name: "external blocker shares a number", blockedBy: []int{20},
+			issues: []github.Issue{{Number: 20, Title: "Local prerequisite"}},
+			foreign: map[int][]github.Issue{20: {{
+				Number: 20, ID: 9999, Title: "External prerequisite", State: "open",
+				RepositoryURL: "https://api.github.com/repos/other/repo", User: github.User{Login: "me"},
+			}}},
+			present: []string{"1. other/repo#20 External prerequisite\n2. #20 Local prerequisite\n"},
+		},
+		{name: "no links", absent: []string{section}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFiling(t)
+			ctx := context.Background()
+			for _, issue := range tt.issues {
+				f.add(issue)
+			}
+			if !tt.withoutPoll {
+				f.edit(func(st *ghState) {
+					st.ListGraph = true
+					st.Edges = tt.edges
+					st.ForeignBlockers = tt.foreign
+				})
+				f.s.resync(ctx)
+			}
+
+			task := named(leaseDraft(), "renew-leases", "Renew leases")
+			task.BlockedBy = tt.blockedBy
+			o := observed{
+				author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false),
+				drafts: &attemptDrafts{Drafts: []draft{task}},
+			}
+			present := append([]string{`"key": "renew-leases"`}, tt.present...)
+			if len(tt.blockedBy) > 0 {
+				present = append(present, section)
+			}
+			t.Run("reviewer", func(t *testing.T) {
+				brief, err := f.s.reviewBrief(ctx, o, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				briefHas(t, brief, present, tt.absent)
+			})
+			t.Run("checker", func(t *testing.T) {
+				brief, err := f.s.checkerBrief(ctx, o, nil, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				briefHas(t, brief, present, tt.absent)
+			})
+		})
+	}
+}
+
 // Wrong implementations: linking the task to the new design issue, which
 // releases it when the design merges and before the work is built, and filing
 // the new design issue under the outer epic instead of

@@ -387,7 +387,8 @@ attempts are limited by `limits.attempts`, escalated and resumed like the
 implementer's, and the ledger records them as `designer` (older ledgers that
 recorded them as `implementer` still count). The design reviewer checks the
 design against the issue and the repository's guidance and checks that the
-drafts cover the work and any undecided points. Kindling needs that approval
+drafts cover the work and any undecided points and that each dependency link
+covers only the work the waiting issue needs. Kindling needs that approval
 before it can merge a green design. If you label a task as a design while its
 pull request carries the implementer's work, the head still goes through risk
 judgement, architectural review and code review as applicable. It keeps those
