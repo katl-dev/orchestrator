@@ -20,12 +20,9 @@ type TestComparison struct {
 	Paths     []string
 }
 
-type TestCheckRun struct {
-	ID         int64
-	Name       string
-	Conclusion string
-	AppSlug    string
-}
+// TestCheckRun is the check run the fixture serves. Its AppSlug is written to
+// the JSON app object by checkRuns, which the client reads.
+type TestCheckRun = github.MergeCheckRun
 
 func (g *Server) patchMilestone(w http.ResponseWriter, r *http.Request, number string) {
 	n, _ := strconv.Atoi(number)
@@ -74,15 +71,21 @@ func (g *Server) commits(w http.ResponseWriter, r *http.Request) {
 	g.reply(w, []map[string]any{{"sha": commit, "parents": listed}})
 }
 
+// compare serves a range's files from Patches when the test gave their patch
+// text, and otherwise from the paths of Comparisons.
 func (g *Server) compare(w http.ResponseWriter, key string) {
 	comparison, ok := g.Comparisons[key]
-	if !ok {
+	patch, patched := g.Patches[key]
+	if !ok && !patched {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	files := make([]github.ComparedFile, 0, len(comparison.Paths))
-	for _, path := range comparison.Paths {
-		files = append(files, github.ComparedFile{Filename: path})
+	files := patch
+	if !patched {
+		files = make([]github.ComparedFile, 0, len(comparison.Paths))
+		for _, path := range comparison.Paths {
+			files = append(files, github.ComparedFile{Filename: path})
+		}
 	}
 	g.reply(w, map[string]any{
 		"behind_by": 0, "merge_base_commit": map[string]string{"sha": comparison.MergeBase}, "files": files,

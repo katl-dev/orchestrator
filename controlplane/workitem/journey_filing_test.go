@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
+	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
@@ -134,7 +135,7 @@ func (f *reviewFixture) judgeJourney(g controlplane.LeaseGrant, outcomes, surpri
 	f.endJourney(g, journeyReportBody(outcomes, surprises, journeyFailedState))
 	f.pass()
 	f.pass()
-	judge := f.grant(journeyJudge, g.Generation+1)
+	judge := f.grant(journeyjudge.Role, g.Generation+1)
 	f.endReview(judge, verdict)
 	f.pass()
 	f.requireState(judge, measures.StateSettled)

@@ -3,7 +3,7 @@ package release
 import (
 	"maps"
 	"net/url"
-	"slices"
+	"reflect"
 	"testing"
 	"time"
 
@@ -277,7 +277,7 @@ func TestReleaseRecordsRunAndJobsEvenWhenHeld(t *testing.T) {
 	}
 	f.pass(key)
 	got := f.release(Held).Dispatches[0]
-	if !got.Completed || got.Conclusion != "failure" || got.RunHead != failed.HeadSHA || !slices.Equal(got.Jobs, jobs) {
+	if !got.Completed || got.Conclusion != "failure" || got.RunHead != failed.HeadSHA || !reflect.DeepEqual(got.Jobs, jobs) {
 		t.Fatalf("completed outcome = %+v, want failure at %q with jobs %v", got, failed.HeadSHA, jobs)
 	}
 	f.pass(key)

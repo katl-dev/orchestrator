@@ -1,6 +1,7 @@
 package release
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ const (
 	dispatchFailed dispatchOutcome = "failed"
 )
 
+var errRetryHeadChanged = errors.New("release branch head changed before retry")
+
 // Dispatch records the intended workflow and its outcome. Append a dispatch
 // with a zero Create to let the controller start it on its next pass.
 type Dispatch struct {
@@ -41,11 +44,22 @@ type Dispatch struct {
 	Head       string               `json:"head"`
 	Create     github.KeyedCreate   `json:"create"`
 	RunHead    string               `json:"run_head,omitempty"`
+	RunURL     string               `json:"run_url,omitempty"`
 	Completed  bool                 `json:"completed,omitempty"`
 	Conclusion string               `json:"conclusion,omitempty"`
 	Jobs       []github.WorkflowJob `json:"jobs,omitempty"`
 	Outcome    dispatchOutcome      `json:"outcome,omitempty"`
 	FoundHead  string               `json:"found_head,omitempty"`
+	Retry      bool                 `json:"retry,omitempty"`
+	Judgement  *RunJudgement        `json:"judgement,omitempty"`
+}
+
+func (d Dispatch) head() string {
+	return cmp.Or(d.RunHead, d.Head)
+}
+
+func (d Dispatch) publish() bool {
+	return d.Step == CandidateStep || d.Step == FinalStep
 }
 
 // appendDispatch serializes unresolved intents on a workflow and ref so
@@ -143,6 +157,16 @@ func (r reconciler) stepDispatch(ctx context.Context, rec *storedRelease, i int)
 	progress, err := dispatch.Create.Step(ctx, now, kind, key, github.Scope{
 		Repeat:        dispatch.Create.RepeatedAt.IsZero(),
 		KeepObserving: true,
+		Prepare: func(ctx context.Context) error {
+			if !dispatch.Retry {
+				return nil
+			}
+			head, err := r.client.BranchHead(ctx, dispatch.Ref)
+			if err == nil && head != dispatch.Head {
+				return errRetryHeadChanged
+			}
+			return err
+		},
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			runs, err := r.client.AppWorkflowRuns(ctx, dispatch.Workflow, dispatch.Ref, dispatch.Create.LookupSince())
 			if err != nil {
@@ -165,6 +189,11 @@ func (r reconciler) stepDispatch(ctx context.Context, rec *storedRelease, i int)
 			return r.saveDispatch(ctx, rec, i, dispatch, "")
 		},
 	})
+	if errors.Is(err, errRetryHeadChanged) {
+		dispatch.Completed = true
+		dispatch.Judgement = &RunJudgement{Followed: followedSuperseded}
+		return 0, r.saveDispatch(ctx, rec, i, dispatch, "queued retry superseded by a changed branch head")
+	}
 	if err != nil {
 		return progress.After, fmt.Errorf("dispatch %s on %s: %w", dispatch.Workflow, dispatch.Ref, err)
 	}
@@ -190,6 +219,7 @@ func (r reconciler) readRun(ctx context.Context, rec *storedRelease, i int) erro
 		return fmt.Errorf("read jobs for workflow run %d: %w", id, err)
 	}
 	dispatch.RunHead = run.HeadSHA
+	dispatch.RunURL = run.URL
 	dispatch.Completed = true
 	dispatch.Conclusion = run.Conclusion
 	dispatch.Jobs = jobs

@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
@@ -90,7 +91,7 @@ func (run journeyRun) matches(attempt controlplane.AttemptRecord) bool {
 }
 
 func judgesJourney(attempt controlplane.AttemptRecord) bool {
-	return attempt.Role == journeyJudge && attempt.BriefPR != 0
+	return attempt.Role == journeyjudge.Role && attempt.BriefPR != 0
 }
 
 func (run journeyRun) matchesJudge(attempt controlplane.AttemptRecord) bool {
@@ -412,7 +413,7 @@ func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.K
 	if err != nil || !admitted {
 		return err
 	}
-	profile, ok := r.budget.Choose(journeyJudge, 0, nil, "")
+	profile, ok := r.budget.Choose(journeyjudge.Role, 0, nil, "")
 	if !ok {
 		return nil
 	}
@@ -437,7 +438,7 @@ func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.K
 	}
 	return r.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: key.ID, Role: journeyJudge, Charged: []int{item.Issue},
+			WorkItem: key.ID, Role: journeyjudge.Role, Charged: []int{item.Issue},
 			StartHead: run.Head, BriefPR: run.PR, BriefPRHead: run.Head,
 			Profile: profile.String(), Rates: r.budget.Rates(profile),
 		},
@@ -593,7 +594,7 @@ func journeyFile(calls []apitransport.WorldCall, cited int) ([]byte, bool) {
 				entry, _ = json.Marshal(struct {
 					Number  uint64 `json:"number"`
 					Summary string `json:"truncated_details"`
-				}{call.Number, evidencePrefix(journeyCallLine(call), (min(room, 4*summaryReserve)-64)/6)})
+				}{call.Number, journeyjudge.EvidencePrefix(journeyCallLine(call), (min(room, 4*summaryReserve)-64)/6)})
 			}
 		} else if err != nil || len(entry) > remaining {
 			limited = true
@@ -632,14 +633,11 @@ func journeyCallLabel(call apitransport.WorldCall) string {
 }
 
 func (run *journeyRun) recordJudgement(report journeyReport, attempt controlplane.AttemptRecord) {
-	result, valid := decodeJudgement(attempt)
-	valid = valid && len(result.Judgements) == len(report.Surprises)
-	for i, judgement := range result.Judgements {
-		valid = valid && judgement.Surprise == strconv.Itoa(i+1)
-	}
+	result, valid := journeyjudge.Decode(attempt, roles.Context{})
+	valid = valid && result.Covers(len(report.Surprises))
 	for i, surprise := range report.Surprises {
 		j := journeyJudgement{
-			Surprise: i + 1, Answer: "real", Reason: invalidJudgeVerdict,
+			Surprise: i + 1, Answer: "real", Reason: journeyjudge.InvalidVerdict,
 			Blocking: surprise.Severity == "blocking",
 		}
 		if valid {

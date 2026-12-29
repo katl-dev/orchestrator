@@ -358,6 +358,11 @@ func (l *Leases) WithdrawReview(workItem string) {
 	l.withdraw(Key{Kind: Review, ID: workItem})
 }
 
+// WithdrawRelease removes the Release controller's demand for a lease.
+func (l *Leases) WithdrawRelease(workItem string) {
+	l.withdraw(Key{Kind: Release, ID: workItem})
+}
+
 func (l *Leases) withdraw(key Key) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -60,7 +60,8 @@ type Batch struct {
 	Investigation string
 	Drafts        []Draft
 
-	spreadReview string // Separate checkpoint and report refusals without a hold.
+	spreadReview   string // Separate checkpoint and report refusals without a hold.
+	releaseBlocker string // Each blocker has its own intake and hold.
 }
 
 func (b Batch) id() string {
@@ -70,6 +71,9 @@ func (b Batch) id() string {
 	}
 	if b.Investigation != "" {
 		return source + "-" + b.Investigation
+	}
+	if b.releaseBlocker != "" {
+		return source + releaseBlockerScope + b.releaseBlocker
 	}
 	return source
 }
@@ -258,6 +262,9 @@ func (p *pass) settle(ctx context.Context) error {
 }
 
 func (p *pass) markerKey(key string) string {
+	if source, scope, ok := strings.Cut(p.key.ID, releaseBlockerScope); ok && scope == key {
+		return originMarkerKey(source, key)
+	}
 	return originMarkerKey(p.key.ID, key)
 }
 

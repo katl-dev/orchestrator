@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/field"
@@ -898,7 +899,7 @@ func (r reconciler) settleRoleAttempt(ctx context.Context, key controlplane.Key,
 		_, err := r.store.SettleApplied(ctx, attempt.ID)
 		return 0, err
 	}
-	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
+	if attempt.Role == logread.Role || attempt.Role == journeyjudge.Role {
 		return 0, r.settleRemovalAttempt(ctx, key, issue, f.PR, attempt)
 	}
 	var after time.Duration
@@ -1137,7 +1138,7 @@ func nextRole(phase Phase, f Facts) string {
 	failures := 0
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
-		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyJudge || a.Role == journeyRunner || isReviewRole(a.Role) {
+		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyjudge.Role || a.Role == journeyRunner || isReviewRole(a.Role) {
 			continue
 		}
 		if !failed(a) {
@@ -1246,7 +1247,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief)-apitransport.LeaseFilesSize(job.Files))
 		if removal := latestRealRemoval(merge, f.PR.Number, f.PR.Head); removal != nil {
 			if limit > 100 {
-				reason := evidencePrefix(removal.VerdictReason, limit/4)
+				reason := journeyjudge.EvidencePrefix(removal.VerdictReason, limit/4)
 				job.Brief += "\n## Merge queue removal\n\n" + reason + "\n"
 				job.Brief += removal.jobEvidence(nil, nil, limit-len(reason)-32)
 			}
@@ -1255,7 +1256,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				if attempt := findRemovalAttempt(f.Attempts, removal.RebaseGeneration, controlplane.KindRebase, "", removal.Head); attempt != nil {
 					job.Brief += rebaseBrief(*attempt, limit)
 				} else {
-					job.Brief += evidencePrefix(rebaseInstruction(defaultHead)+"\nNo mechanical rebase ran because this head needs a journey fix.\n", limit)
+					job.Brief += journeyjudge.EvidencePrefix(rebaseInstruction(defaultHead)+"\nNo mechanical rebase ran because this head needs a journey fix.\n", limit)
 				}
 			}
 		}

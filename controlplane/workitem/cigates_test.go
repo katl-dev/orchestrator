@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
@@ -494,7 +495,7 @@ func TestCIGateLogDeadlineStillLeasesFix(t *testing.T) {
 	var deadline time.Time
 	f.repo.readJobLog = func(ctx context.Context, id int64, _ int) ([]byte, error) {
 		got, ok := ctx.Deadline()
-		if !ok || time.Until(got) > ciLogBudget {
+		if !ok || time.Until(got) > logread.DownloadBudget {
 			t.Fatalf("download deadline = %v", got)
 		}
 		if id == 1 {
@@ -531,7 +532,7 @@ func TestCIGateSlowAnnotationStillLeasesLaterJobLog(t *testing.T) {
 		}
 		f.repo.readAnnotation = func(id int64) {
 			if id == 1 {
-				synctest.Sleep(ciLogBudget + time.Second)
+				synctest.Sleep(logread.DownloadBudget + time.Second)
 			}
 		}
 		f.repo.jobLogs = map[int64][]byte{1: []byte("first log\n"), 2: []byte("later log\n")}

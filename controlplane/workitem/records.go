@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
@@ -335,32 +336,22 @@ type MergeRemoval struct {
 	PR   int    `json:"pr"`
 	Head string `json:"head"`
 	queue.RemovalEvent
-	Observed         time.Time     `json:"observed,omitzero"`
-	Cuts             []LogCut      `json:"cuts,omitempty"`
-	JudgeGeneration  int64         `json:"judge_generation,omitempty"`
-	RebaseGeneration int64         `json:"rebase_generation,omitempty"`
-	Verdict          string        `json:"verdict,omitempty"`
-	VerdictReason    string        `json:"verdict_reason,omitempty"`
-	CauseTitle       string        `json:"cause_title,omitempty"`
-	CauseBody        string        `json:"cause_body,omitempty"`
-	Cause            int           `json:"cause,omitempty"`
-	CauseLinked      bool          `json:"cause_linked,omitempty"`
-	CauseFiling      bool          `json:"cause_filing,omitempty"`
-	Base             string        `json:"base,omitempty"`
-	Checks           []FailedCheck `json:"checks,omitempty"`
-	Hold             string        `json:"hold,omitempty"`
-	Settled          string        `json:"settled,omitempty"`
-	WatchHold        bool          `json:"watch_hold,omitempty"`
-}
-
-// LogCut is the excerpt for the check at the same position in Checks.
-type LogCut struct {
-	CheckID    int64    `json:"check_id,omitempty"`
-	Generation int64    `json:"generation,omitempty"`
-	LogDigest  string   `json:"log_digest,omitempty"`
-	Lines      []string `json:"lines,omitempty"`
-	Fallback   bool     `json:"fallback,omitempty"`
-	Done       bool     `json:"done,omitempty"`
+	Observed         time.Time        `json:"observed,omitzero"`
+	Cuts             []logread.LogCut `json:"cuts,omitempty"`
+	JudgeGeneration  int64            `json:"judge_generation,omitempty"`
+	RebaseGeneration int64            `json:"rebase_generation,omitempty"`
+	Verdict          string           `json:"verdict,omitempty"`
+	VerdictReason    string           `json:"verdict_reason,omitempty"`
+	CauseTitle       string           `json:"cause_title,omitempty"`
+	CauseBody        string           `json:"cause_body,omitempty"`
+	Cause            int              `json:"cause,omitempty"`
+	CauseLinked      bool             `json:"cause_linked,omitempty"`
+	CauseFiling      bool             `json:"cause_filing,omitempty"`
+	Base             string           `json:"base,omitempty"`
+	Checks           []FailedCheck    `json:"checks,omitempty"`
+	Hold             string           `json:"hold,omitempty"`
+	Settled          string           `json:"settled,omitempty"`
+	WatchHold        bool             `json:"watch_hold,omitempty"`
 }
 
 type FailedCheck struct {

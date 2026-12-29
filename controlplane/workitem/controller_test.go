@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -552,13 +553,13 @@ func fixtureAgents(primaryOff bool) *agent.Config {
 				{Harness: "fixture", Model: "plan", Effort: "high"},
 				{Harness: "alternate", Model: "plan", Effort: "low"},
 			},
-			implementer:  {{Harness: "fixture", Model: "write", Effort: "medium"}},
-			triager:      {{Harness: "fixture", Model: "plan", Effort: "high"}},
-			debugger:     {{Harness: "fixture", Model: "debug", Effort: "high"}},
-			logread.Role: {{Harness: "fixture", Model: "plan", Effort: "low"}},
-			resolver:     {{Harness: "fixture", Model: "plan", Effort: "low"}},
-			fixer:        {{Harness: "fixture", Model: "write", Effort: "low"}},
-			journeyJudge: {{Harness: "fixture", Model: "plan", Effort: "low"}},
+			implementer:       {{Harness: "fixture", Model: "write", Effort: "medium"}},
+			triager:           {{Harness: "fixture", Model: "plan", Effort: "high"}},
+			debugger:          {{Harness: "fixture", Model: "debug", Effort: "high"}},
+			logread.Role:      {{Harness: "fixture", Model: "plan", Effort: "low"}},
+			resolver:          {{Harness: "fixture", Model: "plan", Effort: "low"}},
+			fixer:             {{Harness: "fixture", Model: "write", Effort: "low"}},
+			journeyjudge.Role: {{Harness: "fixture", Model: "plan", Effort: "low"}},
 		},
 		Pools: map[string]agent.Pool{
 			"primary":  {Harness: "fixture", Limits: []agent.Limit{limit}, Off: primaryOff},

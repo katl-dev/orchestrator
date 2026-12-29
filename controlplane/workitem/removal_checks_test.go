@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
@@ -117,7 +118,7 @@ func TestRemovalJudgesFailedAndTimedOutGroups(t *testing.T) {
 			}
 			f.restartRemoval()
 			f.pass()
-			judge := f.grant(journeyJudge, 3)
+			judge := f.grant(journeyjudge.Role, 3)
 			for _, want := range []string{
 				reason, "compile error", "timed out", "ahead Queued change",
 				"Failed in another recorded group: true. On base: failed.",
@@ -169,7 +170,7 @@ func TestRemovalJudgeDefaultsToReal(t *testing.T) {
 			f := newRemoval(t, "failed_checks", FailedCheck{Name: "old check"})
 			f.pass()
 			f.pass()
-			judge := f.grant(journeyJudge, 1)
+			judge := f.grant(journeyjudge.Role, 1)
 			if tc.outcome == "" {
 				f.now = f.now.Add(judge.TimeLeft + time.Second)
 				f.sync(controlplane.AttemptReport{ID: judge.ID, Generation: judge.Generation})
@@ -230,7 +231,7 @@ func TestRemovalRetriesOnceThenWaitsForCause(t *testing.T) {
 		f.t.Helper()
 		f.pass()
 		f.pass()
-		grant := f.grant(journeyJudge, int64(index+1))
+		grant := f.grant(journeyjudge.Role, int64(index+1))
 		result := fmt.Sprintf(`{"judgements":[{"surprise":"1","answer":%q,"reason":"Runner outage","calls":[]}],"cause":{"title":"Restore the CI runner","body":"**Done when:** The runner accepts work."}}`, answer)
 		f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(t, result)})
 		f.pass()
@@ -350,7 +351,7 @@ func TestRemovalFilesJudgedCauseAfterHeadMoves(t *testing.T) {
 	f := newRemoval(t, "failed_checks", FailedCheck{Name: "CI"})
 	f.pass()
 	f.pass()
-	judge := f.grant(journeyJudge, 1)
+	judge := f.grant(journeyjudge.Role, 1)
 	f.sync(controlplane.AttemptReport{ID: judge.ID, Generation: judge.Generation, Result: harnessResult(t,
 		`{"judgements":[{"surprise":"1","answer":"environment","reason":"CI unavailable","calls":[]}],"cause":{"title":"Restore CI","body":"**Done when:** CI runs again."}}`)})
 	f.pass()
@@ -394,7 +395,7 @@ func TestRemovalCanJudgeLargeGroup(t *testing.T) {
 	removal := f.recordedRemoval(0)
 	for i := range jobs {
 		removal.Checks = append(removal.Checks, FailedCheck{Name: fmt.Sprintf("matrix job %d", i+1)})
-		removal.Cuts = append(removal.Cuts, LogCut{Done: true, Lines: slices.Repeat([]string{strings.Repeat("x", 1000)}, 10)})
+		removal.Cuts = append(removal.Cuts, logread.LogCut{Done: true, Lines: slices.Repeat([]string{strings.Repeat("x", 1000)}, 10)})
 	}
 	brief, _, err := f.mergeJudgeBrief(t.Context(), removal)
 	if err != nil || len(brief) > removalEvidenceLimit+1024 || !strings.Contains(brief, "Surprise 105") || !strings.Contains(brief, "**Done when:**") {

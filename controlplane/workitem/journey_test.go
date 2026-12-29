@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
@@ -758,7 +759,7 @@ func TestJourneyRunResults(t *testing.T) {
 			}
 			if tc.state == journeyFailed {
 				f.pass()
-				judge := f.grant(journeyJudge, 2)
+				judge := f.grant(journeyjudge.Role, 2)
 				for _, want := range []string{
 					"Use the parser", "## Surprise 1", "## Outcomes", "## failed_state", "Read the parser status at call 1.",
 					"/out/journey-record.json", "no standard input or output", "The world was not kept", "hold has expired", "Make no world calls",
@@ -856,7 +857,7 @@ func TestClosedIssueJourneyDispatchWaitsForDecision(t *testing.T) {
 
 		answer()
 		f.pass()
-		f.grant(journeyJudge, 2)
+		f.grant(journeyjudge.Role, 2)
 	})
 }
 
@@ -986,7 +987,7 @@ func TestJourneyFixKeepsEvidenceAcrossCauses(t *testing.T) {
 				})
 			}
 			f.pass()
-			judge := f.grant(journeyJudge, 2)
+			judge := f.grant(journeyjudge.Role, 2)
 			f.endReview(judge, blockingJourneyVerdict)
 			f.pass()
 			f.pass()
@@ -1005,7 +1006,7 @@ func TestJourneyFixKeepsEvidenceAcrossCauses(t *testing.T) {
 				})
 				f.pass() // The missing job log is recorded as unavailable.
 				f.pass()
-				mergeJudge := f.grant(journeyJudge, 3)
+				mergeJudge := f.grant(journeyjudge.Role, 3)
 				f.endReview(mergeJudge, `{"judgements":[{"surprise":"1","answer":"real","reason":"Merge tests reproduced the failure.","calls":[]}],"cause":null}`)
 				f.pass()
 				generation++
@@ -1055,7 +1056,7 @@ func TestJourneyFixResumesWithEvidenceAndLargeCILog(t *testing.T) {
 	f.recordJourneyCall(runner, apitransport.WorldCall{Number: 2, Kind: "user", Arguments: []string{strings.Repeat("input", 20000)}})
 	f.endFailedJourney(runner)
 	f.pass()
-	judge := f.grant(journeyJudge, 3)
+	judge := f.grant(journeyjudge.Role, 3)
 	f.endReview(judge, blockingJourneyVerdict)
 	f.pass()
 	f.repo.checkRuns[0].Conclusion = "failure"
@@ -1094,7 +1095,7 @@ func TestJourneyFixRequiresBlockingReal(t *testing.T) {
 			runner := f.startJourney()
 			f.endFailedJourney(runner)
 			f.pass()
-			judge := f.grant(journeyJudge, 2)
+			judge := f.grant(journeyjudge.Role, 2)
 			f.endReview(judge, tc.verdict)
 			f.pass()
 			f.pass()
@@ -1163,7 +1164,7 @@ func TestJourneyFixFollowsHead(t *testing.T) {
 	runner := f.startJourney()
 	f.endFailedJourney(runner)
 	f.pass()
-	judge := f.grant(journeyJudge, 2)
+	judge := f.grant(journeyjudge.Role, 2)
 	f.endReview(judge, blockingJourneyVerdict)
 	f.pass()
 	f.selectJourneySpec(strings.Replace(plannedJourney, "Input is accepted", "The parser responds", 1), 3)
@@ -1199,7 +1200,7 @@ func TestJourneyFixPrioritizesBlockingCalls(t *testing.T) {
 	f.endJourney(runner, journeyReportBody(journeyFail, other+","+journeyBlocking, journeyFailedState))
 	f.pass()
 	f.pass()
-	judge := f.grant(journeyJudge, 2)
+	judge := f.grant(journeyjudge.Role, 2)
 	f.endReview(judge, `{"judgements":[
 		{"surprise":"1","answer":"real","reason":"The warning is unrelated.","calls":["2"]},
 		{"surprise":"2","answer":"real","reason":"The parser failed again.","calls":["1"]}
@@ -1219,7 +1220,7 @@ func TestJourneyFixPrecedesRebaseWhenJudgeExpires(t *testing.T) {
 	runner := f.startJourney()
 	f.endFailedJourney(runner)
 	f.pass()
-	judge := f.grant(journeyJudge, 2)
+	judge := f.grant(journeyjudge.Role, 2)
 	f.addRemoval(MergeRemoval{
 		PR: 42, Head: runner.StartHead,
 		RemovalEvent: queue.RemovalEvent{ID: "conflict", Reason: "merge_conflict"},
@@ -1231,7 +1232,7 @@ func TestJourneyFixPrecedesRebaseWhenJudgeExpires(t *testing.T) {
 	f.noRebaseOrModelGrant()
 	f.pass()
 	fix := f.grant(implementer, 3)
-	if !strings.Contains(fix.Brief, invalidJudgeVerdict) || !strings.Contains(fix.Brief, "## Rebase onto "+defaultHead) {
+	if !strings.Contains(fix.Brief, journeyjudge.InvalidVerdict) || !strings.Contains(fix.Brief, "## Rebase onto "+defaultHead) {
 		t.Fatalf("expired judge's fix brief = %q", fix.Brief)
 	}
 	requireJourneyFixFile(t, fix)
@@ -1256,7 +1257,7 @@ func TestJourneyJudgePrecedesHeadReplacement(t *testing.T) {
 			f.endFailedJourney(runner)
 			f.pass()
 			grants := f.rebaseGrants()
-			if len(grants) != 1 || grants[0].Role != journeyJudge || grants[0].StartHead != runner.StartHead {
+			if len(grants) != 1 || grants[0].Role != journeyjudge.Role || grants[0].StartHead != runner.StartHead {
 				t.Fatalf("expected judge before head replacement, got %+v", grants)
 			}
 			judge := grants[0]
@@ -1292,14 +1293,14 @@ func TestJourneyJudgeSharesRemovalGeneration(t *testing.T) {
 	}
 	f.endFailedJourney(runner)
 	f.pass()
-	judge := f.grant(journeyJudge, intent)
+	judge := f.grant(journeyjudge.Role, intent)
 	f.endReview(judge, mixedJourneyVerdict)
 	f.pass()
 	f.pass()
 	if removal := f.recordedRemoval(0); removal.Verdict != "" || removal.Settled != "" {
 		t.Fatalf("journey verdict applied to the removal: %+v", removal)
 	}
-	mergeJudge := f.grant(journeyJudge, intent+1)
+	mergeJudge := f.grant(journeyjudge.Role, intent+1)
 	if a := f.requireState(mergeJudge, measures.StateOpen); a.BriefPR != 0 {
 		t.Fatalf("removal judge recorded as a journey judge: %+v", a)
 	}
@@ -1368,7 +1369,7 @@ func TestJourneyJudgeKeepsCitedCalls(t *testing.T) {
 	f.endJourney(runner, journeyReportBody(otherPass+","+outcome, surprise+","+otherSurprise, journeyFailedState))
 	f.pass()
 	f.pass()
-	judge := f.grant(journeyJudge, 2)
+	judge := f.grant(journeyjudge.Role, 2)
 	data := judge.Files[journeyRecordFile]
 	var calls []struct {
 		Number  int
@@ -1416,7 +1417,7 @@ func TestJourneyJudgeRecordsVerdict(t *testing.T) {
 			f := setupJourney(t, plannedJourney, true, journeyConfig)
 			f.endFailedJourney(f.startJourney())
 			f.pass()
-			judge := f.grant(journeyJudge, 2)
+			judge := f.grant(journeyjudge.Role, 2)
 			if tc.outcome == "" {
 				if _, err := f.store.ExpireAttempt(t.Context(), judge.ID); err != nil {
 					t.Fatal(err)
@@ -1469,7 +1470,7 @@ func TestJourneyJudgeRestarts(t *testing.T) {
 					t.Fatalf("intent generation changed from %d to %d", intent, got)
 				}
 			}
-			judge := f.grant(journeyJudge, 2)
+			judge := f.grant(journeyjudge.Role, 2)
 			if point == "grant" {
 				f.restartJourneyController()
 				f.pass()
@@ -1560,7 +1561,7 @@ func TestJourneyRunLeavesDeliveryReady(t *testing.T) {
 	a := f.requireState(g, measures.StateSettled)
 	checkReady(a)
 	f.pass()
-	judge := f.grant(journeyJudge, 2)
+	judge := f.grant(journeyjudge.Role, 2)
 	checkReady(f.requireState(judge, measures.StateOpen))
 	failedAuthor := controlplane.AttemptRecord{
 		Grant: controlplane.Grant{Role: implementer}, State: measures.StateSettled,

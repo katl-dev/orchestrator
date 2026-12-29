@@ -333,10 +333,6 @@ type failedGate struct {
 	jobs   []github.MergeCheckRun
 }
 
-// The WorkItem controller processes one item at a time. Bound the total
-// time a report can spend fetching optional log attachments.
-const ciLogBudget = 5 * time.Second
-
 func (r reconciler) failedChecks(ctx context.Context, id string, checks *headChecks, runs []github.MergeCheckRun) (ciReport, error) {
 	report := ciReport{head: checks.Head, gates: checks.Gates, files: make(map[string][]byte)}
 	type suiteKey struct {
@@ -392,7 +388,7 @@ func (r reconciler) failedChecks(ctx context.Context, id string, checks *headChe
 			annotations[job.ID] = annotation
 		}
 	}
-	logCtx, cancel := context.WithTimeout(ctx, ciLogBudget)
+	logCtx, cancel := context.WithTimeout(ctx, logread.DownloadBudget)
 	defer cancel()
 	var blocks []string
 	for _, failure := range failures {

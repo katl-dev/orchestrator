@@ -3,6 +3,7 @@ package github
 import (
 	"io"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -42,11 +43,15 @@ func TestWorkflowJobsRequiresArrayOnEveryPage(t *testing.T) {
 					return
 				}
 				w.Header().Set("Link", "<"+fake.baseURL+jobsPath+"?page=2>; rel=\"next\"")
-				_, _ = io.WriteString(w, `{"jobs":[{"name":"Build","conclusion":"failure"}]}`)
+				_, _ = io.WriteString(w, `{"jobs":[{"id":5,"name":"Build","html_url":"https://github.com/o/r/actions/runs/102/job/5","conclusion":"failure","steps":[{"name":"Setup","conclusion":"success"},{"name":"Check","conclusion":"failure"},{"name":"Publish","conclusion":"skipped"}]}]}`)
 			}
 			jobs, err := fake.WorkflowJobs(t.Context(), 102)
 			if body == `{"jobs":[]}` {
-				if err != nil || len(jobs) != 1 || jobs[0] != (WorkflowJob{Name: "Build", Conclusion: "failure"}) {
+				want := WorkflowJob{
+					ID: 5, Name: "Build", URL: "https://github.com/o/r/actions/runs/102/job/5", Conclusion: "failure",
+					Steps: []WorkflowStep{{Name: "Check", Conclusion: "failure"}},
+				}
+				if err != nil || len(jobs) != 1 || !reflect.DeepEqual(jobs[0], want) {
 					t.Fatalf("jobs with an empty last page = %v, %v, want the failed Build job", jobs, err)
 				}
 			} else if len(jobs) != 0 || err == nil {

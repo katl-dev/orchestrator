@@ -236,6 +236,16 @@ func (c *Client) CloseIssue(ctx context.Context, n int) error {
 	return c.patchIssue(ctx, n, issueState{State: "closed", Reason: "completed"})
 }
 
+// CloseObsoleteIssue sets the issue's state to closed as not planned. The
+// caller checks the issue's state to recover a lost response.
+//
+// Deliberate duplication: CloseObsoleteIssue in kindling/internal/github/github.go
+// sets the same state and reason. Share the write when the clients use a common
+// request path for issue updates.
+func (c *Client) CloseObsoleteIssue(ctx context.Context, n int) error {
+	return c.patchIssue(ctx, n, issueState{State: "closed", Reason: "not_planned"})
+}
+
 // CloseIssueAsDuplicate closes n as a duplicate of issue number of.
 func (c *Client) CloseIssueAsDuplicate(ctx context.Context, n, of int) error {
 	id, err := c.issueDatabaseID(ctx, of)
