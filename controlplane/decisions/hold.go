@@ -33,6 +33,7 @@ const (
 	HoldGrooming        HoldCategory = "grooming"
 	HoldQueueRemoval    HoldCategory = "queue-removal"
 	HoldStop            HoldCategory = "stopped-attempt"
+	HoldReleaseIssue    HoldCategory = "release-issue"
 	HoldDependencyCycle HoldCategory = "dependency-cycle"
 )
 
@@ -71,13 +72,13 @@ type holdRecord struct {
 // pending or no longer authorizes a new cycle hold at commit, Hold returns an
 // empty state, zero delay and nil error without recording or publishing it.
 func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Duration, error) {
-	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldGrooming && r.Category != HoldQueueRemoval && r.Category != HoldStop && r.Category != HoldDependencyCycle) || strings.TrimSpace(r.Cause) == "" ||
+	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings && r.Category != HoldFiling && r.Category != HoldGrooming && r.Category != HoldQueueRemoval && r.Category != HoldStop && r.Category != HoldReleaseIssue && r.Category != HoldDependencyCycle) || strings.TrimSpace(r.Cause) == "" ||
 		strings.Contains(r.Cause, "/") || r.Category != HoldDependencyCycle && strings.TrimSpace(r.What) == "" {
 		return "", 0, errors.New("invalid hold request")
 	}
 
-	if r.Category == HoldStop && (strings.TrimSpace(r.Heading) == "" || strings.TrimSpace(r.Why) == "" || strings.TrimSpace(r.Steps) == "") {
-		return "", 0, errors.New("stopped-attempt hold requires a heading, reason and steps")
+	if (r.Category == HoldStop || r.Category == HoldReleaseIssue) && (strings.TrimSpace(r.Heading) == "" || strings.TrimSpace(r.Why) == "" || strings.TrimSpace(r.Steps) == "") {
+		return "", 0, fmt.Errorf("%s hold requires a heading, reason and steps", r.Category)
 	}
 
 	d.mu.Lock()

@@ -758,6 +758,7 @@ func TestInvalidReleaseKeepsLastValidConfiguration(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
 		"[priority]\nfield = \"Priority\"\noptions = [\"p0\"]\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\narea_prefix = \"area/\"\n" +
+		"[scope]\nmilestone = \"next-release\"\n" +
 		"[release]\nscheme = \"calendar\"\nbranch = \"release/{version}\"\nenvironment = \"release\"\nsoak = \"12h\"\n" +
 		"[release.cut]\nworkflow = \".github/workflows/cut.yml\"\nref = \"main\"\ninputs = { version = \"{version}\" }\n" +
 		"[release.publish]\nworkflow = \".github/workflows/release.yml\"\nretry_input = \"retry\"\ndecide_job = \"Decide\"\n"

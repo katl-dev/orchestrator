@@ -2,6 +2,7 @@ package filing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -327,6 +329,38 @@ func TestIntakeUsesAdmittedOpenAndRecentlyClosedIssues(t *testing.T) {
 			if strings.Contains(body, "#21") || strings.Contains(body, "#22") ||
 				strings.Contains(body, "Resembles closed issue #23.") != tt.wantResembles {
 				t.Errorf("filed body = %s", body)
+			}
+		})
+	}
+}
+
+// Reject an intake match against either the checkpoint with an edited body
+// or an App-marked release issue whose checkpoint is absent.
+func TestIntakeSkipsReleaseIssues(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marker present %t", marked), func(t *testing.T) {
+			f := setup(t, 0)
+			draft := makeDraft(t, "gateway", "Gateway request timeout", "HTTP gateway requests stop when the gateway deadline expires.")
+			f.seed(21, draft, appID, time.Time{})
+			if marked {
+				f.api.Mu.Lock()
+				f.api.Issues[0].Body += "\n\n" + issues.Marker(issues.ToolPrefix, "release-issue", "4-0")
+				f.api.Mu.Unlock()
+			} else {
+				rec := release.Record{Key: "4-0", Milestone: 4, Issue: github.KeyedCreate{ObjectID: 21}}
+				data, err := json.Marshal(rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.store.Write(t.Context(), controlplane.Key{Kind: controlplane.Release, ID: rec.Key}, controlplane.Change{
+					Phase: string(release.Planning), Data: data, Cause: "release issue checkpointed",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, _ := f.until(batch(draft), filed)
+			if !slices.Equal(result.Issues, []int{100}) {
+				t.Fatalf("draft resolved to an existing issue: %+v", result)
 			}
 		})
 	}

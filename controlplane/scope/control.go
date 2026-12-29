@@ -2,7 +2,6 @@ package scope
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -30,57 +29,11 @@ const (
 type controlGitHub interface {
 	AppAccountID(context.Context) (int64, error)
 	AppIssuesSince(context.Context, time.Time) ([]github.Issue, error)
-	CreateIssue(context.Context, string, string, []string, []github.IssueFieldValue) (int64, error)
+	CreateIssue(context.Context, string, string, int, []string, []github.IssueFieldValue) (int64, error)
 	ReopenIssue(context.Context, int) error
 	CloseIssueAsDuplicate(context.Context, int, int) error
 	IssueComments(context.Context, int) ([]github.Comment, error)
 	CreateComment(context.Context, int, string) (int64, error)
-}
-
-type controlRecord struct {
-	Issue  github.KeyedCreate   `json:"issue"`
-	Strays map[int]*strayRecord `json:"strays,omitempty"`
-
-	revision int64
-}
-
-type strayRecord struct {
-	Closed  bool               `json:"closed,omitempty"`
-	Missing bool               `json:"missing,omitempty"`
-	Notice  github.KeyedCreate `json:"notice,omitzero"`
-}
-
-func readControl(ctx context.Context, store *controlplane.Store) (controlRecord, error) {
-	row, err := store.Get(ctx, controlplane.ScopeKey)
-	if err != nil {
-		return controlRecord{}, err
-	}
-	record := controlRecord{revision: row.Revision}
-	if row.Revision != 0 {
-		if err := json.Unmarshal(row.Data, &record); err != nil {
-			return controlRecord{}, fmt.Errorf("decode Scope record: %w", err)
-		}
-	}
-	return record, nil
-}
-
-func (record *controlRecord) save(ctx context.Context, store *controlplane.Store, step, cause string) error {
-	data, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	phase := "opening"
-	if record.Issue.ObjectID != 0 {
-		phase = "open"
-	}
-	changed, err := store.Write(ctx, controlplane.ScopeKey, controlplane.Change{
-		ExpectedRevision: record.revision, Phase: phase, Data: data,
-		Step: step, Cause: cause, RecordEvent: cause != "",
-	})
-	if changed {
-		record.revision++
-	}
-	return err
 }
 
 func hasControlMarker(issue github.Issue) bool {
@@ -88,17 +41,17 @@ func hasControlMarker(issue github.Issue) bool {
 	return ok && key == controlKey
 }
 
-func (record controlRecord) skipsNumber(number int) bool {
+func skipsNumber(record control.Record, number int) bool {
 	return number == int(record.Issue.ObjectID) || record.Strays[number] != nil
 }
 
-func (record controlRecord) skipsIssue(issue github.Issue, app int64) bool {
-	return record.skipsNumber(issue.Number) || hasControlMarker(issue) && (app == 0 || issue.Author.ID == app)
+func skipsIssue(record control.Record, issue github.Issue, app int64) bool {
+	return skipsNumber(record, issue.Number) || hasControlMarker(issue) && (app == 0 || issue.Author.ID == app)
 }
 
 // stepControl returns the numbers seen during the keyed lookup so they can be
 // retired as duplicates once a checkpoint exists.
-func (r reconciler) stepControl(ctx context.Context, record *controlRecord, now time.Time) (github.Progress, []int, error) {
+func (r reconciler) stepControl(ctx context.Context, record *control.Record, now time.Time) (github.Progress, []int, error) {
 	create := record.Issue
 	var seen []int
 	progress, err := create.Step(ctx, now, controlKind, controlKey, github.Scope{
@@ -119,11 +72,11 @@ func (r reconciler) stepControl(ctx context.Context, record *controlRecord, now 
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// The fixed marker lets a lookup find a create whose response was lost.
-			return r.github.CreateIssue(ctx, controlTitle, controlBody+"\n\n"+issues.Marker(prefix, controlKind, controlKey), nil, nil)
+			return r.github.CreateIssue(ctx, controlTitle, controlBody+"\n\n"+issues.Marker(prefix, controlKind, controlKey), 0, nil, nil)
 		},
 		Save: func(ctx context.Context) error {
 			previous := record.Issue
-			delayRefusal(&create, now)
+			create.DelayRefusal(now, interval)
 			var cause string
 			switch {
 			case create.ObjectID != 0 && previous.ObjectID == 0:
@@ -136,7 +89,7 @@ func (r reconciler) stepControl(ctx context.Context, record *controlRecord, now 
 				cause = "control issue create started"
 			}
 			record.Issue = create
-			if err := record.save(ctx, r.store, "", cause); err != nil {
+			if err := record.Save(ctx, r.store, "", cause); err != nil {
 				record.Issue = previous
 				return err
 			}
@@ -146,15 +99,7 @@ func (r reconciler) stepControl(ctx context.Context, record *controlRecord, now 
 	return progress, seen, err
 }
 
-// A save enqueues Scope immediately. Persist the refusal delay so the queued
-// pass can observe it without sending the same request at once.
-func delayRefusal(create *github.KeyedCreate, now time.Time) {
-	if create.Refused {
-		create.NextAt = now.Add(interval)
-	}
-}
-
-func (r reconciler) retireStrays(ctx context.Context, record *controlRecord, now time.Time, seen []int, open []github.Issue, app int64) (time.Duration, error) {
+func (r reconciler) retireStrays(ctx context.Context, record *control.Record, now time.Time, seen []int, open []github.Issue, app int64) (time.Duration, error) {
 	for _, issue := range open {
 		if app != 0 && issue.Author.ID == app && hasControlMarker(issue) {
 			seen = append(seen, issue.Number)
@@ -162,19 +107,19 @@ func (r reconciler) retireStrays(ctx context.Context, record *controlRecord, now
 	}
 	discovered := false
 	for _, n := range seen {
-		if record.skipsNumber(n) {
+		if skipsNumber(*record, n) {
 			continue
 		}
 		if record.Strays == nil {
-			record.Strays = make(map[int]*strayRecord)
+			record.Strays = make(map[int]*control.Stray)
 		}
-		record.Strays[n] = &strayRecord{}
+		record.Strays[n] = &control.Stray{}
 		discovered = true
 	}
 	// Keep a discovered stray even if a close with a lost response makes it
 	// disappear from the open list before we can confirm the close.
 	if discovered {
-		if err := record.save(ctx, r.store, "", ""); err != nil {
+		if err := record.Save(ctx, r.store, "", ""); err != nil {
 			return interval, err
 		}
 	}
@@ -191,7 +136,7 @@ func (r reconciler) retireStrays(ctx context.Context, record *controlRecord, now
 	return after, failures
 }
 
-func (r reconciler) retireStray(ctx context.Context, record *controlRecord, now time.Time, n int, app int64) (time.Duration, error) {
+func (r reconciler) retireStray(ctx context.Context, record *control.Record, now time.Time, n int, app int64) (time.Duration, error) {
 	stray := record.Strays[n]
 	if !stray.Closed {
 		// Read current state to detect a close whose response was lost.
@@ -209,7 +154,7 @@ func (r reconciler) retireStray(ctx context.Context, record *controlRecord, now 
 		stray.Closed, stray.Missing = true, missing
 		step := fmt.Sprintf("retire:%d:%d", control, n)
 		cause := fmt.Sprintf("stray control issue #%d retired %s after intent", n, now.Sub(record.Issue.IntentAt))
-		if err := record.save(ctx, r.store, step, cause); err != nil {
+		if err := record.Save(ctx, r.store, step, cause); err != nil {
 			stray.Closed, stray.Missing = false, false
 			return 0, err
 		}
@@ -220,7 +165,7 @@ func (r reconciler) retireStray(ctx context.Context, record *controlRecord, now 
 	return r.postStrayNotice(ctx, record, now, n, app)
 }
 
-func (r reconciler) postStrayNotice(ctx context.Context, record *controlRecord, now time.Time, n int, app int64) (time.Duration, error) {
+func (r reconciler) postStrayNotice(ctx context.Context, record *control.Record, now time.Time, n int, app int64) (time.Duration, error) {
 	stray := record.Strays[n]
 	notice := stray.Notice
 	key := strconv.Itoa(n)
@@ -243,9 +188,9 @@ func (r reconciler) postStrayNotice(ctx context.Context, record *controlRecord, 
 		},
 		Save: func(ctx context.Context) error {
 			previous := stray.Notice
-			delayRefusal(&notice, now)
+			notice.DelayRefusal(now, interval)
 			stray.Notice = notice
-			if err := record.save(ctx, r.store, "", ""); err != nil {
+			if err := record.Save(ctx, r.store, "", ""); err != nil {
 				stray.Notice = previous
 				return err
 			}
@@ -255,51 +200,11 @@ func (r reconciler) postStrayNotice(ctx context.Context, record *controlRecord, 
 	var status *github.StatusError
 	if errors.Is(err, github.ErrNotFound) || errors.As(err, &status) && status.Status == http.StatusNotFound {
 		stray.Missing = true
-		if err := record.save(ctx, r.store, "", ""); err != nil {
+		if err := record.Save(ctx, r.store, "", ""); err != nil {
 			stray.Missing = false
 			return 0, err
 		}
 		return 0, nil
 	}
 	return progress.After, err
-}
-
-// controlAllowsWork reads steering only from the issue named in the store.
-func controlAllowsWork(ctx context.Context, store *controlplane.Store, source issueSource, reopen func(context.Context, int) error, trusted func(context.Context, int64) (bool, error)) (bool, error) {
-	record, err := readControl(ctx, store)
-	if err != nil || record.Issue.ObjectID == 0 {
-		return false, err
-	}
-	n := int(record.Issue.ObjectID)
-	issue, err := source.Issue(ctx, n)
-	if err != nil {
-		return false, fmt.Errorf("read control issue #%d: %w", n, err)
-	}
-	if issue.State == "CLOSED" {
-		// A cached close can outlive a reopen whose response was lost. Read
-		// the current state before replaying the write.
-		fresh, err := source.RefreshIssue(ctx, n)
-		if err != nil {
-			return false, fmt.Errorf("refresh closed control issue #%d: %w", n, err)
-		}
-		if fresh.State == "CLOSED" {
-			if err := reopen(ctx, n); err != nil {
-				return false, fmt.Errorf("reopen control issue #%d: %w", n, err)
-			}
-		}
-		source.InvalidateIssue(n)
-		return false, nil
-	}
-	for label, attribution := range issue.Labels {
-		if issues.SameLabel(label, actionNeeded) {
-			ok, err := trusted(ctx, attribution.Actor.ID)
-			if err != nil {
-				return false, fmt.Errorf("attribute hold on control issue #%d: %w", n, err)
-			}
-			if ok {
-				return false, nil
-			}
-		}
-	}
-	return issue.State == "OPEN", nil
 }

@@ -270,6 +270,9 @@ func TestIssueAndCommentWritesUseRepositoryNumbers(t *testing.T) {
 			if _, exists := data["issue_field_values"]; exists {
 				t.Errorf("create without fields sent issue_field_values: %v", data)
 			}
+			if _, exists := data["milestone"]; exists {
+				t.Errorf("create without a milestone sent milestone: %v", data)
+			}
 			reply(t, w, map[string]int64{"number": 7, "id": 5000000007})
 		case "POST /repos/o/r/issues/7/comments":
 			if data["body"] != "Duplicate" {
@@ -286,7 +289,7 @@ func TestIssueAndCommentWritesUseRepositoryNumbers(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}
-	if number, err := api.CreateIssue(t.Context(), "Control", "Marker", nil, nil); number != 7 || err != nil {
+	if number, err := api.CreateIssue(t.Context(), "Control", "Marker", 0, nil, nil); number != 7 || err != nil {
 		t.Fatalf("CreateIssue = (%d, %v)", number, err)
 	}
 	if id, err := api.CreateComment(t.Context(), 7, "Duplicate"); id != 5000000012 || err != nil {

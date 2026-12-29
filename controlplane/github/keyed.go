@@ -76,6 +76,14 @@ func (k *KeyedCreate) Release() {
 	}
 }
 
+// DelayRefusal keeps a save that enqueues its controller from immediately
+// replaying a refused write.
+func (k *KeyedCreate) DelayRefusal(now time.Time, delay time.Duration) {
+	if k.Refused {
+		k.NextAt = now.Add(delay)
+	}
+}
+
 type Keyed struct {
 	ID        int64
 	Kind, Key string

@@ -12,8 +12,10 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -67,7 +69,7 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	if !ok {
 		return interval, nil
 	}
-	record, err := readControl(ctx, r.store)
+	record, err := control.Read(ctx, r.store)
 	if err != nil {
 		return 0, err
 	}
@@ -116,7 +118,7 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	if record.Issue.ObjectID == 0 || priorityErr != nil {
 		return after, cleanupErr
 	}
-	allowed, err := controlAllowsWork(ctx, r.store, r.source, r.github.ReopenIssue, r.admitter.TrustedAccount)
+	allowed, err := control.AllowsWork(ctx, r.store, r.source, r.github.ReopenIssue, r.admitter.TrustedAccount)
 	if err != nil || !allowed {
 		return after, errors.Join(cleanupErr, err)
 	}
@@ -136,7 +138,7 @@ type scopeView struct {
 	admissible []int
 }
 
-func (r reconciler) collect(ctx context.Context, cfg target.Config, open []github.Issue, record controlRecord, app int64) (scopeView, error) {
+func (r reconciler) collect(ctx context.Context, cfg target.Config, open []github.Issue, record control.Record, app int64) (scopeView, error) {
 	repository := r.store.Identity().Repository
 	scopeIssues := make([]issues.ScopeIssue, 0, len(open))
 	issueKinds := make(map[int]scopeIssueKind, len(open))
@@ -147,6 +149,10 @@ func (r reconciler) collect(ctx context.Context, cfg target.Config, open []githu
 	}
 	foreignBlockers := make(map[int]bool)
 	var milestone int
+	skipRelease, err := release.IssueSkipper(ctx, r.store, app)
+	if err != nil {
+		return scopeView{}, err
+	}
 	for _, snapshot := range open {
 		// The list can still include a snapshot that a webhook invalidated.
 		// Refresh every vertex before its labels and links affect the graph.
@@ -168,7 +174,7 @@ func (r reconciler) collect(ctx context.Context, cfg target.Config, open []githu
 		entry, blockers, foreign := orderEntry(cfg, repository, issue, facts)
 		foreignBlockers[issue.Number] = foreign
 		issueKinds[issue.Number] = scopeIssueKind{index: len(scopeIssues), kind: facts.Kind}
-		skipped := record.skipsIssue(issue, app) || facts.Excluded || slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, skipLabel) })
+		skipped := skipsIssue(record, issue, app) || skipRelease(issue) || facts.Excluded || slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, skipLabel) })
 		admitted := false
 		if !skipped {
 			admitted, err = r.admitter.IssueAdmitted(ctx, issue, cfg.Work.ReadyLabel)
@@ -200,7 +206,7 @@ func (r reconciler) collect(ctx context.Context, cfg target.Config, open []githu
 	return scopeView{issues: scopeIssues, order: order, foreign: foreignBlockers, selected: selected, admissible: scoped.Admissible}, nil
 }
 
-func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView, record controlRecord, holds []decisions.HoldView, generation uint64) error {
+func (r reconciler) admit(ctx context.Context, cfg target.Config, view scopeView, record control.Record, holds []decisions.HoldView, generation uint64) error {
 	order := view.order
 	for i, issue := range view.issues {
 		_, inScope := slices.BinarySearch(view.admissible, issue.Number)
@@ -310,9 +316,9 @@ func orderEntry(cfg target.Config, repository string, issue github.Issue, facts 
 	return controlplane.OrderIssue{Number: issue.Number, Priority: priority, Selected: selected}, blockers, foreign
 }
 
-func (r reconciler) blockersMerged(ctx context.Context, numbers []int, record controlRecord) (bool, error) {
+func (r reconciler) blockersMerged(ctx context.Context, numbers []int, record control.Record) (bool, error) {
 	for _, n := range numbers {
-		if record.skipsNumber(n) {
+		if skipsNumber(record, n) {
 			return false, nil
 		}
 		issue, err := r.source.Issue(ctx, n)

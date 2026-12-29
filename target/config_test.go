@@ -821,7 +821,9 @@ func TestParseReleaseExample(t *testing.T) {
 	}
 }
 
-const validReleaseTable = `
+const releaseScope = "\n[scope]\nmilestone = \"next-release\"\n"
+
+const validReleaseTable = releaseScope + `
 [release]
 scheme = "calendar"
 branch = "release/{version}"
@@ -871,6 +873,7 @@ func TestParseRejectsInvalidRelease(t *testing.T) {
 	}
 	for _, tt := range []struct{ name, input, key string }{
 		{"empty release table", base + "[release]\n", "release.scheme"},
+		{"release without scope milestone", base + strings.TrimPrefix(validReleaseTable, releaseScope), "scope.milestone"},
 		{"semver scheme", replace(`"calendar"`, `"semver"`), "release.scheme"},
 		{"branch without version", replace(`release/{version}`, `release/{revision}`), "release.branch"},
 		{"branch without placeholder", replace(`release/{version}`, `release/next`), "release.branch"},

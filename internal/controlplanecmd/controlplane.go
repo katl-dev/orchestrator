@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/merge"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/controlplane/scope"
 	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
@@ -423,6 +424,12 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				defer func() { <-scopeDone }()
 			}
 			if holds != nil {
+				releases, err := release.NewController(store, cache, cfg.githubClient, issueAdmitter, holds)
+				if err != nil {
+					log.Error("start Release controller", "error", err)
+				} else {
+					resyncs.Go(func() { releases.Run(checkCtx) })
+				}
 				filer, err := filing.New(store, cfg.githubClient, cache, issueAdmitter, holds, filing.Config{})
 				if err != nil {
 					log.Error("start filing service", "error", err)

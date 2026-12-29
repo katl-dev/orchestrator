@@ -705,13 +705,13 @@ An attempt for a release, the Release planner's, the Release-notes check's, the 
 ```markdown
 ## Action needed: the release issue for <milestone> could not be confirmed
 
-**What blocks this issue.** Release v<version> has its milestone. Opening its release issue at <intent time> ended without an answer from GitHub, and <count> lookups of <app>'s issues, open and closed, updated since <lookup start>, found none carrying its marker; the last read at <last lookup time>. Until this is settled the release takes no step and no new work is admitted.
+**What blocks this issue.** The release has its milestone, <milestone>. Opening its release issue at <intent time> ended without an answer from GitHub, and <count> lookups of <app>'s issues, open and closed, updated since <lookup start>, found none carrying its marker; the last read at <last lookup time>. Until this is settled the release takes no step and no new work is admitted.
 
 **Why the orchestrator cannot resolve it.** Limits: the request may have reached GitHub and not be listed yet, and opening the issue again could leave two release issues for one release, which the App cannot delete.
 
-**What to do.** Nothing needs to be found first. If a release issue titled "<title>" by <app> is in milestone <milestone>, the next lookup finds and uses it; otherwise the orchestrator opens it.
+**What to do.** Nothing needs to be found first. If a release issue titled "<title>" by <app> is in milestone <milestone>, the next lookup finds and uses it; otherwise the orchestrator opens it. If a second release issue for <milestone> appears afterwards, close it as a duplicate if it is still open.
 
-**Then** remove the `kindling/action-needed` label. The orchestrator looks up once more and opens the release issue only if it finds none. If a second release issue for <milestone> appears afterwards, the release issue's status comment names it; close it as a duplicate if it is still open.
+**Then** remove the `kindling/action-needed` label to permit one more lookup and, if it finds nothing, one more create.
 ```
 
 **What removing it permits.** When the history of the control issue ends with `released` after the entry the intent records, the next pass of the release issue's step looks up once more, in the same scope. A found issue becomes the checkpoint. Otherwise the step records on the intent that the permission is used, then opens the release issue once. The permission is spent by that one create, and new work resumes as from any hold on the control issue.
