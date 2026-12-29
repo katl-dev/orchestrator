@@ -247,30 +247,34 @@ func roleActivity(role, profile string) string {
 	return role + " (" + profile + ")"
 }
 
-func (s *Kindling) jobActivityLocked(n int, j *job, h *slotHolder) string {
+func (s *Kindling) jobActivityLocked(n int, a jobActivity, h *slotHolder) string {
 	switch {
 	case s.hasSlotClaimLocked(n):
 		if h != nil && !h.held && h.yieldReason != "" {
 			return "waiting for a slot after " + h.yieldReason
 		}
 		return "waiting for a slot"
-	case j != nil && j.Role != "":
-		return roleActivity(j.Role, j.Profile)
-	case j != nil && j.step != "":
-		return j.step
+	case a.role != "":
+		return roleActivity(a.role, a.profile)
+	case a.step != "":
+		return a.step
 	default:
 		return "preparing the job"
 	}
 }
 
 func (s *Kindling) jobStateLocked(n int, j *job, h *slotHolder) JobState {
-	row := JobState{Activity: s.jobActivityLocked(n, j, h)}
+	var a jobActivity
+	if j != nil {
+		a = j.activity()
+	}
+	row := JobState{Activity: s.jobActivityLocked(n, a, h)}
 	if n != windowJob {
 		is := s.status[n]
 		row.Number, row.Spend, row.Last, row.LastAt = n, is.Spend, is.Last, is.LastAt
 	}
 	if j != nil {
-		row.Kind, row.Role, row.Profile, row.Started = j.Kind, j.Role, j.Profile, j.Started
+		row.Kind, row.Role, row.Profile, row.Started = j.Kind, a.role, a.profile, j.Started
 	}
 	return row
 }

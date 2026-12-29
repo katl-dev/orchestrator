@@ -87,7 +87,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.planJob(ctx, o); err != nil {
+		if err := f.s.planJob(ctx, jobOf(o), o); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actImplement)
@@ -102,7 +102,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil || o.plan == nil || o.plan.Text != "Keep the saved plan." || h.calls != 1 {
 			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.plan, h.calls, err)
 		}
-		if err := f.s.appendAttempt(ctx, 7, failedImpl("", 1)); err != nil {
+		if err := f.s.appendAttempt(ctx, nil, 7, failedImpl("", 1)); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.commentsOn(7, "<!-- kindling:ledger "); len(got) != 0 {
@@ -140,7 +140,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		requireNext(t, f, actAskMerge)
 		f.must()
 		rec := reviewRow(config.RoleReviewer, outcomeApprove, head, withStarted(time.Now()))
-		if err := f.s.recordReview(ctx, 7, 70, Review{Head: head, Verdict: outcomeApprove}, rec); err != nil {
+		if err := f.s.recordReview(ctx, &job{issue: 7}, 70, Review{Head: head, Verdict: outcomeApprove}, rec); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actWait)

@@ -205,7 +205,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 	if st == nil {
 		st = &Statement{Cause: causeManual, Raised: raised}
 	}
-	return s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeEscalated, PR: pr, Statement: st, Started: time.Now()})
+	return s.appendAttempt(ctx, nil, n, Attempt{Role: roleKindling, Outcome: outcomeEscalated, PR: pr, Statement: st, Started: time.Now()})
 }
 
 // recordedPRHeld checks whether any covered PR still carries the label, even
@@ -247,7 +247,7 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	if err := s.appendAttempt(ctx, n, released); err != nil {
+	if err := s.appendAttempt(ctx, nil, n, released); err != nil {
 		return err
 	}
 	s.log.Info("released", "issue", n)

@@ -243,7 +243,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %v, want scout", act)
 			}
-			if err := f.s.scoutJob(ctx, o, act); err != nil {
+			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
 				t.Fatal(err)
 			}
 			o = observe()
@@ -260,7 +260,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if err != nil || profile != "two/c/low" {
 				t.Fatalf("architecture profile = %q, %v", profile, err)
 			}
-			if err := f.s.archReviewJob(ctx, o, profile); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, profile); err != nil {
 				t.Fatal(err)
 			}
 
@@ -336,7 +336,7 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 				t.Fatal(err)
 			}
 			o.scoutReport = &scoutReport{Head: head, Candidates: []Candidate{first, second}}
-			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			a := f.lastAttempt(config.RoleArchitecture)
@@ -413,7 +413,7 @@ func TestScoutSiteFiltering(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %+v, want scout", act)
 			}
-			if err := f.s.scoutJob(ctx, o, act); err != nil {
+			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
 				t.Fatal(err)
 			}
 			if tc.repair {
@@ -441,7 +441,7 @@ func TestScoutSiteFiltering(t *testing.T) {
 			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("next action = %+v, want architecture review", act)
 			}
-			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.specs) != 2 || h.specs[1].Resume != "" {
@@ -823,7 +823,7 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 	if act.kind != actImplement || act.fix == nil {
 		t.Fatalf("next action = %+v, want a blocking fix round", act)
 	}
-	if err := f.s.implementJob(ctx, o, act); err != nil {
+	if err := f.s.implementJob(ctx, jobOf(o), o, act); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 1 {
@@ -973,9 +973,9 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 					t.Fatalf("action = %+v, want %v", act, want)
 				}
 				if act.kind == actScout {
-					err = f.s.scoutJob(ctx, o, act)
+					err = f.s.scoutJob(ctx, jobOf(o), o, act)
 				} else {
-					err = f.s.archReviewJob(ctx, o, "two/c/low")
+					err = f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low")
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -1216,7 +1216,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			prior := reviewRow(config.RoleArchitecture, outcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("Search for display name resolvers."))
 			f.record(initial, prior)
 			ctx := context.Background()
-			if err := f.s.recordScout(ctx, 7, 70, scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}, initial); err != nil {
+			if err := f.s.recordScout(ctx, &job{issue: 7}, 70, scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}, initial); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1228,7 +1228,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if act.kind != actScout || act.scout.trigger != scoutMore {
 				t.Fatalf("next action = %+v, want scout triggered by %s", act, scoutMore)
 			}
-			if err := f.s.scoutJob(ctx, o, act); err != nil {
+			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
 				t.Fatal(err)
 			}
 			o, err = f.s.observe(ctx, 7)
@@ -1238,7 +1238,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("after rerun: next action = %s, want architecture review", act.kind)
 			}
-			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1351,7 +1351,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			f.record(prior, scout)
 			ctx := context.Background()
 			report := scoutReport{Head: head, Started: scout.Started, Searched: []string{"repo name"}, Candidates: []Candidate{duplicateCandidate()}}
-			if err := f.s.recordScout(ctx, 7, 70, report, scout); err != nil {
+			if err := f.s.recordScout(ctx, &job{issue: 7}, 70, report, scout); err != nil {
 				t.Fatal(err)
 			}
 			o, err := f.s.observe(ctx, 7)
@@ -1364,7 +1364,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("next action = %s, want architecture review", act.kind)
 			}
-			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 

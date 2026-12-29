@@ -296,7 +296,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			f.record(f.lastAttempt(config.RoleImplementer), scout,
 				reviewRow(config.RoleArchitecture, outcomeStructured, start),
 				reviewRow(config.RoleRiskJudge, outcomeOrdinary, start))
-			if err := f.s.recordScout(t.Context(), 7, 70, scoutReport{Head: start, Started: scout.Started}, scout); err != nil {
+			if err := f.s.recordScout(t.Context(), &job{issue: 7}, 70, scoutReport{Head: start, Started: scout.Started}, scout); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.runReview(); err != nil {
@@ -814,7 +814,7 @@ func TestNitPushRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.nitJob(ctx, o); err == nil {
+			if err := f.s.nitJob(ctx, jobOf(o), o); err == nil {
 				t.Fatal("expected the push to stop before settlement")
 			}
 			doc := f.document()

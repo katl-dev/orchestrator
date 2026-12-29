@@ -527,8 +527,9 @@ func validateWindow(p *windowReview, raw json.RawMessage) (windowResult, []draft
 }
 
 func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
+	j := &job{issue: windowJob, Kind: "window-review", Started: time.Now()}
 	s.mu.Lock()
-	s.window = &job{Kind: "window-review", Started: time.Now()}
+	s.window = j
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -538,7 +539,7 @@ func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
 
 	p := doc.Pending
 	if p.Validated {
-		return s.fileWindow(ctx, doc)
+		return s.fileWindow(ctx, j, doc)
 	}
 	if p.Attempt != nil {
 		// Started is durable before the child is launched. A recovered valid
@@ -576,7 +577,7 @@ func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
 			return err
 		}
 		if err := s.withSlot(ctx, windowJob, func() error {
-			return s.judgeWindow(ctx, doc, brief)
+			return s.judgeWindow(ctx, j, doc, brief)
 		}); err != nil {
 			var undispatched windowUndispatched
 			if ctx.Err() == nil && errors.As(err, &undispatched) {
@@ -589,7 +590,7 @@ func (s *Kindling) resumeWindow(ctx context.Context, doc spreadDocument) error {
 	if err != nil || doc.Pending == nil {
 		return err
 	}
-	return s.fileWindow(ctx, doc)
+	return s.fileWindow(ctx, j, doc)
 }
 
 // Count failed preparation passes durably. A crash before or after this edit
@@ -621,14 +622,14 @@ type windowUndispatched struct{ err error }
 func (e windowUndispatched) Error() string { return e.err.Error() }
 func (e windowUndispatched) Unwrap() error { return e.err }
 
-func (s *Kindling) judgeWindow(ctx context.Context, doc spreadDocument, brief string) error {
+func (s *Kindling) judgeWindow(ctx context.Context, j *job, doc spreadDocument, brief string) error {
 	p := doc.Pending
 	profiles := s.config().Roles[config.RoleArchitecture].Profiles
 	if len(profiles) == 0 {
 		return nil
 	}
 	setup, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
-	work, env, _, err := s.readOnlyCheckout(setup, windowJob, p.End)
+	work, env, _, err := s.readOnlyCheckout(setup, j, p.End)
 	cancel()
 	if err != nil {
 		return windowUndispatched{err}
@@ -645,7 +646,7 @@ func (s *Kindling) judgeWindow(ctx context.Context, doc spreadDocument, brief st
 		result, drafts, problems = validateWindow(p, run.result)
 		return problems, nil
 	}
-	if err := s.runWithRepair(ctx, windowJob, &rec, env, work, brief, nil, read, json.RawMessage(windowSchema)); err != nil {
+	if err := s.runWithRepair(ctx, j, &rec, env, work, brief, nil, read, json.RawMessage(windowSchema)); err != nil {
 		return err // a started checkpoint will be settled on the next pass
 	}
 	if rec.Outcome != "" || result.Status != "done" {
@@ -685,8 +686,8 @@ func (s *Kindling) failWindow(rec Attempt) error {
 	})
 }
 
-func (s *Kindling) fileWindow(ctx context.Context, doc spreadDocument) error {
-	defer s.step(windowJob, "filing the window review")()
+func (s *Kindling) fileWindow(ctx context.Context, j *job, doc spreadDocument) error {
+	defer j.showStep("filing the window review")()
 	p := doc.Pending
 	if !p.Validated {
 		return nil

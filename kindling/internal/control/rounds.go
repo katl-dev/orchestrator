@@ -279,8 +279,8 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 // running any of the commands that prepare or check a delivery. The turn may
 // have left uncommitted edits, so the shell loads the tree the next commit
 // would contain.
-func (s *Kindling) reloadEnvironment(ctx context.Context, n int, work string, env *sandbox.Env, tools []string) (string, error) {
-	next, report, err := s.loadEnv(ctx, n, work, true)
+func (s *Kindling) reloadEnvironment(ctx context.Context, j *job, work string, env *sandbox.Env, tools []string) (string, error) {
+	next, report, err := s.loadEnv(ctx, j, work, true)
 	if err != nil {
 		return "", err
 	}
@@ -307,12 +307,12 @@ func (s *Kindling) reloadEnvironment(ctx context.Context, n int, work string, en
 // report says why the worktree's shell does not load; the prepare command is
 // then not run. No model may have run on a failure the caller returns as the
 // job's: the issue then retries at the next resync.
-func (s *Kindling) prepare(ctx context.Context, n int, work string) (env sandbox.Env, report string, err error) {
-	env, report, err = s.loadEnv(ctx, n, work, false)
+func (s *Kindling) prepare(ctx context.Context, j *job, work string) (env sandbox.Env, report string, err error) {
+	env, report, err = s.loadEnv(ctx, j, work, false)
 	if err != nil || report != "" || len(s.config().Commands.Prepare) == 0 {
 		return env, report, err
 	}
-	ok, out, err := s.runCommand(ctx, n, "prepare", s.config().Commands.Prepare, env, work, true)
+	ok, out, err := s.runCommand(ctx, j, "prepare", s.config().Commands.Prepare, env, work, true)
 	if err == nil && !ok {
 		err = fmt.Errorf("prepare failed: %s", lastLines(out, 3))
 	}
@@ -323,7 +323,7 @@ func (s *Kindling) prepare(ctx context.Context, n int, work string) (env sandbox
 // refresh changes the tree, repeat for the changed source before checking.
 // Retain each usable shell as soon as it loads so a repair can use its tools
 // even when dependency preparation fails.
-func (s *Kindling) refresh(ctx context.Context, n int, env *sandbox.Env, work string, force bool) (string, error) {
+func (s *Kindling) refresh(ctx context.Context, j *job, env *sandbox.Env, work string, force bool) (string, error) {
 	reload, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
 	name, argv := "refresh", s.config().Commands.Refresh
@@ -337,7 +337,7 @@ func (s *Kindling) refresh(ctx context.Context, n int, env *sandbox.Env, work st
 		return report, err
 	}
 	for {
-		next, report, err := s.loadEnv(reload, n, work, true)
+		next, report, err := s.loadEnv(reload, j, work, true)
 		if err != nil || report != "" {
 			return checkDeadline(report, err)
 		}
@@ -346,7 +346,7 @@ func (s *Kindling) refresh(ctx context.Context, n int, env *sandbox.Env, work st
 		if len(argv) == 0 || (!force && !changed) {
 			return "", nil
 		}
-		_, report, err = s.runCommand(reload, n, name, argv, next, work, true)
+		_, report, err = s.runCommand(reload, j, name, argv, next, work, true)
 		if err != nil {
 			return checkDeadline(report, err)
 		}
@@ -360,17 +360,17 @@ func (s *Kindling) refresh(ctx context.Context, n int, env *sandbox.Env, work st
 // checkReloaded loads the shell work declares now, which a fixer may have
 // repaired or broken, and checks work in it. env is left at the last shell that
 // loaded.
-func (s *Kindling) checkReloaded(ctx context.Context, n int, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
-	report, err := s.refresh(ctx, n, env, work, true)
+func (s *Kindling) checkReloaded(ctx context.Context, j *job, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
+	report, err := s.refresh(ctx, j, env, work, true)
 	if err != nil || report != "" {
 		return false, report, err
 	}
-	return s.checkWork(ctx, n, env, work, conflicted)
+	return s.checkWork(ctx, j, env, work, conflicted)
 }
 
 // checkWork fails on any conflict marker left in conflicted, then runs the fix
 // commands and the check on work.
-func (s *Kindling) checkWork(ctx context.Context, n int, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
+func (s *Kindling) checkWork(ctx context.Context, j *job, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
 	markers, err := gitws.ConflictMarkers(work, conflicted)
 	if err != nil {
 		return false, "", err
@@ -379,18 +379,18 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env *sandbox.Env, work 
 		return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
 	}
 	for _, fix := range s.config().Commands.Fix {
-		ok, report, err := s.runCommand(ctx, n, "fix", fix, *env, work, false)
+		ok, report, err := s.runCommand(ctx, j, "fix", fix, *env, work, false)
 		if err != nil {
 			return false, "", err
 		}
 		if !ok {
-			s.log.Info("fix command failed; the check reports it", "issue", n, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
+			s.log.Info("fix command failed; the check reports it", "issue", j.issue, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
 		}
 	}
-	if report, err := s.refresh(ctx, n, env, work, false); err != nil || report != "" {
+	if report, err := s.refresh(ctx, j, env, work, false); err != nil || report != "" {
 		return false, report, err
 	}
-	return s.runCommand(ctx, n, "check", s.config().Commands.Check, *env, work, false)
+	return s.runCommand(ctx, j, "check", s.config().Commands.Check, *env, work, false)
 }
 
 const handoverBrief = "Stop work here. Return stopped with a handover need. Record what you tried and how each approach failed, what you concluded, what works in the worktree and what command demonstrates it, and whether to retry, design or split. Make no further changes."

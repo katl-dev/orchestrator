@@ -20,16 +20,16 @@ import (
 
 // reviewJob stores the verdict on the pull request head with its attempts
 // before publishing it.
-func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerProfile string) error {
+func (s *Kindling) reviewJob(ctx context.Context, j *job, o observed, profile, checkerProfile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	if last := o.ledger.incompleteArchitecture(head, o.planScope()); last != nil {
-		if err := s.recordArchitecture(ctx, n, o.pr.Number, *last); err != nil {
+		if err := s.recordArchitecture(ctx, j, n, o.pr.Number, *last); err != nil {
 			return err
 		}
 	}
 	started := time.Now()
 
-	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	work, env, diff, err := s.readOnlyCheckout(ctx, j, head)
 	if err != nil {
 		return err
 	}
@@ -110,11 +110,11 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		}
 		return s.reviewRefusals(ctx, o, result.Findings)
 	}
-	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read, schema...); err != nil {
-		return s.recordRepairError(ctx, n, rec, err)
+	if err := s.runWithRepair(ctx, j, &rec, env, work, brief, files, read, schema...); err != nil {
+		return s.recordRepairError(ctx, j, rec, err)
 	}
 	if rec.Outcome != "" {
-		return s.appendAttempt(ctx, n, rec)
+		return s.appendAttempt(ctx, j, n, rec)
 	}
 
 	var review Review
@@ -157,7 +157,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			}
 			return problems, nil
 		}
-		err = s.runWithRepair(ctx, n, &checker, env, work, checkBrief, files, readChecks)
+		err = s.runWithRepair(ctx, j, &checker, env, work, checkBrief, files, readChecks)
 		if err != nil || checker.Outcome != "" {
 			if stopping(ctx, err) {
 				return errors.Join(err, ctx.Err())
@@ -166,7 +166,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			if err != nil {
 				checker.Outcome, checker.Detail = outcomeFailed, err.Error()
 			}
-			return errors.Join(err, s.appendAttempt(ctx, n, rec), s.appendAttempt(ctx, n, checker))
+			return errors.Join(err, s.appendAttempt(ctx, j, n, rec), s.appendAttempt(ctx, j, n, checker))
 		}
 	} else {
 		review = judgeReview(result, nil, o.review, added, fileFollowUps, o.headFollowUps)
@@ -196,9 +196,9 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	rec.Outcome = review.Verdict
 	if checked {
 		checker.Outcome = outcomeVerified
-		return s.recordReview(ctx, n, o.pr.Number, review, rec, checker)
+		return s.recordReview(ctx, j, o.pr.Number, review, rec, checker)
 	}
-	return s.recordReview(ctx, n, o.pr.Number, review, rec)
+	return s.recordReview(ctx, j, o.pr.Number, review, rec)
 }
 
 // recheckJob asks a cheap model whether the review of a head still holds for
@@ -206,10 +206,10 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 // reviewed with the change now. A review that holds is carried over with the
 // attempt in the same write. Otherwise the ledger records why and the head
 // gets a full review.
-func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) error {
+func (s *Kindling) recheckJob(ctx context.Context, j *job, o observed, profile string) error {
 	n, head, reviewed := o.issue.Number, o.pr.Head.SHA, o.review.Head
 	started := time.Now()
-	work, env, current, err := s.readOnlyCheckout(ctx, n, head)
+	work, env, current, err := s.readOnlyCheckout(ctx, j, head)
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		}
 		// Without the reviewed change there is nothing to compare: review in full.
 		rec.Outcome, rec.Detail = outcomeFailed, "reviewed head unavailable: "+err.Error()
-		return s.appendAttempt(ctx, n, rec)
+		return s.appendAttempt(ctx, j, n, rec)
 	}
 	changes, err := s.ws.Interdiff(ctx, work, s.defaultRef(), reviewed, head)
 	if err != nil {
@@ -240,12 +240,12 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 			return err
 		}
 		files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
-		if err := s.runRechecker(ctx, n, &rec, env, work, brief, files); err != nil {
+		if err := s.runRechecker(ctx, j, &rec, env, work, brief, files); err != nil {
 			return err
 		}
 	}
 	if rec.Outcome != outcomeHolds {
-		return s.appendAttempt(ctx, n, rec)
+		return s.appendAttempt(ctx, j, n, rec)
 	}
 	// carryReview copies the source review, so the family relation of this
 	// head's author goes on the copy, not on the original review.
@@ -257,11 +257,11 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		src.Family, src.Author = s.familyRelation(o.ledger.writer(head), rec.Profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, rec.Detail)
-	return s.carryReview(ctx, n, o.pr.Number, src, head, note, rec)
+	return s.carryReview(ctx, j, o.pr.Number, src, head, note, rec)
 }
 
-func (s *Kindling) runRechecker(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string) error {
-	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
+func (s *Kindling) runRechecker(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string) error {
+	run, err := s.runAgent(ctx, j, rec, env, work, agentTurn{text: brief}, nil, files)
 	if err != nil {
 		return err
 	}
@@ -279,19 +279,19 @@ func (s *Kindling) runRechecker(ctx context.Context, n int, rec *Attempt, env sa
 
 // readOnlyCheckout prepares a worktree at head for an agent that only reads
 // it, with the change against the default branch.
-func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (work string, env sandbox.Env, diff string, err error) {
-	if work, err = s.jobCheckout(ctx, n, head); err != nil {
+func (s *Kindling) readOnlyCheckout(ctx context.Context, j *job, head string) (work string, env sandbox.Env, diff string, err error) {
+	if work, err = s.jobCheckout(ctx, j, head); err != nil {
 		return
 	}
-	if n != windowJob {
+	if j.issue != windowJob {
 		if diff, err = s.ws.Diff(ctx, work, s.defaultRef()); err != nil {
 			return
 		}
 	}
 	// A head whose shell does not load is judged in the base's: the diff shows why.
 	var report string
-	env, report, err = s.loadEnv(ctx, n, work, false)
-	if err == nil && n == windowJob && report != "" {
+	env, report, err = s.loadEnv(ctx, j, work, false)
+	if err == nil && j.issue == windowJob && report != "" {
 		err = fmt.Errorf("window shell: %s", report)
 	}
 	return
@@ -329,10 +329,10 @@ func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []fi
 }
 
 // scoutJob stores a finished report with its attempt before publishing it.
-func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
+func (s *Kindling) scoutJob(ctx context.Context, j *job, o observed, act action) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	rec := Attempt{Role: config.RoleScout, Profile: s.scoutProfile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: act.scout.trigger}
-	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	work, env, diff, err := s.readOnlyCheckout(ctx, j, head)
 	if err != nil {
 		return err
 	}
@@ -395,21 +395,21 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 		result.Candidates = kept
 		return problems, counts.err
 	}
-	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
-		return s.recordRepairError(ctx, n, rec, err)
+	if err := s.runWithRepair(ctx, j, &rec, env, work, brief, files, read); err != nil {
+		return s.recordRepairError(ctx, j, rec, err)
 	}
 	if rec.Outcome != outcomeDone {
-		return s.appendAttempt(ctx, n, rec)
+		return s.appendAttempt(ctx, j, n, rec)
 	}
 	rec.Candidates = len(result.Candidates)
 	report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
-	return s.recordScout(ctx, n, o.pr.Number, report, rec)
+	return s.recordScout(ctx, j, o.pr.Number, report, rec)
 }
 
-func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string) error {
+func (s *Kindling) archReviewJob(ctx context.Context, j *job, o observed, profile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	rec := Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope(), PR: o.pr.Number}
-	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	work, env, diff, err := s.readOnlyCheckout(ctx, j, head)
 	if err != nil {
 		return err
 	}
@@ -524,15 +524,15 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		}
 		return problems, counts.err
 	}
-	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
-		return s.recordRepairError(ctx, n, rec, err)
+	if err := s.runWithRepair(ctx, j, &rec, env, work, brief, files, read); err != nil {
+		return s.recordRepairError(ctx, j, rec, err)
 	}
 	if rec.Outcome != "" {
-		if err := s.appendAttempt(ctx, n, rec); err != nil {
+		if err := s.appendAttempt(ctx, j, n, rec); err != nil {
 			return err
 		}
 		if len(rec.SpreadCandidates) > 0 {
-			return s.recordArchitecture(ctx, n, o.pr.Number, rec)
+			return s.recordArchitecture(ctx, j, n, o.pr.Number, rec)
 		}
 		return nil
 	}
@@ -544,10 +544,10 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		rec.JudgedLines = judgedLines
 		rec.SpreadAnswers = result.SpreadAnswers
 	}
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
+	if err := s.appendAttempt(ctx, j, n, rec); err != nil {
 		return err
 	}
-	return s.recordArchitecture(ctx, n, o.pr.Number, rec)
+	return s.recordArchitecture(ctx, j, n, o.pr.Number, rec)
 }
 
 func readArchitectureResult(rec *Attempt, run agentRun, result any) bool {

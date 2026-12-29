@@ -446,7 +446,7 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
 	})
 	rec := reviewRow(config.RoleReviewer, outcomeApprove, "unrecorded", withStarted(time.Now()))
-	if err := f.s.recordReview(t.Context(), 7, 71, Review{
+	if err := f.s.recordReview(t.Context(), &job{issue: 7}, 71, Review{
 		Head: "unrecorded", Verdict: outcomeApprove, Findings: []Finding{followUpAt("a.go", 1, tableDraft())},
 	}, rec); err != nil {
 		t.Fatal(err)
@@ -525,7 +525,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -741,7 +741,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
+	if err := f.s.appendAttempt(ctx, nil, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))
@@ -753,7 +753,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	if len(o.followUps) != 3 {
 		t.Fatalf("%d follow-ups in force, want the 3 seeded", len(o.followUps))
 	}
-	if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+	if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -811,7 +811,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
+	if err := f.s.appendAttempt(ctx, nil, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))
@@ -820,7 +820,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+	if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -133,7 +133,7 @@ func (r refusal) Error() string { return string(r) }
 // the source open for manual resolution.
 func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r refusal, hold func(Statement) error) error {
 	if o.ledger.releasedFilingHold(o.pr.Head.SHA) {
-		return s.appendAttempt(ctx, o.issue.Number, Attempt{
+		return s.appendAttempt(ctx, nil, o.issue.Number, Attempt{
 			Role: roleKindling, Outcome: outcomeFilingRefused, Head: o.pr.Head.SHA,
 			Started: time.Now(), Detail: r.Error(),
 		})

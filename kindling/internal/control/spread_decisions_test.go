@@ -63,7 +63,7 @@ func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o observed
 		t.Fatalf("action = %+v, want architecture judgment", act)
 	}
 	h.results = append(h.results, mustJSON(archResult{Status: "judged", SpreadAnswers: answers}))
-	if err := f.s.archReviewJob(t.Context(), o, "two/c/low"); err != nil {
+	if err := f.s.archReviewJob(t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 	if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() || len(last.SpreadAnswers) != len(answers) {
@@ -94,7 +94,7 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 		t.Fatalf("action = %+v, want scout", act)
 	} else {
 		h.results = append(h.results, mustJSON(scoutResult{Searched: []string{"role"}}))
-		if err := f.s.scoutJob(t.Context(), o, act); err != nil {
+		if err := f.s.scoutJob(t.Context(), jobOf(o), o, act); err != nil {
 			t.Fatal(err)
 		}
 	}

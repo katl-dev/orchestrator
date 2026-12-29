@@ -22,8 +22,8 @@ func (s *Kindling) profilesDir() string {
 // loadEnv selects the checkout's tree, or the tree the next commit would
 // contain. A broken declaration returns the default branch's own environment
 // with a repair report. Callers check the report before running target checks.
-func (s *Kindling) loadEnv(ctx context.Context, n int, work string, prospective bool) (sandbox.Env, string, error) {
-	defer s.step(n, "loading the development shell")()
+func (s *Kindling) loadEnv(ctx context.Context, j *job, work string, prospective bool) (sandbox.Env, string, error) {
+	defer j.showStep("loading the development shell")()
 	ctx, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
 
@@ -46,7 +46,7 @@ func (s *Kindling) loadEnv(ctx context.Context, n int, work string, prospective 
 	}
 	report := "The development shell no longer loads:\n\n" + err.Error()
 
-	base, err := s.ws.CheckoutBase(ctx, n, s.defaultRef())
+	base, err := s.ws.CheckoutBase(ctx, j.issue, s.defaultRef())
 	if err != nil {
 		return sandbox.Env{}, "", err
 	}
@@ -118,9 +118,9 @@ func (s *Kindling) realizeTree(ctx context.Context, work, tree, profile string) 
 
 // The pending check refreshes the environment itself. Preparing a resumed
 // worktree again could change the edits the check is meant to judge.
-func (s *Kindling) prepareJobWork(ctx context.Context, n int, work string) (sandbox.Env, string, error) {
-	if _, resuming := s.resumedWork(n); resuming {
-		return s.loadEnv(ctx, n, work, false)
+func (s *Kindling) prepareJobWork(ctx context.Context, j *job, work string) (sandbox.Env, string, error) {
+	if _, resuming := j.resumedWork(); resuming {
+		return s.loadEnv(ctx, j, work, false)
 	}
-	return s.prepare(ctx, n, work)
+	return s.prepare(ctx, j, work)
 }

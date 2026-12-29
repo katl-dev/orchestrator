@@ -369,7 +369,7 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
-	startSlotless(t, ctx, s, 8, func(ctx context.Context) error {
+	startSlotless(t, ctx, s, 8, func(ctx context.Context, j *job) error {
 		return s.withSlot(ctx, 8, func() error {
 			close(held)
 			<-release
@@ -427,8 +427,8 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 		t.Fatalf("green design action before the spend gate = %+v, want review", act)
 	}
 	// Exercise the review job directly to inspect its spend class at admission.
-	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context) error {
-		return f.s.reviewJob(ctx, o, "two/c/low", "two/c/low")
+	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
+		return f.s.reviewJob(ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -487,8 +487,8 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context) error {
-		return f.s.reviewJob(ctx, o, "two/c/low", "two/c/low")
+	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
+		return f.s.reviewJob(ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
 	}

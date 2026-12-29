@@ -90,7 +90,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.deliver(ctx, observed{issue: f.state().Issue, author: config.RoleInvestigator},
+			if err := f.s.deliver(ctx, &job{issue: 7}, observed{issue: f.state().Issue, author: config.RoleInvestigator},
 				delivery{work: work, profile: "two/c/low", dependants: []int{10}}); err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +153,7 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	if act.kind != actImplement || act.fix == nil {
 		t.Fatalf("action = %+v, want a review fix", act)
 	}
-	if err := f.s.implementJob(ctx, o, act); err != nil {
+	if err := f.s.implementJob(ctx, jobOf(o), o, act); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 2 || !strings.Contains(h.specs[0].Brief, "Follow-up 1 must also block #11") ||
@@ -241,12 +241,12 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	}
 	if err := f.s.withSlot(ctx, 7, func() error {
 		for _, role := range []string{config.RoleInvestigator, config.RoleImplementer} {
-			env, _, err := f.s.loadEnv(ctx, 7, work, false)
+			env, _, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
 			if err != nil {
 				return err
 			}
 			rec := attemptRow(role, withProfile("two/c/low"))
-			run, err := f.s.runAgent(ctx, 7, &rec, env, work, agentTurn{}, nil, nil)
+			run, err := f.s.runAgent(ctx, &job{issue: 7}, &rec, env, work, agentTurn{}, nil, nil)
 			if err != nil {
 				return err
 			}

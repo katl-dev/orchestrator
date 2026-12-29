@@ -53,14 +53,14 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.role == config.RolePlanner {
-				if err := f.s.planJob(ctx, o); err != nil {
+				if err := f.s.planJob(ctx, jobOf(o), o); err != nil {
 					t.Fatal(err)
 				}
 				if f.document().latestPlan() != nil {
 					t.Fatal("met created a plan")
 				}
 			} else {
-				if err := f.s.implementJob(ctx, o, action{kind: actImplement}); err != nil {
+				if err := f.s.implementJob(ctx, jobOf(o), o, action{kind: actImplement}); err != nil {
 					t.Fatal(err)
 				}
 				work := filepath.Join(f.s.ws.IssueDir(7), "src")

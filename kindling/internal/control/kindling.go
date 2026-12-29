@@ -31,8 +31,8 @@ import (
 type Kindling struct {
 	// review and recheck are the jobs that judge a head, run with the profile
 	// reconcile chose. They are fields so that tests can observe that choice.
-	review    func(ctx context.Context, o observed, profile, checkerProfile string) error
-	recheck   func(ctx context.Context, o observed, profile string) error
+	review    func(ctx context.Context, j *job, o observed, profile, checkerProfile string) error
+	recheck   func(ctx context.Context, j *job, o observed, profile string) error
 	cfg       *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh        *github.Client
 	store     *issueStore
@@ -162,68 +162,11 @@ type Kindling struct {
 // hardStopGrace bounds how long Run waits for jobs after the hard stop.
 const hardStopGrace = 10 * time.Second
 
-type job struct {
-	recovery  bool
-	remainder bool
-	atCeiling bool
-	risky     bool   // risk class observed when this job was admitted
-	stage     string // shared PR stage for the running job
-	Kind      string
-	Started   time.Time
-	// Role and Profile name the agent attempt in progress, empty between
-	// attempts.
-	Role     string
-	Profile  string
-	step     string
-	attempts []time.Time
-	snapshot suspendedJob
-	runs     map[time.Time]*storedRun
-	resume   *suspendedJob
-	adopted  map[time.Time]bool
-}
-
 func (s *Kindling) statusJobLocked(n int) *job {
 	if n == windowJob {
 		return s.window
 	}
 	return s.running[n]
-}
-
-const updatingGitHub = "updating GitHub"
-
-// step reports a mechanical step until its caller restores the previous one.
-func (s *Kindling) step(n int, text string) func() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	j := s.statusJobLocked(n)
-	if j == nil {
-		return func() {}
-	}
-	previous := j.step
-	j.step = text
-	return func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		j.step = previous
-	}
-}
-
-// noteAttempt records the current role for status and remembers the job's
-// checkpoint identities. A nil attempt marks the return to mechanical work.
-func (s *Kindling) noteAttempt(n int, a *Attempt) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j := s.statusJobLocked(n); j != nil {
-		if a == nil {
-			j.Role, j.Profile = "", ""
-			j.step = "handling the agent's result"
-			return
-		}
-		j.Role, j.Profile = a.Role, a.Profile
-		if !slices.ContainsFunc(j.attempts, a.Started.Equal) {
-			j.attempts = append(j.attempts, a.Started)
-		}
-	}
 }
 
 func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {

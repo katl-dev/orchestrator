@@ -81,8 +81,9 @@ func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDoc
 
 // recordJobDisplay reports activity for publications by the issue's own job.
 // Other publishers can record on an issue whose job is doing separate work.
-func (s *Kindling) recordJobDisplay(ctx context.Context, n int, edit func(*issueDocument)) error {
-	defer s.step(n, updatingGitHub)()
+// A reconcile pass that publishes the same record has no job and passes nil.
+func (s *Kindling) recordJobDisplay(ctx context.Context, j *job, n int, edit func(*issueDocument)) error {
+	defer j.showStep(updatingGitHub)()
 	return s.recordDisplay(ctx, n, edit)
 }
 
@@ -187,9 +188,10 @@ func (d *issueDocument) editPR(n int, edit func(*pullRequestRecords)) {
 
 // recordReview stores the verdict with its attempts. Publication can retry the
 // comment by its marker without running the reviewer or checker again.
-func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review, rec Attempt, checks ...Attempt) error {
+func (s *Kindling) recordReview(ctx context.Context, j *job, pr int, r Review, rec Attempt, checks ...Attempt) error {
+	n := j.issue
 	marker := keyMarker(kindReview, timeKey(rec.Started))
-	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
 		d.completeAttempt(n, rec)
 		for _, a := range checks {
 			d.completeAttempt(n, a)
@@ -203,9 +205,10 @@ func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review, rec At
 // carryReview keeps the full review in the store and points its new display
 // to the original comment. As with recordReview, publication uses the stored
 // marker to recover a comment whose create response was lost.
-func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, head, note string, rec Attempt) error {
+func (s *Kindling) carryReview(ctx context.Context, j *job, pr int, source Review, head, note string, rec Attempt) error {
+	n := j.issue
 	marker := keyMarker(kindReview, timeKey(rec.Started))
-	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
 		d.completeAttempt(n, rec)
 		d.carryReview(pushReview{PR: pr, Source: source, Note: note}, head, marker)
 	})
@@ -252,8 +255,9 @@ func (d *issueDocument) dropNits(pr int, source Review, reason string) {
 
 // The attempt's marker deduplicates each report in addRecord and on GitHub
 // when publish retries a comment whose address was not yet stored.
-func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutReport, rec Attempt) error {
-	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
+func (s *Kindling) recordScout(ctx context.Context, j *job, pr int, report scoutReport, rec Attempt) error {
+	n := j.issue
+	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
 		d.completeAttempt(n, rec)
 		d.editPR(pr, func(p *pullRequestRecords) {
 			addRecord(&p.Scouts, report, pr, keyMarker(kindScout, timeKey(report.Started)), renderScoutReport(report))
@@ -262,8 +266,8 @@ func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutRepor
 }
 
 // addRecord deduplicates a repeated pass by the attempt's start-time marker.
-func (s *Kindling) recordArchitecture(ctx context.Context, n, pr int, attempts ...Attempt) error {
-	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
+func (s *Kindling) recordArchitecture(ctx context.Context, j *job, n, pr int, attempts ...Attempt) error {
+	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
 		d.editPR(pr, func(p *pullRequestRecords) {
 			for _, a := range attempts {
 				addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a))
@@ -301,7 +305,7 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 		missing = append(missing, *last)
 	}
 	if len(missing) > 0 {
-		return s.recordArchitecture(ctx, o.issue.Number, pr, missing...)
+		return s.recordArchitecture(ctx, nil, o.issue.Number, pr, missing...)
 	}
 	return nil
 }

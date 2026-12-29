@@ -18,11 +18,11 @@ import (
 
 // planJob asks for an initial or replacement plan. The attempt and plan
 // are stored together so publication can retry from the saved record.
-func (s *Kindling) planJob(ctx context.Context, o observed) error {
+func (s *Kindling) planJob(ctx context.Context, j *job, o observed) error {
 	n := o.issue.Number
 	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles, 0)
 	started := time.Now()
-	work, env, _, err := s.readOnlyCheckout(ctx, n, s.defaultRef())
+	work, env, _, err := s.readOnlyCheckout(ctx, j, s.defaultRef())
 	if err != nil {
 		return err
 	}
@@ -39,7 +39,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if ceilingRemainder {
 		rec.Purpose = purposeCeilingRemainder
 	}
-	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
+	run, err := s.runAgent(ctx, j, &rec, env, work, agentTurn{text: brief}, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -75,18 +75,18 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	if err := s.repairResult(ctx, n, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
-		return s.recordRepairError(ctx, n, rec, err)
+	if err := s.repairResult(ctx, j, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
+		return s.recordRepairError(ctx, j, rec, err)
 	}
 	if rec.Outcome != outcomeDone {
-		return s.appendAttempt(ctx, n, rec)
+		return s.appendAttempt(ctx, j, n, rec)
 	}
 	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, Base: base, ExcludedOutcome: result.ExcludedOutcome}
 	if ceilingRemainder {
 		// Preserve the recorded quote for the scope check in remainderAction.
 		plan.ExcludedOutcome = o.replan.Triage.MovedOutcome
 	}
-	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
+	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
 		d.completeAttempt(n, rec)
 		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
 	})
@@ -247,7 +247,7 @@ func (s *Kindling) planStop(ctx context.Context, o observed, act action) error {
 		target.PR, target.Head = o.pr.Number, o.pr.Head.SHA
 	}
 	s.log.Info("planning before triage", "issue", o.issue.Number, "reason", act.reason)
-	err := s.appendAttempt(ctx, o.issue.Number, Attempt{
+	err := s.appendAttempt(ctx, nil, o.issue.Number, Attempt{
 		Role: roleKindling, Outcome: outcomeReplanned, Detail: "one plan before triage: " + act.reason, Started: started,
 		Triage: &t, TriageTarget: target, Replan: &replanCompletion{TriageStarted: started},
 	})

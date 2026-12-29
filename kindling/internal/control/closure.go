@@ -118,7 +118,7 @@ func stoppedAssessment(a Attempt) bool {
 	return !a.ClosureFor.IsZero() && a.Outcome == outcomeStopped
 }
 
-func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
+func (s *Kindling) assessClosure(ctx context.Context, j *job, o observed) error {
 	n := o.issue.Number
 	decision, _ := o.pendingClosure()
 	refuse := func(problem string) error {
@@ -135,11 +135,11 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 		t.PRDisposition != "" || t.ReplacementBody != "" {
 		return refuse("Closing an issue requires a reason and evidence without a replacement body or PR disposition.")
 	}
-	work, err := s.jobCheckout(ctx, n, s.defaultRef())
+	work, err := s.jobCheckout(ctx, j, s.defaultRef())
 	if err != nil {
 		return err
 	}
-	env, _, err := s.loadEnv(ctx, n, work, false)
+	env, _, err := s.loadEnv(ctx, j, work, false)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 			b.WriteString("\nThe filing allowance is exhausted. Return no new drafts.\n")
 		}
 	}
-	run, err := s.runAgent(ctx, n, &attempt, env, work, agentTurn{text: b.String()}, nil, nil, closureSchema)
+	run, err := s.runAgent(ctx, j, &attempt, env, work, agentTurn{text: b.String()}, nil, nil, closureSchema)
 	if err != nil && stopping(ctx, err) {
 		return err
 	}
@@ -283,7 +283,7 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 			return err
 		}
 		if p := doc.EpicSplit; p != nil && p.Source == o.issue.Number && p.Refusals >= 2 {
-			return s.appendAttempt(ctx, o.issue.Number, Attempt{
+			return s.appendAttempt(ctx, nil, o.issue.Number, Attempt{
 				Role: roleKindling, Outcome: outcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
 			})
 		}

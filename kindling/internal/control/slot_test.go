@@ -49,7 +49,7 @@ func holdSlot(t *testing.T, s *Kindling, n int) (finish func()) {
 	t.Helper()
 	gate, started := make(chan struct{}), make(chan struct{})
 	o := observed{issue: github.Issue{Number: n}}
-	err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context) error {
+	err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context, *job) error {
 		close(started)
 		<-gate
 		return nil
@@ -61,7 +61,7 @@ func holdSlot(t *testing.T, s *Kindling, n int) (finish func()) {
 	return func() { close(gate) }
 }
 
-func startSlotless(t *testing.T, ctx context.Context, s *Kindling, n int, run func(context.Context) error) {
+func startSlotless(t *testing.T, ctx context.Context, s *Kindling, n int, run func(context.Context, *job) error) {
 	t.Helper()
 	o := observed{issue: github.Issue{Number: n}}
 	if err := s.startFree(ctx, o, action{kind: actRebase}, "rebase", run); err != nil {
@@ -100,7 +100,7 @@ func TestSlotlessJobRunsWithEverySlotHeldAndIsNotCounted(t *testing.T) {
 	holdSlot(t, s, 2)
 
 	release, ran := make(chan struct{}), make(chan struct{})
-	startSlotless(t, context.Background(), s, 3, func(context.Context) error {
+	startSlotless(t, context.Background(), s, 3, func(context.Context, *job) error {
 		close(ran)
 		<-release
 		return nil
@@ -126,7 +126,7 @@ func TestSlotlessJobRunsWithEverySlotHeldAndIsNotCounted(t *testing.T) {
 func TestSlotsUsedExcludesSlotlessJob(t *testing.T) {
 	s := slotFixture(2)
 	release, ran := make(chan struct{}), make(chan struct{})
-	startSlotless(t, context.Background(), s, 1, func(context.Context) error {
+	startSlotless(t, context.Background(), s, 1, func(context.Context, *job) error {
 		close(ran)
 		<-release
 		return nil
@@ -159,9 +159,9 @@ func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
 	s.grantLocked()
 	s.mu.Unlock()
 
-	s.noteAttempt(7, &Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
-	s.noteAttempt(windowJob, &Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
-	defer s.step(9, "running checks")()
+	s.running[7].noteAttempt(&Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
+	s.window.noteAttempt(&Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
+	defer s.running[9].showStep("running checks")()
 	s.setStatus(observed{issue: github.Issue{Number: 7}, ledger: Ledger{Attempts: []Attempt{
 		{Role: config.RolePlanner, Outcome: "done", Started: last, Cost: 1.5},
 	}}}, action{kind: actImplement})
@@ -255,7 +255,7 @@ func TestJobWaitsForSlotOnlyAroundItsAgentAttempt(t *testing.T) {
 	freeHolder := holdSlot(t, s, 1)
 
 	attempt, inAttempt, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	startSlotless(t, context.Background(), s, 2, func(ctx context.Context) error {
+	startSlotless(t, context.Background(), s, 2, func(ctx context.Context, j *job) error {
 		err := s.withSlot(ctx, 2, func() error {
 			close(inAttempt)
 			<-attempt
@@ -304,7 +304,7 @@ func TestWaitingJobTakesFreedSlotAheadOfQueuedIssueAndByRank(t *testing.T) {
 
 	granted := make(chan int, 2)
 	for i, n := range []int{5, 2} { // the worse one asks first
-		startSlotless(t, context.Background(), s, n, func(ctx context.Context) error {
+		startSlotless(t, context.Background(), s, n, func(ctx context.Context, j *job) error {
 			return s.withSlot(ctx, n, func() error {
 				granted <- n
 				<-make(chan struct{}) // holds the slot until the test ends
@@ -316,7 +316,7 @@ func TestWaitingJobTakesFreedSlotAheadOfQueuedIssueAndByRank(t *testing.T) {
 
 	// A new issue asks while the slot is held: it must wait, not queue ahead.
 	o := observed{issue: github.Issue{Number: 1}}
-	if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context) error { return nil }); err != nil {
+	if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context, *job) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -325,7 +325,7 @@ func TestWaitingJobTakesFreedSlotAheadOfQueuedIssueAndByRank(t *testing.T) {
 		t.Fatalf("slot went to %d, want the better-ranked claim 2", first)
 	}
 	// 1 asks again, as the queue would hand it out after the slot freed.
-	if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context) error { return nil }); err != nil {
+	if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context, *job) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
@@ -348,7 +348,7 @@ func TestHardStopUnblocksWaitingJob(t *testing.T) {
 	ctx, kill := context.WithCancel(context.Background())
 	ran := false
 	result := make(chan error, 1)
-	startSlotless(t, ctx, s, 2, func(ctx context.Context) error {
+	startSlotless(t, ctx, s, 2, func(ctx context.Context, j *job) error {
 		err := s.withSlot(ctx, 2, func() error { ran = true; return nil })
 		result <- err
 		return err
@@ -381,7 +381,7 @@ func TestFreshP0TakesFreedSlotBeforeLowerClaim(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ran := make(chan int, 2)
-	startSlotless(t, ctx, s, 2, func(ctx context.Context) error {
+	startSlotless(t, ctx, s, 2, func(ctx context.Context, j *job) error {
 		return s.withSlot(ctx, 2, func() error { ran <- 2; return nil })
 	})
 	eventually(t, "lower-priority claim", func() bool { return s.claimCount() == 1 })
@@ -399,7 +399,7 @@ func TestFreshP0TakesFreedSlotBeforeLowerClaim(t *testing.T) {
 	})
 	o := observed{issue: github.Issue{Number: n}}
 	reconciled := make(chan struct{})
-	if err := s.start(ctx, o, action{kind: actImplement}, "implement", func(context.Context) error {
+	if err := s.start(ctx, o, action{kind: actImplement}, "implement", func(context.Context, *job) error {
 		ran <- 3
 		// The fixture does not reconcile the issue again after the job ends.
 		// Keep the job running until the queue clears the current reconciliation.
@@ -438,7 +438,7 @@ func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
 	finish := make(chan struct{})
 	defer close(finish)
 	for _, n := range []int{1, 2} {
-		if err := s.start(ctx, observed{issue: github.Issue{Number: n}}, action{kind: actImplement}, "implement", func(ctx context.Context) error {
+		if err := s.start(ctx, observed{issue: github.Issue{Number: n}}, action{kind: actImplement}, "implement", func(ctx context.Context, j *job) error {
 			_, stop := context.WithCancelCause(ctx)
 			defer stop(nil)
 			if err := s.beginTurn(ctx, n, func(cause error) {
@@ -464,7 +464,7 @@ func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
 	}
 	ran := make(chan struct{}, 1)
 	for range 3 {
-		if err := s.start(ctx, observed{issue: github.Issue{Number: 3}}, action{kind: actImplement}, "implement", func(context.Context) error {
+		if err := s.start(ctx, observed{issue: github.Issue{Number: 3}}, action{kind: actImplement}, "implement", func(context.Context, *job) error {
 			ran <- struct{}{}
 			return nil
 		}); err != nil {
@@ -497,7 +497,7 @@ func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
 func ask(t *testing.T, s *Kindling, n int, finish <-chan struct{}) bool {
 	t.Helper()
 	o := observed{issue: github.Issue{Number: n}}
-	err := s.start(context.Background(), o, action{kind: actPlan}, "plan", func(context.Context) error {
+	err := s.start(context.Background(), o, action{kind: actPlan}, "plan", func(context.Context, *job) error {
 		<-finish
 		return nil
 	})

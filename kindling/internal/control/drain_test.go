@@ -231,7 +231,7 @@ func drainFixture() *Kindling {
 	return New(&config.Config{Slots: 2}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-func startJob(t *testing.T, s *Kindling, ctx context.Context, n int, run func(context.Context) error) {
+func startJob(t *testing.T, s *Kindling, ctx context.Context, n int, run func(context.Context, *job) error) {
 	t.Helper()
 	o := observed{issue: github.Issue{Number: n}}
 	if err := s.start(ctx, o, action{kind: actPlan}, "plan", run); err != nil {
@@ -248,7 +248,7 @@ func TestDrainLetsRunningJobFinishAndStartsNoMore(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	wrote := false
-	startJob(t, s, ctx, 1, func(ctx context.Context) error {
+	startJob(t, s, ctx, 1, func(ctx context.Context, j *job) error {
 		close(started)
 		<-release
 		if ctx.Err() != nil {
@@ -263,7 +263,7 @@ func TestDrainLetsRunningJobFinishAndStartsNoMore(t *testing.T) {
 	s.Drain() // repeating changes nothing
 
 	secondRan := false
-	startJob(t, s, ctx, 2, func(context.Context) error { secondRan = true; return nil })
+	startJob(t, s, ctx, 2, func(context.Context, *job) error { secondRan = true; return nil })
 	if !s.snapshot().Draining || len(s.running) != 1 {
 		t.Fatalf("draining %v, running %d: want draining with only the first job", s.snapshot().Draining, len(s.running))
 	}
@@ -302,7 +302,7 @@ func TestHardStopCancelsRunningJobAndReturnsPromptly(t *testing.T) {
 	ctx, kill := context.WithCancel(context.Background())
 	started := make(chan struct{})
 	stopped := make(chan error, 1)
-	startJob(t, s, ctx, 1, func(ctx context.Context) error {
+	startJob(t, s, ctx, 1, func(ctx context.Context, j *job) error {
 		close(started)
 		<-ctx.Done()
 		stopped <- ctx.Err()

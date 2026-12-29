@@ -204,14 +204,14 @@ func requirementInput(issue github.Issue, pr *github.PR, comments []github.Comme
 	return input
 }
 
-func (s *Kindling) judgeRequirement(ctx context.Context, o observed) error {
+func (s *Kindling) judgeRequirement(ctx context.Context, j *job, o observed) error {
 	n := o.issue.Number
 	stop := o.ledger.last()
 	rec := Attempt{
 		Role: config.RoleRequirementJudge, Started: time.Now(),
 		Requirement: &requirementJudgment{Stop: stop.Started},
 	}
-	if err := s.askRequirement(ctx, o, stop, &rec); err != nil {
+	if err := s.askRequirement(ctx, j, o, stop, &rec); err != nil {
 		if ctx.Err() != nil || errors.Is(err, errSwitching) {
 			// A stop before the launch checkpoint leaves the grant available.
 			// If the store cannot confirm that, spend it to avoid a second grant.
@@ -222,10 +222,10 @@ func (s *Kindling) judgeRequirement(ctx context.Context, o observed) error {
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
-	return s.appendAttempt(ctx, n, rec)
+	return s.appendAttempt(ctx, j, n, rec)
 }
 
-func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt, rec *Attempt) error {
+func (s *Kindling) askRequirement(ctx context.Context, j *job, o observed, stop *Attempt, rec *Attempt) error {
 	n := o.issue.Number
 	cfg := s.config()
 	var err error
@@ -239,13 +239,13 @@ func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt
 	}
 	// Read a separate default-branch tree. Delivery's checked and kept
 	// work stays available to the author, and only the PR diff reaches /launch.
-	work, env, err := s.requirementCheckout(ctx, n)
+	work, env, err := s.requirementCheckout(ctx, j)
 	if err != nil {
 		return err
 	}
 	rec.EnvID = env.ID
-	j := rec.Requirement
-	j.Base, err = s.ws.Head(ctx, work)
+	judgment := rec.Requirement
+	judgment.Base, err = s.ws.Head(ctx, work)
 	if err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt
 	if err != nil {
 		return err
 	}
-	j.Inputs = requirementInput(o.issue, o.pr, comments)
+	judgment.Inputs = requirementInput(o.issue, o.pr, comments)
 	live, err := s.gh.Observe(ctx, n, branchName(n))
 	if err != nil {
 		return err
@@ -263,13 +263,13 @@ func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt
 		return fmt.Errorf("a maintainer hold arrived before the Requirement judge ran")
 	}
 	if live.Issue.State != "open" || live.PR != nil && live.PR.Merged || !s.selects(live.Issue) ||
-		j.Inputs != requirementInput(live.Issue, live.PR, comments) {
+		judgment.Inputs != requirementInput(live.Issue, live.PR, comments) {
 		return fmt.Errorf("the admitted issue or pull request changed before judgment")
 	}
-	brief := s.requirementBrief(o, comments, stop, *j)
+	brief := s.requirementBrief(o, comments, stop, *judgment)
 	var files map[string]string
-	if j.Inputs.PR != 0 {
-		patch, err := s.ws.Git(ctx, work, nil, "diff", j.Base+"..."+j.Inputs.Head)
+	if judgment.Inputs.PR != 0 {
+		patch, err := s.ws.Git(ctx, work, nil, "diff", judgment.Base+"..."+judgment.Inputs.Head)
 		if err != nil {
 			return err
 		}
@@ -282,12 +282,12 @@ func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt
 		}
 		answer, problems := decodeRequirementAnswer(template, run.result)
 		if len(problems) == 0 {
-			j.Answer = answer
+			judgment.Answer = answer
 			rec.Outcome, rec.Detail = outcomeDone, answer.Action+": "+answer.Reason
 		}
 		return problems, nil
 	}
-	return s.runWithRepair(ctx, n, rec, env, work, brief, files, read)
+	return s.runWithRepair(ctx, j, rec, env, work, brief, files, read)
 }
 
 // applyRequirement settles the stored result with the currently admitted

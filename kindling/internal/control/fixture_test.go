@@ -477,3 +477,8 @@ func assertOutcomes(t *testing.T, f *fixture, want string) {
 		t.Fatalf("ledger outcomes = %q, want %q", got, want)
 	}
 }
+
+// jobOf is a job for o's issue that no scheduler launched.
+func jobOf(o observed) *job {
+	return &job{issue: o.issue.Number}
+}

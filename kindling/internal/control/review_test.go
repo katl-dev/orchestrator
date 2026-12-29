@@ -232,7 +232,7 @@ func (f *fixture) runReview() error {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return f.s.reviewJob(ctx, o, "two/c/low", "two/c/low")
+	return f.s.reviewJob(ctx, jobOf(o), o, "two/c/low", "two/c/low")
 }
 
 // postedReviews returns the reviews on the pull request, oldest first.
@@ -355,8 +355,8 @@ while :; do sleep 0.05; done`, repairStarted)},
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context) error {
-		return s.reviewJob(ctx, o, "two/c/low", "two/c/low")
+	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
+		return s.reviewJob(ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	})
 	urgent := observed{issue: github.Issue{Number: 8}}
 	releaseP0 := make(chan struct{})
-	runP0 := func(ctx context.Context) error {
+	runP0 := func(ctx context.Context, _ *job) error {
 		select {
 		case <-releaseP0:
 			return nil
@@ -555,7 +555,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+	if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 	branch := branchName(7)

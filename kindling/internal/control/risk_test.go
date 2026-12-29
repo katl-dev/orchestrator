@@ -100,7 +100,7 @@ func (f *fixture) judgeRisk() {
 	requireNext(f.t, f, actJudgeRisk)
 	o, err := f.s.observe(context.Background(), 7)
 	if err == nil {
-		err = f.s.judgeRiskJob(context.Background(), o)
+		err = f.s.judgeRiskJob(context.Background(), jobOf(o), o)
 	}
 	if err != nil {
 		f.t.Fatal(err)
