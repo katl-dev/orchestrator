@@ -57,54 +57,61 @@ type Server struct {
 	Mu  sync.Mutex
 	URL string
 
-	AccountID          int
-	Issues             []TestIssue
-	PullRequests       []github.PR
-	Parents            map[int]github.IssueRef
-	Comments           map[int][]TestComment
-	Labels             map[int]string
-	LabelActors        map[int]int
-	Milestones         []TestMilestone
-	LoseMilestonePatch bool
-	DefaultBranch      string
-	BranchHeads        map[string]string
-	CommitParents      map[string][]string
-	CommitReads        []string
-	Comparisons        map[string]TestComparison
-	CheckRuns          map[string][]TestCheckRun
-	Releases           []TestRelease
-	Refs               []string // Full names, including refs/.
-	ListStatus         map[string]int
-	Writes             []string
-	Lookups            []time.Time
-	Created            []PostedIssue
-	IssueOutcomes      []string
-	IssueEvents        map[int][]github.IssueEvent
-	LosePatchResponse  int
-	Dispatches         []PostedDispatch
-	DispatchOutcomes   []string
-	WorkflowRuns       []github.WorkflowRun
-	WorkflowJobs       map[int64][]github.WorkflowJob
-	RunLookups         []string
-	RunReads           []int64
-	JobReads           []int64
-	FailNextJobs       bool
-	HideComment        bool
-	FailNextComment    bool
-	HideIssueLookup    bool
-	HideParent         bool
-	CorpusScans        int
-	NextComment        int64
-	AfterWrite         func(string)
-	FieldValues        map[int]map[string]string
-	DropPriority       bool
-	HidePriority       bool
-	Blockers           map[int][]github.IssueRef
-	ExternalDependants map[int][]github.IssueRef
-	HideNextLink       bool
-	hiddenWaiting      int
-	RefuseLink         bool
-	PageSize           int
+	AccountID           int
+	Issues              []TestIssue
+	PullRequests        []github.PR
+	Parents             map[int]github.IssueRef
+	Comments            map[int][]TestComment
+	Labels              map[int]string
+	LabelActors         map[int]int
+	Milestones          []TestMilestone
+	LoseMilestonePatch  bool
+	DefaultBranch       string
+	BranchHeads         map[string]string
+	CommitParents       map[string][]string
+	CommitReads         []string
+	Comparisons         map[string]TestComparison
+	Patches             map[string][]github.ComparedFile // GitHub compare range to files.
+	CheckRuns           map[string][]TestCheckRun
+	Releases            []TestRelease
+	Refs                []string // Full names, including refs/.
+	ListStatus          map[string]int
+	Writes              []string
+	Lookups             []time.Time
+	Created             []PostedIssue
+	IssueOutcomes       []string
+	IssueEvents         map[int][]github.IssueEvent
+	LosePatchResponse   int
+	Dispatches          []PostedDispatch
+	DispatchOutcomes    []string
+	WorkflowRuns        []github.WorkflowRun
+	WorkflowJobs        map[int64][]github.WorkflowJob
+	WorkflowArtifacts   map[int64][]github.WorkflowArtifact
+	ArtifactArchives    map[int64][]byte
+	ArtifactReads       []int64
+	JobLogs             map[int64]string
+	LogReads            []int64
+	RunLookups          []string
+	RunReads            []int64
+	JobReads            []int64
+	FailNextJobs        bool
+	HideComment         bool
+	FailNextComment     bool
+	LoseCommentResponse bool
+	HideIssueLookup     bool
+	HideParent          bool
+	CorpusScans         int
+	NextComment         int64
+	AfterWrite          func(string)
+	FieldValues         map[int]map[string]string
+	DropPriority        bool
+	HidePriority        bool
+	Blockers            map[int][]github.IssueRef
+	ExternalDependants  map[int][]github.IssueRef
+	HideNextLink        bool
+	hiddenWaiting       int
+	RefuseLink          bool
+	PageSize            int
 }
 
 func New(t *testing.T) (*Server, *github.Client) {
@@ -113,14 +120,18 @@ func New(t *testing.T) (*Server, *github.Client) {
 		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
 		Comments: make(map[int][]TestComment), Labels: make(map[int]string), LabelActors: make(map[int]int),
 		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
-		ListStatus:    make(map[string]int),
-		IssueEvents:   make(map[int][]github.IssueEvent),
-		WorkflowJobs:  make(map[int64][]github.WorkflowJob),
-		DefaultBranch: "main",
-		BranchHeads:   make(map[string]string),
-		CommitParents: make(map[string][]string),
-		Comparisons:   make(map[string]TestComparison),
-		CheckRuns:     make(map[string][]TestCheckRun),
+		ListStatus:        make(map[string]int),
+		IssueEvents:       make(map[int][]github.IssueEvent),
+		WorkflowJobs:      make(map[int64][]github.WorkflowJob),
+		WorkflowArtifacts: make(map[int64][]github.WorkflowArtifact),
+		JobLogs:           make(map[int64]string),
+		ArtifactArchives:  make(map[int64][]byte),
+		DefaultBranch:     "main",
+		BranchHeads:       make(map[string]string),
+		CommitParents:     make(map[string][]string),
+		Comparisons:       make(map[string]TestComparison),
+		Patches:           make(map[string][]github.ComparedFile),
+		CheckRuns:         make(map[string][]TestCheckRun),
 	}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
@@ -180,6 +191,8 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		if prefix, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/git/matching-refs/"); ok && r.Method == http.MethodGet {
 			g.matchingRefs(w, prefix)
+		} else if object, ok := strings.CutPrefix(r.URL.Path, "/fixture-download/"); ok {
+			g.download(w, r, object)
 		} else if action, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/actions/"); ok {
 			g.actions(w, r, action)
 		} else if branch, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/git/ref/heads/"); ok {
@@ -469,7 +482,11 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 		opened := TestIssue{PostedIssue: issue, AuthorID: AppID, State: "OPEN"}
 		g.Issues = append(g.Issues, opened)
 		g.appendMilestoneEvent(opened, "milestoned")
-		g.reply(w, map[string]int{"number": issue.Number})
+		if outcome == "lost" {
+			w.WriteHeader(http.StatusInternalServerError)
+		} else {
+			g.reply(w, map[string]int{"number": issue.Number})
+		}
 	}
 }
 
@@ -582,6 +599,11 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		g.wrote(fmt.Sprintf("comment-%d", n))
 		if g.HideComment {
 			g.HideComment = false
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if g.LoseCommentResponse {
+			g.LoseCommentResponse = false
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}

@@ -428,15 +428,16 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				defer func() { <-scopeDone }()
 			}
 			if holds != nil {
-				releases, err := release.NewController(store, cache, cfg.githubClient, issueAdmitter, holds, workitem.Branch)
-				if err != nil {
-					log.Error("start Release controller", "error", err)
-				} else {
-					resyncs.Go(func() { releases.Run(checkCtx) })
-				}
 				filer, err := filing.New(store, cfg.githubClient, cache, issueAdmitter, holds, filing.Config{})
 				if err != nil {
 					log.Error("start filing service", "error", err)
+				} else {
+					releases, err := release.NewController(store, cache, cfg.githubClient, issueAdmitter, holds, active, pacing, filer, workitem.Branch)
+					if err != nil {
+						log.Error("start Release controller", "error", err)
+					} else {
+						resyncs.Go(func() { releases.Run(checkCtx) })
+					}
 				}
 				workItems, err := workitem.NewController(store, active, pacing, cfg.githubClient, cache, issueAdmitter, holds, filer)
 				if err != nil {

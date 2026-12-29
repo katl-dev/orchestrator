@@ -45,10 +45,40 @@ func (g *Server) actions(w http.ResponseWriter, r *http.Request, action string) 
 			return
 		}
 		actionsPage(g, w, r, "jobs", g.WorkflowJobs[id])
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "runs" && parts[2] == "artifacts":
+		id, _ := strconv.ParseInt(parts[1], 10, 64)
+		actionsPage(g, w, r, "artifacts", g.WorkflowArtifacts[id])
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "artifacts" && parts[2] == "zip":
+		http.Redirect(w, r, g.URL+"/fixture-download/artifact/"+parts[1], http.StatusFound)
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "logs":
+		http.Redirect(w, r, g.URL+"/fixture-download/log/"+parts[1], http.StatusFound)
 	default:
 		g.T.Errorf("unexpected Actions request %s %s", r.Method, r.URL)
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (g *Server) download(w http.ResponseWriter, r *http.Request, object string) {
+	if r.Header.Get("Authorization") != "" {
+		g.T.Error("download host received an Authorization header")
+	}
+	kind, number, _ := strings.Cut(object, "/")
+	id, _ := strconv.ParseInt(number, 10, 64)
+	switch kind {
+	case "log":
+		g.LogReads = append(g.LogReads, id)
+		if log, ok := g.JobLogs[id]; ok {
+			_, _ = w.Write([]byte(log))
+			return
+		}
+	case "artifact":
+		g.ArtifactReads = append(g.ArtifactReads, id)
+		if data, ok := g.ArtifactArchives[id]; ok {
+			_, _ = w.Write(data)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
 }
 
 func (g *Server) dispatch(w http.ResponseWriter, r *http.Request, workflow string) {

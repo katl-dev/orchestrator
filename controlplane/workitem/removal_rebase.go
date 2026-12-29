@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -149,5 +150,5 @@ func rebaseBrief(attempt controlplane.AttemptRecord, limit int) string {
 	} else {
 		brief.WriteString("\nThe rebase job ended without a result.\n")
 	}
-	return evidencePrefix(brief.String(), limit)
+	return journeyjudge.EvidencePrefix(brief.String(), limit)
 }

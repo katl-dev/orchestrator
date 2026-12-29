@@ -16,11 +16,12 @@ import (
 type Phase string
 
 const (
-	Opening  Phase = "opening"
-	Held     Phase = "held"
-	Planning Phase = "planning"
-	Working  Phase = "working"
-	Cutting  Phase = "cutting"
+	Opening   Phase = "opening"
+	Held      Phase = "held"
+	Planning  Phase = "planning"
+	Working   Phase = "working"
+	Cutting   Phase = "cutting"
+	Abandoned Phase = "abandoned"
 )
 
 const issueKind = "release-issue"
@@ -39,6 +40,14 @@ type Record struct {
 	HoldSequence int                `json:"hold_sequence,omitempty"`
 	WindowClosed time.Time          `json:"window_closed,omitzero"`
 	Dispatches   []Dispatch         `json:"dispatches,omitempty"`
+	Abandonment  *Abandonment       `json:"abandonment,omitempty"`
+}
+
+type Abandonment struct {
+	Version string             `json:"version"`
+	Reason  string             `json:"reason"`
+	Comment github.KeyedCreate `json:"comment"`
+	Closed  bool               `json:"closed,omitempty"`
 }
 
 type storedRelease struct {
@@ -96,6 +105,8 @@ func InWork(ctx context.Context, store *controlplane.Store) (*Record, Phase, err
 
 func phaseFor(rec Record, issueHeld bool) Phase {
 	switch {
+	case rec.Abandonment != nil:
+		return Abandoned
 	case rec.Issue.ObjectID == 0:
 		return Opening
 	case issueHeld:

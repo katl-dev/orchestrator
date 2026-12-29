@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -27,14 +28,21 @@ type reconciler struct {
 	client   *github.Client
 	admitter *admission.Admitter
 	holds    *decisions.Decisions
+	leases   *controlplane.Leases
+	budget   *budget.Budget
+	filer    blockerFiler
+	prepared *preparedJudgement
 	branch   func(int) string
 	now      func() time.Time
 }
 
 // NewController creates the release controller. It waits for release
 // configuration and the control issue before opening the first release.
-func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, branch func(int) string) (*controlplane.Controller, error) {
-	r := reconciler{store: store, cache: cache, client: client, admitter: admitter, holds: holds, branch: branch, now: time.Now}
+func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, leases *controlplane.Leases, pacing *budget.Budget, filer blockerFiler, branch func(int) string) (*controlplane.Controller, error) {
+	r := reconciler{
+		store: store, cache: cache, client: client, admitter: admitter, holds: holds, branch: branch, now: time.Now,
+		leases: leases, budget: pacing, filer: filer, prepared: &preparedJudgement{},
+	}
 	return controlplane.NewController(store, controlplane.Release, interval, r.reconcile)
 }
 
@@ -75,14 +83,22 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if err != nil {
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
-	runDelay, runErr := r.stepRuns(ctx, &rec, held || issue.State != "OPEN")
+	paused := held || issue.State != "OPEN" || rec.Abandonment != nil
+	runDelay, runErr := r.stepRuns(ctx, &rec, paused)
 	after = controlplane.Sooner(after, runDelay)
+	judgeDelay, judgeErr := r.stepRunFailures(ctx, cfg, &rec, issue, paused)
+	after = controlplane.Sooner(after, judgeDelay)
+	runErr = errors.Join(runErr, judgeErr)
+	if rec.Abandonment != nil && judgeErr == nil {
+		delay, err := r.stepAbandonment(ctx, &rec, issue, held)
+		return controlplane.Sooner(after, delay), errors.Join(runErr, err)
+	}
 	if phase := phaseFor(rec.Record, held); string(phase) != rec.row.Phase {
 		if err := rec.save(ctx, r.store, phase, "release issue or plan changed"); err != nil {
 			return after, errors.Join(runErr, err)
 		}
 	}
-	if issue.State != "OPEN" || held {
+	if paused {
 		return after, runErr
 	}
 	if rec.Plan != nil {

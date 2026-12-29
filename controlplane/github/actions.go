@@ -19,6 +19,7 @@ const workflowDispatchEvent = "workflow_dispatch"
 // WorkflowRun is the GitHub record of one Actions run.
 type WorkflowRun struct {
 	ID              int64  `json:"id"`
+	URL             string `json:"html_url,omitempty"`
 	Path            string `json:"path"`
 	Event           string `json:"event"`
 	HeadBranch      string `json:"head_branch"`
@@ -42,6 +43,14 @@ func (run WorkflowRun) AppDispatch(appID int64, workflow, ref string, since time
 
 // WorkflowJob is the part of a job needed in the release record.
 type WorkflowJob struct {
+	ID         int64          `json:"id,omitempty"`
+	Name       string         `json:"name"`
+	URL        string         `json:"html_url,omitempty"`
+	Conclusion string         `json:"conclusion"`
+	Steps      []WorkflowStep `json:"steps,omitempty"`
+}
+
+type WorkflowStep struct {
 	Name       string `json:"name"`
 	Conclusion string `json:"conclusion"`
 }
@@ -133,7 +142,12 @@ func (c *Client) WorkflowJobs(ctx context.Context, id int64) ([]WorkflowJob, err
 		if page.Jobs == nil {
 			return "", errors.New("GitHub response is missing the jobs array")
 		}
-		jobs = append(jobs, page.Jobs...)
+		for _, job := range page.Jobs {
+			job.Steps = slices.DeleteFunc(job.Steps, func(step WorkflowStep) bool {
+				return step.Conclusion == "success" || step.Conclusion == "skipped"
+			})
+			jobs = append(jobs, job)
+		}
 		return link, nil
 	})
 	if err != nil {

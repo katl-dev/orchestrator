@@ -192,7 +192,7 @@ func releaseIssue(number, milestone int, key string, author int, reason string) 
 func TestReleaseStartsWithoutRows(t *testing.T) {
 	f := setup(t)
 	f.checkpointControl()
-	controller, err := NewController(f.store, f.cache, f.client, f.admitter, f.holds, f.branch)
+	controller, err := NewController(f.store, f.cache, f.client, f.admitter, f.holds, nil, nil, nil, f.branch)
 	if err != nil {
 		t.Fatal(err)
 	}
