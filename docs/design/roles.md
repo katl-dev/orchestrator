@@ -138,6 +138,8 @@ Each entry names one file relative to the repository root, with `/` between comp
 
 The checks validate spelling without looking up the planning tree. Requiring an existing file would lose the very path that places a new VM test on a capable runner. A directory name has no subtree meaning, even if supplied by mistake. Only [Prepare](target-repository.md#context-files) needs to know which names are regular files, and its checkout can differ from the Planner's.
 
+The paths also select [later default-branch commits](delivery.md#delivery-loop) shown in delivery and review briefs.
+
 ### Decisions and owners
 
 Status: proposal

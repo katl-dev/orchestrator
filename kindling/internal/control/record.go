@@ -1913,6 +1913,8 @@ type Plan struct {
 	Started         time.Time `json:"started"`
 	Profile         string    `json:"profile"`
 	Text            string    `json:"text"`
+	// Base is the default-branch commit the planner's checkout held. Older plans leave it empty.
+	Base string `json:"base,omitempty"`
 }
 
 func renderPlan(p Plan) string {
