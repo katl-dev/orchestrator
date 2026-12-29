@@ -17,11 +17,9 @@ import (
 // temporary directories writable.
 var fixtureWritable sync.Map
 
-// fixtureGit runs git for a fixture, with main as the default branch of what it
-// creates. The runner leaves trusted/main read-only, which t.TempDir cannot
-// remove, so the first call of a test registers a cleanup that runs before the
-// removal and makes every directory under the test's temporary root writable.
-func fixtureGit(t *testing.T, dir string, args ...string) string {
+// The runner leaves trusted/main read-only. Make directories writable before
+// the test removes its temporary root, even when the repo was copied.
+func prepareFixtureCleanup(t *testing.T) {
 	t.Helper()
 	if _, seen := fixtureWritable.LoadOrStore(t, true); !seen {
 		base := filepath.Dir(t.TempDir())
@@ -30,6 +28,13 @@ func fixtureGit(t *testing.T, dir string, args ...string) string {
 			_ = makeDirsWritable(base)
 		})
 	}
+}
+
+// fixtureGit runs git for a fixture, with main as the default branch of what it
+// creates.
+func fixtureGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	prepareFixtureCleanup(t)
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
