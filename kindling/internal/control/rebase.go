@@ -3,13 +3,14 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
-	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
 // rebaseJob brings a PR onto its base without changing what it does, and
@@ -23,209 +24,323 @@ import (
 // The mechanical roles keep the PR's commit message, because the change it
 // describes is the same. Only a clean rebase that needed no fix keeps the
 // review.
-func (s *Kindling) rebaseJob(ctx context.Context, j *job, o observed, act action) error {
-	n, from, base := o.issue.Number, o.pr.Head.SHA, s.defaultRef()
-	work, err := s.jobCheckout(ctx, j, from)
+type rebaseJob struct {
+	cfg       func() *config.Config
+	base      func() string
+	canResume func(profile string) bool
+	log       *slog.Logger
+	mechanic  *mechanic
+	author    *author
+	git       interface {
+		Rebase(ctx context.Context, dir, onto string) (bool, error)
+		Diff(ctx context.Context, dir, base string) (string, error)
+		Checkout(ctx context.Context, n int, rev string) (string, error)
+		Replay(ctx context.Context, dir, commit string) ([]string, error)
+		Contains(ctx context.Context, dir, head, commit string) (bool, error)
+		Mirror() string
+		Head(ctx context.Context, work string) (string, error)
+		CommitMessage(ctx context.Context, work, head string) (string, error)
+		Commit(ctx context.Context, work, message string) (string, error)
+		WorktreeTree(ctx context.Context, work string) (string, error)
+		Discard(ctx context.Context, dir string) error
+		Amend(ctx context.Context, dir string) (string, error)
+	}
+	text interface {
+		conflictBrief(ctx context.Context, o observed, conflicted []string, author bool) (string, error)
+		investigateBrief(ctx context.Context, o observed, fix *fixInput, profile string) (string, []int, error)
+		rebaseFixBrief(ctx context.Context, o observed, clean bool, report string) (string, error)
+	}
+}
+
+const rebaseKey = "rebase"
+
+// Once the resolver has committed, the fixer must continue from that commit
+// without replaying the resolution. Its original tree detects fixer edits.
+type rebaseState struct {
+	Clean      bool              `json:"clean"`
+	Escalated  bool              `json:"escalated"`
+	Conflicted []string          `json:"conflicted,omitempty"`
+	Brief      string            `json:"brief,omitempty"`
+	Files      map[string]string `json:"files,omitempty"`
+	Resolved   *Attempt          `json:"resolved,omitempty"`
+	FixerBrief string            `json:"fixer_brief,omitempty"`
+	FixerTree  string            `json:"fixer_tree,omitempty"`
+}
+
+// purpose is the grant purpose that the rebase's own attempts must carry, or ""
+// to leave it to the loop. A clean rebase never reaches the author, so its
+// turns must leave the author's ceiling replacement available.
+func (st *rebaseState) purpose(o observed) string {
+	switch {
+	case !st.Clean || !st.Escalated:
+		return ""
+	case o.ledger.ceilingRemainder() != nil:
+		return purposeCeilingRemainder
+	}
+	return attemptPurpose(Attempt{Role: config.RoleFixer})
+}
+
+// rebasing is one run of a rebaseJob.
+type rebasing struct {
+	*rebaseJob
+	c    jobContext
+	o    observed
+	work workTree
+	st   *rebaseState
+
+	recs    []Attempt // what models did, which every way out records
+	rebased string    // the head of the rebase, before any fix
+}
+
+func (j *rebaseJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	from := o.pr.Head.SHA
+	work, err := c.checkout(ctx, from)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	sj, resuming := j.resumedWork()
-	phase := suspendedRebase{Escalated: act.escalated}
-	var conflicted []string
-	var brief string
-	var files map[string]string
-	var env sandbox.Env
-	if resuming {
-		phase = *sj.Rebase
-		conflicted, brief, files = sj.Conflicted, phase.Brief, phase.Files
-	} else {
-		restore := j.showStep("rebasing")
-		phase.Clean, err = s.ws.Rebase(ctx, work, base)
-		restore()
-		if err != nil {
-			return err
-		}
-		if !phase.Clean {
-			patch, err := s.ws.Diff(ctx, work, base)
-			if err != nil {
-				return err
-			}
-			if work, err = s.ws.Checkout(ctx, n, base); err != nil {
-				return err
-			}
-			if conflicted, err = s.ws.Replay(ctx, work, from); err != nil {
-				return err
-			}
-			// The replay starts on the default branch, so the author's brief
-			// names prerequisites present in that checkout.
-			if phase.Escalated {
-				o.prerequisites = slices.Clone(o.prerequisites)
-				for i := range o.prerequisites {
-					if o.prerequisites[i].inHead, err = s.ws.Contains(ctx, s.ws.Mirror(), base, o.prerequisites[i].commit); err != nil {
-						return err
-					}
-				}
-			}
-			if brief, err = s.conflictBrief(ctx, o, conflicted, phase.Escalated); err != nil {
-				return err
-			}
-			files = map[string]string{"pr.patch": patch}
+	// The loop sends a conflict the resolver gave up on to the author.
+	r := &rebasing{rebaseJob: j, c: c, o: o, work: work, st: &rebaseState{Escalated: o.ledger.resolverGaveUp(from)}}
+	if !c.resume(rebaseKey, r.st) {
+		if err := r.replay(ctx); err != nil {
+			return nil, err
 		}
 	}
-	clean := phase.Clean
-	phase.Brief, phase.Files = brief, files
-	j.noteRebase(work, &phase, conflicted)
-	if !clean && phase.Escalated {
-		profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
-		d := delivery{work: work, expected: from, profile: profile, brief: brief, conflicted: conflicted, files: files}
-		if o.spike() && !resuming {
-			d.brief, d.dependants, err = s.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: conflicted}, profile)
-			if err != nil {
-				return err
-			}
-		}
-		return s.withSlot(ctx, n, func() error { return s.deliver(ctx, j, o, d) })
+	c.save(rebaseKey, r.st)
+	if !r.st.Clean && r.st.Escalated {
+		return r.escalate(ctx)
 	}
 
 	// A conflicted tree is prepared only once it is resolved, because the
 	// prepare command cannot parse a file that holds conflict markers.
 	var unloadable string
-	if clean || phase.Resolved != nil {
-		env, unloadable, err = s.prepareJobWork(ctx, j, work)
+	if r.st.Clean || r.st.Resolved != nil {
+		unloadable, err = work.prepare(ctx)
 	} else {
 		// Conflict markers may prevent the changed shell from loading.
-		env, _, err = s.loadEnv(ctx, j, work, false)
+		_, err = work.shell(ctx, false)
 	}
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case r.st.Resolved != nil:
+		r.recs, r.rebased = []Attempt{*r.st.Resolved}, r.st.Resolved.Head
+	case !r.st.Clean:
+		if resolved, err := r.resolve(ctx); !resolved {
+			return r.spent(ctx, err)
+		}
+	default:
+		if r.rebased, err = j.git.Head(ctx, work.dir()); err != nil {
+			return nil, err
+		}
+	}
+	return r.deliver(ctx, unloadable)
+}
+
+// replay rebases the head onto the base, or leaves its whole change on the base
+// with conflict markers for a model to resolve.
+func (r *rebasing) replay(ctx context.Context) (err error) {
+	n, from, base, work := r.o.issue.Number, r.o.pr.Head.SHA, r.base(), r.work.dir()
+	if r.st.Clean, err = r.git.Rebase(ctx, work, base); err != nil || r.st.Clean {
+		return err
+	}
+	patch, err := r.git.Diff(ctx, work, base)
 	if err != nil {
 		return err
 	}
-	// Once a model has run, every way out records it, so its spend counts.
-	var recs []Attempt
-	var rebased string
-	record := func(err error) error {
-		if stopping(ctx, err) {
-			return err // shutting down; the next run starts from the store and GitHub
-		}
-		for _, r := range recs {
-			if r.rewrote() {
-				r.Head = ""
-			}
-			err = errors.Join(err, s.appendAttempt(ctx, j, n, r))
-		}
+	// The issue's worktree is replaced where it stands.
+	if _, err = r.git.Checkout(ctx, n, base); err != nil {
 		return err
 	}
-
-	if phase.Resolved != nil {
-		recs = append(recs, *phase.Resolved)
-		rebased = phase.Resolved.Head
-	} else if !clean {
-		message, err := s.ws.CommitMessage(ctx, work, from)
-		if err != nil {
-			return err
+	if r.st.Conflicted, err = r.git.Replay(ctx, work, from); err != nil {
+		return err
+	}
+	// The replay starts on the default branch, so the author's brief names
+	// prerequisites present in that checkout.
+	o := r.o
+	if r.st.Escalated {
+		o.prerequisites = slices.Clone(o.prerequisites)
+		for i := range o.prerequisites {
+			if o.prerequisites[i].inHead, err = r.git.Contains(ctx, r.git.Mirror(), base, o.prerequisites[i].commit); err != nil {
+				return err
+			}
 		}
-		var rec Attempt
-		err = s.withSlot(ctx, n, func() (err error) {
-			rec, _, err = s.mechanical(ctx, j, o, config.RoleResolver, from, env, work, brief, files, func() (bool, string, error) {
-				markers, err := gitws.ConflictMarkers(work, conflicted)
+	}
+	if r.st.Brief, err = r.text.conflictBrief(ctx, o, r.st.Conflicted, r.st.Escalated); err != nil {
+		return err
+	}
+	r.st.Files = map[string]string{"pr.patch": patch}
+	return nil
+}
+
+// escalate has the author resolve the conflict the resolver could not.
+func (r *rebasing) escalate(ctx context.Context) (jobUpdate, error) {
+	o, from := r.o, r.o.pr.Head.SHA
+	profile, _ := chooseAuthor(o.ledger, o.authorRole(), r.cfg().Roles[o.authorRole()].Profiles, r.canResume)
+	d := delivery{work: r.work, expected: from, profile: profile, brief: r.st.Brief, conflicted: r.st.Conflicted, files: r.st.Files}
+	if _, resumed := resumedDelivery(r.c); o.spike() && !resumed {
+		var err error
+		d.brief, d.dependants, err = r.text.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: r.st.Conflicted}, profile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var update jobUpdate
+	err := r.c.withSlot(ctx, func(slot jobSlot) (err error) {
+		update, err = r.author.deliver(ctx, r.c, slot, o, d)
+		return err
+	})
+	return update, err
+}
+
+// spent records what models did when the rebase delivers no head.
+func (r *rebasing) spent(ctx context.Context, err error) (jobUpdate, error) {
+	if stopping(ctx, err) || len(r.recs) == 0 {
+		return nil, err // the next run starts from the store and GitHub
+	}
+	rows := slices.Clone(r.recs)
+	for i := range rows {
+		if rows[i].rewrote() {
+			rows[i].Head = ""
+		}
+	}
+	return completed(rows), err
+}
+
+// resolve has the resolver commit a resolution that can be prepared. Without
+// one the conflict goes to the implementer.
+func (r *rebasing) resolve(ctx context.Context) (bool, error) {
+	from, work, conflicted := r.o.pr.Head.SHA, r.work, r.st.Conflicted
+	message, err := r.git.CommitMessage(ctx, work.dir(), from)
+	if err != nil {
+		return false, err
+	}
+	var rec Attempt
+	err = r.c.withSlot(ctx, func(slot jobSlot) (err error) {
+		rec, _, err = r.mechanic.attempt(ctx, slot, r.o, work, mechanicalTask{
+			role: config.RoleResolver, from: from, brief: r.st.Brief, files: r.st.Files,
+			check: func() (bool, string, error) {
+				markers, err := gitws.ConflictMarkers(work.dir(), conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
 				}
 				return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
-			})
-			return err
+			},
 		})
-		if err == nil && rec.Outcome == outcomeDone {
-			if rec.Head, err = s.ws.Commit(ctx, work, message); err == nil && rec.Head == "" {
-				rec.Outcome, rec.Detail = outcomeFailed, "resolved without changing any file"
-			}
-		}
-		// A resolution that cannot be prepared is the resolver's failure, so it
-		// is recorded and the conflict goes to the implementer.
-		if err == nil && rec.Outcome == outcomeDone {
-			var report string
-			if env, report, err = s.prepare(ctx, j, work); err == nil && report != "" {
-				err = errors.New(report)
-			}
-		}
-		if err != nil {
-			if stopping(ctx, err) {
-				return err
-			}
-			rec.Outcome, rec.Detail, rec.Head = outcomeFailed, err.Error(), ""
-		}
-		recs = append(recs, rec)
-		// A resolution without a head sends the conflict to the implementer.
-		if rec.Outcome != outcomeDone {
-			return record(err)
-		}
-		rebased = rec.Head
-		phase.Resolved = &rec
-	} else {
-		rebased, err = s.ws.Head(ctx, work)
-		if err != nil {
-			return record(err)
+		return err
+	})
+	if rec.Started.IsZero() {
+		return false, err // no slot, so no attempt
+	}
+	if err == nil && rec.Outcome == outcomeDone {
+		if rec.Head, err = r.git.Commit(ctx, work.dir(), message); err == nil && rec.Head == "" {
+			rec.Outcome, rec.Detail = outcomeFailed, "resolved without changing any file"
 		}
 	}
+	// A resolution that cannot be prepared is the resolver's failure.
+	if err == nil && rec.Outcome == outcomeDone {
+		err = prepareResolution(ctx, work)
+	}
+	if err != nil {
+		if stopping(ctx, err) {
+			return false, err
+		}
+		rec.Outcome, rec.Detail, rec.Head = outcomeFailed, err.Error(), ""
+	}
+	r.recs = append(r.recs, rec)
+	if rec.Outcome != outcomeDone {
+		return false, err
+	}
+	r.rebased, r.st.Resolved = rec.Head, &rec
+	return true, nil
+}
+
+// prepareResolution prepares the committed tree, even in a resumed job, and
+// fails on a shell that does not load.
+func prepareResolution(ctx context.Context, work workTree) error {
+	report, err := work.shell(ctx, false)
+	if err != nil {
+		return err
+	}
+	if report != "" {
+		return errors.New(report)
+	}
+	failure, err := work.install(ctx)
+	if err == nil && failure != "" {
+		err = fmt.Errorf("prepare failed: %s", lastLines(failure, 3))
+	}
+	return err
+}
+
+// deliver checks the rebased head, has the fixer repair a failure once, and
+// returns the push of what results.
+func (r *rebasing) deliver(ctx context.Context, unloadable string) (jobUpdate, error) {
+	n, from, o, st, work := r.o.issue.Number, r.o.pr.Head.SHA, r.o, r.st, r.work
 
 	// A shell that does not load fails the checks the way a failing check does:
 	// the fixer repairs it in the base's shell.
 	passed, report := false, unloadable
-	if phase.FixerTree == "" && unloadable == "" {
-		passed, report, err = s.checkWork(ctx, j, &env, work, nil)
-		if err != nil {
-			return record(err)
+	var err error
+	if st.FixerTree == "" && unloadable == "" {
+		if passed, report, err = work.check(ctx, nil, false); err != nil {
+			return r.spent(ctx, err)
 		}
 	}
 	fixerWrote := false
 	var followUps []draft
 	if !passed {
-		if phase.FixerTree == "" {
-			phase.FixerBrief, err = s.rebaseFixBrief(ctx, o, clean, report)
-			if err != nil {
-				return record(err)
+		if st.FixerTree == "" {
+			if st.FixerBrief, err = r.text.rebaseFixBrief(ctx, o, st.Clean, report); err != nil {
+				return r.spent(ctx, err)
 			}
-			phase.FixerTree, err = s.ws.WorktreeTree(ctx, work)
-			if err != nil {
-				return record(err)
+			if st.FixerTree, err = r.git.WorktreeTree(ctx, work.dir()); err != nil {
+				return r.spent(ctx, err)
 			}
 		}
 
 		var rec Attempt
 		var fixerChanged bool
-		err = s.withSlot(ctx, n, func() (err error) {
-			rec, followUps, err = s.mechanical(ctx, j, o, config.RoleFixer, rebased, env, work, phase.FixerBrief, nil, func() (bool, string, error) {
-				// Only changes between the model's start and end count as
-				// its work. Either check can also change the worktree.
-				after, err := s.ws.WorktreeTree(ctx, work)
-				if err != nil {
-					return false, "", err
-				}
-				fixerChanged = phase.FixerTree != after
-				return s.checkReloaded(ctx, j, &env, work, nil)
+		err = r.c.withSlot(ctx, func(slot jobSlot) (err error) {
+			rec, followUps, err = r.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
+				role: config.RoleFixer, from: r.rebased, brief: st.FixerBrief, purpose: st.purpose(o),
+				check: func() (bool, string, error) {
+					// Only changes between the model's start and end count as
+					// its work. Either check can also change the worktree.
+					after, err := r.git.WorktreeTree(ctx, work.dir())
+					if err != nil {
+						return false, "", err
+					}
+					fixerChanged = st.FixerTree != after
+					return work.check(ctx, nil, true)
+				},
 			})
 			return err
 		})
-		if err == nil && rec.Outcome != outcomeDone {
-			err = s.ws.Discard(ctx, work)
+		if rec.Started.IsZero() {
+			return r.spent(ctx, err) // no slot, so no attempt
 		}
-		recs = append(recs, rec)
+		if err == nil && rec.Outcome != outcomeDone {
+			err = r.git.Discard(ctx, work.dir())
+		}
+		r.recs = append(r.recs, rec)
 		if err != nil {
-			return record(err)
+			return r.spent(ctx, err)
 		}
 		fixerWrote = rec.Outcome == outcomeDone && fixerChanged
 	}
 	// What the fix commands or the fixer changed belongs to the PR's last
 	// commit, whose message the merge takes.
-	head, err := s.ws.Amend(ctx, work)
+	head, err := r.git.Amend(ctx, work.dir())
 	if err != nil {
-		return record(err)
+		return r.spent(ctx, err)
 	}
-	if clean {
-		rebase := Attempt{Role: roleKindling, Outcome: outcomeRebased, Head: rebased, From: from, Started: time.Now()}
+	recs := r.recs
+	if st.Clean {
+		row := Attempt{Role: roleKindling, Outcome: outcomeRebased, Head: r.rebased, From: from, Started: time.Now()}
 		if writer := o.ledger.writer(from); writer != nil {
-			rebase.Profile = *writer
+			row.Profile = *writer
 		}
-		recs = append([]Attempt{rebase}, recs...)
+		recs = append([]Attempt{row}, recs...)
 	}
 	final := 0
 	// Identify the failed repair inside this batch before staging the push.
@@ -235,7 +350,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, j *job, o observed, act action
 	if len(recs) > 1 && recs[1].Outcome != outcomeDone {
 		recs[0].RebaseRepair = &recs[1].Started
 	}
-	if fixerWrote && head != rebased {
+	if fixerWrote && head != r.rebased {
 		final = len(recs) - 1
 	} else {
 		// Follow-ups belong to the fixer's change when it supplies the head.
@@ -243,21 +358,9 @@ func (s *Kindling) rebaseJob(ctx context.Context, j *job, o observed, act action
 	}
 	recs[final].Head = head
 	var carry *pushReview
-	if !o.rereview && clean && head == rebased && o.review != nil && o.review.Head == from {
+	if !o.rereview && st.Clean && head == r.rebased && o.review != nil && o.review.Head == from {
 		carry = &pushReview{PR: o.pr.Number, Source: *o.review, Note: "kindling rebased it onto the base without conflicts."}
 	}
-	if err := s.pushDelivery(ctx, j, from, recs, final, followUps, carry, nil); err != nil {
-		return err
-	}
-	s.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !clean, "checks_passed", passed)
-	return nil
-}
-
-// mechanical is mechanic.attempt for the jobs that still hold their own
-// worktree, shell and slot.
-func (s *Kindling) mechanical(ctx context.Context, j *job, o observed, role, from string, env sandbox.Env, work, brief string,
-	files map[string]string, check func() (bool, string, error),
-) (Attempt, []draft, error) {
-	return s.mechanic.attempt(ctx, &heldSlot{s: s, j: j}, o, &issueTree{s: s, j: j, path: work, env: &env},
-		mechanicalTask{role: role, from: from, brief: brief, files: files, check: check})
+	r.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !st.Clean, "checks_passed", passed)
+	return stagedDelivery{batch: recs, final: final, expected: from, drafts: followUps, carry: carry}, nil
 }

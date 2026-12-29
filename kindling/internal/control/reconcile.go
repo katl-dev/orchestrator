@@ -380,10 +380,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.closeMet(ctx, o)
 	case actOpenPR:
 		head := o.branchHead
-		var title, summary, keptHead string
+		var title, summary string
+		var kept keptPR
 		a := o.pendingKeptUpdate()
 		if a != nil {
-			head, keptHead = a.Head, a.Head
+			head, kept = a.Head, keptPR{number: o.pr.Number, head: a.Head}
 		} else {
 			a = o.ledger.lastAuthor(o.authorRole()) // the delivery that holds the branch
 		}
@@ -398,13 +399,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			}
 			title = deliveryPRTitle(msg)
 		}
-		return s.ensurePR(ctx, nil, o, title, summary, keptHead)
+		return s.ensurePR(ctx, nil, n, title, summary, kept)
 	case actGroom:
 		return s.groom(ctx, o, hold)
 	case actFileDrafts:
 		return s.fileMerged(ctx, o, hold)
 	case actImplement:
-		return start(actImplement.String(), func(ctx context.Context, j *job) error { return s.implementJob(ctx, j, o, act) })
+		return start(actImplement.String(), s.perform(s.implement.with(implementOrder{fix: act.fix, freshAuthor: act.freshAuthor}), o))
 	case actScout:
 		return start("scout", s.perform(s.scout.with(*act.scout), o))
 	case actArchReview:
@@ -438,7 +439,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actFix:
 		return start("fix", s.perform(s.fix.with(fixOrder{fix: *act.fix}), o))
 	case actRebase:
-		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context, j *job) error { return s.rebaseJob(ctx, j, o, act) })
+		return s.startFree(ctx, o, act, "rebase", s.perform(s.rebase, o))
 	case actNits:
 		return start("nits", s.perform(s.nits, o))
 	case actRestoreNits:

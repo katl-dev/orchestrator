@@ -60,7 +60,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 					t.Fatal("met created a plan")
 				}
 			} else {
-				if err := f.s.implementJob(ctx, jobOf(o), o, action{kind: actImplement}); err != nil {
+				if err := runImplement(f.s, ctx, jobOf(o), o, action{kind: actImplement}); err != nil {
 					t.Fatal(err)
 				}
 				work := filepath.Join(f.s.ws.IssueDir(7), "src")

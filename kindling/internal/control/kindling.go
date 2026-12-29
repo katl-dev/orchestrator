@@ -40,6 +40,9 @@ type Kindling struct {
 	nits     *nitsJob
 	// restoreNits asks no agent and runs without a slot.
 	restoreNits *restoreNitsJob
+	author      *author
+	implement   *implementJob
+	rebase      *rebaseJob
 	diagnose    *diagnoseJob
 	cfg         *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh          *github.Client
@@ -221,6 +224,9 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.fix = &fixJob{mechanic: s.mechanic, git: s.ws, text: s}
 	s.nits = &nitsJob{cfg: s.config, base: s.defaultRef, mechanic: s.mechanic, git: s.ws}
 	s.restoreNits = &restoreNitsJob{git: s.ws}
+	s.author = &author{cfg: s.config, base: s.defaultRef, canResume: s.canResume, halt: s.switchHalt, log: s.log, mechanic: s.mechanic, git: s.ws, text: s}
+	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.canResume, log: s.log, author: s.author, git: s.ws, text: s}
+	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.canResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
 	s.risk = &riskJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
 	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.family, facts: s}
 	s.warnConfig(cfg)

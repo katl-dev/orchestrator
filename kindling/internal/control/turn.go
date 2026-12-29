@@ -635,7 +635,7 @@ func (s *Kindling) runWithRepair(ctx context.Context, j *job, rec *Attempt, env 
 	if len(readOnlySchema) > 0 {
 		turn.schema = readOnlySchema[0]
 	}
-	return askChecked(ctx, &heldSlot{s: s, j: j}, &issueTree{s: s, j: j, path: work, env: &env}, rec, turn, read)
+	return askChecked(ctx, &heldSlot{s: s, j: j}, &issueTree{s: s, j: j, path: work, env: env}, rec, turn, read)
 }
 
 func (s *Kindling) canResume(profile string) bool {

@@ -61,7 +61,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.implementJob(t.Context(), jobOf(o), o, action{fix: &fixInput{head: o.pr.Head.SHA, asked: true}}); err != nil {
+		if err := runImplement(f.s, t.Context(), jobOf(o), o, action{fix: &fixInput{head: o.pr.Head.SHA, asked: true}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,7 +218,7 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 	f.logs.capture(&logs, slog.LevelInfo)
 	missing := strings.Repeat("f", 40)
 	o := observed{issue: f.state().Issue, plan: &Plan{Base: missing, Text: "Edit a.txt."}}
-	if err := f.s.implementJob(t.Context(), jobOf(o), o, action{}); err != nil {
+	if err := runImplement(f.s, t.Context(), jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 1 {

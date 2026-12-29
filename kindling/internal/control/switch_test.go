@@ -207,7 +207,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 		}
 		act := action{kind: actImplement, fix: &fixInput{head: head, review: &review}}
 		if err := s.start(ctx, o, act, "implement", func(ctx context.Context, j *job) error {
-			return s.implementJob(ctx, j, o, act)
+			return runImplement(s, ctx, j, o, act)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -559,7 +559,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 					act.fix = &fixInput{head: o.pr.Head.SHA}
 				}
 				if err := s.start(t.Context(), o, act, "implement", func(ctx context.Context, j *job) error {
-					return s.implementJob(ctx, j, o, act)
+					return runImplement(s, ctx, j, o, act)
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -673,7 +673,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 				}
 				act := action{kind: actRebase}
 				if err := s.startFree(t.Context(), o, act, "rebase", func(ctx context.Context, j *job) error {
-					return s.rebaseJob(ctx, j, o, act)
+					return runRebase(s, ctx, j, o, act)
 				}); err != nil {
 					t.Fatal(err)
 				}

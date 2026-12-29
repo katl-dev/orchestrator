@@ -719,7 +719,7 @@ func TestImplementationCapRecountsStaleObservations(t *testing.T) {
 	for i, o := range observations {
 		act := actions[i]
 		if err := f.s.start(ctx, o, act, act.kind.String(), func(ctx context.Context, j *job) error {
-			return f.s.implementJob(ctx, j, o, act)
+			return runImplement(f.s, ctx, j, o, act)
 		}); err != nil {
 			t.Fatal(err)
 		}

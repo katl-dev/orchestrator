@@ -525,7 +525,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -753,7 +753,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	if len(o.followUps) != 3 {
 		t.Fatalf("%d follow-ups in force, want the 3 seeded", len(o.followUps))
 	}
-	if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -820,7 +820,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 

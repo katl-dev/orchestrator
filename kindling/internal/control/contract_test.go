@@ -39,6 +39,8 @@ func (c *fakeContext) resume(string, any) bool { return c.resuming }
 
 func (c *fakeContext) save(string, any) {}
 
+func (c *fakeContext) stamp(*Attempt) {}
+
 func (c *fakeContext) withSlot(_ context.Context, fn func(jobSlot) error) error {
 	return fn(fakeSlot{c})
 }

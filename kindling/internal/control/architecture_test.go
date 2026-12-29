@@ -823,7 +823,7 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 	if act.kind != actImplement || act.fix == nil {
 		t.Fatalf("next action = %+v, want a blocking fix round", act)
 	}
-	if err := f.s.implementJob(ctx, jobOf(o), o, act); err != nil {
+	if err := runImplement(f.s, ctx, jobOf(o), o, act); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 1 {

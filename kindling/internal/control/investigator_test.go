@@ -90,8 +90,8 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.deliver(ctx, &job{issue: 7}, observed{issue: f.state().Issue, author: config.RoleInvestigator},
-				delivery{work: work, profile: "two/c/low", dependants: []int{10}}); err != nil {
+			if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{issue: f.state().Issue, author: config.RoleInvestigator},
+				work, delivery{profile: "two/c/low", dependants: []int{10}}); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.specs) != 2 || h.specs[1].Resume != "s1" || !h.specs[0].Web || !strings.Contains(h.specs[1].Brief, tc.problem) {
@@ -153,7 +153,7 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	if act.kind != actImplement || act.fix == nil {
 		t.Fatalf("action = %+v, want a review fix", act)
 	}
-	if err := f.s.implementJob(ctx, jobOf(o), o, act); err != nil {
+	if err := runImplement(f.s, ctx, jobOf(o), o, act); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 2 || !strings.Contains(h.specs[0].Brief, "Follow-up 1 must also block #11") ||

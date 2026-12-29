@@ -86,7 +86,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			}()
 			go func() {
 				defer close(finished)
-				deliveryErr = f.s.implementJob(interrupted, jobOf(o), o, action{kind: actImplement})
+				deliveryErr = runImplement(f.s, interrupted, jobOf(o), o, action{kind: actImplement})
 			}()
 			waitSwitchMarker(t, gate, "ready")
 			cancel()
@@ -304,7 +304,7 @@ func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.implementJob(ctx, jobOf(o), o, action{kind: actImplement, fix: &fixInput{head: head}}); err != nil {
+	if err := runImplement(f.s, ctx, jobOf(o), o, action{kind: actImplement, fix: &fixInput{head: head}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 2 {
@@ -408,7 +408,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 	if after := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); after == before || f.document().Push != nil {

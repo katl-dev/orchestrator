@@ -89,7 +89,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
@@ -274,7 +274,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 			return interrupted
 		},
 	})
-	err = f.s.deliver(ctx, jobOf(o), o, delivery{work: work, expected: old, profile: "two/c/low"})
+	err = runDelivery(f.s, ctx, jobOf(o), o, work, delivery{expected: old, profile: "two/c/low"})
 	if !errors.Is(err, interrupted) || exposed == "" {
 		t.Fatalf("delivery returned %v with exposed head %q, want interruption after push", err, exposed)
 	}
@@ -326,7 +326,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))

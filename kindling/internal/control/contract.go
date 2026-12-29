@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
 // modelJob is one bounded piece of work on an issue that needs a model. It
@@ -36,6 +37,9 @@ type jobContext interface {
 	// save names what to hand to the run that continues this one. The loop
 	// reads state only after run has returned.
 	save(key string, state any)
+	// stamp marks an attempt that is recorded without a launch with the
+	// purpose of the job's grant, which a launch would have given it.
+	stamp(rec *Attempt)
 	// withSlot calls fn while the job holds a slot, waiting for one if the
 	// job was admitted without.
 	withSlot(ctx context.Context, fn func(jobSlot) error) error
@@ -54,6 +58,10 @@ type jobTurn struct {
 	fresh   string            // the whole brief, for when session cannot be continued
 	files   map[string]string // placed in /launch
 	schema  json.RawMessage   // nil for the role's own; a turn with one is read-only
+	timeout time.Duration     // zero for the attempt's
+	// baseline is what session had used before rec first ran it, when an
+	// earlier attempt started the session.
+	baseline []agent.Usage
 	// progress is stored with the turn and returned when it is replayed. The
 	// job may keep updating it until the next turn.
 	progress *roundProgress
@@ -65,6 +73,11 @@ type jobReply struct {
 	result   json.RawMessage
 	session  string         // "" when the session cannot be continued
 	progress *roundProgress // that of the replayed or interrupted turn
+}
+
+// run is the reply as rounds reads a launch.
+func (r jobReply) run() agentRun {
+	return agentRun{outcome: r.outcome, detail: r.detail, result: r.result, session: r.session, progress: r.progress}
 }
 
 // briefState keys the brief of a job's agent, which records written before
@@ -165,7 +178,8 @@ func (s *Kindling) perform(m modelJob, o observed) func(context.Context, *job) e
 }
 
 // storeUpdate applies a job's update in one transaction, then carries out what
-// the document has pending: the staged push, then the displays. A repeat finds
+// the document has pending: the staged push, then the displays, and for an
+// author's delivery the pull request. A repeat finds
 // the attempts already completed, repeats a push only under its lease and finds
 // each published display by its marker.
 func (s *Kindling) storeUpdate(ctx context.Context, j *job, update jobUpdate) error {
@@ -185,8 +199,25 @@ func (s *Kindling) storeUpdate(ctx context.Context, j *job, update jobUpdate) er
 	if err := s.pushPending(ctx, j, j.issue); err != nil {
 		return err
 	}
-	defer j.showStep(updatingGitHub)()
-	return s.publishPending(ctx, j.issue)
+	restore := j.showStep(updatingGitHub)
+	err := s.publishPending(ctx, j.issue)
+	restore()
+	if err != nil {
+		return err
+	}
+	delivered, ok := update.(pullRequestUpdate)
+	if !ok {
+		return nil
+	}
+	pr, ok := delivered.pullRequest()
+	if !ok {
+		return nil
+	}
+	// The delivery supersedes whatever an unfinished attempt left.
+	if err := s.ws.Drop(ctx, j.issue); err != nil {
+		s.log.Warn("drop kept work", "issue", j.issue, "err", err)
+	}
+	return s.ensurePR(ctx, j, j.issue, pr.text.Title, pr.text.Summary, pr.kept)
 }
 
 // jobRun lends the loop's services to one running job.
@@ -209,7 +240,7 @@ func (r jobRun) checkout(ctx context.Context, rev string) (workTree, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &issueTree{s: r.s, j: r.j, path: dir, env: new(sandbox.Env)}, nil
+	return &issueTree{s: r.s, j: r.j, path: dir}, nil
 }
 
 func (r jobRun) resume(key string, state any) bool {
@@ -230,6 +261,8 @@ func (r jobRun) resume(key string, state any) bool {
 }
 
 func (r jobRun) save(key string, state any) { r.j.save(key, state) }
+
+func (r jobRun) stamp(rec *Attempt) { r.j.stampPurpose(rec) }
 
 func (r jobRun) withSlot(ctx context.Context, fn func(jobSlot) error) error {
 	held := func() error {
@@ -259,19 +292,23 @@ func (h *heldSlot) ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn)
 	if !ok {
 		return jobReply{}, fmt.Errorf("no agent can run in a %T", w)
 	}
-	turn := agentTurn{text: t.text, resume: t.session, freshBrief: t.fresh, progress: t.progress}
+	turn := agentTurn{text: t.text, resume: t.session, freshBrief: t.fresh, progress: t.progress, timeout: t.timeout}
 	// A resumed session reports its usage from the start, so the turn is
 	// charged only for what it adds to what rec already holds.
-	baseline := slices.Clone(rec.SessionUsage)
-	if t.session == "" {
-		baseline = nil
+	var baseline []agent.Usage
+	switch {
+	case t.session == "":
+	case rec.Session == "":
+		baseline = t.baseline
+	default:
+		baseline = slices.Clone(rec.SessionUsage)
 	}
 	var schema []json.RawMessage
 	if t.schema != nil {
 		schema = append(schema, t.schema)
 	}
 
-	run, err := h.s.runAgent(ctx, h.j, rec, *tree.env, tree.path, turn, baseline, t.files, schema...)
+	run, err := h.s.runAgent(ctx, h.j, rec, tree.env, tree.path, turn, baseline, t.files, schema...)
 	reply := jobReply{outcome: run.outcome, detail: run.detail, result: run.result, session: run.session, progress: run.progress}
 	if reply.session == "" {
 		reply.session = run.resume
