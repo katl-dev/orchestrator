@@ -126,15 +126,21 @@ func (s *Kindling) mergedSpendRisk(ctx context.Context, o observed) (bool, error
 	return len(changed) > 0, err
 }
 
+func (s *Kindling) issueAuthor(i github.Issue) string {
+	labels := s.config().Issues
+	if i.HasLabel(labels.SpikeLabel) {
+		return config.RoleInvestigator
+	}
+	if i.HasLabel(labels.DesignLabel) {
+		return config.RoleDesigner
+	}
+	return config.RoleImplementer
+}
+
 func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
 	o := observed{
-		issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer,
+		issue: v.Issue, branchHead: v.BranchHead, author: s.issueAuthor(v.Issue),
 		queueConfigured: s.config().Merge.Queue, defaultBranch: s.defaultBranch,
-	}
-	if o.issue.HasLabel(s.config().Issues.SpikeLabel) {
-		o.author = config.RoleInvestigator
-	} else if o.issue.HasLabel(s.config().Issues.DesignLabel) {
-		o.author = config.RoleDesigner
 	}
 	var err error
 	o.ledger, o.suspended = doc.Ledger, doc.Suspended

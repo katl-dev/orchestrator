@@ -359,8 +359,15 @@ func (s *Kindling) resync(ctx context.Context) {
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
 		}
-		if pr := openPR[n]; pr != nil && !held(i, pr) && !doc.Ledger.raised() {
-			capCandidates[n] = pr.Number
+		if pr := openPR[n]; !held(i, pr) && !doc.Ledger.raised() {
+			if pr != nil {
+				capCandidates[n] = pr.Number
+			} else if err == nil {
+				last := doc.Ledger.lastAuthor(s.issueAuthor(i))
+				if doc.Suspended.implementing() || doc.Push != nil || (last != nil && last.Outcome == outcomeDone && last.Head != "") {
+					capCandidates[n] = 0
+				}
+			}
 		}
 		if doc.Suspended != nil {
 			started[n] = true
@@ -427,18 +434,23 @@ func (s *Kindling) resync(ctx context.Context) {
 	// Publish the graph before reporting first sync, and record what to
 	// await before queuing any of it.
 	s.awaitFirstSyncLocked(readyIssues)
-	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] || !selected[n] })
-	// Count listed pull requests before queuing any issue, so a fresh task
-	// sees the cap even if its pass finishes first. The pull request's pass
-	// corrects the count, and an entry it already recorded takes precedence.
+	maps.DeleteFunc(s.lane, func(n int, entry laneEntry) bool {
+		if entry.pr == 0 && s.running[n] != nil {
+			return false
+		}
+		return !selected[n] || (!withPR[n] && !ready[n])
+	})
+	// Count listed pull requests and recover places for unfinished delivery
+	// before queuing any issue. The issue's pass corrects the count, and an
+	// entry it already recorded takes precedence.
 	for n, pr := range capCandidates {
 		if _, known := s.lane[n]; known {
 			continue
 		}
-		if s.lane == nil {
-			s.lane = map[int]laneEntry{}
+		if _, seen := s.seen[n]; pr == 0 && (seen || !ready[n]) {
+			continue
 		}
-		s.lane[n] = laneEntry{pr: pr, owned: true}
+		s.setLaneLocked(n, laneEntry{pr: pr, owned: true})
 	}
 	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
@@ -454,8 +466,10 @@ func (s *Kindling) resync(ctx context.Context) {
 	for n := range ready {
 		i := lineages[n].issue
 		pr := openPR[n]
+		_, hasPlace := s.lane[n]
 		s.listed[n] = fingerprint(i, blockersOf[n], pr)
 		if sweep || ((withPR[n] || isParent(i)) && !held(i, pr)) || landed[n] || membership.homes[n] ||
+			(hasPlace && pr == nil && s.running[n] == nil) ||
 			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}

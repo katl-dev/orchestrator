@@ -8,14 +8,13 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-// laneEntry records one open pull request for the cap and merge order. An
-// entry from the listing counts only toward the cap. The issue's pass
-// determines whether it joins the merge order.
+// laneEntry records an open pull request or a first implementation (pr is 0).
+// First implementations and entries from the listing count only toward the
+// cap. The issue's pass determines whether a pull request joins the merge order.
 type laneEntry struct {
 	pr int
-	// owned means the pull request counts against the cap. A reconcile counts
-	// it if kindling would merge it itself and it is free to proceed on its
-	// issue's prerequisites.
+	// owned means the entry counts against the cap. A pull request counts if
+	// kindling would merge it itself and it is free to proceed on its prerequisites.
 	owned   bool
 	inLane  bool // eligible for merge ordering, excluding PRs waiting on their issue's open prerequisites
 	behind  bool
@@ -75,14 +74,64 @@ func (o observed) laneEntry() (laneEntry, bool) {
 // pull requests, and the wait that says so. Planning, triage, work on an issue
 // with a pull request and a p0 issue are not held.
 func atCap(o observed, limits config.Limits) (action, bool) {
-	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs {
+	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs || (o.pr == nil && o.suspended.implementing()) {
 		return action{}, false
 	}
-	return action{kind: actWait, reason: fmt.Sprintf("%d open pull requests that kindling merges; limits.open_prs is %d", o.openPRs, limits.OpenPRs)}, true
+	return action{kind: actWait, reason: fmt.Sprintf("%d open pull requests or first implementations yet to open one (limits.open_prs is %d)", o.openPRs, limits.OpenPRs)}, true
+}
+
+func (j *suspendedJob) implementing() bool {
+	return j != nil && j.Kind == actImplement.String()
+}
+
+// countLaneLocked counts the other issues holding a place under the cap.
+func (s *Kindling) countLaneLocked(n int) int {
+	count := 0
+	for m, entry := range s.lane {
+		if m != n && entry.owned {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Kindling) setLaneLocked(n int, entry laneEntry) {
+	if s.lane == nil {
+		s.lane = map[int]laneEntry{}
+	}
+	s.lane[n] = entry
+}
+
+// settleImplementationLocked keeps a place for work about to open a pull
+// request or to resume. A fresh run or retry claims its place at admission.
+func (s *Kindling) settleImplementationLocked(o observed, act action) {
+	if o.pr != nil {
+		return
+	}
+	n := o.issue.Number
+	if act.kind == actOpenPR || (act.kind == actImplement && o.suspended.implementing()) {
+		s.setLaneLocked(n, laneEntry{owned: true})
+		return
+	}
+	s.releaseImplementationLocked(n)
+}
+
+func (s *Kindling) releaseImplementationLocked(n int) {
+	if entry, ok := s.lane[n]; ok && entry.pr == 0 {
+		delete(s.lane, n)
+		s.requeueCappedLocked()
+	}
+}
+
+func (s *Kindling) markCappedLocked(n int) {
+	if s.capped == nil {
+		s.capped = map[int]bool{}
+	}
+	s.capped[n] = true
 }
 
 // noteLane records o's place in the merge order and reads the order for o: the
-// pull request o waits behind, and the open pull requests it counts against.
+// pull request o waits behind, and the other issues it counts against.
 // The head of the lane is the first by laneBefore, derived from the entries
 // each time and never stored.
 func (s *Kindling) noteLane(o *observed) {
@@ -92,14 +141,17 @@ func (s *Kindling) noteLane(o *observed) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.lane[n]
-	if !open || (s.selected != nil && !s.selected[n]) {
-		delete(s.lane, n)
-		delete(s.listedPRs, n)
+	selected := s.selected == nil || s.selected[n]
+	if open && selected {
+		s.setLaneLocked(n, entry)
 	} else {
-		if s.lane == nil {
-			s.lane = map[int]laneEntry{}
+		delete(s.listedPRs, n)
+		if o.pr == nil && o.issue.State == "open" && selected && previous.pr == 0 {
+			entry = previous // The next action settles any first implementation.
+		} else {
+			delete(s.lane, n)
+			entry = laneEntry{}
 		}
-		s.lane[n] = entry
 	}
 	if previous.owned && !entry.owned {
 		s.requeueCappedLocked()
@@ -108,21 +160,17 @@ func (s *Kindling) noteLane(o *observed) {
 	// pull request may be missing from the entries. The resync that follows
 	// queues every pull request again.
 	o.laneUnsettled = s.awaiting != nil && !s.synced
-	o.laneAhead, o.openPRs = 0, 0
-	best, bestIssue := entry, n
-	for m, e := range s.lane {
-		if m == n {
-			continue
+	o.laneAhead, o.openPRs = 0, s.countLaneLocked(n)
+	if entry.inLane {
+		best, bestIssue := entry, n
+		for m, e := range s.lane {
+			if m != n && e.inLane && s.laneBefore(m, e, bestIssue, best) {
+				best, bestIssue = e, m
+			}
 		}
-		if e.owned {
-			o.openPRs++
+		if bestIssue != n {
+			o.laneAhead = best.pr
 		}
-		if entry.inLane && e.inLane && s.laneBefore(m, e, bestIssue, best) {
-			best, bestIssue = e, m
-		}
-	}
-	if bestIssue != n {
-		o.laneAhead = best.pr
 	}
 	o.p0 = explicitPriority(o.issue) == p0 || s.rank(n).priority == p0
 }
@@ -154,8 +202,10 @@ func (s *Kindling) requeueAfterMerge(merged int) {
 	delete(s.lane, merged)
 	delete(s.listedPRs, merged)
 	s.queue.add(merged)
-	for n := range s.lane {
-		s.queue.add(n)
+	for n, entry := range s.lane {
+		if entry.pr != 0 {
+			s.queue.add(n)
+		}
 	}
 	s.requeueCappedLocked()
 	s.grantLocked()

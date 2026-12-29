@@ -190,8 +190,8 @@ type Limits struct {
 	// implementer's result alone, or with the fixers' that add to it; zero allows
 	// none.
 	AuthorFollowUps int `toml:"author_followups"`
-	// OpenPRs caps the open pull requests that kindling would merge itself: at
-	// the cap, no issue without a pull request starts. Zero means no cap.
+	// OpenPRs caps the open pull requests that kindling would merge itself and
+	// counts first implementations from their start. Zero means no cap.
 	OpenPRs int `toml:"open_prs"`
 }
 
