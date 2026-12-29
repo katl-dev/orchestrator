@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -27,7 +29,8 @@ func (a coverageAdmission) ListedMaterial(_ context.Context, open map[int]github
 }
 
 // Rejects using head author preference for a window, sending ineligible issues
-// to admission, or offering coverage whose text failed admission.
+// to admission, or offering coverage whose text failed admission. A brief
+// naming a missing file, or a file outside the mounted output directory, also fails.
 func TestPrepareArchitectureModes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.db")
 	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
@@ -60,6 +63,9 @@ func TestPrepareArchitectureModes(t *testing.T) {
 	if err != nil || !ok || head.Profile != second.String() || head.WritesBranch {
 		t.Fatalf("head review profile = %q, available %t, err %v", head.Profile, ok, err)
 	}
+	if strings.Contains(head.Brief, "spread-evidence.json") {
+		t.Fatalf("head with no candidates was sent to an evidence file: %s", head.Brief)
+	}
 	window, ok, err := Prepare(t.Context(), job, spread.ReviewEvidence{
 		End: "pinned", Window: []spread.WindowReviewCandidate{{
 			ID: "parser", Key: spread.Key{Measure: spread.Hot, Path: "parser.go"}, Related: []int{17, 18, 19, 20, 21},
@@ -77,6 +83,9 @@ func TestPrepareArchitectureModes(t *testing.T) {
 		t.Fatalf("window review profile = %q, available %t, err %v", window.Profile, ok, err)
 	}
 	file := window.Files[spread.ReviewEvidenceFile]
+	if !strings.Contains(window.Brief, "/out/spread-evidence.json") || !slices.Contains(window.WholeFiles, spread.ReviewEvidenceFile) {
+		t.Fatalf("review lacks the path or can truncate its evidence: %+v", window)
+	}
 	context := window.ResultContext.Architecture
 	matches := context.Candidates[0].Matches
 	if !context.Window || len(matches) != 1 || !matches[17] ||

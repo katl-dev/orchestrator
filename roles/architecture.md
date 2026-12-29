@@ -86,8 +86,8 @@ name = "revisit"
 type = "Line"
 +++
 Judge the supplied architectural evidence at the pinned checkout. Code has
-selected the measured candidates. Read the numbered evidence in
-`/launch/spread-evidence.json` when the brief supplies it. Open cited files
+selected the measured candidates. Read the numbered evidence file in the
+output folder when the brief gives its path. Open cited files
 and definitions as needed. Change nothing. You have no web tools. Do not
 build, test, execute project code, or start a wider search for measured evidence.
 On a head the entries in `SiteIDs` label the corresponding entries in

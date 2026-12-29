@@ -22,6 +22,7 @@ const (
 // ArchitectureContext is the evidence actually shown in one architectural review.
 type ArchitectureContext struct {
 	Window     bool
+	Duplicates bool // The brief includes separately admitted duplicate evidence.
 	Candidates []SpreadEvidence
 }
 
@@ -40,7 +41,7 @@ func (c *ArchitectureContext) Clone() *ArchitectureContext {
 }
 
 func (c *ArchitectureContext) Validate() error {
-	if c == nil || len(c.Candidates) > MaxSpreadCandidates || c.Window && len(c.Candidates) == 0 {
+	if c == nil || len(c.Candidates) > MaxSpreadCandidates || c.Window && (len(c.Candidates) == 0 || c.Duplicates) {
 		return errors.New("architecture review requires a bounded evidence context")
 	}
 	seen := make(map[string]bool, len(c.Candidates))
@@ -117,6 +118,9 @@ func architectureProblems(doc document, c Context) []Problem {
 	}
 	if c.Architecture.Window && status != "done" || !c.Architecture.Window && status != "judged" {
 		return []Problem{{"status", "use done for a window or judged for a head"}}
+	}
+	if instances, ok := doc["instances"].([]any); ok && len(instances) != 0 && !c.Architecture.Duplicates {
+		return []Problem{{"instances", "duplicate judgments require separately admitted evidence"}}
 	}
 	raw, err := json.Marshal(doc["spread_answers"])
 	if err != nil {

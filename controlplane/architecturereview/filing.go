@@ -11,9 +11,14 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 )
 
+// SpreadFiler reconciles a measured review through found-work intake.
+type SpreadFiler interface {
+	FileSpread(context.Context, int, github.Issue, filing.SpreadReview) (map[string]filing.SpreadOutcome, time.Duration, error)
+}
+
 // FileHead files the answers that still have supporting evidence at merge.
 // The caller supplies the merged PR's WorkItem and the surviving citations.
-func FileHead(ctx context.Context, filer *filing.Filer, pr github.PR, item github.Issue, review filing.SpreadReview) (map[string]filing.SpreadOutcome, time.Duration, error) {
+func FileHead(ctx context.Context, filer SpreadFiler, pr github.PR, item github.Issue, review filing.SpreadReview) (map[string]filing.SpreadOutcome, time.Duration, error) {
 	if !pr.Merged && pr.State != "MERGED" || review.Evidence == nil || review.Evidence.Window {
 		return nil, 0, errors.New("head spread filing requires a merged PR and a head review")
 	}

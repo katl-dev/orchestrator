@@ -19,6 +19,13 @@ type ReviewOutput struct {
 	OpenDecision field.Prose
 	Findings     []ReviewFinding
 	FollowUps    []ReviewFollowUp
+	Architecture *ArchitectureReviewOutput
+}
+
+// ArchitectureReviewOutput displays advisory evidence on the judged head.
+type ArchitectureReviewOutput struct {
+	Summary field.Prose
+	Notes   []field.Prose
 }
 
 // ReviewFollowUp describes what the filing step will do with a finding.
@@ -76,6 +83,14 @@ type reviewSection struct {
 }
 
 func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, []reviewComment, error) {
+	if architecture := output.Architecture; architecture != nil {
+		var section reviewSection
+		section.add("Summary", architecture.Summary.Markdown())
+		for i, note := range architecture.Notes {
+			section.add(fmt.Sprintf("Evidence %d", i+1), note.Markdown())
+		}
+		return fitReviewText("Architecture review", "\n\n"+marker, []reviewSection{section}), nil, nil
+	}
 	title, err := reviewVerdictTitle(output.Verdict)
 	if err != nil {
 		return "", nil, err

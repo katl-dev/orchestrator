@@ -261,7 +261,7 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 		}
 	}
 	if architecture := message.GetArchitecture(); architecture != nil {
-		context := &roles.ArchitectureContext{Window: architecture.GetWindow()}
+		context := &roles.ArchitectureContext{Window: architecture.GetWindow(), Duplicates: architecture.GetDuplicates()}
 		for i, candidate := range architecture.GetCandidates() {
 			evidence := roles.SpreadEvidence{
 				ID: candidate.GetId(), Measure: roles.SpreadMeasure(candidate.GetMeasure()), Sites: candidate.GetSites(),

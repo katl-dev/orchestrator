@@ -55,6 +55,9 @@ func TestRunnerArchitectureSpread(t *testing.T) {
 			{ID: "codec", Sites: map[string]string{"1": "encode.go", "2": "decode.go"}},
 		},
 	}}
+	mixedContext := *ctx
+	mixedContext.Architecture = ctx.Architecture.Clone()
+	mixedContext.Architecture.Duplicates = true
 	answer := architectureCorrection(
 		roles.SpreadCitation{Candidate: "parser", Evidence: []string{"1", "2"}},
 		roles.SpreadCitation{Candidate: "codec", Evidence: []string{"1", "2"}},
@@ -79,14 +82,15 @@ func TestRunnerArchitectureSpread(t *testing.T) {
 		context    *controlplane.ResultContext
 		outcome    measures.Outcome
 	}{
-		{"mixed grouped correction", mixed, ctx, measures.OutcomeDone},
+		{"mixed grouped correction", mixed, &mixedContext, measures.OutcomeDone},
+		{"unoffered duplicate evidence", mixed, ctx, measures.OutcomeFailed},
 		{"one-time rename", rename, ctx, measures.OutcomeDone},
-		{"invented key", strings.Replace(mixed, `"candidate":"codec"`, `"candidate":"invented"`, 1), ctx, measures.OutcomeFailed},
-		{"omitted candidate", strings.Replace(mixed, `,{"candidate":"codec","evidence":["1","2"]}`, "", 1), ctx, measures.OutcomeFailed},
+		{"invented key", strings.Replace(mixed, `"candidate":"codec"`, `"candidate":"invented"`, 1), &mixedContext, measures.OutcomeFailed},
+		{"omitted candidate", strings.Replace(mixed, `,{"candidate":"codec","evidence":["1","2"]}`, "", 1), &mixedContext, measures.OutcomeFailed},
 		{"unsupported coverage", unsupported, ctx, measures.OutcomeFailed},
-		{"repeated citation", strings.Replace(mixed, `["1","2"]`, `["1","1"]`, 1), ctx, measures.OutcomeFailed},
+		{"repeated citation", strings.Replace(mixed, `["1","2"]`, `["1","1"]`, 1), &mixedContext, measures.OutcomeFailed},
 		{"single-change window", windowArchitectureBody(single), window, measures.OutcomeFailed},
-		{"invalid planning choice", strings.Replace(mixed, `"planning":"direct"`, `"planning":""`, 1), ctx, measures.OutcomeFailed},
+		{"invalid planning choice", strings.Replace(mixed, `"planning":"direct"`, `"planning":""`, 1), &mixedContext, measures.OutcomeFailed},
 		{"spread consolidation", strings.Replace(rename, `"decision":"leave"`, `"decision":"consolidate"`, 1), ctx, measures.OutcomeFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

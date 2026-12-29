@@ -294,7 +294,7 @@ func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.Resul
 		encoded.Elsewhere[i] = finding
 	}
 	if context := resultContext.Architecture; context != nil {
-		encoded.Architecture = &apiv1.ResultContext_Architecture{Window: context.Window}
+		encoded.Architecture = &apiv1.ResultContext_Architecture{Window: context.Window, Duplicates: context.Duplicates}
 		for _, candidate := range context.Candidates {
 			wire := &apiv1.ResultContext_Architecture_Candidate{
 				Id: candidate.ID, Measure: string(candidate.Measure), Sites: candidate.Sites,

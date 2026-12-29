@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
@@ -17,10 +18,12 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
 
-type listedAdmission interface {
+// IssueAdmission supplies the admitted open-issue text used to score coverage.
+type IssueAdmission interface {
 	ListedMaterial(context.Context, map[int]github.Issue, string, []admission.ListedPR) (map[int]admission.Material, error)
 }
 
@@ -29,7 +32,7 @@ type listedAdmission interface {
 // duplicate evidence already admitted for a head. False means no profile
 // currently has budget for the role.
 func Prepare(ctx context.Context, job controlplane.Job, evidence spread.ReviewEvidence, author *string, source int,
-	open []github.Issue, cfg target.Config, admit listedAdmission, profiles *budget.Budget,
+	open []github.Issue, cfg target.Config, admit IssueAdmission, profiles *budget.Budget,
 ) (controlplane.Job, bool, error) {
 	if job.StartHead == "" || job.StartHead != evidence.End || job.WritesBranch {
 		return controlplane.Job{}, false, errors.New("architecture review requires the pinned read-only checkout")
@@ -79,8 +82,9 @@ func Prepare(ctx context.Context, job controlplane.Job, evidence spread.ReviewEv
 			return controlplane.Job{}, false, errors.New("architecture job already carries a spread evidence file")
 		}
 		job.Files[spread.ReviewEvidenceFile] = data
+		job.Brief += fmt.Sprintf("\nRead the numbered spread evidence at %s/%s.\n", sandboxlayout.OutDir, spread.ReviewEvidenceFile)
+		// Citation identifiers must continue to match the entire file.
+		job.WholeFiles = append(slices.Clone(job.WholeFiles), spread.ReviewEvidenceFile)
 	}
-	// Citation identifiers must continue to match the entire file.
-	job.TrimFileTails = false
 	return job, true, nil
 }
