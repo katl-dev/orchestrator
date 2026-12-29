@@ -27,7 +27,7 @@ doc = "Why this decision follows from the evidence, in one to three sentences th
 name = "guidance"
 type = "Prose"
 when = { action = ["retry", "task", "change", "redo", "split"] }
-doc = "What the next attempt should do. For a task, say what to do once the prerequisite lands. For a replan, say what the planner should change or plan."
+doc = "What the next attempt should do. For a task, say what to do once the prerequisite lands. For a replan, say what the planner should change or plan. For a split, explain how the two parts cover the source."
 
 [[result]]
 name = "blocked_by"
@@ -47,14 +47,22 @@ doc = "Open dependants to release from the source issue. Use an empty list when 
 [[result]]
 name = "draft"
 group = "prerequisite_draft"
-when = { action = ["task", "design", "split"] }
-doc = "The issue to file. The action supplies its kind. A split files its first part as a task."
+when = { action = ["task", "design"] }
+doc = "The prerequisite issue to file. The action supplies its kind."
+
+[[result]]
+name = "parts"
+group = "split_part"
+list = 2
+min = 2
+when = { action = ["split"] }
+doc = "Two ordered planned task drafts. Each is a new issue with its own workflow judgment."
 
 [[result]]
 name = "mode"
 type = "Choice"
 values = ["plan", "direct"]
-when = { action = ["task", "split"] }
+when = { action = ["task"] }
 doc = "Whether the task draft needs a plan or can go straight to implementation."
 
 [[result]]
@@ -67,7 +75,7 @@ doc = "Why the task can go straight to implementation."
 name = "replacement"
 type = "File"
 file = "replacement.md"
-when = { action = ["change", "redo", "split"] }
+when = { action = ["change", "redo"] }
 doc = "The complete replacement body for the work that stays on the source issue, including its acceptance section."
 
 [[result]]
@@ -76,7 +84,7 @@ type = "Choice"
 values = ["keep", "close"]
 optional = true
 when = { action = ["change", "redo", "split"] }
-doc = "Keep the open pull request when its change can be adapted to the next plan. Close it when the next author needs to start from the default branch."
+doc = "For a split, close the open pull request. For a replan, keep it when its change can be adapted or close it when the next author needs to start from the default branch."
 
 [[result]]
 name = "evidence"
@@ -89,6 +97,53 @@ name = "statement"
 group = "statement"
 when = { action = ["maintainer"] }
 doc = "The Action needed statement the maintainer will see."
+
+[[group.split_part]]
+name = "key"
+type = "Line"
+max = 64
+doc = "A unique stable slug of lower-case words joined by hyphens."
+
+[[group.split_part]]
+name = "title"
+type = "Line"
+doc = "The new task's title."
+
+[[group.split_part]]
+name = "body"
+type = "Prose"
+doc = "The complete task body with the required acceptance section."
+
+[[group.split_part]]
+name = "outcome"
+type = "Prose"
+doc = "The independently testable outcome of this delivery."
+
+[[group.split_part]]
+name = "design"
+type = "Line"
+doc = "The design reference for this delivery."
+
+# Deliberate duplication: roles/common.md declares the same defect fields
+# for prerequisite drafts. Share the fields when templates can include part of a group.
+[[group.split_part]]
+name = "defect"
+type = "Choice"
+values = ["none", "merged", "fails_check"]
+doc = "Use merged for a defect in merged code, fails_check if it also fails a check on the default branch or the checks of several pull requests, and none otherwise."
+
+[[group.split_part]]
+name = "defect_pull_request"
+type = "Issue reference"
+optional = true
+when = { defect = ["merged", "fails_check"] }
+doc = "The merged pull request that introduced the defect, when known."
+
+[[group.split_part]]
+name = "workflow"
+group = "workflow"
+optional = true
+doc = "The complete public route when this part changes operator actions, progress, errors or recovery. Use null for other parts. Assess each part independently. The rendered workflow must fit within 16,384 UTF-8 bytes."
 +++
 You are the triager for one stopped issue. Check that the issue still holds
 against its linked work, a tracker search for unlinked work, and the current
@@ -105,8 +160,8 @@ choosing a decision. The orchestrator carries it out.
   holds with a revision.
 - Choose `redo` when the work still matters and the approach or issue text
   needs replacing.
-- Choose `split` when an independently deliverable part can land first. Scope
-  the task to that part and the replacement issue to the remainder. When a
+- Choose `split` when two new tasks can deliver the source in order. Scope
+  both planned parts and judge each part's workflow separately. When a
   handover suggests `split`, check whether the two parts can land separately.
   If the issue needs to be planned whole, use `retry` with that guidance.
 - Choose `close_issue` when the evidence shows the issue should close. The
@@ -126,7 +181,7 @@ eligible dependant is open and recorded as waiting on the source issue. For
 branch. Their links are removed before checking new
 blockers for cycles. For `split`, name the dependants that need only the
 first part, so each waits on that part before its link to the source is
-removed. Keep dependants that need the remainder waiting on the source.
+removed. Dependants that need the whole delivery wait on the second part.
 
 If an obstacle concerns deployment tooling, identify the behaviour that
 depends on it. If the issue requires qualifying tooling that only the
@@ -160,11 +215,11 @@ to find it. If the merged pull request that introduced the defect is known,
 cite it on a line of its own in the draft body before the acceptance section.
 
 A task that changes an operator workflow carries a workflow, including a
-defect task, a split's first part and a direct task. Every other task carries
+defect task, either part of a split and a direct task. Every other task carries
 null, as does every design, spike or epic. Judge each draft on its own without
 inheriting the source issue's classification.
 
-In `draft.body` and `replacement.md`, use the target's `[intake].required_section`
+In `draft.body`, each part's `body` and `replacement.md`, use the target's `[intake].required_section`
 name from the brief, with its exact spelling and case. If the brief omits it,
 use the name in the source issue's body. Write the section once, outside any
 code fence, on a line beginning exactly `**<section name>:**`. Follow it with

@@ -105,7 +105,7 @@ type Facts struct {
 	Queued                                     bool
 	Removal                                    Removal
 	JourneyFix                                 bool
-	DesignerDrafted                            bool
+	NoPlan                                     bool
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
 	GateErrorRepeated                          bool
 	NitHead                                    bool
@@ -176,7 +176,7 @@ func Compute(f Facts) (Phase, int) {
 	rs := f.reviewStop()
 	verdict := f.verdict()
 	switch {
-	case f.PR == nil && !currentPlan && !f.DesignerDrafted:
+	case f.PR == nil && !currentPlan && !f.NoPlan:
 		return ToPlan, 13
 	case rs.phase != "":
 		return rs.phase, 14

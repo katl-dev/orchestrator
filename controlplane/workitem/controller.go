@@ -387,6 +387,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
+	f.NoPlan = labelFacts.NoPlan
 	f.Spike = labelFacts.Kind == "spike"
 	if f.pendingTriage() != nil {
 		err = r.readSteering(ctx, item.Issue, &f)
@@ -932,10 +933,7 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if err != nil {
 		return triageDecision{}, err
 	}
-	var result struct {
-		Action        string `json:"action"`
-		PRDisposition string `json:"pr_disposition"`
-	}
+	var result triageResult
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return triageDecision{}, err
 	}
@@ -965,10 +963,14 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if replacement, ok := files["replacement.md"]; ok && name != "" && !issues.HasSection(string(replacement), name) {
 		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "replacement.md", Message: fmt.Sprintf("replacement needs a nonempty %q section", name)}}}
 	}
-	return triageDecision{
+	decision := triageDecision{
 		Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"]),
 		Input: attempt.Triage, PR: attempt.BriefPR, Head: attempt.BriefPRHead, JourneyRequestGeneration: attempt.JourneyRequestGeneration,
-	}, nil
+	}
+	for _, part := range result.Parts {
+		decision.SplitParts = append(decision.SplitParts, part.checkedPart())
+	}
+	return decision, nil
 }
 
 func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {
@@ -997,18 +999,27 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 }
 
 func validateStoredResult(attempt controlplane.AttemptRecord) (*roles.Template, error) {
+	return validateStoredResultUnder(attempt, roles.Context{})
+}
+
+func validateStoredResultUnder(attempt controlplane.AttemptRecord, c roles.Context) (*roles.Template, error) {
 	template, err := roles.Load(attempt.Role)
 	if err != nil {
 		return nil, err
 	}
-	if err := template.ValidateStored(attempt.Result); err != nil {
+	if err := template.ValidateStoredUnder(attempt.Result, c); err != nil {
 		return nil, err
 	}
 	return template, nil
 }
 
 func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.AttemptRecord) (map[string][]byte, error) {
-	template, err := validateStoredResult(attempt)
+	var c roles.Context
+	if attempt.Role == triager {
+		cfg, _, _ := r.store.Target()
+		c.RequiredSection = cfg.Intake.RequiredSection
+	}
+	template, err := validateStoredResultUnder(attempt, c)
 	if err != nil {
 		return nil, err
 	}
@@ -1155,11 +1166,14 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			job.Brief += journeyBrief
 		}
 	}
-	if role == investigator {
+	switch role {
+	case investigator:
 		c := resultContext(grant, cfg.Intake.RequiredSection)
 		job.ResultContext = &controlplane.ResultContext{
 			SpikeDependants: c.SpikeDependants, SpikeFiledByLoop: c.SpikeFiledByLoop, RequiredSection: c.RequiredSection,
 		}
+	case triager:
+		job.ResultContext = &controlplane.ResultContext{RequiredSection: cfg.Intake.RequiredSection}
 	}
 	if rule == removalFixRule {
 		merge, _, err := LoadMerge(ctx, r.store, key)

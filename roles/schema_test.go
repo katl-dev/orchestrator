@@ -517,26 +517,34 @@ func TestJourneySchema(t *testing.T) {
 	}
 }
 
-// Both draft schemas must require the same nullable workflow. The Go type
+// The draft schemas must require the same nullable workflow. The Go type
 // must retain every field, with the Prose bounds declared once.
 func TestOperatorWorkflowSchema(t *testing.T) {
 	var shared json.RawMessage
-	for _, name := range []string{"triager", "washup"} {
-		role := loadRole(t, name)
+	for _, tc := range []struct {
+		role, property string
+	}{
+		{"triager", "draft"},
+		{"triager", "parts"},
+		{"washup", "drafts"},
+		{"designer", "drafts"},
+		{"designer-closure", "drafts"},
+		{"investigator", "followups"},
+	} {
+		role := loadRole(t, tc.role)
 		_, root := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+		node := readSchema(t, root[tc.property])
 		var draft schemaNode
-		if name == "triager" {
-			node := readSchema(t, root["draft"])
+		if tc.property == "draft" {
 			if len(node.AnyOf) != 2 {
 				t.Fatalf("triager draft must be nullable: %s", root["draft"])
 			}
 			draft = readSchema(t, node.AnyOf[0])
 		} else {
-			list := readSchema(t, root["drafts"])
-			draft = readSchema(t, list.Items)
+			draft = readSchema(t, node.Items)
 		}
 		keys, properties := orderedProperties(t, draft.Properties)
-		if name == "washup" {
+		if tc.role == "washup" {
 			want := []string{"key", "kind", "title", "body", "workflow", "priority", "evidence", "mode", "reason"}
 			if !slices.Equal(keys, want) || !slices.Equal(draft.Required, want) {
 				t.Errorf("Washup draft properties = %v, required = %v, want %v", keys, draft.Required, want)
@@ -544,18 +552,26 @@ func TestOperatorWorkflowSchema(t *testing.T) {
 		}
 		workflow := readSchema(t, properties["workflow"])
 		if !slices.Contains(draft.Required, "workflow") || len(workflow.AnyOf) != 2 {
-			t.Fatalf("%s workflow must be required and nullable: %s", name, properties["workflow"])
+			t.Fatalf("%s %s workflow must be required and nullable: %s", tc.role, tc.property, properties["workflow"])
 		}
 		requireSchemaType(t, readSchema(t, workflow.AnyOf[1]), "null", false)
-		for _, fragment := range []string{"task that changes an operator workflow", "defect task", "split's first part", "direct task", "every design, spike or epic", "on its own", "16,384 UTF-8 bytes"} {
-			if !strings.Contains(workflow.Description, fragment) {
-				t.Errorf("%s workflow description omits %q", name, fragment)
+		if !strings.Contains(workflow.Description, "null") && !strings.Contains(workflow.Description, "Null") {
+			t.Errorf("%s %s workflow description omits when to use null", tc.role, tc.property)
+		}
+		if !strings.Contains(workflow.Description, "16,384 UTF-8 bytes") {
+			t.Errorf("%s %s workflow description omits the rendered byte limit", tc.role, tc.property)
+		}
+		if tc.property == "draft" || tc.role == "washup" {
+			for _, fragment := range []string{"task that changes an operator workflow", "defect task", "direct task", "every design, spike or epic", "on its own"} {
+				if !strings.Contains(workflow.Description, fragment) {
+					t.Errorf("%s workflow description omits %q", tc.role, fragment)
+				}
 			}
 		}
 		if shared == nil {
 			shared = workflow.AnyOf[0]
 		} else if !bytes.Equal(shared, workflow.AnyOf[0]) {
-			t.Error("triager and Washup workflow objects differ")
+			t.Errorf("%s %s workflow differs from the common workflow object", tc.role, tc.property)
 		}
 	}
 	object := readSchema(t, shared)

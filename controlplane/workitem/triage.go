@@ -13,11 +13,68 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
+
+type triageDraftResult struct {
+	draftText
+	BlockedBy         []int  `json:"blocked_by,omitempty"`
+	Defect            string `json:"defect"`
+	DefectPullRequest int    `json:"defect_pull_request,omitempty"`
+}
+
+type triageResult struct {
+	Action        string             `json:"action"`
+	PRDisposition string             `json:"pr_disposition"`
+	Draft         *triageDraftResult `json:"draft"`
+	Mode          string             `json:"mode"`
+	Parts         []triagePartResult `json:"parts"`
+}
+
+func (r reconciler) fileTriagePrerequisite(ctx context.Context, source int, decision triageDecision, priority issues.Priority) (filing.Result, time.Duration, error) {
+	// The recorded result is authoritative, including for decisions stored
+	// before prerequisite filing was available.
+	var result triageResult
+	if err := json.Unmarshal(decision.Result, &result); err != nil {
+		return filing.Result{}, 0, err
+	}
+	if result.Draft == nil || (result.Action != "task" && result.Action != "design") {
+		return filing.Result{}, 0, errors.New("triage decision has no prerequisite draft")
+	}
+	p := result.Draft
+	draft, err := p.filingDraft(fmt.Sprintf("triage-%d-prerequisite", decision.Generation), result.Action)
+	if err != nil {
+		return filing.Result{}, 0, err
+	}
+	draft.NoPlan = result.Mode == "direct"
+	draft.Defect = p.Defect != "none"
+	if p.Defect == "fails_check" {
+		draft.Priority = priority.Option(1)
+	}
+	return r.filer.File(ctx, filing.Batch{Source: source, Home: source, Drafts: []filing.Draft{draft}})
+}
+
+type triagePartResult struct {
+	triageDraftResult
+	Key     string `json:"key"`
+	Outcome string `json:"outcome"`
+	Design  string `json:"design"`
+}
+
+func (p triagePartResult) checkedPart() checkedTriagePart {
+	return checkedTriagePart{
+		ReplacementPart: issues.ReplacementPart{
+			Key: p.Key, Outcome: p.Outcome, Design: p.Design,
+			Draft: issues.Draft{Text: p.Text, Kind: "task", Defect: p.Defect != "none"},
+		},
+		Workflow: p.Workflow, FailsCheck: p.Defect == "fails_check", DefectPullRequest: p.DefectPullRequest,
+	}
+}
 
 func triageSourceRevision(issue admission.Material) string {
 	return evidenceDigest(fmt.Sprintf("%q\n%q\n%s\n%s", issue.Title.String(), issue.Body.String(),

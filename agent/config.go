@@ -28,7 +28,7 @@ type Config struct {
 
 // ProfilesForRole returns the configured profiles for an attempt's role.
 func (c *Config) ProfilesForRole(role string) []Profile {
-	if role == "designer-split" {
+	if role == "designer-split" || role == "designer-closure" {
 		role = "designer"
 	}
 	return c.Roles[role]

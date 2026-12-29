@@ -90,7 +90,7 @@ type = "Prose"
 when = { kind = ["maintainer"] }
 doc = "The precise choice or action needed, concrete enough to follow without reading a log."
 
-# A prerequisite or first part of a stopped issue: docs/design/issues.md#triage.
+# A prerequisite of a stopped issue: docs/design/issues.md#triage.
 [[group.prerequisite_draft]]
 name = "title"
 type = "Line"
@@ -105,7 +105,7 @@ doc = "The issue's body, including the acceptance section the target repository 
 name = "workflow"
 group = "workflow"
 optional = true
-doc = "Required for a task that changes an operator workflow, including a defect task, a split's first part or a direct task. Null for every other task and every design, spike or epic. Classify each draft on its own, independently of the source issue. The rendered workflow must fit within 16,384 UTF-8 bytes."
+doc = "Required for a task that changes an operator workflow, including a defect task or a direct task. Null for every other task and every design, spike or epic. Classify each draft on its own, independently of the source issue. The rendered workflow must fit within 16,384 UTF-8 bytes."
 
 [[group.prerequisite_draft]]
 name = "blocked_by"
@@ -113,6 +113,8 @@ type = "Issue reference"
 list = 10
 doc = "The draft's open prerequisites. Use an empty list when there are none."
 
+# Deliberate duplication: roles/triager.md declares the same defect fields
+# for split parts. Share the fields when templates can include part of a group.
 [[group.prerequisite_draft]]
 name = "defect"
 type = "Choice"
@@ -219,7 +221,7 @@ doc = "Open issues that cannot start until this one closes; empty when none."
 name = "workflow"
 group = "workflow"
 optional = true
-doc = "Required for a task that changes an operator workflow, including a defect task, a split's first part or a direct task. Null for every other task and every design, spike or epic. Classify each draft on its own, independently of the source issue. The rendered workflow must fit within 16,384 UTF-8 bytes."
+doc = "Required for a task that changes an operator workflow, including a defect task or a direct task. Null for every other task and every design, spike or epic. Classify each draft on its own, independently of the source issue. The rendered workflow must fit within 16,384 UTF-8 bytes."
 
 # Intended operator behaviour: docs/design/roles.md#the-operator-workflow.
 [[group.workflow]]
