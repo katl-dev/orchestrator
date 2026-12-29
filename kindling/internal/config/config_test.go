@@ -573,6 +573,7 @@ func TestValidateSettings(t *testing.T) {
 		{"no drafts allowed", "filed_drafts = 20", "filed_drafts = 0", "every count in limits must be positive"},
 		{"negative follow-ups", "author_followups = 3", "author_followups = -1", "author_followups must not be negative"},
 		{"negative open pull request cap", "open_prs = 0", "open_prs = -1", "open_prs must not be negative"},
+		{"negative planning limit", "planned_ahead = 0", "planned_ahead = -1", "planned_ahead must not be negative"},
 		{"unknown effort", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
 		{"unknown model alias", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
 		{"unknown harness", `"claude/opus/medium", "codex/sol/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},

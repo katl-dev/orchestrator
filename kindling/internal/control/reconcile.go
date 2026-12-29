@@ -107,6 +107,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	if v.Issue.State == "open" && doc.Ledger.raised() {
 		s.mu.Lock()
+		delete(s.heldPlans, n)
+		s.removeReadyImplementationLocked(n)
 		s.releaseImplementationLocked(n)
 		s.mu.Unlock()
 		return s.finishHold(ctx, v.Issue, v.PR)
@@ -233,13 +235,26 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 
 	capWait, atLimit := atCap(o, s.config().Limits)
+	planWait, planningHeld := atPlannedAhead(o, limits)
+	capped := atLimit && o.pr == nil && act == capWait
 	s.mu.Lock()
-	if atLimit && o.pr == nil && act == capWait {
+	if capped {
 		s.markCappedLocked(n)
 	} else {
 		delete(s.capped, n)
 	}
+	delete(s.heldPlans, n)
+	s.settleReadyImplementationLocked(o, capped || act.kind == actImplement)
 	s.settleImplementationLocked(o, act)
+	if planningHeld && act == planWait && (s.selected == nil || s.selected[n]) {
+		if s.heldPlans == nil {
+			s.heldPlans = map[int]priority{}
+		}
+		explicit := explicitPriority(o.issue)
+		s.heldPlans[n] = explicit
+		// Capacity or the first sync may have settled since noteLane read it.
+		s.requeuePlanIfReadyLocked(n, explicit, s.config().Limits)
+	}
 	if o.needsBuild != nil {
 		s.awaitingBuild[n] = true
 	} else {
@@ -518,6 +533,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	}
 	if firstImplementation {
 		s.setLaneLocked(n, laneEntry{owned: true})
+		s.removeReadyImplementationLocked(n)
 	}
 	head := o.branchHead
 	if o.pr != nil {

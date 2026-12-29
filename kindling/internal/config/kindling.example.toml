@@ -97,6 +97,7 @@ triages = 2              # ordinary triage attempts between releases after credi
 filed_drafts = 20        # the most drafts one filing may hold; a longer batch is refused
 author_followups = 3     # the most follow-ups one implementer or fixer result may carry
 open_prs = 0              # cap on open pull requests Kindling merges itself, including first implementations from their start. 0 is no cap
+planned_ahead = 0         # hold first plans when this many ready implementations of equal or higher priority await open_prs. 0 disables it
 attempt_timeout = "30m"  # one harness run, and one command run
 reloads = 2 # shell reloads per attempt; 0 disables them
 handover_timeout = "5m" # runtime of the handover turn

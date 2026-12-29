@@ -193,6 +193,9 @@ type Limits struct {
 	// OpenPRs caps the open pull requests that kindling would merge itself and
 	// counts first implementations from their start. Zero means no cap.
 	OpenPRs int `toml:"open_prs"`
+	// PlannedAhead holds first plans when enough ready implementations of at
+	// least their priority await the open pull request cap. Zero disables it.
+	PlannedAhead int `toml:"planned_ahead"`
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -575,6 +578,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if c.Limits.OpenPRs < 0 {
 		return fmt.Errorf("limits.open_prs must not be negative")
+	}
+	if c.Limits.PlannedAhead < 0 {
+		return fmt.Errorf("limits.planned_ahead must not be negative")
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")

@@ -454,6 +454,8 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.setLaneLocked(n, laneEntry{pr: pr, owned: true})
 	}
 	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
+	maps.DeleteFunc(s.readyImplementations, func(n int, _ bool) bool { return !ready[n] || !selected[n] })
+	maps.DeleteFunc(s.heldPlans, func(n int, _ priority) bool { return !ready[n] || !selected[n] })
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
 		return !ready[n] || held(i, openPR[n]) ||
@@ -468,10 +470,11 @@ func (s *Kindling) resync(ctx context.Context) {
 		i := lineages[n].issue
 		pr := openPR[n]
 		_, hasPlace := s.lane[n]
+		_, planHeld := s.heldPlans[n]
 		s.listed[n] = fingerprint(i, blockersOf[n], pr)
 		if sweep || ((withPR[n] || isParent(i)) && !held(i, pr)) || landed[n] || membership.homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
-			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || s.seen[n] != s.listed[n] {
+			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || planHeld || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
 	}
@@ -592,6 +595,9 @@ func (s *Kindling) reconciled(n int) {
 	}
 	delete(s.awaiting, n)
 	s.synced = len(s.awaiting) == 0
+	if s.synced {
+		s.requeuePlansLocked()
+	}
 }
 
 // idleUntilUnblocked reports whether an issue cannot move until a blocker
