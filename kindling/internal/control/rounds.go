@@ -255,6 +255,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		case res.record.Rounds >= progress.Max || (r.decode != nil && refused && repairing):
 			res.record.Outcome, res.record.Detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.record.Rounds)
 			if refused {
+				res.record.Refused = true
 				res.record.Detail = fmt.Sprintf("result validation refused the result after %d rounds: %s", res.record.Rounds, oneLine(report, 300))
 			}
 			return res, nil

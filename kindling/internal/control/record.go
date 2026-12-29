@@ -264,7 +264,7 @@ type Attempt struct {
 	Reversal       *requirementReversal `json:"requirement_reversal,omitempty"`
 	Need           *Need                `json:"need,omitempty"`
 	Nit            bool                 `json:"nit,omitempty"`
-	Refused        bool                 `json:"refused,omitempty"` // failed because kindling refused the result, not because the harness broke
+	Refused        bool                 `json:"refused,omitempty"` // ended on a result refusal rather than a harness or check failure
 	Candidates     int                  `json:"candidates,omitempty"`
 	Instances      []Instance           `json:"instances,omitempty"`
 	Trigger        string               `json:"trigger,omitempty"`
@@ -1377,6 +1377,27 @@ func lastAuthorIn(attempts []Attempt, role string) *Attempt {
 		}
 	}
 	return nil
+}
+
+// Undelivered attempts have no head. Look only as far back as the rewrite or
+// rejection of this head, retaining the evidence across a hold release.
+func (l Ledger) authorEndedAfterFailedCheck(head, role string) bool {
+	for _, a := range slices.Backward(l.Attempts) {
+		class := a.class()
+		if a.Head == head && (a.rewrote() ||
+			class.is(kindReviewAttempt) && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign)) {
+			return false
+		}
+		if !authored(a, role) || class.operatorStopped {
+			continue
+		}
+		switch a.Outcome {
+		case outcomeDone, outcomePushing, outcomePushFailed, outcomeNoChanges, outcomeMet, outcomeMetUnchecked:
+			return false
+		}
+		return (a.FixRounds != nil && *a.FixRounds > 0) || (a.Outcome == outcomeChecksFailed && !a.Refused)
+	}
+	return false
 }
 
 // rewrote reports whether the attempt pushed a mechanical rewrite of From,

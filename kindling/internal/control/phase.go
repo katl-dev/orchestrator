@@ -813,9 +813,9 @@ func step(o observed, limits config.Limits) action {
 		// belongs on the reviewed head, before a resolver can rewrite it.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
 	case o.ci == ciFailure && o.behind && !rejected && !o.rereview && !failedRepair:
-		// The old base may have caused the failure. A rejected head goes
-		// to the author with both the failed jobs and the review first. A
-		// pending recovery review must also precede the rebase.
+		// The old base may have caused the failure. For a rejected head,
+		// ciFix decides whether the author needs a rebase before retrying.
+		// A pending recovery review must precede the rebase.
 		// A rebase that already failed its repair goes to the author.
 		return rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", shortSHA(head)))
 	case o.ci == ciFailure && !o.rereview:
@@ -836,7 +836,12 @@ func step(o observed, limits config.Limits) action {
 			fix.review = o.review
 			return fixReview(o, limits, fix, reason)
 		}
-		return implement(o, limits, fix, reason)
+		if o.ledger.rebasedTo(head) {
+			// A maintainer request can still be active after the rebase
+			// that carried these findings forward.
+			fix.review = o.rejectionOn(head)
+		}
+		return implementOrRebase(o, limits, fix, reason)
 	// A cheap check that the rebase kept the change replaces a full review.
 	case !reviewed && o.carriesRebasedReview(head):
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
@@ -967,7 +972,7 @@ func plan(o observed, limits config.Limits) action {
 	return action{kind: actPlan, reason: "no plan for the issue"}
 }
 
-// fixReview sends the findings to the author on the reviewed head. Triage takes
+// fixReview sends the findings to the author. Triage takes
 // over for an ordinary change when the round limit is reached or the latest
 // rejection asks for a design. The designer can settle an open decision within
 // the same round limit and goes directly to Action needed on exhaustion.
@@ -984,7 +989,30 @@ func fixReview(o observed, limits config.Limits, fix *fixInput, reason string) a
 		}
 		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	}
-	return implement(o, limits, fix, reason)
+	return implementOrRebase(o, limits, fix, reason)
+}
+
+// Check the author's allowance before substituting a rebase for a retry.
+func implementOrRebase(o observed, limits config.Limits, fix *fixInput, reason string) action {
+	act := implement(o, limits, fix, reason)
+	if act.kind == actImplement && o.shouldRebaseAfterCheckFailure(fix.head) {
+		return rebase(o, limits, fmt.Sprintf("the last author attempt ended on failing checks and %s is behind the default branch", shortSHA(fix.head)))
+	}
+	return act
+}
+
+func (o observed) shouldRebaseAfterCheckFailure(head string) bool {
+	if !o.behind || o.spike() || o.rejectionOn(head) == nil {
+		return false
+	}
+	if job := o.suspended; job != nil && job.Kind == actImplement.String() && job.Expected == head {
+		return false
+	}
+	_, grants := o.ledger.ceilingFault()
+	if started, _, _ := recoveryResult(grants); started {
+		return false
+	}
+	return o.ledger.authorEndedAfterFailedCheck(head, o.authorRole())
 }
 
 // rebase first leaves a conflict to the resolver, which costs no author
@@ -1103,7 +1131,7 @@ func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, gro
 	if !group {
 		fix.repair = o.ledger.failedRebaseRepair(head)
 	}
-	return implement(o, limits, fix, reason)
+	return implementOrRebase(o, limits, fix, reason)
 }
 
 func (o observed) rejectionOn(head string) *Review {
