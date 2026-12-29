@@ -436,6 +436,32 @@ func TestRunServesBudgetMeasuresWithoutWebhook(t *testing.T) {
 	if _, err := api.Ping(auth, &apiv1.PingRequest{}); err != nil {
 		t.Fatalf("Ping with webhooks disabled: %v", err)
 	}
+	// Both reads must use the running sources even when webhooks are disabled.
+	for {
+		pacing, paceErr := api.GetBudgetPacing(auth, &apiv1.GetBudgetPacingRequest{})
+		figures, figuresErr := api.GetBudgetFigures(auth, &apiv1.GetBudgetFiguresRequest{})
+		if paceErr == nil && figuresErr == nil {
+			if pools := pacing.GetPools(); len(pools) != 1 || pools[0].GetName() != "fixture-pool" {
+				t.Errorf("pacing pools = %v, want fixture-pool", pools)
+			}
+			if !slices.ContainsFunc(figures.GetSamples(), func(s *apiv1.BudgetSample) bool {
+				return s.GetName() == "attempts" && s.GetValue() == 1 && s.GetLabels()["window"] == "7d" &&
+					s.GetLabels()["profile"] == "fixture/model/high" && s.GetLabels()["role"] == "planner"
+			}) {
+				t.Error("budget figures lack the fixture attempt")
+			}
+			break
+		}
+		if (paceErr != nil && status.Code(paceErr) != codes.Unavailable) ||
+			(figuresErr != nil && status.Code(figuresErr) != codes.Unavailable) {
+			t.Fatalf("budget reads failed: pacing %v, figures %v", paceErr, figuresErr)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("budget never became ready: pacing %v, figures %v", paceErr, figuresErr)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	// The running leases must ask for plan usage even without GitHub.
 	runnerAuth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer runner-token")
 	reply, err := api.Sync(runnerAuth, &apiv1.SyncRequest{Labels: []string{"fixture"}})

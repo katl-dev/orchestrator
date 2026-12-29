@@ -6,14 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/release"
@@ -92,6 +97,9 @@ type fixture struct {
 	conn      *grpc.ClientConn
 	github    *fakeGitHub
 	decisions *decisions.Decisions
+	pacing    *budget.Budget
+	exporter  *measures.Exporter
+	anchor    time.Time
 	now       time.Time
 }
 
@@ -118,9 +126,21 @@ func setup(t *testing.T, opts ...grpc.DialOption) *fixture {
 		t.Fatal(err)
 	}
 
+	f.anchor = f.now.UTC().Truncate(time.Hour).Add(-time.Hour)
+	f.pacing, err = budget.New(store, &agent.Config{Pools: map[string]agent.Pool{
+		"fixture-pool": {Harness: "fixture", Limits: []agent.Limit{
+			{Window: "weekly", Length: 7 * 24 * time.Hour, Anchor: f.anchor, Target: 90, Paced: true, Dollars: 100},
+			{Window: "session", Scope: "Model", Models: []string{"model"}, Length: 5 * time.Hour, Anchor: f.anchor, Target: 90},
+			{Window: "other", Length: 24 * time.Hour, Anchor: f.anchor, Target: 90, Paced: true},
+		}},
+	}}, nil, budget.Config{Now: func() time.Time { return f.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exporter = measures.NewExporter()
 	server, err := apiserver.NewServer(token, map[string]string{"laptop": runner}, func() (*controlplane.Store, error) {
 		return store, nil
-	}, nil)
+	}, nil, apiserver.WithBudget(func() *budget.Budget { return f.pacing }), apiserver.WithMeasures(f.exporter))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +401,7 @@ func TestApproveRecordsEscalationChoice(t *testing.T) {
 // A CLI request must use the maintainer credential, including for reads.
 func TestMaintainerVerbsRequireMaintainerToken(t *testing.T) {
 	f := setup(t)
-	for _, args := range [][]string{{"decide"}, {"approve"}, {"logs", "attempt-id"}, {"status"}} {
+	for _, args := range [][]string{{"decide"}, {"approve"}, {"logs", "attempt-id"}, {"status"}, {"budget"}} {
 		t.Run(args[0], func(t *testing.T) {
 			assertText(t, f.run(runner, 1, args...), "PermissionDenied")
 			assertText(t, f.run("", 1, args...), "Unauthenticated")
@@ -501,6 +521,123 @@ func TestStatusReportsPageFailureWithoutPartialOutput(t *testing.T) {
 func TestStatusRejectsArguments(t *testing.T) {
 	f := setup(t)
 	assertText(t, f.run(token, 2, "status", "extra"), "Usage: seter status")
+}
+
+// The CLI must distinguish an anchor reset from a reading and an unknown
+// share from a real zero. Its dollars must come from the metrics computation.
+func TestBudgetShowsPacingAndWindowedSpend(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	reset := f.anchor.Add(4 * time.Hour)
+	if err := f.pacing.RecordReading(ctx, "fixture-pool", f.now, agent.PlanUsage{Limits: []agent.LimitRow{
+		{Window: agent.WindowSession, Scope: "Model", Used: 0, ResetsAt: reset},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		WorkItem: "one", Role: "planner", Profile: "fixture/model/high",
+		Rates: map[string]agent.Price{"model": {Input: 2.50}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, apply, err := f.store.EndAttempt(ctx, attempt.ID, controlplane.AttemptResult{
+		Outcome: measures.OutcomeDone, Usage: map[string]agent.Tokens{"model": {Input: 500_000}},
+		UsageSequence: 1, UsageFinal: true,
+	}); err != nil || !apply {
+		t.Fatalf("end attempt = %t, %v, want applied result", apply, err)
+	}
+	if settled, err := f.store.SettleApplied(ctx, attempt.ID); err != nil || !settled {
+		t.Fatalf("settle attempt = %t, %v, want settlement", settled, err)
+	}
+	f.now = f.anchor.Add(3 * time.Hour)
+	if _, err := f.pacing.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	loop, err := controlplane.NewMeasuresLoop(f.store, f.exporter, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		loop.Run(readCtx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	for {
+		if _, ready := f.exporter.Windowed(); ready {
+			break
+		}
+		select {
+		case <-readCtx.Done():
+			t.Fatal("measures loop did not publish figures")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	output := f.run(token, 0, "budget")
+	assertText(t, output,
+		"Fleet level 0 (normal pacing)\nPool fixture-pool\n",
+		"weekly: on pace, 1.25% used, -0.36 pp lead, resets "+f.anchor.Add(7*24*time.Hour).Format(time.RFC3339)+" (configured anchor)\n",
+		"session (Model): on pace, 0.00% used, resets "+reset.Format(time.RFC3339)+", uncalibrated\n",
+		"other: on pace, resets "+f.anchor.Add(24*time.Hour).Format(time.RFC3339)+" (configured anchor), uncalibrated\n",
+		"inexact_attempts figure=\"spend_dollars\" none\n",
+	)
+	recorder := httptest.NewRecorder()
+	f.exporter.Handler().ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("metrics scrape = %d: %s", recorder.Code, recorder.Body)
+	}
+	for _, window := range []string{"7d", "28d"} {
+		series := fmt.Sprintf("katl_orchestrator_spend_dollars{class=\"useful\",role=\"planner\",window=%q} ", window)
+		_, rest, found := strings.Cut(recorder.Body.String(), series)
+		value, _, _ := strings.Cut(rest, "\n")
+		dollars, err := strconv.ParseFloat(value, 64)
+		if !found || err != nil || dollars != 1.25 {
+			t.Fatalf("scraped spend for %s = %q, want 1.25", window, value)
+		}
+		_, section, _ := strings.Cut(output, "Figures ("+window+")\n")
+		section, _, _ = strings.Cut(section, "\nFigures (")
+		assertText(t, section, fmt.Sprintf("  spend_dollars class=\"useful\" role=\"planner\" %.2f\n", dollars))
+	}
+}
+
+// Checking only one readiness flag or printing after the first call can
+// produce a partial report during startup.
+func TestBudgetRequiresBothSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		missing, diagnostic string
+	}{
+		{"pacing", "budget pacing is not ready"},
+		{"figures", "budget figures are not ready"},
+	} {
+		t.Run(tc.missing, func(t *testing.T) {
+			f := setup(t)
+			if tc.missing == "pacing" {
+				if err := f.exporter.Update(measures.Records{}, f.now); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := f.pacing.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			code := cli.New(f.conn, token, &out, &stderr).Run(t.Context(), []string{"budget"})
+			if code != 1 || out.Len() != 0 {
+				t.Fatalf("budget exited %d with stdout %q, want 1 and empty stdout", code, out.String())
+			}
+			assertText(t, stderr.String(), "Unavailable: "+tc.diagnostic)
+		})
+	}
+}
+
+func TestBudgetRejectsArguments(t *testing.T) {
+	f := setup(t)
+	assertText(t, f.run(token, 2, "budget", "extra"), "Usage: seter budget")
 }
 
 // A regressing cursor repeats events, and a terminal-state check can miss a

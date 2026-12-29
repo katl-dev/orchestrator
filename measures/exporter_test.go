@@ -2,17 +2,87 @@ package measures_test
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/measures"
 )
+
+// Dropped gauges or swapped labels must break parity with the metrics listener.
+func TestWindowed(t *testing.T) {
+	exporter := measures.NewExporter()
+	if _, ready := exporter.Windowed(); ready {
+		t.Fatal("figures are ready before Update")
+	}
+	bad := measures.Records{Attempts: []measures.Attempt{{ID: "invalid"}}}
+	if err := exporter.Update(bad, now); err == nil {
+		t.Fatal("invalid input was accepted")
+	}
+	if _, ready := exporter.Windowed(); ready {
+		t.Fatal("failed first Update made figures ready")
+	}
+
+	records := exampleRecords()
+	records.MergeHeads = []measures.MergeHead{{
+		Number: 510, Ready: now.Add(-2 * time.Hour), Merged: now.Add(-time.Hour), Enqueues: 1,
+		Removals: []measures.QueueRemoval{{At: now.Add(-2 * time.Hour), Reason: "failed_checks", Verdict: "flake"}},
+	}}
+	if err := exporter.Update(records, now); err != nil {
+		t.Fatal(err)
+	}
+	view, ready := exporter.Windowed()
+	if !ready || len(view) == 0 {
+		t.Fatal("successful Update did not publish figures")
+	}
+	scraped := scrape(t, exporter)
+	scraped = slices.DeleteFunc(scraped, func(s sample) bool { return s.labels["window"] == "" })
+	assertMatchesScrape := func(view []measures.Sample) {
+		t.Helper()
+		if len(view) != len(scraped) {
+			t.Fatalf("got %d windowed samples, want %d from metrics", len(view), len(scraped))
+		}
+		for _, s := range scraped {
+			name := strings.TrimPrefix(s.name, "katl_orchestrator_")
+			value, err := strconv.ParseFloat(s.value, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(view, func(row measures.Sample) bool {
+				return row.Name == name && maps.Equal(row.Labels, s.labels) && row.Value == value
+			}) {
+				t.Errorf("windowed samples are missing %s %v = %g", name, s.labels, value)
+			}
+		}
+	}
+	assertMatchesScrape(view)
+	if err := exporter.Update(bad, now); err == nil {
+		t.Fatal("invalid replacement was accepted")
+	}
+	unchanged, ready := exporter.Windowed()
+	if !ready {
+		t.Fatal("failed Update discarded the successful computation")
+	}
+	if !reflect.DeepEqual(view, unchanged) {
+		t.Fatal("failed Update changed the samples or their order")
+	}
+	unchanged[0].Labels["window"] = "modified"
+	unmodified, _ := exporter.Windowed()
+	assertMatchesScrape(unmodified)
+
+	if err := exporter.Update(measures.Records{}, now); err != nil {
+		t.Fatal(err)
+	}
+	assertMatchesScrape(view)
+}
 
 // Rejects counting enqueues from unmerged heads and putting removals in the
 // window of the merge instead of the window in which they were observed.

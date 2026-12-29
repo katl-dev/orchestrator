@@ -33,6 +33,7 @@ type Config struct {
 }
 
 type snapshot struct {
+	ready         bool
 	pools         map[string]poolPace
 	blocked       map[string]bool // WorkItem IDs
 	level         Level
@@ -234,6 +235,7 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	snap := snapshot{
+		ready:         true,
 		pools:         make(map[string]poolPace, len(b.agents.Pools)),
 		blocked:       make(map[string]bool),
 		newestReading: make(map[string]time.Time, len(readings)),

@@ -36,6 +36,8 @@ const (
 	API_ListEvents_FullMethodName       = "/orchestrator.v1.API/ListEvents"
 	API_ListWorkItems_FullMethodName    = "/orchestrator.v1.API/ListWorkItems"
 	API_GetReleaseInWork_FullMethodName = "/orchestrator.v1.API/GetReleaseInWork"
+	API_GetBudgetPacing_FullMethodName  = "/orchestrator.v1.API/GetBudgetPacing"
+	API_GetBudgetFigures_FullMethodName = "/orchestrator.v1.API/GetBudgetFigures"
 )
 
 // APIClient is the client API for API service.
@@ -66,6 +68,8 @@ type APIClient interface {
 	ListEvents(ctx context.Context, in *ListEventsRequest, opts ...grpc.CallOption) (*ListEventsResponse, error)
 	ListWorkItems(ctx context.Context, in *ListWorkItemsRequest, opts ...grpc.CallOption) (*ListWorkItemsResponse, error)
 	GetReleaseInWork(ctx context.Context, in *GetReleaseInWorkRequest, opts ...grpc.CallOption) (*GetReleaseInWorkResponse, error)
+	GetBudgetPacing(ctx context.Context, in *GetBudgetPacingRequest, opts ...grpc.CallOption) (*GetBudgetPacingResponse, error)
+	GetBudgetFigures(ctx context.Context, in *GetBudgetFiguresRequest, opts ...grpc.CallOption) (*GetBudgetFiguresResponse, error)
 }
 
 type aPIClient struct {
@@ -246,6 +250,26 @@ func (c *aPIClient) GetReleaseInWork(ctx context.Context, in *GetReleaseInWorkRe
 	return out, nil
 }
 
+func (c *aPIClient) GetBudgetPacing(ctx context.Context, in *GetBudgetPacingRequest, opts ...grpc.CallOption) (*GetBudgetPacingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetBudgetPacingResponse)
+	err := c.cc.Invoke(ctx, API_GetBudgetPacing_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *aPIClient) GetBudgetFigures(ctx context.Context, in *GetBudgetFiguresRequest, opts ...grpc.CallOption) (*GetBudgetFiguresResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetBudgetFiguresResponse)
+	err := c.cc.Invoke(ctx, API_GetBudgetFigures_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // APIServer is the server API for API service.
 // All implementations must embed UnimplementedAPIServer
 // for forward compatibility.
@@ -274,6 +298,8 @@ type APIServer interface {
 	ListEvents(context.Context, *ListEventsRequest) (*ListEventsResponse, error)
 	ListWorkItems(context.Context, *ListWorkItemsRequest) (*ListWorkItemsResponse, error)
 	GetReleaseInWork(context.Context, *GetReleaseInWorkRequest) (*GetReleaseInWorkResponse, error)
+	GetBudgetPacing(context.Context, *GetBudgetPacingRequest) (*GetBudgetPacingResponse, error)
+	GetBudgetFigures(context.Context, *GetBudgetFiguresRequest) (*GetBudgetFiguresResponse, error)
 	mustEmbedUnimplementedAPIServer()
 }
 
@@ -334,6 +360,12 @@ func (UnimplementedAPIServer) ListWorkItems(context.Context, *ListWorkItemsReque
 }
 func (UnimplementedAPIServer) GetReleaseInWork(context.Context, *GetReleaseInWorkRequest) (*GetReleaseInWorkResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetReleaseInWork not implemented")
+}
+func (UnimplementedAPIServer) GetBudgetPacing(context.Context, *GetBudgetPacingRequest) (*GetBudgetPacingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetBudgetPacing not implemented")
+}
+func (UnimplementedAPIServer) GetBudgetFigures(context.Context, *GetBudgetFiguresRequest) (*GetBudgetFiguresResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetBudgetFigures not implemented")
 }
 func (UnimplementedAPIServer) mustEmbedUnimplementedAPIServer() {}
 func (UnimplementedAPIServer) testEmbeddedByValue()             {}
@@ -662,6 +694,42 @@ func _API_GetReleaseInWork_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _API_GetBudgetPacing_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetBudgetPacingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).GetBudgetPacing(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_GetBudgetPacing_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).GetBudgetPacing(ctx, req.(*GetBudgetPacingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _API_GetBudgetFigures_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetBudgetFiguresRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).GetBudgetFigures(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_GetBudgetFigures_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).GetBudgetFigures(ctx, req.(*GetBudgetFiguresRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // API_ServiceDesc is the grpc.ServiceDesc for API service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -736,6 +804,14 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetReleaseInWork",
 			Handler:    _API_GetReleaseInWork_Handler,
+		},
+		{
+			MethodName: "GetBudgetPacing",
+			Handler:    _API_GetBudgetPacing_Handler,
+		},
+		{
+			MethodName: "GetBudgetFigures",
+			Handler:    _API_GetBudgetFigures_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

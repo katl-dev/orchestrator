@@ -295,7 +295,11 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	// The brief builders read the admitter once they exist (#32).
 	var admitter atomic.Pointer[admission.Admitter]
 	var trackerReader atomic.Pointer[tracker.Reader]
-	options := []apiserver.Option{apiserver.WithTracker(trackerReader.Load)}
+	var currentBudget atomic.Pointer[budget.Budget]
+	exporter := measures.NewExporter()
+	options := []apiserver.Option{
+		apiserver.WithTracker(trackerReader.Load), apiserver.WithBudget(currentBudget.Load), apiserver.WithMeasures(exporter),
+	}
 	if cfg.pushTokens != nil {
 		options = append(options, apiserver.WithPushTokens(cfg.pushTokens.Token))
 	}
@@ -353,7 +357,6 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", ready.serveHTTP)
-	exporter := measures.NewExporter()
 	mux.Handle("/", exporter.Handler())
 	metrics := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	apiDone := make(chan error, 1)
@@ -401,6 +404,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			return
 		}
 		leases.Store(active)
+		currentBudget.Store(pacing)
 		resyncs.Go(func() { pacing.Run(checkCtx) })
 		go func() {
 			controller.Run(checkCtx)

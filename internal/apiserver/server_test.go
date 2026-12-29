@@ -97,6 +97,8 @@ func TestPing(t *testing.T) {
 		{apiv1.API_ListEvents_FullMethodName, &apiv1.ListEventsRequest{}},
 		{apiv1.API_ListWorkItems_FullMethodName, &apiv1.ListWorkItemsRequest{}},
 		{apiv1.API_GetReleaseInWork_FullMethodName, &apiv1.GetReleaseInWorkRequest{}},
+		{apiv1.API_GetBudgetPacing_FullMethodName, &apiv1.GetBudgetPacingRequest{}},
+		{apiv1.API_GetBudgetFigures_FullMethodName, &apiv1.GetBudgetFiguresRequest{}},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
