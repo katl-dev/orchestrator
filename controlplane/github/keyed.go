@@ -68,6 +68,12 @@ type KeyedCreate struct {
 	Permitted    bool          `json:"permitted,omitempty"`
 }
 
+// LookupSince allows for clock skew between the intent and GitHub when
+// looking for objects after a lost response.
+func (k KeyedCreate) LookupSince() time.Time {
+	return k.IntentAt.Add(-5 * time.Minute).UTC()
+}
+
 // Release permits one final observation and, if empty, one more create.
 // The caller persists the release together with clearing the hold.
 func (k *KeyedCreate) Release() {
@@ -96,6 +102,7 @@ type Scope struct {
 	Create        func(context.Context) (int64, error)
 	Delete        func(context.Context, int64) error
 	Repeat        bool
+	KeepObserving bool // Continue at the capped interval when the window ends without a repeat.
 	SharedRefusal bool // A duplicate refusal can refer to another key in this scope.
 	Checkpointed  func(ctx context.Context, kind, key string) (id int64, intentAt time.Time, ok bool, err error)
 	Retired       func(ctx context.Context, kind, key string, id int64, delay time.Duration) error
@@ -190,6 +197,10 @@ func (k *KeyedCreate) Step(ctx context.Context, now time.Time, kind, key string,
 	}
 	if scope.Repeat || k.Permitted {
 		return k.create(ctx, now, scope, true)
+	}
+	if scope.KeepObserving {
+		k.schedule(now, maxLookup)
+		return k.save(ctx, now, scope)
 	}
 	k.EmptyLookups++
 	k.Unknown = false

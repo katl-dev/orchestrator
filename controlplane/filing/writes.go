@@ -113,7 +113,7 @@ func (rec *draftRecord) checkpointStanding() {
 }
 
 func (f *Filer) originIssues(ctx context.Context, key string, rec *draftRecord) ([]github.Keyed, error) {
-	found, err := f.gh.AppIssuesSince(ctx, rec.Create.IssueLookupSince())
+	found, err := f.gh.AppIssuesSince(ctx, rec.Create.LookupSince())
 	if err != nil {
 		return nil, fmt.Errorf("look up filed issue %s: %w", key, err)
 	}

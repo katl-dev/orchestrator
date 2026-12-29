@@ -541,6 +541,19 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 }
 
 func webhookCallbacks(ready *readiness, measureLoop *atomic.Pointer[controlplane.MeasuresLoop], log *slog.Logger) github.WebhookCallbacks {
+	requeue := func(run func(context.Context, *controlplane.Store) error, warning string) func(context.Context) {
+		return func(ctx context.Context) {
+			store, err := ready.current()
+			if err != nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := run(ctx, store); err != nil {
+				log.Warn(warning, "error", err)
+			}
+		}
+	}
 	return github.WebhookCallbacks{
 		PRChanged: func() {
 			if loop := measureLoop.Load(); loop != nil {
@@ -567,17 +580,8 @@ func webhookCallbacks(ready *readiness, measureLoop *atomic.Pointer[controlplane
 				store.Requeue(controlplane.IssueKey(issue))
 			}
 		},
-		MergeGroup: func(ctx context.Context) {
-			store, err := ready.current()
-			if err != nil {
-				return
-			}
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			if err := merge.RequeueEntries(ctx, store); err != nil {
-				log.Warn("requeue merge queue entries", "error", err)
-			}
-		},
+		MergeGroup:  requeue(merge.RequeueEntries, "requeue merge queue entries"),
+		WorkflowRun: requeue(release.RequeueRuns, "requeue release with unfinished workflow runs"),
 	}
 }
 

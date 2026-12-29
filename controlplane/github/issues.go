@@ -226,12 +226,6 @@ func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, erro
 	return result, nil
 }
 
-// IssueLookupSince allows for clock skew between the intent and GitHub when
-// looking up an issue after a lost response.
-func (k KeyedCreate) IssueLookupSince() time.Time {
-	return k.IntentAt.Add(-5 * time.Minute).UTC()
-}
-
 // CloseIssue sets the issue's state to closed as completed. The caller reads
 // the current state before writing and reads it again if the response is lost.
 //

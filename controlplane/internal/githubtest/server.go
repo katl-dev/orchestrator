@@ -73,6 +73,14 @@ type Server struct {
 	IssueOutcomes      []string
 	IssueEvents        map[int][]github.IssueEvent
 	LosePatchResponse  int
+	Dispatches         []PostedDispatch
+	DispatchOutcomes   []string
+	WorkflowRuns       []github.WorkflowRun
+	WorkflowJobs       map[int64][]github.WorkflowJob
+	RunLookups         []string
+	RunReads           []int64
+	JobReads           []int64
+	FailNextJobs       bool
 	HideComment        bool
 	FailNextComment    bool
 	HideIssueLookup    bool
@@ -97,8 +105,9 @@ func New(t *testing.T) (*Server, *github.Client) {
 		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
 		Comments: make(map[int][]TestComment), Labels: make(map[int]string), LabelActors: make(map[int]int),
 		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
-		ListStatus:  make(map[string]int),
-		IssueEvents: make(map[int][]github.IssueEvent),
+		ListStatus:   make(map[string]int),
+		IssueEvents:  make(map[int][]github.IssueEvent),
+		WorkflowJobs: make(map[int64][]github.WorkflowJob),
 	}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
@@ -152,6 +161,8 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		if prefix, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/git/matching-refs/"); ok && r.Method == http.MethodGet {
 			g.matchingRefs(w, prefix)
+		} else if action, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/actions/"); ok {
+			g.actions(w, r, action)
 		} else {
 			g.issueRoute(w, r)
 		}
