@@ -20,6 +20,21 @@ func (c *Client) OpenMilestones(ctx context.Context) ([]Milestone, error) {
 	return c.milestones(ctx, "open")
 }
 
+// OpenMilestone looks up an open milestone by its exact title. A zero number
+// means the list contained no match.
+func (c *Client) OpenMilestone(ctx context.Context, title string) (Milestone, error) {
+	open, err := c.OpenMilestones(ctx)
+	if err != nil {
+		return Milestone{}, err
+	}
+	for _, milestone := range open {
+		if milestone.Title == title {
+			return milestone, nil
+		}
+	}
+	return Milestone{}, nil
+}
+
 // AllMilestones lists the target repository's open and closed milestones.
 func (c *Client) AllMilestones(ctx context.Context) ([]Milestone, error) {
 	return c.milestones(ctx, "all")

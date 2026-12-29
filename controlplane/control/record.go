@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -124,13 +125,22 @@ func AllowsWork(ctx context.Context, store *controlplane.Store, source issueSour
 // Held reports whether GitHub attributes the action-needed label to the App or
 // a trusted account.
 func Held(ctx context.Context, issue github.Issue, trusted func(context.Context, int64) (bool, error)) (bool, error) {
-	for label, attribution := range issue.Labels {
-		if issues.SameLabel(label, issues.ActionNeededLabel) {
-			ok, err := trusted(ctx, attribution.Actor.ID)
-			if err != nil || ok {
-				return ok, err
-			}
+	for attribution := range HoldAttributions(issue) {
+		ok, err := trusted(ctx, attribution.Actor.ID)
+		if err != nil || ok {
+			return ok, err
 		}
 	}
 	return false, nil
+}
+
+// HoldAttributions yields the attribution of each label that names action-needed.
+func HoldAttributions(issue github.Issue) iter.Seq[github.Attribution] {
+	return func(yield func(github.Attribution) bool) {
+		for label, attribution := range issue.Labels {
+			if issues.SameLabel(label, issues.ActionNeededLabel) && !yield(attribution) {
+				return
+			}
+		}
+	}
 }

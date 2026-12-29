@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/merge"
 	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/controlplane/scope"
+	"github.com/katl-dev/orchestrator/controlplane/steering"
 	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
@@ -295,10 +296,12 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	// The brief builders read the admitter once they exist (#32).
 	var admitter atomic.Pointer[admission.Admitter]
 	var trackerReader atomic.Pointer[tracker.Reader]
+	var issueSteering atomic.Pointer[steering.Steering]
 	var currentBudget atomic.Pointer[budget.Budget]
 	exporter := measures.NewExporter()
 	options := []apiserver.Option{
 		apiserver.WithTracker(trackerReader.Load), apiserver.WithBudget(currentBudget.Load), apiserver.WithMeasures(exporter),
+		apiserver.WithSteering(issueSteering.Load),
 	}
 	if cfg.pushTokens != nil {
 		options = append(options, apiserver.WithPushTokens(cfg.pushTokens.Token))
@@ -412,6 +415,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 		}()
 		if cache != nil {
 			issueAdmitter := admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts)
+			issueSteering.Store(steering.New(cfg.githubClient, cache, issueAdmitter))
 			admitter.Store(issueAdmitter)
 			reader := tracker.New(cfg.githubClient, cache, issueAdmitter, store, workitem.NewTrackerRecords(store))
 			trackerReader.Store(reader)

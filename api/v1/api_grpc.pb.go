@@ -38,6 +38,8 @@ const (
 	API_GetReleaseInWork_FullMethodName = "/orchestrator.v1.API/GetReleaseInWork"
 	API_GetBudgetPacing_FullMethodName  = "/orchestrator.v1.API/GetBudgetPacing"
 	API_GetBudgetFigures_FullMethodName = "/orchestrator.v1.API/GetBudgetFigures"
+	API_SetScope_FullMethodName         = "/orchestrator.v1.API/SetScope"
+	API_Pause_FullMethodName            = "/orchestrator.v1.API/Pause"
 )
 
 // APIClient is the client API for API service.
@@ -70,6 +72,8 @@ type APIClient interface {
 	GetReleaseInWork(ctx context.Context, in *GetReleaseInWorkRequest, opts ...grpc.CallOption) (*GetReleaseInWorkResponse, error)
 	GetBudgetPacing(ctx context.Context, in *GetBudgetPacingRequest, opts ...grpc.CallOption) (*GetBudgetPacingResponse, error)
 	GetBudgetFigures(ctx context.Context, in *GetBudgetFiguresRequest, opts ...grpc.CallOption) (*GetBudgetFiguresResponse, error)
+	SetScope(ctx context.Context, in *SetScopeRequest, opts ...grpc.CallOption) (*SetScopeResponse, error)
+	Pause(ctx context.Context, in *PauseRequest, opts ...grpc.CallOption) (*PauseResponse, error)
 }
 
 type aPIClient struct {
@@ -270,6 +274,26 @@ func (c *aPIClient) GetBudgetFigures(ctx context.Context, in *GetBudgetFiguresRe
 	return out, nil
 }
 
+func (c *aPIClient) SetScope(ctx context.Context, in *SetScopeRequest, opts ...grpc.CallOption) (*SetScopeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetScopeResponse)
+	err := c.cc.Invoke(ctx, API_SetScope_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *aPIClient) Pause(ctx context.Context, in *PauseRequest, opts ...grpc.CallOption) (*PauseResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PauseResponse)
+	err := c.cc.Invoke(ctx, API_Pause_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // APIServer is the server API for API service.
 // All implementations must embed UnimplementedAPIServer
 // for forward compatibility.
@@ -300,6 +324,8 @@ type APIServer interface {
 	GetReleaseInWork(context.Context, *GetReleaseInWorkRequest) (*GetReleaseInWorkResponse, error)
 	GetBudgetPacing(context.Context, *GetBudgetPacingRequest) (*GetBudgetPacingResponse, error)
 	GetBudgetFigures(context.Context, *GetBudgetFiguresRequest) (*GetBudgetFiguresResponse, error)
+	SetScope(context.Context, *SetScopeRequest) (*SetScopeResponse, error)
+	Pause(context.Context, *PauseRequest) (*PauseResponse, error)
 	mustEmbedUnimplementedAPIServer()
 }
 
@@ -366,6 +392,12 @@ func (UnimplementedAPIServer) GetBudgetPacing(context.Context, *GetBudgetPacingR
 }
 func (UnimplementedAPIServer) GetBudgetFigures(context.Context, *GetBudgetFiguresRequest) (*GetBudgetFiguresResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBudgetFigures not implemented")
+}
+func (UnimplementedAPIServer) SetScope(context.Context, *SetScopeRequest) (*SetScopeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetScope not implemented")
+}
+func (UnimplementedAPIServer) Pause(context.Context, *PauseRequest) (*PauseResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Pause not implemented")
 }
 func (UnimplementedAPIServer) mustEmbedUnimplementedAPIServer() {}
 func (UnimplementedAPIServer) testEmbeddedByValue()             {}
@@ -730,6 +762,42 @@ func _API_GetBudgetFigures_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _API_SetScope_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetScopeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).SetScope(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_SetScope_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).SetScope(ctx, req.(*SetScopeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _API_Pause_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PauseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).Pause(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_Pause_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).Pause(ctx, req.(*PauseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // API_ServiceDesc is the grpc.ServiceDesc for API service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -812,6 +880,14 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBudgetFigures",
 			Handler:    _API_GetBudgetFigures_Handler,
+		},
+		{
+			MethodName: "SetScope",
+			Handler:    _API_SetScope_Handler,
+		},
+		{
+			MethodName: "Pause",
+			Handler:    _API_Pause_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

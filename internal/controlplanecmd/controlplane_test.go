@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -220,7 +222,8 @@ func nextStartLog(t *testing.T, ctx context.Context, decoder *json.Decoder) star
 func listenerAddresses(t *testing.T, ctx context.Context, decoder *json.Decoder, wantWebhook bool) startLog {
 	t.Helper()
 	startup := nextStartLog(t, ctx, decoder)
-	if startup.Message == "GitHub App credentials are unset" {
+	switch startup.Message {
+	case "GitHub App credentials are unset", "skip GitHub repository settings check without a runner App":
 		startup = nextStartLog(t, ctx, decoder)
 	}
 	if startup.Message != "control plane listening" || startup.APIAddr == "" || startup.MetricsAddr == "" {
@@ -261,7 +264,7 @@ func TestRunStoreReadiness(t *testing.T) {
 	// A caller starting the control plane in-process supplies its own
 	// configuration. Reading the process token would reject its API calls.
 	t.Setenv("SETER_MAINTAINER_TOKEN", "process-token")
-	for _, name := range []string{"missing", "garbage", "valid"} {
+	for _, name := range []string{"missing", "garbage", "valid", "github configured"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -289,9 +292,19 @@ func TestRunStoreReadiness(t *testing.T) {
 					t.Fatal(err)
 				}
 				reason = controlplane.ErrStoreUnreadable.Error()
-			case "valid":
+			case "valid", "github configured":
 				var err error
 				initialized, err = InitStore(ctx, path, "o/r", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "github configured" {
+				failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				t.Cleanup(failing.Close)
+				cfg.githubClient, err = github.NewClient(failing.URL, cfg.Repository, "42", appPrivateKey(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -364,6 +377,13 @@ func TestRunStoreReadiness(t *testing.T) {
 				t.Fatalf("Ping with lookup token on ready store: %v", err)
 			}
 			if name == "valid" {
+				// A ready store without App credentials cannot perform either write.
+				if _, err := api.SetScope(auth, &apiv1.SetScopeRequest{Number: 7, MilestoneTitle: "Next release"}); status.Code(err) != codes.Unavailable {
+					t.Errorf("SetScope without GitHub = %v, want Unavailable", err)
+				}
+				if _, err := api.Pause(auth, &apiv1.PauseRequest{Target: apiv1.PauseTarget_PAUSE_TARGET_NEW_WORK}); status.Code(err) != codes.Unavailable {
+					t.Errorf("Pause without GitHub = %v, want Unavailable", err)
+				}
 				// The ready plaintext server just answered on loopback.
 				// Production Dial must still require TLS for that address.
 				conn, err := apitransport.Dial(startup.APIAddr)
@@ -375,6 +395,14 @@ func TestRunStoreReadiness(t *testing.T) {
 				defer cancelPing()
 				if _, err := apiv1.NewAPIClient(conn).Ping(pingCtx, &apiv1.PingRequest{}); err == nil {
 					t.Fatal("Dial reached the plaintext API over TCP")
+				}
+			}
+			if name == "github configured" {
+				// A configured dependency must reach the checkpoint check even
+				// when the GitHub server cannot answer any requests.
+				_, err := api.Pause(auth, &apiv1.PauseRequest{Target: apiv1.PauseTarget_PAUSE_TARGET_NEW_WORK})
+				if status.Code(err) != codes.FailedPrecondition || !strings.Contains(status.Convert(err).Message(), "no control issue") {
+					t.Errorf("Pause with GitHub = %v, want FailedPrecondition naming the missing control issue", err)
 				}
 			}
 			processAuth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer process-token")

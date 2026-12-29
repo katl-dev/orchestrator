@@ -53,7 +53,11 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 				break
 			}
 			fallthrough
-		case "decide", "approve", "logs", "budget":
+		case "decide", "approve", "logs", "budget", "scope", "pause":
+			if usage := cli.SteeringUsage(args); usage != "" {
+				_, _ = fmt.Fprintln(stderr, "usage:", usage)
+				return 2
+			}
 			address, token, err := apiCredentials(os.LookupEnv)
 			if err != nil {
 				_, _ = fmt.Fprintln(stderr, "seter:", err)
@@ -78,7 +82,7 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 		}
 	}
 	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
-	_, _ = fmt.Fprintln(stderr, "usage: seter status, seter budget, seter decide, seter approve, seter logs <attempt>, or "+issueUsage+", or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]"+localUsage)
+	_, _ = fmt.Fprintln(stderr, "usage: seter status, seter budget, seter decide, seter approve, seter logs <attempt>, seter scope <issue> <milestone>, seter pause [release], or "+issueUsage+", or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]"+localUsage)
 	return 2
 }
 
