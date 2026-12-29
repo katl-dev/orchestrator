@@ -136,12 +136,13 @@ type AttemptResult struct {
 
 // RebaseResult records the answer from one mechanical rebase.
 type RebaseResult struct {
-	Status    string           `json:"status"`
-	Commit    string           `json:"commit,omitempty"`
-	Conflicts []RebaseConflict `json:"conflicts,omitempty"`
-	Omitted   int64            `json:"omitted,omitempty"`
-	Log       string           `json:"log,omitempty"`
-	Report    string           `json:"report,omitempty"`
+	Status      string           `json:"status"`
+	Commit      string           `json:"commit,omitempty"`
+	Conflicts   []RebaseConflict `json:"conflicts,omitempty"`
+	Omitted     int64            `json:"omitted,omitempty"`
+	Log         string           `json:"log,omitempty"`
+	Report      string           `json:"report,omitempty"`
+	FixerFolded bool             `json:"fixer_folded,omitempty"`
 }
 
 type RebaseConflict struct {

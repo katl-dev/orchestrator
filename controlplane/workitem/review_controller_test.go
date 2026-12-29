@@ -481,21 +481,38 @@ func TestReviewRechecksEarlierHeadAdmission(t *testing.T) {
 	}
 }
 
-func (f *reviewFixture) moveReviewHead(role, head string, turns ...controlplane.TurnGrant) {
+func (f *reviewFixture) moveReviewHead(role, head string) {
 	f.t.Helper()
 	grant := controlplane.Grant{Role: role}
 	switch role {
 	case controlplane.RebaseRole:
-		grant.Inputs = controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: defaultHead, Turns: turns}}
+		f.moveRebasedReviewHead(head, false)
+		return
 	case debugger:
 		grant.Profile = "fixture/debug/high"
 	default:
 		grant.Profile = "fixture/write/medium"
 	}
-	f.pushReviewHead(grant, head, "", turns...)
+	f.pushReviewHead(grant, head, "")
 }
 
-func (f *reviewFixture) pushReviewHead(grant controlplane.Grant, head, body string, turns ...controlplane.TurnGrant) {
+func (f *reviewFixture) moveRebasedReviewHead(head string, fixerFolded bool, turns ...controlplane.TurnGrant) {
+	f.t.Helper()
+	grant := controlplane.Grant{Role: controlplane.RebaseRole, Inputs: controlplane.LeaseInputs{
+		KindInputs: controlplane.RebaseInputs{Onto: defaultHead, Turns: turns},
+	}}
+	f.recordReviewHead(grant, head, controlplane.AttemptResult{
+		Outcome: measures.OutcomeDone,
+		Rebase:  &controlplane.RebaseResult{Status: "pushed", Commit: head, FixerFolded: fixerFolded},
+	})
+}
+
+func (f *reviewFixture) pushReviewHead(grant controlplane.Grant, head, body string) {
+	f.t.Helper()
+	f.recordReviewHead(grant, head, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: []byte(body)})
+}
+
+func (f *reviewFixture) recordReviewHead(grant controlplane.Grant, head string, result controlplane.AttemptResult) {
 	f.t.Helper()
 	ctx := f.t.Context()
 	old := f.repo.prs[0].HeadOID
@@ -505,7 +522,8 @@ func (f *reviewFixture) pushReviewHead(grant controlplane.Grant, head, body stri
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	for _, turn := range turns {
+	rebase, _ := grant.Rebase()
+	for _, turn := range rebase.Turns {
 		if err := f.leases.RecordTurnUsage(ctx, grant.Runner, a.ID, a.Generation, controlplane.TurnUsage{
 			Role: turn.Role, Usage: controlplane.UsageSnapshot{Sequence: 1}, Final: true,
 		}); err != nil {
@@ -519,7 +537,6 @@ func (f *reviewFixture) pushReviewHead(grant controlplane.Grant, head, body stri
 	if err := f.store.RecordPushOutcome(ctx, a.ID, 1, controlplane.PushMoved); err != nil {
 		f.t.Fatal(err)
 	}
-	result := controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: []byte(body)}
 	if _, apply, err := f.store.EndAttempt(ctx, a.ID, result); err != nil || !apply {
 		f.t.Fatalf("end author = %t (%v)", apply, err)
 	}

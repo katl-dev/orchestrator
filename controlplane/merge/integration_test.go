@@ -892,6 +892,7 @@ func (f *removalFixture) equipJudging() {
 			"journey-judge": {profile},
 			logread.Role:    {profile},
 			"resolver":      {{Harness: "fixture", Model: "resolve", Effort: "low"}},
+			"fixer":         {{Harness: "fixture", Model: "repair", Effort: "low"}},
 		},
 	}, nil, budget.Config{})
 	if err != nil {
@@ -1245,8 +1246,10 @@ func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 					t.Fatalf("replayed grant kind = %q, want %q", grant.Kind(), controlplane.KindRebase)
 				}
 				rebase, ok := grant.Inputs.(controlplane.RebaseInputs)
-				if !ok || len(rebase.Turns) != 1 || rebase.Turns[0].Role != "resolver" || rebase.Turns[0].Profile != "fixture/resolve/low" {
-					t.Fatalf("replayed rebase inputs = %+v, want one resolver on fixture/resolve/low", grant.Inputs)
+				if !ok || len(rebase.Turns) != 2 ||
+					rebase.Turns[0].Role != "resolver" || rebase.Turns[0].Profile != "fixture/resolve/low" ||
+					rebase.Turns[1].Role != "fixer" || rebase.Turns[1].Profile != "fixture/repair/low" {
+					t.Fatalf("replayed rebase inputs = %+v, want resolver and fixer grants", grant.Inputs)
 				}
 			} else if grant.Role != "journey-judge" {
 				t.Fatalf("replayed grant role = %q, want journey-judge", grant.Role)

@@ -26,6 +26,7 @@ import (
 const (
 	rebaseConflictBytes = 256 << 10
 	resolverRole        = "resolver"
+	fixerRole           = "fixer"
 )
 
 type rebaseStep struct {
@@ -46,15 +47,35 @@ type replayConflict struct {
 func (r *Runner) prepareRebase(ctx context.Context, lease *apiv1.Lease, input prepareInput) prepareOutcome {
 	a := input.rebaseAttempt
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+	fixer := a.rebaseTurns[fixerTurnKey(lease)]
 	switch {
 	case input.rebased != "":
-		outcome := r.checkRebase(ctx, lease, input.rebased, timeout)
-		if step, ok := outcome.step.(rebaseStep); ok && step.result.GetStatus() == "environment" && a.firstConflict != nil {
-			return prepareOutcome{step: rebaseStep{result: a.firstConflict}}
+		if fixer != nil {
+			return r.continueFixer(ctx, lease, a, fixer, timeout)
+		}
+		outcome := r.checkRebase(ctx, lease, "rebase-check", input.rebased, timeout)
+		if step, ok := outcome.step.(rebaseStep); ok {
+			switch step.result.GetStatus() {
+			case "environment":
+				if a.firstConflict != nil {
+					return prepareOutcome{step: rebaseStep{result: a.firstConflict}}
+				}
+			case "checks":
+				if input.rebased != lease.GetRebaseOnto() && r.cfg.Slots["agent"] > 0 && rebaseRoleLease(lease, fixerRole) != nil {
+					return r.prepareFixer(ctx, lease, rebaseTurn{
+						rebaseTurnKey: fixerTurnKey(lease), conflicted: input.rebased,
+						status: rebaseRunning, report: step.result.GetReport(),
+					}, timeout)
+				}
+			}
 		}
 		return outcome
 	case a.rebaseConflict != nil:
 		return r.prepareResolver(ctx, lease, a, timeout)
+	case fixer != nil:
+		// The fixer is bound to the exact tip that failed the first check.
+		// Resume from it and let the next step acquire build capacity.
+		return prepareOutcome{step: rebaseStep{tip: fixer.conflicted}}
 	}
 	if err := validateCommandIdentity(lease.GetAttemptId(), lease.GetWorkItem()); err != nil {
 		return prepareOutcome{err: err}
@@ -133,7 +154,7 @@ func (r *Runner) replayRebase(ctx context.Context, lease *apiv1.Lease, a *attemp
 			}
 			resolution := a.rebaseTurns[rebaseTurnKey{role: resolverRole, original: commit}]
 			if resolution != nil && resolution.status == rebaseResolved && resolution.tree == "" {
-				resolution, err = r.captureResolution(ctx, a, resolution)
+				resolution, err = r.captureResolution(ctx, ctx, a, resolution, "")
 				if err != nil {
 					return rebaseStep{}, err
 				}
@@ -304,7 +325,7 @@ func (d *conflictDiff) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (r *Runner) checkRebase(ctx context.Context, lease *apiv1.Lease, commit string, timeout time.Duration) prepareOutcome {
+func (r *Runner) checkRebase(ctx context.Context, lease *apiv1.Lease, op, commit string, timeout time.Duration) prepareOutcome {
 	treeOf := func(commit string) (string, error) {
 		call, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -331,7 +352,7 @@ func (r *Runner) checkRebase(ctx context.Context, lease *apiv1.Lease, commit str
 		}
 		return rebaseEnvironmentError(evaluation.log)
 	}
-	report, operation, logs, err := r.checkCandidate(ctx, lease, "rebase-check", env, commit)
+	report, operation, logs, err := r.checkCandidate(ctx, lease, op, env, commit)
 	var stop *commandStopError
 	if ctx.Err() != nil || errors.As(err, &stop) {
 		return prepareOutcome{err: err}
@@ -347,7 +368,72 @@ func (r *Runner) checkRebase(ctx context.Context, lease *apiv1.Lease, commit str
 	if !report.Passed {
 		return prepareOutcome{step: rebaseStep{result: &apiv1.RebaseResult{Status: "checks", Report: report.Render("")}}}
 	}
+	return rebasePush(commit, env)
+}
+
+func rebasePush(commit string, env sandbox.Env) prepareOutcome {
 	return prepareOutcome{step: rebaseStep{result: &apiv1.RebaseResult{Status: "pushed", Commit: commit}, env: env}}
+}
+
+func (turn rebaseTurn) pushWithoutFix() prepareOutcome {
+	return rebasePush(turn.conflicted, sandbox.Env{})
+}
+
+func fixerTurnKey(lease *apiv1.Lease) rebaseTurnKey {
+	return rebaseTurnKey{role: fixerRole, original: lease.GetStartHead()}
+}
+
+func (r *Runner) prepareFixer(ctx context.Context, lease *apiv1.Lease, turn rebaseTurn, timeout time.Duration) prepareOutcome {
+	setup, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	git := []string{"--git-dir", r.layout.mirror()}
+	message, err := runGit(setup, append(git, "show", "-s", "--format=%B", turn.conflicted)...)
+	if err != nil {
+		return prepareOutcome{err: err}
+	}
+	brief := fmt.Sprintf("Rebase onto %s. Repair the checks on rebased commit %s.\n\nCommit message:\n%s\n\nFailed checks:\n%s",
+		lease.GetRebaseOnto(), turn.conflicted, message, turn.report)
+	return r.prepareRebaseTurn(ctx, lease, turn, strings.ToValidUTF8(brief, "�"), turn.conflicted, turn.pushWithoutFix())
+}
+
+func (r *Runner) continueFixer(ctx context.Context, lease *apiv1.Lease, a *attempt, turn *rebaseTurn, timeout time.Duration) prepareOutcome {
+	switch turn.status {
+	case rebaseRunning:
+		return r.prepareFixer(ctx, lease, *turn, timeout)
+	case rebaseHandedOver:
+		return prepareOutcome{step: rebaseStep{result: &apiv1.RebaseResult{Status: "checks", Report: turn.report}}}
+	}
+
+	fold, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	originalTree, err := r.commitTree(fold, turn.conflicted)
+	if err != nil {
+		return prepareOutcome{err: err}
+	}
+	if turn.tree == "" {
+		turn, err = r.captureResolution(ctx, fold, a, turn, originalTree)
+		if err != nil {
+			return prepareOutcome{err: err}
+		}
+	}
+	if turn.tree == originalTree {
+		return turn.pushWithoutFix()
+	}
+	git := []string{"--git-dir", r.layout.mirror()}
+	commit, err := replayCommit(fold, git, turn.conflicted, turn.tree, turn.conflicted+"^")
+	if err != nil {
+		return prepareOutcome{err: err}
+	}
+	outcome := r.checkRebase(ctx, lease, "rebase-fixer-check", commit, timeout)
+	if step, ok := outcome.step.(rebaseStep); ok {
+		switch step.result.GetStatus() {
+		case "pushed":
+			step.result.FixerFolded = true
+		case "checks", "environment":
+			return turn.pushWithoutFix()
+		}
+	}
+	return outcome
 }
 
 func rebaseEnvironmentError(log string) prepareOutcome {
@@ -374,27 +460,9 @@ func (d *diskLayout) rebaseWorktree(lease *apiv1.Lease) string {
 func (r *Runner) prepareResolver(ctx context.Context, lease *apiv1.Lease, a *attempt, timeout time.Duration) prepareOutcome {
 	conflict := a.rebaseConflict
 	handover := prepareOutcome{step: rebaseStep{result: a.rebaseHandover}}
-	p, err := r.prepareRole(rebaseRoleLease(lease, resolverRole))
-	if err != nil {
-		return handover
-	}
-	if err := validateEnvironmentPaths(lease); err != nil {
-		return prepareOutcome{err: err}
-	}
-	if err := r.clearTurnScratch(lease); err != nil {
-		return prepareOutcome{err: err}
-	}
-
 	git := []string{"--git-dir", r.layout.mirror()}
 	key := rebaseTurnKey{role: resolverRole, original: conflict.original}
 	turn := a.rebaseTurns[key]
-	p.worktree = r.layout.rebaseWorktree(lease)
-	keep := false
-	defer func() {
-		if !keep && ctx.Err() == nil {
-			r.layout.cleanup(p.worktree)
-		}
-	}()
 	setup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	tip := conflict.tip
@@ -403,47 +471,80 @@ func (r *Runner) prepareResolver(ctx context.Context, lease *apiv1.Lease, a *att
 		if err != nil {
 			return prepareOutcome{err: err}
 		}
-		// An interrupted prepare has no turn row. Replace only this lease's
-		// checkout, including any leftover files from a previous conflict.
-		if err := r.layout.remove(p.worktree); err != nil {
-			return prepareOutcome{err: err}
-		}
-		r.layout.mu.Lock()
-		_, err = r.layout.linkWorktree(setup, p.worktree, commit)
-		r.layout.mu.Unlock()
-		if err != nil {
-			return prepareOutcome{err: err}
-		}
-		gitDir, err := r.linkedGitDir(setup, p.worktree)
-		if err != nil {
-			return prepareOutcome{err: err}
-		}
-		turn = &rebaseTurn{rebaseTurnKey: key, conflicted: commit, gitDir: gitDir, status: rebaseRunning}
+		turn = &rebaseTurn{rebaseTurnKey: key, conflicted: commit, status: rebaseRunning}
 	} else {
-		// Repair must see the original markers and any edits from the first turn.
+		// The labels in the saved checkout identify the original marker sides.
+		var err error
 		tip, err = runGit(setup, append(git, "rev-parse", turn.conflicted+"^")...)
 		if err != nil {
 			return handover
 		}
+	}
+	onto := lease.GetRebaseOnto()
+	brief, err := resolverBrief(setup, git, onto, tip, conflict)
+	if err != nil {
+		return prepareOutcome{err: err}
+	}
+	return r.prepareRebaseTurn(ctx, lease, *turn, brief, onto, handover)
+}
+
+func (r *Runner) prepareRebaseTurn(ctx context.Context, lease *apiv1.Lease, turn rebaseTurn, brief, environmentCommit string, launchFailure prepareOutcome) prepareOutcome {
+	p, err := r.prepareRole(rebaseRoleLease(lease, turn.role))
+	if err != nil {
+		return launchFailure
+	}
+	if err := validateEnvironmentPaths(lease); err != nil {
+		return prepareOutcome{err: err}
+	}
+	if err := r.clearTurnScratch(lease); err != nil {
+		return prepareOutcome{err: err}
+	}
+
+	p.worktree = r.layout.rebaseWorktree(lease)
+	keep := false
+	defer func() {
+		if !keep && ctx.Err() == nil {
+			r.layout.cleanup(p.worktree)
+		}
+	}()
+	timeout := millis(lease.GetCommandTimeoutMillis())
+	setup, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if turn.gitDir == "" {
+		// An interrupted prepare has no turn row. Replace only this lease's
+		// checkout, including any leftover files from an earlier turn.
+		if err := r.layout.remove(p.worktree); err != nil {
+			return prepareOutcome{err: err}
+		}
+		r.layout.mu.Lock()
+		_, err = r.layout.linkWorktree(setup, p.worktree, turn.conflicted)
+		r.layout.mu.Unlock()
+		if err != nil {
+			return prepareOutcome{err: err}
+		}
+		turn.gitDir, err = r.linkedGitDir(setup, p.worktree)
+		if err != nil {
+			return prepareOutcome{err: err}
+		}
+	} else {
+		// Repair must see the original checkout and the first turn's edits.
 		if _, err := os.Stat(p.worktree); err != nil {
-			return handover
+			return launchFailure
 		}
 	}
 
-	onto := lease.GetRebaseOnto()
-	tree, err := r.commitTree(setup, onto)
+	tree, err := r.commitTree(setup, environmentCommit)
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
-	p.brief, err = resolverBrief(setup, git, onto, tip, conflict)
-	if err != nil {
-		return prepareOutcome{err: err}
+	if turn.role == fixerRole {
+		turn.tree = tree
 	}
-	env, outcome := r.prepareEnvironment(ctx, lease, onto, tree, timeout, false)
+	env, outcome := r.prepareEnvironment(ctx, lease, environmentCommit, tree, timeout, false)
 	if outcome.err != nil {
 		return outcome
 	}
-	p.env = env
+	p.env, p.brief = env, brief
 	if turn.repair != "" {
 		var session *agent.Session
 		if turn.session != "" {
@@ -456,12 +557,15 @@ func (r *Runner) prepareResolver(ctx context.Context, lease *apiv1.Lease, a *att
 		_, err = r.prepareLaunch(p, p.brief, nil)
 	}
 	if err != nil {
-		return handover
+		return launchFailure
 	}
 	if err := r.prepareHarnessClosure(ctx, p, timeout); err != nil {
+		if turn.role == fixerRole && ctx.Err() == nil {
+			return launchFailure
+		}
 		return prepareOutcome{err: err}
 	}
-	p.rebaseTurn = turn
+	p.rebaseTurn = &turn
 	keep = true
 	return prepareOutcome{step: rebaseStep{prepared: p}}
 }
@@ -483,16 +587,22 @@ func resolverBrief(ctx context.Context, git []string, onto, tip string, conflict
 	return strings.ToValidUTF8(brief.String(), "�"), nil
 }
 
-func (r *Runner) captureResolution(ctx context.Context, a *attempt, turn *rebaseTurn) (*rebaseTurn, error) {
+// A fixer's capture deadline can expire while the lease is still live. The
+// original tree is already known, so recording the fallback needs no more Git.
+func (r *Runner) captureResolution(ctx, capture context.Context, a *attempt, turn *rebaseTurn, fallbackTree string) (*rebaseTurn, error) {
 	dir := r.layout.rebaseWorktree(a.lease)
-	tree, err := r.resolutionTree(ctx, a, turn, dir)
+	tree, err := r.resolutionTree(capture, a, turn, dir)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	resolution := *turn
 	if err != nil {
 		slog.Warn("could not capture rebase resolution", "attempt", a.lease.GetAttemptId(), "error", err)
-		resolution.status = rebaseHandedOver
+		if turn.role == fixerRole {
+			resolution.tree = fallbackTree
+		} else {
+			resolution.status = rebaseHandedOver
+		}
 	} else {
 		resolution.tree = tree
 	}
@@ -513,21 +623,24 @@ func (r *Runner) resolutionTree(ctx context.Context, a *attempt, turn *rebaseTur
 		return "", err
 	}
 	git := []string{"--git-dir", r.layout.mirror()}
-	tip, err := runGit(ctx, append(git, "rev-parse", turn.conflicted+"^")...)
-	if err != nil {
-		return "", err
+	parent := turn.conflicted + "^"
+	if turn.role == resolverRole {
+		tip, err := runGit(ctx, append(git, "rev-parse", parent)...)
+		if err != nil {
+			return "", err
+		}
+		// Only labels from this merge identify its markers. The project can
+		// legitimately contain conflict-marker examples with other labels.
+		_, err = runGit(ctx, append(git, "grep", "-a", "-q", "-F", "-e", "<<<<<<< "+tip, "-e", ">>>>>>> "+turn.original, tree, "--")...)
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			return "", errors.New("conflict markers remain in the resolver worktree")
+		case !errors.As(err, &exit) || exit.ExitCode() != 1:
+			return "", err
+		}
 	}
-	// Only labels from this merge identify its markers. The project can
-	// legitimately contain conflict-marker examples with other labels.
-	_, err = runGit(ctx, append(git, "grep", "-a", "-q", "-F", "-e", "<<<<<<< "+tip, "-e", ">>>>>>> "+turn.original, tree, "--")...)
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return "", errors.New("conflict markers remain in the resolver worktree")
-	case !errors.As(err, &exit) || exit.ExitCode() != 1:
-		return "", err
-	}
-	commit, err := replayCommit(ctx, git, turn.original, tree, tip)
+	commit, err := replayCommit(ctx, git, turn.conflicted, tree, parent)
 	if err != nil {
 		return "", err
 	}

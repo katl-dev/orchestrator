@@ -195,8 +195,15 @@ func (r reviewController) recheckSource(ctx context.Context, key controlplane.Ke
 		return recheckInput{}, err
 	}
 	input := recheckInput{source: source}
-	if n := len(a.Turns); n != 0 {
-		input.author = &a.Turns[n-1].Profile
+	writer := resolver
+	if a.RebaseResult != nil && a.RebaseResult.Commit == push.Commit && a.RebaseResult.FixerFolded {
+		writer = fixer
+	}
+	for _, turn := range a.Turns {
+		if turn.Role == writer {
+			input.author = &turn.Profile
+			break
+		}
 	}
 	return input, nil
 }

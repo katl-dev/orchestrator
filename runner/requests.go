@@ -466,7 +466,7 @@ func (r *Runner) cleanArtifacts(lease *apiv1.Lease, keep string) error {
 
 func (r *Runner) cleanEndedArtifacts(a *attempt) {
 	lease := a.lease
-	if a.rebaseTurn != nil || a.rebaseConflict != nil {
+	if a.rebaseTurn != nil || a.rebaseConflict != nil || a.rebased != "" {
 		dir := r.layout.rebaseWorktree(lease)
 		r.running.Go(func() { r.layout.cleanup(dir) })
 	}

@@ -806,10 +806,12 @@ type PushReport struct {
 	// The head the commit replaces: the lease's start head, or the commit the
 	// branch was last moved to. All zeros when the branch must not exist yet.
 	Replaces string `protobuf:"bytes,5,opt,name=replaces,proto3" json:"replaces,omitempty"`
-	// "passing" for a round that passed its checks, "salvage" otherwise.
+	// "passing" for a round that may move the branch: a checked round or a
+	// rebase pushed after its fixer failed. "salvage" keeps only the attempt ref.
 	Kind string `protobuf:"bytes,6,opt,name=kind,proto3" json:"kind,omitempty"`
-	// The identity of the environment the passing check ran in. Empty for a
-	// salvage push or a push recorded before the runner kept this identity.
+	// The identity of the environment in which the check passed. Empty for a
+	// salvage push, a rebase pushed after its fixer failed or an older push
+	// recorded without this identity.
 	Environment   string `protobuf:"bytes,7,opt,name=environment,proto3" json:"environment,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1450,11 +1452,13 @@ type RebaseResult struct {
 	// One of "pushed", "conflict", "environment", or "checks".
 	Status string `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
 	// The pushed head or the original PR commit that conflicted.
-	Commit        string            `protobuf:"bytes,2,opt,name=commit,proto3" json:"commit,omitempty"`
-	Conflicts     []*RebaseConflict `protobuf:"bytes,3,rep,name=conflicts,proto3" json:"conflicts,omitempty"`
-	Omitted       int64             `protobuf:"varint,4,opt,name=omitted,proto3" json:"omitted,omitempty"`
-	Log           string            `protobuf:"bytes,5,opt,name=log,proto3" json:"log,omitempty"`
-	Report        string            `protobuf:"bytes,6,opt,name=report,proto3" json:"report,omitempty"`
+	Commit    string            `protobuf:"bytes,2,opt,name=commit,proto3" json:"commit,omitempty"`
+	Conflicts []*RebaseConflict `protobuf:"bytes,3,rep,name=conflicts,proto3" json:"conflicts,omitempty"`
+	Omitted   int64             `protobuf:"varint,4,opt,name=omitted,proto3" json:"omitted,omitempty"`
+	Log       string            `protobuf:"bytes,5,opt,name=log,proto3" json:"log,omitempty"`
+	Report    string            `protobuf:"bytes,6,opt,name=report,proto3" json:"report,omitempty"`
+	// True when the pushed head includes the fixer's folded repair.
+	FixerFolded   bool `protobuf:"varint,7,opt,name=fixer_folded,json=fixerFolded,proto3" json:"fixer_folded,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1529,6 +1533,13 @@ func (x *RebaseResult) GetReport() string {
 		return x.Report
 	}
 	return ""
+}
+
+func (x *RebaseResult) GetFixerFolded() bool {
+	if x != nil {
+		return x.FixerFolded
+	}
+	return false
 }
 
 type RebaseConflict struct {
@@ -5230,14 +5241,15 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12 \n" +
 	"\venvironment\x18\x02 \x01(\tR\venvironment\x12\x16\n" +
 	"\x06report\x18\x03 \x01(\fR\x06report\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\xc1\x01\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\xe4\x01\n" +
 	"\fRebaseResult\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x16\n" +
 	"\x06commit\x18\x02 \x01(\tR\x06commit\x12=\n" +
 	"\tconflicts\x18\x03 \x03(\v2\x1f.orchestrator.v1.RebaseConflictR\tconflicts\x12\x18\n" +
 	"\aomitted\x18\x04 \x01(\x03R\aomitted\x12\x10\n" +
 	"\x03log\x18\x05 \x01(\tR\x03log\x12\x16\n" +
-	"\x06report\x18\x06 \x01(\tR\x06report\"V\n" +
+	"\x06report\x18\x06 \x01(\tR\x06report\x12!\n" +
+	"\ffixer_folded\x18\a \x01(\bR\vfixerFolded\"V\n" +
 	"\x0eRebaseConflict\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
 	"\x04text\x18\x02 \x01(\tR\x04text\x12\x1c\n" +

@@ -9,7 +9,10 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 )
 
-const resolver = "resolver"
+const (
+	resolver = "resolver"
+	fixer    = "fixer"
+)
 
 func latestRebaseHandover(record MergeRecord, pr int, head string) *MergeRemoval {
 	for i := len(record.Removals) - 1; i >= 0; i-- {
@@ -38,9 +41,13 @@ func (r reconciler) stepRebaseRemoval(ctx context.Context, key controlplane.Key,
 	if r.budget == nil {
 		return nil
 	}
-	profile, ok := r.budget.Choose(resolver, 0, nil, "")
-	if !ok {
-		return nil
+	var turns []controlplane.TurnGrant
+	for _, role := range []string{resolver, fixer} {
+		profile, ok := r.budget.Choose(role, 0, nil, "")
+		if !ok {
+			return nil
+		}
+		turns = append(turns, controlplane.TurnGrant{Role: role, Profile: profile.String(), Rates: r.budget.Rates(profile)})
 	}
 	generation := max(removal.RebaseGeneration, nextGeneration(attempts))
 	if removal.RebaseGeneration != generation {
@@ -56,7 +63,7 @@ func (r reconciler) stepRebaseRemoval(ctx context.Context, key controlplane.Key,
 		Grant: controlplane.Grant{
 			WorkItem: key.ID, Branch: Branch(issue), StartHead: removal.Head, Charged: []int{issue},
 			Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{
-				Onto: onto, Turns: []controlplane.TurnGrant{{Role: resolver, Profile: profile.String(), Rates: r.budget.Rates(profile)}},
+				Onto: onto, Turns: turns,
 			}},
 		},
 		Generation: generation,

@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -31,8 +32,9 @@ func (f *fixture) grantRebase() controlplane.LeaseGrant {
 	if !ok || grant.Role != controlplane.RebaseRole || grant.Generation != 1 ||
 		grant.StartHead != removalHead || rebase.Onto != defaultHead ||
 		grant.Brief != "" || grant.Profile != "" ||
-		len(rebase.Turns) != 1 || rebase.Turns[0].Role != resolver ||
-		rebase.Turns[0].Profile != "fixture/plan/low" || rebase.Turns[0].Rates["plan-model"].Input != 1 {
+		len(rebase.Turns) != 2 || rebase.Turns[0].Role != resolver || rebase.Turns[1].Role != fixer ||
+		rebase.Turns[0].Profile != "fixture/plan/low" || rebase.Turns[0].Rates["plan-model"].Input != 1 ||
+		rebase.Turns[1].Profile != "fixture/write/low" || rebase.Turns[1].Rates["write-model"].Input != 2 {
 		f.t.Fatalf("rebase lease = %+v", grant)
 	}
 	records, err := f.store.WorkItemAttempts(f.t.Context(), f.key.ID)
@@ -124,6 +126,9 @@ func TestRebaseRemovalWaitsForMovedPush(t *testing.T) {
 // its result across restarts.
 func TestRebaseRemovalMovesBranchOnce(t *testing.T) {
 	f := newRemoval(t, "merge_conflict")
+	if err := f.store.RecordTarget([]byte(fixtureTarget+ciConfig), defaultHead); err != nil {
+		t.Fatal(err)
+	}
 	f.repo.branch = removalHead
 	f.pass()
 	rebase := f.grantRebase()
@@ -156,6 +161,18 @@ func TestRebaseRemovalMovesBranchOnce(t *testing.T) {
 	pushes, err := f.store.Pushes(t.Context(), rebase.ID)
 	if err != nil || len(pushes) != 1 || pushes[0].Outcome != controlplane.PushMoved {
 		t.Fatalf("pushes = %+v (%v)", pushes, err)
+	}
+
+	// A push without a check environment settles the rebase. Red CI on
+	// that head takes the ordinary fix route with evidence from CI.
+	f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "failure"}}
+	f.repo.jobLogs = map[int64][]byte{1: []byte("rebased CI compile error")}
+	f.pass()
+	f.phase(ToFix)
+	fix := f.grant(implementer, 2)
+	if fix.StartHead != rebased || !strings.Contains(fix.Brief, "## Failed checks") ||
+		!strings.Contains(fix.Brief, "rebased CI compile error") {
+		t.Fatalf("CI fix starts from %q with brief %q", fix.StartHead, fix.Brief)
 	}
 }
 
@@ -239,6 +256,13 @@ func TestRebaseRemovalHandsOverRecordedFailure(t *testing.T) {
 				f.sync(controlplane.AttemptReport{ID: rebase.ID, Generation: rebase.Generation, Turns: []controlplane.TurnUsage{{
 					Role: resolver, Final: true, Usage: controlplane.UsageSnapshot{
 						Sequence: 1, Usage: map[string]agent.Tokens{"plan-model": {Input: 17}},
+					},
+				}}})
+			}
+			if tc.name == "checks" {
+				f.sync(controlplane.AttemptReport{ID: rebase.ID, Generation: rebase.Generation, Turns: []controlplane.TurnUsage{{
+					Role: fixer, Final: true, Usage: controlplane.UsageSnapshot{
+						Sequence: 1, Usage: map[string]agent.Tokens{"write-model": {Input: 11}},
 					},
 				}}})
 			}
