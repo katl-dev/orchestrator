@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -236,27 +237,161 @@ func TestReleaseRefusalAbandonsOnce(t *testing.T) {
 	}
 }
 
+// Reject waiting forever for a comment that was never posted, or leaving
+// a second comment when an earlier POST becomes visible after the close.
+func TestReleaseAbandonmentRecoversBeforeCommentPost(t *testing.T) {
+	f, key := seedDispatches(t)
+	rec, err := read(t.Context(), f.store, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Abandonment = &Abandonment{Version: runVersion, Reason: "The tag is already taken."}
+	if err := rec.save(t.Context(), f.store, Abandoned, "version abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unsubscribe := f.store.Subscribe(func(saved controlplane.Key) {
+		if saved == key {
+			cancel()
+		}
+	})
+	_, err = f.reconcile(ctx, key)
+	unsubscribe()
+	if err == nil {
+		t.Fatal("expected interruption before posting the comment")
+	}
+	a := f.release(Abandoned).Abandonment
+	if a.Comment.IntentAt.IsZero() || a.Comment.ObjectID != 0 || a.Closed || len(f.api.Writes) != 0 {
+		t.Fatalf("state after interruption = %+v, writes %v", a, f.api.Writes)
+	}
+	for range 8 {
+		f.advance(f.pass(key))
+		a = f.release(Abandoned).Abandonment
+		if a.Closed {
+			break
+		}
+	}
+	if !a.Closed || a.Comment.ObjectID == 0 || !slices.Equal(f.api.Writes, []string{"comment-8", "close-8"}) {
+		t.Fatalf("abandonment after restart = %+v, writes %v", a, f.api.Writes)
+	}
+	comments := f.api.Comments[runReleaseIssue]
+	stray := comments[0]
+	stray.ID++
+	f.api.Comments[runReleaseIssue] = append(comments, stray)
+	f.pass(key)
+	if comments := f.api.Comments[runReleaseIssue]; len(comments) != 1 || comments[0].ID != a.Comment.ObjectID {
+		t.Fatalf("closing comments after the watch = %+v", comments)
+	}
+}
+
 func TestReleaseInvalidOrStoppedJudgeFilesBlocker(t *testing.T) {
-	for _, outcome := range []measures.Outcome{measures.OutcomeDone, measures.OutcomeStopped} {
-		t.Run(string(outcome), func(t *testing.T) {
-			f, key := seedDispatches(t, failedDispatch(CandidateStep, "Build"))
+	for _, tc := range []struct {
+		name, job, result string
+		outcome           measures.Outcome
+	}{
+		{"spent on a build", "Build", verdict("spent"), measures.OutcomeDone},
+		{"stopped", "Build", "", measures.OutcomeStopped},
+		{"empty retry reason", "Build", strings.Replace(verdict("flake"), "The publication step failed.", "", 1), measures.OutcomeDone},
+		{"blank abandonment reason", "Decide", strings.Replace(verdict("spent"), "The publication step failed.", ` \t \n `, 1), measures.OutcomeDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, key := seedDispatches(t, failedDispatch(CandidateStep, tc.job))
 			f.enableJudge()
 			blockers := f.registerBlocker(t)
 			f.judgePass(key)
 			f.judgePass(key)
-			result := verdict("spent") // A valid result shape under the wrong context.
-			if outcome == measures.OutcomeStopped {
-				result = ""
-			}
-			f.judgeResult(f.judgeGrant(judge.Role), outcome, result)
+			f.judgeResult(f.judgeGrant(judge.Role), tc.outcome, tc.result)
 			for range 6 {
 				f.judgePass(key)
 			}
 			j := f.release(Working).Dispatches[0].Judgement
-			if *blockers != 1 || j.Answer != "real" || j.Reason != judge.InvalidVerdict || j.Followed != followedBlocker {
+			if *blockers != 1 || j.Answer != "real" || j.Reason != judge.InvalidVerdict || j.Followed != followedBlocker || len(f.api.Dispatches) != 0 {
 				t.Fatalf("invalid or stopped judgement: %+v, calls %d", j, *blockers)
 			}
 		})
+	}
+}
+
+// Reject caching a spent profile with the numbered log or the judge brief.
+func TestReleaseQueuedJudgementRefreshesProfile(t *testing.T) {
+	for _, role := range []string{logread.Role, judge.Role} {
+		t.Run(role, func(t *testing.T) {
+			f, key := seedDispatches(t, failedDispatch(CandidateStep, "Build"))
+			f.enableJudge()
+			if role == logread.Role {
+				f.api.JobLogs[failedJobID] = "failure from the log"
+			}
+			primary := agent.Profile{Harness: "fake", Model: "model", Effort: "default"}
+			alternate := agent.Profile{Harness: "alternate", Model: "model", Effort: "default"}
+			now := f.now()
+			pacing, err := budget.New(f.store, &agent.Config{
+				Roles:  map[string][]agent.Profile{role: {primary, alternate}},
+				Models: map[string]string{"fake/model": "primary-model", "alternate/model": "alternate-model"},
+				Prices: map[string]agent.Price{"primary-model": {Input: 2}, "alternate-model": {Input: 7}},
+				Pools: map[string]agent.Pool{
+					"primary": {Harness: primary.Harness, Limits: []agent.Limit{{Window: "session", Length: time.Hour, Anchor: now, Target: 90}}},
+				},
+			}, nil, budget.Config{Now: f.now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.budget = pacing
+			f.leases = controlplane.NewLeases(f.store, controlplane.LeaseConfig{Now: f.now, Admit: pacing.Admits})
+			f.pass(key)
+			if role == judge.Role {
+				f.pass(key)
+			}
+			if f.prepared.job.Profile != primary.String() {
+				t.Fatalf("prepared profile = %q, want %q", f.prepared.job.Profile, primary.String())
+			}
+			f.api.ListStatus[fmt.Sprintf("/repos/o/r/actions/runs/%d/artifacts", failedRunID)] = 503
+			if err := pacing.RecordReading(t.Context(), "primary", now, agent.PlanUsage{
+				Limits: []agent.LimitRow{{Window: "session", Used: 100, ResetsAt: now.Add(time.Hour)}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pacing.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			f.pass(key)
+			answer, err := f.leases.Sync(t.Context(), "runner", controlplane.SyncReport{
+				Labels: []string{primary.Harness, alternate.Harness}, FreeSlots: map[string]int{"agent": 1},
+			})
+			if err != nil || len(answer.Granted) != 1 {
+				t.Fatalf("grants = %+v, %v", answer.Granted, err)
+			}
+			grant := answer.Granted[0]
+			attempt, err := f.store.Attempt(t.Context(), grant.ID)
+			if err != nil || grant.Role != role || grant.Profile != alternate.String() ||
+				attempt.Rates["alternate-model"].Input != 7 || len(attempt.Rates) != 1 {
+				t.Fatalf("grant profile = %q, rates %v, err %v", grant.Profile, attempt.Rates, err)
+			}
+			if role == logread.Role && len(f.api.LogReads) != 1 ||
+				role == judge.Role && !strings.Contains(grant.Brief, "The run kept no artifacts.") {
+				t.Fatalf("queued job reread evidence, brief %q, log reads %v", grant.Brief, f.api.LogReads)
+			}
+		})
+	}
+}
+
+// Reject a brief too large to grant, even when all listed artifacts are expired.
+func TestReleaseJudgeBoundsArtifactInventory(t *testing.T) {
+	f, key := seedDispatches(t, failedDispatch(CandidateStep, "Build"))
+	f.enableJudge()
+	for i := range 5000 {
+		f.api.WorkflowArtifacts[failedRunID] = append(f.api.WorkflowArtifacts[failedRunID], github.WorkflowArtifact{
+			ID: int64(i + 1), Name: fmt.Sprintf("artifact-%04d-%s", i, strings.Repeat("a", 220)), Expired: true,
+		})
+	}
+	f.api.PageSize = 100
+	f.pass(key)
+	f.pass(key)
+	grant := f.judgeGrant(judge.Role)
+	if len(grant.Brief)+apitransport.LeaseFilesSize(grant.Files) >= apitransport.MaxMessageSize ||
+		!strings.Contains(grant.Brief, "artifact-0000-") || !strings.Contains(grant.Brief, "more artifacts omitted to fit the brief") ||
+		strings.Contains(grant.Brief, "artifact-4999-") {
+		t.Fatalf("artifact inventory was not bounded with an omission note, brief has %d bytes", len(grant.Brief))
 	}
 }
 

@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	maxArchives  = 5
-	archiveLimit = 8 << 20
-	maxEntries   = 32
-	entryLimit   = 64 << 10
+	maxArchives        = 5
+	archiveLimit       = 8 << 20
+	maxEntries         = 32
+	entryLimit         = 64 << 10
+	artifactBriefLimit = apitransport.MaxMessageSize / 8
 )
 
 func (r reconciler) runJudgeBrief(ctx context.Context, rec *storedRelease, index int, d Dispatch, jobs []github.WorkflowJob) (string, map[string][]byte) {
@@ -141,7 +142,15 @@ func (r reconciler) addArtifacts(ctx context.Context, brief *strings.Builder, fi
 		return cmp.Or(cmp.Compare(score[b.ID], score[a.ID]), cmp.Compare(a.Size, b.Size))
 	})
 	downloads, entries := 0, 0
-	for _, archive := range artifacts {
+	start := brief.Len()
+	for i, archive := range artifacts {
+		// Leave room for the other run evidence and the lease files. Each
+		// archive's heading and its bounded entry list can add at most one
+		// archive's worth of descriptions beyond this threshold.
+		if brief.Len()-start >= artifactBriefLimit {
+			fmt.Fprintf(brief, "- %d more artifacts omitted to fit the brief.\n", len(artifacts)-i)
+			break
+		}
 		fmt.Fprintf(brief, "- %q (%d bytes). ", judge.EvidencePrefix(archive.Name, 240), archive.Size)
 		switch {
 		case archive.Expired:

@@ -111,9 +111,7 @@ func (r reconciler) retryRun(ctx context.Context, cfg target.Config, rec *stored
 
 func (r reconciler) stepAbandonment(ctx context.Context, rec *storedRelease, issue github.Issue, held bool) (time.Duration, error) {
 	a := *rec.Abandonment
-	if a.Closed {
-		return 0, nil
-	}
+	now := r.now()
 	n := int(rec.Issue.ObjectID)
 	save := func(cause string) error {
 		previous := rec.Abandonment
@@ -125,17 +123,21 @@ func (r reconciler) stepAbandonment(ctx context.Context, rec *storedRelease, iss
 		}
 		return nil
 	}
-	if issue.State == "CLOSED" {
+	if !a.Closed && issue.State == "CLOSED" {
 		a.Closed = true
-		return 0, save("abandoned release issue closure observed")
+		if err := save("abandoned release issue closure observed"); err != nil {
+			return 0, err
+		}
 	}
-	if held || issue.State != "OPEN" {
+	// Once a comment is checkpointed, its stray watch can finish even
+	// after the issue has been closed or held.
+	if !a.Comment.Watching(now) && (a.Closed || held || issue.State != "OPEN") {
 		return 0, nil
 	}
 	key := rec.Key + "/" + a.Version
 	comment := a.Comment
-	progress, err := comment.Step(ctx, r.now(), abandonmentComment, key, github.Scope{
-		KeepObserving: true,
+	progress, err := comment.Step(ctx, now, abandonmentComment, key, github.Scope{
+		Repeat: true,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			return github.MarkedComments(ctx, r.client, n, issues.ToolPrefix, abandonmentComment)
 		},
@@ -146,13 +148,19 @@ func (r reconciler) stepAbandonment(ctx context.Context, rec *storedRelease, iss
 				issues.Marker(issues.ToolPrefix, abandonmentComment, key))
 			return r.client.CreateComment(ctx, n, body)
 		},
+		Delete: r.client.DeleteComment,
+		Retired: func(ctx context.Context, _, _ string, id int64, delay time.Duration) error {
+			_, err := r.store.RecordEventOnce(ctx, rec.key(), fmt.Sprintf("retire-abandonment-comment:%d", id),
+				fmt.Sprintf("stray release abandonment comment %d retired %s after intent", id, delay))
+			return err
+		},
 		Save: func(ctx context.Context) error {
-			comment.DelayRefusal(r.now(), interval)
+			comment.DelayRefusal(now, interval)
 			a.Comment = comment
 			return save("")
 		},
 	})
-	if err != nil || !progress.Done {
+	if err != nil || !progress.Done || a.Closed {
 		return progress.After, err
 	}
 	fresh, err := r.cache.RefreshIssue(ctx, n)
@@ -177,9 +185,9 @@ func (r reconciler) stepAbandonment(ctx context.Context, rec *storedRelease, iss
 	}
 	if fresh.State == "CLOSED" {
 		a.Closed = true
-		return 0, save("abandoned release issue closure observed")
+		return progress.After, save("abandoned release issue closure observed")
 	}
-	return 0, nil
+	return progress.After, nil
 }
 
 func (r reconciler) fileRunBlocker(ctx context.Context, cfg target.Config, rec *storedRelease, index int, d Dispatch) (time.Duration, error) {

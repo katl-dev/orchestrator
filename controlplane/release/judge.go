@@ -198,7 +198,7 @@ func (r reconciler) settleJudgeAttempt(ctx context.Context, attempt controlplane
 
 func (r reconciler) wantLogReader(ctx context.Context, rec *storedRelease, index int, d Dispatch, cut *logread.LogCut, name string, generation int64) error {
 	if r.prepared.matches(rec.leaseItem(), generation) {
-		return r.leases.Want(r.prepared.job)
+		return r.repostPreparedJudgement()
 	}
 	log, err := logread.Download(ctx, r.client, cut.CheckID)
 	if ctx.Err() != nil {
@@ -229,7 +229,7 @@ func (r reconciler) wantLogReader(ctx context.Context, rec *storedRelease, index
 
 func (r reconciler) wantRunJudge(ctx context.Context, rec *storedRelease, index int, d Dispatch, jobs []github.WorkflowJob, generation int64) error {
 	if r.prepared.matches(rec.leaseItem(), generation) {
-		return r.leases.Want(r.prepared.job)
+		return r.repostPreparedJudgement()
 	}
 	profile, ok := r.budget.Choose(judge.Role, 0, nil, "")
 	if !ok {
@@ -258,6 +258,18 @@ func (r reconciler) wantRunJudge(ctx context.Context, rec *storedRelease, index 
 	return r.leases.Want(job)
 }
 
+func (r reconciler) repostPreparedJudgement() error {
+	// Evidence belongs to the generation, while pacing can change until grant.
+	job := r.prepared.job
+	profile, ok := r.budget.Choose(job.Role, 0, nil, "")
+	if !ok {
+		r.leases.WithdrawRelease(job.WorkItem)
+		return nil
+	}
+	job.Profile, job.Rates = profile.String(), r.budget.Rates(profile)
+	return r.leases.Want(job)
+}
+
 func runVerdict(attempt controlplane.AttemptRecord, surprises int, refusal bool) (string, string) {
 	result, valid := judge.Decode(attempt, roles.Context{Refusal: refusal})
 	if !valid || !result.Covers(surprises) || result.Cause != nil {
@@ -267,7 +279,7 @@ func runVerdict(attempt controlplane.AttemptRecord, surprises int, refusal bool)
 	answer := 0
 	var reasons []string
 	for i, judgement := range result.Judgements {
-		if len(judgement.Calls) != 0 {
+		if len(judgement.Calls) != 0 || strings.TrimSpace(judgement.Reason) == "" {
 			return "real", judge.InvalidVerdict
 		}
 		answer = max(answer, slices.Index(rank, judgement.Answer))
