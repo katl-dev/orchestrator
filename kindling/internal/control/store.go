@@ -87,6 +87,14 @@ type pendingPush struct {
 	Expected string      `json:"expected,omitempty"`
 	Error    string      `json:"error,omitempty"`
 	Carry    *pushReview `json:"carry,omitempty"`
+	// Open is the pull request's text, which settling a landed push moves to
+	// the delivered row. Absent on pushes that open no pull request.
+	Open *pullRequestText `json:"open,omitempty"`
+}
+
+type pullRequestText struct {
+	Title   string `json:"title,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 type pushReview struct {

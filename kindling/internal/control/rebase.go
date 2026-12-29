@@ -247,7 +247,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, j *job, o observed, act action
 	if !o.rereview && clean && head == rebased && o.review != nil && o.review.Head == from {
 		carry = &pushReview{PR: o.pr.Number, Source: *o.review, Note: "kindling rebased it onto the base without conflicts."}
 	}
-	if err := s.pushDelivery(ctx, j, work, from, recs, final, followUps, carry); err != nil {
+	if err := s.pushDelivery(ctx, j, from, recs, final, followUps, carry, nil); err != nil {
 		return err
 	}
 	s.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !clean, "checks_passed", passed)

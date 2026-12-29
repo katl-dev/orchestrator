@@ -112,7 +112,7 @@ func (s *Kindling) nitJob(ctx context.Context, j *job, o observed) error {
 		note = "The implementer made the nits in the files it may change, the checks passed, and no further review ran."
 	}
 	carry := &pushReview{PR: o.pr.Number, Source: source, Note: note}
-	return s.pushDelivery(ctx, j, work, from, []Attempt{edit}, 0, nil, carry)
+	return s.pushDelivery(ctx, j, from, []Attempt{edit}, 0, nil, carry, nil)
 }
 
 func nitFileBound(patterns []string) string {
@@ -191,7 +191,7 @@ func (s *Kindling) restoreNits(ctx context.Context, j *job, o observed) error {
 		source.Nits = reviewNits{Status: nitDropped, Reason: reason}
 		rec := Attempt{Role: roleKindling, From: head, Head: nit.From, Outcome: outcomeRestored, Started: time.Now()}
 		carry := &pushReview{PR: o.pr.Number, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
-		return s.pushDelivery(ctx, j, s.ws.Mirror(), head, []Attempt{rec}, 0, nil, carry)
+		return s.pushDelivery(ctx, j, head, []Attempt{rec}, 0, nil, carry, nil)
 	}
 	return fmt.Errorf("no carried nit review recorded for %s", shortSHA(head))
 }

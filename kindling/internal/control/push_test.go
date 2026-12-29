@@ -13,8 +13,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
-// Reject saving cancellation as a rejection, losing checked work on restart,
-// or pushing again when the response was lost after the write.
+// Reject saving cancellation as a rejection, losing checked work or the
+// author's pull request summary on restart, or pushing again when the response
+// was lost after the write.
 func TestCancelledAuthorPushRecovers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -66,12 +67,32 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 			if pr := f.state().PR; pr == nil || pr.Head.SHA != head || f.writes("POST pulls") != 1 {
 				t.Fatalf("recovery did not open one pull request at %s: %+v", head, pr)
 			}
+			if st := f.state(); st.PRTitle != "Extend the queue" || !strings.Contains(st.PRBody, "The replacement scope is delivered.") {
+				t.Fatalf("recovered pull request lost the author's text: title %q, body %q", st.PRTitle, st.PRBody)
+			}
 			if got := f.lastAttempt(config.RoleImplementer).Outcome; got != outcomeDone ||
 				len(h.specs) != 1 || strings.Contains(f.outcomes(), outcomePushFailed) {
 				t.Fatalf("want one delivered author launch, got %d launches and %q", len(h.specs), f.outcomes())
 			}
 			requirePushes(t, log, head, pushes)
 		})
+	}
+}
+
+// Reject requiring pull request text of a push staged without any, as stored
+// documents from before the text was recorded have.
+func TestPendingPushWithoutPRText(t *testing.T) {
+	f := newSerialFixture(t)
+	f.edit(func(st *ghState) { st.TrackPR = true })
+	head := f.seedPendingPush("")
+
+	f.must() // push and settle
+	f.must() // open the pull request
+	f.s.jobs.Wait()
+
+	st := f.state()
+	if st.PR == nil || st.PR.Head.SHA != head || st.PRTitle != "Checked change" || st.PRBody != deliveryPRBody(7, "") {
+		t.Fatalf("pull request = %+v titled %q with body %q, want one at %s titled from the commit with no summary", st.PR, st.PRTitle, st.PRBody, head)
 	}
 }
 
@@ -82,7 +103,7 @@ func TestPendingPushDeadlineLeavesNoError(t *testing.T) {
 	marker, log := f.stallPush(false)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := f.s.pushPending(ctx, nil, 7, f.s.ws.Mirror(), "", head); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err := f.s.pushPending(ctx, nil, 7); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("stalled push returned %v with context error %v, want deadline", err, ctx.Err())
 	}
 	if _, err := os.Stat(marker); err != nil {

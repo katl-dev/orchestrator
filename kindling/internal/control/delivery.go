@@ -406,10 +406,6 @@ func (s *Kindling) deliver(ctx context.Context, j *job, o observed, d delivery) 
 		return record(err)
 	}
 	title := deliveryPRTitle(message)
-	if kept {
-		rec.KeptPRSummary = &res.result.Summary
-		rec.KeptPRTitle = title
-	}
 	// The ledger records delivery before opening or updating the PR, so
 	// reconcile can finish that write without running the author again.
 	rec.Head = head
@@ -423,7 +419,8 @@ func (s *Kindling) deliver(ctx context.Context, j *job, o observed, d delivery) 
 		rec.Detail = res.result.Summary
 		drafts = nil
 	}
-	if err := s.pushDelivery(ctx, j, d.work, d.expected, []Attempt{rec}, 0, drafts, nil); err != nil {
+	open := &pullRequestText{Title: title, Summary: res.result.Summary}
+	if err := s.pushDelivery(ctx, j, d.expected, []Attempt{rec}, 0, drafts, nil, open); err != nil {
 		return err
 	}
 	pushed = true
@@ -451,50 +448,73 @@ func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, r
 	return paths[0], "", nil
 }
 
-// pushDelivery records the checked batch, including the author's complete
-// decision account, before its leased push. Reconcile settles the original row
-// from the observed branch or PR head, retrying an interrupted push if its lease
-// still holds. An unchanged kept PR only needs the durable plan application
-// before its PR edit.
-func (s *Kindling) pushDelivery(ctx context.Context, j *job, work, expected string, batch []Attempt, final int, drafts []draft, carry *pushReview) error {
-	n := j.issue
-	a := batch[final]
-	if err := s.store.edit(n, func(d *issueDocument) {
-		if a.Role == config.RoleDesigner || len(drafts) > 0 {
-			d.addAttemptDrafts(n, a, drafts)
-		}
-		// Once staged, push recovery owns these records, including on restart.
-		for _, rec := range batch {
-			d.removeRunning(rec.Started)
-		}
-		start := len(d.Ledger.Attempts)
-		d.Ledger.Attempts = append(d.Ledger.Attempts, batch...)
-		if a.Unchanged {
-			d.showLedger(n)
-			return
-		}
-		d.Push = &pendingPush{Start: start, End: start + len(batch), Attempt: start + final, Outcome: a.Outcome, Expected: expected, Carry: carry}
-		d.Ledger.Attempts[d.Push.Attempt].Outcome = outcomePushing
-	}); err != nil {
-		return err
-	}
-	if !a.Unchanged {
-		if err := s.pushPending(ctx, j, n, work, expected, a.Head); err != nil {
-			return err
-		}
-	}
-	defer j.showStep(updatingGitHub)()
-	return s.publishPending(ctx, n)
+// stagedDelivery stages a checked batch, including the author's complete
+// decision account, for a leased push of the head its final row names. The
+// pass settles that row from the observed branch or PR head, retrying an
+// interrupted push if its lease still holds. An unchanged kept PR pushes
+// nothing and only needs the durable plan application before its PR edit.
+type stagedDelivery struct {
+	batch    []Attempt
+	final    int    // index of the row that carries the head
+	expected string // the branch's commit the push must replace
+	drafts   []draft
+	carry    *pushReview
+	open     *pullRequestText // nil when the delivery opens no pull request
 }
 
-// pushPending makes the leased push of the pending head from dir and settles
-// it as landed. It saves a push error only while ctx is live: a cancelled or
-// timed-out push leaves no error, so a later pass may repeat it. A saved error
-// means Git or GitHub answered, and the next pass settles from a fresh
-// observation instead of repeating.
-func (s *Kindling) pushPending(ctx context.Context, j *job, n int, dir, expected, head string) error {
+func (t stagedDelivery) apply(n int, d *issueDocument) {
+	a := t.batch[t.final]
+	if a.Role == config.RoleDesigner || len(t.drafts) > 0 {
+		d.addAttemptDrafts(n, a, t.drafts)
+	}
+	// Once staged, push recovery owns these records, including on restart.
+	for _, rec := range t.batch {
+		d.removeRunning(rec.Started)
+	}
+	start := len(d.Ledger.Attempts)
+	d.Ledger.Attempts = append(d.Ledger.Attempts, t.batch...)
+	if a.Unchanged {
+		t.open.record(&d.Ledger.Attempts[start+t.final])
+		d.showLedger(n)
+		return
+	}
+	d.Push = &pendingPush{Start: start, End: start + len(t.batch), Attempt: start + t.final, Outcome: a.Outcome, Expected: t.expected, Carry: t.carry, Open: t.open}
+	d.Ledger.Attempts[d.Push.Attempt].Outcome = outcomePushing
+}
+
+// record puts the pull request's text on the delivered row, from which a
+// later pass can open or edit the pull request.
+func (t *pullRequestText) record(a *Attempt) {
+	if t == nil {
+		return
+	}
+	summary := t.Summary
+	a.KeptPRTitle, a.KeptPRSummary = t.Title, &summary
+}
+
+// pushDelivery stages a delivery and carries it out.
+func (s *Kindling) pushDelivery(ctx context.Context, j *job, expected string, batch []Attempt, final int, drafts []draft, carry *pushReview, open *pullRequestText) error {
+	return s.storeUpdate(ctx, j, stagedDelivery{batch: batch, final: final, expected: expected, drafts: drafts, carry: carry, open: open})
+}
+
+// pushPending makes the leased push that issue n's document has staged and
+// settles it as landed. It does nothing without a staged push, or with one
+// that has a saved error. It saves a push error only while ctx is live: a
+// cancelled or timed-out push leaves no error, so a later pass may repeat it. A
+// saved error means Git or GitHub answered, and the next pass settles from a
+// fresh observation instead of repeating. The push is made from the mirror,
+// which holds the commits of every worktree and outlives them.
+func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
+	doc, err := s.store.load(n)
+	if err != nil {
+		return err
+	}
+	head, pending := doc.pendingHead()
+	if !pending || doc.Push.Error != "" {
+		return nil
+	}
 	restore := j.showStep("pushing")
-	err := s.ws.Push(ctx, dir, branchName(n), expected, head)
+	err = s.ws.Push(ctx, s.ws.Mirror(), branchName(n), doc.Push.Expected, head)
 	restore()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -537,6 +557,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 		a := &d.Ledger.Attempts[p.Attempt]
 		if landed {
 			a.Outcome = p.Outcome
+			p.Open.record(a)
 			if p.Carry != nil {
 				d.carryReview(*p.Carry, a.Head, keyMarker(kindReview, timeKey(a.Started)))
 			}
@@ -712,7 +733,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, j *job, o observed, act act
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed
-			return s.pushDelivery(ctx, j, work, head, []Attempt{rec}, 0, drafts, nil)
+			return s.pushDelivery(ctx, j, head, []Attempt{rec}, 0, drafts, nil, nil)
 		}
 	}
 	if err != nil {
