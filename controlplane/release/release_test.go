@@ -70,7 +70,7 @@ func setup(t *testing.T) *fixture {
 	api.Issues = []githubtest.TestIssue{{
 		PostedIssue: githubtest.PostedIssue{Number: controlNumber}, AuthorID: githubtest.AppID, State: "OPEN",
 	}}
-	f := &fixture{t: t, api: api, reconciler: reconciler{client: client}}
+	f := &fixture{t: t, api: api, reconciler: reconciler{client: client, branch: func(n int) string { return fmt.Sprintf("issue-%d", n) }}}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	f.now = func() time.Time { return now }
 	f.replaceStore()
@@ -93,7 +93,7 @@ func (f *fixture) replaceStore() {
 	f.target(true)
 	f.cache = github.NewCache(f.client, nil, nil)
 	f.admitter = admission.New(f.cache, f.client, heads.New(store, f.client), []int64{maintainer})
-	f.holds, err = decisions.New(store, decisions.NewAppGitHub(f.client, func(n int) string { return fmt.Sprintf("issue-%d", n) }),
+	f.holds, err = decisions.New(store, decisions.NewAppGitHub(f.client, f.branch),
 		nil, decisions.Config{Prefix: issues.ToolPrefix, Now: func() time.Time { return f.now() }})
 	if err != nil {
 		f.t.Fatal(err)
@@ -183,7 +183,7 @@ func releaseIssue(number, milestone int, key string, author int, reason string) 
 func TestReleaseStartsWithoutRows(t *testing.T) {
 	f := setup(t)
 	f.checkpointControl()
-	controller, err := NewController(f.store, f.cache, f.client, f.admitter, f.holds)
+	controller, err := NewController(f.store, f.cache, f.client, f.admitter, f.holds, f.branch)
 	if err != nil {
 		t.Fatal(err)
 	}

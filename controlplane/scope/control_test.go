@@ -26,7 +26,7 @@ var testNow = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 func markedIssue(n int) github.Issue {
 	return github.Issue{
 		Number: n, State: "OPEN", Author: github.Actor{ID: appID, Bot: true},
-		Body: issues.Marker(prefix, controlKind, controlKey),
+		Body: issues.Marker(prefix, control.IssueKind, control.IssueMarkerKey),
 	}
 }
 
@@ -139,7 +139,7 @@ func TestScopeOpensOneControlIssue(t *testing.T) {
 			t.Errorf("control issue body lacks %q: %s", text, issue.Body)
 		}
 	}
-	if !hasControlMarker(issue) {
+	if !control.HasMarker(issue) {
 		t.Fatalf("control issue body has no marker footer: %s", issue.Body)
 	}
 }
@@ -165,7 +165,7 @@ func repeatControlCreate(t *testing.T, r reconciler, api *fakeControlGitHub, now
 			t.Errorf("looked up since %v, want %v", since, want)
 		}
 	}
-	if !hasControlMarker(api.created[1]) || api.created[0].Body != api.created[1].Body {
+	if !control.HasMarker(api.created[1]) || api.created[0].Body != api.created[1].Body {
 		t.Fatal("the repeated create changed the control issue body or key")
 	}
 }

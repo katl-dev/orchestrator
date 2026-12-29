@@ -134,7 +134,7 @@ func (g *groomFixture) facts() Facts {
 	if g.pr.Merged {
 		state = "MERGED"
 	}
-	g.api.PullRequests = []github.PR{{Number: g.pr.Number, HeadOID: g.pr.Head, State: state, Merged: g.pr.Merged, MergedAt: g.pr.MergedAt}}
+	g.api.PullRequests = []github.PR{{Number: g.pr.Number, HeadRef: Branch(issueNumber), HeadOID: g.pr.Head, State: state, Merged: g.pr.Merged, MergedAt: g.pr.MergedAt}}
 	row, err := g.store.Get(g.t.Context(), g.key)
 	if err != nil {
 		g.t.Fatal(err)

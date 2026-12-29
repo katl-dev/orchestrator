@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
+	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -136,7 +137,7 @@ func TestScopePublishesOpenDependencyCycles(t *testing.T) {
 		{Number: 3, Labels: map[string]github.Attribution{"design": {}}, BlockedBy: []github.IssueRef{link(4)}},
 		{Number: 4, Labels: map[string]github.Attribution{"spike": {}}, BlockedBy: []github.IssueRef{link(3)}},
 		{Number: 5, BlockedBy: []github.IssueRef{link(5)}},
-		{Number: 6, Labels: map[string]github.Attribution{skipLabel: {}}, BlockedBy: []github.IssueRef{link(7)}},
+		{Number: 6, Labels: map[string]github.Attribution{selection.SkipLabel: {}}, BlockedBy: []github.IssueRef{link(7)}},
 		{Number: 7, Labels: map[string]github.Attribution{"design": {}}, BlockedBy: []github.IssueRef{link(6)}},
 		{Number: 8, BlockedBy: []github.IssueRef{link(3), link(2)}},
 		{Number: 9, BlockedBy: []github.IssueRef{{Number: 9, Repository: "elsewhere/repo"}}},

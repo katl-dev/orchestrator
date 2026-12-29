@@ -7,7 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
-	"github.com/katl-dev/orchestrator/controlplane/scope"
+	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -42,7 +42,7 @@ func TestWorkItemReconcilesPriorityLabels(t *testing.T) {
 		cfg, _, _ := f.store.Target()
 		input := controlplane.OrderInput{TopPriority: cfg.Priority.TopRank(), BlockedBy: make(map[int][]int)}
 		for _, issue := range f.repo.OpenIssues() {
-			entry, blockers, _ := scope.OrderEntry(cfg, "o/r", issue)
+			entry, blockers, _ := selection.OrderEntry(cfg, "o/r", issue)
 			entry.Ready = len(blockers) == 0
 			input.Open = append(input.Open, entry)
 			input.BlockedBy[entry.Number] = blockers
