@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,17 +132,45 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	filingAfter, filingErr := r.stepRemovalFilings(ctx, key)
 	journeyAfter, journeyErr := r.stepJourneyFilings(ctx, key)
 	cycleAfter, cycleErr := r.stepCycleHolds(ctx, key)
-	after, err := r.step(ctx, key)
-	// Posting is independent of dispatch and uses any plan just recorded by step.
-	postAfter, postErr := r.postPlans(ctx, key)
-	evidenceAfter, evidenceErr := r.publishEvidence(ctx, key)
-	for _, next := range []time.Duration{holdAfter, filingAfter, journeyAfter, cycleAfter, postAfter, evidenceAfter} {
-		after = controlplane.Sooner(after, next)
+	after, displayClear, err := r.step(ctx, key)
+	after = controlplane.Sooner(after, controlplane.Sooner(holdAfter, controlplane.Sooner(filingAfter, controlplane.Sooner(journeyAfter, cycleAfter))))
+	// Posting is independent of dispatch but waits for a known, unheld item.
+	if displayClear {
+		clear, checkErr := r.displayPublicationClear(ctx, key)
+		err = errors.Join(err, checkErr)
+		if clear {
+			postAfter, postErr := r.postPlans(ctx, key)
+			evidenceAfter, evidenceErr := r.publishEvidence(ctx, key)
+			after = controlplane.Sooner(after, controlplane.Sooner(postAfter, evidenceAfter))
+			err = errors.Join(err, postErr, evidenceErr)
+		}
 	}
-	return after, errors.Join(holdErr, filingErr, journeyErr, cycleErr, err, postErr, evidenceErr)
+	return after, errors.Join(holdErr, filingErr, journeyErr, cycleErr, err)
 }
 
-func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
+func (r reconciler) displayPublicationClear(ctx context.Context, key controlplane.Key) (bool, error) {
+	// advance can record a removal hold before it has a Decision row, or
+	// record a stop hold after observe read the Decisions.
+	merge, _, err := LoadMerge(ctx, r.store, key)
+	if err != nil || merge.hasPendingRemovalHold() {
+		return false, err
+	}
+	holds, err := decisions.ListHolds(ctx, r.store)
+	if err != nil {
+		return false, err
+	}
+	// Deliberate duplication: readRecordedHolds also matches active holds by
+	// issue. Share the filter when another caller needs only active matches.
+	return !slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
+		return hold.Active() && strconv.Itoa(hold.Number) == key.ID
+	}), nil
+}
+
+func (m MergeRecord) hasPendingRemovalHold() bool {
+	return slices.ContainsFunc(m.Removals, MergeRemoval.holdPending)
+}
+
+func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, displayClear bool, err error) {
 	var labelErr error
 	defer func() {
 		if err != nil {
@@ -154,17 +183,17 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	}()
 	branchWait, err := r.moveBranch(ctx, key)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	row, err := r.store.Get(ctx, key)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if row.Revision == 0 {
 		// Branch moves are also queued for attempts predating WorkItem admission.
 		r.leases.Withdraw(key.ID)
 		delete(r.ciReports, key.ID)
-		return branchWait, nil
+		return branchWait, false, nil
 	}
 	wait := interval
 	if branchWait > 0 {
@@ -174,36 +203,40 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if !configured {
 		r.leases.Withdraw(key.ID)
 		delete(r.ciReports, key.ID)
-		return wait, nil
+		return wait, false, nil
 	}
 	var item itemRecord
 	if err := json.Unmarshal(row.Data, &item); err != nil {
-		return 0, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
+		return 0, false, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
 	}
 	facts, err := r.observe(ctx, key, item, cfg, false)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
+	displayClear = !facts.Hold
 	if facts.pendingTriage() != nil {
-		return r.advance(ctx, key, row, item, facts, cfg, configCommit, nil)
+		after, err := r.advance(ctx, key, row, item, facts, cfg, configCommit, nil)
+		return after, displayClear, err
 	}
 	if !item.WorkflowSeeded && r.filer != nil && !facts.IssueClosed {
 		workflows, err := r.filer.Workflows(ctx, item.Issue)
 		if err != nil {
-			return 0, err
+			return 0, displayClear, err
 		}
 		item.seedWorkflow(workflows.Original)
 		if err := r.saveItemProgress(ctx, key, &row, item); err != nil {
-			return 0, err
+			return 0, displayClear, err
 		}
 	}
 	item.HeadRisk = facts.headRisk
-	labelErr = r.writePriorityLabels(ctx, facts)
+	if displayClear {
+		labelErr = r.writePriorityLabels(ctx, facts)
+	}
 	if err := r.recoverJourneySpec(ctx, key, &row, &item, facts.Attempts); err != nil {
-		return 0, err
+		return 0, displayClear, err
 	}
 	if err := r.reconcileJourneyMark(ctx, key, &row, &item, facts, cfg.Labels); err != nil {
-		return 0, err
+		return 0, displayClear, err
 	}
 	newHead := item.observeCheckHead(facts.PR, r.now())
 	checks, err := r.observeChecks(ctx, key, cfg, Branch(item.Issue), item.Checks, &facts)
@@ -213,11 +246,11 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 			// report the checks. The revision fences this observation.
 			err = errors.Join(err, r.writeItem(ctx, key, row, item, row.Phase, "observed pull request head"))
 		}
-		return 0, err
+		return 0, displayClear, err
 	}
 	gateWait, err := r.maintainGateChecks(ctx, key, facts.PR)
 	if err != nil {
-		return 0, err
+		return 0, displayClear, err
 	}
 	if gateWait > 0 {
 		wait = min(wait, gateWait)
@@ -226,7 +259,7 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if advanceWait > 0 {
 		wait = min(wait, advanceWait)
 	}
-	return wait, err
+	return wait, displayClear, err
 }
 
 // MergeReadiness computes readiness from current facts before a merge write.
@@ -286,18 +319,27 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 
 	if item.ClosedObserved && !liveIssue && pendingTriage(item.TriageDecisions, true) == nil && !item.journeyOutstandingAtClose() {
 		// After confirming closure, rely on the repository resync or an issue
-		// webhook to surface a reopen. A cold cache or an evicted closed issue
-		// needs no individual lookup. Attempts still need settlement.
+		// webhook to surface a reopen. Read live facts after a cache miss only
+		// if evidence can still be published. Attempts still need settlement.
 		issue, err := item.cachedIssue(ctx, r.issues)
+		evidencePending := item.evidencePending(r.now())
+		if errors.Is(err, github.ErrNotFound) && evidencePending {
+			issue, err = r.issues.Issue(ctx, item.Issue)
+		}
 		if errors.Is(err, github.ErrNotFound) || err == nil && issue.State == "CLOSED" {
 			f.IssueClosed = true
-			f.IssueUserFacing = cfg.Labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type).UserFacing
+			labels := slices.Collect(maps.Keys(issue.Labels))
+			// Deliberate duplication: the full issue and open PR observations
+			// also check label lists. Share if hold label matching needs more
+			// than the common isActionNeeded predicate.
+			f.Hold = slices.ContainsFunc(labels, isActionNeeded)
+			f.IssueUserFacing = cfg.Labels.Read(labels, issue.Type).UserFacing
 			lateMark, markErr := r.observeLateJourneyMark(ctx, item, cfg.Labels)
-			if markErr != nil || !lateMark {
+			if markErr != nil || !lateMark && !evidencePending {
 				return f, markErr
 			}
-			// Confirm the merged change from live facts before recording a
-			// mark or commissioning a Planner for it.
+			// Confirm a late mark against the merged change and check any
+			// reopened pull request for a hold before publishing evidence.
 			err = nil
 		}
 		if err != nil {
@@ -315,7 +357,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	// The removal holds the item from the moment its statement is decided
 	// until release is recorded, even if the Decision or the PR is absent.
-	f.Hold = slices.ContainsFunc(merge.Removals, MergeRemoval.holdPending)
+	f.Hold = merge.hasPendingRemovalHold()
 	pr := latestPullRequest(prs)
 	for _, p := range prs {
 		if p.Merged || p.State == "MERGED" {
@@ -335,6 +377,8 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 				f.PR.MergedAt = merge.Merged
 			}
 		}
+		// Deliberate duplication: the closed shortcut and full issue observation
+		// also check label lists. Share if the common predicate needs more context.
 		f.Hold = f.Hold || merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
 			return isOpenPullRequest(pr) && slices.ContainsFunc(pr.Labels, isActionNeeded)
 		})
@@ -379,10 +423,11 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		}
 	}
 	f.otherHold = f.Hold
-	for label := range snapshot.Labels {
-		f.Hold = f.Hold || isActionNeeded(label)
-	}
-	labelFacts := cfg.Labels.Read(slices.Collect(maps.Keys(snapshot.Labels)), snapshot.Type)
+	labels := slices.Collect(maps.Keys(snapshot.Labels))
+	// Deliberate duplication: the closed shortcut and open PR observation
+	// also check label lists. Share if the common predicate needs more context.
+	f.Hold = f.Hold || slices.ContainsFunc(labels, isActionNeeded)
+	labelFacts := cfg.Labels.Read(labels, snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.Spike = labelFacts.Kind == "spike"
 	if f.pendingTriage() != nil {
@@ -390,10 +435,10 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		return f, err
 	}
 	if f.IssueClosed {
-		if f.PR != nil && f.PR.Merged {
-			// A merged PR may still need the label for release tooling.
-			// Consult recorded holds before any such write.
-			err = r.readSteering(ctx, item.Issue, &f)
+		if !liveIssue || f.PR != nil && f.PR.Merged {
+			// Pending evidence and PR labels respect recorded holds. A
+			// stopped-attempt hold still needs polling after closure.
+			err = r.readRecordedHolds(ctx, item.Issue, &f)
 		}
 		return f, err
 	}
@@ -530,10 +575,41 @@ func isActionNeeded(label string) bool {
 }
 
 func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error {
+	if err := r.readRecordedHolds(ctx, issue, f); err != nil {
+		return err
+	}
+	asks, err := decisions.ListDecisions(ctx, r.store)
+	if err != nil {
+		return err
+	}
+	pending := f.pendingTriage()
+	targetsItem := func(number int) bool {
+		return number == issue || f.PR != nil && number == f.PR.Number ||
+			pending != nil && pending.PR != 0 && number == pending.PR
+	}
+	f.Unanswered = slices.ContainsFunc(asks, func(ask decisions.DecisionView) bool {
+		return targetsItem(ask.Target) && ask.Unanswered()
+	})
+	if f.Unanswered {
+		return nil
+	}
+	approvals, err := decisions.ListApprovals(ctx, r.store)
+	if err != nil {
+		return err
+	}
+	f.Unanswered = slices.ContainsFunc(approvals, func(approval decisions.ApprovalView) bool {
+		return targetsItem(approval.Number) && approval.Open()
+	})
+	return nil
+}
+
+func (r reconciler) readRecordedHolds(ctx context.Context, issue int, f *Facts) error {
 	holds, err := decisions.ListHolds(ctx, r.store)
 	if err != nil {
 		return err
 	}
+	// Deliberate duplication: displayPublicationClear also matches active holds
+	// by issue. Share the filter when another caller needs only active matches.
 	for _, hold := range holds {
 		if hold.Number != issue {
 			continue
@@ -561,28 +637,6 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 			}
 		}
 	}
-	asks, err := decisions.ListDecisions(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	pending := f.pendingTriage()
-	targetsItem := func(number int) bool {
-		return number == issue || f.PR != nil && number == f.PR.Number ||
-			pending != nil && pending.PR != 0 && number == pending.PR
-	}
-	f.Unanswered = slices.ContainsFunc(asks, func(ask decisions.DecisionView) bool {
-		return targetsItem(ask.Target) && ask.Unanswered()
-	})
-	if f.Unanswered {
-		return nil
-	}
-	approvals, err := decisions.ListApprovals(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	f.Unanswered = slices.ContainsFunc(approvals, func(approval decisions.ApprovalView) bool {
-		return targetsItem(approval.Number) && approval.Open()
-	})
 	return nil
 }
 

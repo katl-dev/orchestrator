@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
 )
 
 func reportPlan(f *fixture, grant controlplane.LeaseGrant, text string) {
@@ -73,6 +74,34 @@ func assertPlanComment(t *testing.T, comment github.Comment, grant controlplane.
 	if comment.Body != want || comment.Author.ID != botAccount {
 		t.Fatalf("comment = %+v, want App-authored body %q", comment, want)
 	}
+}
+
+// Reject pausing settlement with publication, or dropping the held plan.
+func TestWorkItemDefersPlanCommentDuringHold(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	grant := f.grant(planner, 1)
+	f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+	reportPlan(f, grant, planText)
+	f.pass()
+	f.pass()
+	_, item := f.phase(WaitMaintainer)
+	if len(item.Plans) != 1 || item.Plans[0].Attempt != grant.ID || item.Plans[0].Text != planText {
+		t.Fatalf("plans while held = %+v, want the completed plan", item.Plans)
+	}
+	if attempt := f.requireAttempts(1)[0]; attempt.State != measures.StateSettled {
+		t.Fatalf("attempt state = %s, want settled", attempt.State)
+	}
+	if f.repo.creates != 0 || f.repo.commentReads != 0 || f.repo.deletes != 0 {
+		t.Fatalf("plan calls while held = %d creates, %d reads, %d deletes", f.repo.creates, f.repo.commentReads, f.repo.deletes)
+	}
+	delete(f.repo.liveLabels, issues.ActionNeededLabel)
+	f.pass()
+	f.pass()
+	if f.repo.creates != 1 || len(f.repo.comments) != 1 {
+		t.Fatalf("published %d plans in %d creates after release, want one", len(f.repo.comments), f.repo.creates)
+	}
+	assertPlanComment(t, f.repo.comments[0], grant, planText)
 }
 
 // Returning a post refusal inside the phase step would withdraw the implementer.

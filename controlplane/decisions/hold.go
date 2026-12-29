@@ -363,7 +363,7 @@ func (d *Decisions) labelHolds(ctx context.Context, issue, covered int) (held bo
 	if covered != 0 {
 		coveredHeld, err = d.hasLabel(ctx, covered)
 		var status *github.StatusError
-		if errors.As(err, &status) && status.Status == http.StatusNotFound {
+		if errors.Is(err, github.ErrNotFound) || errors.As(err, &status) && status.Status == http.StatusNotFound {
 			coveredHeld = false
 		} else if err != nil {
 			return false, 0, fmt.Errorf("observe held pull request #%d: %w", covered, err)

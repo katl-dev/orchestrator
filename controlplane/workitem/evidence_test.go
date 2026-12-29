@@ -2,16 +2,23 @@ package workitem
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/queue"
+	"github.com/katl-dev/orchestrator/review"
 )
 
 // Rejects a new POST on every change, a PATCH or lookup on unchanged evidence,
@@ -80,6 +87,239 @@ func TestEvidenceFollowsCIHead(t *testing.T) {
 		t.Fatalf("publication after changed evidence on returned head = %+v", comments)
 	}
 	assertEvidence(t, comments[0], pr.Number, pr.HeadOID, "`ci` (`CI`): pass (`success`)", "[check run]("+updatedURL+")")
+}
+
+// Reject publishing a changed result while held or creating a new comment
+// for the same head after release.
+func TestEvidenceDefersUpdateDuringHold(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	pr := &f.repo.prs[0]
+	f.pass()
+	first := f.repo.prComments[pr.Number][0]
+	pr.Labels = []string{issues.ActionNeededLabel}
+	f.repo.checkRuns = []github.MergeCheckRun{{ID: 45, Name: "CI", AppSlug: "github-actions", Conclusion: "success"}}
+	f.pass()
+	f.pass()
+	f.phase(WaitMaintainer)
+	if comments := f.repo.prComments[pr.Number]; !slices.Equal(comments, []github.Comment{first}) || f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("while held, comments = %+v, creates = %d, patches = %d", comments, f.repo.creates, f.repo.patches)
+	}
+	pr.Labels = nil
+	f.pass()
+	f.pass()
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 1 || comments[0].ID != first.ID || f.repo.creates != 1 || f.repo.patches != 1 {
+		t.Fatalf("after release, comments = %+v, creates = %d, patches = %d", comments, f.repo.creates, f.repo.patches)
+	}
+	assertEvidence(t, comments[0], pr.Number, pr.HeadOID, "`ci` (`CI`): pass (`success`)")
+}
+
+// Reject using a stored phase or treating a step error as permission to
+// finish an earlier head's publication.
+func TestEvidenceDefersUnfinishedCreateDuringHold(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	pr := &f.repo.prs[0]
+	pr.HeadOID = initialGateHead
+	f.refuseEvidenceCreate()
+	f.phase(WaitChecks)
+	pr.HeadOID = firstGateHead
+	pr.Labels = []string{issues.ActionNeededLabel}
+	f.repo.checkErr = context.DeadlineExceeded
+	f.now = f.now.Add(interval)
+	// Held items skip new CI lookups. Fail a read that still runs after
+	// observation to exercise the error return before the phase is stored.
+	workflowErr := errors.New("workflow read failed")
+	f.filer = failedWorkflowRead{err: workflowErr}
+	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, workflowErr) {
+		t.Fatalf("held reconcile error = %v, want workflow read failure", err)
+	}
+	f.phase(WaitChecks)
+	f.filer = nil
+	f.pass()
+	f.phase(WaitMaintainer)
+	if len(f.repo.prComments[pr.Number]) != 0 || f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("while held, creates = %d, patches = %d", f.repo.creates, f.repo.patches)
+	}
+	pr.Labels = nil
+	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, f.repo.checkErr) {
+		t.Fatalf("released reconcile error = %v, want check read failure", err)
+	}
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 1 || f.repo.creates != 2 || f.repo.patches != 0 {
+		t.Fatalf("after release, comments = %+v, creates = %d, patches = %d", comments, f.repo.creates, f.repo.patches)
+	}
+	assertEvidence(t, comments[0], pr.Number, initialGateHead, "`ci` (`CI`): wait")
+}
+
+// Reject using only the hold observed before the phase advances.
+func TestEvidenceDefersPublicationWhenPassRaisesHold(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.setupStopHolds()
+	generation := f.reviewStopFixture(true, review.Design)
+	pr := &f.repo.prs[0]
+	pr.HeadOID = initialGateHead
+	f.reconciler.now = func() time.Time { return f.now }
+	f.refuseEvidenceCreate()
+	pr.HeadOID = "head"
+	f.pass()
+	grant := f.grant(triager, generation+1)
+	f.sync(controlplane.AttemptReport{
+		ID: grant.ID, Generation: grant.Generation, Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+	})
+	f.pass()
+	f.phase(AtWork)
+	f.repo.checkRuns = []github.MergeCheckRun{{ID: 45, Name: "CI", AppSlug: "github-actions", Conclusion: "success"}}
+	f.now = f.now.Add(interval)
+	creates, patches := f.repo.creates, f.repo.patches
+	f.pass()
+	holds, err := decisions.ListHolds(t.Context(), f.store)
+	if err != nil || !slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
+		return hold.Number == issueNumber && hold.Category == decisions.HoldStop && hold.Active()
+	}) {
+		t.Fatalf("holds = %+v, error = %v, want a newly recorded stop hold", holds, err)
+	}
+	if f.repo.creates != creates || f.repo.patches != patches {
+		t.Fatalf("pass raising the hold made %d creates and %d patches", f.repo.creates-creates, f.repo.patches-patches)
+	}
+}
+
+// Reject publishing after a queue removal records a hold but before the
+// corresponding Decision exists.
+func TestEvidenceDefersPublicationWhenPassRecordsRemovalHold(t *testing.T) {
+	f := setup(t, ciConfig)
+	gh := f.setupStopHolds()
+	f.openCIHead()
+	pr := f.repo.prs[0]
+	f.refuseEvidenceCreate()
+	merge := MergeRecord{PR: pr.Number, Head: pr.HeadOID, Removals: []MergeRemoval{{
+		PR: pr.Number, Head: pr.HeadOID,
+		RemovalEvent: queue.RemovalEvent{ID: "manual-removal", Reason: "manual", ActorLogin: "maintainer"},
+	}}}
+	if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, merge, MergeRemoved, "", "queue removal"); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(interval)
+	f.pass()
+	merge, _, err := LoadMerge(t.Context(), f.store, f.key)
+	if err != nil || len(merge.Removals) != 1 || merge.Removals[0].Hold == "" {
+		t.Fatalf("removals = %+v, want the recorded hold (error %v)", merge.Removals, err)
+	}
+	if holds, err := decisions.ListHolds(t.Context(), f.store); err != nil || len(holds) != 0 {
+		t.Fatalf("Decision holds = %+v, want none on the recording pass (error %v)", holds, err)
+	}
+	if f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("removal hold recording made a display write, creates = %d, patches = %d", f.repo.creates, f.repo.patches)
+	}
+	for range 6 {
+		f.pass()
+	}
+	if len(gh.labels) != 1 || f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("while held, labels = %v, creates = %d, patches = %d", gh.labels, f.repo.creates, f.repo.patches)
+	}
+	gh.labels = nil
+	f.pass()
+	f.pass()
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 1 || f.repo.creates != 2 || f.repo.patches != 0 {
+		t.Fatalf("after release, comments = %+v, creates = %d, patches = %d", comments, f.repo.creates, f.repo.patches)
+	}
+	assertEvidence(t, comments[0], pr.Number, pr.HeadOID, "`ci` (`CI`): wait")
+}
+
+// Reject forgetting the issue label after the first observation of closure.
+func TestEvidenceDefersPublicationForClosedIssueDuringHold(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	pr := &f.repo.prs[0]
+	f.refuseEvidenceCreate()
+	f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+	f.repo.state = "CLOSED"
+	pr.State = "CLOSED"
+	f.now = f.now.Add(interval)
+	f.pass()
+	f.phase(Done)
+	f.pass()
+	// Full resync can evict a closed issue before publication resumes.
+	f.repo.cacheMissing = true
+	f.pass()
+	if len(f.repo.prComments[pr.Number]) != 0 || f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("while issue is held, creates = %d, patches = %d", f.repo.creates, f.repo.patches)
+	}
+	delete(f.repo.liveLabels, issues.ActionNeededLabel)
+	pr.State = "OPEN"
+	pr.Labels = []string{issues.ActionNeededLabel}
+	f.pass()
+	if len(f.repo.prComments[pr.Number]) != 0 || f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("with reopened pull request held, creates = %d, patches = %d", f.repo.creates, f.repo.patches)
+	}
+	pr.Labels = nil
+	f.pass()
+	f.pass()
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 1 || f.repo.creates != 2 || f.repo.patches != 0 {
+		t.Fatalf("after release, comments = %+v, creates = %d, patches = %d", comments, f.repo.creates, f.repo.patches)
+	}
+	assertEvidence(t, comments[0], pr.Number, pr.HeadOID, "`ci` (`CI`): wait")
+}
+
+// Reject abandoning a recorded stop hold's release polling when both the
+// issue and its unmerged PR close with evidence still pending.
+func TestEvidenceResumesAfterRecordedStopReleasedOnClosedIssue(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	pr := &f.repo.prs[0]
+	f.refuseEvidenceCreate()
+	gh := holdtest.NewGitHub()
+	var err error
+	f.decisions, err = decisions.New(f.store, gh, nil, decisions.Config{Prefix: issues.ToolPrefix, Now: func() time.Time { return f.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdKey := controlplane.Key{Kind: controlplane.Decision, ID: fmt.Sprintf("hold/%d/stopped-attempt/author", issueNumber)}
+	hold := json.RawMessage(fmt.Sprintf(`{"request":{"Number":%d,"Category":"stopped-attempt","Cause":"author"},"pr":%d}`, issueNumber, pr.Number))
+	if _, err := f.store.Write(t.Context(), holdKey, controlplane.Change{Phase: "open", Cause: "labels set", Data: hold}); err != nil {
+		t.Fatal(err)
+	}
+	gh.IssueLabels[issueNumber] = []string{issues.ActionNeededLabel}
+	gh.IssueLabels[pr.Number] = []string{issues.ActionNeededLabel}
+	f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+	pr.Labels = []string{issues.ActionNeededLabel}
+	f.repo.state, pr.State = "CLOSED", "CLOSED"
+	f.now = f.now.Add(interval)
+	f.pass()
+	f.pass()
+	f.phase(Done)
+	if f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("while held, creates = %d, patches = %d", f.repo.creates, f.repo.patches)
+	}
+	delete(gh.IssueLabels, issueNumber)
+	delete(gh.IssueLabels, pr.Number)
+	delete(f.repo.liveLabels, issues.ActionNeededLabel)
+	pr.Labels = nil
+	for range 3 {
+		f.pass()
+	}
+	row, err := f.store.Get(t.Context(), holdKey)
+	if err != nil || row.Phase != string(decisions.Released) {
+		t.Fatalf("hold phase = %q, want released (error %v)", row.Phase, err)
+	}
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 1 || f.repo.creates != 2 || f.repo.patches != 0 {
+		t.Fatalf("after release, comments = %+v, creates = %d, patches = %d", comments, f.repo.creates, f.repo.patches)
+	}
+	assertEvidence(t, comments[0], pr.Number, pr.HeadOID, "`ci` (`CI`): wait")
+}
+
+func (f *fixture) refuseEvidenceCreate() {
+	f.t.Helper()
+	refusal := &github.StatusError{Status: http.StatusUnprocessableEntity}
+	f.repo.createCommentErr = refusal
+	if _, err := f.reconcile(f.t.Context(), f.key); !errors.Is(err, refusal) {
+		f.t.Fatalf("initial reconcile error = %v, want create refusal", err)
+	}
+	f.repo.createCommentErr = nil
 }
 
 // Rejects creating twice after a create lands without a response, and accepting

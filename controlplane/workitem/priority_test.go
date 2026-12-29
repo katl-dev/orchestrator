@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -109,6 +110,59 @@ func TestWorkItemSkipsPriorityLabelWrites(t *testing.T) {
 			f.pass()
 			if len(f.repo.writes) != 0 || !slices.Equal(pr.Labels, want) {
 				t.Fatalf("writes = %v, labels = %v", f.repo.writes, pr.Labels)
+			}
+		})
+	}
+}
+
+// Reject writing a mismatch before all hold sources have been observed.
+func TestWorkItemDefersPriorityLabelsDuringHold(t *testing.T) {
+	for _, source := range []string{"issue label", "pull request label", "recorded hold", "recorded hold on closed issue"} {
+		t.Run(source, func(t *testing.T) {
+			f := setup(t)
+			configurePriorityDisplay(f, fixtureTarget)
+			f.openCIHead()
+			pr := &f.repo.prs[0]
+			pr.Labels = []string{"priority/p0"}
+			holdKey := controlplane.Key{Kind: controlplane.Decision, ID: "hold/7/spend/cap"}
+			writeHold := func(phase string, revision int64) {
+				t.Helper()
+				if _, err := f.store.Write(t.Context(), holdKey, controlplane.Change{
+					ExpectedRevision: revision, Phase: phase, Cause: phase,
+					Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch source {
+			case "issue label":
+				f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+			case "pull request label":
+				pr.Labels = append(pr.Labels, issues.ActionNeededLabel)
+			case "recorded hold", "recorded hold on closed issue":
+				writeHold("held", 0)
+				if source == "recorded hold on closed issue" {
+					f.repo.state = "CLOSED"
+				}
+			}
+			before := slices.Clone(pr.Labels)
+			f.pass()
+			if len(f.repo.writes) != 0 || !slices.Equal(pr.Labels, before) {
+				t.Fatalf("while held, writes = %v, labels = %v, want %v", f.repo.writes, pr.Labels, before)
+			}
+			switch source {
+			case "issue label":
+				delete(f.repo.liveLabels, issues.ActionNeededLabel)
+			case "pull request label":
+				pr.Labels = []string{"priority/p0"}
+			case "recorded hold", "recorded hold on closed issue":
+				writeHold("released", 1)
+			}
+			f.pass()
+			f.pass()
+			if !slices.Equal(pr.Labels, []string{"priority/p1"}) ||
+				!slices.Equal(f.repo.writes, []string{"label:priority/p1", "unlabel:priority/p0"}) {
+				t.Fatalf("after release, writes = %v, labels = %v", f.repo.writes, pr.Labels)
 			}
 		})
 	}
