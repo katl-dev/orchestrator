@@ -27,6 +27,8 @@ type mechanicalTask struct {
 	nit   bool
 	files map[string]string
 	check func() (bool, string, error)
+	// purpose overrides the grant purpose the loop would give the attempt.
+	purpose string
 }
 
 // attempt returns the attempt's ledger entry, with outcome done only when the
@@ -39,7 +41,7 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w work
 	if !nit {
 		profile = escalate(o.ledger, role, profiles, 0)
 	}
-	rec := Attempt{Role: role, Profile: profile, From: t.from, EnvID: w.envID(), Started: time.Now(), Nit: nit}
+	rec := Attempt{Role: role, Profile: profile, From: t.from, EnvID: w.envID(), Started: time.Now(), Nit: nit, Purpose: t.purpose}
 	if nit {
 		rec.PlanStarted = o.planScope()
 		rec.PR = o.pr.Number
@@ -56,7 +58,7 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w work
 			reply, err := slot.ask(ctx, w, rec, jobTurn{
 				text: turn.text, session: turn.resume, fresh: turn.freshBrief, files: t.files, progress: turn.progress,
 			})
-			run := agentRun{outcome: reply.outcome, detail: reply.detail, result: reply.result, session: reply.session, progress: reply.progress}
+			run := reply.run()
 			if err == nil && run.progress != nil && run.progress.ReloadedResult != nil {
 				// The replay returns the saved report. Restore the shell the
 				// next turn will use, since this process started from HEAD.

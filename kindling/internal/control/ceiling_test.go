@@ -1426,23 +1426,17 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 				f.s.config().Commands.Check = []string{"bash", "-ec", check[2] + "\n" + checkHold}
 				f.must()
 				waitSwitchMarker(t, work, "check-ready")
-				// The adopted attempt keeps its stored purpose. Observe the job
-				// during the pending check to verify it also withdrew the grant.
+				// Observe the job during the pending check.
 				f.s.mu.Lock()
 				job := f.s.running[7]
-				ordinary := job != nil && job.atCeiling
-				if ordinary {
-					job.mu.Lock()
-					ordinary = !job.recovery
-					job.mu.Unlock()
-				}
+				retained := job != nil && job.atCeiling
 				f.s.mu.Unlock()
 				if err := os.WriteFile(filepath.Join(work, "check-release"), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 				f.s.jobs.Wait()
-				if !ordinary {
-					t.Error("resumed clean rebase must withdraw recovery and retain the ceiling")
+				if !retained {
+					t.Error("resumed clean rebase must retain the ceiling")
 				}
 				f.s.config().Commands.Check = check
 			} else {

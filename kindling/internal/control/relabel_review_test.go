@@ -100,7 +100,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	if act.kind != actImplement || act.fix == nil || act.fix.head != head {
 		t.Fatalf("derive = %+v, want the designer to fix the rejected head", act)
 	}
-	if err := f.s.implementJob(t.Context(), jobOf(o), o, act); err != nil {
+	if err := runImplement(f.s, t.Context(), jobOf(o), o, act); err != nil {
 		t.Fatal(err)
 	}
 	rec := f.lastAttempt(config.RoleDesigner)

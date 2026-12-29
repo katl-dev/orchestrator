@@ -555,7 +555,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
 	branch := branchName(7)

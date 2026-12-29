@@ -72,7 +72,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.rebaseJob(t.Context(), jobOf(o), o, action{}); err != nil {
+		if err := runRebase(f.s, t.Context(), jobOf(o), o, action{}); err != nil {
 			t.Fatal(err)
 		}
 		head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
@@ -89,7 +89,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.implementJob(t.Context(), jobOf(o), o, action{kind: actImplement, fix: &fixInput{head: rebased}}); err != nil {
+	if err := runImplement(f.s, t.Context(), jobOf(o), o, action{kind: actImplement, fix: &fixInput{head: rebased}}); err != nil {
 		t.Fatal(err)
 	}
 	latest := f.lastAttempt(config.RoleImplementer)

@@ -15,20 +15,21 @@ var errCeilingReobserve = errors.New("observe settled suspended work before anot
 const switchStopDetail = "kindling stopped to switch to a newer build"
 
 type suspendedJob struct {
-	Kind         string              `json:"kind"`
-	Work         string              `json:"work"`
-	Head         string              `json:"head"`
-	Expected     string              `json:"expected,omitempty"`
-	Brief        string              `json:"brief,omitempty"`
-	Conflicted   []string            `json:"conflicted,omitempty"`
-	Files        map[string]string   `json:"files,omitempty"`
-	Dependants   []int               `json:"dependants,omitempty"`
-	Rebase       *suspendedRebase    `json:"rebase,omitempty"`
-	StartingTree string              `json:"starting_tree,omitempty"`
-	DesignFix    *suspendedDesignFix `json:"design_fix,omitempty"`
-	Attempts     []suspendedAttempt  `json:"attempts"`
+	Kind     string `json:"kind"`
+	Work     string `json:"work"`
+	Head     string `json:"head"`
+	Expected string `json:"expected,omitempty"`
+	// Brief is read from records that hold a fix's brief outside State.
+	Brief    string             `json:"brief,omitempty"`
+	Attempts []suspendedAttempt `json:"attempts"`
 	// State is what the job saved under its own keys for its successor.
 	State map[string]json.RawMessage `json:"state,omitempty"`
+}
+
+// predatesState reports a suspended author or rebase recorded before these jobs
+// kept their inputs in State. It cannot be continued, only settled.
+func (sj suspendedJob) predatesState() bool {
+	return sj.State == nil && (sj.Kind == actImplement.String() || sj.Kind == actRebase.String())
 }
 
 type suspendedAttempt struct {
@@ -177,22 +178,4 @@ func (s *Kindling) jobCheckout(ctx context.Context, j *job, rev string) (string,
 		j.noteWork(work)
 	}
 	return work, err
-}
-
-// Once the resolver has committed, the fixer must continue from that commit
-// without replaying the resolution. Its original tree detects fixer edits.
-type suspendedRebase struct {
-	Clean      bool              `json:"clean"`
-	Escalated  bool              `json:"escalated,omitempty"`
-	Brief      string            `json:"brief,omitempty"`
-	Files      map[string]string `json:"files,omitempty"`
-	Resolved   *Attempt          `json:"resolved,omitempty"`
-	FixerBrief string            `json:"fixer_brief,omitempty"`
-	FixerTree  string            `json:"fixer_tree,omitempty"`
-}
-
-// The designer's failed check has handed the worktree to the embedded fixer.
-type suspendedDesignFix struct {
-	Brief  string `json:"brief"`
-	Report string `json:"report"`
 }

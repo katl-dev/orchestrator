@@ -81,13 +81,13 @@ func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	return g.fakeGitHub.RoundTrip(r)
 }
 
-// Reject activity set only in pushDelivery or appendAttempt, which can label
+// Reject activity set only in the push or the ledger write, which can label
 // ledger writes to issue 7 but miss the PR write. Also reject setting it after
 // the write, only on create, or without restoring the previous activity.
 func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 	const reviewPost = "POST /repos/o/r/issues/70/comments"
 	ensurePR := func(ctx context.Context, s *Kindling, j *job, o observed) error {
-		return s.ensurePR(ctx, j, o, "Deliver change", "Delivery summary", "")
+		return s.ensurePR(ctx, j, o.issue.Number, "Deliver change", "Delivery summary", keptPR{})
 	}
 	for _, tc := range []struct {
 		name       string
@@ -242,7 +242,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := f.s.deliver(ctx, &job{issue: 7}, observed{issue: openIssue()}, delivery{work: work, profile: "two/c/low"}); err != nil {
+				if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{issue: openIssue()}, work, delivery{profile: "two/c/low"}); err != nil {
 					t.Fatal(err)
 				}
 				if len(h.specs) != i+1 {
@@ -288,7 +288,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.deliver(ctx, jobOf(o), o, delivery{work: work, profile: "two/c/low", expected: base, resume: "s1"}); err != nil {
+	if err := runDelivery(f.s, ctx, jobOf(o), o, work, delivery{profile: "two/c/low", expected: base, resume: "s1"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 2 || h.specs[1].Resume != "s1" ||
@@ -344,7 +344,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.deliver(ctx, jobOf(o), o, delivery{work: work, expected: base, profile: "two/c/low", brief: brief}); err != nil {
+		if err := runDelivery(f.s, ctx, jobOf(o), o, work, delivery{expected: base, profile: "two/c/low", brief: brief}); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {

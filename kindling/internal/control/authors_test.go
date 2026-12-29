@@ -34,6 +34,10 @@ func (*fakeTree) check(context.Context, []string, bool) (bool, string, error) { 
 
 func (*fakeTree) provides(string) bool { return false }
 
+func (*fakeTree) install(context.Context) (string, error) { return "", nil }
+
+func (*fakeTree) refresh(context.Context) (string, error) { return "", nil }
+
 // Reject losing the brief of a job suspended before state was keyed, which
 // would hand its agent one rebuilt from whatever CI shows now.
 func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {

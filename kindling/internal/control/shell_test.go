@@ -80,7 +80,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.rebaseJob(ctx, jobOf(o), o, derive(o, f.s.config().Limits)); err == nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, derive(o, f.s.config().Limits)); err == nil {
 		t.Fatal("expected the fixer's worktree failure to prevent delivery")
 	}
 	ledger := f.document().Ledger
@@ -173,7 +173,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatalf("rebase failed instead of handing the shell to the fixer: %v", err)
 			}
 
@@ -213,7 +213,7 @@ func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.deliver(ctx, jobOf(o), o, delivery{work: work, expected: old, profile: "two/c/low"}); err != nil {
+	if err := runDelivery(f.s, ctx, jobOf(o), o, work, delivery{expected: old, profile: "two/c/low"}); err != nil {
 		t.Fatalf("delivery failed instead of starting in the base's shell: %v", err)
 	}
 

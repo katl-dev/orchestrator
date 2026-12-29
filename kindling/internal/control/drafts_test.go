@@ -134,7 +134,7 @@ func (f *fixture) runAuthor() error {
 	if err != nil {
 		return err
 	}
-	return f.s.implementJob(context.Background(), jobOf(o), o, action{kind: actImplement})
+	return runImplement(f.s, context.Background(), jobOf(o), o, action{kind: actImplement})
 }
 
 func (f *fixture) draftComments() []attemptDrafts {

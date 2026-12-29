@@ -39,7 +39,7 @@ func (s *Kindling) planJob(ctx context.Context, j *job, o observed) error {
 	if ceilingRemainder {
 		rec.Purpose = purposeCeilingRemainder
 	}
-	slot, tree, turn := &heldSlot{s: s, j: j}, &issueTree{s: s, j: j, path: work, env: &env}, jobTurn{text: brief}
+	slot, tree, turn := &heldSlot{s: s, j: j}, &issueTree{s: s, j: j, path: work, env: env}, jobTurn{text: brief}
 	reply, err := slot.ask(ctx, tree, &rec, turn)
 	if err != nil {
 		return err

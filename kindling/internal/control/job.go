@@ -131,36 +131,6 @@ func (j *job) save(key string, state any) {
 	j.saved[key] = state
 }
 
-// noteDelivery remembers the inputs of an author's rounds. brief is the first
-// turn's text, which d's own brief is only part of.
-func (j *job) noteDelivery(d delivery, brief, startingTree string) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.snapshot.Work, j.snapshot.Expected, j.snapshot.Brief = d.work, d.expected, brief
-	j.snapshot.Conflicted, j.snapshot.Files, j.snapshot.Dependants = d.conflicted, d.files, d.dependants
-	j.snapshot.StartingTree = startingTree
-}
-
-func (j *job) noteDesignFix(phase *suspendedDesignFix) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.snapshot.DesignFix = phase
-}
-
-// noteRebase remembers a rebase in progress. The job function keeps updating
-// phase without the lock, so phase may be read only once that function has
-// returned.
-func (j *job) noteRebase(work string, phase *suspendedRebase, conflicted []string) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.snapshot.Work, j.snapshot.Rebase, j.snapshot.Conflicted = work, phase, conflicted
-	// A clean rebase never reaches the author, so its mechanical turns
-	// must leave the author's replacement available.
-	if phase.Clean && phase.Escalated {
-		j.recovery = false
-	}
-}
-
 func (j *job) noteRun(started time.Time, run *storedRun) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -175,7 +145,7 @@ func (j *job) noteRun(started time.Time, run *storedRun) {
 func (j *job) continues(sj *suspendedJob) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != ""
+	return sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != "" && !sj.predatesState()
 }
 
 // adopt makes the job the owner of what a suspended predecessor left.
@@ -227,7 +197,7 @@ func (j *job) adoptRun(rec *Attempt) (*storedRun, bool) {
 }
 
 // handover returns what the job leaves for its successor. Call it only after
-// the job function has returned, because noteRebase and save share their state.
+// the job function has returned, because save shares its state.
 func (j *job) handover() (sj suspendedJob, attempts []time.Time, runs map[time.Time]*storedRun, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
