@@ -16,12 +16,12 @@ import (
 const (
 	actorIDFields  = `... on User { databaseId } ... on Bot { databaseId }`
 	actorFields    = `{ __typename ` + actorIDFields + ` }`
-	renameFields   = `createdAt actor ` + actorFields
+	renameFields   = `id createdAt actor ` + actorFields
 	timelineFields = `{
 	totalCount pageInfo { hasPreviousPage startCursor }
 	nodes {
 		... on RenamedTitleEvent { ` + renameFields + ` }
-		... on LabeledEvent { createdAt actor ` + actorFields + ` label { name } }
+		... on LabeledEvent { id createdAt actor ` + actorFields + ` label { name } }
 	}
 }`
 )
@@ -31,6 +31,8 @@ const issueFields = `
 	number state stateReason title body createdAt updatedAt closedAt lastEditedAt
 	issueType { name } milestone { number title }
 	author ` + actorFields + ` editor ` + actorFields + `
+	includesCreatedEdit
+	userContentEdits(first: 2) { totalCount nodes { id editedAt deletedAt editor ` + actorFields + ` } }
 	assignees(first: 100) { nodes { databaseId } }
 	labels(first: 100) { nodes { name } }
 	issueFieldValues(first: 25) {
@@ -247,11 +249,18 @@ func (a graphActor) actor() Actor {
 type (
 	graphLabel struct{ Name string }
 	graphEvent struct {
+		ID        string
 		CreatedAt time.Time
 		Actor     graphActor
 		Label     *graphLabel
 	}
 )
+
+type graphBodyEdit struct {
+	ID                  string
+	EditedAt, DeletedAt time.Time
+	Editor              graphActor
+}
 
 type graphIssueRef struct {
 	Number     int
@@ -275,6 +284,8 @@ type graphIssue struct {
 	IssueFieldValues                   *connection[graphIssueFieldValue]
 	BlockedBy, SubIssues               connection[graphIssueRef]
 	TimelineItems, TitleHistory        connection[graphEvent]
+	IncludesCreatedEdit                bool
+	UserContentEdits                   *connection[*graphBodyEdit]
 }
 
 type graphIssueFieldValue struct {
@@ -373,6 +384,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 		Labels:      make(map[string]Attribution, len(node.Labels.Nodes)),
 		FieldValues: make(map[string]string),
 	}
+	issue.BodyHistory = node.bodyHistory(&issue.BodyEdit)
 	for _, value := range node.IssueFieldValues.Nodes {
 		if value.Type == "IssueFieldSingleSelectValue" && value.Field != nil && value.Field.Name != "" {
 			issue.FieldValues[value.Field.Name] = value.Name
@@ -410,7 +422,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	// A rename can precede the entire mixed window even when all current
 	// labels are found. The alias reads the latest rename in the same request.
 	for _, event := range node.TitleHistory.Nodes {
-		issue.TitleEdit = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt, Edited: true}
+		issue.TitleEdit = Attribution{ID: event.ID, Actor: event.Actor.actor(), At: event.CreatedAt, Edited: true}
 	}
 	for _, label := range node.Labels.Nodes {
 		issue.Labels[label.Name] = Attribution{}
@@ -419,6 +431,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	page := node.TimelineItems
 	mayOverflow := page.TotalCount > len(page.Nodes)
 	missing := len(issue.Labels)
+	found := make(map[string]bool, missing)
 	for {
 		// GitHub lists timeline nodes oldest first. The newest match wins
 		// even when its actor is null or two events have the same timestamp.
@@ -427,8 +440,9 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 			if event.Label == nil {
 				continue
 			}
-			if attribution, current := issue.Labels[event.Label.Name]; current && attribution.At.IsZero() {
-				issue.Labels[event.Label.Name] = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt}
+			if _, current := issue.Labels[event.Label.Name]; current && !found[event.Label.Name] {
+				found[event.Label.Name] = true
+				issue.Labels[event.Label.Name] = Attribution{ID: event.ID, Actor: event.Actor.actor(), At: event.CreatedAt}
 				missing--
 			}
 		}
@@ -455,10 +469,58 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	}
 }
 
+// bodyHistory reads the newest end of the edit list, which GitHub returns
+// newest first without documenting the order. A first entry that does not match
+// the body's last editor and time leaves the history unknown.
+func (node graphIssue) bodyHistory(body *Attribution) *BodyHistory {
+	page := node.UserContentEdits
+	if page == nil || len(page.Nodes) != min(page.TotalCount, 2) {
+		return nil
+	}
+	count := page.TotalCount
+	if node.IncludesCreatedEdit {
+		count--
+	}
+	if count == 0 && !body.Edited {
+		return &BodyHistory{}
+	}
+	if count < 1 || !body.Edited || body.At.IsZero() {
+		return nil
+	}
+	latest := page.Nodes[0]
+	if latest == nil || latest.ID == "" || !latest.DeletedAt.IsZero() || !latest.EditedAt.Equal(body.At) || latest.Editor.actor() != body.Actor {
+		return nil
+	}
+	history := &BodyHistory{Count: count}
+	if count > 1 {
+		previous := page.Nodes[1]
+		if previous == nil || previous.ID == "" || previous.ID == latest.ID ||
+			!previous.DeletedAt.IsZero() || previous.EditedAt.IsZero() || previous.EditedAt.After(latest.EditedAt) {
+			return nil
+		}
+		history.PreviousID = previous.ID
+	}
+	body.ID = latest.ID
+	return history
+}
+
+type graphFailure struct {
+	Type, Message string
+	Path          []any
+}
+
+// An explicit access denial leaves the independent author and label fields
+// readable. Surface resolver failures so a reconcile retries the observation
+// before granting triage or judging a pending rewrite.
+func optionalIssueEditHistory(failure graphFailure) bool {
+	path := failure.Path
+	return failure.Type == "FORBIDDEN" && len(path) > 0 && path[len(path)-1] == "userContentEdits"
+}
+
 // graphPost sends one GraphQL request and returns its data object. The
 // repository's owner and name are always supplied as variables. A caller can
 // accept errors on optional selections by handling their response paths.
-func graphPost(ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func([]any) bool) (json.RawMessage, error) {
+func graphPost(ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func(graphFailure) bool) (json.RawMessage, error) {
 	variables["owner"], variables["repo"] = c.owner, c.repo
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
@@ -479,10 +541,7 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 	}
 	var result struct {
 		Data   json.RawMessage
-		Errors []struct {
-			Type, Message string
-			Path          []any
-		}
+		Errors []graphFailure
 	}
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return nil, err
@@ -493,7 +552,7 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 		}
 	}
 	for _, failure := range result.Errors {
-		if slices.ContainsFunc(handlePathError, func(handle func([]any) bool) bool { return handle(failure.Path) }) {
+		if slices.ContainsFunc(handlePathError, func(handle func(graphFailure) bool) bool { return handle(failure) }) {
 			continue
 		}
 		if failure.Type == "NOT_FOUND" {
@@ -507,7 +566,7 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 	return result.Data, nil
 }
 
-func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func([]any) bool) (T, error) {
+func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func(graphFailure) bool) (T, error) {
 	var zero T
 	data, err := graphPost(ctx, c, query, variables, handlePathError...)
 	if err != nil {

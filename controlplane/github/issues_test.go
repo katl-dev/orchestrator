@@ -168,6 +168,82 @@ func TestCloseIssueSetsCompleted(t *testing.T) {
 	}
 }
 
+func TestEditIssueBodyWritesOnlyTheBody(t *testing.T) {
+	api := fakeGitHub(t, false, nil)
+	api.rest = func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+			t.Error(err)
+		}
+		if r.Method != http.MethodPatch || r.URL.Path != "/repos/o/r/issues/7" ||
+			len(data) != 1 || data["body"] != "Revised scope" {
+			t.Errorf("issue write = %s %s %v", r.Method, r.URL.Path, data)
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := api.EditIssueBody(t.Context(), 7, "Revised scope"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Reject returning a partial issue snapshot during a transient history failure.
+// An explicit denial of history still leaves the ordinary fields readable.
+func TestIssueReadsRetryEditHistoryFailure(t *testing.T) {
+	for _, name := range []string{"single", "listed"} {
+		t.Run(name, func(t *testing.T) {
+			var stage atomic.Int32
+			api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+				issue := map[string]any{
+					"number": 7, "state": "OPEN", "body": "Source text", "issueFieldValues": map[string]any{},
+				}
+				repo := map[string]any{"issue": issue}
+				path := []any{"repository", "issue", "userContentEdits"}
+				if strings.HasPrefix(req.Query, "query Issues(") {
+					repo = map[string]any{"issues": map[string]any{"nodes": []any{issue}}}
+					path = []any{"repository", "issues", "nodes", 0, "userContentEdits"}
+				}
+				response := map[string]any{"data": map[string]any{"repository": repo}}
+				switch stage.Load() {
+				case 0:
+					issue["userContentEdits"] = nil
+					response["errors"] = []any{map[string]any{"message": "edit history resolver unavailable", "path": path}}
+				case 1:
+					issue["userContentEdits"] = map[string]any{"totalCount": 0, "nodes": []any{}}
+				case 2:
+					issue["userContentEdits"] = nil
+					response["errors"] = []any{map[string]any{"type": "FORBIDDEN", "message": "edit history inaccessible", "path": path}}
+				}
+				reply(t, w, response)
+			})
+			cache := NewCache(api.Client, nil, nil)
+			read := func() (Issue, error) {
+				if name == "single" {
+					return cache.RefreshIssue(t.Context(), 7)
+				}
+				issues, _, err := api.ChangedIssues(t.Context(), time.Time{})
+				if err != nil {
+					return Issue{}, err
+				}
+				if len(issues) != 1 {
+					t.Fatalf("listed issues = %v, want one", issues)
+				}
+				return issues[0], nil
+			}
+			if issue, err := read(); err == nil || !strings.Contains(err.Error(), "edit history resolver unavailable") {
+				t.Fatalf("transient history failure returned (%+v, %v)", issue, err)
+			}
+			stage.Store(1)
+			if issue, err := read(); err != nil || issue.Body != "Source text" || issue.BodyHistory == nil {
+				t.Fatalf("after transient failure: (%+v, %v)", issue, err)
+			}
+			stage.Store(2)
+			if issue, err := read(); err != nil || issue.Body != "Source text" || issue.BodyHistory != nil {
+				t.Fatalf("forbidden history: (%+v, %v)", issue, err)
+			}
+		})
+	}
+}
+
 // Reject using the App's installation identity for authorship, treating PRs
 // as issues, or stopping at the first page.
 func TestAppIssuesSinceReadsAppIssuesAcrossPages(t *testing.T) {

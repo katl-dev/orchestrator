@@ -30,11 +30,19 @@ type Actor struct {
 // Attribution records a GitHub timeline event or body edit. A zero time means
 // no event was found. An event with a deleted actor still carries its time.
 type Attribution struct {
+	ID    string
 	Actor Actor
 	At    time.Time
 	// Edited is set when GitHub records an edit, even one whose actor or time
 	// it did not give. A zero Actor and At with Edited false is no edit.
 	Edited bool
+}
+
+// BodyHistory identifies the latest body edit's position and predecessor.
+// The count excludes the creation entry.
+type BodyHistory struct {
+	Count      int
+	PreviousID string
 }
 
 type Milestone struct {
@@ -55,6 +63,7 @@ type Issue struct {
 	CreatedAt, UpdatedAt, ClosedAt        time.Time
 	Author                                Actor
 	TitleEdit, BodyEdit                   Attribution
+	BodyHistory                           *BodyHistory
 }
 
 type PR struct {
@@ -175,7 +184,7 @@ func (c *Cache) KnownIssue(ctx context.Context, n int) (Issue, error) {
 }
 
 func (c *Cache) fetchIssue(ctx context.Context, n int) (Issue, error) {
-	data, err := graphQuery[struct{ Issue *graphIssue }](ctx, c.client, issueQuery, map[string]any{"number": n})
+	data, err := graphQuery[struct{ Issue *graphIssue }](ctx, c.client, issueQuery, map[string]any{"number": n}, optionalIssueEditHistory)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -319,7 +328,8 @@ func (c *Cache) resyncTarget(ctx context.Context, log *slog.Logger) error {
 				}
 			}
 		}
-	}](ctx, c.client, targetConfigQuery, map[string]any{"path": target.ConfigPath}, func(path []any) bool {
+	}](ctx, c.client, targetConfigQuery, map[string]any{"path": target.ConfigPath}, func(failure graphFailure) bool {
+		path := failure.Path
 		if len(path) >= 2 && path[0] == "repository" && path[1] == "issueFields" {
 			fieldsFailed = true
 			return true

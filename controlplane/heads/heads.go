@@ -20,6 +20,14 @@ func New(store *controlplane.Store, client *github.Client) *Attributor {
 	return &Attributor{store: store, client: client}
 }
 
+// Store returns the backing store, which admission also uses for WorkItem evidence.
+func (a *Attributor) Store() *controlplane.Store {
+	if a == nil {
+		return nil
+	}
+	return a.store
+}
+
 // Admit reports whether the WorkItem's head commit on branch is attributed to
 // a runner's recorded push, or to an entry of the branch's repository activity
 // by an account trusted accepts. A caller passes the maintainer's list as it

@@ -46,7 +46,7 @@ func (r reconciler) checkTriagePR(ctx context.Context, item itemRecord, d triage
 			if !owned || pr.IsCrossRepository || pr.HeadRef != branch {
 				return github.PR{}, "", triageRefusal("An unrelated pull request appeared after triage.")
 			}
-			return github.PR{}, "", d.triageMerge()
+			return github.PR{}, "", d.triageMerge(item)
 		}
 	}
 	if d.PR == 0 {
@@ -74,7 +74,7 @@ func (r reconciler) checkTriagePR(ctx context.Context, item itemRecord, d triage
 		return github.PR{}, "", errTriagePaused
 	}
 	if pr.Merged || pr.State == "MERGED" {
-		return github.PR{}, "", d.triageMerge()
+		return github.PR{}, "", d.triageMerge(item)
 	}
 
 	disposal := d.Progress.Disposal
@@ -112,8 +112,8 @@ func (r reconciler) checkTriagePR(ctx context.Context, item itemRecord, d triage
 	return pr, head, nil
 }
 
-func (d triageDecision) triageMerge() error {
-	if d.startedEffects() {
+func (d triageDecision) triageMerge(item itemRecord) error {
+	if d.startedEffects() || item.issueRewrite(d.Generation) != nil {
 		return triageRefusal("The delivery merged after triage effects began. Reconcile the recorded effects with the merge.")
 	}
 	return errTriageMerged

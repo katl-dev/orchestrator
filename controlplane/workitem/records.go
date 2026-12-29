@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
@@ -101,6 +102,7 @@ type triageProgress struct {
 }
 
 type itemRecord struct {
+	admission.IssueRewriteHistory
 	Groom           *groomRecord     `json:"groom,omitempty"`
 	Issue           int              `json:"issue"`
 	Plans           []Plan           `json:"plans,omitempty"`
@@ -129,6 +131,15 @@ type itemRecord struct {
 	WorkflowSeeded bool               `json:"workflow_seeded,omitempty"`
 	Workflows      []workflowRevision `json:"workflows,omitempty"`
 	WorkflowUse    workflowUse        `json:"workflow_use,omitzero"`
+}
+
+func (item itemRecord) issueRewrite(generation int64) *admission.IssueRewrite {
+	for i := range item.IssueRewrites {
+		if item.IssueRewrites[i].Decision == generation {
+			return &item.IssueRewrites[i]
+		}
+	}
+	return nil
 }
 
 // journeySelection identifies the entire spec and the attempt that supplied it.
