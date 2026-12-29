@@ -1041,6 +1041,33 @@ func TestValidateJourneyRunner(t *testing.T) {
 	}
 }
 
+// Reject granting spent without a refusal and checking only the first answer.
+func TestValidateJourneyJudge(t *testing.T) {
+	role := loadRole(t, "journey-judge")
+	for _, tc := range []struct {
+		name, answer string
+		refusal      bool
+		problems     []string
+	}{
+		{name: "real", answer: "real"},
+		{name: "flake", answer: "flake"},
+		{name: "environment", answer: "environment"},
+		{name: "real on refusal", answer: "real", refusal: true},
+		{name: "flake on refusal", answer: "flake", refusal: true},
+		{name: "environment on refusal", answer: "environment", refusal: true},
+		{name: "spent on refusal", answer: "spent", refusal: true},
+		{name: "spent without refusal", answer: "spent", problems: []string{"judgements[1].answer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := fmt.Sprintf(`{"judgements":[
+				{"surprise":"1","answer":"real","reason":"The source caused the failure.","calls":[]},
+				{"surprise":"2","answer":%q,"reason":"The log identifies the cause.","calls":[]}
+			],"cause":null}`, tc.answer)
+			assertProblems(t, role.Validate([]byte(result), Context{Refusal: tc.refusal}), tc.problems...)
+		})
+	}
+}
+
 // Shape checks alone would accept issues outside the candidate list or below
 // the template limit but above capacity. Checking blocks against the candidates
 // would let a draft name an issue the plan leaves out.

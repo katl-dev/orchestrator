@@ -284,6 +284,7 @@ func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.Resul
 		RequiredSection:   resultContext.RequiredSection,
 		ReleaseCandidates: encodeIssueNumbers(resultContext.ReleaseCandidates),
 		ReleaseCapacity:   int64(resultContext.ReleaseCapacity),
+		Refusal:           resultContext.Refusal,
 	}
 	for i, sites := range resultContext.Elsewhere {
 		finding := &apiv1.ResultContext_Finding{Sites: make([]*apiv1.ResultContext_Finding_Site, 0, len(sites))}

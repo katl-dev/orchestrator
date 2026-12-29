@@ -1066,7 +1066,7 @@ func TestJourneyJudgeKeepsCitedCalls(t *testing.T) {
 	}
 }
 
-// Reject accepting partial verdicts or losing runner severity while applying a verdict.
+// Reject accepting partial verdicts or spent, or losing runner severity while applying a verdict.
 func TestJourneyJudgeRecordsVerdict(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -1075,6 +1075,7 @@ func TestJourneyJudgeRecordsVerdict(t *testing.T) {
 		{"valid", mixedJourneyVerdict, measures.OutcomeDone},
 		{"wrong number", strings.Replace(mixedJourneyVerdict, `"surprise":"1"`, `"surprise":"3"`, 1), measures.OutcomeDone},
 		{"range", strings.Replace(mixedJourneyVerdict, `"surprise":"1"`, `"surprise":"1-2"`, 1), measures.OutcomeDone},
+		{"spent", strings.Replace(mixedJourneyVerdict, `"answer":"flake"`, `"answer":"spent"`, 1), measures.OutcomeDone},
 		{"missing entry", `{"judgements":[{"surprise":"1","answer":"flake","reason":"The race was transient.","calls":[]}],"cause":null}`, measures.OutcomeDone},
 		{"failed", mixedJourneyVerdict, measures.OutcomeFailed},
 		{"expired", "", ""},

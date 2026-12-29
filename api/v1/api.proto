@@ -422,6 +422,9 @@ message ResultContext {
   // The issue numbers and configured capacity shown to the Release planner.
   repeated int64 release_candidates = 13;
   int64 release_capacity = 14;
+  // The judged run is a release run that failed in the target's configured
+  // decide job. False, the default, refuses spent.
+  bool refusal = 15;
 }
 
 message Command {

@@ -127,6 +127,29 @@ func TestTriagerTemplate(t *testing.T) {
 	}
 }
 
+// Reject omitting spent from the schema or offering it for any failed run.
+func TestJourneyJudgeTemplate(t *testing.T) {
+	role := loadRole(t, "journey-judge")
+	_, properties := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+	judgement := readSchema(t, readSchema(t, properties["judgements"]).Items)
+	_, fields := orderedProperties(t, judgement.Properties)
+	answer := readSchema(t, fields["answer"])
+	want := []any{"real", "flake", "environment", "spent"}
+	if !slices.Equal(answer.Enum, want) {
+		t.Errorf("answer enum = %v, want %v", answer.Enum, want)
+	}
+	const limit = "valid only when the brief says the run is a refusal"
+	if !strings.Contains(strings.Join(strings.Fields(answer.Description), " "), limit) {
+		t.Errorf("answer description omits the refusal requirement: %q", answer.Description)
+	}
+	body := strings.Join(strings.Fields(role.Body), " ")
+	_, workflow, found := strings.Cut(body, "## A failed workflow run")
+	workflow, _, _ = strings.Cut(workflow, "## A failed journey")
+	if !found || !strings.Contains(workflow, limit) {
+		t.Error("workflow-run instructions must limit spent to refusals")
+	}
+}
+
 func TestInvestigatorTemplate(t *testing.T) {
 	role := loadRole(t, "investigator")
 	if role.Access != agent.Write || !role.Web || role.DifferFromAuthor ||

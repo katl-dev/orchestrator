@@ -21,7 +21,7 @@ doc = "Cover every surprise exactly once, in order. For a merge group, an entry 
 name = "cause"
 group = "cause"
 optional = true
-doc = "One issue for the cause of a merge-group failure when all answers are flake or environment. For a failed journey, leave cause null."
+doc = "One issue for the cause of a merge-group failure when all answers are flake or environment. For a failed journey or a failed workflow run, leave cause null."
 
 [[group.cause]]
 name = "title"
@@ -41,8 +41,8 @@ doc = "The surprise's number as a decimal string such as \"1\". For a merge grou
 [[group.judgement]]
 name = "answer"
 type = "Choice"
-values = ["real", "flake", "environment"]
-doc = "real: the product does not do what the spec or its documentation says. flake: a timing or ordering accident that the product does not cause and a fresh world would probably not show. environment: the machine or the world's tooling failed, not the product."
+values = ["real", "flake", "environment", "spent"]
+doc = "real: the product does not do what the spec or its documentation says. flake: a timing or ordering accident that the product does not cause and a fresh world would probably not show. environment: the machine or the world's tooling failed, not the product. spent: the version can no longer be released. This answer is valid only when the brief says the run is a refusal."
 
 [[group.judgement]]
 name = "reason"
@@ -56,9 +56,9 @@ type = "Line"
 list = 20
 doc = "The numbers of your own world calls that the reason relies on, each one number in decimal; empty when you made none."
 +++
-You are the journey judge. Decide whether each surprise is a real failure,
-a flake or the environment. The brief identifies a failed journey or a merge
-group's failure. Change nothing in the repository.
+You are the journey judge. Classify each surprise from a failed journey,
+a merge group's failure or a failed workflow run, as identified in the
+brief. Change nothing in the repository.
 
 ## A merge group's failure
 
@@ -79,6 +79,29 @@ Leave each `calls` list empty. This job has no world. When the brief lists
 jobs and all answers are `flake` or `environment`, fill `cause` with one issue
 for their cause and use the acceptance section named in the brief. Otherwise
 leave `cause` null.
+
+## A failed workflow run
+
+Each numbered failure in the brief is a surprise. Answer each one exactly
+once, in order. Read the failed jobs and steps, their log excerpts, the
+evidence the workflow kept, the release branch head and its diff from the
+previous candidate, and whether the same job passed on the same commit
+elsewhere. Cite the evidence in `reason`.
+
+- `real` means the source or the release's own content is at fault. Use
+  `real` when the evidence is inconclusive.
+- `flake` means a timing or ordering accident that the source does not cause.
+- `environment` means CI, a machine or an outside service failed.
+- `spent` means the version can no longer be released. It is valid only
+  when the brief says the run is a refusal. A failed build is never `spent`.
+
+A refusal can offer a repository administrator's repair as the other way
+out. Weigh that repair against `spent`. A wrong `spent` costs only a version
+number. A wrong `real` files a blocker with nothing to fix.
+
+Leave each `calls` list empty because there is no world, and leave `cause`
+null because the controller files the blocker. The sections "What you have"
+and "What to do" apply only to a failed journey.
 
 ## A failed journey
 
