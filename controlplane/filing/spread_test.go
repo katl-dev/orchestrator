@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 func measuredReview(t *testing.T, id, title string, window bool, candidates ...string) SpreadReview {
@@ -99,7 +100,7 @@ func TestSpreadFilingRecoversGroupedHead(t *testing.T) {
 }
 
 // Rejects changing the standing issue, losing an intake match for a group,
-// or treating closed reported coverage as a standing correction.
+// or accepting reported coverage that has closed or become an epic.
 func TestSpreadFilingCoverageAndIntakeMatch(t *testing.T) {
 	f := setup(t, 0)
 	item := github.Issue{Number: home}
@@ -145,9 +146,36 @@ func TestSpreadFilingCoverageAndIntakeMatch(t *testing.T) {
 		t.Fatalf("closed coverage = %+v", got)
 	}
 	f.api.Mu.Lock()
+	f.api.Issues[0].State, f.api.Issues[0].IssueType = "OPEN", "Epic"
+	f.api.Mu.Unlock()
+	got, _ = f.fileSpread(source, item, review)
+	if len(got) != 2 || got["edit"] != want || got["decision"] != want {
+		t.Fatalf("epic coverage = %+v", got)
+	}
+	f.api.Mu.Lock()
 	defer f.api.Mu.Unlock()
 	if len(f.api.Created) != 0 || !slices.Equal(f.api.Writes, []string{"comment-21"}) {
 		t.Fatalf("coverage should only allow the intake match comment: %v", f.api.Writes)
+	}
+}
+
+func TestMayCoverSpread(t *testing.T) {
+	cfg := target.Config{Labels: target.Labels{Exclude: []string{"excluded"}}}
+	for _, tt := range []struct {
+		name  string
+		issue github.Issue
+		want  bool
+	}{
+		{name: "open task", issue: github.Issue{State: "OPEN", Type: "Task"}, want: true},
+		{name: "closed task", issue: github.Issue{State: "CLOSED", Type: "Task"}},
+		{name: "open epic", issue: github.Issue{State: "OPEN", Type: "Epic"}},
+		{name: "excluded issue", issue: github.Issue{State: "OPEN", Labels: map[string]github.Attribution{"excluded": {}}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MayCoverSpread(cfg, tt.issue); got != tt.want {
+				t.Errorf("MayCoverSpread = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
 

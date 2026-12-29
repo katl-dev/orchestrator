@@ -126,11 +126,18 @@ func (f *Filer) spreadCoverage(ctx context.Context, cfg target.Config, number in
 	if err != nil {
 		return false, fmt.Errorf("recheck spread coverage #%d: %w", number, err)
 	}
-	facts := cfg.Labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type)
-	if issue.State != "OPEN" || facts.Kind == "epic" || facts.Excluded {
+	if !MayCoverSpread(cfg, issue) {
 		return false, nil
 	}
 	return f.admitter.IssueAdmitted(ctx, issue, cfg.Work.ReadyLabel)
+}
+
+// MayCoverSpread applies the same eligibility rule when offering coverage to
+// the reviewer and rechecking it before filing. Callers choose which issues
+// to offer and handle text admission.
+func MayCoverSpread(cfg target.Config, issue github.Issue) bool {
+	facts := cfg.Labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type)
+	return issue.State == "OPEN" && facts.Kind != "epic" && !facts.Excluded
 }
 
 func (r SpreadReview) draft(scope string, answer roles.SpreadAnswer, priority string, areas []string) (Draft, error) {
