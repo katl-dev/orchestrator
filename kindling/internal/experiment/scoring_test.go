@@ -23,7 +23,14 @@ func generate(t *testing.T, chain Chain, seed [32]byte) []Suite {
 func TestGenerateReplaysAndRetainsCases(t *testing.T) {
 	// Reject a generator that draws from runtime entropy, ignores the seed, or
 	// drops or rewrites an earlier case as the requirements accumulate.
-	for _, chain := range []Chain{Transfer, Reservations} {
+	for _, tc := range []struct {
+		chain        Chain
+		replacements int
+	}{
+		{Transfer, 3},
+		{Reservations, 6},
+	} {
+		chain := tc.chain
 		t.Run(string(chain), func(t *testing.T) {
 			first := generate(t, chain, preflightSeed)
 			second := generate(t, chain, preflightSeed)
@@ -39,7 +46,7 @@ func TestGenerateReplaysAndRetainsCases(t *testing.T) {
 					t.Fatal(err)
 				}
 				if suite.Step == Probe1 {
-					if len(suite.Retirements) != 3 || len(suite.Replacements) != 3 {
+					if len(suite.Retirements) != tc.replacements || len(suite.Replacements) != tc.replacements {
 						t.Fatalf("probe 1 changes = %+v, %+v", suite.Retirements, suite.Replacements)
 					}
 				} else if len(suite.Retirements) != 0 || len(suite.Replacements) != 0 {
@@ -47,6 +54,58 @@ func TestGenerateReplaysAndRetainsCases(t *testing.T) {
 				}
 				if i > 0 {
 					checkRetained(t, first[i-1], suite)
+				}
+			}
+		})
+	}
+}
+
+func TestGeneratedSuitesCoverCommandErrors(t *testing.T) {
+	// Reject suites that cover only one of several commands with the same
+	// contract or drop a required response after the introducing step.
+	usageOnly := []Observation{{Status: 2, Stdout: "usage\n"}}
+	transitionErrors := []Observation{
+		{Status: 2, Stdout: "usage\n"},
+		{Status: 1, Stdout: "missing\n"},
+		{Status: 1, Stdout: "state\n"},
+	}
+	suites := map[Chain][]Suite{
+		Transfer:     generate(t, Transfer, preflightSeed),
+		Reservations: generate(t, Reservations, preflightSeed),
+	}
+	for _, tc := range []struct {
+		chain     Chain
+		step      Step
+		command   string
+		responses []Observation
+	}{
+		{Transfer, Build1, "submit", usageOnly},
+		{Transfer, Build2, "fail", transitionErrors},
+		{Transfer, Build2, "retry", transitionErrors},
+		{Transfer, Build2, "resume", transitionErrors},
+		{Transfer, Probe2, "dry-run", usageOnly},
+		{Transfer, Probe3, "interrupt-retry", transitionErrors},
+		{Reservations, Build1, "book", usageOnly},
+		{Reservations, Build2, "wait", usageOnly},
+		{Reservations, Build2, "promote", transitionErrors},
+		{Reservations, Build2, "restore", transitionErrors},
+		{Reservations, Probe2, "available", usageOnly},
+		{Reservations, Probe3, "interrupt", transitionErrors},
+	} {
+		t.Run(string(tc.chain)+"/"+tc.command, func(t *testing.T) {
+			for _, suite := range suites[tc.chain][tc.step-1:] {
+				seen := make(map[Observation]bool)
+				for _, c := range suite.cases {
+					for _, invocation := range c.Calls {
+						if len(invocation.Args) > 0 && invocation.Args[0] == tc.command {
+							seen[invocation.Want] = true
+						}
+					}
+				}
+				for _, want := range tc.responses {
+					if !seen[want] {
+						t.Errorf("%s has no %s call expecting %+v", suite.Step.slug(), tc.command, want)
+					}
 				}
 			}
 		})

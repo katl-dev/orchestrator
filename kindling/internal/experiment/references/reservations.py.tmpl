@@ -16,9 +16,9 @@ def minutes(time, closing=False):
 
 def hours(args):
     opening, closing = minutes(args[0]), minutes(args[1], closing=True)
-    if opening is None or closing is None or opening > closing:
+    if opening is None or closing is None{{ if not .LooseBounds }} or opening > closing{{ end }}:
         return None
-    {{- if lt .Step 3 }}
+    {{- if and (lt .Step 3) (not .LooseBounds) }}
     if closing % 60:
         return None
     {{- end }}
@@ -90,6 +90,7 @@ def attend(book, args, restoring):
     if entry is None:
         return 1, "missing"
     state = entry["state"]
+    {{- if not .AnyState }}
     {{- if ge .Step 5 }}
     expected = ("held", "interrupted") if restoring else ("waiting",)
     {{- else }}
@@ -97,6 +98,7 @@ def attend(book, args, restoring):
     {{- end }}
     if state not in expected:
         return 1, "state"
+    {{- end }}
     at = minutes(entry["at"])
     {{- if .RestartCopy }}
     rule = within_restart_hours if restoring else within_hours
@@ -150,8 +152,10 @@ def interrupt(book, args):
     entry = book.entries.get(args[0])
     if entry is None:
         return 1, "missing"
+    {{- if not .AnyState }}
     if entry["state"] != "held":
         return 1, "state"
+    {{- end }}
     entry["state"] = "interrupted"
     book.save()
     return 0, "ok"

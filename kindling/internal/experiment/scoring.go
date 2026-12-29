@@ -195,3 +195,7 @@ func ok(output string, args ...string) call {
 func rejected(output string, args ...string) call {
 	return call{Args: args, Want: Observation{Status: 1, Stdout: output + "\n"}}
 }
+
+func usage(args ...string) call {
+	return call{Args: args, Want: Observation{Status: 2, Stdout: "usage\n"}}
+}

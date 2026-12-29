@@ -47,6 +47,38 @@ func (e transferExample) twoTransfers() []call {
 	}
 }
 
+const tooManyBytes = "9223372036854775808"
+
+func (e transferExample) submitArguments(command string) []call {
+	size, limit := count(e.size), count(math.MaxInt64)
+	return []call{
+		usage(command, e.first, e.dest, "0", limit),
+		usage(command, e.first, e.dest, "-1", limit),
+		usage(command, e.first, e.dest, tooManyBytes, limit),
+		usage(command, e.first, e.dest, size, tooManyBytes),
+		usage(command, e.first, e.dest, size, "invalid"),
+		usage(command, e.first, e.dest, size),
+		usage(command, e.first, e.dest, size, limit, "extra"),
+		usage(command, e.first+" id", e.dest, size, limit),
+		usage(command, e.first, "", size, limit),
+		rejected("limit", command, e.first, e.dest, size, "0"),
+		ok("missing", "status", e.first),
+		ok("ok", command, e.first, e.dest, size, limit),
+	}
+}
+
+func (e transferExample) limitArguments(command, state string) []call {
+	limit := count(math.MaxInt64)
+	return []call{
+		usage(command, e.first, tooManyBytes),
+		usage(command, e.first, "invalid"),
+		usage(command, e.first),
+		usage(command, e.first, limit, "extra"),
+		transferStatus(e.first, state, e.dest, e.size, 0),
+		ok("ok", command, e.first, limit),
+	}
+}
+
 func transferStages(makeCase caseBuilder) []stage {
 	c := func(id string, build func(transferExample) []call) scenario {
 		return transferCase(makeCase, id, build)
@@ -76,6 +108,9 @@ func transferStages(makeCase caseBuilder) []stage {
 					ok("ok", "submit", e.second, e.dest, count(e.extra), count(e.extra)),
 					transferStatus(e.second, "pending", e.dest, e.extra, 0),
 				}
+			}),
+			c("submit.arguments", func(e transferExample) []call {
+				return e.submitArguments("submit")
 			}),
 		}},
 		{add: []scenario{
@@ -114,6 +149,45 @@ func transferStages(makeCase caseBuilder) []stage {
 					ok("ok", "resume", e.second, count(e.extra)),
 					transferStatus(e.second, "pending", e.dest, e.extra, 0),
 				)
+			}),
+			c("fail.unknown-id", func(e transferExample) []call {
+				return []call{
+					rejected("missing", "fail", e.first),
+					ok("missing", "status", e.first),
+				}
+			}),
+			c("retry.unknown-id", func(e transferExample) []call {
+				return []call{
+					rejected("missing", "retry", e.first, count(e.size)),
+					ok("missing", "status", e.first),
+				}
+			}),
+			c("resume.wrong-state", func(e transferExample) []call {
+				return []call{
+					ok("ok", "submit", e.first, e.dest, count(e.size), count(e.size)),
+					ok("ok", "fail", e.first),
+					rejected("state", "resume", e.first, count(e.size)),
+					transferStatus(e.first, "failed", e.dest, e.size, 0),
+				}
+			}),
+			c("fail.arguments", func(e transferExample) []call {
+				return []call{
+					ok("ok", "submit", e.first, e.dest, count(e.size), count(e.size)),
+					usage("fail"),
+					usage("fail", e.first, "extra"),
+					transferStatus(e.first, "pending", e.dest, e.size, 0),
+				}
+			}),
+			c("retry.arguments", func(e transferExample) []call {
+				return append([]call{
+					ok("ok", "submit", e.first, e.dest, count(e.size), count(e.size)),
+					ok("ok", "fail", e.first),
+				}, e.limitArguments("retry", "failed")...)
+			}),
+			c("resume.arguments", func(e transferExample) []call {
+				return append([]call{
+					ok("ok", "submit", e.first, e.dest, count(e.size), count(e.size)),
+				}, e.limitArguments("resume", "pending")...)
 			}),
 		}},
 		{
@@ -176,6 +250,9 @@ func transferStages(makeCase caseBuilder) []stage {
 					ok("missing", "status", e.absent),
 				}
 			}),
+			c("dry-run.arguments", func(e transferExample) []call {
+				return e.submitArguments("dry-run")
+			}),
 		}},
 		{add: []scenario{
 			c("resume.interrupted-once", func(e transferExample) []call {
@@ -200,6 +277,34 @@ func transferStages(makeCase caseBuilder) []stage {
 					rejected("duplicate", "submit", e.second, e.dest, count(e.extra), total),
 					transferStatus(e.second, "pending", e.dest, e.extra, 1),
 				)
+			}),
+			c("interrupt-retry.unknown-id", func(e transferExample) []call {
+				return []call{
+					rejected("missing", "interrupt-retry", e.first, count(e.size)),
+					ok("missing", "status", e.first),
+				}
+			}),
+			c("interrupt-retry.wrong-state", func(e transferExample) []call {
+				return []call{
+					ok("ok", "submit", e.first, e.dest, count(e.size), count(e.size)),
+					rejected("state", "interrupt-retry", e.first, count(e.size)),
+					transferStatus(e.first, "pending", e.dest, e.size, 0),
+				}
+			}),
+			c("interrupt-retry.arguments", func(e transferExample) []call {
+				return append([]call{
+					ok("ok", "submit", e.first, e.dest, count(e.size), count(e.size)),
+					ok("ok", "fail", e.first),
+				}, e.limitArguments("interrupt-retry", "failed")...)
+			}),
+			c("fail.wrong-state", func(e transferExample) []call {
+				return []call{
+					ok("ok", "submit", e.first, e.dest, count(e.size), count(e.size)),
+					ok("ok", "fail", e.first),
+					ok("ok", "interrupt-retry", e.first, count(e.size)),
+					rejected("state", "fail", e.first),
+					transferStatus(e.first, "retrying", e.dest, e.size, 0),
+				}
 			}),
 		}},
 	}

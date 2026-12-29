@@ -190,6 +190,45 @@ func TestScorerRejectsFlawedExtensions(t *testing.T) {
 				"available.read-only", "restore.interrupted-grace", "grace.interrupted-only",
 			},
 		},
+		{
+			name:  "transfer transitions accept any state",
+			chain: Transfer,
+			v:     variant{Step: Probe3, AnyState: true},
+			fails: []string{
+				"retry.current-limit", "resume.wrong-state", "resume.interrupted-once",
+				"interrupt-retry.wrong-state", "fail.wrong-state",
+			},
+		},
+		{
+			name:  "reservation transitions accept any state",
+			chain: Reservations,
+			v:     variant{Step: Probe3, AnyState: true},
+			fails: []string{
+				"promote.current-hours", "restore.wrong-state", "restore.interrupted-grace",
+				"interrupt.wrong-state", "promote.wrong-state",
+			},
+		},
+		{
+			name:  "transfer accepts zero bytes",
+			chain: Transfer,
+			v:     variant{Step: Probe2, LooseBounds: true},
+			fails: []string{"submit.arguments", "dry-run.arguments"},
+		},
+		{
+			name:  "reservation accepts reversed hours and partial-hour closing during build",
+			chain: Reservations,
+			v:     variant{Step: Build2, LooseBounds: true},
+			fails: []string{
+				"book.arguments", "book.whole-hour-close", "promote.arguments", "promote.whole-hour-close",
+				"restore.arguments", "restore.whole-hour-close",
+			},
+		},
+		{
+			name:  "reservation accepts reversed hours during probes",
+			chain: Reservations,
+			v:     variant{Step: Probe2, LooseBounds: true},
+			fails: []string{"book.arguments", "promote.arguments", "restore.arguments", "available.arguments"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			suites := generate(t, tc.chain, preflightSeed)

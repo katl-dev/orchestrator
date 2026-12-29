@@ -102,6 +102,8 @@ type variant struct {
 	Writes         bool
 	GlobalGrace    bool
 	Regression     bool
+	AnyState       bool
+	LooseBounds    bool
 }
 
 func exportReference(chain Chain, dest string, v variant) error {
