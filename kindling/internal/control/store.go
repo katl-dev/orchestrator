@@ -875,7 +875,7 @@ type filedIssueRevision struct {
 
 // reviewFiling belongs to the home issue and is written while the filing
 // registration holds. It pins either the text about to be sent to create, or
-// the existing issue selected by intake matching.
+// the existing issue selected by intake matching while it stays open.
 type reviewFiling struct {
 	Origin   reviewFollowUpOrigin `json:"origin"`
 	Revision filedIssueRevision   `json:"revision,omitzero"`
@@ -894,9 +894,10 @@ type filedReviewFollowUp struct {
 
 func (s *issueStore) rememberReviewFiling(home, source int, key string, filing reviewFiling) error {
 	_, err := s.update(home, func(d *issueDocument) bool {
-		// A create intent describes the create about to be sent. A match
-		// for the same origin stays pinned to the text intake selected.
-		if previous := d.ReviewFilings[source][key]; previous.Matched != 0 && previous.Origin.equal(filing.Origin) {
+		// A create intent describes the create about to be sent, so it is
+		// replaced. A pin stays only while the same match is filed again for
+		// the same origin; a closed or changed match is replaced.
+		if previous := d.ReviewFilings[source][key]; previous.Matched != 0 && previous.Matched == filing.Matched && previous.Origin.equal(filing.Origin) {
 			return false
 		}
 		if d.ReviewFilings == nil {

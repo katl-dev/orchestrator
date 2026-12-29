@@ -421,6 +421,39 @@ func TestFullEpicSplitMergedRefusalSettles(t *testing.T) {
 	terminalEpicSplit(t, config.RoleDesigner)
 }
 
+// Reject continuing a saved split with a closed match for an author draft.
+func TestFullEpicSplitHoldsWhenMatchCloses(t *testing.T) {
+	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
+	matched := tableDraft()
+	f.add(github.Issue{Number: 50, Title: matched.Title, Body: matched.Body})
+	started := time.Now().Add(-time.Hour)
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
+		st.TrackPR = false
+	})
+	mergedDesign(f, doneRow(config.RoleDesigner, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
+	f.postDrafts(started, d, matched)
+	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
+		t.Fatalf("expected a pending split: %v", err)
+	}
+	f.replanStep(actAssessEpicSplit)
+	f.edit(func(st *ghState) { st.setIssueState(50, "closed", "not_planned") })
+	f.must()
+	assertHeld(t, f)
+	if statements := f.statements(); f.state().Issue.State != "open" || f.writes("POST issues") != 1 ||
+		len(statements) != 1 || !strings.Contains(statements[0], matched.Key) || !strings.Contains(statements[0], "#50") {
+		t.Fatalf("expected a hold naming draft %q and #50, got %v, writes %v", matched.Key, statements, f.state().Writes)
+	}
+
+	f.edit(func(st *ghState) { st.setIssueState(50, "open", "") })
+	f.removeLabel(labelActionNeeded)
+	f.must() // record the release
+	f.must() // retry the filing
+	if f.state().Issue.State != "closed" || f.writes("POST issues") != 2 {
+		t.Fatalf("reopening the match should allow the split and source closure: writes %v", f.state().Writes)
+	}
+}
+
 func terminalEpicSplit(t *testing.T, role string) *fixture {
 	t.Helper()
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001))

@@ -61,7 +61,9 @@ type ghState struct {
 	ListGraph       bool                         // this fixture exercises resync as well as individual reconciles
 	// Unlisted holds open issues the resync's issue list omits, as if read before they reopened.
 	Unlisted map[int]bool
-	Message  string
+	// ListedOpen holds issues the REST list still shows as open after they close.
+	ListedOpen map[int]bool
+	Message    string
 	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
 	// lists each parent's sub-issues, and Others the other issues by number,
 	// with the parent and blockers each has.
@@ -822,6 +824,11 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(github.Label{Name: name})
 	case route == "issues":
 		all := st.all()
+		for k := range all {
+			if st.ListedOpen[all[k].Number] {
+				all[k].State, all[k].StateReason, all[k].ClosedAt = "open", "", nil
+			}
+		}
 		if r.URL.Query().Get("state") == "open" {
 			all = slices.DeleteFunc(all, func(i github.Issue) bool { return i.State != "open" })
 		}
