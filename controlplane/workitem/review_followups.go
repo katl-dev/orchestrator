@@ -79,7 +79,7 @@ func (r reviewController) fileReviewFollowups(ctx context.Context, key controlpl
 		}
 		// The stable draft keys and PR origin marker detect repeats before
 		// this step is recorded, including a create whose response was lost.
-		result, after, err := r.filer.File(ctx, filing.Batch{Source: number, Home: issue, Drafts: drafts})
+		result, after, err := r.filer.File(ctx, filing.Batch{Source: number, Home: issue, Drafts: drafts, Found: true})
 		switch {
 		case err != nil:
 			return after, err
@@ -87,6 +87,15 @@ func (r reviewController) fileReviewFollowups(ctx context.Context, key controlpl
 			cause = fmt.Sprintf("review follow-up filing refused for #%d", number)
 		case result.State == filing.Filed && after == 0:
 			cause = fmt.Sprintf("review follow-ups filed for #%d", number)
+			var overLimit int
+			for _, skipped := range result.OverLimit {
+				if skipped {
+					overLimit++
+				}
+			}
+			if overLimit > 0 {
+				cause = fmt.Sprintf("review follow-ups settled for #%d (%d over the release filing limit)", number, overLimit)
+			}
 		default:
 			return after, nil
 		}

@@ -93,13 +93,19 @@ func (r reconciler) fileJourney(ctx context.Context, home int, run *journeyRun, 
 		drafts = append(drafts, journeyDraft(*run, runner.Runner, report, calls, environments, cfg, true))
 	}
 	// The stable draft keys let filing detect a repeat after a restart or a lost response.
-	result, after, err := r.filer.File(ctx, filing.Batch{Source: run.PR, Home: home, Drafts: drafts})
+	result, after, err := r.filer.File(ctx, filing.Batch{Source: run.PR, Home: home, Drafts: drafts, Found: true})
 	if err != nil {
 		return after, err
 	}
 	switch result.State {
 	case filing.Filed:
-		if len(result.Issues) != len(drafts) || slices.ContainsFunc(result.Issues, func(issue int) bool { return issue <= 0 }) {
+		if len(result.Issues) != len(drafts) {
+			return after, errors.New("journey filing has no standing issue for each draft")
+		}
+		for i, issue := range result.Issues {
+			if issue > 0 || issue == 0 && i < len(result.OverLimit) && result.OverLimit[i] {
+				continue
+			}
 			return after, errors.New("journey filing has no standing issue for each draft")
 		}
 		run.Filing = string(filing.Filed)

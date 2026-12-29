@@ -33,7 +33,7 @@ func originMarker(body string) (string, bool) {
 
 func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (github.Progress, error) {
 	newIssue := rec.Match == 0
-	if newIssue && rec.Standing != 0 {
+	if rec.overLimit() || newIssue && rec.Standing != 0 {
 		return github.Progress{Done: true}, nil
 	}
 	if rec.Write == nil && rec.Create.ObjectID == 0 {
@@ -58,7 +58,11 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 			if rec.Priority != "" {
 				fields = append(fields, rec.priorityValue())
 			}
-			return p.filer.gh.CreateIssue(ctx, rec.Write.Title, rec.Write.Body, 0, rec.Labels, fields)
+			var milestone int
+			if rec.Found != nil {
+				milestone = rec.Found.Milestone
+			}
+			return p.filer.gh.CreateIssue(ctx, rec.Write.Title, rec.Write.Body, milestone, rec.Labels, fields)
 		},
 		Save: func(ctx context.Context) error {
 			rec.checkpointStanding()
@@ -150,7 +154,7 @@ func (p *pass) issueBody(submitted string, rec *draftRecord) string {
 func (p *pass) settleParents(ctx context.Context) error {
 	for _, draft := range p.batch.Drafts {
 		rec := p.Drafts[draft.Key]
-		if rec.Match != 0 || rec.ParentSettled {
+		if rec.overLimit() || rec.Match != 0 || rec.ParentSettled {
 			continue
 		}
 		if p.Parent.Number != 0 {

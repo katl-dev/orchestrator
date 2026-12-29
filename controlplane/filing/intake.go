@@ -155,6 +155,14 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 		planned[draft.Key] = rec
 	}
 
+	if p.batch.Found && cfg.ReleaseCycle() {
+		p.filer.foundMu.Lock()
+		defer p.filer.foundMu.Unlock()
+		if err := p.allotFoundWork(ctx, cfg, pending, planned); err != nil {
+			return "", err
+		}
+	}
+
 	// Commit the entire plan together. A retry must use the saved matches
 	// even if, for example, a matched issue has closed in the meantime.
 	p.Parent = parent

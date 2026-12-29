@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -35,6 +36,7 @@ type Filer struct {
 	admitter admitter
 	gates    *decisions.Decisions
 	cfg      Config
+	foundMu  sync.Mutex // Serializes release allotments across filing sources.
 }
 
 func New(store *controlplane.Store, gh *github.Client, cache *github.Cache, admitter admitter, gates *decisions.Decisions, cfg Config) (*Filer, error) {
@@ -52,7 +54,8 @@ func New(store *controlplane.Store, gh *github.Client, cache *github.Cache, admi
 
 type Batch struct {
 	Source int
-	Home   int // The issue whose parent the drafts inherit and where holds go.
+	Home   int  // The issue whose parent the drafts inherit and where holds go.
+	Found  bool // Apply the release's limits for work no open issue waits on.
 	// Investigation scopes a spike's batch to the attempt that delivered its report.
 	Investigation string
 	Drafts        []Draft
@@ -100,11 +103,13 @@ const (
 )
 
 type Result struct {
-	State  State
-	Issues []int // The standing issue for each draft in order, or zero if pending.
+	State     State
+	Issues    []int  // The standing issue for each draft in order, or zero if pending or over limit.
+	OverLimit []bool // Whether each draft was left unfiled by the release limit.
 }
 
-// The store indexes the standing, match and create.intent_at JSON fields of a draftRecord.
+// The store indexes standing, match and create.intent_at, and reads found and
+// write.title to report the release's found work.
 type draftRecord struct {
 	Match         int                     `json:"match,omitempty"`
 	Resembles     int                     `json:"resembles,omitempty"`
@@ -115,6 +120,7 @@ type draftRecord struct {
 	ParentSettled bool                    `json:"parent_settled,omitempty"`
 	Workflow      *roles.OperatorWorkflow `json:"workflow,omitempty"`
 	Write         *draftWrite             `json:"write,omitempty"`
+	Found         *foundDraft             `json:"found,omitempty"`
 	// Every create and repair carries this same option. Once settled, it
 	// remains the record of what the App wrote, even if the issue changes.
 	Priority        string `json:"priority,omitempty"`
@@ -264,10 +270,13 @@ func (p *pass) activeState() State {
 }
 
 func (p *pass) result(state State) Result {
-	result := Result{State: state, Issues: make([]int, len(p.batch.Drafts))}
+	result := Result{
+		State: state, Issues: make([]int, len(p.batch.Drafts)), OverLimit: make([]bool, len(p.batch.Drafts)),
+	}
 	for i, draft := range p.batch.Drafts {
 		if rec := p.Drafts[draft.Key]; rec != nil {
 			result.Issues[i] = rec.Standing
+			result.OverLimit[i] = rec.overLimit()
 		}
 	}
 	return result

@@ -37,7 +37,7 @@ func (rec *draftRecord) priorityValue() github.IssueFieldValue {
 func (p *pass) settlePriorities(ctx context.Context) error {
 	for _, draft := range p.batch.Drafts {
 		rec := p.Drafts[draft.Key]
-		if rec.Match != 0 || rec.Priority == "" || rec.PrioritySettled {
+		if rec.overLimit() || rec.Match != 0 || rec.Priority == "" || rec.PrioritySettled {
 			continue
 		}
 		if err := p.settlePriority(ctx, rec); err != nil {
