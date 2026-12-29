@@ -532,13 +532,6 @@ func (s *issueStore) open(repo string) ([]int, error) {
 // saveRunning replaces the checkpoint with the same attempt identity, so
 // later harness turns update the same entry even after a reload.
 func (s *issueStore) saveRunning(n int, a Attempt) error {
-	if n == windowJob {
-		a.Outcome, a.Detail = "", ""
-		return s.editSpread(func(d *spreadDocument) {
-			d.Pending.Attempt = &a
-			d.Pending.Raw = nil
-		})
-	}
 	return s.edit(n, func(d *issueDocument) { d.checkpoint(a) })
 }
 

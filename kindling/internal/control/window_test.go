@@ -63,7 +63,7 @@ func (f *fixture) windowPass() {
 
 func (f *fixture) reserveSpread() {
 	f.t.Helper()
-	if err := f.s.reserveWindow(context.Background(), f.windowDoc()); err != nil {
+	if err := f.s.windowController().reserve(context.Background(), f.windowDoc()); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -135,7 +135,7 @@ func TestWindowScopeSignalsCompete(t *testing.T) {
 			if len(summary.Units) != 1 || summary.Units[0].Key.Path != "unit" || summary.Units[0].Count != 2 {
 				t.Fatalf("unit rows = %+v", summary.Units)
 			}
-			if _, evidence, err := f.s.windowBrief(ctx, doc); err != nil || len(evidence) != len(tc.want) {
+			if _, evidence, err := f.s.windowController().brief(ctx, doc); err != nil || len(evidence) != len(tc.want) {
 				t.Fatalf("brief evidence %+v, error %v", evidence, err)
 			}
 		})
@@ -505,6 +505,10 @@ func TestWindowStartedRecovery(t *testing.T) {
 			if !tc.completed && got.Dispositions[windowKey(hotKey("a.go"))].RetryAfter != got.Sequence+4 {
 				t.Fatalf("failure retry: %+v", got)
 			}
+			var rows int
+			if err := f.s.store.db.QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("the launch was kept as an issue's: %d, %v", rows, err)
+			}
 			f.windowStep("a.go", 5)
 			f.windowPass()
 			if len(h.specs) != 1 {
@@ -523,7 +527,7 @@ func TestWindowFailureReasonBounded(t *testing.T) {
 	}
 	f.reserveSpread()
 	ctx := context.Background()
-	_, ev, err := f.s.windowBrief(ctx, f.windowDoc())
+	_, ev, err := f.s.windowController().brief(ctx, f.windowDoc())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +574,7 @@ func TestWindowFailureReasonBounded(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	brief, _, err := f.s.windowBrief(ctx, f.windowDoc())
+	brief, _, err := f.s.windowController().brief(ctx, f.windowDoc())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +599,7 @@ func TestWindowClosedMatch(t *testing.T) {
 	a.Correction = nil
 	a.CoveredBy = new(90)
 	doc := f.windowDoc()
-	if err := f.s.checkpointWindow(Attempt{Role: config.RoleArchitecture}, []roles.SpreadAnswer{a}, nil); err != nil {
+	if err := f.s.windowController().checkpoint(Attempt{Role: config.RoleArchitecture}, []roles.SpreadAnswer{a}, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.windowPass()
@@ -904,7 +908,7 @@ func TestWindowBoundaryCitations(t *testing.T) {
 	for _, key := range []spread.Key{coupled, gain} {
 		t.Run(string(key.Measure), func(t *testing.T) {
 			p := &windowReview{End: end, Selected: []spread.Signal{w.Observation(key)}}
-			brief, evidence, err := f.s.windowBrief(ctx, spreadDocument{Settings: cfg.Spread, Paths: cfg.Architecture, Pending: p})
+			brief, evidence, err := f.s.windowController().brief(ctx, spreadDocument{Settings: cfg.Spread, Paths: cfg.Architecture, Pending: p})
 			if err != nil {
 				t.Fatal(err)
 			}

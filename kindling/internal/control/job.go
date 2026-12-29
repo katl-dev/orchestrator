@@ -20,8 +20,9 @@ type job struct {
 	slotted   bool // admitted holding a slot, which it keeps to its end
 	remainder bool
 	atCeiling bool
-	risky     bool   // risk class observed when this job was admitted
-	stage     string // shared PR stage for the running job
+	risky     bool         // risk class observed when this job was admitted
+	stage     string       // shared PR stage for the running job
+	record    launchRecord // nil for the issue's own document
 	Kind      string
 	Started   time.Time
 
