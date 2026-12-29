@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -382,11 +383,21 @@ func queryAttempts(ctx context.Context, q attemptQuerier, query string, args ...
 	return attempts, rows.Err()
 }
 
+// notifyAttempt also wakes the spread pass for its judgments and for every
+// mechanical read. A read made for a pull request costs it an idle pass.
+func (s *Store) notifyAttempt(record AttemptRecord) {
+	keys := []Key{{Kind: Attempt, ID: record.ID}, {Kind: WorkItem, ID: record.WorkItem}}
+	if strings.HasPrefix(record.WorkItem, spreadItemPrefix) {
+		keys = append(keys, SpreadKey)
+	}
+	s.notify(keys...)
+}
+
 func (s *Store) commitAttempt(tx *sql.Tx, record AttemptRecord) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.notify(Key{Kind: Attempt, ID: record.ID}, Key{Kind: WorkItem, ID: record.WorkItem})
+	s.notifyAttempt(record)
 	return nil
 }
 
@@ -475,7 +486,7 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, pre
 	if !committed {
 		return AttemptRecord{}, err
 	}
-	s.notify(Key{Kind: Attempt, ID: record.ID}, Key{Kind: WorkItem, ID: record.WorkItem})
+	s.notifyAttempt(record)
 	return record, nil
 }
 

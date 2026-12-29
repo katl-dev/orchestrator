@@ -75,9 +75,13 @@ func Build(ctx context.Context, store *controlplane.Store, milestones map[int]gi
 		if !inside(a.Granted) && !inside(a.Ended) {
 			continue
 		}
+		if a.Kind() == controlplane.KindSpread {
+			continue // A mechanical read belongs to no issue and spends nothing.
+		}
 		workItem := a.WorkItem
-		if a.Role == roles.DecisionRole && len(a.Charged) != 0 {
+		if (a.Role == roles.DecisionRole || a.Role == roles.ArchitectureRole) && len(a.Charged) != 0 {
 			// Count the lease once. Spend is still apportioned across Charged.
+			// A window judgment is charged to the control issue.
 			workItem = strconv.Itoa(a.Charged[0])
 		}
 		number, err := strconv.Atoi(workItem)

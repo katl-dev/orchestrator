@@ -38,9 +38,10 @@ func reopenStore(t *testing.T, path, repository string) *Store {
 	return store
 }
 
-// Scope needs a wakeup for each newly accepted commit, even when its contents
-// match the previous commit. Repeats and rejections leave the active commit alone.
-func TestRecordTargetRequeuesScopeOnNewCommit(t *testing.T) {
+// Scope and the spread pass need a wakeup for each newly accepted commit, even
+// when its contents match the previous commit. Repeats and rejections leave the
+// active commit alone.
+func TestRecordTargetRequeuesRepositoryPassesOnNewCommit(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	var queued []Key
 	t.Cleanup(store.Subscribe(func(key Key) { queued = append(queued, key) }))
@@ -49,10 +50,10 @@ func TestRecordTargetRequeuesScopeOnNewCommit(t *testing.T) {
 		reject       bool
 		want         []Key
 	}{
-		{commit: "c1", data: leaseTestTarget, want: []Key{ScopeKey}},
+		{commit: "c1", data: leaseTestTarget, want: []Key{ScopeKey, SpreadKey}},
 		{commit: "c1", data: leaseTestTarget},
 		{commit: "c2", reject: true},
-		{commit: "c2", data: leaseTestTarget, want: []Key{ScopeKey}},
+		{commit: "c2", data: leaseTestTarget, want: []Key{ScopeKey, SpreadKey}},
 	} {
 		queued = nil
 		if err := store.RecordTarget([]byte(tc.data), tc.commit); (err != nil) != tc.reject {
@@ -60,6 +61,37 @@ func TestRecordTargetRequeuesScopeOnNewCommit(t *testing.T) {
 		}
 		if !slices.Equal(queued, tc.want) {
 			t.Fatalf("RecordTarget at %s queued %v, want %v", tc.commit, queued, tc.want)
+		}
+	}
+}
+
+// Rejects a spread pass that starts only once a WorkItem exists, or that
+// learns of its lost or finished judgment from the next poll alone.
+func TestSpreadPassWakesWithoutWorkItems(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	if _, err := store.Write(t.Context(), Key{Kind: Review, ID: "architecture/7/42"}, Change{Phase: "review", Data: []byte(`{}`), Cause: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := store.resyncKeys(t.Context(), Review)
+	if err != nil || !slices.Equal(keys, []Key{SpreadKey}) {
+		t.Fatalf("resync keys = %v (error %v), want only the repository pass", keys, err)
+	}
+	wakeups := 0
+	t.Cleanup(store.Subscribe(func(key Key) {
+		if key == SpreadKey {
+			wakeups++
+		}
+	}))
+	for i, item := range []string{"7", SpreadWindowItem("end")} {
+		attempt, err := store.GrantAttempt(t.Context(), Grant{WorkItem: item, Role: "reviewer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ExpireAttempt(t.Context(), attempt.ID); err != nil {
+			t.Fatal(err)
+		}
+		if wakeups != 2*i {
+			t.Fatalf("attempts of %q woke the spread pass %d times, want %d", item, wakeups, 2*i)
 		}
 	}
 }

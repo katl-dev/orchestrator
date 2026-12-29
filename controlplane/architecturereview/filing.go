@@ -27,7 +27,7 @@ func FileHead(ctx context.Context, filer SpreadFiler, pr github.PR, item github.
 
 // FileWindow files from Scope's checkpointed control issue. Its parent,
 // labels and milestone have no bearing on the correction's placement.
-func FileWindow(ctx context.Context, store *controlplane.Store, filer *filing.Filer, review filing.SpreadReview) (map[string]filing.SpreadOutcome, time.Duration, error) {
+func FileWindow(ctx context.Context, store *controlplane.Store, filer SpreadFiler, review filing.SpreadReview) (map[string]filing.SpreadOutcome, time.Duration, error) {
 	if review.Evidence == nil || !review.Evidence.Window {
 		return nil, 0, errors.New("window spread filing requires a window review")
 	}

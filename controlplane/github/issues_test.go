@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,6 +14,42 @@ import (
 
 // Lookup must read every page and exclude fork PRs, including a newer closed
 // fork PR with the same branch name.
+func TestClosingPullRequestsReadsEveryPageOfThisRepository(t *testing.T) {
+	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		if req.Variables.Number == 8 {
+			_, _ = w.Write([]byte(`{"data":{"repository":{"issue":null}}}`))
+			return
+		}
+		if req.Variables.Number != 7 || !strings.Contains(req.Query, "includeClosedPrs: true") {
+			t.Errorf("closing lookup = %d, %s", req.Variables.Number, req.Query)
+		}
+		if req.Variables.After == nil {
+			_, _ = w.Write([]byte(`{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{
+				"nodes":[{"number":41,"state":"OPEN","repository":{"nameWithOwner":"o/r"}},
+					{"number":44,"state":"MERGED","merged":true,"repository":{"nameWithOwner":"o/other"}}],
+				"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}
+			}}}}}`))
+			return
+		}
+		if *req.Variables.After != "cursor" {
+			t.Errorf("next cursor = %q", *req.Variables.After)
+		}
+		_, _ = w.Write([]byte(`{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{
+			"nodes":[{"number":42,"state":"MERGED","merged":true,"baseRefName":"trunk","mergeCommit":{"oid":"squash"},
+				"isCrossRepository":true,"repository":{"nameWithOwner":"O/R"}}],
+			"pageInfo":{"hasNextPage":false}
+		}}}}}`))
+	})
+	prs, err := api.ClosingPullRequests(t.Context(), 7)
+	if err != nil || len(prs) != 2 || prs[0].Number != 41 || prs[1].Number != 42 || !prs[1].Merged ||
+		prs[1].BaseRef != "trunk" || prs[1].MergeOID != "squash" {
+		t.Fatalf("closing PRs = %+v (error %v)", prs, err)
+	}
+	if _, err := api.ClosingPullRequests(t.Context(), 8); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("absent issue = %v", err)
+	}
+}
+
 func TestBranchPullRequestsReadsAllStatesAndPages(t *testing.T) {
 	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 		if req.Variables.Branch != "seter/issue-7" ||

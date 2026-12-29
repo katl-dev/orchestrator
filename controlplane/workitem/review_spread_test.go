@@ -448,6 +448,25 @@ func TestHeadSpreadFilesSurvivingGroupOnce(t *testing.T) {
 	if record.Merge.Filed[1][first.ID].Issue != 49 || len(record.Rounds[0].Head.Identities[0].Key.Names(head.Revision)) != 4 {
 		t.Fatalf("filing lost its standing issue or original cohort: %+v", record.Merge)
 	}
+	rows, err := f.store.List(t.Context(), controlplane.Review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tracked []trackedCorrection
+	for _, key := range rows {
+		if strings.HasPrefix(key.ID, headCorrectionPrefix) {
+			var c trackedCorrection
+			var stored gateCheckRow
+			if err := stored.load(t.Context(), f.store, key, &c); err != nil {
+				t.Fatal(err)
+			}
+			tracked = append(tracked, c)
+		}
+	}
+	if len(tracked) != 1 || tracked[0].Issue != 49 || tracked[0].SourcePR != 42 || tracked[0].Finding == nil ||
+		tracked[0].Finding.Revision != f.repo.prs[0].MergeOID || len(tracked[0].Finding.Key.Names(head.Revision)) != 4 {
+		t.Fatalf("spread corrections = %+v, want the whole surviving cohort at the squash commit", tracked)
+	}
 }
 
 // Checker duplicate chains can put an architectural finding in an ordinary

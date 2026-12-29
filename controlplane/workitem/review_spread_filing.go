@@ -25,9 +25,11 @@ type spreadMerge struct {
 	Started       time.Time
 	Active        map[string]architectureCitation
 	DecisionPaths map[string][]string // Checked squash paths for a surviving author candidate.
-	Checked       bool
-	Failure       string
-	Filed         map[int]map[string]spreadFilingOutcome // Per original judgment round and candidate.
+	// Findings pins each active identity at the squash commit.
+	Findings map[string]*spreadread.PinnedFinding `json:",omitempty"`
+	Checked  bool
+	Failure  string
+	Filed    map[int]map[string]spreadFilingOutcome // Per original judgment round and candidate.
 }
 
 type spreadFilingOutcome struct {
@@ -165,6 +167,9 @@ func (r reviewController) fileHeadArchitecture(ctx context.Context, key controlp
 			}
 		}
 	}
+	if err := r.recordHeadCorrections(ctx, pr.Number, merge); err != nil {
+		return false, 0, err
+	}
 	var linked, unfiled int
 	for _, outcomes := range merge.Filed {
 		for _, outcome := range outcomes {
@@ -190,6 +195,10 @@ func (merge *spreadMerge) keepEvidence(prior *architectureRound, head *spreadrea
 		if citation, ok := prior.Active[old]; ok && merge.Active[id].Round == 0 {
 			merge.Active[id] = citation
 		}
+	}
+	merge.Findings = make(map[string]*spreadread.PinnedFinding)
+	for id := range merge.Active {
+		merge.Findings[id] = head.Finding(id)
 	}
 	merge.DecisionPaths = make(map[string][]string)
 	for _, identity := range head.Head.Identities {

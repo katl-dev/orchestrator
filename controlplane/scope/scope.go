@@ -50,7 +50,9 @@ func NewController(store *controlplane.Store, cache *github.Cache, admitter *adm
 	controller, err := newController(store, cache, admitter, client, time.Now)
 	if err == nil {
 		store.AwaitDependencyGraph()
-		cache.OnResync(store.AwaitDependencyGraph, func() { store.Requeue(controlplane.ScopeKey) })
+		// The cache has one resync callback, and the spread pass also follows
+		// the state of its standing issues.
+		cache.OnResync(store.AwaitDependencyGraph, func() { store.Requeue(controlplane.ScopeKey, controlplane.SpreadKey) })
 	}
 	return controller, err
 }

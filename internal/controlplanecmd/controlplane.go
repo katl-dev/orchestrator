@@ -450,6 +450,14 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				} else {
 					resyncs.Go(func() { reviews.Run(checkCtx) })
 				}
+				if filer != nil {
+					spreads, err := workitem.NewSpreadController(store, active, pacing, cfg.githubClient, cache, issueAdmitter, filer)
+					if err != nil {
+						log.Error("start change-spread controller", "error", err)
+					} else {
+						resyncs.Go(func() { spreads.Run(checkCtx) })
+					}
+				}
 				merges, err := merge.NewController(store, cfg.githubClient, holds, workitem.MergeReadiness(store, cfg.githubClient, cache))
 				if err != nil {
 					log.Error("start Merge controller", "error", err)
