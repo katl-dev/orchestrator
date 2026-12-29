@@ -60,6 +60,17 @@ type Key struct {
 // ScopeKey identifies the repository-wide admission pass.
 var ScopeKey = Key{Kind: Scope, ID: "scope"}
 
+// SpreadKey identifies the repository's change-spread cursor and reviews. It
+// shares its kind with per-PR review records but belongs to no WorkItem.
+var SpreadKey = Key{Kind: Review, ID: "spread"}
+
+// spreadItemPrefix also begins the content-addressed ID of a mechanical read.
+const spreadItemPrefix = "spread-"
+
+// SpreadWindowItem names the attempt that judges the window ending at commit.
+// It can never be the WorkItem ID of an issue.
+func SpreadWindowItem(end string) string { return spreadItemPrefix + "window-" + end }
+
 // ReleaseKey identifies the pass that opens a release. It has no stored row.
 var ReleaseKey = Key{Kind: Release, ID: "open"}
 
@@ -188,7 +199,7 @@ func (s *Store) RecordTarget(data []byte, commit string) error {
 	s.target, s.targetCommit, s.rejectedConfigCommit = cfg, commit, ""
 	s.mu.Unlock()
 	if changed {
-		s.notify(ScopeKey)
+		s.notify(ScopeKey, SpreadKey)
 	}
 	return nil
 }
@@ -974,6 +985,10 @@ func (s *Store) EventsAfter(ctx context.Context, kind Kind, id string, after int
 func (s *Store) resyncKeys(ctx context.Context, kind Kind) ([]Key, error) {
 	if kind == Scope {
 		return []Key{ScopeKey}, nil
+	}
+	if kind == Review {
+		// WorkItem passes reconcile the other rows of this kind.
+		return []Key{SpreadKey}, nil
 	}
 	keys, err := s.keys(ctx, kind)
 	if err != nil {

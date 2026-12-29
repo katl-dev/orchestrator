@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -127,4 +128,46 @@ func (c *Client) scanPRs(ctx context.Context, full bool, water time.Time, states
 		visit(node.snapshot())
 		return nil
 	})
+}
+
+// ClosingPullRequests reads this repository's pull requests in all states that
+// GitHub links as closing the issue.
+//
+// Deliberate duplication: ClosingPullRequests in
+// kindling/internal/github/linked.go reads the same connection.
+// Share the lookup when both clients can use the same transport and PR type.
+func (c *Client) ClosingPullRequests(ctx context.Context, number int) ([]PR, error) {
+	type closingPR struct {
+		graphPR
+		Repository struct{ NameWithOwner string }
+	}
+	var prs []PR
+	var after *string
+	cursors := make(map[string]bool)
+	for {
+		data, err := graphQuery[struct {
+			Issue *struct {
+				ClosedByPullRequestsReferences *connection[closingPR]
+			}
+		}](ctx, c, closingPRsQuery, map[string]any{"number": number, "after": after})
+		if err != nil {
+			return nil, err
+		}
+		if data.Issue == nil {
+			return nil, ErrNotFound
+		}
+		page := data.Issue.ClosedByPullRequestsReferences
+		if page == nil {
+			return nil, fmt.Errorf("GitHub issue #%d has unreadable closing pull requests", number)
+		}
+		for _, node := range page.Nodes {
+			if strings.EqualFold(node.Repository.NameWithOwner, c.owner+"/"+c.repo) {
+				prs = append(prs, node.snapshot())
+			}
+		}
+		after, err = nextPage(page.PageInfo, cursors)
+		if err != nil || after == nil {
+			return prs, err
+		}
+	}
 }

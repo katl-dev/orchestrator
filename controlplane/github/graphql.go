@@ -208,6 +208,17 @@ const targetConfigQuery = `query TargetConfig($owner: String!, $repo: String!, $
 	}
 }`
 
+const closingPRsQuery = `query ClosingPRs($owner: String!, $repo: String!, $number: Int!, $after: String) {
+	repository(owner: $owner, name: $repo) {
+		issue(number: $number) {
+			closedByPullRequestsReferences(first: 100, after: $after, includeClosedPrs: true) {
+				pageInfo { hasNextPage endCursor }
+				nodes { ` + prFields + ` repository { nameWithOwner } }
+			}
+		}
+	}
+}`
+
 const issueQuery = `query Issue($owner: String!, $repo: String!, $number: Int!) {
 	repository(owner: $owner, name: $repo) { issue(number: $number) { ` + issueFields + ` } }
 }`

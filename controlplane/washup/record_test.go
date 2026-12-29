@@ -14,9 +14,12 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/internal/spreadread"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const (
@@ -83,6 +86,42 @@ func TestSharedAskCountsAsOneAttempt(t *testing.T) {
 		if row := spend.byItem[issue]; row == nil || row.dollars != 2 {
 			t.Errorf("issue %d spend = %+v, want $2", issue, row)
 		}
+	}
+}
+
+// Reject failing the record on spread work, whose leases name no issue, or
+// losing the control issue's charge for a window judgment.
+func TestSpreadWindowIsChargedToControlIssue(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	end := strings.Repeat("a", 40)
+	read := spreadread.Request{
+		Mode: spreadread.Window, End: end, ConfigCommit: end, Settings: spread.Defaults(), Paths: target.SpreadPaths{Code: []string{"**/*.go"}},
+	}
+	mechanical, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		WorkItem: read.ID(), Runner: "worker", StartHead: end, Inputs: controlplane.LeaseInputs{KindInputs: controlplane.SpreadInputs{Request: read}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		WorkItem: controlplane.SpreadWindowItem(end), Runner: "worker", StartHead: end, Role: roles.ArchitectureRole, Charged: []int{17},
+		Profile: "test/m/default", Rates: map[string]agent.Price{"model": {Input: 1}},
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RoleInputs{Architecture: &roles.ArchitectureContext{
+			Window: true, Candidates: []roles.SpreadEvidence{{ID: "key", Measure: roles.SpreadHot}},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.finish(attempt, measures.OutcomeDone, 4)
+	record, err := Build(ctx, f.store, nil, nil, mechanical.Granted, attempt.Granted.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := record.sections[0].(*attemptSection).rows
+	if len(rows) != 1 || rows[0].number != 17 || rows[0].id != attempt.ID {
+		t.Fatalf("attempt rows = %+v, want the window judgment under the control issue", rows)
 	}
 }
 

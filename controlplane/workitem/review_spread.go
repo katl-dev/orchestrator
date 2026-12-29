@@ -27,6 +27,8 @@ import (
 // must not strand a checked head when no compatible runner can take the read.
 const spreadReadWait = 5 * time.Minute
 
+const spreadReadUntaken = "Spread measurement did not receive a runner result."
+
 type headArchitecture struct {
 	PR     int
 	Rounds []architectureRound
@@ -217,6 +219,19 @@ func (r reviewController) stepHeadArchitecture(ctx context.Context, key controlp
 }
 
 func (r reviewController) readSpreadHead(ctx context.Context, read *spreadread.Request, started *time.Time) (*spreadread.HeadResult, string, error) {
+	var result spreadread.HeadResult
+	done, problem, err := r.readSpread(ctx, read, started, read.Merged, &result, func() bool {
+		return result.Head.Revision == read.End
+	})
+	if !done {
+		return nil, problem, err
+	}
+	return &result, "", nil
+}
+
+// readSpread wants the pages of a pinned read until result holds all of them.
+// A read that must not be abandoned retries, reporting its problem meanwhile.
+func (r reconciler) readSpread(ctx context.Context, read *spreadread.Request, started *time.Time, retry bool, result any, valid func() bool) (bool, string, error) {
 	// Page attempts checkpoint their result under the content-addressed read key.
 	// Reassemble from page zero so a restart needs no in-memory cursor.
 	var pages []spreadread.Report
@@ -224,11 +239,11 @@ func (r reviewController) readSpreadHead(ctx context.Context, read *spreadread.R
 		request := *read
 		request.Page = page
 		if _, err := request.Encode(); err != nil {
-			return nil, "Spread measurement could not prepare its pinned comparison.", nil
+			return false, "Spread measurement could not prepare its pinned comparison.", nil
 		}
 		attempts, err := r.store.WorkItemAttempts(ctx, request.ID())
 		if err != nil {
-			return nil, "", err
+			return false, "", err
 		}
 		var last controlplane.AttemptRecord
 		if len(attempts) != 0 {
@@ -241,9 +256,8 @@ func (r reviewController) readSpreadHead(ctx context.Context, read *spreadread.R
 			if !p.FinalPage(request) {
 				continue
 			}
-			var result spreadread.HeadResult
-			if err := spreadread.Assemble(request, pages, &result); err == nil && result.Head.Revision == read.End {
-				return &result, "", nil
+			if err := spreadread.Assemble(request, pages, result); err == nil && valid() {
+				return true, "", nil
 			}
 			problem = "The runner returned incomplete spread evidence."
 		}
@@ -255,15 +269,15 @@ func (r reviewController) readSpreadHead(ctx context.Context, read *spreadread.R
 			case last.ID != "" && !busy(last):
 				problem = "The runner could not complete spread measurement."
 			case !r.now().Before(started.Add(spreadReadWait)):
-				problem = "Spread measurement did not receive a runner result."
+				problem = spreadReadUntaken
 			}
 		}
-		if problem != "" && !read.Merged {
+		if problem != "" && !retry {
 			r.leases.WithdrawReview(request.ID())
-			return nil, problem, nil
+			return false, problem, nil
 		}
 		if busy(last) || attemptRetryDelay(r.now(), last, time.Minute<<min(4, max(0, len(attempts)-1))) > 0 {
-			return nil, problem, nil
+			return false, problem, nil
 		}
 		// A retry keeps the same pinned page. The completed attempt row is
 		// the checkpoint, and Want replaces any outstanding demand for it.
@@ -271,7 +285,7 @@ func (r reviewController) readSpreadHead(ctx context.Context, read *spreadread.R
 			Grant: controlplane.Grant{Inputs: controlplane.LeaseInputs{KindInputs: controlplane.SpreadInputs{Request: request}}},
 			Owner: controlplane.Review,
 		})
-		return nil, problem, err
+		return false, problem, err
 	}
 }
 

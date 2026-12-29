@@ -192,6 +192,17 @@ func releaseIssue(number, milestone int, key string, author int, reason string) 
 func TestReleaseStartsWithoutRows(t *testing.T) {
 	f := setup(t)
 	f.checkpointControl()
+	// Neither a reserved spread window nor its running judgment holds a release.
+	if _, err := f.store.Write(t.Context(), controlplane.SpreadKey, controlplane.Change{
+		Phase: "reviewing", Data: []byte(`{"Pending":{}}`), Cause: "stalled spread window",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
+		WorkItem: controlplane.SpreadWindowItem("stalled"), Runner: "worker", Role: "stalled-window", Charged: []int{controlNumber},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	controller, err := NewController(f.store, f.cache, f.client, f.admitter, f.holds, f.branch)
 	if err != nil {
 		t.Fatal(err)
