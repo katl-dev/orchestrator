@@ -48,7 +48,7 @@ func newSerialFixture(t *testing.T, labels ...string) *fixture {
 	}
 
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Spread: spread.Defaults(),
+		Repo: "o/r", StateDir: repo.state, Limits: testLimits, Spread: spread.Defaults(),
 		GitHub: config.GitHub{Trusted: []string{"a", "b"}},
 		Self:   config.Self{Paths: []string{"kindling/"}},
 		// The implementer's result schema and decoding derive from its template.
@@ -66,7 +66,7 @@ func newSerialFixture(t *testing.T, labels ...string) *fixture {
 	}
 	t.Cleanup(func() { _ = f.s.store.close() })
 	f.s.ws, f.s.self, f.s.defaultBranch = repo.ws, "me", "main"
-	f.s.ws.token = gh.Token
+	repo.token = gh.Token
 	f.s.trusted = cfg.GitHub.Trusted
 	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.

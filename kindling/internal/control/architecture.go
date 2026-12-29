@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -37,6 +38,40 @@ const (
 
 func validRange(r Range, lines int) bool {
 	return filepath.IsLocal(r.Path) && r.Line >= 1 && r.Lines >= 1 && r.Lines <= maxScoutRangeLines && r.Line <= lines-r.Lines+1
+}
+
+// currentRange maps a cited range onto head and refuses one that grew past
+// the scout limit.
+func currentRange(shifts lineChanges, r Range) (Range, bool) {
+	line, count, ok := gitdiff.TranslateRange(r.Line, r.Lines, shifts[r.Path])
+	if !ok {
+		return Range{}, false
+	}
+	r.Line, r.Lines = line, count
+	return r, r.Lines <= maxScoutRangeLines
+}
+
+func currentLocations(shifts lineChanges, old []Location) []Location {
+	var current []Location
+	for _, at := range old {
+		r, ok := currentRange(shifts, Range{Path: at.Path, Line: at.Line, Lines: 1})
+		if ok {
+			current = append(current, Location{Path: r.Path, Line: r.Line})
+		}
+	}
+	return current
+}
+
+// excerpt returns the cited lines of a file at rev.
+func excerpt(ctx context.Context, w *workspace, rev string, r Range) (string, error) {
+	lines, found, err := w.blobLines(ctx, rev, r.Path)
+	if err != nil {
+		return "", err
+	}
+	if !found || !validRange(r, len(lines)) {
+		return "", fmt.Errorf("range %s:%d (%d lines) is outside the file", r.Path, r.Line, r.Lines)
+	}
+	return strings.Join(lines[r.Line-1:r.Line-1+r.Lines], ""), nil
 }
 
 func (r Range) overlaps(other Range) bool {
@@ -198,20 +233,20 @@ func (s *Kindling) carryScoutReport(ctx context.Context, report *scoutReport, he
 	carried.Candidates = slices.Clone(report.Candidates)
 	for i, c := range carried.Candidates {
 		var ok bool
-		c.Added, ok = shifts.currentRange(c.Added)
+		c.Added, ok = currentRange(shifts, c.Added)
 		if !ok {
 			return nil, nil
 		}
 		c.Sites = slices.Clone(c.Sites)
 		for j, site := range c.Sites {
-			site.At, ok = shifts.currentRange(site.At)
+			site.At, ok = currentRange(shifts, site.At)
 			if !ok {
 				return nil, nil
 			}
-			site.Callers = shifts.currentLocations(site.Callers)
+			site.Callers = currentLocations(shifts, site.Callers)
 			c.Sites[j] = site
 		}
-		c.Designs = shifts.currentLocations(c.Designs)
+		c.Designs = currentLocations(shifts, c.Designs)
 		carried.Candidates[i] = c
 	}
 	return &carried, nil

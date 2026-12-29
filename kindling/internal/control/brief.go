@@ -824,7 +824,7 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 	}
 
 	writeRange := func(r Range) error {
-		code, err := s.ws.excerpt(ctx, head, r)
+		code, err := excerpt(ctx, s.ws, head, r)
 		if err != nil {
 			return err
 		}

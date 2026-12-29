@@ -479,7 +479,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 		t.Fatal("fixture mirror must hold only the rebased head of the two recorded heads")
 	}
 	tokenCalls := 0
-	f.s.ws.token = func(context.Context) (string, error) {
+	f.repo.token = func(context.Context) (string, error) {
 		tokenCalls++
 		return "", fmt.Errorf("unexpected network operation")
 	}

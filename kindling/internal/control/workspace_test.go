@@ -92,17 +92,22 @@ func TestLockMirrorHonoursContext(t *testing.T) {
 type gitRepo struct {
 	t      *testing.T
 	origin string
+	state  string // the workspace's state directory
 	ws     *workspace
+	// token supplies the workspace's credential. A test replaces it before the
+	// Git operation it observes.
+	token func(context.Context) (string, error)
 }
 
 func newGitRepo(t *testing.T) *gitRepo {
 	t.Helper()
 	root := t.TempDir()
-	r := &gitRepo{t: t, origin: filepath.Join(root, "origin"), ws: &workspace{
-		root:  filepath.Join(root, "state"),
+	r := &gitRepo{
+		t: t, origin: filepath.Join(root, "origin"), state: filepath.Join(root, "state"),
 		token: func(context.Context) (string, error) { return "fixture-token", nil },
-		ident: github.Account{Login: "kindling[bot]", ID: 56},
-	}}
+	}
+	r.ws = newWorkspace(r.state, "", func(ctx context.Context) (string, error) { return r.token(ctx) })
+	r.ws.setIdentity(github.Account{Login: "kindling[bot]", ID: 56})
 	r.run("", "init", "-q", "-b", "main", r.origin)
 	r.commit("main", map[string]string{"a.txt": "one\ntwo\nthree\n", "b.txt": "b\n"}, "base")
 	r.run("", "clone", "-q", "--bare", r.origin, r.ws.mirror())
@@ -158,7 +163,7 @@ func TestWorkspaceAppCredentialAndIdentity(t *testing.T) {
 	ctx := context.Background()
 	const token = "installation-credential"
 	calls := 0
-	r.ws.token = func(context.Context) (string, error) {
+	r.token = func(context.Context) (string, error) {
 		calls++
 		return token, nil
 	}
@@ -890,7 +895,7 @@ func TestArchitectureReadsHeadBlobs(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(marks, want) {
 		t.Errorf("marks = %+v, %v, want %+v", marks, err, want)
 	}
-	got, err := r.ws.excerpt(ctx, head, Range{Path: "pkg/a.go", Line: 1, Lines: 3})
+	got, err := excerpt(ctx, r.ws, head, Range{Path: "pkg/a.go", Line: 1, Lines: 3})
 	if err != nil || got != contents {
 		t.Errorf("excerpt = %q, %v, want %q", got, err, contents)
 	}

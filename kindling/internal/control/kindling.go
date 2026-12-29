@@ -230,7 +230,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		cfg:           holding(cfg),
 		gh:            gh,
 		store:         newIssueStore(cfg.StateDir),
-		ws:            &workspace{root: cfg.StateDir, repo: cfg.Repo, token: gh.Token},
+		ws:            newWorkspace(cfg.StateDir, cfg.Repo, gh.Token),
 		harnesses:     harnesses,
 		log:           log,
 		drained:       make(chan struct{}),
@@ -480,7 +480,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.ws.ident = account
+	s.ws.setIdentity(account)
 	s.self = account.Login
 	cfg := s.config()
 	s.trusted = cfg.GitHub.Trusted

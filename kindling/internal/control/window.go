@@ -20,7 +20,7 @@ import (
 )
 
 // windowJob is a repository slot claimant, never an issue number or queue item.
-const windowJob = -1
+const windowJob = repositoryDir
 
 const windowDispatchLimit = 3
 

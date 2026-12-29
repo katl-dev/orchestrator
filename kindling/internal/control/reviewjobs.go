@@ -466,7 +466,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 			for i := range check.earlier {
 				in := &check.earlier[i]
 				if in.Decision == decisionConsolidate {
-					in.Existing = shifts.currentLocations(in.Existing)
+					in.Existing = currentLocations(shifts, in.Existing)
 				}
 			}
 		}

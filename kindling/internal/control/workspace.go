@@ -37,6 +37,18 @@ type workspace struct {
 	mirrorBusy chan struct{}
 }
 
+// repositoryDir is the number of the working directory that belongs to the
+// repository and to no issue.
+const repositoryDir = -1
+
+func newWorkspace(root, repo string, token func(context.Context) (string, error)) *workspace {
+	return &workspace{root: root, repo: repo, token: token}
+}
+
+// setIdentity names the account that authors and commits. Run sets it once,
+// before the first commit.
+func (w *workspace) setIdentity(account github.Account) { w.ident = account }
+
 func (w *workspace) mirror() string { return filepath.Join(w.root, "mirror.git") }
 
 // Deliberate duplication: runner/layout.go's diskLayout.lock also supports
@@ -58,7 +70,7 @@ func (w *workspace) lockMirror(ctx context.Context) (unlock func(), err error) {
 }
 
 func (w *workspace) issueDir(n int) string {
-	if n == windowJob {
+	if n == repositoryDir {
 		return filepath.Join(w.root, "work", "spread-window")
 	}
 	return filepath.Join(w.root, "work", fmt.Sprintf("issue-%d", n))
@@ -872,26 +884,6 @@ func (w *workspace) literalMirrorGit(ctx context.Context) func(...string) ([]byt
 	}
 }
 
-func (shifts lineChanges) currentRange(r Range) (Range, bool) {
-	line, count, ok := gitdiff.TranslateRange(r.Line, r.Lines, shifts[r.Path])
-	if !ok {
-		return Range{}, false
-	}
-	r.Line, r.Lines = line, count
-	return r, r.Lines <= maxScoutRangeLines
-}
-
-func (shifts lineChanges) currentLocations(old []Location) []Location {
-	var current []Location
-	for _, at := range old {
-		r, ok := shifts.currentRange(Range{Path: at.Path, Line: at.Line, Lines: 1})
-		if ok {
-			current = append(current, Location{Path: r.Path, Line: r.Line})
-		}
-	}
-	return current
-}
-
 func (w *workspace) blobLines(ctx context.Context, rev, path string) ([]string, bool, error) {
 	if !filepath.IsLocal(path) || path == "." || filepath.Clean(path) != path {
 		return nil, false, nil
@@ -914,17 +906,6 @@ func (w *workspace) blobLines(ctx context.Context, rev, path string) ([]string, 
 		lines = lines[:len(lines)-1]
 	}
 	return lines, true, nil
-}
-
-func (w *workspace) excerpt(ctx context.Context, rev string, r Range) (string, error) {
-	lines, found, err := w.blobLines(ctx, rev, r.Path)
-	if err != nil {
-		return "", err
-	}
-	if !found || !validRange(r, len(lines)) {
-		return "", fmt.Errorf("range %s:%d (%d lines) is outside the file", r.Path, r.Line, r.Lines)
-	}
-	return strings.Join(lines[r.Line-1:r.Line-1+r.Lines], ""), nil
 }
 
 type Mark struct {
