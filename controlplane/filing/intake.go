@@ -92,7 +92,7 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 	}
 
 	parent := p.Parent
-	if len(p.Drafts) == 0 {
+	if len(p.Drafts) == 0 && p.batch.Home != 0 {
 		parent, err = p.filer.gh.IssueParent(ctx, p.batch.Home)
 		if err != nil {
 			return "", fmt.Errorf("read default parent of #%d: %w", p.batch.Home, err)

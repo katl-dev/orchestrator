@@ -299,6 +299,21 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
 
+// WriteRefused reports a definitive HTTP refusal. Rate limits, conflicts and
+// uncertain responses can instead be retried by observation.
+func WriteRefused(err error) bool {
+	var status *StatusError
+	if !errors.As(err, &status) {
+		return false
+	}
+	switch status.Status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *appTransport) responseError(response *http.Response) error {
 	if response.Header.Get("Retry-After") != "" {
 		return a.limit(response.Header)

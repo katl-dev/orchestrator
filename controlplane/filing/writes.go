@@ -33,6 +33,9 @@ func originMarker(body string) (string, bool) {
 
 func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (github.Progress, error) {
 	newIssue := rec.Match == 0
+	if rec.Refusal != "" {
+		return github.Progress{}, nil
+	}
 	if rec.overLimit() || newIssue && rec.Standing != 0 {
 		return github.Progress{Done: true}, nil
 	}
@@ -80,6 +83,17 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 		}
 		scope.Repeat = true
 		scope.Delete = p.filer.gh.DeleteComment
+	}
+	if p.batch.spreadReview != "" {
+		create := scope.Create
+		scope.Create = func(ctx context.Context) (int64, error) {
+			id, err := create(ctx)
+			// The keyed save checkpoints this refusal with the write intent.
+			if github.WriteRefused(err) && github.ClassifyCreate(err) == github.Refused {
+				rec.Refusal = err.Error()
+			}
+			return id, err
+		}
 	}
 	progress, err := rec.Create.Step(ctx, p.now, kind, key, scope)
 	if newIssue && progress.Done {
@@ -154,7 +168,7 @@ func (p *pass) issueBody(submitted string, rec *draftRecord) string {
 func (p *pass) settleParents(ctx context.Context) error {
 	for _, draft := range p.batch.Drafts {
 		rec := p.Drafts[draft.Key]
-		if rec.overLimit() || rec.Match != 0 || rec.ParentSettled {
+		if rec.Standing == 0 || rec.Match != 0 || rec.ParentSettled {
 			continue
 		}
 		if p.Parent.Number != 0 {

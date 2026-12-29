@@ -334,7 +334,7 @@ func (r reconciler) groom(ctx context.Context, key controlplane.Key, row control
 			return save(ctx)
 		},
 	})
-	if githubWriteRefused(err) || progress.Unconfirmed {
+	if github.WriteRefused(err) || progress.Unconfirmed {
 		return hold("GitHub refused or could not confirm the closing comment.")
 	}
 	if err != nil || !progress.Done {
@@ -353,7 +353,7 @@ func (r reconciler) groom(ctx context.Context, key controlplane.Key, row control
 			}
 		}
 		if err := r.repo.CloseIssue(ctx, item.Issue); err != nil {
-			if githubWriteRefused(err) {
+			if github.WriteRefused(err) {
 				return hold("GitHub refused to close the spike.")
 			}
 			return 0, err

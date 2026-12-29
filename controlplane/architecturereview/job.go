@@ -1,4 +1,5 @@
-// Package architecturereview prepares architecture judgments for role leases.
+// Package architecturereview prepares architecture judgments and files their
+// spread corrections.
 package architecturereview
 
 import (
