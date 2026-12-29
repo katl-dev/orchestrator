@@ -68,6 +68,12 @@ type KeyedCreate struct {
 	Permitted    bool          `json:"permitted,omitempty"`
 }
 
+// LookupSince allows for clock skew between the intent and GitHub when
+// looking for objects after a lost response.
+func (k KeyedCreate) LookupSince() time.Time {
+	return k.IntentAt.Add(-5 * time.Minute).UTC()
+}
+
 // Release permits one final observation and, if empty, one more create.
 // The caller persists the release together with clearing the hold.
 func (k *KeyedCreate) Release() {

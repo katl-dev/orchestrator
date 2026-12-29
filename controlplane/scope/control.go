@@ -42,7 +42,7 @@ func (r reconciler) stepControl(ctx context.Context, record *control.Record, now
 	progress, err := create.Step(ctx, now, control.IssueKind, control.IssueMarkerKey, github.Scope{
 		Repeat: true,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
-			found, err := r.github.AppIssuesSince(ctx, create.IssueLookupSince())
+			found, err := r.github.AppIssuesSince(ctx, create.LookupSince())
 			if err != nil {
 				return nil, fmt.Errorf("look up control issue: %w", err)
 			}

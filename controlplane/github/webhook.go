@@ -31,6 +31,7 @@ type WebhookCallbacks struct {
 	BranchPushed func(branch string)
 	PullRequest  func(headBranch string)
 	MergeGroup   func(context.Context)
+	WorkflowRun  func(context.Context)
 }
 
 // NewWebhook receives signed deliveries for the cache's target repository.
@@ -231,6 +232,11 @@ func (h *webhook) invalidate(ctx context.Context, event string, payload webhookP
 		if h.callbacks.MergeGroup != nil {
 			h.callbacks.MergeGroup(ctx)
 		}
+	case "workflow_run":
+		if h.callbacks.WorkflowRun != nil {
+			h.callbacks.WorkflowRun(ctx)
+		}
+		return
 	case "push":
 		// A move of a branch may change a pull request's head. The delivery
 		// only prompts a fresh read and a requeue; it records nothing about

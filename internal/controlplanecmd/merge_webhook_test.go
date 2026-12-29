@@ -59,14 +59,8 @@ func TestMergeWebhooksRequeueWorkItems(t *testing.T) {
 	deliver := func(event, body string, want ...string) {
 		t.Helper()
 		woke = nil
-		req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewBufferString(body))
-		mac := hmac.New(sha256.New, []byte("secret"))
-		_, _ = mac.Write([]byte(body))
-		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-		req.Header.Set("X-GitHub-Event", event)
-		req.Header.Set("X-GitHub-Delivery", event)
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, req)
+		handler.ServeHTTP(response, signedWebhookRequest(event, event, body))
 		slices.Sort(woke)
 		if response.Code != http.StatusOK || !slices.Equal(woke, want) {
 			t.Fatalf("%s status %d, woke %v, want %v", event, response.Code, woke, want)
@@ -76,4 +70,14 @@ func TestMergeWebhooksRequeueWorkItems(t *testing.T) {
 	deliver("check_run", `{"repository":{"full_name":"o/r"},"check_run":{"check_suite":{"head_branch":"seter/issue-7"},"pull_requests":[]}}`, "7")
 	deliver("check_suite", `{"repository":{"full_name":"o/r"},"check_suite":{"head_branch":"seter/issue-8","pull_requests":[]}}`, "8")
 	deliver("merge_group", `{"repository":{"full_name":"o/r"},"merge_group":{"head_ref":"refs/heads/gh-readonly-queue/main/pr-24-abc"}}`, "7", "8", "9")
+}
+
+func signedWebhookRequest(event, delivery, body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewBufferString(body))
+	mac := hmac.New(sha256.New, []byte("secret"))
+	_, _ = mac.Write([]byte(body))
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-GitHub-Event", event)
+	req.Header.Set("X-GitHub-Delivery", delivery)
+	return req
 }

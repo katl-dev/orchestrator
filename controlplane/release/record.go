@@ -33,6 +33,7 @@ type Record struct {
 	Plan         []int              `json:"plan"` // An empty plan still records a decision.
 	HoldSequence int                `json:"hold_sequence,omitempty"`
 	WindowClosed time.Time          `json:"window_closed,omitzero"`
+	Dispatches   []Dispatch         `json:"dispatches,omitempty"`
 }
 
 type storedRelease struct {

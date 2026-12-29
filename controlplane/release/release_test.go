@@ -424,7 +424,7 @@ func TestReleaseUnconfirmedCreate(t *testing.T) {
 			for _, want := range []string{
 				"## Action needed: the release issue for next-release could not be confirmed",
 				"Opening its release issue at " + first.Issue.IntentAt.Format(time.RFC3339),
-				"5 lookups of seter[bot]'s issues", first.Issue.IssueLookupSince().Format(time.RFC3339),
+				"5 lookups of seter[bot]'s issues", first.Issue.LookupSince().Format(time.RFC3339),
 				"the last read at " + first.WindowClosed.Format(time.RFC3339),
 				"**Then** remove the `kindling/action-needed` label to permit one more lookup",
 			} {

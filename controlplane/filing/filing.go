@@ -222,7 +222,7 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		after = controlplane.Sooner(after, progress.After)
 		if progress.Unconfirmed || rec.Refusal != "" {
 			what := fmt.Sprintf("Draft %s (%s) has an unconfirmed create. Lookups read the App's open and closed issues updated since %s.",
-				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Create.IssueLookupSince().Format(time.RFC3339))
+				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Create.LookupSince().Format(time.RFC3339))
 			if rec.Refusal != "" {
 				what = fmt.Sprintf("GitHub refused draft %s (%s): %s.",
 					field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Refusal)

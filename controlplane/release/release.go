@@ -75,18 +75,20 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if err != nil {
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
+	runDelay, runErr := r.stepRuns(ctx, &rec, held)
+	after = controlplane.Sooner(after, runDelay)
 	if phase := phaseFor(rec.Record, held); string(phase) != rec.row.Phase {
 		if err := rec.save(ctx, r.store, phase, "release issue or plan changed"); err != nil {
-			return after, err
+			return after, errors.Join(runErr, err)
 		}
 	}
 	if issue.State != "OPEN" || held || rec.Plan != nil || !r.cache.HasResynced() {
-		return after, nil
+		return after, runErr
 	}
 	if _, err := cfg.Priority.CheckFields(r.cache.IssueFields()); err != nil {
-		return after, err
+		return after, errors.Join(runErr, err)
 	}
-	return after, r.plan(ctx, cfg, &rec)
+	return after, errors.Join(runErr, r.plan(ctx, cfg, &rec))
 }
 
 func (r reconciler) allowsWork(ctx context.Context) (bool, error) {
@@ -170,7 +172,7 @@ func (r reconciler) stepIssue(ctx context.Context, rec *storedRelease) (time.Dur
 	progress, err := intent.Step(ctx, now, issueKind, rec.Key, github.Scope{
 		Repeat: false,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
-			found, err := r.client.AppIssuesSince(ctx, intent.IssueLookupSince())
+			found, err := r.client.AppIssuesSince(ctx, intent.LookupSince())
 			if err != nil {
 				return nil, fmt.Errorf("look up release issue %s: %w", rec.Key, err)
 			}
