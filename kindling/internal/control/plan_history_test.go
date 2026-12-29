@@ -82,7 +82,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 		}
 		o.risk.label = risky
 		start := len(h.specs)
-		if err := f.s.reviewJob(t.Context(), jobOf(o), o, "two/d/low", "two/c/low"); err != nil {
+		if err := runReviewJob(f.s, t.Context(), jobOf(o), o, "two/d/low", "two/c/low"); err != nil {
 			t.Fatal(err)
 		}
 		if len(h.specs) != start+2 {

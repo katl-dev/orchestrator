@@ -233,7 +233,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 	t.Setenv("KINDLING_TEST_DIFF_MARKER", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
-		err := s.recheckJob(ctx, jobOf(o), o, "two/c/low")
+		err := runRecheck(s, ctx, jobOf(o), o, "two/c/low")
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("cancelled recheck returned %v", err)
 		}
@@ -245,7 +245,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 	}
 
 	o.review.Head = "unavailable"
-	if err := s.recheckJob(t.Context(), jobOf(o), o, "two/c/low"); err != nil {
+	if err := runRecheck(s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 	ledger := f.ledger()

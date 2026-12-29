@@ -229,7 +229,7 @@ func (s *Kindling) askRequirement(ctx context.Context, j *job, o observed, stop 
 	n := o.issue.Number
 	cfg := s.config()
 	var err error
-	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", s.family)
+	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", s.judges.family)
 	if err != nil {
 		return err
 	}

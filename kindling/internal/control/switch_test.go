@@ -475,7 +475,7 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
-			return s.reviewJob(ctx, j, o, profile, profile)
+			return runReviewJob(s, ctx, j, o, profile, profile)
 		}); err != nil {
 			t.Fatal(err)
 		}

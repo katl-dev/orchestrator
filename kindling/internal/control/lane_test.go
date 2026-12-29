@@ -1300,7 +1300,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		}
 		o.review = &Review{Head: head, Verdict: outcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
 
-		if err := f.s.recheckJob(context.Background(), jobOf(o), o, "two/d/low"); err != nil {
+		if err := runRecheck(f.s, context.Background(), jobOf(o), o, "two/d/low"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1328,7 +1328,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := f.s.recheckJob(context.Background(), jobOf(o), o, "two/c/low"); err != nil {
+		if err := runRecheck(f.s, context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1355,7 +1355,7 @@ func TestRecheckThatHoldsUpdatesModelFamilyDisclosure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.s.recheckJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
+	if err := runRecheck(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 

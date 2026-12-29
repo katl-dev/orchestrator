@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -409,31 +408,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actScout:
 		return start("scout", s.perform(s.scout.with(*act.scout), o))
 	case actArchReview:
-		profile, err := s.independentProfile(o, config.RoleArchitecture, o.ledger.lastProfile(config.RoleArchitecture))
-		if err != nil {
-			return err
-		}
-		return start("architecture", func(ctx context.Context, j *job) error { return s.archReviewJob(ctx, j, o, profile) })
+		return start("architecture", s.perform(s.archReview, o))
 	case actReview:
-		role := o.reviewRole()
-		risky := role == config.RoleRiskyReviewer
-		previous := ""
-		if o.latestReview != nil && o.latestReview.Risky == risky {
-			previous = o.latestReview.Profile
-		}
-		profile, err := s.independentProfile(o, role, previous)
-		if err != nil {
-			return err
-		}
 		kind := "review"
-		if risky {
+		if o.reviewRole() == config.RoleRiskyReviewer {
 			kind = "risky-review"
 		}
-		checker, err := s.independentProfile(o, config.RoleChecker, o.ledger.lastProfile(config.RoleChecker))
-		if err != nil {
-			return err
-		}
-		return start(kind, func(ctx context.Context, j *job) error { return s.review(ctx, j, o, profile, checker) })
+		return start(kind, s.perform(s.review, o))
 	case actJudgeRisk:
 		return start("risk", s.perform(s.risk, o))
 	case actFix:
@@ -445,34 +426,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actRestoreNits:
 		return s.startFree(ctx, o, act, "restore-nits", s.perform(s.restoreNits, o))
 	case actRecheck:
-		profile, err := s.independentProfile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
-		if err != nil {
-			return err
-		}
-		return start("recheck", func(ctx context.Context, j *job) error { return s.recheck(ctx, j, o, profile) })
+		return start("recheck", s.perform(s.recheck, o))
 	case actPlan:
-		return start("plan", func(ctx context.Context, j *job) error { return s.planJob(ctx, j, o) })
+		return start("plan", s.perform(s.plan, o))
 	case actPlanStop:
 		return s.planStop(ctx, o, act)
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
-}
-
-// independentProfile picks the profile of a role that judges the pull request's
-// head, preferring a family other than that of whoever wrote it.
-func (s *Kindling) independentProfile(o observed, role, previous string) (string, error) {
-	return shared.SelectIndependent(s.config().Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, s.family)
-}
-
-func (s *Kindling) familyRelation(writer *string, profile string) (relation, author string) {
-	switch shared.RelateFamilies(writer, profile, s.family) {
-	case shared.SameFamily:
-		return "same", *writer
-	case shared.AuthorUnknown:
-		return "unknown", *writer
-	default:
-		return "", ""
-	}
 }
 
 // endPass updates which issues contend for slots. A finished job and a pass

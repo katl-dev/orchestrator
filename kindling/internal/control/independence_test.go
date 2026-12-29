@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,27 +37,56 @@ func independenceConfig() (map[string]config.Model, map[string]config.RoleSpec) 
 }
 
 // judged reconciles once with a free slot and returns the job reconcile
-// started and the profile it handed that job.
+// started and the profile it chose: that of the first agent it asked for, or,
+// for a recheck that settled without one, that of its recorded attempt.
 func judged(f *fixture) (kind, profile string) {
 	f.t.Helper()
-	started := make(chan [2]string, 1)
-	record := func(_ context.Context, j *job, o observed, profile string) error {
-		started <- [2]string{j.Kind, profile}
-		return nil
+	asked := make(chan [2]string, 1)
+	h := &judgeProbe{fixture: f, asked: asked}
+	harnesses := maps.Clone(f.harnesses)
+	if _, err := os.Stat(f.ca); err != nil {
+		f.fakeDelivery(h)
 	}
-	f.s.review = func(ctx context.Context, j *job, o observed, profile, _ string) error {
-		return record(ctx, j, o, profile)
-	}
-	f.s.recheck = record
+	f.useHarnesses(map[string]agent.Harness{"one": h, "two": h})
+	defer f.useHarnesses(harnesses)
 	f.s.config().Slots = 1
 	f.must()
+	f.s.jobs.Wait()
 	select {
-	case got := <-started:
+	case got := <-asked:
 		return got[0], got[1]
-	case <-time.After(10 * time.Second):
-		f.t.Fatalf("no job started; ledger %q", f.outcomes())
-		return "", ""
+	default:
 	}
+	attempts := f.ledger()
+	if last := attempts[len(attempts)-1]; last.Role == config.RoleRechecker {
+		return "recheck", last.Profile
+	}
+	f.t.Fatalf("no agent was asked; ledger %q", f.outcomes())
+	return "", ""
+}
+
+// judgeProbe reports which job first asked for an agent, and launches none.
+type judgeProbe struct {
+	agent.Harness
+	fixture *fixture
+	asked   chan [2]string
+}
+
+func (*judgeProbe) Capabilities() agent.Capabilities { return agent.Capabilities{Resume: true} }
+
+func (*judgeProbe) Name() string { return "one" }
+
+func (h *judgeProbe) Prepare(spec agent.Spec) (agent.Launch, error) {
+	s := h.fixture.s
+	s.mu.Lock()
+	kind := s.running[7].Kind
+	s.mu.Unlock()
+	p := spec.Profile
+	select {
+	case h.asked <- [2]string{kind, p.Harness + "/" + p.Model + "/" + p.Effort}:
+	default:
+	}
+	return agent.Launch{}, errors.New("the probe launches no agent")
 }
 
 // A clean rebase keeps the subject and title, preserves the writer's family,
@@ -190,7 +221,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if o.review != nil || o.reviewRole() != config.RoleRiskyReviewer {
 		t.Fatalf("review = %+v, role = %s, want a first risky review", o.review, o.reviewRole())
 	}
-	if err := f.s.reviewJob(ctx, jobOf(o), o, "two/d/low", "two/c/low"); err != nil {
+	if err := runReviewJob(f.s, ctx, jobOf(o), o, "two/d/low", "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 	doc := f.document()
@@ -572,5 +603,52 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 				t.Errorf("review does not name the writer %q:\n%s", tc.writer, body)
 			}
 		})
+	}
+}
+
+// A judge whose role has no profile fails as a job: the pass succeeds, so the
+// issue's failed reconciles are not counted, no attempt is recorded, and the
+// next resync starts it again. Reject choosing the profile in the pass, and
+// asking a finder before knowing what will check it.
+func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
+	for _, role := range []string{config.RoleReviewer, config.RoleChecker} {
+		t.Run(role, func(t *testing.T) {
+			h := &scriptedReviewer{}
+			f, _ := reviewFixture(t, h, false, "")
+			onlyProfile(f.s, config.RoleReviewer, "two/c/low")
+			onlyProfile(f.s, config.RoleChecker, "two/c/low")
+			delete(f.s.config().Roles, role)
+			f.s.config().Slots = 1
+			var logs strings.Builder
+			f.logs.capture(&logs, slog.LevelError)
+			before := f.outcomes()
+
+			for range 2 {
+				f.s.seen = nil
+				f.must()
+				f.s.jobs.Wait()
+			}
+
+			if got := strings.Count(logs.String(), `msg="job failed" issue=7 job=review err="no profile is configured"`); got != 2 {
+				t.Errorf("failed review jobs = %d, logs %s", got, &logs)
+			}
+			if f.s.failures[7] != 0 || f.outcomes() != before || len(h.specs) != 0 {
+				t.Errorf("failures = %d, ledger = %q (was %q), agents asked = %d", f.s.failures[7], f.outcomes(), before, len(h.specs))
+			}
+		})
+	}
+}
+
+// Recheck and architecture choose before they open a checkout or ask anything.
+func TestRecheckAndArchitectureChooseAProfileFirst(t *testing.T) {
+	f := newFixture(t)
+	f.s.config().Roles = nil
+	o := observed{issue: openIssue(), pr: openPR("head", true), review: &Review{Head: "reviewed"}}
+
+	for name, m := range map[string]modelJob{"recheck": f.s.recheck, "architecture": f.s.archReview} {
+		update, err := m.run(t.Context(), nil, o)
+		if update != nil || err == nil || err.Error() != "no profile is configured" {
+			t.Errorf("%s: update = %v, err = %v, want only the failed choice", name, update, err)
+		}
 	}
 }

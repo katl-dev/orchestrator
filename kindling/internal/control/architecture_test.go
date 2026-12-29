@@ -256,11 +256,11 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("second action = %v, want architecture review", act)
 			}
-			profile, err := f.s.independentProfile(o, config.RoleArchitecture, "")
+			profile, err := f.s.judges.profile(o, config.RoleArchitecture, "")
 			if err != nil || profile != "two/c/low" {
 				t.Fatalf("architecture profile = %q, %v", profile, err)
 			}
-			if err := f.s.archReviewJob(ctx, jobOf(o), o, profile); err != nil {
+			if err := runArchReview(f.s, ctx, jobOf(o), o, profile); err != nil {
 				t.Fatal(err)
 			}
 
@@ -336,7 +336,7 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 				t.Fatal(err)
 			}
 			o.scoutReport = &scoutReport{Head: head, Candidates: []Candidate{first, second}}
-			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
+			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			a := f.lastAttempt(config.RoleArchitecture)
@@ -441,7 +441,7 @@ func TestScoutSiteFiltering(t *testing.T) {
 			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("next action = %+v, want architecture review", act)
 			}
-			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
+			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.specs) != 2 || h.specs[1].Resume != "" {
@@ -975,7 +975,7 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 				if act.kind == actScout {
 					err = f.s.perform(f.s.scout.with(*act.scout), o)(ctx, jobOf(o))
 				} else {
-					err = f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low")
+					err = runArchReview(f.s, ctx, jobOf(o), o, "two/c/low")
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -986,6 +986,14 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 			}
 			if act := f.next(); act.kind != actReview {
 				t.Fatalf("action = %+v, want correctness review", act)
+			}
+
+			// The pass shows the incomplete judgment before it can start the
+			// review, which with no slot it does not.
+			f.s.config().Slots = 0
+			f.must()
+			if comments := f.commentsOn(70, "did not complete"); len(comments) != 1 {
+				t.Fatalf("incomplete architecture comments after the pass = %q", comments)
 			}
 			for range 2 {
 				if err := f.runReview(); err != nil {
@@ -1238,7 +1246,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("after rerun: next action = %s, want architecture review", act.kind)
 			}
-			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
+			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1364,7 +1372,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("next action = %s, want architecture review", act.kind)
 			}
-			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
+			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 

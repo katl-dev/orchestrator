@@ -79,14 +79,6 @@ func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDoc
 	return s.publishPending(ctx, n)
 }
 
-// recordJobDisplay reports activity for publications by the issue's own job.
-// Other publishers can record on an issue whose job is doing separate work.
-// A reconcile pass that publishes the same record has no job and passes nil.
-func (s *Kindling) recordJobDisplay(ctx context.Context, j *job, n int, edit func(*issueDocument)) error {
-	defer j.showStep(updatingGitHub)()
-	return s.recordDisplay(ctx, n, edit)
-}
-
 func (s *Kindling) publishPending(ctx context.Context, n int) error {
 	return s.publishDisplays(ctx, n, (*issueDocument).displays)
 }
@@ -186,34 +178,6 @@ func (d *issueDocument) editPR(n int, edit func(*pullRequestRecords)) {
 	d.PullRequests[n] = pr
 }
 
-// recordReview stores the verdict with its attempts. Publication can retry the
-// comment by its marker without running the reviewer or checker again.
-func (s *Kindling) recordReview(ctx context.Context, j *job, pr int, r Review, rec Attempt, checks ...Attempt) error {
-	n := j.issue
-	marker := keyMarker(kindReview, timeKey(rec.Started))
-	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
-		d.completeAttempt(n, rec)
-		for _, a := range checks {
-			d.completeAttempt(n, a)
-		}
-		d.editPR(pr, func(p *pullRequestRecords) {
-			addRecord(&p.Reviews, r, pr, marker, renderReview(r))
-		})
-	})
-}
-
-// carryReview keeps the full review in the store and points its new display
-// to the original comment. As with recordReview, publication uses the stored
-// marker to recover a comment whose create response was lost.
-func (s *Kindling) carryReview(ctx context.Context, j *job, pr int, source Review, head, note string, rec Attempt) error {
-	n := j.issue
-	marker := keyMarker(kindReview, timeKey(rec.Started))
-	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
-		d.completeAttempt(n, rec)
-		d.carryReview(pushReview{PR: pr, Source: source, Note: note}, head, marker)
-	})
-}
-
 func (p *pullRequestRecords) findReview(source Review) *displayRecord[Review] {
 	for i := len(p.Reviews) - 1; i >= 0; i-- {
 		record := &p.Reviews[i]
@@ -253,14 +217,13 @@ func (d *issueDocument) dropNits(pr int, source Review, reason string) {
 	})
 }
 
-// addRecord deduplicates a repeated pass by the attempt's start-time marker.
-func (s *Kindling) recordArchitecture(ctx context.Context, j *job, n, pr int, attempts ...Attempt) error {
-	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
-		d.editPR(pr, func(p *pullRequestRecords) {
-			for _, a := range attempts {
-				addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a))
-			}
-		})
+// addArchitectures shows judgments on the pull request. A repeat finds each by
+// its attempt's start-time marker.
+func (d *issueDocument) addArchitectures(pr int, attempts ...Attempt) {
+	d.editPR(pr, func(p *pullRequestRecords) {
+		for _, a := range attempts {
+			addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a))
+		}
 	})
 }
 
@@ -293,7 +256,7 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 		missing = append(missing, *last)
 	}
 	if len(missing) > 0 {
-		return s.recordArchitecture(ctx, nil, o.issue.Number, pr, missing...)
+		return s.recordDisplay(ctx, o.issue.Number, func(d *issueDocument) { d.addArchitectures(pr, missing...) })
 	}
 	return nil
 }

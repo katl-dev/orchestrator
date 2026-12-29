@@ -619,15 +619,6 @@ func (s *Kindling) runCommand(caller context.Context, j *job, name string, argv 
 	return false, fmt.Sprintf("`%s` failed (%v). Last lines of its output:\n\n```\n%s\n```", strings.Join(argv, " "), runErr, lastLines(out.String(), 40)), nil
 }
 
-// recordRepairError completes a failed repair launch. Other errors leave
-// settlement to the job, including when the operator stopped the attempt.
-func (s *Kindling) recordRepairError(ctx context.Context, j *job, rec Attempt, err error) error {
-	if !stopping(ctx, err) && rec.Outcome == outcomeFailed {
-		return errors.Join(err, s.appendAttempt(ctx, j, j.issue, rec))
-	}
-	return err
-}
-
 // runWithRepair is askChecked for the jobs that still hold their own worktree
 // and slot.
 func (s *Kindling) runWithRepair(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(jobReply) ([]string, error), readOnlySchema ...json.RawMessage) error {
