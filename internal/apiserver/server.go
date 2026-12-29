@@ -12,6 +12,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
+	"github.com/katl-dev/orchestrator/controlplane/steering"
 	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
@@ -20,6 +21,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+const githubTimeout = 10 * time.Second
 
 // NewServer registers the API on a plaintext server for a Unix socket or
 // a TCP listener behind the internal gateway. current is consulted on
@@ -140,6 +143,7 @@ type service struct {
 	leases     func() *controlplane.Leases
 	pushTokens func(context.Context) (string, time.Time, error)
 	tracker    func() *tracker.Reader
+	steering   func() *steering.Steering
 	budget     func() *budget.Budget
 	measures   *measures.Exporter
 }

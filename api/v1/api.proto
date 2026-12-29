@@ -39,6 +39,8 @@ service API {
   rpc GetReleaseInWork(GetReleaseInWorkRequest) returns (GetReleaseInWorkResponse);
   rpc GetBudgetPacing(GetBudgetPacingRequest) returns (GetBudgetPacingResponse);
   rpc GetBudgetFigures(GetBudgetFiguresRequest) returns (GetBudgetFiguresResponse);
+  rpc SetScope(SetScopeRequest) returns (SetScopeResponse);
+  rpc Pause(PauseRequest) returns (PauseResponse);
 }
 
 message PingRequest {}
@@ -741,4 +743,29 @@ message BudgetSample {
   string name = 1;
   map<string, string> labels = 2;
   double value = 3;
+}
+
+message SetScopeRequest {
+  int32 number = 1;
+  string milestone_title = 2;
+}
+
+message SetScopeResponse {
+  int32 number = 1;
+  string url = 2;
+}
+
+enum PauseTarget {
+  PAUSE_TARGET_UNSPECIFIED = 0;
+  PAUSE_TARGET_NEW_WORK = 1;
+  PAUSE_TARGET_RELEASE = 2;
+}
+
+message PauseRequest {
+  PauseTarget target = 1;
+}
+
+message PauseResponse {
+  int32 number = 1;
+  string url = 2;
 }

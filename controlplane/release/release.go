@@ -134,14 +134,12 @@ func (r reconciler) open(ctx context.Context, title string, cadence time.Duratio
 }
 
 func (r reconciler) milestone(ctx context.Context, title string, due time.Time) (int, error) {
-	open, err := r.client.OpenMilestones(ctx)
+	open, err := r.client.OpenMilestone(ctx, title)
 	if err != nil {
 		return 0, fmt.Errorf("list open milestones: %w", err)
 	}
-	for _, m := range open {
-		if m.Title == title {
-			return m.Number, nil
-		}
+	if open.Number != 0 {
+		return open.Number, nil
 	}
 	// A repeat finds the title in the open list. GitHub refuses a second
 	// milestone of the same title, including one that is not listed yet.

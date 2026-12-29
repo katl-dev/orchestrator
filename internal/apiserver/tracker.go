@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -12,8 +11,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
-
-const trackerTimeout = 10 * time.Second
 
 // WithTracker supplies the reader once GitHub and head attribution are ready.
 func WithTracker(reader func() *tracker.Reader) Option {
@@ -64,7 +61,7 @@ type trackerLease interface {
 func (s service) readTracker(ctx context.Context, method string, req trackerLease,
 	read func(context.Context, *tracker.Reader, controlplane.AttemptRecord) (string, error),
 ) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, trackerTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
 
 	runner, leases, err := s.runnerLease(ctx, method)

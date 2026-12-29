@@ -11,6 +11,29 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+// Invalid steering invocations must show usage even without API credentials.
+func TestSteeringUsage(t *testing.T) {
+	t.Setenv("SETER_ADDRESS", "")
+	t.Setenv("SETER_TOKEN", "")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"scope", "7"}, "seter scope <issue> <milestone>"},
+		{[]string{"scope", "0", "Next release"}, "seter scope <issue> <milestone>"},
+		{[]string{"scope", "7", "Next", "release"}, "seter scope <issue> <milestone>"},
+		{[]string{"pause", "work"}, "seter pause [release]"},
+		{[]string{"pause", "release", "extra"}, "seter pause [release]"},
+	} {
+		var out, stderr bytes.Buffer
+		code := run(t.Context(), tc.args, nil, &out, &stderr)
+		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("seter %q exited %d with stdout %q and stderr %q, want usage %q",
+				tc.args, code, &out, &stderr, tc.want)
+		}
+	}
+}
+
 func TestIssueDecide(t *testing.T) {
 	args := []string{
 		"issue", "decide",
