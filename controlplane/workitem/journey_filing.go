@@ -31,7 +31,7 @@ func (run journeyRun) needsFiling() bool {
 
 // Filing may still have work while the item is held, merged or closed.
 func (r reconciler) stepJourneyFilings(ctx context.Context, key controlplane.Key) (time.Duration, error) {
-	item, row, err := r.journeyItem(ctx, key)
+	item, row, err := loadJourneyItem(ctx, r.store, key)
 	if err != nil || row.Revision == 0 {
 		return 0, err
 	}

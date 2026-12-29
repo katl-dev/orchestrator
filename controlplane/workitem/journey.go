@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
@@ -114,9 +115,9 @@ func (item itemRecord) journeyToJudge(f Facts, phase Phase) *journeyRun {
 	return nil
 }
 
-func (item itemRecord) currentJourney(pr *PRFact) *journeyRun {
+func (item itemRecord) currentJourney(pr int, head string) *journeyRun {
 	for i, run := range slices.Backward(item.JourneyRuns) {
-		if run.PR == pr.Number && run.Head == pr.Head && run.Selection.Generation == item.Journey.Generation {
+		if run.PR == pr && run.Head == head && run.Selection.Generation == item.Journey.Generation {
 			return &item.JourneyRuns[i]
 		}
 	}
@@ -128,20 +129,78 @@ func (item itemRecord) journeyToFix(pr *PRFact) *journeyRun {
 		return nil
 	}
 	// A replacement spec cannot clear a defect observed on this head.
-	for i, run := range slices.Backward(item.JourneyRuns) {
-		if run.PR != pr.Number || run.Head != pr.Head || run.State == journeyPending || run.State == journeyError {
-			continue
-		}
-		if slices.ContainsFunc(run.Judgements, journeyJudgement.blockingReal) {
-			return &item.JourneyRuns[i]
-		}
-		break
+	run := item.latestJourneyResult(pr.Number, pr.Head)
+	if run != nil && slices.ContainsFunc(run.Judgements, journeyJudgement.blockingReal) {
+		return run
 	}
 	return nil
 }
 
-func (r reconciler) journeyItem(ctx context.Context, key controlplane.Key) (itemRecord, controlplane.Resource, error) {
-	row, err := r.store.Get(ctx, key)
+func (item itemRecord) latestJourneyResult(pr int, head string) *journeyRun {
+	for i, run := range slices.Backward(item.JourneyRuns) {
+		if run.PR == pr && run.Head == head && run.State != journeyPending && run.State != journeyError {
+			return &item.JourneyRuns[i]
+		}
+	}
+	return nil
+}
+
+// journeyCanProgress includes a rerun waiting for its environment fault issue.
+// The caller supplies a selected spec and the head it can run on.
+func (item itemRecord) journeyCanProgress(pr int, head string, merged bool) bool {
+	if merged {
+		// A new spec cannot invalidate the merged head's pass or blocking defect.
+		run := item.latestJourneyResult(pr, head)
+		if run != nil && (run.State == journeyPassed || slices.ContainsFunc(run.Judgements, journeyJudgement.blockingReal)) {
+			return false
+		}
+	}
+	if item.journeyFailuresOnHead(head) >= 3 {
+		return false
+	}
+	run := item.currentJourney(pr, head)
+	if run == nil {
+		return true
+	}
+	switch run.State {
+	case journeyPending, journeyError:
+		return true
+	case journeyFailed:
+		return (run.issuesStand() || run.needsFiling()) &&
+			slices.ContainsFunc(run.Judgements, journeyJudgement.environment) &&
+			!slices.ContainsFunc(run.Judgements, journeyJudgement.blockingReal)
+	default:
+		return false
+	}
+}
+
+func (item itemRecord) journeyFailuresOnHead(head string) int {
+	failures := 0
+	for _, run := range item.JourneyRuns {
+		if run.Head == head && (run.State == journeyError || slices.ContainsFunc(run.Judgements, journeyJudgement.environment)) {
+			failures++
+		}
+	}
+	return failures
+}
+
+// MergedJourneyPassed reads the result for the final head in the caller's PR snapshot.
+// Inject it into the Release controller to avoid an import cycle through scope.
+func MergedJourneyPassed(ctx context.Context, store *controlplane.Store, pr github.PR) (bool, error) {
+	issue, ok := BranchIssue(pr.HeadRef)
+	if !ok || pr.IsCrossRepository || !pr.Merged && pr.State != "MERGED" || pr.Number <= 0 || pr.HeadOID == "" {
+		return false, nil
+	}
+	item, _, err := loadJourneyItem(ctx, store, controlplane.IssueKey(issue))
+	if err != nil {
+		return false, err
+	}
+	run := item.latestJourneyResult(pr.Number, pr.HeadOID)
+	return run != nil && run.State == journeyPassed, nil
+}
+
+func loadJourneyItem(ctx context.Context, store *controlplane.Store, key controlplane.Key) (itemRecord, controlplane.Resource, error) {
+	row, err := store.Get(ctx, key)
 	var item itemRecord
 	if err == nil && row.Revision != 0 {
 		err = json.Unmarshal(row.Data, &item)
@@ -150,13 +209,13 @@ func (r reconciler) journeyItem(ctx context.Context, key controlplane.Key) (item
 }
 
 func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Journeys) error {
-	if !item.JourneyRequired || item.Journey == nil || f.PR == nil || f.PR.Closed || f.PR.Merged ||
+	if !item.JourneyRequired || item.Journey == nil || f.PR == nil || f.PR.Closed && !f.PR.Merged ||
 		len(cfg.Up) == 0 || r.budget == nil {
 		return nil
 	}
 	// Reload the revision after advance's phase write.
 	selection := item.Journey.Generation
-	item, row, err := r.journeyItem(ctx, key)
+	item, row, err := loadJourneyItem(ctx, r.store, key)
 	if err != nil {
 		return err
 	}
@@ -164,43 +223,25 @@ func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item 
 		r.store.Requeue(key)
 		return nil
 	}
-	run := item.currentJourney(f.PR)
-	if run != nil {
-		switch run.State {
-		case journeyPassed:
-			return nil
-		case journeyFailed:
-			if !run.issuesStand() || !slices.ContainsFunc(run.Judgements, journeyJudgement.environment) ||
-				slices.ContainsFunc(run.Judgements, journeyJudgement.blockingReal) {
-				return nil
-			}
-		case journeyPending:
-			if slices.ContainsFunc(f.Attempts, run.matches) {
-				return nil
-			}
-		}
+	if !item.journeyCanProgress(f.PR.Number, f.PR.Head, f.PR.Merged) {
+		return nil
 	}
-	failuresOnHead := 0
+	run := item.currentJourney(f.PR.Number, f.PR.Head)
+	if run != nil && (run.State == journeyFailed && !run.issuesStand() ||
+		run.State == journeyPending && slices.ContainsFunc(f.Attempts, run.matches)) {
+		return nil
+	}
 	var avoid []string
 	for _, earlier := range item.JourneyRuns {
-		if earlier.Head != f.PR.Head {
+		if earlier.Head != f.PR.Head || !slices.ContainsFunc(earlier.Judgements, journeyJudgement.environment) {
 			continue
 		}
-		environment := slices.ContainsFunc(earlier.Judgements, journeyJudgement.environment)
-		if earlier.State == journeyError || environment {
-			failuresOnHead++
-		}
-		if environment {
-			if i := slices.IndexFunc(f.Attempts, earlier.matches); i >= 0 {
-				runner := f.Attempts[i].Runner
-				if runner != "" && !slices.Contains(avoid, runner) {
-					avoid = append(avoid, runner)
-				}
+		if i := slices.IndexFunc(f.Attempts, earlier.matches); i >= 0 {
+			runner := f.Attempts[i].Runner
+			if runner != "" && !slices.Contains(avoid, runner) {
+				avoid = append(avoid, runner)
 			}
 		}
-	}
-	if failuresOnHead >= 3 {
-		return nil
 	}
 	if run == nil || run.State != journeyPending {
 		item.JourneyRuns = append(item.JourneyRuns, journeyRun{
@@ -320,7 +361,7 @@ func (r reconciler) journeyResultState(ctx context.Context, run journeyRun, atte
 }
 
 func (r reconciler) settleJourneyRun(ctx context.Context, key controlplane.Key, attempt controlplane.AttemptRecord) error {
-	item, _, err := r.journeyItem(ctx, key)
+	item, _, err := loadJourneyItem(ctx, r.store, key)
 	if err != nil {
 		return err
 	}
@@ -354,7 +395,7 @@ func (run journeyRun) runnerReport(attempts []controlplane.AttemptRecord) (journ
 }
 
 func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.Key, f Facts, phase Phase) error {
-	item, row, err := r.journeyItem(ctx, key)
+	item, row, err := loadJourneyItem(ctx, r.store, key)
 	if err != nil {
 		return err
 	}

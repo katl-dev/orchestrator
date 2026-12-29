@@ -447,10 +447,10 @@ func TestJourneyFilingAfterMerge(t *testing.T) {
 	f.judgeJourney(g, journeyFail, journeyBlocking+","+journeyNonblocking, faultJourneyVerdict)
 	f.pass()
 	f.pass()
-	if run := f.requireJourneyRuns(journeyFailed)[0]; !run.issuesStand() || len(recorder.batches) != 1 {
+	if run := f.requireJourneyRuns(journeyFailed, journeyPending)[0]; !run.issuesStand() || len(recorder.batches) != 1 {
 		t.Fatalf("merged filing = %q after %d calls", run.Filing, len(recorder.batches))
 	}
-	f.noJourneyGrant()
+	f.journeyGrant(3)
 }
 
 // Reject invalid or truncated evidence at the real intake boundary for both
