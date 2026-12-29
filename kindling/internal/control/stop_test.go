@@ -1,0 +1,260 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// Reject separate writes for a completed attempt and its result. The first
+// comment request fails before posting, as it can during an operator stop.
+func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
+	finding := reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	for _, tc := range []struct {
+		step    actionKind
+		kind    string
+		role    string
+		outcome string
+		results []string
+	}{
+		{actPlan, kindPlan, config.RolePlanner, outcomeDone, []string{planResult(t)}},
+		{actReview, kindReview, config.RoleReviewer, outcomeApprove, []string{finding, confirmReview(finding)}},
+		{actScout, kindScout, config.RoleScout, outcomeDone, []string{`{"searched":["similar code"],"candidates":[]}`}},
+		{actRecheck, kindReview, config.RoleRechecker, outcomeHolds, []string{`{"verdict":"holds","summary":"The rewrite keeps the change."}`}},
+	} {
+		t.Run(tc.step.String(), func(t *testing.T) {
+			results := tc.results
+			var scripts []string
+			if tc.step == actPlan {
+				results = append(results, replanDelivery)
+				scripts = []string{"", "printf delivered > delivery.txt"}
+			}
+			f, h := replanFixture(t, results, scripts...)
+			cfg := f.s.config()
+			cfg.Instructions = map[string]string{tc.role: tc.role, config.RoleChecker: config.RoleChecker}
+			destination := 7
+			if tc.step != actPlan {
+				destination = 70
+				head := f.approvedPR(write(t, "a.go"))
+				switch tc.step {
+				case actReview:
+					f.clearReviews()
+				case actScout:
+					cfg.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1}
+					cfg.Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+				case actRecheck:
+					cfg.Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
+					current := f.repo.commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
+					f.edit(func(st *ghState) { st.PR.Head.SHA = current })
+					f.record(f.ledger()[0], fixed(outcomeDone, head, current))
+				}
+			}
+			f.repo.fetch()
+			requireNext(t, f, tc.step)
+			before := len(f.ledger())
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			original := f.s.gh
+			stopped := false
+			transport := publicationGitHub{
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				recordWrite: func(r *http.Request) error {
+					if r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues/7/comments" {
+						stopped = true
+						cancel()
+						return r.Context().Err()
+					}
+					return nil
+				},
+			}
+			gh, err := github.New("o/r", testApp(t), transport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.s.gh = gh
+			if err := f.s.reconcile(ctx, 7); err != nil {
+				t.Fatal(err)
+			}
+			f.s.jobs.Wait()
+			if !stopped || len(h.specs) != len(tc.results) {
+				t.Fatalf("publication interrupted = %v, launches = %d, want %d", stopped, len(h.specs), len(tc.results))
+			}
+			doc := f.document()
+			attempts := doc.Ledger.Attempts[before:]
+			if len(doc.Running) != 0 || len(attempts) != len(tc.results) ||
+				attempts[0].Role != tc.role || attempts[0].Outcome != tc.outcome {
+				t.Fatalf("running = %+v, completed = %+v", doc.Running, attempts)
+			}
+			if tc.step == actReview && (attempts[1].Role != config.RoleChecker || attempts[1].Outcome != outcomeVerified) {
+				t.Fatalf("checker did not finish with the review: %+v", attempts)
+			}
+			marker := keyMarker(tc.kind, timeKey(attempts[0].Started))
+			var pending *display
+			doc.displays(func(d *display) {
+				if d.Marker == marker {
+					pending = d
+				}
+			})
+			if pending == nil || !pending.Pending || pending.ID != 0 || len(f.commentsOn(destination, marker)) != 0 {
+				t.Fatalf("result should be stored and awaiting publication: %+v", pending)
+			}
+
+			f.s.gh = original
+			f.reopenStore()
+			f.must()
+			f.s.jobs.Wait()
+			if err := f.s.publishPending(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.commentsOn(destination, marker); len(got) != 1 || got[0] != pending.text() {
+				t.Fatalf("published result = %q, want one copy of %q", got, pending.text())
+			}
+			for _, spec := range h.specs[len(tc.results):] {
+				if spec.Instructions == tc.role || spec.Instructions == config.RoleChecker {
+					t.Fatalf("restart repeated %s", spec.Instructions)
+				}
+			}
+		})
+	}
+}
+
+// Reject treating a killed command like a failed check.
+func TestCancelledCommandHasNoReport(t *testing.T) {
+	f, _ := replanFixture(t, nil)
+	s, ctx := f.s, t.Context()
+	work, env, _, err := s.readOnlyCheckout(ctx, 7, s.defaultRef())
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var ok bool
+	var report string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ok, report, err = s.runCommand(child, 7, "check", []string{"bash", "-ec", holdChild}, env, work, false)
+	}()
+	waitSwitchMarker(t, work, "ready")
+	cancel()
+	<-done
+	if ok || report != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled check = %v, %q, %v", ok, report, err)
+	}
+}
+
+// Reject charging an author attempt for a prepare command killed by a stop.
+func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
+	f, h := replanFixture(t, nil)
+	f.s.config().Commands.Prepare = []string{"bash", "-ec", holdChild}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelNoPlan})
+	})
+	requireNext(t, f, actImplement)
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	cancel()
+	f.s.jobs.Wait()
+	doc := f.document()
+	if len(doc.Ledger.Attempts) != 0 || len(doc.Running) != 0 || len(h.specs) != 0 {
+		t.Fatalf("cancelled prepare left attempts: ledger %+v, running %+v, launches %d", doc.Ledger.Attempts, doc.Running, len(h.specs))
+	}
+	if _, err := os.Stat(filepath.Join(f.s.ws.issueDir(7), lastCheckName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled prepare left a check report: %v", err)
+	}
+}
+
+// Reject swallowing a timeout or replacing its report with a generic message
+// that loses the command's output, including when refresh owns the deadline.
+func TestCommandTimeoutKeepsFailedReport(t *testing.T) {
+	f, _ := replanFixture(t, nil)
+	s, ctx := f.s, t.Context()
+	work, env, _, err := s.readOnlyCheckout(ctx, 7, s.defaultRef())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.config().Limits.AttemptTimeout.Duration = 2 * time.Second
+	const output = "command-timeout-output"
+	argv := []string{"bash", "-ec", "echo " + output + "; exec sleep 30"}
+	ok, report, err := s.runCommand(ctx, 7, "check", argv, env, work, false)
+	if ok || err != nil || !strings.Contains(report, "\n"+output+"\n") {
+		t.Fatalf("timed out check = %v, %q, %v", ok, report, err)
+	}
+	s.config().Commands.Refresh = argv
+	report, err = s.refresh(ctx, 7, &env, work, true)
+	if err != nil || !strings.Contains(report, "\n"+output+"\n") {
+		t.Fatalf("timed out refresh = %q, %v", report, err)
+	}
+}
+
+// Reject confusing an interrupted diff with an unavailable reviewed head.
+func TestRecheckDistinguishesCancelledDiffFromMissingHead(t *testing.T) {
+	f, h := setupReplanFixture(newSerialFiling(t), nil)
+	s := f.s
+	reviewed := f.approvedPR(write(t, "a.go"))
+	current := f.repo.commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
+	f.edit(func(st *ghState) { st.PR.Head.SHA = current })
+	f.repo.fetch()
+	o, err := s.observe(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.ledger())
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "diff-stalled")
+	const stall = `#!/bin/sh
+for arg do
+	if [ "$arg" = "$KINDLING_TEST_REVIEWED_DIFF" ]; then
+		: > "$KINDLING_TEST_DIFF_MARKER" || exit 1
+		exec sleep 30
+	fi
+done
+exec "$KINDLING_TEST_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stall), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KINDLING_TEST_GIT", git)
+	t.Setenv("KINDLING_TEST_REVIEWED_DIFF", s.defaultRef()+"..."+reviewed)
+	t.Setenv("KINDLING_TEST_DIFF_MARKER", marker)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cancelGitAt(t, marker, nil, func(ctx context.Context) error {
+		err := s.recheckJob(ctx, o, "two/c/low")
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled recheck returned %v", err)
+		}
+		return err
+	})
+	doc := f.document()
+	if len(doc.Ledger.Attempts) != before || len(doc.Running) != 0 || len(h.specs) != 0 {
+		t.Fatalf("cancelled diff left attempts: ledger %+v, running %+v, launches %d", doc.Ledger.Attempts, doc.Running, len(h.specs))
+	}
+
+	o.review.Head = "unavailable"
+	if err := s.recheckJob(t.Context(), o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	ledger := f.ledger()
+	if len(ledger) != before+1 || ledger[before].Role != config.RoleRechecker || ledger[before].Outcome != outcomeFailed ||
+		!strings.Contains(ledger[before].Detail, "reviewed head unavailable") || len(h.specs) != 0 {
+		t.Fatalf("missing head did not record a failed recheck: %+v", ledger)
+	}
+}

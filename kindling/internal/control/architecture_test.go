@@ -1215,7 +1215,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			prior := reviewRow(config.RoleArchitecture, outcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("Search for display name resolvers."))
 			f.record(initial, prior)
 			ctx := context.Background()
-			if err := f.s.recordScout(ctx, 7, 70, scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}); err != nil {
+			if err := f.s.recordScout(ctx, 7, 70, scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}, initial); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1350,7 +1350,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			f.record(prior, scout)
 			ctx := context.Background()
 			report := scoutReport{Head: head, Started: scout.Started, Searched: []string{"repo name"}, Candidates: []Candidate{duplicateCandidate()}}
-			if err := f.s.recordScout(ctx, 7, 70, report); err != nil {
+			if err := f.s.recordScout(ctx, 7, 70, report, scout); err != nil {
 				t.Fatal(err)
 			}
 			o, err := f.s.observe(ctx, 7)

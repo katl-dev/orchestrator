@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
 // Reject carrying the review only after the original rebase job pushes.
@@ -143,7 +145,8 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 		t.Fatal("seeded review has no comment URL")
 	}
 
-	if err := f.s.carryReview(context.Background(), 7, 70, source, "rebased", "Rebased without conflicts."); err != nil {
+	rec := reviewRow(config.RoleRechecker, outcomeHolds, "rebased", withStarted(time.Now()))
+	if err := f.s.carryReview(context.Background(), 7, 70, source, "rebased", "Rebased without conflicts.", rec); err != nil {
 		t.Fatal(err)
 	}
 

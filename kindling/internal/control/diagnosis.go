@@ -161,7 +161,7 @@ func (l Ledger) awaitsDiagnosedReview(head string, planStarted time.Time) bool {
 			continue
 		}
 		// A recheck decides nothing about the rejection and never ends the
-		// recovery. A holds attempt whose carry was interrupted must not put
+		// recovery. A recheck without a matching carried review must not put
 		// the stale rejection back in force.
 		if a.Role == config.RoleRechecker && a.class().active(kindJudge) {
 			continue

@@ -10,9 +10,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
-// planJob asks the planner for an initial or replacement plan. The ledger
-// records the attempt before the plan itself. A stop between those records
-// costs a repeated plan, and a missing display is retried from its record.
+// planJob asks for an initial or replacement plan. The attempt and plan
+// are stored together so publication can retry from the saved record.
 func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	n := o.issue.Number
 	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles, 0)
@@ -69,24 +68,16 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err := s.repairResult(ctx, n, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
 		return s.recordRepairError(ctx, n, rec, err)
 	}
-	if rec.Outcome != outcomeDone || rec.Purpose != purposeCeilingRecovery && rec.Purpose != purposeCeilingRemainder {
-		if err := s.appendAttempt(ctx, n, rec); err != nil {
-			return err
-		}
-	}
 	if rec.Outcome != outcomeDone {
-		return nil
+		return s.appendAttempt(ctx, n, rec)
 	}
 	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, ExcludedOutcome: result.ExcludedOutcome}
 	if ceilingRemainder {
 		// Preserve the recorded quote for the scope check in remainderAction.
 		plan.ExcludedOutcome = o.replan.Triage.MovedOutcome
 	}
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
-		if rec.Purpose == purposeCeilingRecovery || rec.Purpose == purposeCeilingRemainder {
-			// A replacement is bounded even if publication is interrupted.
-			d.completeAttempt(n, rec)
-		}
+	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
+		d.completeAttempt(n, rec)
 		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
 	})
 }

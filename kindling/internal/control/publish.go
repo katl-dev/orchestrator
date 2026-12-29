@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
@@ -172,16 +171,13 @@ func (d *issueDocument) editPR(n int, edit func(*pullRequestRecords)) {
 	d.PullRequests[n] = pr
 }
 
-func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review, recovery ...Attempt) error {
-	key := rand.Text()
-	if len(recovery) > 0 {
-		key = timeKey(recovery[0].Started)
-	}
-	marker := keyMarker(kindReview, key)
+// recordReview stores the verdict with its attempts. Publication can retry the
+// comment by its marker without running the reviewer or checker again.
+func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review, rec Attempt, checks ...Attempt) error {
+	marker := keyMarker(kindReview, timeKey(rec.Started))
 	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
-		// A bounded recovery cannot repeat a verdict if publication is
-		// interrupted. The attempt identities and review key are durable together.
-		for _, a := range recovery {
+		d.completeAttempt(n, rec)
+		for _, a := range checks {
 			d.completeAttempt(n, a)
 		}
 		d.editPR(pr, func(p *pullRequestRecords) {
@@ -193,16 +189,10 @@ func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review, recove
 // carryReview keeps the full review in the store and points its new display
 // to the original comment. As with recordReview, publication uses the stored
 // marker to recover a comment whose create response was lost.
-func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, head, note string, recovery ...Attempt) error {
-	key := rand.Text()
-	if len(recovery) > 0 {
-		key = timeKey(recovery[0].Started)
-	}
-	marker := keyMarker(kindReview, key)
+func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, head, note string, rec Attempt) error {
+	marker := keyMarker(kindReview, timeKey(rec.Started))
 	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
-		for _, a := range recovery {
-			d.completeAttempt(n, a)
-		}
+		d.completeAttempt(n, rec)
 		d.carryReview(pushReview{PR: pr, Source: source, Note: note}, head, marker)
 	})
 }
@@ -248,8 +238,9 @@ func (d *issueDocument) dropNits(pr int, source Review, reason string) {
 
 // The attempt's marker deduplicates each report in addRecord and on GitHub
 // when publish retries a comment whose address was not yet stored.
-func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutReport) error {
+func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutReport, rec Attempt) error {
 	return s.recordJobDisplay(ctx, n, func(d *issueDocument) {
+		d.completeAttempt(n, rec)
 		d.editPR(pr, func(p *pullRequestRecords) {
 			addRecord(&p.Scouts, report, pr, keyMarker(kindScout, timeKey(report.Started)), renderScoutReport(report))
 		})

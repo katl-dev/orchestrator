@@ -17,7 +17,8 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-// reviewJob reviews the pull request head and posts the verdict.
+// reviewJob stores the verdict on the pull request head with its attempts
+// before publishing it.
 func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerProfile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	if last := o.ledger.incompleteArchitecture(head, o.planScope()); last != nil {
@@ -155,10 +156,10 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			return problems, nil
 		}
 		err = s.runWithRepair(ctx, n, &checker, env, work, checkBrief, files, readChecks)
-		if stopping(ctx, err) {
-			return errors.Join(err, ctx.Err())
-		}
 		if err != nil || checker.Outcome != "" {
+			if stopping(ctx, err) {
+				return errors.Join(err, ctx.Err())
+			}
 			rec.Outcome, rec.Detail = outcomeFailed, checkerFailedDetail
 			if err != nil {
 				checker.Outcome, checker.Detail = outcomeFailed, err.Error()
@@ -191,33 +192,18 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		}
 	}
 	rec.Outcome = review.Verdict
-	if rec.Purpose == purposeCeilingRecovery {
-		attempts := []Attempt{rec}
-		if checked {
-			checker.Outcome = outcomeVerified
-			attempts = append(attempts, checker)
-		}
-		return s.recordReview(ctx, n, o.pr.Number, review, attempts...)
-	}
-
-	// The ledger is written first: a crash before the review is recorded costs a
-	// repeated review, never an unrecorded spend.
-	err = s.appendAttempt(ctx, n, rec)
 	if checked {
 		checker.Outcome = outcomeVerified
-		err = errors.Join(err, s.appendAttempt(ctx, n, checker))
+		return s.recordReview(ctx, n, o.pr.Number, review, rec, checker)
 	}
-	if err != nil {
-		return err
-	}
-	return s.recordReview(ctx, n, o.pr.Number, review)
+	return s.recordReview(ctx, n, o.pr.Number, review, rec)
 }
 
 // recheckJob asks a cheap model whether the review of a head still holds for
 // the head a mechanical rebase made from it, by comparing the change as
-// reviewed with the change now. A review that holds is carried over;
-// otherwise the ledger records why and the head gets a full review. The ledger
-// is written first, so an interrupted recording can cost a repeated recheck.
+// reviewed with the change now. A review that holds is carried over with the
+// attempt in the same write. Otherwise the ledger records why and the head
+// gets a full review.
 func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) error {
 	n, head, reviewed := o.issue.Number, o.pr.Head.SHA, o.review.Head
 	started := time.Now()
@@ -228,6 +214,9 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	rec := Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: env.ID, Started: started, PlanStarted: o.planScope()}
 	before, err := s.ws.git(ctx, work, nil, "diff", s.defaultRef()+"..."+reviewed)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		// Without the reviewed change there is nothing to compare: review in full.
 		rec.Outcome, rec.Detail = outcomeFailed, "reviewed head unavailable: "+err.Error()
 		return s.appendAttempt(ctx, n, rec)
@@ -241,8 +230,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 			rec.Purpose = purposeCeilingRecovery
 		}
 		// Nothing differs between the reviewed change and the rebased one, so
-		// there is nothing for a model to judge. A repeat after an interrupted
-		// recording appends another identical entry, as a repeated model run does.
+		// there is nothing for a model to judge.
 		rec.Outcome, rec.Detail = outcomeHolds, "No model was asked: the interdiff was empty."
 	} else {
 		brief, err := s.recheckBrief(ctx, o)
@@ -254,13 +242,8 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 			return err
 		}
 	}
-	if rec.Outcome != outcomeHolds || rec.Purpose != purposeCeilingRecovery {
-		if err := s.appendAttempt(ctx, n, rec); err != nil {
-			return err
-		}
-	}
 	if rec.Outcome != outcomeHolds {
-		return nil
+		return s.appendAttempt(ctx, n, rec)
 	}
 	// carryReview copies the source review, so the family relation of this
 	// head's author goes on the copy, not on the original review.
@@ -272,10 +255,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		src.Family, src.Author = s.familyRelation(o.ledger.writer(head), rec.Profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, rec.Detail)
-	if rec.Purpose == purposeCeilingRecovery {
-		return s.carryReview(ctx, n, o.pr.Number, src, head, note, rec)
-	}
-	return s.carryReview(ctx, n, o.pr.Number, src, head, note)
+	return s.carryReview(ctx, n, o.pr.Number, src, head, note, rec)
 }
 
 func (s *Kindling) runRechecker(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string) error {
@@ -346,6 +326,7 @@ func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []fi
 	return problems, nil
 }
 
+// scoutJob stores a finished report with its attempt before publishing it.
 func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	rec := Attempt{Role: config.RoleScout, Profile: s.scoutProfile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: act.scout.trigger}
@@ -415,19 +396,12 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
 		return s.recordRepairError(ctx, n, rec, err)
 	}
-	if rec.Outcome == outcomeDone {
-		rec.Candidates = len(result.Candidates)
+	if rec.Outcome != outcomeDone {
+		return s.appendAttempt(ctx, n, rec)
 	}
-	// The ledger accounts for the spend before publishing. Observation can
-	// request a replacement report if interrupted after writing its entry.
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
-		return err
-	}
-	if rec.Outcome == outcomeDone {
-		report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
-		return s.recordScout(ctx, n, o.pr.Number, report)
-	}
-	return nil
+	rec.Candidates = len(result.Candidates)
+	report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
+	return s.recordScout(ctx, n, o.pr.Number, report, rec)
 }
 
 func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string) error {

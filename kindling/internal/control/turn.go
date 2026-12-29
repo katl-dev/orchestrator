@@ -590,7 +590,7 @@ func (s *Kindling) box(n int, env sandbox.Env, work string, write, network bool)
 
 // runCommand runs one of the target repository's commands in its environment
 // and returns whether it passed and a capped report of its output.
-func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
+func (s *Kindling) runCommand(caller context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
 	switch name {
 	case "prepare", "refresh":
 		defer s.step(n, "preparing the environment")()
@@ -599,7 +599,7 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 	case "check":
 		defer s.step(n, "running checks")()
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
+	ctx, cancel := context.WithTimeout(caller, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
 	box, cache, err := s.box(n, env, work, true, network)
 	if err != nil {
@@ -624,6 +624,9 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 	runErr := cmd.Run()
 	logPath := filepath.Join(reports, id+".log")
 	if err := os.WriteFile(logPath, out.Bytes(), 0o644); err != nil {
+		return false, "", err
+	}
+	if err := caller.Err(); runErr != nil && errors.Is(err, context.Canceled) {
 		return false, "", err
 	}
 	if _, ok := gitExit(runErr); runErr != nil && !ok {
