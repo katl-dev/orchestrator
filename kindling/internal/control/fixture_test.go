@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -117,6 +118,14 @@ func waitForGoroutine(t *testing.T, done <-chan struct{}, deadline time.Time, fr
 }
 
 func (f *fixture) state() *ghState { return loadState(f.file) }
+
+// A completed triage starts a background resync, so tests must use a snapshot
+// instead of reading the selection field directly.
+func (f *fixture) selection() map[int]bool {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	return maps.Clone(f.s.selected)
+}
 
 func (f *fixture) edit(change func(*ghState)) {
 	st := f.state()

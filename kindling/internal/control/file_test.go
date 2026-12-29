@@ -1049,13 +1049,15 @@ func TestTriageFilingResumesThroughResync(t *testing.T) {
 	f.s.queue = newQueue(f.s.before)
 	ctx := context.Background()
 	f.s.resync(ctx)
-	if f.s.selected[100] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
-		t.Fatalf("unverified blocker selected or home idle: %v", f.s.selected)
+	selected := f.selection()
+	if selected[100] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("unverified blocker selected or home idle: %v", selected)
 	}
 	f.must()
 	f.s.resync(ctx)
-	if !f.s.selected[100] || len(f.created()) != 1 {
-		t.Fatalf("replay did not schedule the verified blocker: %v", f.s.selected)
+	selected = f.selection()
+	if !selected[100] || len(f.created()) != 1 {
+		t.Fatalf("replay did not schedule the verified blocker: %v", selected)
 	}
 	if pending, err := f.s.store.pendingFiling(30); err != nil || pending {
 		t.Fatalf("destination reservation after replay = %t, %v", pending, err)
@@ -1082,8 +1084,9 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	ctx := context.Background()
 	f.s.resync(ctx)
 	o, err := f.s.observe(ctx, 30)
-	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || f.s.selected[100] {
-		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", parent(o), err, f.s.selected)
+	selected := f.selection()
+	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || selected[100] {
+		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", parent(o), err, selected)
 	}
 	f.edit(func(st *ghState) { st.Issue.State = "closed" })
 	f.reopenStore()
@@ -1101,8 +1104,9 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	}
 	f.s.resync(ctx)
 	o, err = f.s.observe(ctx, 30)
-	if err != nil || parent(o).reason == "parent: waiting for filing to finish" || !f.s.selected[100] {
-		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", parent(o), err, f.s.selected)
+	selected = f.selection()
+	if err != nil || parent(o).reason == "parent: waiting for filing to finish" || !selected[100] {
+		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", parent(o), err, selected)
 	}
 	f.edit(func(st *ghState) {
 		st.update(100, func(i *github.Issue) { i.State = "closed" })
@@ -1175,8 +1179,10 @@ func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 	for range 3 {
 		f.s.queue = newQueue(f.s.before)
 		f.s.resync(ctx)
-		if pending, err := f.s.store.pendingFiling(40); err != nil || !pending || f.s.selected[100] || f.state().FailOn != "" {
-			t.Fatalf("recovery reservation = %t, %v, selection %v, failure remaining %q", pending, err, f.s.selected, f.state().FailOn)
+		pending, err := f.s.store.pendingFiling(40)
+		selected := f.selection()
+		if err != nil || !pending || selected[100] || f.state().FailOn != "" {
+			t.Fatalf("recovery reservation = %t, %v, selection %v, failure remaining %q", pending, err, selected, f.state().FailOn)
 		}
 		if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
 			t.Fatal("resync did not queue the closed home")
@@ -1184,8 +1190,10 @@ func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 	}
 	f.must()
 	f.s.resync(ctx)
-	if pending, err := f.s.store.pendingFiling(40); err != nil || pending || !f.s.selected[100] {
-		t.Fatalf("completed recovery reservation = %t, %v, selection %v", pending, err, f.s.selected)
+	pending, err := f.s.store.pendingFiling(40)
+	selected := f.selection()
+	if err != nil || pending || !selected[100] {
+		t.Fatalf("completed recovery reservation = %t, %v, selection %v", pending, err, selected)
 	}
 	if len(f.created()) != 1 || len(f.closings()) != 1 || !slices.Equal(f.state().Edges[100], []int{8}) {
 		t.Fatalf("recovery did not finish filing: %v", f.state().Writes)
@@ -1256,15 +1264,17 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 	f.reopenStore()
 	ctx := context.Background()
 	f.s.resync(ctx)
-	if !f.s.selected[100] {
+	selected := f.selection()
+	if !selected[100] {
 		t.Fatal("refused triage draft remained unscheduled")
 	}
 	f.edit(func(st *ghState) { delete(st.Edges, 40) })
 	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), triageTask, d.Title, d.Body))...)
 	f.must()
 	f.s.resync(ctx)
-	if !f.s.selected[100] || len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{100}) {
-		t.Fatalf("verified match remained unscheduled: %v, edges %v", f.s.selected, f.state().Edges)
+	selected = f.selection()
+	if !selected[100] || len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{100}) {
+		t.Fatalf("verified match remained unscheduled: %v, edges %v", selected, f.state().Edges)
 	}
 }
 
@@ -1296,11 +1306,12 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f.reopenStore()
 	ctx := context.Background()
 	f.s.resync(ctx)
-	if !f.s.selected[7] {
+	selected := f.selection()
+	if !selected[7] {
 		t.Fatal("the dependent work should select the design during the hold")
 	}
-	if f.s.selected[100] || f.s.selected[101] {
-		t.Fatalf("refused drafts were selected during the hold: %v", f.s.selected)
+	if selected[100] || selected[101] {
+		t.Fatalf("refused drafts were selected during the hold: %v", selected)
 	}
 	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || claimed {
 		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
@@ -1309,11 +1320,12 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f.edit(func(st *ghState) { delete(st.Edges, 9) })
 	f.removeLabel(labelActionNeeded)
 	f.s.resync(ctx)
-	if f.s.selected[100] || f.s.selected[101] {
-		t.Fatalf("refused drafts were selected before the ledger recorded release: %v", f.s.selected)
+	selected = f.selection()
+	if selected[100] || selected[101] {
+		t.Fatalf("refused drafts were selected before the ledger recorded release: %v", selected)
 	}
-	if f.s.selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
-		t.Fatalf("expected release-only reconciliation for the unselected home: %v", f.s.selected)
+	if selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("expected release-only reconciliation for the unselected home: %v", selected)
 	}
 	// The fresh reconcile must respect a hold that reappears after listing.
 	f.edit(func(st *ghState) {
@@ -1330,8 +1342,9 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f.removeLabel(labelActionNeeded)
 	f.drain()
 	f.s.resync(ctx)
-	if f.s.selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
-		t.Fatalf("expected the unselected home to be queued to record the PR hold: %v", f.s.selected)
+	selected = f.selection()
+	if selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatalf("expected the unselected home to be queued to record the PR hold: %v", selected)
 	}
 	f.must()
 	f.closePR()
@@ -1345,11 +1358,12 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 		t.Fatalf("expected recorded release: %s", f.outcomes())
 	}
 	f.s.resync(ctx)
-	if f.s.selected[7] {
+	selected = f.selection()
+	if selected[7] {
 		t.Fatal("recording release reselected the design for ordinary work")
 	}
-	if !f.s.selected[101] || !f.s.selected[100] {
-		t.Fatalf("refused drafts remained excluded after release: %v", f.s.selected)
+	if !selected[101] || !selected[100] {
+		t.Fatalf("refused drafts remained excluded after release: %v", selected)
 	}
 	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || !claimed {
 		t.Fatalf("refused epic claim after hold = %t, %v", claimed, err)
@@ -1391,9 +1405,10 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 		}
 		f.s.resync(ctx)
 		m, err := f.s.store.membership()
-		if err != nil || !m.refusedHomes[7] || !m.pending[100] || f.s.selected[100] {
+		selected := f.selection()
+		if err != nil || !m.refusedHomes[7] || !m.pending[100] || selected[100] {
 			t.Fatalf("refused draft before release (label removed = %t): retained=%t, selected=%t, err=%v",
-				labelRemoved, m.pending[100], f.s.selected[100], err)
+				labelRemoved, m.pending[100], selected[100], err)
 		}
 	}
 	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
@@ -1405,8 +1420,9 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 	}
 	f.s.resync(ctx)
 	m, err := f.s.store.membership()
-	if err != nil || m.refusedHomes[7] || m.pending[100] || !f.s.selected[100] {
-		t.Fatalf("refused draft after release: retained=%t, selected=%t, err=%v", m.pending[100], f.s.selected[100], err)
+	selected := f.selection()
+	if err != nil || m.refusedHomes[7] || m.pending[100] || !selected[100] {
+		t.Fatalf("refused draft after release: retained=%t, selected=%t, err=%v", m.pending[100], selected[100], err)
 	}
 }
 
@@ -1438,19 +1454,21 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 	assertHeld(t, f)
 	f.reopenStore()
 	f.s.resync(ctx)
-	if !f.s.selected[7] || !f.document().Ledger.escalated() {
-		t.Fatalf("expected selected home with a recorded hold: %v, %s", f.s.selected, f.outcomes())
+	selected := f.selection()
+	if !selected[7] || !f.document().Ledger.escalated() {
+		t.Fatalf("expected selected home with a recorded hold: %v, %s", selected, f.outcomes())
 	}
-	if f.s.selected[100] || f.s.selected[101] {
-		t.Fatalf("refused drafts were selected during the hold: %v", f.s.selected)
+	if selected[100] || selected[101] {
+		t.Fatalf("refused drafts were selected during the hold: %v", selected)
 	}
 	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || claimed {
 		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
 	}
 	f.edit(func(st *ghState) { st.Issue.State = "closed" })
 	f.s.resync(ctx)
-	if !f.s.selected[100] || !f.s.selected[101] {
-		t.Fatalf("refused drafts remained excluded after home closed: %v", f.s.selected)
+	selected = f.selection()
+	if !selected[100] || !selected[101] {
+		t.Fatalf("refused drafts remained excluded after home closed: %v", selected)
 	}
 	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || !claimed {
 		t.Fatalf("refused epic claim after home closed = %t, %v", claimed, err)
@@ -1971,7 +1989,8 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 	}
 	f.edit(func(st *ghState) { st.ListGraph = true })
 	f.s.resync(ctx)
-	if f.s.selected[100] {
+	selected := f.selection()
+	if selected[100] {
 		t.Fatal("new issue was selected before placement was verified")
 	}
 	f.mustFile(d)
@@ -1982,7 +2001,8 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 		t.Fatal("stale observation ignored the newly placed open child")
 	}
 	f.s.resync(ctx)
-	if !f.s.selected[100] {
+	selected = f.selection()
+	if !selected[100] {
 		t.Fatal("verified issue did not join selection")
 	}
 }
