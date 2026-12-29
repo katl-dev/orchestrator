@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -77,6 +78,7 @@ func TestFakeHarness(t *testing.T) {
 	}
 	t.Run("files", func(t *testing.T) { checkFiles(t, executable) })
 	t.Run("refused files", func(t *testing.T) { checkRefusedFiles(t, executable) })
+	t.Run("refused tool", func(t *testing.T) { checkRefusedTool(t, executable) })
 	t.Run("resume", func(t *testing.T) { checkResume(t, executable) })
 }
 
@@ -201,6 +203,41 @@ func checkRefusedFiles(t *testing.T, executable string) {
 				checkAbsent(t, filepath.Join(dir, "escape"))
 			}
 		})
+	}
+}
+
+func checkRefusedTool(t *testing.T, executable string) {
+	t.Helper()
+	const toolLine = `{"Kind":"tool","Tool":{"Name":"read_issue","Arguments":{"number":42}}}` + "\n"
+	script := append([]byte(toolLine), readScript(t, "failed")...)
+	harness := fake.New(executable, script)
+	launch, err := harness.Prepare(agent.Spec{LaunchDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("prepare script: %v", err)
+	}
+	cmd := scriptCommand(t, launch)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stream, err := cmd.Output()
+	if _, ok := err.(*exec.ExitError); !ok {
+		t.Errorf("run error = %v, want a failed exit", err)
+	}
+	if !strings.Contains(stderr.String(), "tool step requires a declared server") {
+		t.Errorf("stderr = %q, want a missing tool server diagnostic", stderr.String())
+	}
+	if len(stream) != 0 {
+		t.Errorf("stdout = %q, want empty output after refused tool step", stream)
+	}
+
+	emitted := false
+	if err := harness.Decode(nil, strings.NewReader(toolLine), func(agent.Event) error {
+		emitted = true
+		return nil
+	}); err == nil {
+		t.Error("Decode accepted a tool step in the event stream")
+	}
+	if emitted {
+		t.Error("Decode emitted an event for a tool step")
 	}
 }
 
