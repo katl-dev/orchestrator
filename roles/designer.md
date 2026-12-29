@@ -1,4 +1,7 @@
 +++
+# Deliberate duplication: kindling/roles/designer.md, kindling/roles/planner.md
+# and roles/planner.md share the size prompt and limit. Join the rules when
+# Kindling's planner and designer load the shared templates.
 role = "designer"
 access = "write"
 web = true
@@ -58,6 +61,17 @@ acceptance criteria. In each draft body, follow the target's required
 section name and spelling from the brief. Write the section once, outside
 any code fence, on a line beginning **<section name>:**. Follow it with
 observable criteria. End the body there or with one final **Design:** line.
+
+For each `task` you draft, ask whether a part can be delivered, checked and
+merged on its own and leave the default branch working. An estimate of about
+600 changed lines or more, counting additions and deletions across code, tests
+and documentation, prompts the split test. Size alone never decides a split. If
+a part passes, draft ordered tasks linked with `after`, even if nothing else
+waits on it. Use the keys of earlier drafts in `after`. Give each task its own
+Done-when and say in the later task's body what it needs from the earlier one.
+A mechanical rename across many files stays whole. If a task expected to reach
+that size stays whole, give the reason in one sentence in its body before the
+required acceptance section.
 
 Check the public route for each task against the code and documentation.
 Return its full workflow if the task changes operator actions, progress,

@@ -89,6 +89,10 @@ requirement costs and what relaxing it would allow.
 
 ## Drafts
 
+<!-- Deliberate duplication: kindling/roles/planner.md, roles/planner.md and
+roles/designer.md share the size prompt and limit. Join the rules when
+Kindling's planner and designer load the shared templates. -->
+
 - Kindling files your drafts once your design merges, with this design issue
   as their source. Kindling then closes this issue, and the issues that wait on
   it keep waiting until then.
@@ -148,6 +152,16 @@ requirement costs and what relaxing it would allow.
   that change and the approach, the existing code to call or extend, and the
   plausible wrong implementation a test must reject. Leave no design decision
   to the implementer: draft a `design` issue for one that is still open.
+- For each `task` you draft, ask whether a part can be delivered, checked and
+  merged on its own and leave the default branch working. An estimate of about
+  600 changed lines or more, counting additions and deletions across code,
+  tests and documentation, prompts the split test. Size alone never decides a
+  split. If a part passes, draft ordered tasks linked with `after`, even if
+  nothing else waits on it. Use the one-based positions of earlier drafts in
+  `after`. Give each task its own Done-when and say in the later task's body
+  what it needs from the earlier one. A mechanical rename across many files
+  stays whole. If a task expected to reach that size stays whole, give the
+  reason in one sentence in its body before the Done-when.
 - Search the tracker first. Draft work an open issue already covers only when
   separating a prerequisite as described below. A task that needs the whole
   outcome of an open issue lists it in `blocked_by` and waits for its change
@@ -161,8 +175,8 @@ requirement costs and what relaxing it would allow.
   part as a task and put it before the work that needs it. When several issues
   need the same part, separate it once and put it first so they can start as
   early as possible. Keep a link to the whole issue when the waiting issue
-  needs its complete outcome. Leave a part in place if nothing waits on it or
-  it cannot be verified on its own.
+  needs its complete outcome. Leave a part in place if it cannot be verified on
+  its own.
 - When a separated part comes from an existing open issue, list that issue in
   the new draft's `blocks`. Name the open issue in the draft's body and say
   which part it takes over so the work is built once. A task that needs the
