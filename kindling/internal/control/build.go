@@ -40,7 +40,7 @@ func (s *Kindling) syncBuild(ctx context.Context) (string, error) {
 		s.setBuildWarning(noBuildIdentity)
 		return "", nil
 	}
-	if err := s.ws.sync(ctx); err != nil {
+	if err := s.ws.Sync(ctx); err != nil {
 		return "", err
 	}
 	return s.resolveBuild(ctx)
@@ -56,7 +56,7 @@ func (s *Kindling) resolveBuild(ctx context.Context) (string, error) {
 
 	if s.built == "" {
 		ref := s.defaultRef()
-		commit, err := s.ws.commitWithTree(ctx, ref, s.builtTree)
+		commit, err := s.ws.CommitWithTree(ctx, ref, s.builtTree)
 		if err != nil {
 			return "", err
 		}
@@ -65,7 +65,7 @@ func (s *Kindling) resolveBuild(ctx context.Context) (string, error) {
 			return "", nil
 		}
 		s.built = commit
-	} else if !s.ws.hasCommit(ctx, s.built) {
+	} else if !s.ws.HasCommit(ctx, s.built) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}

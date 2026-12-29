@@ -39,38 +39,38 @@ func TestMeasureMergedWork(t *testing.T) {
 func TestSpreadHistoryWindow(t *testing.T) {
 	f := newFixture(t)
 	r := f.repo
-	r.commit("main", map[string]string{
+	r.Commit("main", map[string]string{
 		"config.go": "a\n", "manual.md": "a\n", "example.toml": "a\n",
 		"case_test.go": "case A\n", "old.txt": "rename me\n",
 	}, "setup")
-	r.commit("squash", map[string]string{"config.go": "b\n", "manual.md": "b\n"}, "part one")
-	r.commit("squash", map[string]string{"example.toml": "b\n", "case_test.go": "case B\n"}, "part two")
-	r.run(r.origin, "merge", "--squash", "squash")
-	r.run(r.origin, "commit", "-qm", "squash")
-	squash := r.run(r.origin, "rev-parse", "HEAD")
-	r.commit("branch", map[string]string{"config.go": "c\n"}, "part one")
-	r.commit("branch", map[string]string{"manual.md": "c\n", "example.toml": "c\n"}, "part two")
-	r.run(r.origin, "merge", "--no-ff", "-qm", "branch merge", "branch")
-	merge := r.run(r.origin, "rev-parse", "HEAD")
-	r.commit("main", map[string]string{"manual.md": "d\n"}, "manual alone")
-	r.run(r.origin, "mv", "old.txt", "new.txt")
-	if err := os.WriteFile(filepath.Join(r.origin, "binary"), []byte{0, 1, 2}, 0o644); err != nil {
+	r.Commit("squash", map[string]string{"config.go": "b\n", "manual.md": "b\n"}, "part one")
+	r.Commit("squash", map[string]string{"example.toml": "b\n", "case_test.go": "case B\n"}, "part two")
+	r.Run(r.Origin, "merge", "--squash", "squash")
+	r.Run(r.Origin, "commit", "-qm", "squash")
+	squash := r.Run(r.Origin, "rev-parse", "HEAD")
+	r.Commit("branch", map[string]string{"config.go": "c\n"}, "part one")
+	r.Commit("branch", map[string]string{"manual.md": "c\n", "example.toml": "c\n"}, "part two")
+	r.Run(r.Origin, "merge", "--no-ff", "-qm", "branch merge", "branch")
+	merge := r.Run(r.Origin, "rev-parse", "HEAD")
+	r.Commit("main", map[string]string{"manual.md": "d\n"}, "manual alone")
+	r.Run(r.Origin, "mv", "old.txt", "new.txt")
+	if err := os.WriteFile(filepath.Join(r.Origin, "binary"), []byte{0, 1, 2}, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r.run(r.origin, "add", "-A")
-	r.run(r.origin, "commit", "-qm", "rename and binary")
-	r.commit("main", map[string]string{"case_test.go": "case C\n"}, "replace test")
-	r.commit("main", map[string]string{"case_test.go": "case C\ncase D\n"}, "add test")
-	r.commit("main", map[string]string{
+	r.Run(r.Origin, "add", "-A")
+	r.Run(r.Origin, "commit", "-qm", "rename and binary")
+	r.Commit("main", map[string]string{"case_test.go": "case C\n"}, "replace test")
+	r.Commit("main", map[string]string{"case_test.go": "case C\ncase D\n"}, "add test")
+	r.Commit("main", map[string]string{
 		"config.go": "d\n", "a": "a", "b": "b", "c": "c", "d": "d",
 	}, "large change without companion")
-	r.commit("main", map[string]string{
+	r.Commit("main", map[string]string{
 		"config.go": "e\n", "manual.md": "e\n", "example.toml": "e\n",
 		"a": "aa", "b": "bb", "c": "cc",
 	}, "large change with companion")
-	r.run(r.origin, "commit", "--allow-empty", "-qm", "empty step")
-	end := r.commit("main", map[string]string{"manual.md": "f\n"}, "manual alone again")
-	r.fetch()
+	r.Run(r.Origin, "commit", "--allow-empty", "-qm", "empty step")
+	end := r.Commit("main", map[string]string{"manual.md": "f\n"}, "manual alone again")
+	r.Fetch()
 
 	settings := spread.Defaults()
 	settings.Window, settings.Stride = 10, 1
@@ -88,7 +88,7 @@ func TestSpreadHistoryWindow(t *testing.T) {
 	git := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return r.ws.gitOutput(ctx, r.ws.mirror(), "", nil, args...)
+		return r.WS.GitOutput(ctx, r.WS.Mirror(), "", nil, args...)
 	}
 	w, err := f.s.measureHistory(context.Background(), end)
 	if err != nil {

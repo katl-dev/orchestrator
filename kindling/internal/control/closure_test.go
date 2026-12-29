@@ -206,8 +206,8 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 				expected += "\nKeep the history visible."
 				f.edit(func(st *ghState) { st.update(30, func(i *github.Issue) { i.Body = expected }) })
 			case "changed head":
-				f.repo.commit(branchName(7), map[string]string{"unrelated.txt": "new head"}, "Change head")
-				f.repo.run(f.repo.origin, "checkout", "-q", "main")
+				f.repo.Commit(branchName(7), map[string]string{"unrelated.txt": "new head"}, "Change head")
+				f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 			case "stacked PR":
 				f.edit(func(st *ghState) {
 					p := github.PR{Number: 71, State: "open"}

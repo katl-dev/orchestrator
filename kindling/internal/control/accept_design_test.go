@@ -200,7 +200,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 func designMergesGreen(t *testing.T) {
 	f, launched := designFixture(t, true)
 	f.s.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(outcomeApprove), specs: launched}
-	head := func() string { return f.repo.run(f.repo.origin, "rev-parse", branchName(7)) }
+	head := func() string { return f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)) }
 	step := func(want actionKind) {
 		t.Helper()
 		if next := f.next(); next.kind != want {

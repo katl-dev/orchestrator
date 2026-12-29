@@ -22,8 +22,8 @@ func updateFixture(t *testing.T, onBuild func(context.Context, string) error) (*
 
 func setupUpdateFixture(f *fixture, onBuild func(context.Context, string) error) (*fixture, string, *[]string) {
 	f.s.config().Self.Sources, f.s.config().Self.Update = []string{"kindling/"}, true
-	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
-	head := f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
+	f.s.setBuildCommit(f.repo.Run(f.repo.Origin, "rev-parse", "main"))
+	head := f.repo.Commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
 	built := new([]string)
 	f.s.buildUpdate = func(ctx context.Context, commit string) (string, error) {
 		*built = append(*built, commit)
@@ -164,7 +164,7 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 		// Age the observation without waiting for a real merge window.
 		first := s.behindSince.Add(-updateDelay / 4)
 		s.behindSince = first
-		head = f.repo.commit("main", map[string]string{file: "package main\n"}, "update kindling")
+		head = f.repo.Commit("main", map[string]string{file: "package main\n"}, "update kindling")
 		checkBeforeDue()
 		if !s.behindSince.Equal(first) {
 			t.Fatalf("a later merge moved the first observation from %v to %v", first, s.behindSince)
@@ -190,13 +190,13 @@ func TestUpdateClearsDelayWhenSourcesMatch(t *testing.T) {
 	f.checkBuild()
 	f.s.jobs.Wait()
 	f.s.behindSince = time.Now().Add(-updateDelay)
-	f.repo.run(f.repo.origin, "revert", "--no-edit", head)
+	f.repo.Run(f.repo.Origin, "revert", "--no-edit", head)
 	f.checkBuild()
 	if !f.s.behindSince.IsZero() {
 		t.Fatal("matching sources kept the old update deadline")
 	}
 
-	f.repo.commit("main", map[string]string{"kindling/y.go": "package main\n"}, "update kindling again")
+	f.repo.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "update kindling again")
 	f.checkBuild()
 	f.s.jobs.Wait()
 	if len(*built) != 0 || f.s.snapshot().Draining {
@@ -289,7 +289,7 @@ func TestRebuildAfterDrain(t *testing.T) {
 					return nil
 				}
 				if tc.merge {
-					f.repo.commit("main", map[string]string{"kindling/z.go": "package main\n"}, "merge during the second build")
+					f.repo.Commit("main", map[string]string{"kindling/z.go": "package main\n"}, "merge during the second build")
 				}
 				return tc.buildErr
 			})
@@ -301,7 +301,7 @@ func TestRebuildAfterDrain(t *testing.T) {
 				t.Fatal("the first build did not start the drain")
 			}
 			if tc.path != "" {
-				head2 = f.repo.commit("main", map[string]string{tc.path: "new content\n"}, "merge during the drain")
+				head2 = f.repo.Commit("main", map[string]string{tc.path: "new content\n"}, "merge during the drain")
 			}
 
 			f.s.rebuildAfterDrain(context.Background())
@@ -436,7 +436,7 @@ func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
 	f, _, _ := updateFixture(t, nil)
 	f.checkBuild()
 	f.s.jobs.Wait()
-	head2 := f.repo.commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
+	head2 := f.repo.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
 	building := make(chan context.Context, 1)
 	f.s.buildUpdate = func(ctx context.Context, commit string) (string, error) {
 		if commit != head2 {
@@ -482,8 +482,8 @@ func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
 	_, head, built := setupUpdateFixture(f, nil)
 	f.checkBuild()
 	f.s.jobs.Wait()
-	f.repo.commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
-	unlock, err := f.s.ws.lockMirror(context.Background())
+	f.repo.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
+	unlock, err := f.s.ws.LockMirror(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +497,7 @@ func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
 
 	// Wait until the refresh has reached the lock with a live context. Stopping
 	// earlier could let it skip the refresh or pass with a pre-lock check alone.
-	if !waitForGoroutine(t, done, time.Now().Add(5*time.Second), "(*workspace).sync(", "[select]", "[sync.Mutex.Lock]") {
+	if !waitForGoroutine(t, done, time.Now().Add(5*time.Second), "(*Workspace).Sync(", "[select]", "[sync.Mutex.Lock]") {
 		t.Fatal("the refresh finished without waiting for the mirror")
 	}
 

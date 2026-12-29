@@ -17,6 +17,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -24,7 +25,7 @@ import (
 type fixture struct {
 	t    *testing.T
 	s    *Kindling
-	repo *gitRepo
+	repo *gitwstest.Repo
 	file string
 }
 
@@ -39,16 +40,16 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 // called t.Parallel.
 func newSerialFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
-	repo := newGitRepo(t)
+	repo := gitwstest.NewRepo(t)
 	f := &fixture{t: t, repo: repo, file: filepath.Join(t.TempDir(), "state.json")}
 	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)
-	gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: repo.origin}, nil)
+	gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: repo.Origin}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: repo.state, Limits: testLimits, Spread: spread.Defaults(),
+		Repo: "o/r", StateDir: repo.State, Limits: testLimits, Spread: spread.Defaults(),
 		GitHub: config.GitHub{Trusted: []string{"a", "b"}},
 		Self:   config.Self{Paths: []string{"kindling/"}},
 		// The implementer's result schema and decoding derive from its template.
@@ -65,8 +66,8 @@ func newSerialFixture(t *testing.T, labels ...string) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.s.store.close() })
-	f.s.ws, f.s.self, f.s.defaultBranch = repo.ws, "me", "main"
-	repo.token = gh.Token
+	f.s.ws, f.s.self, f.s.defaultBranch = repo.WS, "me", "main"
+	repo.Token = gh.Token
 	f.s.trusted = cfg.GitHub.Trusted
 	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
@@ -228,7 +229,7 @@ func (f *fixture) removePRLabel(name string) {
 
 func (f *fixture) addOpenPR() {
 	f.t.Helper()
-	head := f.repo.run(f.repo.origin, "rev-parse", "main")
+	head := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
 		st.PR.Head.Ref = branchName(7)
@@ -268,13 +269,13 @@ func (f *fixture) outcomes() string {
 func (f *fixture) approvedPR(edit func(dir string)) string {
 	f.t.Helper()
 	r := f.repo
-	r.commit("main", map[string]string{"kindling/main.go": "package main\n\nfunc main() {}\n"}, "kindling")
-	r.run(r.origin, "checkout", "-q", "-b", "kindling/issue-7")
-	edit(r.origin)
-	r.run(r.origin, "add", "-A")
-	r.run(r.origin, "commit", "-q", "-m", "change")
-	head := r.run(r.origin, "rev-parse", "HEAD")
-	r.run(r.origin, "checkout", "-q", "main")
+	r.Commit("main", map[string]string{"kindling/main.go": "package main\n\nfunc main() {}\n"}, "kindling")
+	r.Run(r.Origin, "checkout", "-q", "-b", "kindling/issue-7")
+	edit(r.Origin)
+	r.Run(r.Origin, "add", "-A")
+	r.Run(r.Origin, "commit", "-q", "-m", "change")
+	head := r.Run(r.Origin, "rev-parse", "HEAD")
+	r.Run(r.Origin, "checkout", "-q", "main")
 
 	f.edit(func(st *ghState) {
 		pr := openPR(head, true)

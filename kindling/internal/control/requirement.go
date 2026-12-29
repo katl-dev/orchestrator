@@ -245,7 +245,7 @@ func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt
 	}
 	rec.EnvID = env.ID
 	j := rec.Requirement
-	j.Base, err = s.ws.head(ctx, work)
+	j.Base, err = s.ws.Head(ctx, work)
 	if err != nil {
 		return err
 	}
@@ -269,7 +269,7 @@ func (s *Kindling) askRequirement(ctx context.Context, o observed, stop *Attempt
 	brief := s.requirementBrief(o, comments, stop, *j)
 	var files map[string]string
 	if j.Inputs.PR != 0 {
-		patch, err := s.ws.git(ctx, work, nil, "diff", j.Base+"..."+j.Inputs.Head)
+		patch, err := s.ws.Git(ctx, work, nil, "diff", j.Base+"..."+j.Inputs.Head)
 		if err != nil {
 			return err
 		}

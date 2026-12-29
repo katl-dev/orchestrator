@@ -550,7 +550,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			f.replanStep(actUnblock)
 			f.replanStep(actPlan)
 			const priorTitle = "Previous pull request title"
-			wantTitle := f.repo.run(f.repo.origin, "log", "-1", "--format=%s", head)
+			wantTitle := f.repo.Run(f.repo.Origin, "log", "-1", "--format=%s", head)
 			if verdict == outcomeDesign {
 				wantTitle = "Extend the queue"
 			}
@@ -590,7 +590,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			if st.PR.Number != 70 || f.writes("POST pulls") != 0 || !strings.Contains(st.PRBody, "replacement scope is delivered") {
 				t.Errorf("kept PR not updated: %+v, writes %v", st.PR, st.Writes)
 			}
-			if got := f.repo.run(f.repo.origin, "rev-parse", branchName(7)); (got == head) != (verdict == outcomeApprove) {
+			if got := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); (got == head) != (verdict == outcomeApprove) {
 				t.Errorf("%s kept PR head %s, prior head %s", verdict, got, head)
 			}
 			if len(f.commentsOn(7, priorPlanText)) != 1 || len(f.commentsOn(7, newPlanText)) != 1 {
@@ -617,7 +617,7 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 	f.s.config().Models["two/e"] = config.Model{Family: "z"}
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/e/low"}}
 	f.seedReplan(outcomeChanges, attemptRow(""))
-	head := f.repo.commit(branchName(7), map[string]string{"old-pr.txt": "Answer the first review.\n"}, "Answer the first review")
+	head := f.repo.Commit(branchName(7), map[string]string{"old-pr.txt": "Answer the first review.\n"}, "Answer the first review")
 	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "two/d/low", Summary: priorReviewText})
 	f.record(append(f.ledger(),
 		doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head)),
@@ -658,8 +658,8 @@ func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 		t.Fatalf("outcome after lost response = %s, want pushing", got)
 	}
 
-	after := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
-	if after == before || f.repo.run(f.repo.origin, "show", after+":replacement.txt") != "replacement" {
+	after := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	if after == before || f.repo.Run(f.repo.Origin, "show", after+":replacement.txt") != "replacement" {
 		t.Fatal("the push did not persist the replacement")
 	}
 	f.must() // settle in the same process and update the kept pull request
@@ -798,8 +798,8 @@ func TestReplanRefusesInvalidOrChangedPullRequest(t *testing.T) {
 			f.seedReplan(outcomeDesign, attemptRow(""))
 			f.replanStep(actTriage)
 			if changed {
-				f.repo.commit(branchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
-				f.repo.run(f.repo.origin, "checkout", "-q", "main")
+				f.repo.Commit(branchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
+				f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 			}
 			f.replanStep(actUnblock)
 			st := f.state()

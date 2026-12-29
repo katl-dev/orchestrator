@@ -31,7 +31,7 @@ func TestSwitchLetsRunningCheckFinish(t *testing.T) {
 			}
 			f.s.config().Commands.Check = []string{"bash", "-ec", holdChild + "\nprintf 'check %s\\n' finished\nexit 1"}
 			before := f.document().Ledger
-			work := f.s.ws.issueWorktree(7)
+			work := f.s.ws.IssueWorktree(7)
 			if err := f.s.reconcile(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,7 @@ func TestSwitchLetsRunningCheckFinish(t *testing.T) {
 			if len(h.specs) != 1 {
 				t.Fatalf("harness launches = %d, want only the first turn", len(h.specs))
 			}
-			report, err := os.ReadFile(filepath.Join(f.s.ws.issueDir(7), lastCheckName))
+			report, err := os.ReadFile(filepath.Join(f.s.ws.IssueDir(7), lastCheckName))
 			if err != nil || !strings.Contains(string(report), "check finished") {
 				t.Fatalf("check report = %q, err = %v", report, err)
 			}
@@ -94,7 +94,7 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 				"if test ! -e checked; then touch checked; exit 1; fi",
 			}
 			before := f.document().Ledger
-			work := f.s.ws.issueWorktree(7)
+			work := f.s.ws.IssueWorktree(7)
 			if err := f.s.reconcile(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +213,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 		}
 	}
 	before := f.document().Ledger
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	_, updateHead, _ := setupUpdateFixture(f, nil)
 	start()
 	t.Cleanup(f.s.jobs.Wait)
@@ -270,10 +270,10 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 		t.Fatalf("restart did not continue the same brief in a fresh session: %+v", specs)
 	}
 	briefHas(t, specs[1].Brief, []string{priorPlanText, "old-pr.txt:1"}, nil)
-	if got := f.repo.run(work, "rev-parse", "HEAD"); got != head {
+	if got := f.repo.Run(work, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("resumed checkout head = %s, want unchanged %s", got, head)
 	}
-	if got := f.repo.run(work, "status", "--porcelain", "--", "partial.txt"); got != "?? partial.txt" {
+	if got := f.repo.Run(work, "status", "--porcelain", "--", "partial.txt"); got != "?? partial.txt" {
 		t.Fatalf("partial edit is not uncommitted: %q", got)
 	}
 	doc = f.document()
@@ -332,8 +332,8 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 	s := f.s
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	f.repo.fetch()
-	work, err := s.ws.checkout(ctx, 7, "origin/main")
+	f.repo.Fetch()
+	work, err := s.ws.Checkout(ctx, 7, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 	t.Cleanup(f.s.jobs.Wait)
 	before := f.document().Ledger
 	start(original)
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	done := make(chan struct{})
@@ -565,7 +565,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 				}
 			}
 			before := f.document().Ledger
-			work := f.s.ws.issueWorktree(7)
+			work := f.s.ws.IssueWorktree(7)
 			start()
 			waitSwitchMarker(t, work, "ready")
 			f.s.drainForSwitch()
@@ -576,7 +576,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 				t.Fatalf("expected the suspended fix to reuse the previous session, got %+v", entry.Attempt)
 			}
 			if moved {
-				head := f.repo.commit(branchName(7), map[string]string{"new.txt": "moved"}, "move PR head")
+				head := f.repo.Commit(branchName(7), map[string]string{"new.txt": "moved"}, "move PR head")
 				f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 			} else if err := os.RemoveAll(work); err != nil {
 				t.Fatal(err)
@@ -662,7 +662,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 			if conflict {
 				base = "a.txt"
 			}
-			f.repo.commit("main", map[string]string{base: "main"}, "advance base")
+			f.repo.Commit("main", map[string]string{base: "main"}, "advance base")
 
 			start := func() {
 				t.Helper()
@@ -680,7 +680,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 			}
 			t.Cleanup(f.s.jobs.Wait)
 			start()
-			work := f.s.ws.issueWorktree(7)
+			work := f.s.ws.IssueWorktree(7)
 			waitSwitchMarker(t, work, "ready")
 			f.s.drainForSwitch()
 			releaseSwitchChild(t, work)
@@ -698,12 +698,12 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 			}
 			doc := f.document()
 			got := doc.Ledger.last()
-			pushed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			pushed := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
 			if pushed == head || got == nil || got.Role != config.RoleFixer || got.Head != pushed ||
 				got.Outcome != outcomeDone || doc.Suspended != nil || len(doc.Running) != 0 {
 				t.Fatalf("rebase did not deliver with its original fixer: head %s, ledger %s", pushed, f.outcomes())
 			}
-			if content := f.repo.run(f.repo.origin, "show", pushed+":repair.txt"); content != "fixed" {
+			if content := f.repo.Run(f.repo.Origin, "show", pushed+":repair.txt"); content != "fixed" {
 				t.Fatalf("pushed fixer edit = %q, want fixed", content)
 			}
 		})
@@ -717,7 +717,7 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 	h.reported = []int{1}
 	f.s.config().Commands.Check = []string{"bash", "-ec", "test \"$(cat partial.txt)\" = repaired"}
 	before := f.document().Ledger
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	if err := f.s.reconcile(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
@@ -749,9 +749,9 @@ func TestSwitchResumesAfterManualHold(t *testing.T) {
 	h.reported = []int{0}
 	before := f.document().Ledger
 	f.must()
-	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 	f.s.drainForSwitch()
-	releaseSwitchChild(t, f.s.ws.issueWorktree(7))
+	releaseSwitchChild(t, f.s.ws.IssueWorktree(7))
 	f.s.jobs.Wait()
 	entry := assertSuspended(t, f, before)
 	total := f.document().recordedSpend()
@@ -796,7 +796,7 @@ func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
 	f.s.config().Models["two/d"] = config.Model{ID: "d", Family: "y", Price: agent.Price{Input: 2e6}}
 	f.s.config().Commands.Check = []string{"bash", "-ec", `test "$(cat partial.txt)" = finished`}
 	before := f.document().Ledger
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	f.must()
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
@@ -853,7 +853,7 @@ func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
 func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
 	f, h := replanFixture(t, []string{`{"status":"stopped","need":{}}`, planResult(t)}, holdChild)
 	f.s.config().Limits.Attempts = 1
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	requireNext(t, f, actPlan)
 	t.Cleanup(f.s.jobs.Wait)
 	f.must()
@@ -884,7 +884,7 @@ func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
 	h.reported = []int{1}
 	f.s.config().Limits.Rounds = 3
 	f.s.config().Commands.Check = []string{"bash", "-ec", "echo repeated-failure; exit 1"}
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	f.must()
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
@@ -908,7 +908,7 @@ func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
 	f.s.config().Limits.Reloads = 1
 	f.s.config().Limits.Rounds = 2
 	f.s.config().Commands.Check = []string{"bash", "-ec", "echo fix-needed; exit 1"}
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	f.must()
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
@@ -968,7 +968,7 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 			if err := s.reconcile(ctx, 7); err != nil {
 				t.Fatal(err)
 			}
-			waitSwitchMarker(t, s.ws.issueWorktree(7), "ready")
+			waitSwitchMarker(t, s.ws.IssueWorktree(7), "ready")
 
 			// A p0 claimant interrupts the child and holds the freed slot.
 			s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
@@ -1031,16 +1031,16 @@ func TestSwitchResumedDeliveryPreservesUnappliedPatch(t *testing.T) {
 	f, h := switchAuthorFixture(t, []string{replanDelivery}, "cd '"+gate+"'\n"+holdChild)
 	h.reported = []int{0}
 	ctx := t.Context()
-	f.repo.fetch()
-	work, err := f.s.ws.checkout(ctx, 7, f.s.defaultRef())
+	f.repo.Fetch()
+	work, err := f.s.ws.Checkout(ctx, 7, f.s.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, "partial.txt")(work)
-	if err := f.s.ws.keep(ctx, work, 7, f.s.defaultRef()); err != nil {
+	if err := f.s.ws.Keep(ctx, work, 7, f.s.defaultRef()); err != nil {
 		t.Fatal(err)
 	}
-	f.repo.commit("main", map[string]string{"base.txt": "new base"}, "move base")
+	f.repo.Commit("main", map[string]string{"base.txt": "new base"}, "move base")
 	f.must()
 	waitSwitchMarker(t, gate, "ready")
 	f.s.drainForSwitch()
@@ -1052,7 +1052,7 @@ func TestSwitchResumedDeliveryPreservesUnappliedPatch(t *testing.T) {
 
 	f.restartReplan()
 	f.replanStep(actImplement)
-	_, patch, err := f.s.ws.restore(ctx, work, 7)
+	_, patch, err := f.s.ws.Restore(ctx, work, 7)
 	if err != nil || !strings.Contains(patch, "partial.txt") {
 		t.Fatalf("resume lost the earlier kept patch, error %v, patch %q", err, patch)
 	}
@@ -1076,7 +1076,7 @@ func TestSwitchResumesEmbeddedDesignFixer(t *testing.T) {
 	f.s.config().Slots = 1
 	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Commands.Check = []string{"bash", "-ec", "test \"$(cat docs/design.md)\" = fixed"}
-	gate := filepath.Join(f.s.ws.issueWorktree(7), "docs", "gate")
+	gate := filepath.Join(f.s.ws.IssueWorktree(7), "docs", "gate")
 	t.Cleanup(f.s.jobs.Wait)
 	f.must()
 	waitSwitchMarker(t, gate, "ready")
@@ -1154,7 +1154,7 @@ func TestSwitchResumedRoundKeepsRefusalRound(t *testing.T) {
 	h.reported = []int{1}
 	f.s.config().Limits.Rounds = 2
 	f.s.config().Commands.Check = []string{"bash", "-ec", "test -e partial.txt"}
-	work := f.s.ws.issueWorktree(7)
+	work := f.s.ws.IssueWorktree(7)
 	f.must()
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()

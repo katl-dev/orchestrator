@@ -30,7 +30,7 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 	h := &scriptedReviewer{}
 	f := windowFixture(t, h)
 	both := func(a, b string, i int) {
-		f.repo.commit("main", map[string]string{a: fmt.Sprintf("left %d\n", i), b: fmt.Sprintf("right %d\n", i)}, "both")
+		f.repo.Commit("main", map[string]string{a: fmt.Sprintf("left %d\n", i), b: fmt.Sprintf("right %d\n", i)}, "both")
 	}
 	f.windowStep("unclassified", 1)
 	f.windowStep("unclassified", 2)
@@ -40,9 +40,9 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 	end := f.windowDoc().Cursor
 
 	// The rename lands while the reservation has not been judged.
-	f.repo.run(f.repo.origin, "mv", "a.go", "m.go")
-	f.repo.run(f.repo.origin, "mv", "b.go", "n.go")
-	f.repo.commit("main", nil, "rename both")
+	f.repo.Run(f.repo.Origin, "mv", "a.go", "m.go")
+	f.repo.Run(f.repo.Origin, "mv", "b.go", "n.go")
+	f.repo.Commit("main", nil, "rename both")
 	f.reopenStore()
 	h.results = []string{hotAnswers(map[string]string{"a.go": "leave", "b.go": "issue"})}
 	f.windowPass()
@@ -150,10 +150,10 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 
 	// Ten equally hot rivals put x.go in overflow for two ends. At most six
 	// files are edited per step, below the width floors.
-	f.repo.commit("main", groupEdits(1, "a"), "step 1")
-	f.repo.commit("main", groupEdits(2, "a", "x.go"), "step 2")
-	f.repo.commit("main", groupEdits(3, "b", "x.go"), "step 3")
-	f.repo.commit("main", groupEdits(4, "b"), "step 4")
+	f.repo.Commit("main", groupEdits(1, "a"), "step 1")
+	f.repo.Commit("main", groupEdits(2, "a", "x.go"), "step 2")
+	f.repo.Commit("main", groupEdits(3, "b", "x.go"), "step 3")
+	f.repo.Commit("main", groupEdits(4, "b"), "step 4")
 	doc := reserve(6, "a0.go", "a1.go", "a2.go", "a3.go", "a4.go")
 	x := windowKey(hotKey("x.go"))
 	first := doc.Dispositions[x].EligibleSince
@@ -164,8 +164,8 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 
 	// Move the one-line file without editing it so the exact move adds no support.
 	f.windowStep("x.go", 5)
-	f.repo.run(f.repo.origin, "mv", "x.go", "y.go")
-	f.repo.commit("main", nil, "step 6")
+	f.repo.Run(f.repo.Origin, "mv", "x.go", "y.go")
+	f.repo.Commit("main", nil, "step 6")
 	doc = reserve(1, "b0.go", "b1.go", "b2.go", "b3.go", "b4.go")
 	y := windowKey(hotKey("y.go"))
 	if got := doc.Dispositions[y].EligibleSince; got != first || doc.Sequence <= first {
@@ -179,9 +179,9 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 	// Both edits supporting z.go were made under earlier names, in steps 5
 	// and 7. All qualifying keys have two edits in four steps, so only age
 	// can put z.go ahead of the newcomers.
-	f.repo.commit("main", groupEdits(7, "n", "y.go"), "step 7")
-	f.repo.run(f.repo.origin, "mv", "y.go", "z.go")
-	f.repo.commit("main", groupEdits(8, "n"), "step 8")
+	f.repo.Commit("main", groupEdits(7, "n", "y.go"), "step 7")
+	f.repo.Run(f.repo.Origin, "mv", "y.go", "z.go")
+	f.repo.Commit("main", groupEdits(8, "n"), "step 8")
 	doc = reserve(1, "z.go", "n0.go", "n1.go", "n2.go", "n3.go")
 	if got := doc.Dispositions[windowKey(hotKey("z.go"))].EligibleSince; got != first {
 		t.Fatalf("z.go eligible since %d, want %d", got, first)
@@ -202,7 +202,7 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 		t.Run(fmt.Sprint(split), func(t *testing.T) {
 			h := &scriptedReviewer{}
 			f := windowFixture(t, h)
-			write := func(files map[string]string) { f.repo.commit("main", files, "step") }
+			write := func(files map[string]string) { f.repo.Commit("main", files, "step") }
 			f.windowStep("unclassified", 1)
 			f.windowStep("unclassified", 2)
 			write(map[string]string{"s.go": part + "kept 1\n"})
@@ -218,8 +218,8 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 			if split {
 				write(map[string]string{"s.go": "kept 2\n", "p.go": part})
 			} else {
-				f.repo.run(f.repo.origin, "rm", "-q", "s.go")
-				f.repo.commit("main", nil, "remove")
+				f.repo.Run(f.repo.Origin, "rm", "-q", "s.go")
+				f.repo.Commit("main", nil, "remove")
 			}
 			f.windowPass()
 			doc := f.windowDoc()
@@ -327,12 +327,12 @@ func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
 			f := windowFixture(t, &scriptedReviewer{})
 			f.configure(func(c *config.Config) { c.Spread.Stride = 3 })
 			f.windowStep("a.go", 1)
-			f.repo.run(f.repo.origin, "rm", "a.go")
+			f.repo.Run(f.repo.Origin, "rm", "a.go")
 			files := map[string]string{"unclassified": "cursor\n"}
 			if existing {
 				files["x.go"] = "still present\n"
 			}
-			cursor := f.repo.commit("main", files, "remove the old a.go")
+			cursor := f.repo.Commit("main", files, "remove the old a.go")
 			cfg := f.s.config()
 			stale := spread.Disposition{Issue: 91, Reason: "old path", Next: spread.Level{Count: 4, Denominator: 4}}
 			live := spread.Disposition{Issue: 92, Reason: "live path"}
@@ -356,13 +356,13 @@ func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
 			f.add(github.Issue{Number: 91, Title: "Old issue"})
 			f.add(github.Issue{Number: 92, Title: "Live issue"})
 			if existing {
-				f.repo.run(f.repo.origin, "mv", "x.go", "a.go")
-				f.repo.commit("main", nil, "move through vacant a.go")
+				f.repo.Run(f.repo.Origin, "mv", "x.go", "a.go")
+				f.repo.Commit("main", nil, "move through vacant a.go")
 			} else {
 				f.windowStep("a.go", 2)
 			}
-			f.repo.run(f.repo.origin, "mv", "a.go", "b.go")
-			f.repo.commit("main", nil, "move onward")
+			f.repo.Run(f.repo.Origin, "mv", "a.go", "b.go")
+			f.repo.Commit("main", nil, "move onward")
 			end := f.windowStep("b.go", 3)
 			f.reserveSpread()
 			f.reopenStore()
@@ -417,12 +417,12 @@ func TestWindowRelatedMatchesRequireSplitOrGap(t *testing.T) {
 func TestWindowTranslationReadsMissingSteps(t *testing.T) {
 	f := windowFixture(t, &scriptedReviewer{})
 	cursor := f.windowStep("a.go", 1)
-	f.repo.run(f.repo.origin, "mv", "a.go", "m.go")
-	f.repo.commit("main", nil, "rename")
+	f.repo.Run(f.repo.Origin, "mv", "a.go", "m.go")
+	f.repo.Commit("main", nil, "rename")
 	f.windowStep("unclassified", 1)
 	end := f.windowStep("unclassified", 2)
 	ctx := context.Background()
-	if err := f.s.ws.sync(ctx); err != nil {
+	if err := f.s.ws.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	names, err := f.s.windowTranslation(ctx, spreadDocument{Cursor: cursor}, end, 3, false, f.s.config().Architecture, make([]spread.Change, 1))
@@ -453,10 +453,10 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			f, head, _ := spreadFixture(t, h, false, 100)
 			const branch = "kindling/issue-7"
 			if tc.due {
-				head = f.repo.commit(branch, map[string]string{"unit/new.go": "package unit\n"}, "add a file")
+				head = f.repo.Commit(branch, map[string]string{"unit/new.go": "package unit\n"}, "add a file")
 			} else {
-				f.repo.run(f.repo.origin, "branch", "-f", branch, "main")
-				head = f.repo.commit(branch, map[string]string{"unit/new.go": "package unit\n"}, "add a file")
+				f.repo.Run(f.repo.Origin, "branch", "-f", branch, "main")
+				head = f.repo.Commit(branch, map[string]string{"unit/new.go": "package unit\n"}, "add a file")
 			}
 			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 			f.record(implemented(head, 0))
@@ -519,7 +519,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 		t.Run(fmt.Sprintf("large excerpts=%t", largeExcerpts), func(t *testing.T) {
 			h := &scriptedReviewer{}
 			f, _, _ := spreadFixture(t, h, false, 100)
-			head := f.repo.commit("kindling/issue-7", map[string]string{"unit/new.go": "package unit\n"}, "add a file")
+			head := f.repo.Commit("kindling/issue-7", map[string]string{"unit/new.go": "package unit\n"}, "add a file")
 			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 			f.record(implemented(head, 0))
 			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}

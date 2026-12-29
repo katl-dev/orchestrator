@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 func designed(outcome, head string) Attempt {
@@ -352,11 +353,11 @@ func TestRoundsGiveUp(t *testing.T) {
 // designer's change to a .go file pass because the checks pass. The check runs
 // on the uncommitted worktree, so untracked files count.
 func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
-	r := newGitRepo(t)
-	r.commit("main", map[string]string{"docs/a.md": "a\n", "main.go": "package main\n"}, "files")
-	r.fetch()
+	r := gitwstest.NewRepo(t)
+	r.Commit("main", map[string]string{"docs/a.md": "a\n", "main.go": "package main\n"}, "files")
+	r.Fetch()
 	ctx := context.Background()
-	work, err := r.ws.checkout(ctx, 1, "origin/main")
+	work, err := r.WS.Checkout(ctx, 1, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +371,7 @@ func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &Kindling{ws: r.ws, cfg: holding(&config.Config{Roles: map[string]config.RoleSpec{
+	s := &Kindling{ws: r.WS, cfg: holding(&config.Config{Roles: map[string]config.RoleSpec{
 		config.RoleDesigner:    {Paths: []string{"docs/**", "AGENTS.md", "**/*.md"}},
 		config.RoleImplementer: {},
 	}})}

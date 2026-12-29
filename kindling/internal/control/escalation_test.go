@@ -114,10 +114,10 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	t.Run("a rebased head is not asked about again", func(t *testing.T) {
 		f, head := waiting(t)
 		r := f.repo
-		r.run(r.origin, "checkout", "-q", "kindling/issue-7")
-		r.run(r.origin, "commit", "-q", "--amend", "-m", "rebased")
-		rebased := r.run(r.origin, "rev-parse", "HEAD")
-		r.run(r.origin, "checkout", "-q", "main")
+		r.Run(r.Origin, "checkout", "-q", "kindling/issue-7")
+		r.Run(r.Origin, "commit", "-q", "--amend", "-m", "rebased")
+		rebased := r.Run(r.Origin, "rev-parse", "HEAD")
+		r.Run(r.Origin, "checkout", "-q", "main")
 		f.edit(func(st *ghState) { st.PR.Head.SHA = rebased; st.Comments[7] = nil })
 		f.record(implemented(head, 1), rebasedRow(head, rebased))
 		f.approve(rebased)

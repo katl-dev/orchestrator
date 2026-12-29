@@ -55,7 +55,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 			t.Fatalf("account for %s = %+v, want %+v", head, got, want)
 		}
 		if strings.Contains(f.state().PRBody, account[0].Decision) ||
-			strings.Contains(f.repo.run(f.repo.origin, "show", "-s", "--format=%B", head), account[0].Decision) {
+			strings.Contains(f.repo.Run(f.repo.Origin, "show", "-s", "--format=%B", head), account[0].Decision) {
 			t.Fatal("decision account leaked into public delivery text")
 		}
 	}
@@ -67,7 +67,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 
 	rebase := func(file string) string {
 		t.Helper()
-		f.repo.commit("main", map[string]string{file: "base change\n"}, "Move base")
+		f.repo.Commit("main", map[string]string{file: "base change\n"}, "Move base")
 		o, err := f.s.observe(t.Context(), 7)
 		if err != nil {
 			t.Fatal(err)
@@ -75,7 +75,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 		if err := f.s.rebaseJob(t.Context(), o, action{}); err != nil {
 			t.Fatal(err)
 		}
-		head := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+		head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
 		if head == o.pr.Head.SHA {
 			t.Fatal("rebase did not rewrite the head")
 		}
@@ -166,7 +166,7 @@ func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 			if name == "adopted check" {
 				f.s.config().Commands.Check = []string{"bash", "-ec", holdChild + "\nprintf 'first check failed\n'\nexit 1"}
 				before := f.document().Ledger
-				work := f.s.ws.issueWorktree(7)
+				work := f.s.ws.IssueWorktree(7)
 				if err := f.s.reconcile(t.Context(), 7); err != nil {
 					t.Fatal(err)
 				}

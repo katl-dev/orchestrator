@@ -60,7 +60,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				f.s.config().Architecture.Code = []string{"**/*.go"}
 				f.s.config().Architecture.Tests = []string{"**/*_test.go"}
 				f.s.config().Architecture.MinAdded = 100
-				f.repo.commit("main", map[string]string{"src/code.go": "package src\nfunc Run() {}\n"}, "source")
+				f.repo.Commit("main", map[string]string{"src/code.go": "package src\nfunc Run() {}\n"}, "source")
 				f.approvedPR(func(dir string) {
 					if err := os.MkdirAll(filepath.Join(dir, "dest"), 0o755); err != nil {
 						t.Fatal(err)
@@ -69,25 +69,25 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						t.Fatal(err)
 					}
 				})
-				head := f.repo.commit(branchName(6), map[string]string{tc.dir + "/code_test.go": "package src\n"}, "test")
+				head := f.repo.Commit(branchName(6), map[string]string{tc.dir + "/code_test.go": "package src\n"}, "test")
 				if tc.unapproved {
-					head = f.repo.commit(branchName(6), map[string]string{"kindling/own.go": "package main\n"}, "own change")
+					head = f.repo.Commit(branchName(6), map[string]string{"kindling/own.go": "package main\n"}, "own change")
 				}
 				if tc.twoMoves {
-					f.repo.run(f.repo.origin, "checkout", "-q", branchName(6))
-					if err := os.MkdirAll(filepath.Join(f.repo.origin, "old_dest"), 0o755); err != nil {
+					f.repo.Run(f.repo.Origin, "checkout", "-q", branchName(6))
+					if err := os.MkdirAll(filepath.Join(f.repo.Origin, "old_dest"), 0o755); err != nil {
 						t.Fatal(err)
 					}
-					f.repo.run(f.repo.origin, "mv", "src/code.go", "old_dest/code.go")
-					f.repo.run(f.repo.origin, "commit", "-qm", "older move")
-					head = f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-					f.repo.run(f.repo.origin, "checkout", "-q", "main")
+					f.repo.Run(f.repo.Origin, "mv", "src/code.go", "old_dest/code.go")
+					f.repo.Run(f.repo.Origin, "commit", "-qm", "older move")
+					head = f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+					f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 				}
-				f.repo.run(f.repo.origin, "branch", "other", "main")
+				f.repo.Run(f.repo.Origin, "branch", "other", "main")
 				peer := openPR(head, true)
 				peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", branchName(6)
 				if tc.advanceHead {
-					head = f.repo.commit(branchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
+					head = f.repo.Commit(branchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
 				}
 				issue := openIssue(labelTask)
 				issue.Number, issue.User.Login = 6, "a"
@@ -150,7 +150,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					})
 				}
 				if tc.stale {
-					f.edit(func(st *ghState) { st.OtherPRs[0].Head.SHA = f.repo.run(f.repo.origin, "rev-parse", "main") })
+					f.edit(func(st *ghState) { st.OtherPRs[0].Head.SHA = f.repo.Run(f.repo.Origin, "rev-parse", "main") })
 				}
 				if tc.unavailable {
 					f.edit(func(st *ghState) { delete(st.Others, 6) })

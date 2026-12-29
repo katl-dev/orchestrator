@@ -46,9 +46,9 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 	checkout := t.TempDir()
 	f.s.config().References = map[string]string{"katl": checkout}
 	f.s.config().Commands.Check = []string{"bash", "-ec", absent}
-	f.repo.fetch()
+	f.repo.Fetch()
 	ctx := context.Background()
-	work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+	work, err := f.s.ws.Checkout(ctx, 7, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,10 +91,10 @@ func (f *fixture) readAttemptDocument(n int) issueDocument {
 
 func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck bool) string {
 	f.t.Helper()
-	if err := f.s.ws.sync(ctx); err != nil {
+	if err := f.s.ws.Sync(ctx); err != nil {
 		f.t.Fatal(err)
 	}
-	work, err := f.s.ws.checkout(ctx, n, "origin/"+f.s.defaultBranch)
+	work, err := f.s.ws.Checkout(ctx, n, "origin/"+f.s.defaultBranch)
 	if err != nil {
 		f.t.Fatal(err)
 	}

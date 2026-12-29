@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 // adapter stands in for a running harness that Reload only looks up.
@@ -110,10 +111,10 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	// An empty source list must neither compare all paths nor discard the
 	// build revision needed when the rule is enabled again.
 	t.Run("rebuild sources", func(t *testing.T) {
-		r := newGitRepo(t)
-		s.ws, s.defaultBranch = r.ws, "main"
-		s.setBuildCommit(r.run(r.origin, "rev-parse", "main"))
-		r.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "change kindling")
+		r := gitwstest.NewRepo(t)
+		s.ws, s.defaultBranch = r.WS, "main"
+		s.setBuildCommit(r.Run(r.Origin, "rev-parse", "main"))
+		r.Commit("main", map[string]string{"kindling/x.go": "package main\n"}, "change kindling")
 		var logs bytes.Buffer
 		s.log = slog.New(slog.NewTextHandler(&logs, nil))
 		enabled := withSlots("5")

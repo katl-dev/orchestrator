@@ -296,6 +296,6 @@ func (s *Kindling) lastCheckReport(o observed) string {
 	if last := o.ledger.lastAuthor(o.authorRole()); last == nil || last.Outcome == outcomeDone {
 		return ""
 	}
-	report, _ := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), lastCheckName))
+	report, _ := os.ReadFile(filepath.Join(s.ws.IssueDir(o.issue.Number), lastCheckName))
 	return strings.TrimSpace(string(report))
 }

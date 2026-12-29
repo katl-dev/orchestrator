@@ -30,9 +30,9 @@ func (s *Kindling) loadEnv(ctx context.Context, n int, work string, prospective 
 	var tree string
 	var err error
 	if prospective {
-		tree, err = s.ws.worktreeTree(ctx, work)
+		tree, err = s.ws.WorktreeTree(ctx, work)
 	} else {
-		tree, err = s.ws.git(ctx, work, nil, "rev-parse", "HEAD^{tree}")
+		tree, err = s.ws.Git(ctx, work, nil, "rev-parse", "HEAD^{tree}")
 	}
 	if err != nil {
 		return sandbox.Env{}, "", err
@@ -46,11 +46,11 @@ func (s *Kindling) loadEnv(ctx context.Context, n int, work string, prospective 
 	}
 	report := "The development shell no longer loads:\n\n" + err.Error()
 
-	base, err := s.ws.checkoutBase(ctx, n, s.defaultRef())
+	base, err := s.ws.CheckoutBase(ctx, n, s.defaultRef())
 	if err != nil {
 		return sandbox.Env{}, "", err
 	}
-	tree, err = s.ws.git(ctx, base, nil, "rev-parse", "HEAD^{tree}")
+	tree, err = s.ws.Git(ctx, base, nil, "rev-parse", "HEAD^{tree}")
 	if err != nil {
 		return sandbox.Env{}, "", err
 	}
@@ -110,7 +110,7 @@ func (s *Kindling) realizeTree(ctx context.Context, work, tree, profile string) 
 	if err := os.Mkdir(source, 0o700); err != nil {
 		return sandbox.Env{}, err
 	}
-	if err := s.ws.materializeTree(ctx, work, tree, source); err != nil {
+	if err := s.ws.MaterializeTree(ctx, work, tree, source); err != nil {
 		return sandbox.Env{}, err
 	}
 	return sandbox.LoadEnv(ctx, source, tree, profile)

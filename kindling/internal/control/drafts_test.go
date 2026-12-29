@@ -158,7 +158,7 @@ func marshal(t *testing.T, v any) string {
 }
 
 func branchPushed(f *fixture) bool {
-	return exec.Command("git", "-C", f.repo.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branchName(7)).Run() == nil
+	return exec.Command("git", "-C", f.repo.Origin, "rev-parse", "--verify", "-q", "refs/heads/"+branchName(7)).Run() == nil
 }
 
 // Reject dropping a draft-only review answer that changes only filing priority,
@@ -203,9 +203,9 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
 	step(actImplement)
 	briefHas(t, designer.readBrief(t, 2), []string{"## CI failures", "## Review findings", finding.Body, "Drafts in force", old.Key}, nil)
-	second := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
-	if second == first || f.repo.run(f.repo.origin, "rev-parse", second+"^") != first ||
-		f.repo.run(f.repo.origin, "rev-parse", second+"^{tree}") != f.repo.run(f.repo.origin, "rev-parse", first+"^{tree}") {
+	second := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	if second == first || f.repo.Run(f.repo.Origin, "rev-parse", second+"^") != first ||
+		f.repo.Run(f.repo.Origin, "rev-parse", second+"^{tree}") != f.repo.Run(f.repo.Origin, "rev-parse", first+"^{tree}") {
 		t.Fatalf("draft-only answer %s is not an empty commit on %s", second, first)
 	}
 	if answer := f.lastAttempt(config.RoleDesigner); answer.Head != second || answer.ContinuesCodeHead {
@@ -329,12 +329,12 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 					st.PR = pr
 				})
 			}
-			if tc.land && f.repo.run(f.repo.origin, "rev-parse", branchName(7)) != a.Head {
+			if tc.land && f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)) != a.Head {
 				t.Fatal("remote ref differs from the staged head")
 			}
 			if tc.mergedOnly {
 				markMerged()
-				f.repo.run(f.repo.origin, "branch", "-D", branchName(7))
+				f.repo.Run(f.repo.Origin, "branch", "-D", branchName(7))
 			} else if !tc.land {
 				f.edit(func(st *ghState) {
 					st.Blockers = []github.Issue{{Number: 40, State: "open"}}

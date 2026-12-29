@@ -79,7 +79,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
 		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
 			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
-			err := s.pushPending(pushCtx, n, s.ws.mirror(), doc.Push.Expected, head)
+			err := s.pushPending(pushCtx, n, s.ws.Mirror(), doc.Push.Expected, head)
 			cancel()
 			if err != nil {
 				return err

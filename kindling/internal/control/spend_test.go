@@ -257,9 +257,9 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 				// Leave the recorded review as the merged head's only risk mark.
 				f.s.config().Risk.Paths = nil
 			}
-			f.repo.run(f.repo.origin, "merge", "--squash", branchName(7))
-			f.repo.run(f.repo.origin, "commit", "-m", "squash")
-			merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			f.repo.Run(f.repo.Origin, "merge", "--squash", branchName(7))
+			f.repo.Run(f.repo.Origin, "commit", "-m", "squash")
+			merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 			f.edit(func(st *ghState) {
 				st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
 			})
@@ -364,7 +364,7 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 	if err := s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	waitSwitchMarker(t, s.ws.issueWorktree(7), "ready")
+	waitSwitchMarker(t, s.ws.IssueWorktree(7), "ready")
 	s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
 	held, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })

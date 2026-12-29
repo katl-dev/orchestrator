@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
 
 // Both jobs must record the evidence and let reconcile close the issue
@@ -34,7 +35,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			profile := "two/c/low"
 			f.s.config().Roles[tc.role] = config.RoleSpec{Profiles: []string{profile}}
 
-			head := f.repo.run(f.repo.origin, "rev-parse", "main")
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			claim := metClaim{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{head, "a.txt"}}
 			h := &scriptedReviewer{}
 			if tc.role == config.RolePlanner {
@@ -46,7 +47,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			}
 			f.fakeDelivery(h)
 			// fakeDelivery commits a lock file, moving the default branch.
-			tip := f.repo.run(f.repo.origin, "rev-parse", "main")
+			tip := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			o, err := f.s.observe(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
@@ -62,17 +63,17 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				if err := f.s.implementJob(ctx, o, action{kind: actImplement}); err != nil {
 					t.Fatal(err)
 				}
-				work := filepath.Join(f.s.ws.issueDir(7), "src")
-				if got := f.repo.run(work, "rev-parse", "HEAD"); got != tip {
+				work := filepath.Join(f.s.ws.IssueDir(7), "src")
+				if got := f.repo.Run(work, "rev-parse", "HEAD"); got != tip {
 					t.Errorf("worktree HEAD = %q, want original %q", got, tip)
 				}
-				if got := f.repo.run(f.repo.origin, "for-each-ref", "refs/heads/"+branchName(7)); got != "" {
+				if got := f.repo.Run(f.repo.Origin, "for-each-ref", "refs/heads/"+branchName(7)); got != "" {
 					t.Errorf("implementer pushed a branch: %s", got)
 				}
-				if got := f.repo.run(work, "for-each-ref", keptRef(7)); got != "" {
+				if got := f.repo.Run(work, "for-each-ref", gitws.KeptRef(7)); got != "" {
 					t.Errorf("implementer changes were kept for the next attempt: %s", got)
 				}
-				checks, err := filepath.Glob(filepath.Join(f.s.ws.issueDir(7), "reports", "check-*.log"))
+				checks, err := filepath.Glob(filepath.Join(f.s.ws.IssueDir(7), "reports", "check-*.log"))
 				if err != nil || len(checks) != 0 {
 					t.Errorf("check reports = %v, error = %v, want none", checks, err)
 				}
@@ -128,8 +129,8 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	const oldGuidance = "Use the old lease format while changing the queue."
 	claim := metClaim{Account: "The default branch now meets the requirements."}
 	f, h := replanFixture(t, nil)
-	ancestor := f.repo.run(f.repo.origin, "rev-parse", "main")
-	f.repo.commit("main", map[string]string{"later.txt": "later change\n"}, "advance main")
+	ancestor := f.repo.Run(f.repo.Origin, "rev-parse", "main")
+	f.repo.Commit("main", map[string]string{"later.txt": "later change\n"}, "advance main")
 	claim.Refs = []string{ancestor}
 	h.results = []string{
 		mustTemplated(implementerResult{Status: outcomeMet, Met: claim}),
@@ -191,9 +192,9 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 func TestUncheckedMetGoesToTriage(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
-	side := f.repo.commit("side", map[string]string{"side.txt": "side only\n"}, "side branch")
-	f.repo.fetch()
-	work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+	side := f.repo.Commit("side", map[string]string{"side.txt": "side only\n"}, "side branch")
+	f.repo.Fetch()
+	work, err := f.s.ws.Checkout(ctx, 7, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}

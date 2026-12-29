@@ -26,7 +26,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	base, err := s.ws.head(ctx, work)
+	base, err := s.ws.Head(ctx, work)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func (s *Kindling) planHistory(ctx context.Context, n int, plan *Plan, head stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	history, err := readPlanHistory(s.ws.literalMirrorGit(ctx), plan, head, s.defaultRef())
+	history, err := readPlanHistory(s.ws.LiteralMirrorGit(ctx), plan, head, s.defaultRef())
 	if err != nil {
 		s.log.Warn("read merges since the plan", "issue", n, "base", plan.Base, "err", err)
 		return planHistory{}

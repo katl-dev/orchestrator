@@ -172,7 +172,7 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 		}, d.Ledger.Attempts...)
 	})
 	f.add(github.Issue{Number: 9, Title: "Lease expiry follow-up"})
-	dir := f.s.ws.issueDir(7)
+	dir := f.s.ws.IssueDir(7)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestRetryGuidanceReachesAuthorResolvingConflict(t *testing.T) {
 		"", "", "printf 'merged lease\n' > old-pr.txt")
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.seedReplan(outcomeApprove, stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry support is missing."}))
-	f.repo.commit("main", map[string]string{"old-pr.txt": "default branch\n"}, "change the same file")
+	f.repo.Commit("main", map[string]string{"old-pr.txt": "default branch\n"}, "change the same file")
 	f.edit(func(st *ghState) {
 		st.PR.Mergeable = new(bool)
 		st.PR.MergeableState = "dirty"

@@ -36,8 +36,8 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 	t.Run("identity and machine", func(t *testing.T) {
 		f := newEnvironmentFixture(t)
 		work := f.checkout()
-		head := f.repo.run(work, "rev-parse", "HEAD")
-		initialTree := f.repo.run(work, "rev-parse", "HEAD^{tree}")
+		head := f.repo.Run(work, "rev-parse", "HEAD")
+		initialTree := f.repo.Run(work, "rev-parse", "HEAD^{tree}")
 
 		first := f.load(work, false)
 		f.turn(first, work)
@@ -48,8 +48,8 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 		if !maps.Equal(first.Vars, second.Vars) {
 			t.Fatalf("the two shell fixtures exported different variables: %v and %v", first.Vars, second.Vars)
 		}
-		f.repo.run(work, "add", "second-shell")
-		reloadedTree := f.repo.run(work, "write-tree")
+		f.repo.Run(work, "add", "second-shell")
+		reloadedTree := f.repo.Run(work, "write-tree")
 		wantEvidence := map[string]string{initialTree: f.bashRoot, reloadedTree: f.envRoot}
 		for _, env := range []sandbox.Env{first, second} {
 			profile := filepath.Join(f.s.config().StateDir, "shells", env.Tree, "profile")
@@ -62,7 +62,7 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 			t.Errorf("distinct shell outputs share an ID: %q", first.ID)
 		}
 
-		paths, err := filepath.Glob(filepath.Join(f.s.ws.issueDir(7), "reports", "*.environment.json"))
+		paths, err := filepath.Glob(filepath.Join(f.s.ws.IssueDir(7), "reports", "*.environment.json"))
 		if err != nil || len(paths) != 2 {
 			t.Fatalf("execution evidence files = %v, %v, want two", paths, err)
 		}
@@ -132,7 +132,7 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 
 	t.Run("source", func(t *testing.T) {
 		f := newEnvironmentFixture(t)
-		f.repo.commit("main", map[string]string{
+		f.repo.Commit("main", map[string]string{
 			".gitignore": "out/\n", "keep": "keep\n", "gone": "remove me\n",
 		}, "fixture source")
 		work := f.checkout()
@@ -349,8 +349,8 @@ exec "$@"
 
 func (f *environmentFixture) checkout() string {
 	f.t.Helper()
-	f.repo.fetch()
-	work, err := f.s.ws.checkout(f.t.Context(), 7, "origin/main")
+	f.repo.Fetch()
+	work, err := f.s.ws.Checkout(f.t.Context(), 7, "origin/main")
 	if err != nil {
 		f.t.Fatal(err)
 	}

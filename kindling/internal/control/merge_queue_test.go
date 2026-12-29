@@ -46,7 +46,7 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 			if st.Enqueued != 1 || !st.Queued || st.PR.Draft || merged(st) {
 				t.Fatalf("queue entries = %d, queued = %t, PR = %+v, writes = %q", st.Enqueued, st.Queued, st.PR, st.Writes)
 			}
-			if got := f.repo.run(f.repo.origin, "rev-parse", branchName(7)); got != head {
+			if got := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); got != head {
 				t.Errorf("branch head = %s, want the approved head %s", got, head)
 			}
 			if issue := f.s.status[7]; issue.Action != "wait" || !strings.Contains(issue.Reason, "PR #70 is in the merge queue") {

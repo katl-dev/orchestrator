@@ -35,9 +35,9 @@ func spreadFixture(t *testing.T, h *scriptedReviewer, tests bool, minAdded int) 
 		changed[name+".go"] = strings.ReplaceAll(old[name+".go"], "resolveOld", "resolveNew")
 	}
 	old["existing.go"] = "package fixture\n\nvar existing = resolveNew()\n"
-	f.repo.commit("main", old, "old callers")
+	f.repo.Commit("main", old, "old callers")
 	const branch = "kindling/issue-7"
-	head := f.repo.commit(branch, changed, "rename callers")
+	head := f.repo.Commit(branch, changed, "rename callers")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
 		st.PR.Head.Ref = branch
@@ -122,11 +122,11 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			if act := f.next(); act.kind != actReview {
 				t.Fatalf("unchanged head action = %+v", act)
 			}
-			f.repo.commit("main", map[string]string{"unrelated.txt": "new base\n"}, "advance base")
-			f.repo.run(f.repo.origin, "checkout", "-q", "kindling/issue-7")
-			f.repo.run(f.repo.origin, "rebase", "main")
-			rebased := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-			f.repo.run(f.repo.origin, "checkout", "-q", "main")
+			f.repo.Commit("main", map[string]string{"unrelated.txt": "new base\n"}, "advance base")
+			f.repo.Run(f.repo.Origin, "checkout", "-q", "kindling/issue-7")
+			f.repo.Run(f.repo.Origin, "rebase", "main")
+			rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+			f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
 			f.record(append(f.ledger(), rebasedRow(head, rebased))...)
 			o = spreadObserve(t, f)
@@ -346,17 +346,17 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			}
 			if name == "removed" {
 				delete(old, "existing.go")
-				head = f.repo.commit("kindling/issue-7", old, "remove repeated edit")
+				head = f.repo.Commit("kindling/issue-7", old, "remove repeated edit")
 			}
 			// Squash onto main so merge selection can read the actual merged change.
-			f.repo.run(f.repo.origin, "merge", "--squash", "kindling/issue-7")
+			f.repo.Run(f.repo.Origin, "merge", "--squash", "kindling/issue-7")
 			if name == "removed" {
 				// A squash without a remaining diff cannot commit; keep an unrelated change.
-				f.repo.commit("main", map[string]string{"unrelated.txt": "remaining change\n"}, "squash")
+				f.repo.Commit("main", map[string]string{"unrelated.txt": "remaining change\n"}, "squash")
 			} else {
-				f.repo.run(f.repo.origin, "commit", "-m", "squash")
+				f.repo.Run(f.repo.Origin, "commit", "-m", "squash")
 			}
-			merged := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
+			merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 			f.edit(func(st *ghState) {
 				st.PR.Head.SHA = head
 				st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
@@ -400,8 +400,8 @@ func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
 		t.Fatalf("below-floor change reached architectural review: %+v", o.spreadHead)
 	}
 	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 4 })
-	f.repo.run(f.repo.origin, "branch", "stack-parent", head)
-	child := f.repo.commit("kindling/issue-7", map[string]string{"unrelated.txt": "child change\n"}, "child")
+	f.repo.Run(f.repo.Origin, "branch", "stack-parent", head)
+	child := f.repo.Commit("kindling/issue-7", map[string]string{"unrelated.txt": "child change\n"}, "child")
 	f.edit(func(st *ghState) {
 		st.PR.Head.SHA = child
 		st.PR.Base.Ref = "stack-parent"

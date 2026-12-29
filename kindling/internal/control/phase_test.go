@@ -1009,12 +1009,12 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	// The PR already includes the prerequisite. The running build still
 	// lacks it, so recovery must wait for that build as before.
 	f.s.config().Self.Sources = []string{"kindling/"}
-	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
-	merged := f.repo.commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
-	f.repo.run(f.repo.origin, "checkout", branchName(7))
-	f.repo.run(f.repo.origin, "rebase", "main")
-	head := f.repo.run(f.repo.origin, "rev-parse", "HEAD")
-	f.repo.run(f.repo.origin, "checkout", "main")
+	f.s.setBuildCommit(f.repo.Run(f.repo.Origin, "rev-parse", "main"))
+	merged := f.repo.Commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
+	f.repo.Run(f.repo.Origin, "checkout", branchName(7))
+	f.repo.Run(f.repo.Origin, "rebase", "main")
+	head := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
+	f.repo.Run(f.repo.Origin, "checkout", "main")
 	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
 	f.edit(func(st *ghState) {
 		st.PR.Head.SHA = head
@@ -1177,8 +1177,8 @@ func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 1))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, earlier := reviewFixture(t, h, false, "")
-	lines := f.repo.run(f.repo.origin, "show", earlier+":a.go") + "\n"
-	head := f.repo.commit(branchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
+	lines := f.repo.Run(f.repo.Origin, "show", earlier+":a.go") + "\n"
+	head := f.repo.Commit(branchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 	prior := followUpAt("a.go", 9, tableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true

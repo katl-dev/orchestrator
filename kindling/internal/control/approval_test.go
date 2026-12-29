@@ -155,12 +155,12 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 	rewrite := func(f *fixture, edit func(dir string)) string {
 		t.Helper()
 		r := f.repo
-		r.run(r.origin, "checkout", "-q", "kindling/issue-7")
-		edit(r.origin)
-		r.run(r.origin, "add", "-A")
-		r.run(r.origin, "commit", "-q", "--amend", "-m", "rewritten")
-		head := r.run(r.origin, "rev-parse", "HEAD")
-		r.run(r.origin, "checkout", "-q", "main")
+		r.Run(r.Origin, "checkout", "-q", "kindling/issue-7")
+		edit(r.Origin)
+		r.Run(r.Origin, "add", "-A")
+		r.Run(r.Origin, "commit", "-q", "--amend", "-m", "rewritten")
+		head := r.Run(r.Origin, "rev-parse", "HEAD")
+		r.Run(r.Origin, "checkout", "-q", "main")
 		f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 		return head
 	}
@@ -206,12 +206,12 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 func (f *fixture) push(edit func(dir string)) string {
 	f.t.Helper()
 	r := f.repo
-	r.run(r.origin, "checkout", "-q", "kindling/issue-7")
-	edit(r.origin)
-	r.run(r.origin, "add", "-A")
-	r.run(r.origin, "commit", "-q", "-m", "push")
-	head := r.run(r.origin, "rev-parse", "HEAD")
-	r.run(r.origin, "checkout", "-q", "main")
+	r.Run(r.Origin, "checkout", "-q", "kindling/issue-7")
+	edit(r.Origin)
+	r.Run(r.Origin, "add", "-A")
+	r.Run(r.Origin, "commit", "-q", "-m", "push")
+	head := r.Run(r.Origin, "rev-parse", "HEAD")
+	r.Run(r.Origin, "checkout", "-q", "main")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 	return head
 }

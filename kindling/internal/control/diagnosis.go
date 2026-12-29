@@ -281,10 +281,10 @@ func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *
 // requirementCheckout supplies the default branch read-only and leaves the
 // author's worktree and kept state alone.
 func (s *Kindling) requirementCheckout(ctx context.Context, n int) (string, sandbox.Env, error) {
-	if err := s.ws.sync(ctx); err != nil {
+	if err := s.ws.Sync(ctx); err != nil {
 		return "", sandbox.Env{}, err
 	}
-	work, err := s.ws.checkoutBase(ctx, n, s.defaultRef())
+	work, err := s.ws.CheckoutBase(ctx, n, s.defaultRef())
 	if err != nil {
 		return "", sandbox.Env{}, err
 	}
@@ -298,7 +298,7 @@ func (s *Kindling) requirementCheckout(ctx context.Context, n int) (string, sand
 // stopStreams returns the ends of the issue's latest attempt streams with
 // their standard errors, by file name.
 func (s *Kindling) stopStreams(n int) (map[string]string, error) {
-	dir := filepath.Join(s.ws.issueDir(n), "reports")
+	dir := filepath.Join(s.ws.IssueDir(n), "reports")
 	streams, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 	if err != nil {
 		return nil, err

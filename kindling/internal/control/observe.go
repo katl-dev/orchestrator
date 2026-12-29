@@ -117,12 +117,12 @@ func (s *Kindling) mergedSpendRisk(ctx context.Context, o observed) (bool, error
 	if len(paths) == 0 || merged == "" {
 		return false, nil
 	}
-	if !s.ws.hasCommit(ctx, merged) {
-		if err := s.ws.sync(ctx); err != nil {
+	if !s.ws.HasCommit(ctx, merged) {
+		if err := s.ws.Sync(ctx); err != nil {
 			return false, err
 		}
 	}
-	changed, err := s.ws.branchChanges(ctx, merged+"^", merged, paths)
+	changed, err := s.ws.BranchChanges(ctx, merged+"^", merged, paths)
 	return len(changed) > 0, err
 }
 
@@ -318,7 +318,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 		// Fetched first: against a stale default branch, a change that undoes
 		// newer work would not show. An error here stops the merge.
-		if err := s.ws.sync(ctx); err != nil {
+		if err := s.ws.Sync(ctx); err != nil {
 			return o, err
 		}
 		base := s.defaultRef()
@@ -331,17 +331,17 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				if err != nil {
 					return o, err
 				}
-				if commit == "" || !s.ws.hasCommit(ctx, commit) {
+				if commit == "" || !s.ws.HasCommit(ctx, commit) {
 					continue
 				}
-				onDefault, err := s.ws.contains(ctx, s.ws.mirror(), base, commit)
+				onDefault, err := s.ws.Contains(ctx, s.ws.Mirror(), base, commit)
 				if err != nil {
 					return o, err
 				}
 				if !onDefault {
 					continue
 				}
-				inHead, err := s.ws.contains(ctx, s.ws.mirror(), pr.Head.SHA, commit)
+				inHead, err := s.ws.Contains(ctx, s.ws.Mirror(), pr.Head.SHA, commit)
 				if err != nil {
 					return o, err
 				}
@@ -350,7 +350,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 		// Without paths, git diff would list every changed file.
 		if len(s.config().Self.Paths) > 0 {
-			if o.own, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
+			if o.own, err = s.ws.BranchChanges(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
 				return o, err
 			}
 		}
@@ -362,7 +362,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		if !o.designReview() {
 			o.risk.label = risk != "" && (o.issue.HasLabel(risk) || pr.HasLabel(risk))
 			if len(s.config().Risk.Paths) > 0 {
-				if o.risk.paths, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
+				if o.risk.paths, err = s.ws.BranchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
 					return o, err
 				}
 			}
@@ -578,7 +578,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 		}
 		changed := false
 		for _, merged := range merges {
-			touches, err := s.ws.touches(ctx, merged, self.Sources)
+			touches, err := s.ws.Touches(ctx, merged, self.Sources)
 			if err != nil {
 				return nil, err
 			}
@@ -586,7 +586,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 				continue
 			}
 			changed = true
-			contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
+			contains, err := s.ws.Contains(ctx, s.ws.Mirror(), built, merged)
 			if err != nil {
 				return nil, err
 			}
@@ -594,7 +594,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 				if strict {
 					switch {
 					case self.Update:
-						onDefault, err := s.ws.contains(ctx, s.ws.mirror(), s.defaultRef(), merged)
+						onDefault, err := s.ws.Contains(ctx, s.ws.Mirror(), s.defaultRef(), merged)
 						if err != nil {
 							return nil, err
 						}
@@ -730,7 +730,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	}
 	base := s.defaultRef()
 	if o.sizeGated(head) {
-		prLines, err := s.ws.changed(ctx, base, head)
+		prLines, err := s.ws.Changed(ctx, base, head)
 		if err != nil {
 			return err
 		}
@@ -740,7 +740,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	if o.scout != nil {
 		kept = o.ledger.keptChange(head, o.scout.Head)
 		if !kept {
-			ancestor, err := s.ws.ancestor(ctx, s.ws.mirror(), o.scout.Head, head)
+			ancestor, err := s.ws.Ancestor(ctx, s.ws.Mirror(), o.scout.Head, head)
 			if err != nil {
 				return err
 			}
@@ -751,7 +751,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	}
 	var err error
 	if !kept {
-		o.addedSince, err = s.ws.added(ctx, base, head, cfg.Code, cfg.Tests, cfg.Comments)
+		o.addedSince, err = s.ws.Added(ctx, base, head, cfg.Code, cfg.Tests, cfg.Comments)
 		if err != nil {
 			return err
 		}
@@ -854,7 +854,7 @@ func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login 
 func (s *Kindling) observeApproval(ctx context.Context, o *observed, base string) error {
 	head := o.pr.Head.SHA
 	var err error
-	if o.change, err = s.ws.changeID(ctx, base, head); err != nil {
+	if o.change, err = s.ws.ChangeID(ctx, base, head); err != nil {
 		return err
 	}
 	reviews, err := s.gh.Reviews(ctx, o.pr.Number)
@@ -891,7 +891,7 @@ func (s *Kindling) sameChange(ctx context.Context, base, commit, head, change st
 	if commit == head {
 		return true
 	}
-	other, err := s.ws.changeID(ctx, base, commit)
+	other, err := s.ws.ChangeID(ctx, base, commit)
 	if err != nil {
 		s.log.Warn("compare a review's commit with the head", "commit", commit, "err", err)
 		return false

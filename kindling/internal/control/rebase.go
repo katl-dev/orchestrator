@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
@@ -40,20 +41,20 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		conflicted, brief, files = sj.Conflicted, phase.Brief, phase.Files
 	} else {
 		restore := s.step(n, "rebasing")
-		phase.Clean, err = s.ws.rebase(ctx, work, base)
+		phase.Clean, err = s.ws.Rebase(ctx, work, base)
 		restore()
 		if err != nil {
 			return err
 		}
 		if !phase.Clean {
-			patch, err := s.ws.diff(ctx, work, base)
+			patch, err := s.ws.Diff(ctx, work, base)
 			if err != nil {
 				return err
 			}
-			if work, err = s.ws.checkout(ctx, n, base); err != nil {
+			if work, err = s.ws.Checkout(ctx, n, base); err != nil {
 				return err
 			}
-			if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
+			if conflicted, err = s.ws.Replay(ctx, work, from); err != nil {
 				return err
 			}
 			// The replay starts on the default branch, so the author's brief
@@ -61,7 +62,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			if phase.Escalated {
 				o.prerequisites = slices.Clone(o.prerequisites)
 				for i := range o.prerequisites {
-					if o.prerequisites[i].inHead, err = s.ws.contains(ctx, s.ws.mirror(), base, o.prerequisites[i].commit); err != nil {
+					if o.prerequisites[i].inHead, err = s.ws.Contains(ctx, s.ws.Mirror(), base, o.prerequisites[i].commit); err != nil {
 						return err
 					}
 				}
@@ -128,14 +129,14 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		recs = append(recs, *phase.Resolved)
 		rebased = phase.Resolved.Head
 	} else if !clean {
-		message, err := s.ws.commitMessage(ctx, work, from)
+		message, err := s.ws.CommitMessage(ctx, work, from)
 		if err != nil {
 			return err
 		}
 		var rec Attempt
 		err = s.withSlot(ctx, n, func() (err error) {
 			rec, _, err = s.mechanical(ctx, o, config.RoleResolver, from, env, work, brief, false, files, func() (bool, string, error) {
-				markers, err := conflictMarkers(work, conflicted)
+				markers, err := gitws.ConflictMarkers(work, conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
 				}
@@ -144,7 +145,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			return err
 		})
 		if err == nil && rec.Outcome == outcomeDone {
-			if rec.Head, err = s.ws.commit(ctx, work, message); err == nil && rec.Head == "" {
+			if rec.Head, err = s.ws.Commit(ctx, work, message); err == nil && rec.Head == "" {
 				rec.Outcome, rec.Detail = outcomeFailed, "resolved without changing any file"
 			}
 		}
@@ -170,7 +171,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		rebased = rec.Head
 		phase.Resolved = &rec
 	} else {
-		rebased, err = s.ws.head(ctx, work)
+		rebased, err = s.ws.Head(ctx, work)
 		if err != nil {
 			return record(err)
 		}
@@ -193,7 +194,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			if err != nil {
 				return record(err)
 			}
-			phase.FixerTree, err = s.ws.worktreeTree(ctx, work)
+			phase.FixerTree, err = s.ws.WorktreeTree(ctx, work)
 			if err != nil {
 				return record(err)
 			}
@@ -205,7 +206,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, rebased, env, work, phase.FixerBrief, false, nil, func() (bool, string, error) {
 				// Only changes between the model's start and end count as
 				// its work. Either check can also change the worktree.
-				after, err := s.ws.worktreeTree(ctx, work)
+				after, err := s.ws.WorktreeTree(ctx, work)
 				if err != nil {
 					return false, "", err
 				}
@@ -215,7 +216,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			return err
 		})
 		if err == nil && rec.Outcome != outcomeDone {
-			err = s.ws.discard(ctx, work)
+			err = s.ws.Discard(ctx, work)
 		}
 		recs = append(recs, rec)
 		if err != nil {
@@ -225,7 +226,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	}
 	// What the fix commands or the fixer changed belongs to the PR's last
 	// commit, whose message the merge takes.
-	head, err := s.ws.amend(ctx, work)
+	head, err := s.ws.Amend(ctx, work)
 	if err != nil {
 		return record(err)
 	}

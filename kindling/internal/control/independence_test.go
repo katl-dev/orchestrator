@@ -74,7 +74,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
 			f.fakeDelivery(deliveryHarness{})
 			from := f.approvedPR(write(t, "file.txt"))
-			subject := f.repo.run(f.repo.origin, "log", "-1", "--format=%s", from)
+			subject := f.repo.Run(f.repo.Origin, "log", "-1", "--format=%s", from)
 			f.edit(func(st *ghState) {
 				st.Issue.Title, st.PRTitle, st.TrackPR = "File is missing", subject, true
 			})
@@ -84,7 +84,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			} else {
 				f.record(doneRow(config.RoleImplementer, withProfile(tc.writer), withHead(from)))
 			}
-			f.repo.commit("main", map[string]string{"base.txt": "main\n"}, "move base")
+			f.repo.Commit("main", map[string]string{"base.txt": "main\n"}, "move base")
 
 			ctx := context.Background()
 			o, err := f.s.observe(ctx, 7)
@@ -94,11 +94,11 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
 				t.Fatal(err)
 			}
-			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
 			if head == from {
 				t.Fatal("rebase did not move the remote head")
 			}
-			if got := f.repo.run(f.repo.origin, "log", "-1", "--format=%s", head); got != subject {
+			if got := f.repo.Run(f.repo.Origin, "log", "-1", "--format=%s", head); got != subject {
 				t.Errorf("rebased subject = %q, want %q", got, subject)
 			}
 			if got := f.state().PRTitle; got != subject {
@@ -258,7 +258,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, err := f.s.ws.checkout(ctx, 7, old)
+	work, err := f.s.ws.Checkout(ctx, 7, old)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,9 +267,9 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	var exposed string
 	normal := f.s.gh
 	f.s.gh, err = github.New(f.s.config().Repo, testApp(t), fakeGitHub{
-		file: f.file, origin: f.repo.origin,
+		file: f.file, origin: f.repo.Origin,
 		beforeRequest: func() error {
-			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
 			if head == old {
 				return nil
 			}
@@ -284,7 +284,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	if !errors.Is(err, interrupted) || exposed == "" {
 		t.Fatalf("delivery returned %v with exposed head %q, want interruption after push", err, exposed)
 	}
-	if got := f.repo.run(f.repo.origin, "show", exposed+":revision.txt"); got != "revised" {
+	if got := f.repo.Run(f.repo.Origin, "show", exposed+":revision.txt"); got != "revised" {
 		t.Errorf("pushed revision.txt = %q, want revised", got)
 	}
 	l := f.document().Ledger
@@ -325,7 +325,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "printf 'generated\n' > b.txt"}}
 			f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 			f.approvedPR(write(t, "a.txt"))
-			f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
+			f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
 			ctx := context.Background()
 			o, err := f.s.observe(ctx, 7)
@@ -335,8 +335,8 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
 				t.Fatal(err)
 			}
-			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
-			if got := f.repo.run(f.repo.origin, "show", head+":b.txt"); got != "generated" {
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+			if got := f.repo.Run(f.repo.Origin, "show", head+":b.txt"); got != "generated" {
 				t.Errorf("pushed b.txt = %q, want generated", got)
 			}
 			l := f.document().Ledger
@@ -402,7 +402,7 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 	f.s.tracker = new(tracker.Server)
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Commands.Check = []string{"bash", "-ec", ":"}
-	f.repo.commit("main", map[string]string{"flake.lock": "{\"version\":7}\n"}, "fixture lock")
+	f.repo.Commit("main", map[string]string{"flake.lock": "{\"version\":7}\n"}, "fixture lock")
 
 	f.s.CA = filepath.Join(f.t.TempDir(), "fixture-ca")
 	if err := os.WriteFile(f.s.CA, []byte("fixture trust roots\n"), 0o644); err != nil {

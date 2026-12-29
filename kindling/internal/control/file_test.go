@@ -1321,7 +1321,7 @@ func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 	f.reopenStore()
 	ctx := context.Background()
 	if offPage {
-		gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.origin}}, nil)
+		gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.Origin}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1546,7 +1546,7 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 		t.Fatalf("expected refusal after placement with closing pending: %v", f.state().Writes)
 	}
 
-	gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.origin}}, nil)
+	gh, err := github.New("o/r", testApp(t), offPageGitHub{fakeGitHub{file: f.file, origin: f.repo.Origin}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

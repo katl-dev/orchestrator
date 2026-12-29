@@ -49,7 +49,7 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 		d.brief, d.dependants, err = s.investigateBrief(ctx, o, act.fix, profile)
 	} else {
 		if o.plan != nil && o.plan.Base != "" {
-			head, err := s.ws.head(ctx, work)
+			head, err := s.ws.Head(ctx, work)
 			if err != nil {
 				s.log.Warn("read checkout head for plan history", "issue", o.issue.Number, "base", o.plan.Base, "err", err)
 			} else {
@@ -93,7 +93,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	} else {
 		var patch string
 		var err error
-		applied, patch, err = s.ws.restore(ctx, d.work, n)
+		applied, patch, err = s.ws.Restore(ctx, d.work, n)
 		if err != nil {
 			s.log.Warn("restore kept work", "issue", n, "err", err)
 		}
@@ -106,7 +106,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			}
 			d.files["kept.patch"] = patch
 			first += "\n\nThe previous attempt's work did not apply to this starting point; it is in /launch/kept.patch."
-			startingTree, err = s.ws.worktreeTree(ctx, d.work)
+			startingTree, err = s.ws.WorktreeTree(ctx, d.work)
 			if err != nil {
 				s.log.Warn("record starting tree for kept work", "issue", n, "err", err)
 			}
@@ -114,7 +114,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	}
 
 	// A resumed worktree can already hold edits when cancellation arrives.
-	startingCommit, err := s.ws.head(context.WithoutCancel(ctx), d.work)
+	startingCommit, err := s.ws.Head(context.WithoutCancel(ctx), d.work)
 	if err != nil {
 		s.log.Warn("record starting commit for kept work", "issue", n, "err", err)
 		startingCommit = "HEAD"
@@ -134,14 +134,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		defer cancel()
 		var err error
 		if startingTree == "" {
-			err = s.ws.keep(keepCtx, d.work, n, startingCommit)
+			err = s.ws.Keep(keepCtx, d.work, n, startingCommit)
 		} else {
 			var tree string
-			tree, err = s.ws.worktreeTree(keepCtx, d.work)
+			tree, err = s.ws.WorktreeTree(keepCtx, d.work)
 			// When the prior work was available only as a patch, an unchanged
 			// checkout has nothing to replace that snapshot with.
 			if err == nil && tree != startingTree {
-				err = s.ws.keepTree(keepCtx, d.work, n, tree, startingCommit)
+				err = s.ws.KeepTree(keepCtx, d.work, n, tree, startingCommit)
 			}
 		}
 		if err != nil {
@@ -265,7 +265,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 						slices.Equal(a.Blocks, b.Blocks) && slices.Equal(a.After, b.After)
 				}) {
 					// Review is keyed to the commit. A revised filing must be visible in the report diff.
-					changed, err := s.ws.changedFrom(ctx, d.work, "HEAD", ":(literal)"+reportPath)
+					changed, err := s.ws.ChangedFrom(ctx, d.work, "HEAD", ":(literal)"+reportPath)
 					if err != nil {
 						return false, "", err
 					}
@@ -387,18 +387,18 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if err != nil {
 		return record(err)
 	}
-	unpublished, err = s.ws.commit(ctx, d.work, msg)
+	unpublished, err = s.ws.Commit(ctx, d.work, msg)
 	drafts := res.result.Drafts
 	if err == nil && unpublished == "" && o.design() && o.pr != nil &&
 		renderDrafts(rec.Role, attemptDrafts{Drafts: drafts}) != renderDrafts(rec.Role, attemptDrafts{Drafts: o.authorDrafts()}) {
-		unpublished, err = s.ws.commitEmpty(ctx, d.work, msg)
+		unpublished, err = s.ws.CommitEmpty(ctx, d.work, msg)
 	}
 	if err != nil {
 		return record(err)
 	}
 	if unpublished != "" {
 		// Settlement drops kept work only when the ref names the pushed commit.
-		if err := s.ws.setKept(context.WithoutCancel(ctx), n, unpublished); err != nil {
+		if err := s.ws.SetKept(context.WithoutCancel(ctx), n, unpublished); err != nil {
 			s.log.Warn("keep work", "issue", n, "err", err)
 		}
 	}
@@ -411,7 +411,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 		head, rec.Unchanged = d.expected, true
 	}
-	message, err := s.ws.commitMessage(ctx, d.work, head)
+	message, err := s.ws.CommitMessage(ctx, d.work, head)
 	if err != nil {
 		return record(err)
 	}
@@ -437,7 +437,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		return err
 	}
 	pushed = true
-	if err := s.ws.drop(ctx, n); err != nil {
+	if err := s.ws.Drop(ctx, n); err != nil {
 		s.log.Warn("drop kept work", "issue", n, "err", err)
 	}
 	if kept {
@@ -451,7 +451,7 @@ func spikeReportPattern(n int) string {
 }
 
 func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, report string, err error) {
-	paths, err := s.ws.changedFrom(ctx, work, s.defaultRef(), spikeReportPattern(n))
+	paths, err := s.ws.ChangedFrom(ctx, work, s.defaultRef(), spikeReportPattern(n))
 	if err != nil {
 		return "", "", err
 	}
@@ -503,7 +503,7 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 // observation instead of repeating.
 func (s *Kindling) pushPending(ctx context.Context, n int, dir, expected, head string) error {
 	restore := s.step(n, "pushing")
-	err := s.ws.push(ctx, dir, branchName(n), expected, head)
+	err := s.ws.Push(ctx, dir, branchName(n), expected, head)
 	restore()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -533,7 +533,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 		if head, pending := doc.pendingHead(); pending {
 			// A rebase or an amendment can land while the ref holds a stopped
 			// author's unfinished work, which only its own commit may clear.
-			if err := s.ws.dropCommit(ctx, n, head); err != nil {
+			if err := s.ws.DropCommit(ctx, n, head); err != nil {
 				return fmt.Errorf("drop delivered work: %w", err)
 			}
 		}
@@ -612,7 +612,7 @@ const lastCheckName = "last-check.md"
 // writeLastReport replaces the previous report so triage sees the latest
 // check failure, if any.
 func (s *Kindling) writeLastReport(n int, report string) {
-	if err := os.WriteFile(filepath.Join(s.ws.issueDir(n), lastCheckName), []byte(report), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.ws.IssueDir(n), lastCheckName), []byte(report), 0o644); err != nil {
 		s.log.Warn("write last check report", "issue", n, "err", err)
 	}
 }
@@ -663,7 +663,7 @@ func lastLines(s string, n int) string {
 // role's configuration, with a report naming the paths. It runs where the
 // commit is made, before the checks, so the agent cannot skip it.
 func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string, error) {
-	paths, err := s.ws.outside(ctx, work, s.config().Roles[role].Paths)
+	paths, err := s.ws.Outside(ctx, work, s.config().Roles[role].Paths)
 	if err != nil || len(paths) == 0 {
 		return "", err
 	}
@@ -721,7 +721,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	if err == nil && rec.Outcome == outcomeDone {
 		// The fix belongs to the head's commit, whose message the merge takes.
 		var fixed string
-		if fixed, err = s.ws.amend(ctx, work); err == nil && fixed == head {
+		if fixed, err = s.ws.Amend(ctx, work); err == nil && fixed == head {
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed

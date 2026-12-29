@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 // Reject separate writes for a completed attempt and its result. The first
@@ -53,12 +54,12 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 					cfg.Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 				case actRecheck:
 					cfg.Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
-					current := f.repo.commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
+					current := f.repo.Commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
 					f.edit(func(st *ghState) { st.PR.Head.SHA = current })
 					f.record(f.ledger()[0], fixed(outcomeDone, head, current))
 				}
 			}
-			f.repo.fetch()
+			f.repo.Fetch()
 			requireNext(t, f, tc.step)
 			before := len(f.ledger())
 
@@ -67,7 +68,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 			original := f.s.gh
 			stopped := false
 			transport := publicationGitHub{
-				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.origin},
+				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
 				recordWrite: func(r *http.Request) error {
 					if r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues/7/comments" {
 						stopped = true
@@ -166,14 +167,14 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	waitSwitchMarker(t, f.s.ws.issueWorktree(7), "ready")
+	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 	cancel()
 	f.s.jobs.Wait()
 	doc := f.document()
 	if len(doc.Ledger.Attempts) != 0 || len(doc.Running) != 0 || len(h.specs) != 0 {
 		t.Fatalf("cancelled prepare left attempts: ledger %+v, running %+v, launches %d", doc.Ledger.Attempts, doc.Running, len(h.specs))
 	}
-	if _, err := os.Stat(filepath.Join(f.s.ws.issueDir(7), lastCheckName)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(f.s.ws.IssueDir(7), lastCheckName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancelled prepare left a check report: %v", err)
 	}
 }
@@ -206,9 +207,9 @@ func TestRecheckDistinguishesCancelledDiffFromMissingHead(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), nil)
 	s := f.s
 	reviewed := f.approvedPR(write(t, "a.go"))
-	current := f.repo.commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
+	current := f.repo.Commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = current })
-	f.repo.fetch()
+	f.repo.Fetch()
 	o, err := s.observe(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +237,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 	t.Setenv("KINDLING_TEST_REVIEWED_DIFF", s.defaultRef()+"..."+reviewed)
 	t.Setenv("KINDLING_TEST_DIFF_MARKER", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	cancelGitAt(t, marker, nil, func(ctx context.Context) error {
+	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
 		err := s.recheckJob(ctx, o, "two/c/low")
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("cancelled recheck returned %v", err)

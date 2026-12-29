@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -45,7 +46,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	haveChanges := false
 	var added map[string]map[int]bool
 	if o.review != nil {
-		changes, err := s.ws.changesSince(ctx, work, o.review.Head)
+		changes, err := s.ws.ChangesSince(ctx, work, o.review.Head)
 		if err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -54,7 +55,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		} else {
 			files["changes.patch"] = changes
 			haveChanges = true
-			added = addedLines(changes)
+			added = gitws.AddedLines(changes)
 		}
 	}
 	brief, err := s.reviewBrief(ctx, o, haveChanges)
@@ -213,7 +214,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		return err
 	}
 	rec := Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: env.ID, Started: started, PlanStarted: o.planScope()}
-	before, err := s.ws.git(ctx, work, nil, "diff", s.defaultRef()+"..."+reviewed)
+	before, err := s.ws.Git(ctx, work, nil, "diff", s.defaultRef()+"..."+reviewed)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -222,7 +223,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		rec.Outcome, rec.Detail = outcomeFailed, "reviewed head unavailable: "+err.Error()
 		return s.appendAttempt(ctx, n, rec)
 	}
-	changes, err := s.ws.interdiff(ctx, work, s.defaultRef(), reviewed, head)
+	changes, err := s.ws.Interdiff(ctx, work, s.defaultRef(), reviewed, head)
 	if err != nil {
 		return err
 	}
@@ -283,7 +284,7 @@ func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (wo
 		return
 	}
 	if n != windowJob {
-		if diff, err = s.ws.diff(ctx, work, s.defaultRef()); err != nil {
+		if diff, err = s.ws.Diff(ctx, work, s.defaultRef()); err != nil {
 			return
 		}
 	}
@@ -340,19 +341,19 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 	if o.scout != nil {
 		// The scouted head must still be an ancestor: after a rebase the
 		// changes since it would mix in the default branch's work.
-		descends, err := s.ws.ancestor(ctx, work, o.scout.Head, "HEAD")
+		descends, err := s.ws.Ancestor(ctx, work, o.scout.Head, "HEAD")
 		if err != nil {
 			return err
 		}
 		if descends {
-			changes, err := s.ws.changesSince(ctx, work, o.scout.Head)
+			changes, err := s.ws.ChangesSince(ctx, work, o.scout.Head)
 			if err != nil {
 				return err
 			}
 			files["changes.patch"] = changes
 		}
 	}
-	marks, err := s.ws.marked(ctx, head, s.config().Architecture.Marker)
+	marks, err := s.ws.Marked(ctx, head, s.config().Architecture.Marker)
 	if err != nil {
 		return err
 	}
@@ -361,11 +362,11 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 	if err != nil {
 		return err
 	}
-	added, err := s.ws.changeAdded(ctx, work, s.defaultRef())
+	added, err := s.ws.ChangeAdded(ctx, work, s.defaultRef())
 	if err != nil {
 		return err
 	}
-	docs, err := s.ws.matching(ctx, work, s.config().Architecture.Docs)
+	docs, err := s.ws.Matching(ctx, work, s.config().Architecture.Docs)
 	if err != nil {
 		return err
 	}
@@ -413,7 +414,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return err
 	}
 	rec.EnvID = env.ID
-	marks, err := s.ws.marked(ctx, head, s.config().Architecture.Marker)
+	marks, err := s.ws.Marked(ctx, head, s.config().Architecture.Marker)
 	if err != nil {
 		return err
 	}
@@ -429,7 +430,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return err
 	}
 	files := map[string]string{"diff.patch": diff}
-	added, err := s.ws.changeAdded(ctx, work, s.defaultRef())
+	added, err := s.ws.ChangeAdded(ctx, work, s.defaultRef())
 	if err != nil {
 		return err
 	}
@@ -444,12 +445,12 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 			check.judgedOnHead = o.judgedOnHead
 		} else {
 			check.earlier = slices.Clone(earlier.Instances)
-			changes, err := s.ws.changesSince(ctx, work, earlier.Head)
+			changes, err := s.ws.ChangesSince(ctx, work, earlier.Head)
 			if err != nil {
 				return err
 			}
 			files["changes.patch"] = changes
-			check.since = addedLines(changes)
+			check.since = gitws.AddedLines(changes)
 
 			paths := map[string]bool{}
 			for _, in := range check.earlier {
@@ -459,7 +460,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 					}
 				}
 			}
-			shifts, err := s.ws.lineChanges(ctx, earlier.Head, head, slices.Sorted(maps.Keys(paths)))
+			shifts, err := s.ws.LineChanges(ctx, earlier.Head, head, slices.Sorted(maps.Keys(paths)))
 			if err != nil {
 				return err
 			}
@@ -563,7 +564,7 @@ func readArchitectureResult(rec *Attempt, run agentRun, result any) bool {
 
 // headLines memoizes reads during validation and retains the first git error.
 type headLines struct {
-	ws       *workspace
+	ws       *gitws.Workspace
 	ctx      context.Context
 	rev      string
 	counts   map[string]int
@@ -575,7 +576,7 @@ func (h *headLines) read(path string) {
 	if _, ok := h.counts[path]; ok || h.err != nil {
 		return
 	}
-	lines, _, err := h.ws.blobLines(h.ctx, h.rev, path)
+	lines, _, err := h.ws.BlobLines(h.ctx, h.rev, path)
 	h.err = err
 	h.counts[path] = len(lines)
 	if h.contents != nil {
