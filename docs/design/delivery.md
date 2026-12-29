@@ -16,7 +16,7 @@ A **delivery job** is the pod spec of this design: the plan step, the worker tem
 6. **Commit and push** (runner), with the message from the worker's result.
 7. **Evidence and report** (runner): test summary and usage to the control plane, which runs full gates and review.
 
-**Plan before implementing.** Proposed. The implementer is the cheapest profile that can write the change, and it does well only when the issue has already done the thinking. The first planning judgment is made before the implementer writes code. A Planner on a stronger profile runs before the first implementer attempt of every issue that is not marked as needing no plan ([Which issues are planned](#which-issues-are-planned)), and posts a plan on the issue that states the files or packages that change and the approach, decided; [decisions and owners](#before-writing-code); Done-when as observable behaviour; the plausible wrong implementation a test must reject; and what is out of scope. An issue so marked, such as each task the Designer drafted ([issues.md](issues.md#design-issues)), already meets that standard or needs none, and goes to the implementer directly. The plan is not reviewed, for the reason a design is not. Its scope, design decisions and Done-when bind the implementer and reviewer. When repository evidence disproves a planned implementation detail, the implementer can correct it within those constraints, test the required behaviour and record the evidence in the change summary for the reviewer to verify. A correction that requires an open design decision goes to triage.
+**Plan before implementing.** Proposed. The implementer is the cheapest profile that can write the change, and it does well only when the issue has already done the thinking. The first planning judgment is made before the implementer writes code. A Planner on a stronger profile runs before the first implementer attempt of every issue that is not marked as needing no plan ([Which issues are planned](#which-issues-are-planned)), and posts a plan on the issue that states the files or packages that change and the approach, decided; [decisions and owners](#before-writing-code); Done-when as observable behaviour; the plausible wrong implementation a test must reject; and what is out of scope. An issue so marked, such as each task the Designer drafted ([issues.md](issues.md#design-issues)), already meets that standard or needs none, and goes to the implementer directly. The plan is not reviewed, for the reason a design is not. Its scope, design decisions and Done-when bind the implementer and reviewer within the [requirements they serve](#what-the-plan-can-require). When repository evidence disproves a planned implementation detail, the implementer can correct it within those constraints, test the required behaviour and record the evidence in the change summary for the reviewer to verify. A correction that requires an open design decision goes to triage.
 
 Subject to [early scope diagnosis](issues.md#replacing-a-reviewed-delivery), reviews that reach the limit of rounds, `work.review_rounds` ([target-repository.md](target-repository.md#the-file)), or return a `design` verdict stop the item for triage. The first such stop on an implementer issue that has had no plan since its last release goes to the planner ([Which issues are planned](#which-issues-are-planned)). A spike is never planned and goes directly to triage. A decision to change or redo the plan sends the issue back to the planner, even when a pull request stays open. The planner works from the default branch. A change uses the old plan as revision material and includes the latest review of the recorded pull request. A redo uses the rewritten issue and triage guidance to plan afresh. Once the replacement plan is posted, the first author attempt starts a fresh session with that plan. It checks out the kept pull request or starts from the default branch after closure. The implementer's profiles stay an escalation list, and a list of one never escalates. A [split](issues.md#splitting-an-issue) closes the source and sends each new task to planning when its own waits clear.
 
@@ -864,6 +864,14 @@ The first rejecting review in a plan cycle counts toward `work.review_rounds`. E
 
 A kept pull request starts a fresh review cycle after the author delivers the replacement plan. Review and merge readiness identify the plan as well as the head or author, so even an unchanged head needs a full review under the new plan. A rebase can carry forward an approval in force for that plan.
 
+### What the plan can require
+
+The plan chooses how to deliver the work and can narrow it by explicit deferral. To check a test or guarantee it adds, remove the plan sentence and ask what would still go wrong. Name the outcome required by the admitted issue, an applicable design or the target's guidance, and show why the case defeats it. Apply recorded requirement decisions first. A test can be the first place anyone names the input that breaks a required outcome. The outcome is what binds. A new timing boundary, extra recovery promise or preferred implementation whose omission leaves the outcome intact has only the plan behind it.
+
+Check actual defects independently. A broken caller, loss of data in normal use or acceptance of unsafe external input can stand on the code and its effects alone. A repair made to satisfy an extra promise can itself introduce such a defect. Separate the two claims. Neither a test written for the promise nor a previous review repeating it supplies independent authority.
+
+For each proposed failure case the Planner names the required outcome it tests. There is no separate plan check. It would charge every planned delivery before there is a diff to show which promises matter. The existing finder and checker both see the plan and the actual failure. They report its [basis](roles.md#the-reviews-checker) independently so code can enforce the distinction even for a misclassified trigger. A mistaken reading shared by both can still block.
+
 ### What the finder reports
 
 The finder answers four questions about the change:
@@ -880,6 +888,7 @@ Each finding is a set of typed fields ([What a result may cause](#what-a-result-
 | Question | Choice: `done_when`, `defect`, `contract`, `rule`, `structure` | Which of the four questions it answers; `structure` is a duplication the architectural review missed ([How it fits the other reviews](#how-it-fits-the-other-reviews)) |
 | At | Location | Where it is, in the head |
 | Origin | Choice: `change`, `main` | Whether the change wrote that code or main already behaves this way |
+| Basis | Choice: `issue`, `design`, `guidance`, `behaviour`, `plan_only` | What establishes the failure without the plan, or that only the plan requires the outcome |
 | Trigger | Choice: `ordinary`, `untrusted`, `operator`, `coinciding`, `none` | What sets it off, as defined below |
 | Consequence | Choice: `wrong_result`, `crash_or_hang`, `data_loss`, `unsafe_repeat`, `spurious_refusal`, `weak_test`, `diagnostics`, `cosmetic`, `other` | The kind of harm |
 | Effect | Prose | The consequence concretely: what a user, an operator or a caller sees |
@@ -893,7 +902,7 @@ Each finding is a set of typed fields ([What a result may cause](#what-a-result-
 
 **The triggers** are defined so that the same case gets the same value whichever product the code belongs to:
 
-- `ordinary`: the use the changed code exists for. It includes each failure or interruption that the issue, the plan, a design or the target's guidance names as one the product must handle. For katl's update and repartitioning code, power lost part way is ordinary: surviving it is the requirement, not a coincidence.
+- `ordinary`: the use the changed code exists for. It includes failures and interruptions the admitted issue, an applicable design or the target's guidance requires the product to handle, even when only the plan spells out the example. For katl's update and repartitioning code, power lost part way is ordinary because surviving it is required.
 - `untrusted`: input from outside the trust boundary, such as a pull request's text, a model's result, a network peer, or what the product reads from a disk it did not write.
 - `operator`: input the operator of a deployment writes and corrects on seeing it fail, such as the configuration seter or a target's tooling reads at start. Input that a product exists to accept from its users, such as katl's machine configuration, is `ordinary` or `untrusted`, not `operator`.
 - `coinciding`: two or more independent events, each handled on its own, whose coincidence fails, and which no requirement names. A race with the maintainer is one, and so is a failure that needs two independent faults.
@@ -911,9 +920,9 @@ A problem main already has that causes no failure in the changed behaviour, and 
 
 A **checker** verifies the finder's facts in a separate bounded attempt on a cheap profile, from another family than the head's author ([roles.md](roles.md#the-reviews-checker)). Its brief is the issue, the plan in force, the diff, the numbered findings, the author's follow-ups in force and, in a later round, the earlier review's verified findings. It reads the head read-only, has no web tools and runs nothing.
 
-For each finding it returns one entry: whether the finding holds, with a Line of reason; the verified Origin, Trigger and Consequence; the Elsewhere sites it confirmed, a subset of the finder's; optionally the number of a lower-numbered finding in the current review, or the key of an author's follow-up in force, that the finding duplicates; and optionally a group key shared by follow-ups that one change would fix. It does not set a disposition, and its result has no field for a new finding, so it cannot add one. Code refuses a result that lacks an entry for some finding, names a finding that does not exist, confirms a site the finder did not list, or names a later or missing finding as the duplicate, and the agent layer's one repair turn follows. A second refusal fails the attempt, and the next pass runs the checker again on the same findings.
+For each finding it returns one entry: whether the finding holds, with a Line of reason; the verified Origin, Basis, Trigger and Consequence; the Elsewhere sites it confirmed, a subset of the finder's; optionally the number of a lower-numbered finding in the current review, or the key of an author's follow-up in force, that the finding duplicates; and optionally a group key shared by follow-ups that one change would fix. It does not set a disposition, and its result has no field for a new finding, so it cannot add one. Code refuses a result that lacks an entry for some finding, names a finding that does not exist, confirms a site the finder did not list, or names a later or missing finding as the duplicate, and the agent layer's one repair turn follows. A second refusal fails the attempt, and the next pass runs the checker again on the same findings.
 
-A finding that does not hold is dropped and listed, with the checker's reason, in the review's body. For every other finding, code uses the checker's values wherever they differ from the finder's.
+A finding that does not hold is dropped and listed, with the checker's reason, in the review's body. A real sequence whose undesired outcome only the plan forbids can hold with Basis `plan_only`. For every finding that holds, code uses the checker's values, including Basis, wherever they differ from the finder's.
 
 For a grouped task the checker also supplies the [group's workflow](roles.md#the-operator-workflow). This describes the combined fix and has no part in deciding the findings' dispositions.
 
@@ -926,14 +935,14 @@ Code decides each verified finding's disposition by these rules, in order; the f
 0. A `structure` finding is handed to the architectural review, which runs the scout once more ([How it fits the other reviews](#how-it-fits-the-other-reviews)). It never blocks.
 1. Consequence `cosmetic` is a nit, with or without an Edit.
 2. A failure whose Elsewhere sites the checker confirmed is an **architecture follow-up**, not a defect of this change. It is filed for the architectural review, one issue per wider failure, naming every site ([Failures found elsewhere](#failures-found-elsewhere)).
-3. Trigger `operator` or `coinciding` is a follow-up, whatever question the finding answers.
+3. Basis `plan_only` or trigger `operator` or `coinciding` is a follow-up, whatever question the finding answers.
 4. Consequence `weak_test` or `diagnostics` is a follow-up.
 5. Origin `main` is a follow-up, unless its question is `done_when`.
 6. Question `done_when` or `rule` blocks.
 7. Consequence `wrong_result`, `crash_or_hang`, `data_loss`, `unsafe_repeat` or `spurious_refusal`, with origin `change` and trigger `ordinary` or `untrusted`, blocks.
 8. Everything else is a follow-up.
 
-The trigger is checked before the question, so a remote case reported as a Done-when gap is still a follow-up, and code with no caller, trigger `none`, can reach only rule 8. The rule is a pure function of the verified fields, so it gives one answer whichever family found the case.
+Basis and trigger are checked before rules 6 and 7, so a remote case reported as a Done-when gap is still a follow-up, and code with no caller, trigger `none`, can reach only rule 8. The rule is a pure function of the verified fields, so it gives one answer whichever family found the case.
 
 **The verdict** follows from the dispositions: `approve` when nothing blocks, `changes` when something does, and `design` when something blocks and the finder returned an Open decision. An Open decision beside an approval is filed as a `design` follow-up. `design`, or a configured number of reviews that block, leads to triage, which can require a replacement plan.
 
@@ -948,7 +957,19 @@ The trigger is checked before the question, so a remote case reported as a Done-
 | #546's race between a probe and a sync | Trigger `coinciding` | Follow-up, rule 3 |
 | #513's and #485's case-insensitive TOML keys | Elsewhere confirmed in every table's decoder | Architecture follow-up, rule 2; it became [#566](https://github.com/katl-dev/orchestrator/issues/566) |
 
+**Replay on planned changes.** Hold the reviewed heads fixed. In [#1397's plan](https://github.com/katl-dev/orchestrator/issues/1397), test 2 combines two promises. Risk must win when choosing the job. Guaranteeing that a later label beats a runner taking an already queued job adds a second decision at grant. The original first-dispatch and retry criteria did not require it. The revised issue makes that boundary explicit.
+
+| Review of [#1682](https://github.com/katl-dev/orchestrator/pull/1682) | Rule 3, `plan_only` and `coinciding` | Independent blocks and verdict |
+| --- | --- | --- |
+| First | Taking old demand while the next pass replaces it, even after recording ToPlan | **Changes.** Ignoring risk already read for a fresh dispatch fails the issue. Test 6 exposes obsolete commands alongside the corrected route in a fresh brief, defeating the current workflow. Optional proposals can prevent a lease. |
+| Second | Taking old demand during the refresh | **Changes.** Test 3's debugger after two failed Planners exposes a dispatch loop. Ignoring the user-facing mark at dispatch breaks validation. Proposals can still prevent a lease. |
+| Third | Taking old demand after the webhook but before reconciliation | **Changes.** The partial refresh can dispatch on a known closed or held issue. That regression on changed lines blocks even though the fix was prompted by the race. The other follow-ups and nit stay nonblocking. |
+
+Letting any plan example establish ordinary use keeps the race blocking three times. Discounting every finding that cites a plan loses tests 3 and 6. Likewise on [#821](https://github.com/katl-dev/orchestrator/pull/821), the plan's instruction to edit only the last sentence helped locate a change to the first. Losing the design's reset on maintainer release independently supports the rule finding and its open decision. A wording change alone would not. This replay predicts neither the fixes on a different path nor a saving of three reviews.
+
 ### Later rounds
+
+Verify Basis afresh on every carry. A carried block verified as `plan_only` becomes a follow-up at once, even after two blocks or on added lines. The later-round cap can only reduce a disposition. Waiting for repetition would spend a fix round on the extra promise. The carry alone raises no Open decision, requests no fix and causes no triage. Preserve past verdicts and counts. Independent blocks still count and the usual limit still applies, including on the three recorded heads above.
 
 A later round's finder gets the earlier review's verified findings, numbered, with their dispositions, and the diff since the head it judged. Each finding either carries an earlier finding by number or is new, and the checker verifies both kinds; an earlier finding the checker says no longer holds is resolved. Code applies the same rule to every finding, so a remote case on lines the fix added becomes a follow-up as it would in a first round, without any finding being overruled.
 
@@ -964,9 +985,9 @@ The posted review says which findings will be filed together or separately on me
 
 ### Measures
 
-Code computes each finding's disposition twice: from the finder's facts and from the verified ones. For each finder profile the store records its findings, the checker's corrections of each of Origin, Trigger and Consequence, the findings that did not hold, and the blocks the checker overturned: findings that would have blocked on the finder's facts and do not on the verified ones. For each checker profile it records the same corrections as made. These are computed from the store by the pure functions of [budget.md](budget.md#measures).
+Code computes each finding's disposition twice: from the finder's facts and from the verified ones. For each finder profile the store records its findings, the checker's corrections of each of Origin, Basis, Trigger and Consequence, the findings that did not hold, and the blocks the checker overturned: findings that would have blocked on the finder's facts and do not on the verified ones. For each checker profile it records the same corrections as made. These are computed from the store by the pure functions of [budget.md](budget.md#measures).
 
-**Rare failures and absolute requirements.** For a rare failure an operator step is a valid answer, and a requirement that forces heavy machinery is questioned before it is designed to. The role instructions of the designer, planner, reviewer and triager say so. The disposition rule bounds what blocks: a failure that needs coinciding events or a race with the maintainer is a follow-up, and the finder's and checker's templates carry the definitions of the triggers.
+**Rare failures and absolute requirements.** For a rare failure an operator step is a valid answer, and a requirement that forces heavy machinery is questioned before it is designed to. The role instructions of the designer, planner, reviewer and triager say so. The disposition rule bounds what blocks: a coincidence or race with the maintainer that no independent requirement covers is a follow-up, and the finder's and checker's templates carry the definitions of the triggers.
 
 ## Nits
 

@@ -73,7 +73,7 @@ behaviour.
 
 Use these trigger definitions for every finding.
 
-- `ordinary`: the use the changed code exists for. It includes each failure or interruption that the issue, the plan, a design or the target's guidance names as one the product must handle. For katl's update and repartitioning code, power lost part way is ordinary: surviving it is the requirement, not a coincidence.
+- `ordinary`: the use the changed code exists for. It includes failures and interruptions the admitted issue, an applicable design or the target's guidance requires the product to handle, even when only the plan spells out the example. For katl's update and repartitioning code, power lost part way is ordinary because surviving it is required.
 - `untrusted`: input from outside the trust boundary, such as a pull request's text, a model's result, a network peer, or what the product reads from a disk it did not write.
 - `operator`: input the operator of a deployment writes and corrects on seeing it fail, such as the configuration seter or a target's tooling reads at start. Input that a product exists to accept from its users, such as katl's machine configuration, is `ordinary` or `untrusted`, not `operator`.
 - `coinciding`: two or more independent events, each handled on its own, whose coincidence fails, and which no requirement names. A race with the maintainer is one, and so is a failure that needs two independent faults.
