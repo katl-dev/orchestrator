@@ -94,7 +94,7 @@ type rebasing struct {
 
 func (j *rebaseJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
 	from := o.pr.Head.SHA
-	work, err := c.checkout(ctx, from)
+	work, err := c.checkout(ctx, from, false)
 	if err != nil {
 		return nil, err
 	}

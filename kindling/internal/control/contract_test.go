@@ -26,7 +26,9 @@ type fakeContext struct {
 
 func (c *fakeContext) open(context.Context, string) (workTree, error) { return c.worktree(), nil }
 
-func (c *fakeContext) checkout(context.Context, string) (workTree, error) { return c.worktree(), nil }
+func (c *fakeContext) checkout(context.Context, string, bool) (workTree, error) {
+	return c.worktree(), nil
+}
 
 func (c *fakeContext) worktree() workTree {
 	if c.tree == nil {

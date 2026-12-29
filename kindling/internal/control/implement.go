@@ -55,7 +55,7 @@ func (j implementWork) run(ctx context.Context, c jobContext, o observed) (jobUp
 			base, expected = o.pr.Head.SHA, o.pr.Head.SHA
 		}
 	}
-	work, err := c.checkout(ctx, base)
+	work, err := c.checkout(ctx, base, false)
 	if err != nil {
 		return nil, err
 	}

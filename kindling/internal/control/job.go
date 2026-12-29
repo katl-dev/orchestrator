@@ -41,6 +41,20 @@ type job struct {
 	saved    map[string]any
 	resume   *suspendedJob
 	adopted  map[time.Time]bool
+	launched []time.Time // attempts with a recorded launch
+}
+
+// noteRecorded remembers that the store holds a launch of an attempt.
+func (j *job) noteRecorded(started time.Time) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.launched = append(j.launched, started)
+}
+
+func (j *job) recorded(started time.Time) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.ContainsFunc(j.launched, started.Equal)
 }
 
 // showStep reports a mechanical step until its caller restores the previous
@@ -158,6 +172,7 @@ func (j *job) adopt(sj *suspendedJob) {
 	for _, entry := range sj.Attempts {
 		key := entry.Attempt.Started
 		j.attempts = append(j.attempts, key)
+		j.launched = append(j.launched, key)
 		j.runs[key.UTC()] = entry.Run
 	}
 }

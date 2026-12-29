@@ -204,74 +204,99 @@ func requirementInput(issue github.Issue, pr *github.PR, comments []github.Comme
 	return input
 }
 
-func (s *Kindling) judgeRequirement(ctx context.Context, j *job, o observed) error {
-	n := o.issue.Number
+var errRequirementCompactions = errors.New("requirement judge exceeded the compaction limit")
+
+// requirementJob judges a stop that is a conflict between requirements. A
+// stop is granted one judgment, so a launched one is recorded however it ends.
+type requirementJob struct {
+	cfg    func() *config.Config
+	base   func() string
+	judges judges
+	git    interface {
+		Head(ctx context.Context, work string) (string, error)
+		Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
+	}
+	// live reads the issue as it is now, after what the pass observed.
+	live interface {
+		Observe(ctx context.Context, issue int, branch string) (github.Observation, error)
+	}
+	facts interface {
+		selects(issue github.Issue) bool
+		requirementComments(ctx context.Context, n int) ([]github.Comment, error)
+		requirementBrief(o observed, comments []github.Comment, stop *Attempt, j requirementJudgment) string
+	}
+}
+
+func (j *requirementJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
 	stop := o.ledger.last()
 	rec := Attempt{
 		Role: config.RoleRequirementJudge, Started: time.Now(),
 		Requirement: &requirementJudgment{Stop: stop.Started},
 	}
-	if err := s.askRequirement(ctx, j, o, stop, &rec); err != nil {
-		if ctx.Err() != nil || errors.Is(err, errSwitching) {
-			// A stop before the launch checkpoint leaves the grant available.
-			// If the store cannot confirm that, spend it to avoid a second grant.
-			doc, readErr := s.store.load(n)
-			if readErr == nil && !doc.hasRunning(rec.Started) {
-				return err
-			}
+	if launched, err := j.ask(ctx, c, o, stop, &rec); err != nil {
+		// A stop before the launch was recorded leaves the grant available.
+		if (ctx.Err() != nil || errors.Is(err, errSwitching)) && !launched {
+			return nil, err
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
-	return s.appendAttempt(ctx, j, n, rec)
+	return completed{rec}, nil
 }
 
-func (s *Kindling) askRequirement(ctx context.Context, j *job, o observed, stop *Attempt, rec *Attempt) error {
+// ask takes the judgment into rec and reports whether the judge was launched.
+func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop, rec *Attempt) (launched bool, err error) {
 	n := o.issue.Number
-	cfg := s.config()
-	var err error
-	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", s.judges.family)
+	cfg := j.cfg()
+	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.family)
 	if err != nil {
-		return err
+		return false, err
 	}
 	template := cfg.Templates[rec.Role]
 	if template == nil {
-		return fmt.Errorf("the Requirement judge template is unavailable")
+		return false, fmt.Errorf("the Requirement judge template is unavailable")
 	}
 	// Read a separate default-branch tree. Delivery's checked and kept
 	// work stays available to the author, and only the PR diff reaches /launch.
-	work, env, err := s.requirementCheckout(ctx, j)
+	work, err := c.checkout(ctx, j.base(), true)
 	if err != nil {
-		return err
+		return false, err
 	}
-	rec.EnvID = env.ID
+	report, err := work.shell(ctx, false)
+	if err == nil && report != "" {
+		err = fmt.Errorf("judge development shell: %s", report)
+	}
+	if err != nil {
+		return false, err
+	}
+	rec.EnvID = work.envID()
 	judgment := rec.Requirement
-	judgment.Base, err = s.ws.Head(ctx, work)
+	judgment.Base, err = j.git.Head(ctx, work.dir())
 	if err != nil {
-		return err
+		return false, err
 	}
-	comments, err := s.requirementComments(ctx, n)
+	comments, err := j.facts.requirementComments(ctx, n)
 	if err != nil {
-		return err
+		return false, err
 	}
 	judgment.Inputs = requirementInput(o.issue, o.pr, comments)
-	live, err := s.gh.Observe(ctx, n, branchName(n))
+	live, err := j.live.Observe(ctx, n, branchName(n))
 	if err != nil {
-		return err
+		return false, err
 	}
 	live.PR = o.ledger.withoutCompletedPR(live.Issue, live.PR)
 	if held(live.Issue, live.PR) {
-		return fmt.Errorf("a maintainer hold arrived before the Requirement judge ran")
+		return false, fmt.Errorf("a maintainer hold arrived before the Requirement judge ran")
 	}
-	if live.Issue.State != "open" || live.PR != nil && live.PR.Merged || !s.selects(live.Issue) ||
+	if live.Issue.State != "open" || live.PR != nil && live.PR.Merged || !j.facts.selects(live.Issue) ||
 		judgment.Inputs != requirementInput(live.Issue, live.PR, comments) {
-		return fmt.Errorf("the admitted issue or pull request changed before judgment")
+		return false, fmt.Errorf("the admitted issue or pull request changed before judgment")
 	}
-	brief := s.requirementBrief(o, comments, stop, *judgment)
+	brief := j.facts.requirementBrief(o, comments, stop, *judgment)
 	var files map[string]string
 	if judgment.Inputs.PR != 0 {
-		patch, err := s.ws.Git(ctx, work, nil, "diff", judgment.Base+"..."+judgment.Inputs.Head)
+		patch, err := j.git.Git(ctx, work.dir(), nil, "diff", judgment.Base+"..."+judgment.Inputs.Head)
 		if err != nil {
-			return err
+			return false, err
 		}
 		files = map[string]string{"diff.patch": patch}
 	}
@@ -287,7 +312,25 @@ func (s *Kindling) askRequirement(ctx context.Context, j *job, o observed, stop 
 		}
 		return problems, nil
 	}
-	return s.runWithRepair(ctx, j, rec, env, work, brief, files, read)
+	// The judge is asked once, so that an interrupted judgment spends the grant.
+	turn := jobTurn{
+		text: brief, files: files, once: true,
+		timeout:     boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
+		compactions: &compactionLimit{max: template.Limits.Compactions, exceeded: errRequirementCompactions},
+	}
+	err = c.withSlot(ctx, func(slot jobSlot) error {
+		reply, err := slot.ask(ctx, work, rec, turn)
+		launched = reply.launched
+		if err != nil {
+			return err
+		}
+		problems, err := read(reply)
+		if err != nil {
+			return err
+		}
+		return askRepair(ctx, slot, work, rec, turn, "review", reply, problems, read)
+	})
+	return launched, err
 }
 
 // applyRequirement settles the stored result with the currently admitted

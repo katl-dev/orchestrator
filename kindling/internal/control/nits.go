@@ -72,7 +72,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 	if len(editable) == 0 {
 		return j.drop(ctx, o, fmt.Sprintf("The nit files %q are outside %s.", uneditable, bound))
 	}
-	work, err := c.checkout(ctx, from)
+	work, err := c.checkout(ctx, from, false)
 	if err != nil {
 		return nil, err
 	}

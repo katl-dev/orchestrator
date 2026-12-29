@@ -28,8 +28,9 @@ type jobContext interface {
 	// predecessor left. A head whose shell does not load gets the base's.
 	open(ctx context.Context, rev string) (workTree, error)
 	// checkout is open without the shell, for a job that prepares the tree it
-	// is going to change.
-	checkout(ctx context.Context, rev string) (workTree, error)
+	// is going to change. A side checkout is a tree of its own, which leaves
+	// the issue's worktree as its author left it and is never resumed.
+	checkout(ctx context.Context, rev string, side bool) (workTree, error)
 	// resume loads what a suspended run saved under key, leaving state as it
 	// is when there is none, and reports whether this run continues one. A nil
 	// state only asks.
@@ -62,9 +63,35 @@ type jobTurn struct {
 	// baseline is what session had used before rec first ran it, when an
 	// earlier attempt started the session.
 	baseline []agent.Usage
+	// once spends a turn that is interrupted for a slot or a switch instead of
+	// launching it again.
+	once         bool
+	compactions  *compactionLimit  // nil for no limit
+	instructions *turnInstructions // nil for the role's configured ones
 	// progress is stored with the turn and returned when it is replayed. The
 	// job may keep updating it until the next turn.
 	progress *roundProgress
+}
+
+// compactionLimit fails an attempt that compacts more than max times.
+type compactionLimit struct {
+	max      int
+	exceeded error // why the attempt failed
+}
+
+// turnInstructions replace what the role is configured with.
+type turnInstructions struct {
+	text string
+	web  bool
+}
+
+// boundedTurn is the timeout of a turn whose own limit is below the attempt's,
+// and zero for the attempt's.
+func boundedTurn(limit, attempt time.Duration) time.Duration {
+	if limit > 0 && (attempt <= 0 || limit < attempt) {
+		return limit
+	}
+	return 0
 }
 
 type jobReply struct {
@@ -73,6 +100,7 @@ type jobReply struct {
 	result   json.RawMessage
 	session  string         // "" when the session cannot be continued
 	progress *roundProgress // that of the replayed or interrupted turn
+	launched bool           // a launch of rec is recorded, whether or not ask failed
 }
 
 // run is the reply as rounds reads a launch.
@@ -227,7 +255,7 @@ type jobRun struct {
 }
 
 func (r jobRun) open(ctx context.Context, rev string) (workTree, error) {
-	tree, err := r.checkout(ctx, rev)
+	tree, err := r.checkout(ctx, rev, false)
 	if err != nil {
 		return nil, err
 	}
@@ -235,8 +263,16 @@ func (r jobRun) open(ctx context.Context, rev string) (workTree, error) {
 	return tree, err
 }
 
-func (r jobRun) checkout(ctx context.Context, rev string) (workTree, error) {
-	dir, err := r.s.jobCheckout(ctx, r.j, rev)
+func (r jobRun) checkout(ctx context.Context, rev string, side bool) (workTree, error) {
+	var dir string
+	var err error
+	if side {
+		if err = r.s.ws.Sync(ctx); err == nil {
+			dir, err = r.s.ws.CheckoutBase(ctx, r.j.issue, rev)
+		}
+	} else {
+		dir, err = r.s.jobCheckout(ctx, r.j, rev)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +328,10 @@ func (h *heldSlot) ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn)
 	if !ok {
 		return jobReply{}, fmt.Errorf("no agent can run in a %T", w)
 	}
-	turn := agentTurn{text: t.text, resume: t.session, freshBrief: t.fresh, progress: t.progress, timeout: t.timeout}
+	turn := agentTurn{
+		text: t.text, resume: t.session, freshBrief: t.fresh, progress: t.progress, timeout: t.timeout,
+		once: t.once, compactions: t.compactions, instructions: t.instructions,
+	}
 	// A resumed session reports its usage from the start, so the turn is
 	// charged only for what it adds to what rec already holds.
 	var baseline []agent.Usage
@@ -309,7 +348,7 @@ func (h *heldSlot) ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn)
 	}
 
 	run, err := h.s.runAgent(ctx, h.j, rec, tree.env, tree.path, turn, baseline, t.files, schema...)
-	reply := jobReply{outcome: run.outcome, detail: run.detail, result: run.result, session: run.session, progress: run.progress}
+	reply := jobReply{outcome: run.outcome, detail: run.detail, result: run.result, session: run.session, progress: run.progress, launched: h.j.recorded(rec.Started)}
 	if reply.session == "" {
 		reply.session = run.resume
 	}

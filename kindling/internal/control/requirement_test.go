@@ -439,7 +439,7 @@ func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
 			} else {
 				cancel()
 			}
-			err = f.s.judgeRequirement(ctx, jobOf(o), o)
+			err = f.s.perform(f.s.requirement, o)(ctx, jobOf(o))
 			if err == nil || tc.switching && !errors.Is(err, errSwitching) {
 				t.Fatalf("judge did not report the stop: %v", err)
 			}
@@ -696,5 +696,117 @@ func TestRequirementCompactionStopsTheTurn(t *testing.T) {
 	if h.finished.Load() || a.Outcome != outcomeFailed || a.Requirement.Compactions != 3 ||
 		!strings.Contains(a.Detail, "exceeded the compaction limit") {
 		t.Fatalf("the running judgment did not stop at the compaction limit: %+v", a)
+	}
+}
+
+// The judge is asked once. Reject relaunching a judgment that lost its slot or
+// was interrupted for a switch, which would spend past the one grant.
+func TestRequirementInterruptedTurnIsNotRelaunched(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{name: "slot", cause: errSlotInterrupted},
+		{name: "switch", cause: errSwitchInterrupted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := requirementResult(t, requirementDecide)
+			f, h := requirementFixture(t, []string{answer, answer}, holdChild)
+			recordRequirementStop(f, requirementLocal)
+			requireNext(t, f, actJudgeRequirement)
+			if err := f.s.reconcile(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			waitSwitchMarker(t, filepath.Join(f.s.ws.IssueDir(7), "base"), "ready")
+			f.s.mu.Lock()
+			interrupt := f.s.holders[7].cancel
+			f.s.mu.Unlock()
+			interrupt(tc.cause)
+			f.s.jobs.Wait()
+
+			last := f.document().Ledger.last()
+			if len(h.specs) != 1 || last.Role != config.RoleRequirementJudge || last.Outcome != outcomeFailed ||
+				last.Detail != tc.cause.Error() {
+				t.Fatalf("launches = %d, judgment = %+v", len(h.specs), last)
+			}
+		})
+	}
+}
+
+// recompactingJudge compacts twice in every turn, which each turn alone is
+// allowed.
+type recompactingJudge struct{ *scriptedReviewer }
+
+func (h *recompactingJudge) Prepare(spec agent.Spec) (agent.Launch, error) {
+	launch, err := h.scriptedReviewer.Prepare(spec)
+	launch.Argv = append([]string{"bash", "-ec", `printf 'compact\ncompact\n'; exec "$@"`, "bash"}, launch.Argv...)
+	return launch, err
+}
+
+func (h *recompactingJudge) Decode(r io.Reader, emit func(agent.Event) error) error {
+	var rest strings.Builder
+	lines := bufio.NewReader(r)
+	for {
+		line, err := lines.ReadString('\n')
+		if line == "compact\n" {
+			if emitErr := emit(agent.Event{Kind: agent.EventCompaction}); emitErr != nil {
+				return emitErr
+			}
+		} else {
+			rest.WriteString(line)
+		}
+		if errors.Is(err, io.EOF) {
+			return h.scriptedReviewer.Decode(strings.NewReader(rest.String()), emit)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// Reject giving the format repair a compaction allowance of its own.
+func TestRequirementCompactionLimitCoversTheRepair(t *testing.T) {
+	f, script := requirementFixture(t, []string{`{"action":"approve"}`, requirementResult(t, requirementDecide)})
+	h := &recompactingJudge{script}
+	f.harnesses[h.Name()] = h
+	recordRequirementStop(f, requirementLocal)
+	f.replanStep(actJudgeRequirement)
+	a := f.document().Ledger.last()
+	// The third compaction stops the second turn, which may end before its fourth.
+	if len(script.specs) != 2 || a.Outcome != outcomeFailed ||
+		a.Requirement.Compactions < 3 || a.Requirement.Compactions > 4 ||
+		!strings.Contains(a.Detail, "exceeded the compaction limit") {
+		t.Fatalf("launches = %d, compactions = %d, judgment = %+v", len(script.specs), a.Requirement.Compactions, a)
+	}
+}
+
+// Reject running the judge on the attempt's timeout rather than the shorter one
+// its template sets.
+func TestRequirementTurnKeepsItsTemplateTimeout(t *testing.T) {
+	f, _ := requirementFixture(t, []string{requirementResult(t, requirementDecide)}, "sleep 30")
+	f.s.config().Templates[config.RoleRequirementJudge].Limits.TurnRuntime = 200 * time.Millisecond
+	recordRequirementStop(f, requirementLocal)
+	f.replanStep(actJudgeRequirement)
+	a := f.document().Ledger.last()
+	if a.Detail != "runtime limit 200ms" {
+		t.Fatalf("judgment = %+v", a)
+	}
+}
+
+// Reject judging what the pass observed when the issue has changed since.
+func TestRequirementObservesTheIssueAgainBeforeAsking(t *testing.T) {
+	f, h := requirementFixture(t, []string{requirementResult(t, requirementDecide)})
+	recordRequirementStop(f, requirementLocal)
+	o, err := f.s.observe(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(st *ghState) { st.Issue.Body += "\n\nAlso keep the old marker." })
+	if err := f.s.perform(f.s.requirement, o)(t.Context(), jobOf(o)); err != nil {
+		t.Fatal(err)
+	}
+	a := f.document().Ledger.last()
+	if len(h.specs) != 0 || a.Outcome != outcomeFailed || !strings.Contains(a.Detail, "changed before judgment") {
+		t.Fatalf("launches = %d, judgment = %+v", len(h.specs), a)
 	}
 }

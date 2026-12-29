@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func splitResult(t *testing.T, members ...int) string {
@@ -841,5 +842,64 @@ func TestFullEpicSplitLiveApplicationKeepsReservation(t *testing.T) {
 	}
 	if p := f.splitPlan(); p == nil || !p.Applying || p.Refused || f.parentOf(101) != 0 || f.parentOf(102) != 0 {
 		t.Fatalf("waiting filing changed a live split: %+v, parents %v", p, f.state().Parents)
+	}
+}
+
+// Reject applying a grouping to whatever request is active when it arrives. The
+// request it answers may have been archived, and another staged, while the
+// Designer ran.
+func TestEpicGroupingAnswersOnlyItsRequest(t *testing.T) {
+	asked := epicSplit{Source: 1, Batch: "batch", Key: "key", Epic: 2}
+	for _, tc := range []struct {
+		name   string
+		active *epicSplit
+		want   string
+	}{
+		{name: "same", active: &epicSplit{Source: 1, Batch: "batch", Key: "key"}, want: "Epic grouping refused: no groups"},
+		{name: "archived"},
+		{name: "another source", active: &epicSplit{Source: 3, Batch: "batch", Key: "key"}},
+		{name: "another batch", active: &epicSplit{Source: 1, Batch: "later", Key: "key"}},
+		{name: "another draft", active: &epicSplit{Source: 1, Batch: "batch", Key: "later"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := issueDocument{EpicSplit: tc.active}
+			rec := Attempt{Role: config.RoleDesigner, Started: time.Now(), Outcome: outcomeFailed, Detail: "no groups"}
+			if err := (groupedEpic{request: asked, rec: rec}).apply(7, &d); err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if d.EpicSplit != nil {
+				got = d.EpicSplit.Failure
+			}
+			if got != tc.want || len(d.Ledger.Attempts) != 1 {
+				t.Errorf("failure = %q, want %q; attempts = %+v", got, tc.want, d.Ledger.Attempts)
+			}
+		})
+	}
+}
+
+// Reject asking the Designer on the role's instructions or the attempt's
+// timeout in place of the split template's.
+func TestEpicGroupingAsksOnTheSplitTemplate(t *testing.T) {
+	template, err := roles.Load("designer-split")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleDesigner: {Profiles: []string{"two/c/low"}}}}
+	cfg.Limits.AttemptTimeout.Duration = 100 * template.Limits.TurnRuntime
+	j := &epicSplitJob{cfg: func() *config.Config { return cfg }, base: func() string { return "main" }}
+	c := &fakeContext{ask: func(*Attempt, jobTurn) (jobReply, error) {
+		return jobReply{outcome: outcomeFailed}, nil
+	}}
+	if _, err := j.run(t.Context(), c, observed{epicSplit: &epicSplit{Brief: "group"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.turns) != 1 {
+		t.Fatalf("turns = %d", len(c.turns))
+	}
+	turn := c.turns[0]
+	if turn.instructions == nil || !strings.Contains(turn.instructions.text, "epic split mode") ||
+		turn.timeout != template.Limits.TurnRuntime || template.Limits.TurnRuntime <= 0 {
+		t.Errorf("instructions = %+v, timeout = %v", turn.instructions, turn.timeout)
 	}
 }

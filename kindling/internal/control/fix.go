@@ -39,7 +39,7 @@ type fixWork struct {
 
 func (j fixWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
 	head := j.fix.head
-	work, err := c.checkout(ctx, head)
+	work, err := c.checkout(ctx, head, false)
 	if err != nil {
 		return nil, err
 	}
