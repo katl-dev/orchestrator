@@ -33,8 +33,8 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 	var mu sync.Mutex
 	var order []int
 	done := map[int]bool{holder: true}
-	jobFor := func(n int) func(context.Context) error {
-		return func(context.Context) error {
+	jobFor := func(n int) func(context.Context, *job) error {
+		return func(context.Context, *job) error {
 			mu.Lock()
 			defer mu.Unlock()
 			order = append(order, n)
@@ -42,14 +42,14 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 			return nil
 		}
 	}
-	ask := func(n int, run func(context.Context) error) {
+	ask := func(n int, run func(context.Context, *job) error) {
 		o := observed{issue: github.Issue{Number: n}}
 		if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", run); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	ask(holder, func(context.Context) error { <-gate; return nil })
+	ask(holder, func(context.Context, *job) error { <-gate; return nil })
 	for _, n := range arrival {
 		ask(n, jobFor(n))
 	}

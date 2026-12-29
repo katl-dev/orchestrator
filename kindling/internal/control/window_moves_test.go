@@ -486,7 +486,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 				return
 			}
 			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(o.spreadHead.Candidates[0], "leave")}})}
-			if err := f.s.archReviewJob(context.Background(), o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() || len(h.specs) != 1 {
@@ -546,7 +546,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 				c.Paths = append(c.Paths, strings.Repeat("x", spread.MaxEvidenceBytes-300)+".go")
 			}
 			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(*c, "leave")}})}
-			if err := f.s.archReviewJob(t.Context(), o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.specs) != 1 || !f.lastAttempt(config.RoleArchitecture).archJudgment() {

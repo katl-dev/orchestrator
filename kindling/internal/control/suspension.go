@@ -117,8 +117,8 @@ func (s *issueStore) interruptedIssues(ctx context.Context) ([]int, error) {
 	return issues, rows.Err()
 }
 
-func (s *Kindling) suspendJob(ctx context.Context, n int, j *job) error {
-	sj := j.snapshot
+func (s *Kindling) suspendJob(ctx context.Context, j *job) error {
+	sj, attempts, runs := j.handover()
 	if sj.Work == "" {
 		return errors.New("job has no worktree")
 	}
@@ -127,14 +127,14 @@ func (s *Kindling) suspendJob(ctx context.Context, n int, j *job) error {
 		return err
 	}
 	sj.Head = head
-	return s.store.suspend(n, j.attempts, sj, j.runs)
+	return s.store.suspend(j.issue, attempts, sj, runs)
 }
 
-func (s *Kindling) restoreSuspended(ctx context.Context, n int, j *job, sj *suspendedJob) error {
+func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *suspendedJob) error {
 	if sj == nil {
 		return nil
 	}
-	resume := sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != ""
+	resume := j.continues(sj)
 	if resume {
 		head, err := s.ws.Head(ctx, sj.Work)
 		if ctx.Err() != nil {
@@ -142,7 +142,7 @@ func (s *Kindling) restoreSuspended(ctx context.Context, n int, j *job, sj *susp
 		}
 		resume = err == nil && head == sj.Head
 	}
-	sj, err := s.store.takeSuspended(n, resume)
+	sj, err := s.store.takeSuspended(j.issue, resume)
 	if err != nil {
 		return err
 	}
@@ -154,83 +154,24 @@ func (s *Kindling) restoreSuspended(ctx context.Context, n int, j *job, sj *susp
 	if !resume || sj == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	j.resume, j.snapshot = sj, *sj
-	j.runs = make(map[time.Time]*storedRun, len(sj.Attempts))
-	j.adopted = make(map[time.Time]bool, len(sj.Attempts))
-	for _, entry := range sj.Attempts {
-		key := entry.Attempt.Started
-		j.attempts = append(j.attempts, key)
-		j.runs[key.UTC()] = entry.Run
-	}
+	j.adopt(sj)
 	return nil
 }
 
-func (s *Kindling) resumedWork(n int) (suspendedJob, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j := s.running[n]; j != nil && j.resume != nil {
-		return *j.resume, true
-	}
-	return suspendedJob{}, false
-}
-
-func (s *Kindling) noteWork(n int, work string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j := s.running[n]; j != nil {
-		j.snapshot.Work = work
-	}
-}
-
 // jobCheckout leaves the retained worktree untouched when a job resumes.
-func (s *Kindling) jobCheckout(ctx context.Context, n int, rev string) (string, error) {
-	if sj, ok := s.resumedWork(n); ok {
+func (s *Kindling) jobCheckout(ctx context.Context, j *job, rev string) (string, error) {
+	if sj, ok := j.resumedWork(); ok {
 		return sj.Work, nil
 	}
-	defer s.step(n, "checking out the worktree")()
+	defer j.showStep("checking out the worktree")()
 	if err := s.ws.Sync(ctx); err != nil {
 		return "", err
 	}
-	work, err := s.ws.Checkout(ctx, n, rev)
+	work, err := s.ws.Checkout(ctx, j.issue, rev)
 	if err == nil {
-		s.noteWork(n, work)
+		j.noteWork(work)
 	}
 	return work, err
-}
-
-func (s *Kindling) noteRun(n int, started time.Time, run *storedRun) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j := s.running[n]; j != nil {
-		if j.runs == nil {
-			j.runs = make(map[time.Time]*storedRun)
-		}
-		j.runs[started.UTC()] = run
-	}
-}
-
-// adoptRun selects the first unadopted checkpoint for the role. Its stored
-// profile wins over the profile the current job chose.
-func (s *Kindling) adoptRun(n int, rec *Attempt) (*storedRun, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j := s.running[n]; j != nil && j.resume != nil {
-		for _, entry := range j.resume.Attempts {
-			a := entry.Attempt
-			if j.adopted[a.Started] || a.Role != rec.Role {
-				continue
-			}
-			j.adopted[a.Started] = true
-			if a.Purpose == "" {
-				a.Purpose = attemptPurpose(a)
-			}
-			*rec = a
-			return entry.Run, true
-		}
-	}
-	return nil, false
 }
 
 // Once the resolver has committed, the fixer must continue from that commit

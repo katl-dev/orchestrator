@@ -79,7 +79,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
 		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
 			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
-			err := s.pushPending(pushCtx, n, s.ws.Mirror(), doc.Push.Expected, head)
+			err := s.pushPending(pushCtx, nil, n, s.ws.Mirror(), doc.Push.Expected, head)
 			cancel()
 			if err != nil {
 				return err
@@ -295,7 +295,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.log.Log(ctx, level, "next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
 	}
 
-	start := func(kind string, run func(context.Context) error) error {
+	start := func(kind string, run func(context.Context, *job) error) error {
 		requestedSlot = true
 		return s.start(ctx, o, act, kind, run)
 	}
@@ -307,7 +307,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		requestedSlot = true
 		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason}
 		stage = prStage(o, diagnose)
-		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, st, nil) })
+		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context, j *job) error { return s.diagnoseJob(ctx, j, o, st, nil) })
 	}
 	switch act.kind {
 	case actNone, actWait:
@@ -321,21 +321,21 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actEscalate:
 		return hold(*act.statement)
 	case actJudgeRequirement:
-		return start("requirement judge", func(ctx context.Context) error { return s.judgeRequirement(ctx, o) })
+		return start("requirement judge", func(ctx context.Context, j *job) error { return s.judgeRequirement(ctx, j, o) })
 	case actApplyRequirement:
 		return s.applyRequirement(ctx, o)
 	case actDiagnose:
-		return start("diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, *act.statement, act.ceiling) })
+		return start("diagnosis", func(ctx context.Context, j *job) error { return s.diagnoseJob(ctx, j, o, *act.statement, act.ceiling) })
 	case actUnblock:
 		return s.unblock(ctx, o, limits)
 	case actAssessEpicSplit:
-		return start("epic split designer", func(ctx context.Context) error { return s.assessEpicSplit(ctx, o) })
+		return start("epic split designer", func(ctx context.Context, j *job) error { return s.assessEpicSplit(ctx, j, o) })
 	case actAssessClosure:
-		return start("closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
+		return start("closure designer", func(ctx context.Context, j *job) error { return s.assessClosure(ctx, j, o) })
 	case actApplyClosure:
 		return s.applyClosure(ctx, o)
 	case actTriage:
-		return start("triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
+		return start("triage", func(ctx context.Context, j *job) error { return s.triageJob(ctx, j, o, act) })
 	case actMerge:
 		// The step lock serializes merges. Each merge needs an observation
 		// begun after the previous merge call, which may have landed even if
@@ -388,21 +388,21 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err != nil {
 			return err
 		}
-		return s.ensurePR(ctx, o, deliveryPRTitle(msg), summary, keptHead)
+		return s.ensurePR(ctx, nil, o, deliveryPRTitle(msg), summary, keptHead)
 	case actGroom:
 		return s.groom(ctx, o, hold)
 	case actFileDrafts:
 		return s.fileMerged(ctx, o, hold)
 	case actImplement:
-		return start(actImplement.String(), func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
+		return start(actImplement.String(), func(ctx context.Context, j *job) error { return s.implementJob(ctx, j, o, act) })
 	case actScout:
-		return start("scout", func(ctx context.Context) error { return s.scoutJob(ctx, o, act) })
+		return start("scout", func(ctx context.Context, j *job) error { return s.scoutJob(ctx, j, o, act) })
 	case actArchReview:
 		profile, err := s.independentProfile(o, config.RoleArchitecture, o.ledger.lastProfile(config.RoleArchitecture))
 		if err != nil {
 			return err
 		}
-		return start("architecture", func(ctx context.Context) error { return s.archReviewJob(ctx, o, profile) })
+		return start("architecture", func(ctx context.Context, j *job) error { return s.archReviewJob(ctx, j, o, profile) })
 	case actReview:
 		role := o.reviewRole()
 		risky := role == config.RoleRiskyReviewer
@@ -422,25 +422,25 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err != nil {
 			return err
 		}
-		return start(kind, func(ctx context.Context) error { return s.review(ctx, o, profile, checker) })
+		return start(kind, func(ctx context.Context, j *job) error { return s.review(ctx, j, o, profile, checker) })
 	case actJudgeRisk:
-		return start("risk", func(ctx context.Context) error { return s.judgeRiskJob(ctx, o) })
+		return start("risk", func(ctx context.Context, j *job) error { return s.judgeRiskJob(ctx, j, o) })
 	case actFix:
-		return start("fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
+		return start("fix", func(ctx context.Context, j *job) error { return s.fixChecksJob(ctx, j, o, act) })
 	case actRebase:
-		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
+		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context, j *job) error { return s.rebaseJob(ctx, j, o, act) })
 	case actNits:
-		return start("nits", func(ctx context.Context) error { return s.nitJob(ctx, o) })
+		return start("nits", func(ctx context.Context, j *job) error { return s.nitJob(ctx, j, o) })
 	case actRestoreNits:
-		return s.startFree(ctx, o, act, "restore-nits", func(ctx context.Context) error { return s.restoreNits(ctx, o) })
+		return s.startFree(ctx, o, act, "restore-nits", func(ctx context.Context, j *job) error { return s.restoreNits(ctx, j, o) })
 	case actRecheck:
 		profile, err := s.independentProfile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
 		if err != nil {
 			return err
 		}
-		return start("recheck", func(ctx context.Context) error { return s.recheck(ctx, o, profile) })
+		return start("recheck", func(ctx context.Context, j *job) error { return s.recheck(ctx, j, o, profile) })
 	case actPlan:
-		return start("plan", func(ctx context.Context) error { return s.planJob(ctx, o) })
+		return start("plan", func(ctx context.Context, j *job) error { return s.planJob(ctx, j, o) })
 	case actPlanStop:
 		return s.planStop(ctx, o, act)
 	}
@@ -483,17 +483,17 @@ func (s *Kindling) endPass(n int, requestedSlot, keepClaim bool) {
 // start runs a job once it can take a slot. Until then the issue waits: when
 // a free slot is meant for it the queue hands it out next, and it is observed
 // again before admission.
-func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context, *job) error) error {
 	return s.launch(ctx, o, act, kind, true, run)
 }
 
 // startFree runs a job that holds no slot; it takes one only around the agent
 // attempts it makes, through withSlot.
-func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind string, run func(context.Context, *job) error) error {
 	return s.launch(ctx, o, act, kind, false, run)
 }
 
-func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context) error) error {
+func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context, *job) error) error {
 	n := o.issue.Number
 
 	// The slot is tried under mu, which a finishing job also holds while it frees
@@ -540,7 +540,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		head = o.pr.Head.SHA
 	}
 	remainder := o.ledger.ceilingRemainder() != nil
-	j := &job{recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
+	j := &job{issue: n, recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
@@ -551,19 +551,21 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	s.jobs.Add(1)
 	go func() {
 		defer s.jobs.Done()
-		err := s.restoreSuspended(ctx, n, j, o.suspended)
+		err := s.restoreSuspended(ctx, j, o.suspended)
 		if err == nil {
-			err = run(ctx)
+			err = run(ctx, j)
 		}
 		// Reconcile skips this issue until all local attempt writes finish.
 		// A job can settle only the checkpoints it wrote. If a previous job
 		// could not write its settlement, startup will recover its record.
-		if len(j.attempts) > 0 && (err != nil || ctx.Err() != nil || j.resume != nil) {
+		attempts := j.checkpoints()
+		_, resumed := j.resumedWork()
+		if len(attempts) > 0 && (err != nil || ctx.Err() != nil || resumed) {
 			settle := true
 			outcome, detail := outcomeStopped, "operator stopped kindling"
 			if errors.Is(err, errSwitching) {
 				detail = switchStopDetail
-				if suspendErr := s.suspendJob(ctx, n, j); suspendErr == nil {
+				if suspendErr := s.suspendJob(ctx, j); suspendErr == nil {
 					settle = false
 				} else {
 					s.log.Warn("save suspended job", "issue", n, "job", kind, "err", suspendErr)
@@ -579,7 +581,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 				detail = switchStopDetail
 			}
 			if settle {
-				if _, settleErr := s.store.settleRunning(n, j.attempts, outcome, detail); settleErr != nil {
+				if _, settleErr := s.store.settleRunning(n, attempts, outcome, detail); settleErr != nil {
 					s.log.Error("settle running attempts", "issue", n, "job", kind, "err", settleErr)
 					err = errors.Join(err, settleErr)
 				}
@@ -863,7 +865,8 @@ To merge it yourself instead, squash-merge it:
 
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
-func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
+// A reconcile pass has no job and passes nil for j.
+func (s *Kindling) appendAttempt(ctx context.Context, j *job, n int, a Attempt) error {
 	added, err := s.store.completeAttempt(n, a)
 	if err != nil {
 		return err
@@ -874,7 +877,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer s.step(n, updatingGitHub)()
+	defer j.showStep(updatingGitHub)()
 	return s.publishPending(ctx, n)
 }
 

@@ -82,10 +82,11 @@ type agentTurn struct {
 // A killed stream may report usage, but its session is unsafe to resume. An
 // interrupted launch keeps its round progress across a suspension and
 // relaunches using the stored fresh-session brief.
-func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
+func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
-	saved, interrupted := s.adoptRun(n, rec)
+	n := j.issue
+	saved, interrupted := j.adoptRun(rec)
 	if saved != nil && !saved.Interrupted {
 		rec.EnvID = env.ID
 		err := s.store.saveRunning(n, *rec)
@@ -115,7 +116,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 		if err := s.beginTurn(ctx, n, nil, false); err != nil {
 			return agentRun{}, err
 		}
-		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
+		run, err := s.runAgentTurn(ctx, j, rec, env, work, turn, baseline, files, readOnlySchema...)
 		if (n == windowJob || rec.Role == config.RoleRequirementJudge) && interruptedCause(err) {
 			// A window or requirement judgment spends its grant even when interrupted.
 			return run, err
@@ -129,14 +130,14 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 				if run.outcome != "" {
 					result = nil
 				}
-				s.noteRun(n, rec.Started, &storedRun{
+				j.noteRun(rec.Started, &storedRun{
 					Outcome: run.outcome, Detail: run.detail, Session: run.session,
 					Resume: run.resume, Result: result, SessionUsage: run.sessionUsage, Progress: turn.progress,
 				})
 			}
 			return run, err
 		}
-		s.noteRun(n, rec.Started, &storedRun{Interrupted: true, Brief: fresh, Progress: turn.progress})
+		j.noteRun(rec.Started, &storedRun{Interrupted: true, Brief: fresh, Progress: turn.progress})
 		interrupted = true
 	}
 }
@@ -196,22 +197,19 @@ var resultSchemas = map[string]json.RawMessage{
 
 // runAgentTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
-func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
+func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	role, profile := rec.Role, rec.Profile
 	cfg := s.config()
-	s.mu.Lock()
-	j := s.running[n]
-	risky := j != nil && j.risky
-	s.mu.Unlock()
+	n := j.issue
 	if n != windowJob {
 		// The window job has no issue ledger, so issue spend admission does not apply.
 		doc, err := s.store.load(n)
 		if err != nil {
 			return agentRun{}, err
 		}
-		if !doc.admitsAttempt(rec.Started, cfg.Limits, risky) {
+		if !doc.admitsAttempt(rec.Started, cfg.Limits, j.risky) {
 			return agentRun{}, errSpendCap
 		}
 	}
@@ -314,7 +312,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 
 	evidencePath := filepath.Join(reports, id+".environment.json")
 	evidenceCtx, stopEvidence := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
-	restore := s.step(n, "launching the agent")
+	restore := j.showStep("launching the agent")
 	evidence, err := s.recordExecution(evidenceCtx, env, work, cache, evidencePath, l.Executable, l.Version)
 	restore()
 	stopEvidence()
@@ -360,18 +358,18 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		return agentRun{}, err
 	}
 	rec.EnvID = env.ID
-	s.stampPurpose(n, rec)
+	j.stampPurpose(rec)
 	// A replacement can reach disk before reporting a sync error. The job
 	// owns this identity even if that write returns an error.
-	s.noteAttempt(n, rec)
+	j.noteAttempt(rec)
 	checkpoint := *rec
 	// Keep the pending launch's evidence on disk across a crash. The next
 	// checkpoint replaces it with the evidence and usage from observed runs.
 	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
 	checkpoint.CostIncomplete = true
-	if err := s.store.grantRunning(n, checkpoint, s.config().Limits, risky); err != nil {
+	if err := s.store.grantRunning(n, checkpoint, s.config().Limits, j.risky); err != nil {
 		s.endTurn(n)
-		s.noteAttempt(n, nil)
+		j.noteAttempt(nil)
 		if !errors.Is(err, errSpendCap) {
 			s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
 		}
@@ -418,7 +416,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	s.endTurn(n)
 	cause := context.Cause(runCtx)
 	cancel()
-	s.noteAttempt(n, nil)
+	j.noteAttempt(nil)
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
 	var turns []executionEvidence
@@ -529,24 +527,6 @@ func decodeAgentRun(h agent.Harness, stream io.Reader, profileModel, resume stri
 	return run, ended && !failed && json.Valid(run.result), message, decodeErr
 }
 
-// stampPurpose records the job's replacement even if preparation fails before
-// a model turn. An explicit purpose belongs to the attempt itself.
-func (s *Kindling) stampPurpose(n int, rec *Attempt) {
-	if rec.Purpose != "" {
-		return
-	}
-	s.mu.Lock()
-	if j := s.running[n]; j != nil && j.recovery {
-		rec.Purpose = purposeCeilingRecovery
-	} else if j != nil && j.remainder {
-		rec.Purpose = purposeCeilingRemainder
-	}
-	s.mu.Unlock()
-	if rec.Purpose == "" {
-		rec.Purpose = attemptPurpose(*rec)
-	}
-}
-
 // price prices usage beyond baseline. A model other than the profile's is a
 // policy violation, recorded and priced at its own rate when configured.
 func price(usage, baseline map[string]agent.Usage, profileModel string,
@@ -591,18 +571,18 @@ func (s *Kindling) box(n int, env sandbox.Env, work string, write, network bool)
 
 // runCommand runs one of the target repository's commands in its environment
 // and returns whether it passed and a capped report of its output.
-func (s *Kindling) runCommand(caller context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
+func (s *Kindling) runCommand(caller context.Context, j *job, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
 	switch name {
 	case "prepare", "refresh":
-		defer s.step(n, "preparing the environment")()
+		defer j.showStep("preparing the environment")()
 	case "fix":
-		defer s.step(n, "running fix commands")()
+		defer j.showStep("running fix commands")()
 	case "check":
-		defer s.step(n, "running checks")()
+		defer j.showStep("running checks")()
 	}
 	ctx, cancel := context.WithTimeout(caller, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
-	box, cache, err := s.box(n, env, work, true, network)
+	box, cache, err := s.box(j.issue, env, work, true, network)
 	if err != nil {
 		return false, "", err
 	}
@@ -611,7 +591,7 @@ func (s *Kindling) runCommand(caller context.Context, n int, name string, argv [
 		return false, "", err
 	}
 	defer closeFiles()
-	reports := filepath.Join(s.ws.IssueDir(n), "reports")
+	reports := filepath.Join(s.ws.IssueDir(j.issue), "reports")
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		return false, "", err
 	}
@@ -640,7 +620,7 @@ func (s *Kindling) runCommand(caller context.Context, n int, name string, argv [
 }
 
 // repairResult gives a refused result one correction turn and reads it again.
-func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief, what string,
+func (s *Kindling) repairResult(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief, what string,
 	run agentRun, files map[string]string, problems []string, read func(agentRun) ([]string, error),
 	readOnlySchema ...json.RawMessage,
 ) error {
@@ -668,7 +648,7 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 	if fresh {
 		turn.text, turn.resume, baseline = turn.freshBrief, "", nil
 	}
-	repair, err := s.runAgent(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
+	repair, err := s.runAgent(ctx, j, rec, env, work, turn, baseline, files, readOnlySchema...)
 	if err != nil {
 		if stopping(ctx, err) {
 			return err
@@ -686,16 +666,16 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 
 // recordRepairError completes a failed repair launch. Other errors leave
 // settlement to the job, including when the operator stopped the attempt.
-func (s *Kindling) recordRepairError(ctx context.Context, n int, rec Attempt, err error) error {
+func (s *Kindling) recordRepairError(ctx context.Context, j *job, rec Attempt, err error) error {
 	if !stopping(ctx, err) && rec.Outcome == outcomeFailed {
-		return errors.Join(err, s.appendAttempt(ctx, n, rec))
+		return errors.Join(err, s.appendAttempt(ctx, j, j.issue, rec))
 	}
 	return err
 }
 
 // runWithRepair gives a result refused by read one format repair.
-func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error), readOnlySchema ...json.RawMessage) error {
-	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files, readOnlySchema...)
+func (s *Kindling) runWithRepair(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error), readOnlySchema ...json.RawMessage) error {
+	run, err := s.runAgent(ctx, j, rec, env, work, agentTurn{text: brief}, nil, files, readOnlySchema...)
 	if err != nil {
 		return err
 	}
@@ -703,7 +683,7 @@ func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env s
 	if err != nil {
 		return err
 	}
-	return s.repairResult(ctx, n, rec, env, work, brief, "review", run, files, problems, read, readOnlySchema...)
+	return s.repairResult(ctx, j, rec, env, work, brief, "review", run, files, problems, read, readOnlySchema...)
 }
 
 func (s *Kindling) canResume(profile string) bool {

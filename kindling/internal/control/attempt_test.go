@@ -52,7 +52,7 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, 7, work, false)
+	env, report, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
 	if err != nil || report != "" {
 		t.Fatalf("load test shell: %s, %v", report, err)
 	}
@@ -61,13 +61,13 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.role, func(t *testing.T) {
 			rec := attemptRow(tt.role, withProfile("two/c/low"), withStarted(time.Now()))
-			run, err := f.s.runAgent(ctx, 7, &rec, env, work, agentTurn{text: "brief"}, nil, nil)
+			run, err := f.s.runAgent(ctx, &job{issue: 7}, &rec, env, work, agentTurn{text: "brief"}, nil, nil)
 			if err != nil || string(run.result) != "{}" || run.outcome != "" {
 				t.Fatalf("attempt failed mount assertion: result %s, outcome %q (%s), error %v", run.result, run.outcome, run.detail, err)
 			}
 		})
 	}
-	if ok, report, err := f.s.checkWork(ctx, 7, &env, work, nil); !ok || err != nil {
+	if ok, report, err := f.s.checkWork(ctx, &job{issue: 7}, &env, work, nil); !ok || err != nil {
 		t.Fatalf("check failed mount assertion: %s, %v", report, err)
 	}
 }
@@ -98,18 +98,18 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, n, work, false)
+	env, report, err := f.s.loadEnv(ctx, &job{issue: n}, work, false)
 	if err != nil || report != "" {
 		f.t.Fatalf("load test shell: %s, %v", report, err)
 	}
 	s := f.s
-	startJob(f.t, s, ctx, n, func(ctx context.Context) error {
+	startJob(f.t, s, ctx, n, func(ctx context.Context, j *job) error {
 		var baseline []agent.Usage
 		r := rounds{
 			max:       2,
 			canResume: func(string) bool { return true },
 			attempt: func(a *Attempt, turn agentTurn) (agentRun, error) {
-				run, err := s.runAgent(ctx, n, a, env, work, turn, baseline, nil)
+				run, err := s.runAgent(ctx, j, a, env, work, turn, baseline, nil)
 				baseline = run.sessionUsage
 				return run, err
 			},
@@ -125,7 +125,7 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 		if err != nil {
 			return err
 		}
-		return s.appendAttempt(ctx, n, res.record)
+		return s.appendAttempt(ctx, j, n, res.record)
 	})
 
 	ready := filepath.Join(work, "ready")

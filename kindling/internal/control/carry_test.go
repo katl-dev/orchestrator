@@ -35,7 +35,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	}
 	marker, log := f.stallPush(false)
 	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
-		return f.s.rebaseJob(ctx, o, action{})
+		return f.s.rebaseJob(ctx, jobOf(o), o, action{})
 	})
 	doc := f.document()
 	head, pending := doc.pendingHead()
@@ -94,7 +94,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+		if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 			t.Fatal(err)
 		}
 		head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
@@ -147,7 +147,7 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	}
 
 	rec := reviewRow(config.RoleRechecker, outcomeHolds, "rebased", withStarted(time.Now()))
-	if err := f.s.carryReview(context.Background(), 7, 70, source, "rebased", "Rebased without conflicts.", rec); err != nil {
+	if err := f.s.carryReview(context.Background(), &job{issue: 7}, 70, source, "rebased", "Rebased without conflicts.", rec); err != nil {
 		t.Fatal(err)
 	}
 

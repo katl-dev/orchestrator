@@ -1,11 +1,15 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
 // Reject a status response that drops issue jobs from the installed client's
@@ -72,5 +76,49 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	}
 	if !current.Synced || len(current.SlotRows) != 3 || len(current.SlotlessJobs) != 1 || len(current.LegacyJobs) != 0 || len(current.Issues) != 3 {
 		t.Fatalf("current client decoded %+v", current)
+	}
+}
+
+// Reject reading a job's fields without its lock, which the race detector
+// reports, and reading them more than once for one row, which can pair the
+// activity of one attempt with the role or profile of another.
+func TestSnapshotReadsRunningJobConsistently(t *testing.T) {
+	s := slotFixture(1)
+	attempts := []Attempt{
+		{Role: config.RoleImplementer, Profile: "one/a/low", Started: time.Unix(1, 0)},
+		{Role: config.RoleFixer, Profile: "two/c/low", Started: time.Unix(2, 0)},
+	}
+	stop := make(chan struct{})
+	startJob(t, s, t.Context(), 7, func(_ context.Context, j *job) error {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return nil
+			default:
+			}
+			restore := j.showStep("running checks")
+			j.noteAttempt(&attempts[i%2])
+			if i%3 == 0 {
+				j.noteAttempt(nil)
+			}
+			restore()
+		}
+	})
+	defer s.jobs.Wait()
+	defer close(stop)
+
+	for range 2000 {
+		rows := s.snapshot().SlotRows
+		if len(rows) != 1 || rows[0].Job == nil {
+			t.Fatalf("slot rows = %+v, want the running job", rows)
+		}
+		row := rows[0].Job
+		switch {
+		case row.Role == "" && row.Profile == "" && !strings.Contains(row.Activity, "("): // a mechanical step
+		case row.Role == attempts[0].Role && row.Profile == attempts[0].Profile && row.Activity == roleActivity(row.Role, row.Profile):
+		case row.Role == attempts[1].Role && row.Profile == attempts[1].Profile && row.Activity == roleActivity(row.Role, row.Profile):
+		default:
+			t.Fatalf("status mixes two states of the job: %+v", row)
+		}
 	}
 }

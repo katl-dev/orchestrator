@@ -36,17 +36,16 @@ func independenceConfig() (map[string]config.Model, map[string]config.RoleSpec) 
 
 // judged reconciles once with a free slot and returns the job reconcile
 // started and the profile it handed that job.
-func judged(f *fixture) (job, profile string) {
+func judged(f *fixture) (kind, profile string) {
 	f.t.Helper()
 	started := make(chan [2]string, 1)
-	record := func(_ context.Context, o observed, profile string) error {
-		f.s.mu.Lock()
-		kind := f.s.running[o.issue.Number].Kind
-		f.s.mu.Unlock()
-		started <- [2]string{kind, profile}
+	record := func(_ context.Context, j *job, o observed, profile string) error {
+		started <- [2]string{j.Kind, profile}
 		return nil
 	}
-	f.s.review = func(ctx context.Context, o observed, profile, _ string) error { return record(ctx, o, profile) }
+	f.s.review = func(ctx context.Context, j *job, o observed, profile, _ string) error {
+		return record(ctx, j, o, profile)
+	}
 	f.s.recheck = record
 	f.s.config().Slots = 1
 	f.must()
@@ -90,7 +89,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
@@ -191,7 +190,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if o.review != nil || o.reviewRole() != config.RoleRiskyReviewer {
 		t.Fatalf("review = %+v, role = %s, want a first risky review", o.review, o.reviewRole())
 	}
-	if err := f.s.reviewJob(ctx, o, "two/d/low", "two/c/low"); err != nil {
+	if err := f.s.reviewJob(ctx, jobOf(o), o, "two/d/low", "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 	doc := f.document()
@@ -275,7 +274,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 			return interrupted
 		},
 	})
-	err = f.s.deliver(ctx, o, delivery{work: work, expected: old, profile: "two/c/low"})
+	err = f.s.deliver(ctx, jobOf(o), o, delivery{work: work, expected: old, profile: "two/c/low"})
 	if !errors.Is(err, interrupted) || exposed == "" {
 		t.Fatalf("delivery returned %v with exposed head %q, want interruption after push", err, exposed)
 	}
@@ -327,7 +326,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))

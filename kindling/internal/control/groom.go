@@ -102,7 +102,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 
 	// The last ledger entry survives a retry after recording the verified filing.
 	if last := o.ledger.last(); last == nil || last.Outcome != outcomeGroomed {
-		err := s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeGroomed, Filed: filed, Started: time.Now(), Detail: strings.Join(details, "; ")})
+		err := s.appendAttempt(ctx, nil, n, Attempt{Role: roleKindling, Outcome: outcomeGroomed, Filed: filed, Started: time.Now(), Detail: strings.Join(details, "; ")})
 		if err != nil {
 			return err
 		}

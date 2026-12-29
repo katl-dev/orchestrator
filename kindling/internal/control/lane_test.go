@@ -718,8 +718,8 @@ func TestImplementationCapRecountsStaleObservations(t *testing.T) {
 	}
 	for i, o := range observations {
 		act := actions[i]
-		if err := f.s.start(ctx, o, act, act.kind.String(), func(ctx context.Context) error {
-			return f.s.implementJob(ctx, o, act)
+		if err := f.s.start(ctx, o, act, act.kind.String(), func(ctx context.Context, j *job) error {
+			return f.s.implementJob(ctx, j, o, act)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1300,7 +1300,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		}
 		o.review = &Review{Head: head, Verdict: outcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
 
-		if err := f.s.recheckJob(context.Background(), o, "two/d/low"); err != nil {
+		if err := f.s.recheckJob(context.Background(), jobOf(o), o, "two/d/low"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1328,7 +1328,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := f.s.recheckJob(context.Background(), o, "two/c/low"); err != nil {
+		if err := f.s.recheckJob(context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1355,7 +1355,7 @@ func TestRecheckThatHoldsUpdatesModelFamilyDisclosure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.s.recheckJob(ctx, o, "two/c/low"); err != nil {
+	if err := f.s.recheckJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 

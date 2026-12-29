@@ -820,7 +820,7 @@ func TestReplanChecksGitHubBodyLimit(t *testing.T) {
 			f, h := replanFixture(t, []string{marshal(t, decision)})
 			f.seedReplan(outcomeDesign, attemptRow(""))
 			if tc.prior != 0 {
-				if err := f.s.appendAttempt(context.Background(), 7, reviewRow(config.RoleReviewer, outcomeApprove, "", withDetail(strings.Repeat("p", tc.prior)))); err != nil {
+				if err := f.s.appendAttempt(context.Background(), nil, 7, reviewRow(config.RoleReviewer, outcomeApprove, "", withDetail(strings.Repeat("p", tc.prior)))); err != nil {
 					t.Fatal(err)
 				}
 			}

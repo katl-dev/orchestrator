@@ -98,7 +98,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 				if act.kind != actScout {
 					t.Fatalf("first action = %+v", act)
 				}
-				if err := f.s.scoutJob(ctx, o, act); err != nil {
+				if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
 					t.Fatal(err)
 				}
 				o = spreadObserve(t, f)
@@ -109,7 +109,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("action = %+v, want architectural judgment", act)
 			}
-			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			last := f.lastAttempt(config.RoleArchitecture)
@@ -153,7 +153,7 @@ func TestSpreadRefusedJudgment(t *testing.T) {
 		mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}}),
 		mustJSON(archResult{Status: "judged"}),
 	}
-	if err := f.s.archReviewJob(context.Background(), o, "two/c/low"); err != nil {
+	if err := f.s.archReviewJob(context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 2 || h.specs[1].Resume != "s1" ||
@@ -184,7 +184,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %+v", act)
 			}
-			if err := f.s.scoutJob(ctx, o, act); err != nil {
+			if err := f.s.scoutJob(ctx, jobOf(o), o, act); err != nil {
 				t.Fatal(err)
 			}
 			o = spreadObserve(t, f)
@@ -209,7 +209,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 				// A valid duplicate decision without the spread answer
 				// cannot pass either the initial judgment or its repair.
 				h.results = append(h.results, judgment, judgment)
-				if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 					t.Fatal(err)
 				}
 				if last := f.lastAttempt(config.RoleArchitecture); !last.Refused || last.Candidates != 1 {
@@ -231,7 +231,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			} else {
 				h.results = append(h.results, judgment)
 			}
-			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			last := f.lastAttempt(config.RoleArchitecture)
@@ -335,7 +335,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				o.scoutReport = &scoutReport{Candidates: []Candidate{candidate}}
 			}
 			h.results = []string{mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{a}})}
-			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+			if err := f.s.archReviewJob(ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
 			if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() {

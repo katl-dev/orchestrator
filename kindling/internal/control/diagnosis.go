@@ -190,7 +190,7 @@ func diagnosed(o observed) action {
 // diagnoseJob asks why kindling is about to hand the issue over. Any failure
 // is recorded as a spent diagnosis, so the issue is handed over rather than
 // retried by a kindling that may be what is broken.
-func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement, ceiling *ceilingDiagnosis) error {
+func (s *Kindling) diagnoseJob(ctx context.Context, j *job, o observed, st Statement, ceiling *ceilingDiagnosis) error {
 	n := o.issue.Number
 	// The attempt that stopped may have met a broken harness, so prefer the other.
 	var stopped *string
@@ -204,7 +204,7 @@ func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement, ce
 		if ceiling == nil {
 			return err
 		}
-		return s.appendAttempt(ctx, n, Attempt{
+		return s.appendAttempt(ctx, j, n, Attempt{
 			Role: config.RoleDiagnoser, Purpose: purposeCeilingDiagnosis, Started: time.Now(),
 			CeilingDiagnosis: ceiling, Statement: &st, Outcome: outcomeFailed, Detail: err.Error(),
 		})
@@ -215,7 +215,7 @@ func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement, ce
 		rec.Purpose = purposeCeilingDiagnosis
 		rec.CeilingDiagnosis = ceiling
 	}
-	t, err := s.diagnose(ctx, o, st, &rec)
+	t, err := s.diagnose(ctx, j, o, st, &rec)
 	switch {
 	case stopping(ctx, err):
 		return err
@@ -224,18 +224,18 @@ func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement, ce
 	case t != nil:
 		rec.Outcome, rec.Detail, rec.Triage = outcomeDone, t.Action+": "+t.Reason, t
 	}
-	return s.appendAttempt(ctx, n, rec)
+	return s.appendAttempt(ctx, j, n, rec)
 }
 
 // diagnose returns the decision, or nil with the outcome recorded on rec when
 // the attempt ended without a result.
-func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *Attempt) (*Triage, error) {
+func (s *Kindling) diagnose(ctx context.Context, j *job, o observed, st Statement, rec *Attempt) (*Triage, error) {
 	n := o.issue.Number
 	files, err := s.stopStreams(n)
 	if err != nil {
 		return nil, err
 	}
-	work, env, _, err := s.readOnlyCheckout(ctx, n, s.defaultRef())
+	work, env, _, err := s.readOnlyCheckout(ctx, j, s.defaultRef())
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *
 		}
 		schema = append(schema, ceilingSchema)
 	}
-	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files, schema...)
+	run, err := s.runAgent(ctx, j, rec, env, work, agentTurn{text: brief}, nil, files, schema...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,15 +280,15 @@ func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *
 
 // requirementCheckout supplies the default branch read-only and leaves the
 // author's worktree and kept state alone.
-func (s *Kindling) requirementCheckout(ctx context.Context, n int) (string, sandbox.Env, error) {
+func (s *Kindling) requirementCheckout(ctx context.Context, j *job) (string, sandbox.Env, error) {
 	if err := s.ws.Sync(ctx); err != nil {
 		return "", sandbox.Env{}, err
 	}
-	work, err := s.ws.CheckoutBase(ctx, n, s.defaultRef())
+	work, err := s.ws.CheckoutBase(ctx, j.issue, s.defaultRef())
 	if err != nil {
 		return "", sandbox.Env{}, err
 	}
-	env, report, err := s.loadEnv(ctx, n, work, false)
+	env, report, err := s.loadEnv(ctx, j, work, false)
 	if err == nil && report != "" {
 		err = fmt.Errorf("judge development shell: %s", report)
 	}

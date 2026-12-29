@@ -288,7 +288,7 @@ func TestIssueStatusRunningReview(t *testing.T) {
 	f.clearReviews()
 	started, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	f.s.review = func(context.Context, observed, string, string) error {
+	f.s.review = func(context.Context, *job, observed, string, string) error {
 		close(started)
 		<-release
 		return nil

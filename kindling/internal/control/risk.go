@@ -92,11 +92,11 @@ type riskVerdict struct {
 // judgeRiskJob asks a cheap model which reviewer the head's change needs. The
 // ledger entry is the only record of the verdict, so a repeat after a crash
 // costs at most one more judgment.
-func (s *Kindling) judgeRiskJob(ctx context.Context, o observed) error {
+func (s *Kindling) judgeRiskJob(ctx context.Context, j *job, o observed) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	profile := escalate(o.ledger, config.RoleRiskJudge, s.config().Roles[config.RoleRiskJudge].Profiles, 0)
 	rec := Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
-	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	work, env, diff, err := s.readOnlyCheckout(ctx, j, head)
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (s *Kindling) judgeRiskJob(ctx context.Context, o observed) error {
 		return err
 	}
 	brief := text + fmt.Sprintf("\n# Task\n\nJudge the change pull request #%d makes for this issue. It is in /launch/diff.patch, and /work holds its head, read-only.\n", o.pr.Number)
-	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, map[string]string{"diff.patch": diff})
+	run, err := s.runAgent(ctx, j, &rec, env, work, agentTurn{text: brief}, nil, map[string]string{"diff.patch": diff})
 	if err != nil {
 		return err
 	}
@@ -126,7 +126,7 @@ func (s *Kindling) judgeRiskJob(ctx context.Context, o observed) error {
 			rec.Outcome, rec.Detail = outcomeFailed, fmt.Sprintf("unknown verdict %q", result.Verdict)
 		}
 	}
-	return s.appendAttempt(ctx, n, rec)
+	return s.appendAttempt(ctx, j, n, rec)
 }
 
 func (s *Kindling) writeRisk(b *strings.Builder, o observed) {

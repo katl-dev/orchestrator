@@ -20,9 +20,9 @@ import (
 
 // implementJob implements the issue, or fixes what CI or the review reported on
 // the PR head.
-func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
+func (s *Kindling) implementJob(ctx context.Context, j *job, o observed, act action) error {
 	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
-	_, resuming := s.resumedWork(o.issue.Number)
+	_, resuming := j.resumedWork()
 	if act.freshAuthor || o.suspended != nil && !resuming {
 		// The observation predates settlement of the suspended attempt.
 		// Its earlier successful session is no longer safe to resume.
@@ -37,13 +37,13 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 			base, expected = o.pr.Head.SHA, o.pr.Head.SHA
 		}
 	}
-	work, err := s.jobCheckout(ctx, o.issue.Number, base)
+	work, err := s.jobCheckout(ctx, j, base)
 	if err != nil {
 		return err
 	}
 	d := delivery{work: work, expected: expected, profile: profile, resume: resume}
 	if resuming {
-		return s.deliver(ctx, o, d)
+		return s.deliver(ctx, j, o, d)
 	}
 	if o.spike() {
 		d.brief, d.dependants, err = s.investigateBrief(ctx, o, act.fix, profile)
@@ -61,7 +61,7 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	return s.deliver(ctx, o, d)
+	return s.deliver(ctx, j, o, d)
 }
 
 // delivery is one author attempt on a prepared worktree.
@@ -80,10 +80,10 @@ type delivery struct {
 
 // deliver runs the issue's author with check-and-fix rounds and, if the checks
 // pass, commits, pushes and opens or updates the pull request.
-func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
+func (s *Kindling) deliver(ctx context.Context, j *job, o observed, d delivery) error {
 	n := o.issue.Number
 	started := time.Now()
-	sj, resuming := s.resumedWork(n)
+	sj, resuming := j.resumedWork()
 	first := d.brief
 	var applied bool
 	var startingTree string
@@ -148,7 +148,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Warn("keep work", "issue", n, "err", err)
 		}
 	}()
-	env, unloadable, err := s.loadEnv(ctx, n, d.work, resuming || applied || len(d.conflicted) != 0)
+	env, unloadable, err := s.loadEnv(ctx, j, d.work, resuming || applied || len(d.conflicted) != 0)
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 	if !resuming && len(s.config().Commands.Prepare) > 0 && unloadable == "" {
-		ok, report, err := s.runCommand(ctx, n, "prepare", s.config().Commands.Prepare, env, d.work, true)
+		ok, report, err := s.runCommand(ctx, j, "prepare", s.config().Commands.Prepare, env, d.work, true)
 		if err != nil {
 			return err
 		}
@@ -174,20 +174,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 					Role: o.authorRole(), Profile: d.profile, Outcome: outcomeFailed,
 					Detail: prepareFailedPrefix + lastLines(report, 3), EnvID: env.ID, Started: started, Resumed: d.resume != "",
 				}
-				s.stampPurpose(n, &rec)
-				return s.appendAttempt(ctx, n, rec)
+				j.stampPurpose(&rec)
+				return s.appendAttempt(ctx, j, n, rec)
 			}
 			s.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(report, 3))
 		}
 	}
 
-	s.mu.Lock()
-	if j := s.running[n]; j != nil {
-		j.snapshot.Work, j.snapshot.Expected, j.snapshot.Brief = d.work, d.expected, first
-		j.snapshot.Conflicted, j.snapshot.Files, j.snapshot.Dependants = d.conflicted, d.files, d.dependants
-		j.snapshot.StartingTree = startingTree
-	}
-	s.mu.Unlock()
+	j.noteDelivery(d, first, startingTree)
 
 	var fixerFailure, reportPath string
 	var investigation investigatorResult
@@ -199,23 +193,19 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	designFix := sj.DesignFix
 	noteDesignFix := func(phase *suspendedDesignFix) {
 		designFix = phase
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if j := s.running[n]; j != nil {
-			j.snapshot.DesignFix = phase
-		}
+		j.noteDesignFix(phase)
 	}
 	runDesignFix := func() (bool, string, error) {
 		phase := designFix
-		rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, phase.Brief, false, nil, func() (bool, string, error) {
+		rec, _, err := s.mechanical(ctx, j, o, config.RoleFixer, "", env, d.work, phase.Brief, false, nil, func() (bool, string, error) {
 			if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
 				return false, report, err
 			}
-			return s.checkReloaded(ctx, n, &env, d.work, d.conflicted)
+			return s.checkReloaded(ctx, j, &env, d.work, d.conflicted)
 		})
 		// The embedded fixer has finished even if the designer is interrupted later.
 		if err == nil || !stopping(ctx, err) {
-			err = errors.Join(err, s.appendAttempt(ctx, n, rec))
+			err = errors.Join(err, s.appendAttempt(ctx, j, n, rec))
 		}
 		if err == nil && rec.Outcome != outcomeDone {
 			fixerFailure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
@@ -231,10 +221,10 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		role:    o.authorRole(),
 		reloads: s.config().Limits.Reloads,
 		reload: func(tools []string) (string, error) {
-			return s.reloadEnvironment(ctx, n, d.work, &env, tools)
+			return s.reloadEnvironment(ctx, j, d.work, &env, tools)
 		},
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
-			run, err := s.runAgent(ctx, n, rec, env, d.work, turn, baseline, d.files)
+			run, err := s.runAgent(ctx, j, rec, env, d.work, turn, baseline, d.files)
 			baseline = run.sessionUsage
 			return run, err
 		},
@@ -245,7 +235,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			}
 			// The turn may have declared a tool or a dependency: the checks,
 			// and the next turn, get the environment the worktree now declares.
-			report, err := s.refresh(ctx, n, &env, d.work, true)
+			report, err := s.refresh(ctx, j, &env, d.work, true)
 			if err != nil || report != "" {
 				return false, report, err
 			}
@@ -274,7 +264,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 					}
 				}
 			}
-			passed, report, err := s.checkWork(ctx, n, &env, d.work, d.conflicted)
+			passed, report, err := s.checkWork(ctx, j, &env, d.work, d.conflicted)
 			if passed || err != nil || !o.design() {
 				return passed, report, err
 			}
@@ -335,7 +325,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			// Checkpoint directly into the attempt that will be completed,
 			// including usage from any interrupted handover launch.
 			turn := agentTurn{text: handoverBrief, resume: rec.Session, timeout: s.config().Limits.HandoverTimeout.Duration}
-			run, err := s.runAgent(ctx, n, rec, env, d.work, turn, baseline, d.files, template.Schema())
+			run, err := s.runAgent(ctx, j, rec, env, d.work, turn, baseline, d.files, template.Schema())
 			if errors.Is(err, errSwitching) {
 				return Need{}, false, err
 			}
@@ -368,7 +358,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 		}
 		s.writeLastReport(n, res.report)
-		return errors.Join(err, s.appendAttempt(ctx, n, rec))
+		return errors.Join(err, s.appendAttempt(ctx, j, n, rec))
 	}
 	if err != nil {
 		return record(err)
@@ -433,7 +423,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		rec.Detail = res.result.Summary
 		drafts = nil
 	}
-	if err := s.pushDelivery(ctx, n, d.work, d.expected, []Attempt{rec}, 0, drafts, nil); err != nil {
+	if err := s.pushDelivery(ctx, j, d.work, d.expected, []Attempt{rec}, 0, drafts, nil); err != nil {
 		return err
 	}
 	pushed = true
@@ -441,9 +431,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		s.log.Warn("drop kept work", "issue", n, "err", err)
 	}
 	if kept {
-		return s.ensurePR(ctx, o, title, res.result.Summary, head)
+		return s.ensurePR(ctx, j, o, title, res.result.Summary, head)
 	}
-	return s.ensurePR(ctx, o, title, res.result.Summary, "")
+	return s.ensurePR(ctx, j, o, title, res.result.Summary, "")
 }
 
 func spikeReportPattern(n int) string {
@@ -466,7 +456,8 @@ func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, r
 // from the observed branch or PR head, retrying an interrupted push if its lease
 // still holds. An unchanged kept PR only needs the durable plan application
 // before its PR edit.
-func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected string, batch []Attempt, final int, drafts []draft, carry *pushReview) error {
+func (s *Kindling) pushDelivery(ctx context.Context, j *job, work, expected string, batch []Attempt, final int, drafts []draft, carry *pushReview) error {
+	n := j.issue
 	a := batch[final]
 	if err := s.store.edit(n, func(d *issueDocument) {
 		if a.Role == config.RoleDesigner || len(drafts) > 0 {
@@ -488,11 +479,11 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 		return err
 	}
 	if !a.Unchanged {
-		if err := s.pushPending(ctx, n, work, expected, a.Head); err != nil {
+		if err := s.pushPending(ctx, j, n, work, expected, a.Head); err != nil {
 			return err
 		}
 	}
-	defer s.step(n, updatingGitHub)()
+	defer j.showStep(updatingGitHub)()
 	return s.publishPending(ctx, n)
 }
 
@@ -501,8 +492,8 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 // timed-out push leaves no error, so a later pass may repeat it. A saved error
 // means Git or GitHub answered, and the next pass settles from a fresh
 // observation instead of repeating.
-func (s *Kindling) pushPending(ctx context.Context, n int, dir, expected, head string) error {
-	restore := s.step(n, "pushing")
+func (s *Kindling) pushPending(ctx context.Context, j *job, n int, dir, expected, head string) error {
+	restore := j.showStep("pushing")
 	err := s.ws.Push(ctx, dir, branchName(n), expected, head)
 	restore()
 	if err != nil {
@@ -584,9 +575,9 @@ func deliveryPRBody(n int, summary string) string {
 // applying a plan to a kept PR, the checked head and PR number must still
 // match. Its title and body are observed again before a future reconcile can
 // review or merge the checked head.
-func (s *Kindling) ensurePR(ctx context.Context, o observed, title, summary, keptHead string) error {
+func (s *Kindling) ensurePR(ctx context.Context, j *job, o observed, title, summary, keptHead string) error {
 	n := o.issue.Number
-	defer s.step(n, updatingGitHub)()
+	defer j.showStep(updatingGitHub)()
 	body := deliveryPRBody(n, summary)
 	pr, err := s.gh.PRForBranch(ctx, branchName(n))
 	if err != nil {
@@ -675,17 +666,17 @@ func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string,
 // pushes the result as the head's replacement. A repeat after a lost push finds
 // the branch moved and fails the lease; the ledger then lacks the fixer's
 // attempt, which only costs the attempt limit one spare.
-func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) error {
+func (s *Kindling) fixChecksJob(ctx context.Context, j *job, o observed, act action) error {
 	n, head := o.issue.Number, act.fix.head
-	work, err := s.jobCheckout(ctx, n, head)
+	work, err := s.jobCheckout(ctx, j, head)
 	if err != nil {
 		return err
 	}
-	env, unloadable, err := s.prepareJobWork(ctx, n, work)
+	env, unloadable, err := s.prepareJobWork(ctx, j, work)
 	if err != nil {
 		return err
 	}
-	sj, resuming := s.resumedWork(n)
+	sj, resuming := j.resumedWork()
 	brief := sj.Brief
 	// A base move can hide the jobs that prompted the fix. Use their original
 	// brief when the checkpoint has one, including for a fresh session.
@@ -706,17 +697,13 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 			return err
 		}
 	}
-	s.mu.Lock()
-	if j := s.running[n]; j != nil {
-		j.snapshot.Brief = brief
-	}
-	s.mu.Unlock()
+	j.noteBrief(brief)
 
-	rec, drafts, err := s.mechanical(ctx, o, config.RoleFixer, head, env, work, brief, false, nil, func() (bool, string, error) {
+	rec, drafts, err := s.mechanical(ctx, j, o, config.RoleFixer, head, env, work, brief, false, nil, func() (bool, string, error) {
 		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
 			return false, report, err
 		}
-		return s.checkReloaded(ctx, n, &env, work, nil)
+		return s.checkReloaded(ctx, j, &env, work, nil)
 	})
 	if err == nil && rec.Outcome == outcomeDone {
 		// The fix belongs to the head's commit, whose message the merge takes.
@@ -725,7 +712,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed
-			return s.pushDelivery(ctx, n, work, head, []Attempt{rec}, 0, drafts, nil)
+			return s.pushDelivery(ctx, j, work, head, []Attempt{rec}, 0, drafts, nil)
 		}
 	}
 	if err != nil {
@@ -734,5 +721,5 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
-	return errors.Join(err, s.appendAttempt(ctx, n, rec))
+	return errors.Join(err, s.appendAttempt(ctx, j, n, rec))
 }

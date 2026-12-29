@@ -128,7 +128,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 func TestCancelledCommandHasNoReport(t *testing.T) {
 	f, _ := replanFixture(t, nil)
 	s, ctx := f.s, t.Context()
-	work, env, _, err := s.readOnlyCheckout(ctx, 7, s.defaultRef())
+	work, env, _, err := s.readOnlyCheckout(ctx, &job{issue: 7}, s.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestCancelledCommandHasNoReport(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ok, report, err = s.runCommand(child, 7, "check", []string{"bash", "-ec", holdChild}, env, work, false)
+		ok, report, err = s.runCommand(child, &job{issue: 7}, "check", []string{"bash", "-ec", holdChild}, env, work, false)
 	}()
 	waitSwitchMarker(t, work, "ready")
 	cancel()
@@ -179,19 +179,19 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 func TestCommandTimeoutKeepsFailedReport(t *testing.T) {
 	f, _ := replanFixture(t, nil)
 	s, ctx := f.s, t.Context()
-	work, env, _, err := s.readOnlyCheckout(ctx, 7, s.defaultRef())
+	work, env, _, err := s.readOnlyCheckout(ctx, &job{issue: 7}, s.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.config().Limits.AttemptTimeout.Duration = 2 * time.Second
 	const output = "command-timeout-output"
 	argv := []string{"bash", "-ec", "echo " + output + "; exec sleep 30"}
-	ok, report, err := s.runCommand(ctx, 7, "check", argv, env, work, false)
+	ok, report, err := s.runCommand(ctx, &job{issue: 7}, "check", argv, env, work, false)
 	if ok || err != nil || !strings.Contains(report, "\n"+output+"\n") {
 		t.Fatalf("timed out check = %v, %q, %v", ok, report, err)
 	}
 	s.config().Commands.Refresh = argv
-	report, err = s.refresh(ctx, 7, &env, work, true)
+	report, err = s.refresh(ctx, &job{issue: 7}, &env, work, true)
 	if err != nil || !strings.Contains(report, "\n"+output+"\n") {
 		t.Fatalf("timed out refresh = %q, %v", report, err)
 	}
@@ -233,7 +233,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 	t.Setenv("KINDLING_TEST_DIFF_MARKER", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
-		err := s.recheckJob(ctx, o, "two/c/low")
+		err := s.recheckJob(ctx, jobOf(o), o, "two/c/low")
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("cancelled recheck returned %v", err)
 		}
@@ -245,7 +245,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 	}
 
 	o.review.Head = "unavailable"
-	if err := s.recheckJob(t.Context(), o, "two/c/low"); err != nil {
+	if err := s.recheckJob(t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 	ledger := f.ledger()

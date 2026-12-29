@@ -239,7 +239,7 @@ func (s *Kindling) requestEpicSplit(ctx context.Context, batch filingBatch, draf
 	return errEpicSplitPending
 }
 
-func (s *Kindling) assessEpicSplit(ctx context.Context, o observed) error {
+func (s *Kindling) assessEpicSplit(ctx context.Context, j *job, o observed) error {
 	n := o.issue.Number
 	doc, err := s.store.load(n)
 	if err != nil || doc.EpicSplit == nil {
@@ -253,11 +253,11 @@ func (s *Kindling) assessEpicSplit(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	work, err := s.jobCheckout(ctx, n, s.defaultRef())
+	work, err := s.jobCheckout(ctx, j, s.defaultRef())
 	if err != nil {
 		return err
 	}
-	env, _, err := s.loadEnv(ctx, n, work, false)
+	env, _, err := s.loadEnv(ctx, j, work, false)
 	if err != nil {
 		return err
 	}
@@ -293,7 +293,7 @@ func (s *Kindling) assessEpicSplit(ctx context.Context, o observed) error {
 		rec.Outcome, rec.Detail = outcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
 		return nil, nil
 	}
-	err = s.runWithRepair(ctx, n, &rec, env, work, p.Brief, nil, read, template.Schema())
+	err = s.runWithRepair(ctx, j, &rec, env, work, p.Brief, nil, read, template.Schema())
 	if err != nil {
 		if stopping(ctx, err) {
 			return err

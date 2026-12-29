@@ -1430,7 +1430,12 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 				// during the pending check to verify it also withdrew the grant.
 				f.s.mu.Lock()
 				job := f.s.running[7]
-				ordinary := job != nil && !job.recovery && job.atCeiling
+				ordinary := job != nil && job.atCeiling
+				if ordinary {
+					job.mu.Lock()
+					ordinary = !job.recovery
+					job.mu.Unlock()
+				}
 				f.s.mu.Unlock()
 				if err := os.WriteFile(filepath.Join(work, "check-release"), nil, 0o600); err != nil {
 					t.Fatal(err)

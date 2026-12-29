@@ -16,15 +16,15 @@ import (
 
 // triageJob records whether a stopped issue still holds and the decision
 // about what happens next.
-func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error {
+func (s *Kindling) triageJob(ctx context.Context, j *job, o observed, act action) error {
 	n := o.issue.Number
 	profile := escalate(o.ledger, config.RoleTriager, s.config().Roles[config.RoleTriager].Profiles, 0)
 	started := time.Now()
-	work, err := s.jobCheckout(ctx, n, s.defaultRef())
+	work, err := s.jobCheckout(ctx, j, s.defaultRef())
 	if err != nil {
 		return err
 	}
-	env, _, err := s.loadEnv(ctx, n, work, false)
+	env, _, err := s.loadEnv(ctx, j, work, false)
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 		schema = append(schema, json.RawMessage(strings.Replace(string(triagerSchema),
 			`"retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"`, actions, 1)))
 	}
-	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil, schema...)
+	run, err := s.runAgent(ctx, j, &rec, env, work, agentTurn{text: brief}, nil, nil, schema...)
 	if err != nil {
 		if !act.final && !act.restricted || stopping(ctx, err) {
 			return err
@@ -98,7 +98,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 			}
 		}
 	}
-	return s.appendAttempt(ctx, n, rec)
+	return s.appendAttempt(ctx, j, n, rec)
 }
 
 func (s *Kindling) triageBrief(ctx context.Context, o observed, act action) (string, error) {
@@ -279,7 +279,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	refuse := func(problem string) error {
 		// Once the refusal is recorded, the next pass retries cleanup and
 		// derives the fallback without retrying the same links.
-		if err := s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: problem, Started: time.Now()}); err != nil {
+		if err := s.appendAttempt(ctx, nil, n, Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: problem, Started: time.Now()}); err != nil {
 			return err
 		}
 		if err := s.clearSplitMarker(ctx, n); err != nil {
@@ -502,7 +502,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	} else {
 		completed.Blockers = blockers
 	}
-	if err := s.appendAttempt(ctx, n, completed); err != nil {
+	if err := s.appendAttempt(ctx, nil, n, completed); err != nil {
 		return err
 	}
 	if err := s.clearSplitMarker(ctx, n); err != nil {

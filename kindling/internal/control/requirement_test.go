@@ -439,7 +439,7 @@ func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
 			} else {
 				cancel()
 			}
-			err = f.s.judgeRequirement(ctx, o)
+			err = f.s.judgeRequirement(ctx, jobOf(o), o)
 			if err == nil || tc.switching && !errors.Is(err, errSwitching) {
 				t.Fatalf("judge did not report the stop: %v", err)
 			}

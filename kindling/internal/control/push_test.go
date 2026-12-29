@@ -33,7 +33,7 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 				t.Fatal(err)
 			}
 			gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
-				return f.s.implementJob(ctx, o, action{kind: actImplement})
+				return f.s.implementJob(ctx, jobOf(o), o, action{kind: actImplement})
 			})
 			doc := f.document()
 			head, pending := doc.pendingHead()
@@ -82,7 +82,7 @@ func TestPendingPushDeadlineLeavesNoError(t *testing.T) {
 	marker, log := f.stallPush(false)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := f.s.pushPending(ctx, 7, f.s.ws.Mirror(), "", head); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err := f.s.pushPending(ctx, nil, 7, f.s.ws.Mirror(), "", head); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("stalled push returned %v with context error %v, want deadline", err, ctx.Err())
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -251,7 +251,7 @@ func TestRejectedRebasePush(t *testing.T) {
 		t.Fatalf("next = %v (%s), want rebase", act.kind, act.reason)
 	}
 	// Run the job synchronously to check its error before reconciling again.
-	if err := f.s.rebaseJob(ctx, o, act); err == nil || !strings.Contains(err.Error(), "remote rejected") {
+	if err := f.s.rebaseJob(ctx, jobOf(o), o, act); err == nil || !strings.Contains(err.Error(), "remote rejected") {
 		t.Fatalf("rebase push error = %v, want remote rejection", err)
 	}
 	first := f.document()

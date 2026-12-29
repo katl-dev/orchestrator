@@ -80,7 +80,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.rebaseJob(ctx, o, derive(o, f.s.config().Limits)); err == nil {
+	if err := f.s.rebaseJob(ctx, jobOf(o), o, derive(o, f.s.config().Limits)); err == nil {
 		t.Fatal("expected the fixer's worktree failure to prevent delivery")
 	}
 	ledger := f.document().Ledger
@@ -110,11 +110,11 @@ func TestCheckPreparesTheShellDeclaredAfterFix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, 7, work, false)
+	env, report, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
 	if err != nil || report != "" {
 		t.Fatalf("load initial shell: %s %v", report, err)
 	}
-	if ok, report, err := f.s.checkWork(ctx, 7, &env, work, nil); !ok || err != nil {
+	if ok, report, err := f.s.checkWork(ctx, &job{issue: 7}, &env, work, nil); !ok || err != nil {
 		t.Fatalf("check of fixed tree: %s %v", report, err)
 	}
 }
@@ -132,12 +132,12 @@ func TestRefreshFailureKeepsTheNewShellForRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, 7, work, false)
+	env, report, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
 	if err != nil || report != "" {
 		t.Fatalf("load initial shell: %s %v", report, err)
 	}
 	write(t, "updated-shell")(work)
-	if ok, report, err := f.s.checkReloaded(ctx, 7, &env, work, nil); ok || err != nil || !strings.Contains(report, "exit 1") {
+	if ok, report, err := f.s.checkReloaded(ctx, &job{issue: 7}, &env, work, nil); ok || err != nil || !strings.Contains(report, "exit 1") {
 		t.Fatalf("check after failed refresh = %v, %q, %v", ok, report, err)
 	}
 	if _, err := os.Stat(filepath.Join(work, "ran-check")); !os.IsNotExist(err) {
@@ -173,7 +173,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+			if err := f.s.rebaseJob(ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatalf("rebase failed instead of handing the shell to the fixer: %v", err)
 			}
 
@@ -213,7 +213,7 @@ func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.deliver(ctx, o, delivery{work: work, expected: old, profile: "two/c/low"}); err != nil {
+	if err := f.s.deliver(ctx, jobOf(o), o, delivery{work: work, expected: old, profile: "two/c/low"}); err != nil {
 		t.Fatalf("delivery failed instead of starting in the base's shell: %v", err)
 	}
 
