@@ -21,6 +21,11 @@ func TestCompute(t *testing.T) {
 	changes := []Review{{Head: "a", Generation: 3, Verdict: review.Changes}}
 	design := []Review{{Head: "a", Generation: 3, Verdict: review.Design}}
 	plan := []Plan{{Generation: 1}}
+	designRetry := triageDecision{
+		Generation: 4, Result: []byte(retryDecision),
+		Input:    &controlplane.TriageInput{Stop: "review-3"},
+		Progress: triageProgress{Completed: true},
+	}
 	stop := []controlplane.AttemptRecord{{
 		Grant: controlplane.Grant{Role: implementer}, ID: "stop", Generation: 2,
 		State: measures.StateSettled, Settlement: measures.SettlementApplied,
@@ -71,6 +76,9 @@ func TestCompute(t *testing.T) {
 		{"plan by default", Facts{}, ToPlan, 13},
 		{"only latest plan can be current", Facts{Plans: []Plan{{Head: "old", Generation: 2}, {Generation: 1}}}, ToPlan, 13},
 		{"design before failed checks", Facts{PR: pr, Plans: plan, Reviews: design, ChecksFailed: true}, ToTriage, 14},
+		{"design after retry", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}, triageDecisions: []triageDecision{designRetry}}, ToFix, 15},
+		{"design after retry on nit head", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}, triageDecisions: []triageDecision{designRetry}, NitHead: true}, WaitChecks, 17},
+		{"design after hold release", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}}, WaitChecks, 17},
 		{"review limit", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
 		{"unplanned task at review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToPlan, 14},
 		{"spike with a code rejection at the review limit", Facts{Spike: true, PR: pr, Reviews: changes, ReviewRounds: 1}, WaitChecks, 17},

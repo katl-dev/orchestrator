@@ -25,9 +25,11 @@ import (
 )
 
 const (
-	stopMissing     = "The original obstacle"
-	redoDecision    = `{"action":"redo","reason":"The scope needs replacing.","guidance":"Plan the remainder.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
-	replacementText = "**Done when:** A fresh delivery handles the reduced scope.\n"
+	stopMissing        = "The original obstacle"
+	redoDecision       = `{"action":"redo","reason":"The scope needs replacing.","guidance":"Plan the remainder.","blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
+	replacementText    = "**Done when:** A fresh delivery handles the reduced scope.\n"
+	maintainerDecision = `{"action":"maintainer","reason":"The operator owns the fixture.","guidance":null,"blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":{"category":"access","missing":"Fixture access","blocks":"The fixture is private.","why":"Access must be granted.","steps":"Grant fixture access."}}`
+	triageOpenDecision = "Decide which input the check accepts."
 )
 
 func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest string) controlplane.AttemptReport {
@@ -740,7 +742,11 @@ func (f *fixture) recordReviewVerdict(verdict review.Verdict, risky bool) int64 
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	result := harnessResult(f.t, `{"summary":"Recorded review evidence","findings":[],"open_decision":null}`)
+	body := `{"summary":"Recorded review evidence","findings":[],"open_decision":null}`
+	if verdict == review.Design {
+		body = strings.Replace(body, "null", `"`+triageOpenDecision+`"`, 1)
+	}
+	result := harnessResult(f.t, body)
 	if _, ok, err := f.store.EndAttempt(ctx, a.ID, *result); err != nil || !ok {
 		f.t.Fatalf("review result accepted = %v, error = %v", ok, err)
 	}
@@ -1050,10 +1056,11 @@ func TestWorkItemStepsReviewStopHoldOncePerPass(t *testing.T) {
 }
 
 // The triager sees review evidence and the open PR's identity with the
-// admitted issue material. It records a valid decision without granting
-// the next author or carrying out the decision itself.
+// admitted issue material. The controller applies the recorded decision
+// before granting another author.
 func TestWorkItemTriageEvidenceAndDecision(t *testing.T) {
 	f := setup(t)
+	gh := f.setupStopHolds()
 	f.planFirst()
 	author := f.grant(implementer, 2)
 	f.sync(reportStop(t, author, "handover", "retry"))
@@ -1082,16 +1089,16 @@ func TestWorkItemTriageEvidenceAndDecision(t *testing.T) {
 	if strings.Contains(triage.Brief, "outsider note") {
 		t.Error("triage brief includes a withheld issue comment")
 	}
-	const maintainerDecision = `{"action":"maintainer","reason":"The operator owns the fixture.","guidance":null,"blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":{"category":"access","missing":"Fixture access","blocks":"The fixture is private.","why":"Access must be granted.","steps":"Grant fixture access."}}`
 	f.sync(controlplane.AttemptReport{ID: triage.ID, Generation: triage.Generation, Result: harnessResult(t, maintainerDecision)})
-	f.pass()
-	f.noGrant()
-	f.pass()
-	_, item := f.phase(ToTriage)
-	f.noGrant()
+	for range 6 {
+		f.pass()
+		f.noGrant()
+	}
+	_, item := f.phase(WaitMaintainer)
 	if len(item.TriageDecisions) != 1 || item.TriageDecisions[0].Generation != triage.Generation ||
-		string(item.TriageDecisions[0].Result) != maintainerDecision {
-		t.Fatalf("recorded decisions = %+v", item.TriageDecisions)
+		string(item.TriageDecisions[0].Result) != maintainerDecision || !item.TriageDecisions[0].Progress.Completed ||
+		len(gh.labels) != 1 || len(gh.comments) != 1 {
+		t.Fatalf("recorded decisions = %+v, labels = %v, comments = %v", item.TriageDecisions, gh.labels, gh.comments)
 	}
 }
 

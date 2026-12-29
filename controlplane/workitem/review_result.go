@@ -326,21 +326,23 @@ func reviewFindingsBrief(earlier Review, previous []findingResult, current revie
 
 func fixReviewBrief(f Facts) (string, error) {
 	rv := f.verdictReview()
-	if rv.Verdict != review.Changes {
+	if rv.Reviewer == "" || rv.Verdict != review.Changes && rv.Verdict != review.Design {
 		return "", nil
 	}
-	findings, err := verifiedReviewFindings(rv, f.Attempts)
+	found, checks, err := recordedReviewResults(rv, f.Attempts)
 	if err != nil {
 		return "", err
 	}
-	findings = slices.DeleteFunc(findings, func(f findingResult) bool {
+	findings := slices.DeleteFunc(verifiedFindings(rv, found, checks), func(f findingResult) bool {
 		return f.Disposition != review.Block && f.Disposition != review.Nit
 	})
-	if len(findings) == 0 {
-		return "", nil
-	}
 	var brief strings.Builder
-	fmt.Fprintf(&brief, "\n## Verified review findings at %s\n", rv.Head)
-	appendReviewFindings(&brief, findings)
+	if len(findings) != 0 {
+		fmt.Fprintf(&brief, "\n## Verified review findings at %s\n", rv.Head)
+		appendReviewFindings(&brief, findings)
+	}
+	if rv.Verdict == review.Design && found.OpenDecision != "" {
+		fmt.Fprintf(&brief, "\n## Open decision\n\n%s\n", reviewProse(found.OpenDecision).Markdown())
+	}
 	return brief.String(), nil
 }
