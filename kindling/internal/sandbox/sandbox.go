@@ -120,7 +120,10 @@ func parseEnv(data []byte, env Env) (Env, error) {
 	return env, nil
 }
 
-const caBundle = "/etc/ssl/certs/ca-certificates.crt"
+const (
+	caBundle    = "/etc/ssl/certs/ca-certificates.crt"
+	accountName = "agent"
+)
 
 // Box describes one sandbox with a shell, optional harness closure, worktree
 // and explicit runtime files.
@@ -137,10 +140,10 @@ type Box struct {
 }
 
 // Command returns the command that runs argv in the box with agent.WorkDir as
-// its working directory. The caller closes the returned argument file after
-// running the command. Cancellation kills the box's process group, and with it
-// bubblewrap and every process in the box's PID namespace.
-func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, *os.File, error) {
+// its working directory. The caller must call the returned cleanup function
+// after running or discarding the command. Cancellation kills the box's process
+// group, and with it bubblewrap and every process in the box's PID namespace.
+func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, func(), error) {
 	envBin, err := lookPath(b.Env, "env")
 	if err != nil {
 		return nil, nil, err
@@ -164,6 +167,8 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, *os.File, e
 		"--symlink", envBin, "/usr/bin/env",
 		"--symlink", shBin, "/bin/sh",
 		"--ro-bind", b.CA, caBundle,
+		"--ro-bind-data", "4", "/etc/passwd",
+		"--ro-bind-data", "5", "/etc/group",
 	}
 	// Deliberate duplication: runner/sandbox/sandbox.go also assembles store
 	// binds. Share the loop when both launchers can use one sandbox package.
@@ -209,25 +214,53 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, *os.File, e
 		args = append(args, "--setenv", key, value)
 	}
 
+	// Deliberate duplication: runner/sandbox/etc.go (WriteEtc) also renders
+	// single-entry account files. Share the rendering when both launchers can
+	// use one sandbox package.
+	uid, gid := os.Getuid(), os.Getgid()
 	// Bubblewrap reads setup arguments through a private FD. Its own exec
 	// environment and argv carry neither the shell variables nor its secrets.
-	fd, err := unix.MemfdCreate("kindling-bwrap", unix.MFD_CLOEXEC)
-	if err != nil {
-		return nil, nil, err
+	data := [...]struct{ name, content string }{
+		{"kindling-bwrap", strings.Join(args, "\x00") + "\x00"},
+		{"kindling-passwd", fmt.Sprintf("%s:x:%d:%d::%s:/bin/sh\n", accountName, uid, gid, agent.HomeDir)},
+		{"kindling-group", fmt.Sprintf("%s:x:%d:\n", accountName, gid)},
 	}
-	argFile := os.NewFile(uintptr(fd), "kindling-bwrap")
-	_, err = argFile.WriteString(strings.Join(args, "\x00") + "\x00")
-	if err == nil {
-		_, err = argFile.Seek(0, 0)
+	// ExtraFiles assigns these in order to FDs 3, 4 and 5 in the child.
+	files := make([]*os.File, 0, len(data))
+	closeFiles := func() {
+		for _, file := range files {
+			_ = file.Close()
+		}
 	}
-	if err != nil {
-		_ = argFile.Close()
-		return nil, nil, err
+	for _, entry := range data {
+		file, err := memFile(entry.name, entry.content)
+		if err != nil {
+			closeFiles()
+			return nil, nil, fmt.Errorf("prepare %s: %w", entry.name, err)
+		}
+		files = append(files, file)
 	}
 	cmd := proc.Command(ctx, "bwrap", append([]string{"--args", "3", "--"}, argv...)...)
 	cmd.Env = []string{}
-	cmd.ExtraFiles = []*os.File{argFile}
-	return cmd, argFile, nil
+	cmd.ExtraFiles = files
+	return cmd, closeFiles, nil
+}
+
+func memFile(name, content string) (*os.File, error) {
+	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), name)
+	_, err = file.WriteString(content)
+	if err == nil {
+		_, err = file.Seek(0, 0)
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 // Deliberate duplication: runner/sandbox/sandbox.go assembles the same
@@ -241,7 +274,7 @@ func (b Box) environ() []string {
 		vars[k] = v
 	}
 	fixed := map[string]string{
-		"HOME": agent.HomeDir, "USER": "agent", "LOGNAME": "agent",
+		"HOME": agent.HomeDir, "USER": accountName, "LOGNAME": accountName,
 		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": "/tmp", "TERM": "dumb",
 		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
 		// The shell's own value names a build directory on the host, but

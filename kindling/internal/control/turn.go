@@ -340,7 +340,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	runCtx, cancel := context.WithTimeout(child, timeout)
 	defer cancel()
-	cmd, args, err := box.Command(runCtx, l.Argv)
+	cmd, closeFiles, err := box.Command(runCtx, l.Argv)
 	if err != nil {
 		s.endTurn(n)
 		if cause := context.Cause(child); interruptedCause(cause) {
@@ -348,7 +348,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		}
 		return agentRun{}, err
 	}
-	defer func() { _ = args.Close() }()
+	defer closeFiles()
 
 	var stderr bytes.Buffer
 	cmd.Stdin = bytes.NewReader(l.Stdin)
@@ -605,11 +605,11 @@ func (s *Kindling) runCommand(caller context.Context, n int, name string, argv [
 	if err != nil {
 		return false, "", err
 	}
-	cmd, args, err := box.Command(ctx, argv)
+	cmd, closeFiles, err := box.Command(ctx, argv)
 	if err != nil {
 		return false, "", err
 	}
-	defer func() { _ = args.Close() }()
+	defer closeFiles()
 	reports := filepath.Join(s.ws.issueDir(n), "reports")
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		return false, "", err

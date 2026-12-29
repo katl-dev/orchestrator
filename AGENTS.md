@@ -20,6 +20,8 @@ Build the control plane OCI layout with `nix build path:.#seter-control-plane-im
 
 Run the sandbox integration suite on a runner with `nix develop path:. -c go test -tags runnerhost ./runner/sandbox`. It needs unprivileged user namespaces, `/dev/net/tun`, and working DNS (`SETER_SANDBOX_TEST_NAME` defaults to `github.com`). The controlled TCP listener uses a non-loopback IPv4 address that pasta has not copied into the guest, so a runner with a single IPv4 address needs an additional local address for the test. The KVM test also needs a usable `/dev/kvm` and skips when it is unavailable. On Ubuntu, AppArmor must allow user namespaces for bwrap and pasta. From this suite, `scripts/check` runs `TestSandboxHidesHost`, so the check environment must allow nested unprivileged user namespaces.
 
+`scripts/check` also runs Kindling's account lookup test. Run it alone with `nix develop path:. -c go test -count=1 -tags runnerhost -run '^TestSandboxAccount$' ./kindling/internal/sandbox`. It requires unprivileged user namespaces. It runs without pasta or `/dev/net/tun`.
+
 `scripts/check` runs the request and tracker client sandbox fixtures. Run them with `nix develop path:. -c go test -tags runnerhost -run '^Test(RequestClient|Tracker)InSandbox$' ./runner`. Both need the Agent profile's namespace support and `/dev/net/tun`. The request fixture's host gate case also needs a usable `/dev/kvm`.
 
 For the request-client, tracker, host-unit and world-command tests, `scripts/check` reports missing capabilities and skips the affected tests locally. In GitHub Actions any skip or missing pass fails the job, so the environment needs a systemd user manager with `XDG_RUNTIME_DIR` set, `/dev/net/tun`, a usable `/dev/kvm`, and subordinate IDs.

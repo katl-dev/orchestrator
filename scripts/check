@@ -76,6 +76,8 @@ go test -race -tags experimentfixture ./kindling/internal/experiment
 # Run the runnerhost tests uncached so they exercise the current binaries and host capabilities.
 go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sandbox | tee "$generated/sandbox-hides-host"
 grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
+go test -count=1 -tags runnerhost -run '^TestSandboxAccount$' -v ./kindling/internal/sandbox | tee "$generated/sandbox-account"
+grep -q '^--- PASS: TestSandboxAccount' "$generated/sandbox-account"
 
 run_runner_host_tests() {
   local pattern log="$generated/$1" name

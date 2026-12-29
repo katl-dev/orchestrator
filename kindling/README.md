@@ -237,7 +237,9 @@ packaged absolute path. Investigator launches also mount the verified closures
 of the other configured harnesses and list their absolute paths in the brief.
 Kindling passes the target shell's `PATH` to the launcher. A harness package
 can supply its own runtime helpers. Both sandbox types receive the package's
-pinned CA bundle. The target shell supplies its own language settings.
+pinned CA bundle. Each sandbox also gets generated, read-only `/etc/passwd`
+and `/etc/group` files with one `agent` entry each for its UID and GID.
+The target shell supplies its own language settings.
 Checks have no network.
 
 The target can expose the writable `/cache` through

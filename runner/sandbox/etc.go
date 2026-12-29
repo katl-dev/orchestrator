@@ -15,6 +15,9 @@ func WriteEtc(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	// Deliberate duplication: kindling/internal/sandbox/sandbox.go (Box.Command)
+	// also renders single-entry account files. Share the rendering when both
+	// launchers can use one sandbox package.
 	for _, file := range []struct{ name, content string }{
 		{"passwd", fmt.Sprintf("%s:x:%d:%d::%s:/bin/sh\n", sandboxlayout.User, sandboxlayout.UID, sandboxlayout.GID, sandboxlayout.HomeDir)},
 		{"group", fmt.Sprintf("%s:x:%d:\n", sandboxlayout.User, sandboxlayout.GID)},
