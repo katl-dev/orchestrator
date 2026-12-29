@@ -149,7 +149,7 @@ func (r reconciler) disposeTriagePR(ctx context.Context, issue int, d *triageDec
 		switch {
 		case progress.Unconfirmed:
 			return 0, triageRefusal("The keyed pull request explanation could not be confirmed.")
-		case githubWriteRefused(err):
+		case github.WriteRefused(err):
 			return 0, triageRefusal("GitHub refused the pull request explanation.")
 		case err != nil || !progress.Done:
 			return progress.After, err
@@ -220,7 +220,7 @@ func (r reconciler) disposeTriagePR(ctx context.Context, issue int, d *triageDec
 }
 
 func unverifiedTriageWrite(name string, err error) error {
-	if githubWriteRefused(err) {
+	if github.WriteRefused(err) {
 		return triageRefusal("GitHub refused " + name + ".")
 	}
 	if err != nil {

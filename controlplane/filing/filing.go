@@ -54,15 +54,20 @@ func New(store *controlplane.Store, gh *github.Client, cache *github.Cache, admi
 
 type Batch struct {
 	Source int
-	Home   int  // The issue whose parent the drafts inherit and where holds go.
+	Home   int  // The issue whose parent the drafts inherit and where holds go. Zero for a window.
 	Found  bool // Apply the release's limits for work no open issue waits on.
 	// Investigation scopes a spike's batch to the attempt that delivered its report.
 	Investigation string
 	Drafts        []Draft
+
+	spreadReview string // Separate checkpoint and report refusals without a hold.
 }
 
 func (b Batch) id() string {
 	source := strconv.Itoa(b.Source)
+	if b.spreadReview != "" {
+		return source + "-" + b.spreadReview
+	}
 	if b.Investigation != "" {
 		return source + "-" + b.Investigation
 	}
@@ -70,10 +75,10 @@ func (b Batch) id() string {
 }
 
 func batchSource(id string) (int, error) {
-	source, investigation, scoped := strings.Cut(id, "-")
+	source, scope, scoped := strings.Cut(id, "-")
 	number, err := strconv.Atoi(source)
 	if err != nil || number <= 0 || strconv.Itoa(number) != source ||
-		scoped && (investigation == "" || strings.ContainsAny(investigation, "/ \t\r\n")) {
+		scoped && (scope == "" || strings.ContainsAny(scope, "/ \t\r\n")) {
 		return 0, fmt.Errorf("invalid filing batch ID %q", id)
 	}
 	return number, nil
@@ -121,6 +126,7 @@ type draftRecord struct {
 	Workflow      *roles.OperatorWorkflow `json:"workflow,omitempty"`
 	Write         *draftWrite             `json:"write,omitempty"`
 	Found         *foundDraft             `json:"found,omitempty"`
+	Refusal       string                  `json:"refusal,omitempty"` // A definitive refusal of a spread draft's write.
 	// Every create and repair carries this same option. Once settled, it
 	// remains the record of what the App wrote, even if the issue changes.
 	Priority        string `json:"priority,omitempty"`
@@ -162,7 +168,7 @@ type pass struct {
 // delay, including after Filed while a repeated comment is watched for strays.
 // Use the calling controller's backoff after an error.
 func (f *Filer) File(ctx context.Context, batch Batch) (Result, time.Duration, error) {
-	if batch.Source <= 0 || batch.Home <= 0 {
+	if batch.Source <= 0 || batch.Home < 0 || batch.Home == 0 && batch.spreadReview == "" {
 		return Result{}, 0, errors.New("filing requires positive source and home numbers")
 	}
 	id := batch.id()
@@ -203,33 +209,37 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		}
 	}
 	if refusal != "" {
-		if p.RefusalReleased {
-			return p.result(Refused), 0, p.save(ctx, Refused, refusal)
-		}
-		return p.raise(ctx, hold{What: refusal})
+		return p.refuse(ctx, hold{What: refusal})
 	}
 
 	var after time.Duration
 	for _, draft := range p.batch.Drafts {
 		rec := p.Drafts[draft.Key]
 		progress, err := p.writeDraft(ctx, draft, rec)
-		if err != nil {
+		if err != nil && (rec.Refusal == "" || !github.WriteRefused(err)) {
 			return p.result(p.activeState()), 0, err
 		}
 		after = controlplane.Sooner(after, progress.After)
-		if progress.Unconfirmed {
+		if progress.Unconfirmed || rec.Refusal != "" {
 			what := fmt.Sprintf("Draft %s (%s) has an unconfirmed create. Lookups read the App's open and closed issues updated since %s.",
 				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Create.IssueLookupSince().Format(time.RFC3339))
-			return p.raise(ctx, hold{What: what, DraftKey: draft.Key})
+			if rec.Refusal != "" {
+				what = fmt.Sprintf("GitHub refused draft %s (%s): %s.",
+					field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Refusal)
+			}
+			if p.batch.spreadReview != "" {
+				// Finish placement and field read-back for earlier drafts.
+				if err := p.settle(ctx); err != nil {
+					return p.result(Filing), 0, err
+				}
+			}
+			return p.refuse(ctx, hold{What: what, DraftKey: draft.Key})
 		}
 		if !progress.Done {
 			return p.result(Filing), after, nil
 		}
 	}
-	if err := p.settleParents(ctx); err != nil {
-		return p.result(Filing), 0, err
-	}
-	if err := p.settlePriorities(ctx); err != nil {
+	if err := p.settle(ctx); err != nil {
 		return p.result(Filing), 0, err
 	}
 	if len(p.batch.Drafts) != 0 && p.row.Phase != string(Filed) {
@@ -238,6 +248,13 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		}
 	}
 	return p.result(Filed), after, nil
+}
+
+func (p *pass) settle(ctx context.Context) error {
+	if err := p.settleParents(ctx); err != nil {
+		return err
+	}
+	return p.settlePriorities(ctx)
 }
 
 func (p *pass) markerKey(key string) string {
@@ -308,6 +325,16 @@ func (p *pass) raise(ctx context.Context, gate hold) (Result, time.Duration, err
 	}
 	_, after, err := p.stepHold(ctx)
 	return p.result(Held), after, err
+}
+
+func (p *pass) refuse(ctx context.Context, gate hold) (Result, time.Duration, error) {
+	if p.batch.spreadReview == "" && (gate.DraftKey != "" || !p.RefusalReleased) {
+		return p.raise(ctx, gate)
+	}
+	if err := p.save(ctx, Refused, gate.What); err != nil {
+		return p.result(p.activeState()), 0, err
+	}
+	return p.result(Refused), 0, nil
 }
 
 func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {

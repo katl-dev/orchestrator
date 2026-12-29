@@ -3,7 +3,6 @@ package workitem
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -39,7 +38,7 @@ func (r reconciler) ensureBlockedBy(ctx context.Context, issue, cause int, name 
 		return false, "", err
 	}
 	writeErr := r.repo.AddBlockedBy(ctx, issue, cause)
-	refused := githubWriteRefused(writeErr)
+	refused := github.WriteRefused(writeErr)
 	if writeErr != nil && !refused {
 		// The next pass starts with a live read before it can add the link again.
 		return false, "", writeErr
@@ -81,19 +80,4 @@ func (r reconciler) dependencyBlockers(ctx context.Context, number int) ([]int, 
 		blockers = append(blockers, ref.Number)
 	}
 	return blockers, nil
-}
-
-// A definitive HTTP refusal needs an operator to resolve it. Rate limits,
-// conflicts and uncertain responses can instead be retried by observation.
-func githubWriteRefused(err error) bool {
-	var status *github.StatusError
-	if !errors.As(err, &status) {
-		return false
-	}
-	switch status.Status {
-	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity:
-		return true
-	default:
-		return false
-	}
 }

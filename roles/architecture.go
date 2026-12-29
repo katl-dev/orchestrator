@@ -140,9 +140,9 @@ func architectureProblems(doc document, c Context) []Problem {
 
 // RenderCorrection builds the target intake text checked by the role validator.
 // Only the pinned citation identities are needed to render the evidence.
-func (c *ArchitectureContext) RenderCorrection(a SpreadAnswer, section string) (title, body string, err error) {
+func (c *ArchitectureContext) RenderCorrection(a SpreadAnswer, section string) (field.Line, field.Prose, error) {
 	if a.Correction == nil {
-		return "", "", errors.New("missing spread correction")
+		return field.Line{}, field.Prose{}, errors.New("missing spread correction")
 	}
 	correction := a.Correction
 	var prefix strings.Builder
@@ -168,14 +168,13 @@ func (c *ArchitectureContext) RenderCorrection(a SpreadAnswer, section string) (
 		fmt.Fprintf(&prefix, "\n\nPlanning: %s", correction.PlanningReason)
 	}
 	before := field.Neutralise(prefix.String()) + "\n\n"
-	body = before + fmt.Sprintf("**%s:** %s", section, field.Neutralise(correction.Acceptance))
-	title = field.Neutralise(correction.Title)
-	_, titleErr := field.NewLine(title, field.LineCap)
-	_, bodyErr := field.NewProse(body, field.ProseCap)
+	body := before + fmt.Sprintf("**%s:** %s", section, field.Neutralise(correction.Acceptance))
+	title, titleErr := field.NewLine(field.Neutralise(correction.Title), field.LineCap)
+	prose, bodyErr := field.NewProse(body, field.ProseCap)
 	actual, _, ok := issues.SectionWithPrefix(body, section)
 	if strings.TrimSpace(section) == "" || strings.ContainsAny(section, "\r\n") || !ok || actual != before ||
 		len(body) > field.ProseCap || titleErr != nil || bodyErr != nil {
-		return "", "", errors.New("rendered correction exceeds the draft bounds or lacks the target acceptance section")
+		return field.Line{}, field.Prose{}, errors.New("rendered correction exceeds the draft bounds or lacks the target acceptance section")
 	}
-	return title, body, nil
+	return title, prose, nil
 }
