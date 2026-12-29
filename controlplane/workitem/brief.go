@@ -37,9 +37,11 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 	appendMaterial(&brief, issue)
 	if role == triager {
 		grant.Triage = &controlplane.TriageInput{
-			SourceRevision: triageSourceRevision(issue),
-			Plan:           latestPlan(f.Plans).Generation, Stop: f.activeStop().cause(),
-			PriorMergedPRs: f.priorMergedPRs,
+			SourceRevision:  triageSourceRevision(issue),
+			RewriteRevision: issue.RewriteRevision,
+			Plan:            latestPlan(f.Plans).Generation,
+			Stop:            f.activeStop().cause(),
+			PriorMergedPRs:  f.priorMergedPRs,
 		}
 		if grant.BriefPR != 0 && f.PR != nil {
 			grant.Triage.PRBase = f.PR.Base

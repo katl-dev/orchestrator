@@ -139,6 +139,24 @@ func TestCloseIssueSetsCompleted(t *testing.T) {
 	}
 }
 
+func TestEditIssueBodyWritesOnlyTheBody(t *testing.T) {
+	api := fakeGitHub(t, false, nil)
+	api.rest = func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+			t.Error(err)
+		}
+		if r.Method != http.MethodPatch || r.URL.Path != "/repos/o/r/issues/7" ||
+			len(data) != 1 || data["body"] != "Revised scope" {
+			t.Errorf("issue write = %s %s %v", r.Method, r.URL.Path, data)
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := api.EditIssueBody(t.Context(), 7, "Revised scope"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Reject using the App's installation identity for authorship, treating PRs
 // as issues, or stopping at the first page.
 func TestAppIssuesSinceReadsAppIssuesAcrossPages(t *testing.T) {

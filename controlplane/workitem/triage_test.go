@@ -1061,7 +1061,7 @@ func TestWorkItemTriageEvidenceAndDecision(t *testing.T) {
 	f.pass()
 
 	client := materialClient(t)
-	f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+	f.material = admission.New(f.store, github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 	f.pass()
 	triage := f.grant(triager, 5)
 	for _, want := range []string{

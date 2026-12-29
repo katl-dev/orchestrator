@@ -44,6 +44,7 @@ type Material struct {
 	Title, Body Text
 	// Issue field revisions come from the same read as the admitted text.
 	TitleWrittenAt, BodyWrittenAt time.Time
+	RewriteRevision               string
 	Comments                      []Comment
 	Withheld                      int
 	AppTexts                      int
@@ -51,6 +52,7 @@ type Material struct {
 
 // Admitter applies the admission rule to what GitHub holds.
 type Admitter struct {
+	store       *controlplane.Store
 	cache       *github.Cache
 	client      *github.Client
 	heads       *heads.Attributor
@@ -58,8 +60,8 @@ type Admitter struct {
 }
 
 // New returns an Admitter for the deployment's list of maintainer account IDs.
-func New(cache *github.Cache, client *github.Client, attributor *heads.Attributor, maintainers []int64) *Admitter {
-	return &Admitter{cache: cache, client: client, heads: attributor, maintainers: slices.Clone(maintainers)}
+func New(store *controlplane.Store, cache *github.Cache, client *github.Client, attributor *heads.Attributor, maintainers []int64) *Admitter {
+	return &Admitter{store: store, cache: cache, client: client, heads: attributor, maintainers: slices.Clone(maintainers)}
 }
 
 // trust is the deployment's list with the App's own account.
@@ -107,28 +109,39 @@ func (a *Admitter) TrustedAccount(ctx context.Context, id int64) (bool, error) {
 // is unknown stays unknown rather than falling back to the author. A time GitHub did not give is left zero for the
 // caller to refuse, never filled in from the creation time.
 func lastWriter(author github.Actor, created time.Time, edit github.Attribution) (github.Actor, time.Time) {
-	if !edit.Edited && edit.Actor.ID == 0 && edit.At.IsZero() {
-		return author, created
+	if hasEdit(edit) {
+		return edit.Actor, edit.At
 	}
-	return edit.Actor, edit.At
+	return author, created
 }
 
-// issueAdmitted applies the issue row of the table. The title's last writer is
+func hasEdit(edit github.Attribution) bool {
+	return edit.Edited || edit.ID != "" || edit.Actor.ID != 0 || !edit.At.IsZero()
+}
+
+// ordinaryIssueAdmission applies the independent author and readiness routes.
+// The title's last writer is
 // the latest rename event and the body's is the body editor, which GitHub
 // records independently, so neither stands in for the other.
-func issueAdmitted(issue github.Issue, t trust, readyLabel string) bool {
+func ordinaryIssueAdmission(issue github.Issue, t trust, readyLabel string) (bool, ReadinessApplication) {
 	titleWriter, titleAt := lastWriter(issue.Author, issue.CreatedAt, issue.TitleEdit)
 	bodyWriter, bodyAt := lastWriter(issue.Author, issue.CreatedAt, issue.BodyEdit)
 	if t.account(issue.Author.ID) && t.account(titleWriter.ID) && t.account(bodyWriter.ID) {
-		return true
+		return true, ReadinessApplication{}
 	}
 	// A label vouches only for text written before it, and only as a person's
 	// act: both field times and the label's must be known.
-	label, ok := issue.Labels[readyLabel]
-	if readyLabel == "" || !ok || label.At.IsZero() || titleAt.IsZero() || bodyAt.IsZero() {
-		return false
+	event := issue.Labels[readyLabel]
+	if readyLabel != "" && qualifies(event, t, titleAt, bodyAt) {
+		event.At = event.At.UTC()
+		return true, ReadinessApplication{Name: readyLabel, Event: event}
 	}
-	return t.maintainer(label.Actor.ID) && label.At.After(titleAt) && label.At.After(bodyAt)
+	return false, ReadinessApplication{}
+}
+
+func qualifies(label github.Attribution, t trust, titleAt, bodyAt time.Time) bool {
+	return t.maintainer(label.Actor.ID) && !label.At.IsZero() && !titleAt.IsZero() && !bodyAt.IsZero() &&
+		label.At.After(titleAt) && label.At.After(bodyAt)
 }
 
 // Deliberate duplication: kindling/internal/control/brief.go admitted decides
@@ -183,7 +196,11 @@ func (a *Admitter) ListedMaterial(ctx context.Context, issues map[int]github.Iss
 	}
 	result := make(map[int]Material, len(issues)+len(prs))
 	for _, issue := range issues {
-		if issueAdmitted(issue, t, readyLabel) {
+		admitted, _, err := a.evaluateIssue(ctx, issue, readyLabel, t)
+		if err != nil {
+			return nil, err
+		}
+		if admitted {
 			result[issue.Number] = Material{Admitted: true, Title: Text{issue.Title}, Body: Text{issue.Body}}
 		}
 	}
@@ -198,18 +215,15 @@ func (a *Admitter) ListedMaterial(ctx context.Context, issues map[int]github.Iss
 // IssueAdmitted checks a supplied issue snapshot without refreshing it.
 // Use IssueMaterial for a fresh decision before admitting a WorkItem.
 func (a *Admitter) IssueAdmitted(ctx context.Context, issue github.Issue, readyLabel string) (bool, error) {
-	t, err := a.trust(ctx)
-	if err != nil {
-		return false, err
-	}
-	return issueAdmitted(issue, t, readyLabel), nil
+	admitted, _, err := a.EvaluateIssue(ctx, issue, readyLabel)
+	return admitted, err
 }
 
 // IssueMaterial returns what a brief may hold of issue n. readyLabel is the
 // target's readiness label, work.ready_label. An issue whose title and body are
-// not admitted yields Admitted false and nothing else; its WorkItem starts no
-// attempt until a maintainer applies the label again. A failed read is an
-// error and never a partial Material.
+// not admitted yields Admitted false and nothing else, so its WorkItem starts
+// no attempt from that read. A failed read is an error and never a partial
+// Material.
 func (a *Admitter) IssueMaterial(ctx context.Context, n int, readyLabel string) (Material, error) {
 	t, err := a.trust(ctx)
 	if err != nil {
@@ -221,8 +235,9 @@ func (a *Admitter) IssueMaterial(ctx context.Context, n int, readyLabel string) 
 	if err != nil {
 		return Material{}, err
 	}
-	if !issueAdmitted(issue, t, readyLabel) {
-		return Material{}, nil
+	admitted, _, err := a.evaluateIssue(ctx, issue, readyLabel, t)
+	if err != nil || !admitted {
+		return Material{}, err
 	}
 	comments, err := a.client.IssueComments(ctx, n)
 	if err != nil {
@@ -231,6 +246,9 @@ func (a *Admitter) IssueMaterial(ctx context.Context, n int, readyLabel string) 
 	_, titleAt := lastWriter(issue.Author, issue.CreatedAt, issue.TitleEdit)
 	_, bodyAt := lastWriter(issue.Author, issue.CreatedAt, issue.BodyEdit)
 	m := Material{Admitted: true, Title: Text{issue.Title}, Body: Text{issue.Body}, TitleWrittenAt: titleAt, BodyWrittenAt: bodyAt}
+	if revision, ok := RewriteRevision(issue); ok {
+		m.RewriteRevision = revision.Key()
+	}
 	admitComments(&m, comments, t)
 	return m, nil
 }

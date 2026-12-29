@@ -83,7 +83,7 @@ func TestWorkItemGrantsSpikeToInvestigator(t *testing.T) {
 				20: `{"number":20,"state":"OPEN","title":"First dependant","body":"Wait.","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":7}}`,
 				21: `{"number":21,"state":"OPEN","title":"Outsider title","body":"Wait.","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":8}}`,
 			})
-			f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+			f.material = admission.New(f.store, github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 			f.pass()
 			f.phase(ToPlan)
 			grant := f.grant(investigator, 1)

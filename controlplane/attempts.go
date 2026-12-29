@@ -60,11 +60,12 @@ type Grant struct {
 // TriageInput binds a triage lease to the scope and stop shown in its brief.
 // BriefPR and BriefPRHead on the same grant identify the open PR, if any.
 type TriageInput struct {
-	SourceRevision string `json:"source_revision"`
-	Plan           int64  `json:"plan,omitempty"`
-	Stop           string `json:"stop"`
-	PRBase         string `json:"pr_base,omitempty"`
-	PriorMergedPRs []int  `json:"prior_merged_prs,omitempty"`
+	SourceRevision  string `json:"source_revision"`
+	RewriteRevision string `json:"rewrite_revision,omitempty"`
+	Plan            int64  `json:"plan,omitempty"`
+	Stop            string `json:"stop"`
+	PRBase          string `json:"pr_base,omitempty"`
+	PriorMergedPRs  []int  `json:"prior_merged_prs,omitempty"`
 }
 
 // SpikeDependant is an open issue blocked by a spike. Title is empty when

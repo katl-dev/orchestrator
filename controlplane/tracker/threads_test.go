@@ -42,7 +42,7 @@ func (p *trackerPolicy) ListedMaterial(ctx context.Context, issues map[int]githu
 }
 
 func (f *fixture) admitter(maintainers ...int64) *admission.Admitter {
-	return admission.New(f.cache, f.github, heads.New(f.store, f.github), maintainers)
+	return admission.New(f.store, f.cache, f.github, heads.New(f.store, f.github), maintainers)
 }
 
 type graphVariables struct {

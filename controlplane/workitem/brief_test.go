@@ -34,7 +34,7 @@ func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := materialClient(t)
-	f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+	f.material = admission.New(f.store, github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 	f.pass()
 	f.noGrant()
 	if err := f.store.RecordBranchActivity(t.Context(), []controlplane.ActivityEntry{{
@@ -88,7 +88,7 @@ func TestWorkItemBriefUsesRecordedPullRequestText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
 			client := materialClient(t)
-			f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+			f.material = admission.New(f.store, github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 			if err := RecordPullRequestText(t.Context(), f.store, issueNumber, tc.recorded.PR, tc.recorded.Title, tc.recorded.Body); err != nil {
 				t.Fatal(err)
 			}

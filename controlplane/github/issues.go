@@ -89,7 +89,7 @@ func (c *Client) ChangedIssues(ctx context.Context, since time.Time) ([]Issue, t
 func (c *Client) scanIssues(ctx context.Context, full bool, water time.Time, states []string, visit func(graphIssue) error) (time.Time, error) {
 	return scan(ctx, full, water, func(after *string) (connection[graphIssue], error) {
 		data, err := graphQuery[struct{ Issues connection[graphIssue] }](ctx, c, issuesQuery,
-			map[string]any{"after": after, "states": states})
+			map[string]any{"after": after, "states": states}, optionalIssueEditHistory)
 		return data.Issues, err
 	}, func(node graphIssue) time.Time { return node.UpdatedAt }, visit)
 }
@@ -238,6 +238,15 @@ func (c *Client) issueDatabaseID(ctx context.Context, n int) (int64, error) {
 // ReopenIssue sets the issue's state to open.
 func (c *Client) ReopenIssue(ctx context.Context, n int) error {
 	return c.patchIssue(ctx, n, issueState{State: "open"})
+}
+
+// EditIssueBody replaces only the body. WorkItem observes the intended output
+// and its App edit before deciding whether a lost response needs a retry.
+func (c *Client) EditIssueBody(ctx context.Context, n int, body string) error {
+	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), struct {
+		Body string `json:"body"`
+	}{body}, nil)
+	return err
 }
 
 // Labels reads live label membership for an issue or pull request.

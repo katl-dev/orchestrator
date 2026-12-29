@@ -93,22 +93,25 @@ type draftFiler interface {
 }
 
 type reconciler struct {
-	filer      draftFiler
-	store      *controlplane.Store
-	leases     *controlplane.Leases
-	budget     *budget.Budget
-	issues     issueSource
-	repo       repository
-	material   materialSource
-	decisions  *decisions.Decisions
-	moveBranch func(context.Context, controlplane.Key) (time.Duration, error)
-	now        func() time.Time
-	ciReports  map[string]ciReport
+	filer       draftFiler
+	store       *controlplane.Store
+	leases      *controlplane.Leases
+	budget      *budget.Budget
+	issues      issueSource
+	repo        repository
+	material    materialSource
+	admitSource func(context.Context, github.Issue, string) (bool, admission.ReadinessApplication, error)
+	editSource  func(context.Context, int, string) error
+	decisions   *decisions.Decisions
+	moveBranch  func(context.Context, controlplane.Key) (time.Duration, error)
+	now         func() time.Time
+	ciReports   map[string]ciReport
 }
 
 // NewController creates the controller for admitted WorkItems.
 func NewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, gh *github.Client, cache *github.Cache, admitter *admission.Admitter, holds *decisions.Decisions, filer *filing.Filer) (*controlplane.Controller, error) {
 	r := newReconciler(store, leases, pacing, gh, cache, admitter, holds)
+	r.admitSource, r.editSource = admitter.EvaluateIssue, gh.EditIssueBody
 	if filer != nil {
 		r.filer = filer
 	}

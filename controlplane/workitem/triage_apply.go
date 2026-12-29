@@ -106,7 +106,8 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 	}
 	// The action-specific callers own when shared effects are requested. A
 	// newly merged delivery can supersede even a decision they have yet to stage.
-	if d.Progress.Disposal == nil && len(d.Progress.Transfers) == 0 && (f.PR == nil || !f.PR.Merged) {
+	rewrite := item.issueRewrite(d.Generation)
+	if rewrite == nil && d.Progress.Disposal == nil && len(d.Progress.Transfers) == 0 && (f.PR == nil || !f.PR.Merged) {
 		return interval, nil
 	}
 	check := func(ctx context.Context) (github.PR, string, error) {
@@ -119,19 +120,32 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		}
 		return pr, branch, nil
 	}
-	_, _, err := check(ctx)
-	if err == nil {
-		err = r.preflightTriageEffects(ctx, *d)
-	}
 	var after time.Duration
-	if err == nil && d.Progress.Disposal != nil {
-		after, err = r.disposeTriagePR(ctx, item.Issue, d, check, save)
-	}
-	if err == nil && after == 0 {
-		for i := range d.Progress.Transfers {
-			err = r.transferTriageWait(ctx, &d.Progress.Transfers[i], check, save)
-			if err != nil {
-				break
+	var err error
+	if rewrite != nil && rewrite.Result == nil {
+		// Only resume an intent staged by the action caller. The pending
+		// decision alone does not start the rewrite or any other effect.
+		if _, _, err = r.checkTriagePR(ctx, item, *d); err == nil {
+			var verified bool
+			verified, err = r.rewriteTriageBody(ctx, row, item, d, readyLabel)
+			if verified {
+				after = time.Millisecond
+			}
+		}
+	} else {
+		_, _, err = check(ctx)
+		if err == nil {
+			err = r.preflightTriageEffects(ctx, *d)
+		}
+		if err == nil && d.Progress.Disposal != nil {
+			after, err = r.disposeTriagePR(ctx, item.Issue, d, check, save)
+		}
+		if err == nil && after == 0 {
+			for i := range d.Progress.Transfers {
+				err = r.transferTriageWait(ctx, &d.Progress.Transfers[i], check, save)
+				if err != nil {
+					break
+				}
 			}
 		}
 	}
@@ -169,7 +183,11 @@ func (r reconciler) checkTriageScope(ctx context.Context, item itemRecord, d tri
 	if err != nil {
 		return err
 	}
-	if !material.Admitted || triageSourceRevision(material) != d.Input.SourceRevision {
+	matches := triageSourceRevision(material) == d.Input.SourceRevision
+	if rewrite := item.issueRewrite(d.Generation); rewrite != nil && rewrite.Result != nil {
+		matches = material.RewriteRevision == rewrite.OutputRevision().Key()
+	}
+	if !material.Admitted || !matches {
 		return triageRefusal("The admitted source scope changed after triage.")
 	}
 	return nil

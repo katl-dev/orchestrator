@@ -222,7 +222,7 @@ func TestReviewSpikeBriefAndFixRound(t *testing.T) {
 		12: `{"number":12,"state":"OPEN","title":"Original dependant","body":"Wait.","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":7}}`,
 		14: `{"number":14,"state":"OPEN","title":"Unadmitted dependant title","body":"Wait.","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":8}}`,
 	})
-	f.reviews.material = reviewAdmission{materialSource: admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})}
+	f.reviews.material = reviewAdmission{materialSource: admission.New(f.store, github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})}
 	checkBrief := func(g controlplane.LeaseGrant) {
 		t.Helper()
 		for _, want := range []string{
