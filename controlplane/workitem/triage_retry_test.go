@@ -197,6 +197,78 @@ func TestWorkItemTriageRetryPreservesSessionWait(t *testing.T) {
 	requireRetryBrief(t, grants[0].Brief)
 }
 
+// Reject reposting retry demand for a foreign PR, an open blocker, or a hold
+// discovered by retryTriage's live read. Reject leaving the previously posted
+// demand available when stepTriage stops the retry.
+func TestWorkItemTriageRetryWithdrawsBehindGate(t *testing.T) {
+	for _, gate := range []struct {
+		name  string
+		apply func(*fixture)
+		clear func(*fixture)
+	}{
+		{
+			name:  "foreign PR",
+			apply: func(f *fixture) { f.repo.prs[0].Author.ID = botAccount + 1 },
+			clear: func(f *fixture) { f.repo.prs[0].Author.ID = botAccount },
+		},
+		{
+			name: "hold",
+			apply: func(f *fixture) {
+				f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+			},
+			clear: func(f *fixture) { f.repo.liveLabels = nil },
+		},
+		{
+			name: "blocked",
+			apply: func(f *fixture) {
+				f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), map[int]controlplane.DependencyFact{issueNumber: {Waiting: true}})
+			},
+			clear: func(f *fixture) {
+				f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), nil)
+			},
+		},
+	} {
+		t.Run(gate.name, func(t *testing.T) {
+			for _, timing := range []struct {
+				name      string
+				afterRead bool
+			}{
+				{name: "before the pass"},
+				{name: "during the pass", afterRead: true},
+			} {
+				t.Run(timing.name, func(t *testing.T) {
+					f := setup(t, ciConfig)
+					triage := f.triageDesignRetry()
+					if timing.afterRead {
+						ctx := t.Context()
+						row, item := f.phase(ToTriage)
+						cfg, commit, _ := f.store.Target()
+						facts, err := f.observe(ctx, f.key, item, cfg, false)
+						if err != nil {
+							t.Fatal(err)
+						}
+						gate.apply(f)
+						if _, err := f.advance(ctx, f.key, row, item, facts, cfg, commit, nil); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						gate.apply(f)
+						f.pass()
+					}
+					f.requireTriageCompletion(triage.Generation, false)
+
+					// Clear the gate without reconciling. Sync while blocked
+					// would discard stale demand and hide a missed withdrawal.
+					gate.clear(f)
+					f.noGrant()
+					f.pass()
+					f.grant(implementer, triage.Generation+1)
+				})
+			}
+		})
+	}
+}
+
 // Reject completing before the statement and label are published, completing a
 // refusal, or raising either hold again after the maintainer releases it.
 func TestWorkItemTriageStopHold(t *testing.T) {
