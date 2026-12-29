@@ -127,10 +127,11 @@ func (a *Admitter) evaluateIssue(ctx context.Context, issue github.Issue, readyL
 		return false, ReadinessApplication{}, nil
 	}
 	rev, ok := RewriteRevision(issue)
-	if !ok {
+	store := a.heads.Store()
+	if !ok || store == nil {
 		return false, ReadinessApplication{}, nil
 	}
-	row, err := a.store.Get(ctx, controlplane.IssueKey(issue.Number))
+	row, err := store.Get(ctx, controlplane.IssueKey(issue.Number))
 	if err != nil || row.Revision == 0 {
 		return false, ReadinessApplication{}, err
 	}

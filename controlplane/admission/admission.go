@@ -52,7 +52,6 @@ type Material struct {
 
 // Admitter applies the admission rule to what GitHub holds.
 type Admitter struct {
-	store       *controlplane.Store
 	cache       *github.Cache
 	client      *github.Client
 	heads       *heads.Attributor
@@ -60,8 +59,8 @@ type Admitter struct {
 }
 
 // New returns an Admitter for the deployment's list of maintainer account IDs.
-func New(store *controlplane.Store, cache *github.Cache, client *github.Client, attributor *heads.Attributor, maintainers []int64) *Admitter {
-	return &Admitter{store: store, cache: cache, client: client, heads: attributor, maintainers: slices.Clone(maintainers)}
+func New(cache *github.Cache, client *github.Client, attributor *heads.Attributor, maintainers []int64) *Admitter {
+	return &Admitter{cache: cache, client: client, heads: attributor, maintainers: slices.Clone(maintainers)}
 }
 
 // trust is the deployment's list with the App's own account.

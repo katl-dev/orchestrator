@@ -46,7 +46,7 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	var actor atomic.Int64
 	client := holdClient(t, &actor, nil)
 	cache := github.NewCache(client, nil, nil)
-	admitter := admission.New(store, cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
+	admitter := admission.New(cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
 	source := &openSnapshot{Cache: cache, open: []github.Issue{{Number: 1}}}
 	pass := scope.NewTestPass(t, store, source, admitter, client)
 

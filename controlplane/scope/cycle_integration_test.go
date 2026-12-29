@@ -63,7 +63,7 @@ func TestScopeWakesWorkItemForCycleHoldsBeforeAdmission(t *testing.T) {
 		}
 	})
 	cache := github.NewCache(client, nil, nil)
-	admitter := admission.New(store, cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
+	admitter := admission.New(cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
 	gh := holdtest.NewGitHub()
 	holds, err := decisions.New(store, gh, nil, decisions.Config{Prefix: issues.ToolPrefix})
 	if err != nil {
@@ -212,7 +212,7 @@ func TestForeignBlockerOnlyGatesAdmission(t *testing.T) {
 		}
 	})
 	cache := github.NewCache(client, nil, nil)
-	admitter := admission.New(store, cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
+	admitter := admission.New(cache, client, heads.New(store, client), []int64{scope.TestMaintainerID})
 	source := &openSnapshot{Cache: cache}
 	pass := scope.NewTestPass(t, store, source, admitter, client)
 	// Register the production resync hooks, but step Scope explicitly so the

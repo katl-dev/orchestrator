@@ -551,7 +551,7 @@ func setupMergedReviewFollowups(t *testing.T, group string, loseResponse bool) (
 	key := controlplane.IssueKey(issue)
 	cache := github.NewCache(client, nil, nil)
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
-	admitter := admission.New(store, cache, client, heads.New(store, client), nil)
+	admitter := admission.New(cache, client, heads.New(store, client), nil)
 	holds, err := decisions.New(store, decisions.NewAppGitHub(client, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
 	if err != nil {
 		t.Fatal(err)
@@ -872,7 +872,7 @@ func (f *removalFixture) newDecisions(api decisions.GitHub) *decisions.Decisions
 
 func (f *removalFixture) startItems(holds *decisions.Decisions) func() {
 	f.t.Helper()
-	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), nil, f.client, f.cache, admission.New(f.store, f.cache, f.client, heads.New(f.store, f.client), nil), holds, nil)
+	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), nil, f.client, f.cache, admission.New(f.cache, f.client, heads.New(f.store, f.client), nil), holds, nil)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -898,7 +898,7 @@ func (f *removalFixture) equipJudging() {
 		f.t.Fatal(err)
 	}
 	f.pacing = pacing
-	f.admitter = admission.New(f.store, f.cache, f.client, heads.New(f.store, f.client), nil)
+	f.admitter = admission.New(f.cache, f.client, heads.New(f.store, f.client), nil)
 }
 
 func (f *removalFixture) startJudging() (*controlplane.Leases, func()) {

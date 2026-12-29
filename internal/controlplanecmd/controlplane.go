@@ -406,7 +406,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			controllerDone <- nil
 		}()
 		if cache != nil {
-			issueAdmitter := admission.New(store, cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts)
+			issueAdmitter := admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts)
 			admitter.Store(issueAdmitter)
 			reader := tracker.New(cfg.githubClient, cache, issueAdmitter, store, workitem.NewTrackerRecords(store))
 			trackerReader.Store(reader)

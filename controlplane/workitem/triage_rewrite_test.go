@@ -50,7 +50,7 @@ func rewriteFixture(t *testing.T, action string, author int64) (*fixture, *rewri
 		t.Fatal(err)
 	}
 	client := materialClient(t)
-	f.admitSource = admission.New(f.store, github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7}).EvaluateIssue
+	f.admitSource = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7}).EvaluateIssue
 	f.issues = source
 	return f, source
 }
@@ -122,7 +122,7 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 				}`, issue.Title, issue.Body, issue.CreatedAt.Format(time.RFC3339), issue.BodyEdit.At.Format(time.RFC3339),
 				issue.BodyEdit.At.Format(time.RFC3339), issue.Labels[rewriteReady].At.Format(time.RFC3339))
 			client := materialClientWithIssues(t, map[int]string{issueNumber: node})
-			f.material = admission.New(f.store, github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+			f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 			nextTriage := controlplane.Grant{Role: triager}
 			_, admitted, err := f.brief(ctx, item, Facts{}, &nextTriage, 4, rewriteReady, "Done when")
 			if err != nil || !admitted || nextTriage.Triage.RewriteRevision != item.issueRewrite(d.Generation).OutputRevision().Key() {
