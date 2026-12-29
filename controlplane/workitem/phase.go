@@ -175,13 +175,14 @@ func Compute(f Facts) (Phase, int) {
 
 	currentPlan, _ := f.planCycle()
 	rs := f.reviewStop()
-	verdict := f.verdict()
+	rv := f.verdictReview()
+	verdict := rv.Verdict
 	switch {
 	case f.PR == nil && !currentPlan && !f.NoPlan:
 		return ToPlan, 13
 	case rs.phase != "":
 		return rs.phase, 14
-	case f.JourneyFix || !f.NitHead && (verdict == review.Changes || verdict == review.Design && f.retriedReviewStop() || f.ChecksFailed && !f.JudgedFlake):
+	case f.JourneyFix || !f.NitHead && (verdict == review.Changes || f.triagedStopNeedsFix(rv, latest) || f.ChecksFailed && !f.JudgedFlake):
 		return ToFix, fixRule
 	case verdict == review.Approve && f.ChecksPassed:
 		if f.NitsSettled {
@@ -197,6 +198,35 @@ func Compute(f Facts) (Phase, int) {
 	default:
 		return Ready, 18
 	}
+}
+
+// triagedStopNeedsFix resumes the author under rule 15 once triage has dealt
+// with the stop. A retry counts when completed. An existing decision also
+// counts when a refusal superseded it, because work then resumes without the
+// links. It must name the design review in force or, on an open pull request
+// with no approval, the latest applied author stop, so a newer author attempt
+// ends the condition.
+func (f Facts) triagedStopNeedsFix(rv Review, latest controlplane.AttemptRecord) bool {
+	reviewCause := (workStop{review: rv}).cause()
+	return slices.ContainsFunc(f.triageDecisions, func(d triageDecision) bool {
+		if d.Input == nil || d.JourneyRequestGeneration != 0 {
+			return false
+		}
+		choice, err := d.choice()
+		if err != nil {
+			return false
+		}
+		designStop := rv.Verdict == review.Design && d.Input.Stop == reviewCause
+		switch choice.Action {
+		case "retry":
+			return d.Progress.Completed && !d.Progress.Superseded && designStop
+		case "existing":
+			openPR := f.PR != nil && !f.PR.Closed && !f.PR.Merged
+			matchesAuthor := openPR && rv.Verdict != review.Approve && latest.ID != "" && latest.Role != planner && d.Input.Stop == latest.ID
+			return (d.Progress.Completed || d.Progress.Superseded && d.Progress.Refusal != "") && (designStop || matchesAuthor)
+		}
+		return false
+	})
 }
 
 func (f Facts) risky() bool {

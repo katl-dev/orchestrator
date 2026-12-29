@@ -28,10 +28,14 @@ const (
 type triageGitHub struct {
 	*fakeRepository
 	blockers        map[int][]int
+	issueSnapshots  map[int]github.Issue
+	missing         map[int]bool
 	writes          []string
+	allowRelease    bool
 	staleSuccessor  bool
 	hideClosedPR    bool
 	interrupt       string
+	interruptAt     int
 	cancel          context.CancelFunc
 	replaceBranch   bool
 	afterInvalidate func(int)
@@ -41,19 +45,23 @@ func (g *triageGitHub) RefreshIssue(ctx context.Context, n int) (github.Issue, e
 	if err := ctx.Err(); err != nil {
 		return github.Issue{}, err
 	}
-	var refs []github.IssueRef
+	if g.missing[n] {
+		return github.Issue{}, github.ErrNotFound
+	}
+	issue, ok := g.issueSnapshots[n]
+	if !ok {
+		issue = github.Issue{Number: n, State: "OPEN"}
+	}
+	issue.BlockedBy = slices.Clone(issue.BlockedBy)
 	for _, b := range g.blockers[n] {
 		if !g.staleSuccessor || n != waiter || b != successor {
-			refs = append(refs, github.IssueRef{Number: b, Repository: "o/r"})
+			issue.BlockedBy = append(issue.BlockedBy, github.IssueRef{Number: b, Repository: "o/r"})
 		}
 	}
-	return github.Issue{Number: n, State: "OPEN", BlockedBy: refs}, nil
+	return issue, nil
 }
 
 func (g *triageGitHub) BranchPullRequests(ctx context.Context, branch string) ([]github.PR, error) {
-	if branch != Branch(issueNumber) {
-		return nil, nil
-	}
 	prs, err := g.fakeRepository.BranchPullRequests(ctx, branch)
 	prs = slices.DeleteFunc(prs, func(p github.PR) bool { return p.HeadRef != branch })
 	if g.hideClosedPR {
@@ -71,7 +79,7 @@ func (g *triageGitHub) InvalidateIssue(number int) {
 
 func (g *triageGitHub) wrote(action string) error {
 	g.writes = append(g.writes, action)
-	if action == g.interrupt {
+	if action == g.interrupt || len(g.writes) == g.interruptAt {
 		g.interrupt = ""
 		g.cancel()
 		return context.Canceled
@@ -88,7 +96,7 @@ func (g *triageGitHub) AddBlockedBy(_ context.Context, n, b int) error {
 }
 
 func (g *triageGitHub) RemoveBlockedBy(_ context.Context, n, b int) error {
-	if !slices.Contains(g.blockers[n], successor) || !slices.Contains(g.blockers[n], b) || b != issueNumber {
+	if !slices.Contains(g.blockers[n], b) || b != issueNumber || !g.allowRelease && !slices.Contains(g.blockers[n], successor) {
 		return errors.New("unsafe unlink")
 	}
 	g.blockers[n] = slices.DeleteFunc(g.blockers[n], func(other int) bool { return b == other })

@@ -10,6 +10,63 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+type triageRelease struct {
+	Waiting  int  `json:"waiting"`
+	Blocker  int  `json:"blocker"`
+	Intent   bool `json:"intent,omitempty"`
+	Verified bool `json:"verified,omitempty"`
+}
+
+// planTriageWaits reads all named issues before the decision can write
+// dependencies. Only open blockers and dependants with a live wait are staged.
+func (r reconciler) planTriageWaits(ctx context.Context, source int, choice triageChoice) ([]triageTransfer, []triageRelease, error) {
+	var transfers []triageTransfer
+	var releases []triageRelease
+	var endpoints []github.Issue
+	seen := make(map[int]bool)
+	for _, number := range choice.BlockedBy {
+		if number == source {
+			return nil, nil, triageRefusal("The source issue cannot block itself.")
+		}
+		if seen[number] {
+			continue
+		}
+		seen[number] = true
+		issue, err := r.readTriageIssue(ctx, number)
+		if err != nil {
+			return nil, nil, err
+		}
+		if issue.State == "OPEN" {
+			transfers = append(transfers, triageTransfer{Waiting: source, Successor: number})
+			endpoints = append(endpoints, issue)
+		}
+	}
+	if len(transfers) == 0 {
+		return nil, nil, triageRefusal("None of the named blockers is open.")
+	}
+	clear(seen)
+	for _, number := range choice.ReleaseDependants {
+		if number == source || seen[number] {
+			continue
+		}
+		seen[number] = true
+		issue, err := r.readTriageIssue(ctx, number)
+		if err != nil {
+			return nil, nil, err
+		}
+		if r.canReleaseTriageWait(issue, source) {
+			releases = append(releases, triageRelease{Waiting: number, Blocker: source})
+			endpoints = append(endpoints, issue)
+		}
+	}
+	for _, issue := range endpoints {
+		if err := r.checkTriageIssueHolds(ctx, issue); err != nil {
+			return nil, nil, err
+		}
+	}
+	return transfers, releases, nil
+}
+
 type triageTransfer struct {
 	Waiting           int  `json:"waiting"`
 	Old               int  `json:"old,omitempty"`
@@ -38,22 +95,35 @@ func (r reconciler) preflightTriageEffects(ctx context.Context, d triageDecision
 			return triageRefusal(fmt.Sprintf("Invalid workflow for replacement part %q: %v", part.Key, err))
 		}
 	}
-	proposed := make(map[int][]int)
 	for _, t := range d.Progress.Transfers {
 		if err := t.validate(); err != nil {
 			return err
 		}
+		if _, err := r.readTransferEndpoints(ctx, t); err != nil {
+			return err
+		}
+	}
+	for _, release := range d.Progress.Releases {
+		if !release.Verified {
+			if _, err := r.readTriageRelease(ctx, release); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r reconciler) checkTriageCycles(ctx context.Context, transfers []triageTransfer) error {
+	proposed := make(map[int][]int)
+	for _, t := range transfers {
 		proposed[t.Waiting] = append(proposed[t.Waiting], t.Successor)
 	}
-	for _, t := range d.Progress.Transfers {
+	for _, t := range transfers {
 		cycle, err := issues.ClosesCycle(t.Waiting, t.Successor, func(n int) ([]int, error) {
 			blockers, err := r.dependencyBlockers(ctx, n)
 			return append(blockers, proposed[n]...), err
 		})
 		if err := t.checkCycle(cycle, err); err != nil {
-			return err
-		}
-		if _, err := r.readTransferEndpoints(ctx, t); err != nil {
 			return err
 		}
 	}
@@ -191,25 +261,84 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 	return nil
 }
 
-func (r reconciler) readTriageEndpoint(ctx context.Context, number int) (github.Issue, error) {
+func (r reconciler) canReleaseTriageWait(issue github.Issue, blocker int) bool {
+	return issue.State == "OPEN" && r.hasBlocker(issue, blocker)
+}
+
+func (r reconciler) readTriageRelease(ctx context.Context, release triageRelease) (bool, error) {
+	waiting, err := r.readTriageIssue(ctx, release.Waiting)
+	if err != nil || !r.canReleaseTriageWait(waiting, release.Blocker) {
+		return false, err
+	}
+	return true, r.checkTriageIssueHolds(ctx, waiting)
+}
+
+func (r reconciler) releaseTriageWait(ctx context.Context, release *triageRelease, check checkTriageTarget, save triageSave) error {
+	if release.Verified {
+		return nil
+	}
+	linked, err := r.readTriageRelease(ctx, *release)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("release-%d-%d", release.Waiting, release.Blocker)
+	if linked {
+		if _, _, err := check(ctx); err != nil {
+			return err
+		}
+		if !release.Intent {
+			release.Intent = true
+			if err := save(ctx, key+"-intent"); err != nil {
+				return err
+			}
+		}
+		// A live read before each write finds an unlink whose response or
+		// checkpoint was lost.
+		writeErr := r.repo.RemoveBlockedBy(ctx, release.Waiting, release.Blocker)
+		waiting, err := r.readTriageIssue(ctx, release.Waiting)
+		if err != nil {
+			return err
+		}
+		if r.hasBlocker(waiting, release.Blocker) {
+			return unverifiedTriageWrite("dependency release", writeErr)
+		}
+	}
+	release.Verified = true
+	if err := save(ctx, key+"-verified"); err != nil {
+		return err
+	}
+	r.issues.InvalidateIssue(release.Waiting)
+	return nil
+}
+
+func (r reconciler) readTriageIssue(ctx context.Context, number int) (github.Issue, error) {
 	issue, err := r.issues.RefreshIssue(ctx, number)
 	if errors.Is(err, github.ErrNotFound) {
 		return github.Issue{}, triageRefusal(fmt.Sprintf("Dependency endpoint #%d is missing.", number))
 	}
+	return issue, err
+}
+
+func (r reconciler) readTriageEndpoint(ctx context.Context, number int) (github.Issue, error) {
+	issue, err := r.readTriageIssue(ctx, number)
 	if err != nil {
 		return github.Issue{}, err
 	}
+	return issue, r.checkTriageIssueHolds(ctx, issue)
+}
+
+func (r reconciler) checkTriageIssueHolds(ctx context.Context, issue github.Issue) error {
 	if err := r.checkTriageEndpointHolds(ctx, issue, 0); err != nil {
-		return github.Issue{}, err
+		return err
 	}
-	prs, err := r.repo.BranchPullRequests(ctx, Branch(number))
+	prs, err := r.repo.BranchPullRequests(ctx, Branch(issue.Number))
 	if err != nil {
-		return github.Issue{}, err
+		return err
 	}
 	if slices.ContainsFunc(prs, func(pr github.PR) bool {
 		return isOpenPullRequest(pr) && slices.ContainsFunc(pr.Labels, isActionNeeded)
 	}) {
-		return github.Issue{}, errTriagePaused
+		return errTriagePaused
 	}
-	return issue, nil
+	return nil
 }

@@ -95,6 +95,7 @@ type triageDecision struct {
 
 type triageProgress struct {
 	Disposal   *triageDisposal     `json:"disposal,omitempty"`
+	Releases   []triageRelease     `json:"releases,omitempty"`
 	Transfers  []triageTransfer    `json:"transfers,omitempty"`
 	Parts      []checkedTriagePart `json:"parts,omitempty"`
 	Refusal    string              `json:"refusal,omitempty"`

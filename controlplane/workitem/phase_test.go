@@ -32,6 +32,16 @@ func TestCompute(t *testing.T) {
 		Outcome: measures.OutcomeStopped, Need: "design",
 		Result: reportStop(t, controlplane.LeaseGrant{Role: implementer}, "design", "").Result.Body,
 	}}
+	designExisting := designRetry
+	designExisting.Result = []byte(`{"action":"existing"}`)
+	authorExisting := designExisting
+	authorExisting.Input = &controlplane.TriageInput{Stop: stop[0].ID}
+	refusedExisting := authorExisting
+	refusedExisting.Progress = triageProgress{Superseded: true, Refusal: "The scope changed."}
+	newerAuthor := append([]controlplane.AttemptRecord{stop[0]}, controlplane.AttemptRecord{
+		Grant: controlplane.Grant{Role: implementer}, ID: "later", Generation: 5,
+		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeDone,
+	})
 	for _, tt := range []struct {
 		name  string
 		facts Facts
@@ -78,6 +88,12 @@ func TestCompute(t *testing.T) {
 		{"design before failed checks", Facts{PR: pr, Plans: plan, Reviews: design, ChecksFailed: true}, ToTriage, 14},
 		{"design after retry", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}, triageDecisions: []triageDecision{designRetry}}, ToFix, 15},
 		{"design after retry on nit head", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}, triageDecisions: []triageDecision{designRetry}, NitHead: true}, WaitChecks, 17},
+		{"design after existing", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}, triageDecisions: []triageDecision{designExisting}}, ToFix, 15},
+		{"author after existing", Facts{PR: pr, Attempts: stop, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{authorExisting}}, ToFix, 15},
+		{"author after existing with approval", Facts{PR: pr, Attempts: stop, Reviews: approve, ChecksPassed: true, NitsSettled: true, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{authorExisting}}, ReadyToMerge, 16},
+		{"author after existing on nit head", Facts{PR: pr, Attempts: stop, NitHead: true, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{authorExisting}}, WaitChecks, 17},
+		{"author after refused existing", Facts{PR: pr, Attempts: stop, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{refusedExisting}}, ToFix, 15},
+		{"newer author after existing", Facts{PR: pr, Attempts: newerAuthor, triageDecisions: []triageDecision{authorExisting}}, WaitChecks, 17},
 		{"design after hold release", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}}, WaitChecks, 17},
 		{"review limit", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
 		{"unplanned task at review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToPlan, 14},
