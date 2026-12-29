@@ -143,7 +143,7 @@ doc = "The merged pull request that introduced the defect, when known."
 name = "workflow"
 group = "workflow"
 optional = true
-doc = "The complete public route when this part changes operator actions, progress, errors or recovery. Use null for other parts. Assess each part independently."
+doc = "The complete public route when this part changes operator actions, progress, errors or recovery. Use null for other parts. Assess each part independently. The rendered workflow must fit within 16,384 UTF-8 bytes."
 +++
 You are the triager for one stopped issue. Check that the issue still holds
 against its linked work, a tracker search for unlinked work, and the current

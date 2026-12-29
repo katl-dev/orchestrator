@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -177,4 +178,67 @@ func TestTriageDraftWorkflows(t *testing.T) {
 	}
 	g.checkFiledWorkflow(100, "triage-1-prerequisite", "worker restart example")
 	g.checkFiledWorkflow(issueNumber, "", "")
+}
+
+// Reject deferring a missing acceptance section to settlement or overlooking
+// one split part when the other has the target's required section.
+func TestTriageDraftsUseRequiredSectionFromTarget(t *testing.T) {
+	const heading = "Acceptance criteria"
+	f := setup(t)
+	cfg := strings.Replace(fixtureTarget, "Done when", heading, 1)
+	if err := f.store.RecordTarget([]byte(cfg), defaultHead); err != nil {
+		t.Fatal(err)
+	}
+	f.planFirst()
+	author := f.grant(implementer, 2)
+	f.sync(reportStop(t, author, "prerequisite", ""))
+	f.pass()
+	f.pass()
+	grant := f.grant(triager, 3)
+	if grant.ResultContext == nil || grant.ResultContext.RequiredSection != heading {
+		t.Fatalf("triager lease context = %+v, want required section %q", grant.ResultContext, heading)
+	}
+	attempt, err := f.store.Attempt(t.Context(), grant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := roles.Load(triager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, err error, path string) {
+		t.Helper()
+		var invalid *roles.Invalid
+		if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0].Path != path ||
+			!strings.Contains(invalid.Problems[0].Message, heading) {
+			t.Fatalf("validation = %v, want %s to require %q", err, path, heading)
+		}
+	}
+	const prerequisite = `{"action":"task","reason":"Recovery must land first.","guidance":"Retry after recovery lands.","blocked_by":null,"release_dependants":null,"draft":{"title":"Recover worker","body":%q,"workflow":null,"blocked_by":[],"defect":"none","defect_pull_request":null},"parts":null,"mode":"plan","mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
+	const split = `{"action":"split","reason":"Two deliveries account for the scope.","guidance":"Land the first before the second.","blocked_by":null,"release_dependants":[],"draft":null,"parts":[%s,%s],"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`
+	const part = `{"key":%q,"title":"Recover worker","body":%q,"outcome":"The worker can recover.","design":"docs/design/issues.md","workflow":null,"defect":"none","defect_pull_request":null}`
+	old := "**Done when:** A stopped worker starts again."
+	accepted := strings.Replace(old, "Done when", heading, 1)
+	for _, tc := range []struct{ path, result string }{
+		{"draft.body", fmt.Sprintf(prerequisite, old)},
+		{"parts[0].body", fmt.Sprintf(split, fmt.Sprintf(part, "first", old), fmt.Sprintf(part, "second", accepted))},
+		{"parts[1].body", fmt.Sprintf(split, fmt.Sprintf(part, "first", accepted), fmt.Sprintf(part, "second", old))},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			attempt := attempt
+			attempt.Result = json.RawMessage(tc.result)
+			c := roles.Context{RequiredSection: grant.ResultContext.RequiredSection}
+			check(t, template.Validate(attempt.Result, c), tc.path)
+			_, err := f.readTriageDecision(t.Context(), attempt, Facts{})
+			check(t, err, tc.path)
+
+			attempt.Result = json.RawMessage(strings.ReplaceAll(tc.result, old, accepted))
+			if err := template.Validate(attempt.Result, c); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.readTriageDecision(t.Context(), attempt, Facts{}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

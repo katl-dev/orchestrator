@@ -689,6 +689,9 @@ func stoppedIssueProblems(doc document, c Context) []Problem {
 	check(doc, "", "reason", "cause", "guidance", "mode_reason", "evidence")
 	draft, _ := doc["draft"].(document)
 	check(draft, "draft", "title", "body")
+	if body, ok := draft["body"].(string); ok && strings.TrimSpace(body) != "" {
+		problems = append(problems, draftSectionProblems(body, c.RequiredSection, "draft.body")...)
+	}
 	kind, _ := doc["action"].(string)
 	problems = append(problems, workflowProblems(draft["workflow"], kind, "draft.workflow")...)
 	if kind == "split" {
@@ -714,10 +717,6 @@ func stoppedIssueProblems(doc document, c Context) []Problem {
 
 func diagnoserProblems(doc document, c Context) []Problem {
 	problems := stoppedIssueProblems(doc, c)
-	draft, _ := doc["draft"].(document)
-	if body, ok := draft["body"].(string); ok && strings.TrimSpace(body) != "" {
-		problems = append(problems, draftSectionProblems(body, c.RequiredSection, "draft.body")...)
-	}
 	attempts, _ := doc["affected_attempts"].([]any)
 	seen := make(map[string]bool, len(attempts))
 	for i, item := range attempts {

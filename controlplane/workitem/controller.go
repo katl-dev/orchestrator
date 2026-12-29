@@ -964,13 +964,7 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 		Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"]),
 		Input: attempt.Triage, PR: attempt.BriefPR, Head: attempt.BriefPRHead, JourneyRequestGeneration: attempt.JourneyRequestGeneration,
 	}
-	if result.Draft != nil && name != "" && !issues.HasSection(result.Draft.Body, name) {
-		return triageDecision{}, invalidStop("draft.body", fmt.Sprintf("must contain the required %q section", name))
-	}
-	for i, part := range result.Parts {
-		if name != "" && !issues.HasSection(part.Body, name) {
-			return triageDecision{}, invalidStop(fmt.Sprintf("parts[%d].body", i), fmt.Sprintf("must contain the required %q section", name))
-		}
+	for _, part := range result.Parts {
 		decision.SplitParts = append(decision.SplitParts, part.checkedPart())
 	}
 	return decision, nil
@@ -1002,18 +996,27 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 }
 
 func validateStoredResult(attempt controlplane.AttemptRecord) (*roles.Template, error) {
+	return validateStoredResultUnder(attempt, roles.Context{})
+}
+
+func validateStoredResultUnder(attempt controlplane.AttemptRecord, c roles.Context) (*roles.Template, error) {
 	template, err := roles.Load(attempt.Role)
 	if err != nil {
 		return nil, err
 	}
-	if err := template.ValidateStored(attempt.Result); err != nil {
+	if err := template.ValidateStoredUnder(attempt.Result, c); err != nil {
 		return nil, err
 	}
 	return template, nil
 }
 
 func (r reconciler) readResultFiles(ctx context.Context, attempt controlplane.AttemptRecord) (map[string][]byte, error) {
-	template, err := validateStoredResult(attempt)
+	var c roles.Context
+	if attempt.Role == triager {
+		cfg, _, _ := r.store.Target()
+		c.RequiredSection = cfg.Intake.RequiredSection
+	}
+	template, err := validateStoredResultUnder(attempt, c)
 	if err != nil {
 		return nil, err
 	}
@@ -1160,11 +1163,14 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			job.Brief += journeyBrief
 		}
 	}
-	if role == investigator {
+	switch role {
+	case investigator:
 		c := resultContext(grant, cfg.Intake.RequiredSection)
 		job.ResultContext = &controlplane.ResultContext{
 			SpikeDependants: c.SpikeDependants, SpikeFiledByLoop: c.SpikeFiledByLoop, RequiredSection: c.RequiredSection,
 		}
+	case triager:
+		job.ResultContext = &controlplane.ResultContext{RequiredSection: cfg.Intake.RequiredSection}
 	}
 	if rule == removalFixRule {
 		merge, _, err := LoadMerge(ctx, r.store, key)

@@ -91,7 +91,7 @@ doc = "The issue's body. It must hold the required acceptance section line named
 name = "workflow"
 group = "workflow"
 optional = true
-doc = "The complete public route for a task that changes what an operator does or sees. Use null for other tasks and for every design or spike."
+doc = "The complete public route for a task that changes what an operator does or sees. Use null for other tasks and for every design or spike. The rendered workflow must fit within 16,384 UTF-8 bytes."
 
 [[group.followup]]
 name = "blocks"

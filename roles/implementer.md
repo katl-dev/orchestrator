@@ -216,7 +216,7 @@ Needing a module or reading a page is never a reason to stop.
 ## Follow-ups
 
 A follow-up task that changes an operator workflow carries a workflow,
-including a defect task, a split's first part and a direct task. Every other
+including a defect task and a direct task. Every other
 task carries null, as does every design, spike or epic. Judge each follow-up on
 its own without inheriting the classification of the issue being worked.
 

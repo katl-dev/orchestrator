@@ -558,8 +558,11 @@ func TestOperatorWorkflowSchema(t *testing.T) {
 		if !strings.Contains(workflow.Description, "null") && !strings.Contains(workflow.Description, "Null") {
 			t.Errorf("%s %s workflow description omits when to use null", tc.role, tc.property)
 		}
+		if !strings.Contains(workflow.Description, "16,384 UTF-8 bytes") {
+			t.Errorf("%s %s workflow description omits the rendered byte limit", tc.role, tc.property)
+		}
 		if tc.property == "draft" || tc.role == "washup" {
-			for _, fragment := range []string{"task that changes an operator workflow", "defect task", "direct task", "every design, spike or epic", "on its own", "16,384 UTF-8 bytes"} {
+			for _, fragment := range []string{"task that changes an operator workflow", "defect task", "direct task", "every design, spike or epic", "on its own"} {
 				if !strings.Contains(workflow.Description, fragment) {
 					t.Errorf("%s workflow description omits %q", tc.role, fragment)
 				}
