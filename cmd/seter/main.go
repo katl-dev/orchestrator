@@ -46,6 +46,13 @@ func apiCredentials(lookup func(string) (string, bool)) (address, token string, 
 func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "status":
+			// Deliberate duplication: internal/cli/status.go also validates status
+			// arguments. Share this when CLI dispatch can validate before dialing.
+			if len(args) != 1 {
+				break
+			}
+			fallthrough
 		case "decide", "approve", "logs":
 			address, token, err := apiCredentials(os.LookupEnv)
 			if err != nil {
@@ -71,7 +78,7 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 		}
 	}
 	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
-	_, _ = fmt.Fprintln(stderr, "usage: seter decide|approve|logs <attempt>, or "+issueUsage+", or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]"+localUsage)
+	_, _ = fmt.Fprintln(stderr, "usage: seter status, seter decide, seter approve, seter logs <attempt>, or "+issueUsage+", or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]"+localUsage)
 	return 2
 }
 

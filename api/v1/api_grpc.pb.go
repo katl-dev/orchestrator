@@ -19,21 +19,23 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	API_Ping_FullMethodName           = "/orchestrator.v1.API/Ping"
-	API_Sync_FullMethodName           = "/orchestrator.v1.API/Sync"
-	API_Upload_FullMethodName         = "/orchestrator.v1.API/Upload"
-	API_ReadDiff_FullMethodName       = "/orchestrator.v1.API/ReadDiff"
-	API_SearchIssues_FullMethodName   = "/orchestrator.v1.API/SearchIssues"
-	API_ReadIssue_FullMethodName      = "/orchestrator.v1.API/ReadIssue"
-	API_ListDecisions_FullMethodName  = "/orchestrator.v1.API/ListDecisions"
-	API_GetDecision_FullMethodName    = "/orchestrator.v1.API/GetDecision"
-	API_AnswerDecision_FullMethodName = "/orchestrator.v1.API/AnswerDecision"
-	API_RecordChoice_FullMethodName   = "/orchestrator.v1.API/RecordChoice"
-	API_ListApprovals_FullMethodName  = "/orchestrator.v1.API/ListApprovals"
-	API_GetApproval_FullMethodName    = "/orchestrator.v1.API/GetApproval"
-	API_ListAttempts_FullMethodName   = "/orchestrator.v1.API/ListAttempts"
-	API_GetAttempt_FullMethodName     = "/orchestrator.v1.API/GetAttempt"
-	API_ListEvents_FullMethodName     = "/orchestrator.v1.API/ListEvents"
+	API_Ping_FullMethodName             = "/orchestrator.v1.API/Ping"
+	API_Sync_FullMethodName             = "/orchestrator.v1.API/Sync"
+	API_Upload_FullMethodName           = "/orchestrator.v1.API/Upload"
+	API_ReadDiff_FullMethodName         = "/orchestrator.v1.API/ReadDiff"
+	API_SearchIssues_FullMethodName     = "/orchestrator.v1.API/SearchIssues"
+	API_ReadIssue_FullMethodName        = "/orchestrator.v1.API/ReadIssue"
+	API_ListDecisions_FullMethodName    = "/orchestrator.v1.API/ListDecisions"
+	API_GetDecision_FullMethodName      = "/orchestrator.v1.API/GetDecision"
+	API_AnswerDecision_FullMethodName   = "/orchestrator.v1.API/AnswerDecision"
+	API_RecordChoice_FullMethodName     = "/orchestrator.v1.API/RecordChoice"
+	API_ListApprovals_FullMethodName    = "/orchestrator.v1.API/ListApprovals"
+	API_GetApproval_FullMethodName      = "/orchestrator.v1.API/GetApproval"
+	API_ListAttempts_FullMethodName     = "/orchestrator.v1.API/ListAttempts"
+	API_GetAttempt_FullMethodName       = "/orchestrator.v1.API/GetAttempt"
+	API_ListEvents_FullMethodName       = "/orchestrator.v1.API/ListEvents"
+	API_ListWorkItems_FullMethodName    = "/orchestrator.v1.API/ListWorkItems"
+	API_GetReleaseInWork_FullMethodName = "/orchestrator.v1.API/GetReleaseInWork"
 )
 
 // APIClient is the client API for API service.
@@ -62,6 +64,8 @@ type APIClient interface {
 	ListAttempts(ctx context.Context, in *ListAttemptsRequest, opts ...grpc.CallOption) (*ListAttemptsResponse, error)
 	GetAttempt(ctx context.Context, in *GetAttemptRequest, opts ...grpc.CallOption) (*Attempt, error)
 	ListEvents(ctx context.Context, in *ListEventsRequest, opts ...grpc.CallOption) (*ListEventsResponse, error)
+	ListWorkItems(ctx context.Context, in *ListWorkItemsRequest, opts ...grpc.CallOption) (*ListWorkItemsResponse, error)
+	GetReleaseInWork(ctx context.Context, in *GetReleaseInWorkRequest, opts ...grpc.CallOption) (*GetReleaseInWorkResponse, error)
 }
 
 type aPIClient struct {
@@ -222,6 +226,26 @@ func (c *aPIClient) ListEvents(ctx context.Context, in *ListEventsRequest, opts 
 	return out, nil
 }
 
+func (c *aPIClient) ListWorkItems(ctx context.Context, in *ListWorkItemsRequest, opts ...grpc.CallOption) (*ListWorkItemsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListWorkItemsResponse)
+	err := c.cc.Invoke(ctx, API_ListWorkItems_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *aPIClient) GetReleaseInWork(ctx context.Context, in *GetReleaseInWorkRequest, opts ...grpc.CallOption) (*GetReleaseInWorkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetReleaseInWorkResponse)
+	err := c.cc.Invoke(ctx, API_GetReleaseInWork_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // APIServer is the server API for API service.
 // All implementations must embed UnimplementedAPIServer
 // for forward compatibility.
@@ -248,6 +272,8 @@ type APIServer interface {
 	ListAttempts(context.Context, *ListAttemptsRequest) (*ListAttemptsResponse, error)
 	GetAttempt(context.Context, *GetAttemptRequest) (*Attempt, error)
 	ListEvents(context.Context, *ListEventsRequest) (*ListEventsResponse, error)
+	ListWorkItems(context.Context, *ListWorkItemsRequest) (*ListWorkItemsResponse, error)
+	GetReleaseInWork(context.Context, *GetReleaseInWorkRequest) (*GetReleaseInWorkResponse, error)
 	mustEmbedUnimplementedAPIServer()
 }
 
@@ -302,6 +328,12 @@ func (UnimplementedAPIServer) GetAttempt(context.Context, *GetAttemptRequest) (*
 }
 func (UnimplementedAPIServer) ListEvents(context.Context, *ListEventsRequest) (*ListEventsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListEvents not implemented")
+}
+func (UnimplementedAPIServer) ListWorkItems(context.Context, *ListWorkItemsRequest) (*ListWorkItemsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListWorkItems not implemented")
+}
+func (UnimplementedAPIServer) GetReleaseInWork(context.Context, *GetReleaseInWorkRequest) (*GetReleaseInWorkResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetReleaseInWork not implemented")
 }
 func (UnimplementedAPIServer) mustEmbedUnimplementedAPIServer() {}
 func (UnimplementedAPIServer) testEmbeddedByValue()             {}
@@ -594,6 +626,42 @@ func _API_ListEvents_Handler(srv interface{}, ctx context.Context, dec func(inte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _API_ListWorkItems_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListWorkItemsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).ListWorkItems(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_ListWorkItems_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).ListWorkItems(ctx, req.(*ListWorkItemsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _API_GetReleaseInWork_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetReleaseInWorkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).GetReleaseInWork(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_GetReleaseInWork_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).GetReleaseInWork(ctx, req.(*GetReleaseInWorkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // API_ServiceDesc is the grpc.ServiceDesc for API service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -660,6 +728,14 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListEvents",
 			Handler:    _API_ListEvents_Handler,
+		},
+		{
+			MethodName: "ListWorkItems",
+			Handler:    _API_ListWorkItems_Handler,
+		},
+		{
+			MethodName: "GetReleaseInWork",
+			Handler:    _API_GetReleaseInWork_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

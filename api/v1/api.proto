@@ -35,6 +35,8 @@ service API {
   rpc ListAttempts(ListAttemptsRequest) returns (ListAttemptsResponse);
   rpc GetAttempt(GetAttemptRequest) returns (Attempt);
   rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
+  rpc ListWorkItems(ListWorkItemsRequest) returns (ListWorkItemsResponse);
+  rpc GetReleaseInWork(GetReleaseInWorkRequest) returns (GetReleaseInWorkResponse);
 }
 
 message PingRequest {}
@@ -649,4 +651,45 @@ message Event {
   string to = 5;
   string cause = 6;
   google.protobuf.Timestamp recorded_at = 7;
+}
+
+message ListWorkItemsRequest {
+  // Return open WorkItems with issue numbers greater than this cursor.
+  int64 after = 1;
+  int32 limit = 2;
+}
+
+message ListWorkItemsResponse {
+  // Ordered by ascending issue number.
+  repeated WorkItem work_items = 1;
+  // The last returned issue number, or the request cursor if the page is empty.
+  int64 next_after = 2;
+}
+
+message WorkItem {
+  int64 issue = 1;
+  string phase = 2;
+  string url = 3;
+}
+
+message GetReleaseInWorkRequest {}
+
+message GetReleaseInWorkResponse {
+  // Unset when no release has opened.
+  Release release = 1;
+}
+
+message Release {
+  string key = 1;
+  int64 milestone = 2;
+  // The issue is zero and the URL is empty until the release issue opens.
+  int64 issue = 3;
+  string url = 4;
+  string phase = 5;
+  // Unset when no plan has been recorded. A present plan can have no issues.
+  ReleasePlan plan = 6;
+}
+
+message ReleasePlan {
+  repeated int64 issues = 1;
 }
