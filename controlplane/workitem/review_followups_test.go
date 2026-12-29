@@ -95,6 +95,37 @@ func TestReviewFollowupsFileDecisionAfterIssueClosure(t *testing.T) {
 	}
 }
 
+// Rejects retrying an all-over-limit batch or recording it as issues filed.
+func TestReviewFollowupsOverReleaseLimit(t *testing.T) {
+	f := setupReview(t, foundWorkConfig)
+	api := f.fillReleaseFilingLimit()
+	f.reviews.filer = f.filer
+	f.reviewPass()
+	a := f.grant(reviewer, 1)
+	f.endReview(a, approvalWithDecision("Which default should apply?"))
+	f.mergeReviewedPR()
+	f.reviewPass()
+	f.reviewPass()
+	f.reviewFollowupsRecorded(true)
+
+	events, err := f.store.Events(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var causes []string
+	for _, event := range events {
+		if strings.HasPrefix(event.Cause, "review follow-ups ") {
+			causes = append(causes, event.Cause)
+		}
+	}
+	api.Mu.Lock()
+	created := len(api.Created)
+	api.Mu.Unlock()
+	if created != 1 || !slices.Equal(causes, []string{"review follow-ups settled for #42 (1 over the release filing limit)"}) {
+		t.Fatalf("follow-up causes = %v, created %d issues total", causes, created)
+	}
+}
+
 // A closed but unmerged PR can reopen. Holds, conflicts and a filed batch
 // with a pending watch all leave the filing unfinished.
 func TestReviewFollowupsRetrySameBatchUntilSettled(t *testing.T) {

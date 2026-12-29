@@ -39,15 +39,16 @@ func (testAdmitter) IssueAdmitted(_ context.Context, issue github.Issue, _ strin
 }
 
 type fixture struct {
-	t          *testing.T
-	api        *fakeGitHub
-	client     *github.Client
-	cache      *github.Cache
-	store      *controlplane.Store
-	filer      *Filer
-	path       string
-	now        time.Time
-	userFacing bool
+	t           *testing.T
+	api         *fakeGitHub
+	client      *github.Client
+	cache       *github.Cache
+	store       *controlplane.Store
+	filer       *Filer
+	path        string
+	now         time.Time
+	userFacing  bool
+	targetExtra string
 }
 
 func setup(t *testing.T, cap int) *fixture {
@@ -100,7 +101,7 @@ required_section = "Done when"
 	if f.userFacing {
 		targetConfig = strings.Replace(config, "[labels]", "[labels]\nuser_facing = [\"operator-change\", \"legacy-ux\"]", 1)
 	}
-	if err := store.RecordTarget([]byte(targetConfig), "config"); err != nil {
+	if err := store.RecordTarget([]byte(targetConfig+f.targetExtra), "config"); err != nil {
 		f.t.Fatal(err)
 	}
 	now := func() time.Time { return f.now }

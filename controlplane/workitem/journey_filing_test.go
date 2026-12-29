@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
+	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
@@ -44,7 +46,7 @@ func (*journeyBatchRecorder) Workflows(context.Context, int) (filing.IssueWorkfl
 	return filing.IssueWorkflows{}, nil
 }
 
-func (f *reviewFixture) useRealJourneyFiler() *githubtest.Server {
+func (f *reviewFixture) useRealFiler() *githubtest.Server {
 	f.t.Helper()
 	api, client := githubtest.New(f.t)
 	cache := github.NewCache(client, nil, nil)
@@ -55,6 +57,52 @@ func (f *reviewFixture) useRealJourneyFiler() *githubtest.Server {
 	f.filer, err = filing.New(f.store, client, cache, groomAdmitter{}, holds, filing.Config{Now: f.reconciler.now})
 	if err != nil {
 		f.t.Fatal(err)
+	}
+	return api
+}
+
+const foundWorkConfig = `
+[scope]
+milestone = "next-release"
+[release]
+scheme = "calendar"
+branch = "release/{version}"
+environment = "release"
+found_filed = 1
+[release.cut]
+workflow = ".github/workflows/cut.yml"
+ref = "main"
+inputs = { version = "{version}" }
+[release.publish]
+workflow = ".github/workflows/release.yml"
+retry_input = "retry"
+decide_job = "Decide"
+`
+
+const foundWorkReleaseKey = "8-0"
+
+func (f *reviewFixture) fillReleaseFilingLimit() *githubtest.Server {
+	f.t.Helper()
+	api := f.useRealFiler()
+	data, err := json.Marshal(release.Record{Key: foundWorkReleaseKey, Milestone: 8})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.store.Write(f.t.Context(), controlplane.Key{Kind: controlplane.Release, ID: foundWorkReleaseKey}, controlplane.Change{
+		Phase: string(release.Working), Data: data, Cause: "release opened",
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	draft := filing.Draft{
+		Key: "registry", Title: reviewLine("Container registry credentials"),
+		Body: reviewProse("**Done when:** Registry credentials renew before expiration."),
+		Kind: "task",
+	}
+	result, after, err := f.filer.File(f.t.Context(), filing.Batch{
+		Source: 60, Home: issueNumber, Found: true, Drafts: []filing.Draft{draft},
+	})
+	if err != nil || result.State != filing.Filed || after != 0 || len(result.Issues) != 1 || result.Issues[0] <= 0 {
+		f.t.Fatalf("fill release filing limit = %+v, %s, %v", result, after, err)
 	}
 	return api
 }
@@ -98,7 +146,7 @@ func TestJourneyFilingFollowUp(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart %t", restart), func(t *testing.T) {
 			f := setupJourney(t, plannedJourney, true, journeyConfig)
-			api := f.useRealJourneyFiler()
+			api := f.useRealFiler()
 			g := f.startJourney()
 			f.recordJourneyCall(g, apitransport.WorldCall{Number: 2, Kind: "user", Tool: "parse", Arguments: []string{"sample.txt"}})
 			f.recordJourneyCall(g, apitransport.WorldCall{Number: 3, Kind: "user", Tool: "uncited"})
@@ -129,6 +177,44 @@ func TestJourneyFilingFollowUp(t *testing.T) {
 				!strings.Contains(issue.Body, `Call 2`) || !strings.Contains(issue.Body, `"parse" ["sample.txt"]`) ||
 				strings.Contains(issue.Body, "Call 1") || strings.Contains(issue.Body, "Call 3") {
 				t.Fatalf("wrong follow-up: %+v", issue)
+			}
+		})
+	}
+}
+
+// Rejects blocking a passing journey or its environment retry when filing
+// has settled without a standing issue.
+func TestJourneyFilingOverReleaseLimit(t *testing.T) {
+	for _, environment := range []bool{false, true} {
+		t.Run(fmt.Sprintf("environment %t", environment), func(t *testing.T) {
+			f := setupJourney(t, plannedJourney, true, journeyConfig, foundWorkConfig)
+			api := f.fillReleaseFilingLimit()
+			g := f.startJourney()
+			if environment {
+				f.recordJourneyCall(g, apitransport.WorldCall{Number: 2, Kind: "user", Tool: "status", Error: "host unreachable"})
+				outcomes := strings.Replace(journeyFail, `"calls":["1"]`, `"calls":["2"]`, 1)
+				f.judgeJourney(g, outcomes, journeyBlocking+","+journeyNonblocking, faultJourneyVerdict)
+				f.pass()
+				runs := f.requireJourneyRuns(journeyFailed, journeyPending)
+				if runs[0].Filing != string(filing.Filed) {
+					t.Fatalf("environment filing = %q", runs[0].Filing)
+				}
+				f.journeyGrant(3)
+			} else {
+				f.judgeJourney(g, journeyPass, journeyNonblocking, realJourneyVerdict)
+				f.pass()
+				run := f.requireJourneyRuns(journeyPassed)[0]
+				if run.Filing != string(filing.Filed) {
+					t.Fatalf("surprise filing = %q", run.Filing)
+				}
+			}
+			f.pass()
+			work, err := f.store.FoundWork(t.Context(), foundWorkReleaseKey)
+			api.Mu.Lock()
+			created := len(api.Created)
+			api.Mu.Unlock()
+			if err != nil || work.Filed != 1 || len(work.OverLimit) != 1 || created != 1 {
+				t.Fatalf("journey filings = %+v, %v, created %d issues total", work, err, created)
 			}
 		})
 	}
@@ -380,7 +466,7 @@ func TestJourneyFilingRendersForIntake(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				api := f.useRealJourneyFiler()
+				api := f.useRealFiler()
 				cfg, _, _ := f.store.Target()
 				var report journeyReport
 				var judgements []journeyJudgement
