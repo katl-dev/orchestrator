@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -198,8 +197,6 @@ const (
 	byApp
 )
 
-var versionMilestone = regexp.MustCompile(`^v[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$`)
-
 func (r reconciler) milestonePlacement(ctx context.Context, n int, app int64, scopeMilestone string) (placement, error) {
 	events, err := r.client.IssueTimeline(ctx, n)
 	if err != nil {
@@ -232,7 +229,8 @@ func (r reconciler) milestonePlacement(ctx context.Context, n int, app int64, sc
 			return unknownPlacement, err
 		}
 		if trusted {
-			if event.Event == "milestoned" && (event.Milestone.Title == scopeMilestone || versionMilestone.MatchString(event.Milestone.Title)) {
+			title := event.Milestone.Title
+			if event.Event == "milestoned" && (title == scopeMilestone || matchingPatch(versionMilestone, title) >= 0) {
 				return byMaintainer, nil
 			}
 			break
