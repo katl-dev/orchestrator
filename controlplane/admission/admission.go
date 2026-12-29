@@ -133,8 +133,7 @@ func ordinaryIssueAdmission(issue github.Issue, t trust, readyLabel string) (boo
 	// act: both field times and the label's must be known.
 	event := issue.Labels[readyLabel]
 	if readyLabel != "" && qualifies(event, t, titleAt, bodyAt) {
-		event.At = event.At.UTC()
-		return true, ReadinessApplication{Name: readyLabel, Event: event}
+		return true, readinessApplication(readyLabel, event)
 	}
 	return false, ReadinessApplication{}
 }

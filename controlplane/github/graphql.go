@@ -504,16 +504,23 @@ func (node graphIssue) bodyHistory(body *Attribution) *BodyHistory {
 	return history
 }
 
-// Missing edit history rules out a recorded rewrite, while the independent
-// author and label routes still have all their original fields.
-func optionalIssueEditHistory(path []any) bool {
-	return slices.Contains(path, "userContentEdits")
+type graphFailure struct {
+	Type, Message string
+	Path          []any
+}
+
+// An explicit access denial leaves the independent author and label fields
+// readable. Surface resolver failures so a reconcile retries the observation
+// before granting triage or judging a pending rewrite.
+func optionalIssueEditHistory(failure graphFailure) bool {
+	path := failure.Path
+	return failure.Type == "FORBIDDEN" && len(path) > 0 && path[len(path)-1] == "userContentEdits"
 }
 
 // graphPost sends one GraphQL request and returns its data object. The
 // repository's owner and name are always supplied as variables. A caller can
 // accept errors on optional selections by handling their response paths.
-func graphPost(ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func([]any) bool) (json.RawMessage, error) {
+func graphPost(ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func(graphFailure) bool) (json.RawMessage, error) {
 	variables["owner"], variables["repo"] = c.owner, c.repo
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
@@ -534,10 +541,7 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 	}
 	var result struct {
 		Data   json.RawMessage
-		Errors []struct {
-			Type, Message string
-			Path          []any
-		}
+		Errors []graphFailure
 	}
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return nil, err
@@ -548,7 +552,7 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 		}
 	}
 	for _, failure := range result.Errors {
-		if slices.ContainsFunc(handlePathError, func(handle func([]any) bool) bool { return handle(failure.Path) }) {
+		if slices.ContainsFunc(handlePathError, func(handle func(graphFailure) bool) bool { return handle(failure) }) {
 			continue
 		}
 		if failure.Type == "NOT_FOUND" {
@@ -562,7 +566,7 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 	return result.Data, nil
 }
 
-func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func([]any) bool) (T, error) {
+func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func(graphFailure) bool) (T, error) {
 	var zero T
 	data, err := graphPost(ctx, c, query, variables, handlePathError...)
 	if err != nil {

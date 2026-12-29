@@ -118,6 +118,12 @@ func TestIssueAdmissionRevalidatesRewriteChain(t *testing.T) {
 	save(first, second)
 	check(true)
 
+	predecessor := node["userContentEdits"].(map[string]any)["nodes"].([]any)[1].(map[string]any)
+	predecessor["id"] = "other-edit"
+	check(false)
+	predecessor["id"] = "change"
+	check(true)
+
 	a = e.admitter()
 	check(false)
 	a = e.admitter(maintainer)

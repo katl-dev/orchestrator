@@ -14,11 +14,12 @@ import (
 // IssueRevision binds exact text to the independently observed title and body
 // revisions. For creation the attribution has no event ID.
 type IssueRevision struct {
-	Title     string             `json:"title"`
-	Body      string             `json:"body"`
-	TitleEdit github.Attribution `json:"title_revision"`
-	BodyEdit  github.Attribution `json:"body_revision"`
-	BodyEdits int                `json:"body_edits"`
+	Title              string             `json:"title"`
+	Body               string             `json:"body"`
+	TitleEdit          github.Attribution `json:"title_revision"`
+	BodyEdit           github.Attribution `json:"body_revision"`
+	BodyEdits          int                `json:"body_edits"`
+	PreviousBodyEditID string             `json:"previous_body_edit_id,omitempty"`
 }
 
 // RewriteRevision requires the stable revisions used to fence a body write.
@@ -32,6 +33,7 @@ func RewriteRevision(issue github.Issue) (IssueRevision, bool) {
 	}
 	return IssueRevision{
 		Title: issue.Title, Body: issue.Body, TitleEdit: title, BodyEdit: body, BodyEdits: issue.BodyHistory.Count,
+		PreviousBodyEditID: issue.BodyHistory.PreviousID,
 	}, true
 }
 
@@ -53,6 +55,11 @@ func (rev IssueRevision) Key() string {
 type ReadinessApplication struct {
 	Name  string             `json:"name"`
 	Event github.Attribution `json:"event"`
+}
+
+func readinessApplication(name string, event github.Attribution) ReadinessApplication {
+	event.At = event.At.UTC()
+	return ReadinessApplication{Name: name, Event: event}
 }
 
 // IssueRewriteHistory is the WorkItem's durable rewrite evidence.
@@ -84,6 +91,7 @@ func (e IssueRewrite) OutputRevision() IssueRevision {
 	output.Body = e.Output
 	output.BodyEdit = *e.Result
 	output.BodyEdits++
+	output.PreviousBodyEditID = e.Input.BodyEdit.ID
 	return output
 }
 
@@ -91,7 +99,7 @@ func (e IssueRewrite) OutputRevision() IssueRevision {
 // saved input. A matching string on a different or ambiguous edit is unsafe.
 func (e IssueRewrite) Observe(issue github.Issue, app int64) (*github.Attribution, bool) {
 	rev, ok := RewriteRevision(issue)
-	if !ok || !e.validResult(rev.BodyEdit, app) || issue.BodyHistory.PreviousID != e.Input.BodyEdit.ID {
+	if !ok || !e.validResult(rev.BodyEdit, app) {
 		return nil, false
 	}
 	e.Result = &rev.BodyEdit
@@ -113,8 +121,6 @@ func (a *Admitter) evaluateIssue(ctx context.Context, issue github.Issue, readyL
 		return true, ready, nil
 	}
 	event := issue.Labels[readyLabel]
-	event.At = event.At.UTC()
-	ready := ReadinessApplication{Name: readyLabel, Event: event}
 	_, titleAt := lastWriter(issue.Author, issue.CreatedAt, issue.TitleEdit)
 	if readyLabel == "" || event.ID == "" || !t.maintainer(event.Actor.ID) ||
 		titleAt.IsZero() || !event.At.After(titleAt) || issue.BodyEdit.Actor.ID != t.app {
@@ -132,6 +138,7 @@ func (a *Admitter) evaluateIssue(ctx context.Context, issue github.Issue, readyL
 	if err := json.Unmarshal(row.Data, &history); err != nil {
 		return false, ReadinessApplication{}, fmt.Errorf("read rewrite history for issue #%d: %w", issue.Number, err)
 	}
+	ready := readinessApplication(readyLabel, event)
 	if history.vouches(rev, ready, t) {
 		return true, ready, nil
 	}
