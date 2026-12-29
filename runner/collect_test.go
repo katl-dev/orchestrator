@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -529,6 +530,85 @@ func TestReleasePlannerRepairsInvalidResult(t *testing.T) {
 			if result.Outcome != tc.outcome || result.Need != tc.need || string(result.Result) != wantBody {
 				t.Fatalf("stored outcome = %s, need = %q, body = %s, want %s, %q, %s",
 					result.Outcome, result.Need, result.Result, tc.outcome, tc.need, wantBody)
+			}
+		})
+	}
+}
+
+// Reject losing the refusal fact in transit, granting spent without it, or
+// ending the attempt before repair or offering more than one repair.
+func TestJourneyJudgeRepairsSpentWithoutRefusal(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	refusal := &controlplane.ResultContext{Refusal: true}
+	other := &controlplane.ResultContext{}
+	verdict := func(answer string) string {
+		return `{"judgements":[{"surprise":"1","answer":"` + answer + `","reason":"The log identifies the cause.","calls":[]}],"cause":null}`
+	}
+	for _, tc := range []struct {
+		name, answer, repair string
+		context              *controlplane.ResultContext
+		outcome              measures.Outcome
+	}{
+		{name: "spent on refusal", answer: "spent", context: refusal, outcome: measures.OutcomeDone},
+		{name: "corrected spent", answer: "spent", repair: "real", context: other, outcome: measures.OutcomeDone},
+		{name: "repeated spent without context", answer: "spent", repair: "spent", outcome: measures.OutcomeFailed},
+		{name: "real", answer: "real", context: other, outcome: measures.OutcomeDone},
+		{name: "flake", answer: "flake", context: other, outcome: measures.OutcomeDone},
+		{name: "environment", answer: "environment", context: other, outcome: measures.OutcomeDone},
+		{name: "real on refusal", answer: "real", context: refusal, outcome: measures.OutcomeDone},
+		{name: "flake on refusal", answer: "flake", context: refusal, outcome: measures.OutcomeDone},
+		{name: "environment on refusal", answer: "environment", context: refusal, outcome: measures.OutcomeDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			firstScript := withFileRepairSession(resultScript(t, verdict(tc.answer)))
+			harness := &readFileHarness{Harness: fake.New(bin, firstScript)}
+			if tc.repair != "" {
+				secondScript := withFileRepairSession(resultScript(t, verdict(tc.repair)))
+				harness.Harness = harness.WithResume("repair", secondScript)
+			}
+			cfg := runnerConfig(t, sys.client, "a-token", harness)
+			cfg.Root = servicesRoot(t)
+			cfg.RuntimeRoot = t.TempDir()
+			var err error
+			cfg.Sandbox.Env, err = exec.LookPath("env")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := testRunner(t, cfg)
+			r.currentUser = func() (*user.User, error) { return &user.User{Username: "runner"}, nil }
+			harness.runner = r
+			sys.wantRoleWithContext(t, washupWork, "journey-judge", tc.context)
+			syncOnce(t, r)
+			waitForAttempts(t, r)
+			report := onlyReport(t, r)
+			id := report.GetAttemptId()
+			turns, wantAnswer := 1, tc.answer
+			if tc.repair != "" {
+				if report.GetResult() != nil || len(harness.specs) != 2 {
+					t.Fatalf("invalid first turn ended the attempt or prepared %d turns, want two", len(harness.specs))
+				}
+				repair := harness.specs[1]
+				const problem = "judgements[0].answer: spent is valid only when the judged run is a refusal"
+				if repair.Resume == nil || *repair.Resume != "repair" || !strings.Contains(repair.Brief, problem) {
+					t.Fatalf("repair brief = %q, resume = %v, want %q and a resumed turn", repair.Brief, repair.Resume, problem)
+				}
+				uploadOnce(t, r)
+				sys.check(t, id, measures.StateOpen)
+				waitForAttempts(t, r)
+				turns, wantAnswer = 2, tc.repair
+			}
+			if starts := r.units.(*processUnits).startCount(unitPrefix + id); len(harness.specs) != turns || starts != turns {
+				t.Fatalf("prepared %d turns and started %d, want %d of each", len(harness.specs), starts, turns)
+			}
+			uploadOnce(t, r)
+			syncOnce(t, r)
+			result := sys.check(t, id, measures.StateEnded)
+			if result.Outcome != tc.outcome {
+				t.Fatalf("stored outcome = %s, want %s", result.Outcome, tc.outcome)
+			}
+			if tc.outcome == measures.OutcomeDone && string(result.Result) != verdict(wantAnswer) {
+				t.Fatalf("stored result = %s, want %s", result.Result, verdict(wantAnswer))
 			}
 		})
 	}

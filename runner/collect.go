@@ -237,6 +237,7 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 		RequiredSection:   message.GetRequiredSection(),
 		ReleaseCandidates: releaseCandidates,
 		ReleaseCapacity:   int(capacity),
+		Refusal:           message.GetRefusal(),
 	}
 	// The checker only compares sites for equality, so it needs no head line counts.
 	anyFile := func(string) (int, bool) { return math.MaxInt, true }

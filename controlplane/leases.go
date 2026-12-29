@@ -99,6 +99,8 @@ type ResultContext struct {
 	ReleaseCandidates []int
 	ReleaseCapacity   int
 	Architecture      *roles.ArchitectureContext
+	// Refusal reports that the judged release run failed in the target's configured decide job.
+	Refusal bool
 }
 
 // SyncReport holds the runner's available capacity and outstanding attempts.

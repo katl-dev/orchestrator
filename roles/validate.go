@@ -59,6 +59,8 @@ type Context struct {
 	// ReleaseCapacity is the configured release.size. That setting must be
 	// positive, so zero means the lease lost the value and permits no issues.
 	ReleaseCapacity int
+	// Refusal allows the Journey judge to answer spent.
+	Refusal bool
 	// Architecture is the evidence frozen with an architecture review grant.
 	Architecture *ArchitectureContext
 }
@@ -120,6 +122,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"checker":               checkerProblems,
 	"rechecker":             recheckerProblems,
 	"journey-runner":        journeyRunnerProblems,
+	"journey-judge":         journeyJudgeProblems,
 	"triager":               stoppedIssueProblems,
 	"diagnoser":             diagnoserProblems,
 	DecisionRole:            decisionAnswerProblems,
@@ -995,6 +998,24 @@ func (c Context) callKind(text string) (string, bool) {
 	}
 	kind, ok := c.CallKinds[number]
 	return kind, ok
+}
+
+func journeyJudgeProblems(doc document, c Context) []Problem {
+	if c.Refusal {
+		return nil
+	}
+	var problems []Problem
+	judgements, _ := doc["judgements"].([]any)
+	for i, item := range judgements {
+		judgement, ok := item.(document)
+		if !ok {
+			continue
+		}
+		if judgement["answer"] == "spent" {
+			problems = append(problems, Problem{fmt.Sprintf("judgements[%d].answer", i), "spent is valid only when the judged run is a refusal"})
+		}
+	}
+	return problems
 }
 
 func releasePlannerProblems(doc document, c Context) []Problem {
