@@ -312,6 +312,54 @@ func TestEvidenceResumesAfterRecordedStopReleasedOnClosedIssue(t *testing.T) {
 	assertEvidence(t, comments[0], pr.Number, pr.HeadOID, "`ci` (`CI`): wait")
 }
 
+// Reject abandoning an inconclusive report's recorded hold when the spike
+// closes before its evidence comment can be published.
+func TestEvidenceResumesAfterGroomingHoldReleasedOnClosedSpike(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.openCIHead()
+	pr := &f.repo.prs[0]
+	f.refuseEvidenceCreate()
+	pr.State, pr.Merged = "MERGED", true
+	gh := holdtest.NewGitHub()
+	var err error
+	f.decisions, err = decisions.New(f.store, gh, nil, decisions.Config{Prefix: issues.ToolPrefix, Now: func() time.Time { return f.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := decisions.HoldRequest{
+		Number: issueNumber, Category: decisions.HoldGrooming, Cause: groomCause(&PRFact{Number: pr.Number, Head: pr.HeadOID}),
+		What: "The question remains open with no follow-ups.",
+	}
+	for range 6 {
+		_, after, err := f.decisions.Hold(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(after)
+	}
+	if !slices.Contains(gh.IssueLabels[issueNumber], issues.ActionNeededLabel) {
+		t.Fatal("the grooming hold did not label the spike")
+	}
+	f.repo.liveLabels = map[string]github.Attribution{"spike": {}, issues.ActionNeededLabel: {}}
+	f.repo.state = "CLOSED"
+	f.pass()
+	f.pass()
+	f.phase(Done)
+	if f.repo.creates != 1 || f.repo.patches != 0 {
+		t.Fatalf("while held, creates = %d, patches = %d", f.repo.creates, f.repo.patches)
+	}
+	delete(gh.IssueLabels, issueNumber)
+	delete(f.repo.liveLabels, issues.ActionNeededLabel)
+	f.pass()
+	f.pass()
+	f.pass()
+	comments := f.repo.prComments[pr.Number]
+	if len(comments) != 1 || f.repo.creates != 2 || f.repo.patches != 0 {
+		t.Fatalf("after release, comments = %+v, creates = %d, patches = %d", comments, f.repo.creates, f.repo.patches)
+	}
+	assertEvidence(t, comments[0], pr.Number, pr.HeadOID, "`ci` (`CI`): wait")
+}
+
 func (f *fixture) refuseEvidenceCreate() {
 	f.t.Helper()
 	refusal := &github.StatusError{Status: http.StatusUnprocessableEntity}

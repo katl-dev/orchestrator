@@ -437,7 +437,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	if f.IssueClosed {
 		if !liveIssue || f.PR != nil && f.PR.Merged {
 			// Pending evidence and PR labels respect recorded holds. A
-			// stopped-attempt hold still needs polling after closure.
+			// recorded stop or grooming hold can still be released after closure.
 			err = r.readRecordedHolds(ctx, item.Issue, &f)
 		}
 		return f, err
@@ -640,12 +640,25 @@ func (r reconciler) readRecordedHolds(ctx context.Context, issue int, f *Facts) 
 	return nil
 }
 
-// advance settles attempts, dispatches work and maintains stopped-attempt holds.
+// advance settles attempts, dispatches work and maintains holds.
 func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, cfg target.Config, configCommit string, checks *checkObservation) (after time.Duration, err error) {
 	var oversized bool
 	defer func() {
-		if err == nil {
-			after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
+		if err != nil {
+			return
+		}
+		after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
+		if !f.IssueClosed {
+			return
+		}
+		// A closed spike no longer enters grooming, but pending evidence
+		// still waits for its grooming hold to observe label removal.
+		for _, hold := range f.groomHolds {
+			if hold.Category == decisions.HoldGrooming {
+				_, next, pollErr := r.decisions.PollHold(ctx, item.Issue, hold.Category, hold.Cause)
+				after = controlplane.Sooner(after, next)
+				err = errors.Join(err, pollErr)
+			}
 		}
 	}()
 	if d := f.pendingTriage(); d != nil {
