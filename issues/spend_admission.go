@@ -328,7 +328,7 @@ func (s *spendSequenceState) accepts(step SpendStep) bool {
 		return false
 	}
 	attempts := s.reviews[step.Member]
-	if step.Slot != len(attempts)+1 || len(attempts) > 0 && attempts[len(attempts)-1].State == SpendInFlight {
+	if step.Slot != len(attempts)+1 || len(attempts) > 0 && attempts[len(attempts)-1].State != SpendFailed {
 		return false
 	}
 	if stage == SpendChecker {

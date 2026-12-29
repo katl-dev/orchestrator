@@ -364,6 +364,37 @@ func TestSpendAdmissionReviewGrants(t *testing.T) {
 	})
 }
 
+// Reject spending an unused retry slot on a stage that already succeeded.
+func TestSpendAdmissionRejectsCompletedReviewRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stage SpendStage
+	}{
+		{"scout", SpendScout},
+		{"risk judgment", SpendRisk},
+		{"structural judgment", SpendStructural},
+		{"architecture", SpendArchitecture},
+		{"wider search", SpendWiderSearch},
+		{"correctness reviewer", SpendReviewer},
+		{"checker", SpendChecker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := firstReviewFixture(1681)
+			request := f.request(tc.stage)
+			request.Slots = 2
+			if tc.stage == SpendChecker {
+				f.grant("reviewer", f.request(SpendReviewer), SpendSucceeded)
+				request.Step.Predecessor = "reviewer"
+			}
+			f.requirePath(t, request, SpendException)
+			f.grant("completed", request, SpendSucceeded)
+
+			request.Step.Slot = 2
+			f.requirePath(t, request, SpendCeilingPath)
+		})
+	}
+}
+
 func (f *admissionFixture) startRebase() SpendRequest {
 	r := f.request(SpendRebase)
 	r.Step.BaseTarget = "base target"
