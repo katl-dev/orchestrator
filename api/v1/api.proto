@@ -37,6 +37,8 @@ service API {
   rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
   rpc ListWorkItems(ListWorkItemsRequest) returns (ListWorkItemsResponse);
   rpc GetReleaseInWork(GetReleaseInWorkRequest) returns (GetReleaseInWorkResponse);
+  rpc GetBudgetPacing(GetBudgetPacingRequest) returns (GetBudgetPacingResponse);
+  rpc GetBudgetFigures(GetBudgetFiguresRequest) returns (GetBudgetFiguresResponse);
 }
 
 message PingRequest {}
@@ -695,4 +697,45 @@ message Release {
 
 message ReleasePlan {
   repeated int64 issues = 1;
+}
+
+message GetBudgetPacingRequest {}
+
+message GetBudgetPacingResponse {
+  int32 fleet_level = 1;
+  repeated BudgetPool pools = 2;
+}
+
+message BudgetPool {
+  string name = 1;
+  repeated BudgetLimit limits = 2;
+}
+
+message BudgetLimit {
+  string window = 1;
+  string scope = 2;
+  bool paced = 3;
+  string state = 4;
+  // Absent when there is neither a usable reading nor a calibration.
+  optional double used_percent = 5;
+  // Absent when used is unknown or the limit is not paced.
+  optional double lead_points = 6;
+  google.protobuf.Timestamp resets_at = 7;
+  string reset_source = 8;
+  bool uncalibrated = 9;
+}
+
+message GetBudgetFiguresRequest {}
+
+message GetBudgetFiguresResponse {
+  // Two windows of aggregates by configured role, profile and class, plus
+  // fixed-label aggregates. With the committed role configuration this is a
+  // few thousand short rows at most, below the 1 MiB unary limit.
+  repeated BudgetSample samples = 1;
+}
+
+message BudgetSample {
+  string name = 1;
+  map<string, string> labels = 2;
+  double value = 3;
 }

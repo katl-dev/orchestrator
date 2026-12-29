@@ -36,7 +36,7 @@ func (c unaryConn) Invoke(ctx context.Context, method string, args, reply any, o
 }
 
 func (c *Client) Run(ctx context.Context, args []string) int {
-	const usage = "seter status|decide|approve|logs"
+	const usage = "seter status|budget|decide|approve|logs"
 	if len(args) == 0 {
 		return c.usage(usage)
 	}
@@ -54,6 +54,8 @@ func (c *Client) Run(ctx context.Context, args []string) int {
 		return c.logs(ctx, args[1:])
 	case "status":
 		return c.status(ctx, args[1:])
+	case "budget":
+		return c.budget(ctx, args[1:])
 	default:
 		return c.usage(usage)
 	}

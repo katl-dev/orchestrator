@@ -107,6 +107,51 @@ func report(t *testing.T, b *Budget, name string, at time.Time, rows ...agent.Li
 	}
 }
 
+// A zero share must survive even when the limit has no calibration. A limit
+// without a reading or calibration must have an unknown share.
+func TestPacing(t *testing.T) {
+	now := weekStart.Add(time.Hour)
+	cfg := agentConfig(t)
+	b := testBudget(t, testStore(t), cfg, nil, Config{Now: func() time.Time { return now }})
+	if _, ready := b.Pacing(); ready {
+		t.Fatal("pacing is ready before the first pass")
+	}
+
+	reset := now.Add(3 * time.Hour)
+	report(t, b, "claude", now, agent.LimitRow{Window: agent.WindowSession, Used: 0, ResetsAt: reset})
+	pass(t, b)
+	view, ready := b.Pacing()
+	if !ready || len(view.Pools) != 2 || view.Pools[0].Name != "claude" || view.Pools[1].Name != "codex" {
+		t.Fatalf("pacing = %+v, ready %t, want both pools in name order", view, ready)
+	}
+	claude, codex := view.Pools[0].Limits, view.Pools[1].Limits
+	if len(claude) != 3 || len(codex) != 2 {
+		t.Fatalf("pacing limits = %+v", view.Pools)
+	}
+	if got := claude[2]; got.Window != "session" || got.Paced || !got.UsedKnown || got.Used != 0 ||
+		!got.Uncalibrated || got.ResetSource != "reading" || !got.Reset.Equal(reset) {
+		t.Errorf("fresh zero reading = %+v", got)
+	}
+	if got := codex[1]; got.UsedKnown || !got.Uncalibrated || got.State != "on pace" || got.ResetSource != ResetAnchor {
+		t.Errorf("limit without known share = %+v", got)
+	}
+	if got := claude[1]; got.Window != "weekly" || got.Scope != "Fable" || !got.Paced || !got.UsedKnown ||
+		got.Uncalibrated || !got.Reset.Equal(weekStart.Add(168*time.Hour)) || got.ResetSource != ResetAnchor {
+		t.Errorf("calibrated limit on its anchor = %+v", got)
+	}
+
+	now = now.Add(time.Minute)
+	report(t, b, "claude", now, agent.LimitRow{Window: agent.WindowSession, Used: 95, ResetsAt: reset})
+	pass(t, b)
+	updated, _ := b.Pacing()
+	if got := updated.Pools[0].Limits[2]; got.Used != 95 || got.State != "spent" {
+		t.Errorf("next reading = %+v", got)
+	}
+	if got := view.Pools[0].Limits[2]; got.Used != 0 || got.State != "on pace" {
+		t.Errorf("retained view changed after another pass: %+v", got)
+	}
+}
+
 // Reject pricing the profile's model for the first time after its grant.
 func TestUsageRateExcludesProfileModel(t *testing.T) {
 	cfg := agentConfig(t)
@@ -173,7 +218,7 @@ func TestReadingPricesUsageSinceMark(t *testing.T) {
 		}
 	}
 	if limits[0].source != resetReading || !limits[0].reset.Equal(reset) ||
-		limits[2].source != resetAnchor || !limits[2].uncalibrated {
+		limits[2].source != ResetAnchor || !limits[2].uncalibrated {
 		t.Fatalf("reported reset sources and calibration = %+v", limits)
 	}
 
@@ -188,7 +233,7 @@ func TestReadingPricesUsageSinceMark(t *testing.T) {
 	now = observed.Add(5 * time.Hour)
 	pass(t, b)
 	weekly := b.last.pools["claude"].limits[0]
-	if weekly.used != 0 || weekly.source != resetAnchor || !weekly.reset.Equal(weekStart.Add(168*time.Hour)) {
+	if weekly.used != 0 || weekly.source != ResetAnchor || !weekly.reset.Equal(weekStart.Add(168*time.Hour)) {
 		t.Fatalf("stale reading or running spend leaked into anchor fallback: %+v", weekly)
 	}
 }

@@ -30,16 +30,17 @@ const (
 
 type resetSource string
 
-const (
-	resetAnchor  resetSource = "anchor"
-	resetReading resetSource = "reading"
-)
+// ResetAnchor identifies a reset derived from the configured anchor.
+const ResetAnchor = "anchor"
+
+const resetReading resetSource = "reading"
 
 type limitPace struct {
 	state        paceState
 	reset        time.Time
 	source       resetSource
 	used         float64
+	usedKnown    bool
 	lead         float64
 	uncalibrated bool
 }
@@ -69,7 +70,7 @@ func paceLimit(now time.Time, margin float64, off bool, limit agent.Limit, recor
 	if limit.Dollars > 0 {
 		calibration = 100 / limit.Dollars
 	}
-	result := limitPace{source: resetAnchor, uncalibrated: calibration == 0}
+	result := limitPace{source: ResetAnchor, uncalibrated: calibration == 0}
 	// The remainder works even when the configured anchor is after now.
 	elapsed := now.Sub(limit.Anchor) % limit.Length
 	if elapsed < 0 {
@@ -103,6 +104,7 @@ func paceLimit(now time.Time, margin float64, off bool, limit agent.Limit, recor
 		}
 		return result
 	}
+	result.usedKnown = true
 
 	if limit.Paced {
 		fraction := min(1, max(0, float64(now.Sub(start))/float64(limit.Length)))

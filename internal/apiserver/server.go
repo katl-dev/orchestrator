@@ -11,8 +11,10 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -138,6 +140,8 @@ type service struct {
 	leases     func() *controlplane.Leases
 	pushTokens func(context.Context) (string, time.Time, error)
 	tracker    func() *tracker.Reader
+	budget     func() *budget.Budget
+	measures   *measures.Exporter
 }
 
 func (s service) runnerLease(ctx context.Context, method string) (string, *controlplane.Leases, error) {
