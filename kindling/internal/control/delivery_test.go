@@ -108,14 +108,14 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
 				rec := reviewRow(config.RoleReviewer, outcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
-				return s.recordReview(ctx, j, o.pr.Number, *o.review, rec)
+				return s.storeUpdate(ctx, j, recordedReview{pr: o.pr.Number, review: *o.review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
 				rec := reviewRow(config.RoleRechecker, outcomeHolds, "rebased", withStarted(time.Now()))
-				return s.carryReview(ctx, j, o.pr.Number, *o.review, "rebased", "Review still applies.", rec)
+				return s.storeUpdate(ctx, j, recordedCarry{pr: o.pr.Number, source: *o.review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{
@@ -128,7 +128,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "record architecture", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				return s.recordArchitecture(ctx, j, o.issue.Number, o.pr.Number, Attempt{Started: time.Now(), Head: o.pr.Head.SHA})
+				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.pr.Number, rec: Attempt{Started: time.Now(), Head: o.pr.Head.SHA}, show: true})
 			},
 		},
 		{
@@ -154,7 +154,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			if tc.seedReview {
 				o.review.Nits.Status = nitPending
 				rec := reviewRow(config.RoleReviewer, outcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
-				if err := s.recordReview(ctx, &job{issue: n}, o.pr.Number, *o.review, rec); err != nil {
+				if err := s.storeUpdate(ctx, &job{issue: n}, recordedReview{pr: o.pr.Number, review: *o.review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
 				review := f.document().PullRequests[o.pr.Number].Reviews[0]

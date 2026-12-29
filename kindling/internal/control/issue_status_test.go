@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -288,11 +289,7 @@ func TestIssueStatusRunningReview(t *testing.T) {
 	f.clearReviews()
 	started, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	f.s.review = func(context.Context, *job, observed, string, string) error {
-		close(started)
-		<-release
-		return nil
-	}
+	f.s.review.text = blockedBrief{Kindling: f.s, started: started, release: release}
 	requireNext(t, f, actReview)
 	f.must()
 	select {
@@ -358,4 +355,16 @@ func TestIssueStatusFilingDiagnosis(t *testing.T) {
 	if len(h.specs) != 1 {
 		t.Fatalf("diagnosis calls = %d", len(h.specs))
 	}
+}
+
+// blockedBrief holds a review open before it asks anything.
+type blockedBrief struct {
+	*Kindling
+	started, release chan struct{}
+}
+
+func (b blockedBrief) reviewBrief(context.Context, observed, bool) (string, error) {
+	close(b.started)
+	<-b.release
+	return "", errors.New("the review was only held open")
 }

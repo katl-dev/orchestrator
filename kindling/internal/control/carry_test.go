@@ -147,7 +147,7 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	}
 
 	rec := reviewRow(config.RoleRechecker, outcomeHolds, "rebased", withStarted(time.Now()))
-	if err := f.s.carryReview(context.Background(), &job{issue: 7}, 70, source, "rebased", "Rebased without conflicts.", rec); err != nil {
+	if err := f.s.storeUpdate(context.Background(), &job{issue: 7}, recordedCarry{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
 		t.Fatal(err)
 	}
 

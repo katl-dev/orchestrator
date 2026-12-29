@@ -1,6 +1,10 @@
 package control
 
-import "context"
+import (
+	"context"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
 
 // runImplement runs the author as the loop would for act, without admission.
 func runImplement(s *Kindling, ctx context.Context, j *job, o observed, act action) error {
@@ -25,4 +29,36 @@ func runDelivery(s *Kindling, ctx context.Context, j *job, o observed, dir strin
 		return update, slotErr
 	})
 	return s.perform(m, o)(ctx, j)
+}
+
+// onlyProfile configures role with one profile, which its job then chooses.
+func onlyProfile(s *Kindling, role, profile string) {
+	if s.config().Roles == nil {
+		s.config().Roles = map[string]config.RoleSpec{}
+	}
+	spec := s.config().Roles[role]
+	spec.Profiles = []string{profile}
+	s.config().Roles[role] = spec
+}
+
+// runReviewJob runs the review as the loop would, without admission, with the
+// named finder and checker.
+func runReviewJob(s *Kindling, ctx context.Context, j *job, o observed, profile, checker string) error {
+	onlyProfile(s, o.reviewRole(), profile)
+	onlyProfile(s, config.RoleChecker, checker)
+	return s.perform(s.review, o)(ctx, j)
+}
+
+func runRecheck(s *Kindling, ctx context.Context, j *job, o observed, profile string) error {
+	onlyProfile(s, config.RoleRechecker, profile)
+	return s.perform(s.recheck, o)(ctx, j)
+}
+
+func runArchReview(s *Kindling, ctx context.Context, j *job, o observed, profile string) error {
+	onlyProfile(s, config.RoleArchitecture, profile)
+	return s.perform(s.archReview, o)(ctx, j)
+}
+
+func runPlan(s *Kindling, ctx context.Context, j *job, o observed) error {
+	return s.perform(s.plan, o)(ctx, j)
 }

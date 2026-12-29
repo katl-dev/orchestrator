@@ -18,31 +18,37 @@ import (
 
 // planJob asks for an initial or replacement plan. The attempt and plan
 // are stored together so publication can retry from the saved record.
-func (s *Kindling) planJob(ctx context.Context, j *job, o observed) error {
-	n := o.issue.Number
-	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles, 0)
+type planJob struct {
+	cfg  func() *config.Config
+	base func() string
+	met  *metChecker
+	git  interface {
+		Head(ctx context.Context, work string) (string, error)
+	}
+	text interface {
+		planBrief(ctx context.Context, o observed) (string, error)
+	}
+}
+
+func (j *planJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	profile := escalate(o.ledger, config.RolePlanner, j.cfg().Roles[config.RolePlanner].Profiles, 0)
 	started := time.Now()
-	work, env, _, err := s.readOnlyCheckout(ctx, j, s.defaultRef())
+	work, err := c.open(ctx, j.base())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	base, err := s.ws.Head(ctx, work)
+	base, err := j.git.Head(ctx, work.dir())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	brief, err := s.planBrief(ctx, o)
+	brief, err := j.text.planBrief(ctx, o)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	rec := Attempt{Role: config.RolePlanner, Profile: profile, EnvID: env.ID, Started: started}
+	rec := Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.envID(), Started: started}
 	ceilingRemainder := o.ledger.ceilingRemainder() != nil
 	if ceilingRemainder {
 		rec.Purpose = purposeCeilingRemainder
-	}
-	slot, tree, turn := &heldSlot{s: s, j: j}, &issueTree{s: s, j: j, path: work, env: env}, jobTurn{text: brief}
-	reply, err := slot.ask(ctx, tree, &rec, turn)
-	if err != nil {
-		return err
 	}
 
 	var result plannerResult
@@ -62,7 +68,7 @@ func (s *Kindling) planJob(ctx context.Context, j *job, o observed) error {
 			}
 			return problems, nil
 		case result.Status == outcomeMet:
-			return nil, s.checkMet(ctx, work, result.Met, &rec)
+			return nil, j.met.check(ctx, work.dir(), result.Met, &rec)
 		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
 			rec.Outcome, rec.Detail = outcomeFailed, "returned no plan"
 		case ceilingRemainder && !issues.SameOutcome(result.ExcludedOutcome, o.replan.Triage.MovedOutcome):
@@ -72,25 +78,47 @@ func (s *Kindling) planJob(ctx context.Context, j *job, o observed) error {
 		}
 		return nil, nil
 	}
-	problems, err := read(reply)
+	repairing := false
+	err = c.withSlot(ctx, func(slot jobSlot) error {
+		turn := jobTurn{text: brief}
+		reply, err := slot.ask(ctx, work, &rec, turn)
+		if err != nil {
+			return err
+		}
+		problems, err := read(reply)
+		if err != nil {
+			return err
+		}
+		repairing = true
+		return askRepair(ctx, slot, work, &rec, turn, "result", reply, problems, read)
+	})
 	if err != nil {
-		return err
-	}
-	if err := askRepair(ctx, slot, tree, &rec, turn, "result", reply, problems, read); err != nil {
-		return s.recordRepairError(ctx, j, rec, err)
+		if repairing {
+			return failedRepair(ctx, rec, err)
+		}
+		return nil, err
 	}
 	if rec.Outcome != outcomeDone {
-		return s.appendAttempt(ctx, j, n, rec)
+		return completed{rec}, nil
 	}
 	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, Base: base, ExcludedOutcome: result.ExcludedOutcome}
 	if ceilingRemainder {
 		// Preserve the recorded quote for the scope check in remainderAction.
 		plan.ExcludedOutcome = o.replan.Triage.MovedOutcome
 	}
-	return s.recordJobDisplay(ctx, j, n, func(d *issueDocument) {
-		d.completeAttempt(n, rec)
-		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
-	})
+	return recordedPlan{rec: rec, plan: plan}, nil
+}
+
+// recordedPlan stores a plan with the attempt that wrote it.
+type recordedPlan struct {
+	rec  Attempt
+	plan Plan
+}
+
+func (r recordedPlan) apply(n int, d *issueDocument) error {
+	d.completeAttempt(n, r.rec)
+	addRecord(&d.Plans, r.plan, n, keyMarker(kindPlan, timeKey(r.plan.Started)), renderPlan(r.plan))
+	return nil
 }
 
 const maxPlanCommits = 20

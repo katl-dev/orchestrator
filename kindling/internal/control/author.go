@@ -24,6 +24,7 @@ type author struct {
 	halt      func() error
 	log       *slog.Logger
 	mechanic  *mechanic // the fixer of a design that fails its checks
+	met       *metChecker
 	git       interface {
 		Restore(ctx context.Context, dir string, n int) (applied bool, patch string, err error)
 		WorktreeTree(ctx context.Context, work string) (string, error)
@@ -40,7 +41,6 @@ type author struct {
 		outsidePaths(ctx context.Context, work, role string) (string, error)
 		checkFixBrief(ctx context.Context, o observed, failure string) (string, error)
 		checkResultDrafts(ctx context.Context, n int, role string, drafts []draft, limit int, kept []draft) (string, error)
-		checkMet(ctx context.Context, work string, claim metClaim, rec *Attempt) error
 		writeLastReport(n int, report string)
 	}
 }
@@ -438,7 +438,7 @@ func (r *authorship) result(ctx context.Context) (update jobUpdate, committed bo
 		return update, false, err
 	}
 	if rec.Outcome == outcomeMet {
-		if err := r.text.checkMet(ctx, work, res.result.Met, &rec); err != nil {
+		if err := r.met.check(ctx, work, res.result.Met, &rec); err != nil {
 			return end(err)
 		}
 		return end(nil)

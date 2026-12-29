@@ -232,7 +232,7 @@ func (f *fixture) runReview() error {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return f.s.reviewJob(ctx, jobOf(o), o, "two/c/low", "two/c/low")
+	return runReviewJob(f.s, ctx, jobOf(o), o, "two/c/low", "two/c/low")
 }
 
 // postedReviews returns the reviews on the pull request, oldest first.
@@ -356,7 +356,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 		t.Fatal(err)
 	}
 	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
-		return s.reviewJob(ctx, j, o, "two/c/low", "two/c/low")
+		return runReviewJob(s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -428,7 +428,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	}
 	// Exercise the review job directly to inspect its spend class at admission.
 	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
-		return f.s.reviewJob(ctx, j, o, "two/c/low", "two/c/low")
+		return runReviewJob(f.s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,7 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
-		return f.s.reviewJob(ctx, j, o, "two/c/low", "two/c/low")
+		return runReviewJob(f.s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
 	}

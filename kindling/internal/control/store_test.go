@@ -87,7 +87,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.planJob(ctx, jobOf(o), o); err != nil {
+		if err := runPlan(f.s, ctx, jobOf(o), o); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actImplement)
@@ -140,7 +140,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		requireNext(t, f, actAskMerge)
 		f.must()
 		rec := reviewRow(config.RoleReviewer, outcomeApprove, head, withStarted(time.Now()))
-		if err := f.s.recordReview(ctx, &job{issue: 7}, 70, Review{Head: head, Verdict: outcomeApprove}, rec); err != nil {
+		if err := f.s.storeUpdate(ctx, &job{issue: 7}, recordedReview{pr: 70, review: Review{Head: head, Verdict: outcomeApprove}, rec: rec}); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actWait)

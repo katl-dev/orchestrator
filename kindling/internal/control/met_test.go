@@ -53,7 +53,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.role == config.RolePlanner {
-				if err := f.s.planJob(ctx, jobOf(o), o); err != nil {
+				if err := runPlan(f.s, ctx, jobOf(o), o); err != nil {
 					t.Fatal(err)
 				}
 				if f.document().latestPlan() != nil {
@@ -214,7 +214,7 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			claim := metClaim{Account: "The code covers the criterion.", Refs: tc.refs}
 			rec := attemptRow(config.RolePlanner)
-			if err := f.s.checkMet(ctx, work, claim, &rec); err != nil {
+			if err := f.s.met.check(ctx, work, claim, &rec); err != nil {
 				t.Fatal(err)
 			}
 			if rec.Outcome != outcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {
