@@ -616,6 +616,11 @@ func (d *issueDocument) completeAttempt(n int, a Attempt) bool {
 	return true
 }
 
+// hasRunning reports whether the attempt has a launch checkpoint in Running, excluding suspended attempts.
+func (d issueDocument) hasRunning(started time.Time) bool {
+	return slices.ContainsFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) })
+}
+
 func (d *issueDocument) removeRunning(started time.Time) {
 	d.Running = slices.DeleteFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) })
 }

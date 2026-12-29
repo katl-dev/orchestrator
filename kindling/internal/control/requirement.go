@@ -216,9 +216,7 @@ func (s *Kindling) judgeRequirement(ctx context.Context, o observed) error {
 			// A stop before the launch checkpoint leaves the grant available.
 			// If the store cannot confirm that, spend it to avoid a second grant.
 			doc, readErr := s.store.load(n)
-			if readErr == nil && !slices.ContainsFunc(doc.Running, func(a Attempt) bool {
-				return a.Started.Equal(rec.Started)
-			}) {
+			if readErr == nil && !doc.hasRunning(rec.Started) {
 				return err
 			}
 		}

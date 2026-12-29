@@ -54,8 +54,7 @@ func (d issueDocument) spend(limits config.Limits, risky bool) issueSpend {
 }
 
 func (d issueDocument) admitsAttempt(started time.Time, limits config.Limits, risky bool) bool {
-	return slices.ContainsFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) }) ||
-		d.spend(limits, risky).outcome != issues.AtCap
+	return d.hasRunning(started) || d.spend(limits, risky).outcome != issues.AtCap
 }
 
 // bindCeiling records the initial allowance or its one transition to risky.
@@ -110,9 +109,7 @@ func (s *issueStore) grantRunning(n int, a Attempt, limits config.Limits, risky 
 			denied = errSpendCap
 			return false
 		}
-		if a.Role == config.RoleRequirementJudge && !slices.ContainsFunc(d.Running, func(prior Attempt) bool {
-			return prior.Started.Equal(a.Started)
-		}) {
+		if a.Role == config.RoleRequirementJudge && !d.hasRunning(a.Started) {
 			stop := d.Ledger.last()
 			if a.Requirement == nil || !localRequirementStop(stop) || !stop.Started.Equal(a.Requirement.Stop) ||
 				d.Ledger.requirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior Attempt) bool {
