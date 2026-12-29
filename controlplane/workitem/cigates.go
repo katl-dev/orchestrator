@@ -162,7 +162,7 @@ func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg
 				}
 				observed.changed, readPaths = diff, true
 			}
-			if !diffMatches(gate.Paths, observed.changed) {
+			if !observed.changed.Matches(gate.Paths) {
 				continue
 			}
 		}
@@ -202,12 +202,7 @@ func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg
 				observed.runs = []github.MergeCheckRun{}
 			}
 		}
-		var latest github.MergeCheckRun
-		for _, run := range observed.runs {
-			if run.AppSlug == gate.App && run.Name == check && run.ID > latest.ID {
-				latest = run
-			}
-		}
+		latest := github.LatestCheckRun(observed.runs, gate.App, check)
 		result := ciGateResult{
 			Gate: name, Check: check, RunID: latest.ID, URL: latest.URL,
 			Conclusion: latest.Conclusion, Result: checkResult(latest.Conclusion),
@@ -266,9 +261,10 @@ func (r reconciler) headPushedAt(ctx context.Context, branch string, checks *hea
 }
 
 func checkResult(conclusion string) ciResult {
-	switch conclusion {
-	case "success", "neutral", "skipped":
+	if github.CheckPassed(conclusion) {
 		return ciPass
+	}
+	switch conclusion {
 	case "failure", "timed_out":
 		return ciFail
 	case "action_required":

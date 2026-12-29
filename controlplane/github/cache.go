@@ -48,6 +48,7 @@ type BodyHistory struct {
 type Milestone struct {
 	Number int
 	Title  string
+	Due    time.Time `json:"due_on"` // Only the REST milestone lists populate the due date.
 }
 
 type IssueRef = issues.IssueRef

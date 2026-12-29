@@ -74,7 +74,7 @@ func (r reconciler) canCarryGate(ctx context.Context, item controlplane.Key, pr 
 		return false, err
 	}
 	diff, err := r.repo.TreeDiff(ctx, result.Head, pr.Head)
-	return err == nil && !diffMatches(gate.Paths, diff), carryPathError(err)
+	return err == nil && !diff.Matches(gate.Paths), carryPathError(err)
 }
 
 func carryPathError(err error) error {

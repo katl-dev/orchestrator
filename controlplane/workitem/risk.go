@@ -55,7 +55,7 @@ func (r reconciler) observeHeadRisk(ctx context.Context, previous *headRisk, pr 
 		if err != nil {
 			return nil, fmt.Errorf("classify risk for pull request #%d: %w", pr.Number, err)
 		}
-		observed.Paths = diffMatches(globs, changed)
+		observed.Paths = changed.Matches(globs)
 	}
 	return observed, nil
 }

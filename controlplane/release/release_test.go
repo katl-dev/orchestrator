@@ -51,11 +51,18 @@ cadence = "3d"
 [release.cut]
 workflow = ".github/workflows/cut.yml"
 ref = "main"
-inputs = { version = "{version}" }
+inputs = { version = "{version}", revision = "{revision}" }
 [release.publish]
 workflow = ".github/workflows/release.yml"
 retry_input = "retry"
 decide_job = "Decide"
+[[release.credential]]
+workflow = ".github/workflows/credential.yml"
+[gates.ci]
+checks = [{base = "main", name = "CI"}]
+app = "github-actions"
+paths = ["src/**"]
+timeout = "1h"
 `
 
 type fixture struct {
@@ -67,6 +74,8 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	api, client := githubtest.New(t)
+	api.BranchHeads["main"] = "root"
+	api.CommitParents["root"] = nil
 	api.Issues = []githubtest.TestIssue{{
 		PostedIssue: githubtest.PostedIssue{Number: controlNumber}, AuthorID: githubtest.AppID, State: "OPEN",
 	}}

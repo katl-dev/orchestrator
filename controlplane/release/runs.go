@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // DispatchStep is the release step the controller expects the workflow to take.
@@ -19,6 +21,13 @@ const (
 	CredentialStep DispatchStep = "credential"
 	CandidateStep  DispatchStep = "candidate"
 	FinalStep      DispatchStep = "final"
+)
+
+type dispatchOutcome string
+
+const (
+	dispatchPassed dispatchOutcome = "passed"
+	dispatchFailed dispatchOutcome = "failed"
 )
 
 // Dispatch records the intended workflow and its outcome. Append a dispatch
@@ -35,6 +44,37 @@ type Dispatch struct {
 	Completed  bool                 `json:"completed,omitempty"`
 	Conclusion string               `json:"conclusion,omitempty"`
 	Jobs       []github.WorkflowJob `json:"jobs,omitempty"`
+	Outcome    dispatchOutcome      `json:"outcome,omitempty"`
+	FoundHead  string               `json:"found_head,omitempty"`
+}
+
+// appendDispatch serializes unresolved intents on a workflow and ref so
+// their lookups cannot adopt each other's runs.
+func (rec *Record) appendDispatch(dispatch Dispatch) bool {
+	for _, existing := range rec.Dispatches {
+		if existing.Workflow == dispatch.Workflow && existing.Ref == dispatch.Ref && existing.Create.ObjectID == 0 {
+			return false
+		}
+	}
+	rec.Dispatches = append(rec.Dispatches, dispatch)
+	return true
+}
+
+// CredentialsPassed reports whether the verified cut has a successful
+// credential dispatch for every configured workflow in this version.
+func (rec Record) CredentialsPassed(workflows []target.ReleaseWorkflow) bool {
+	if !rec.CutVerified {
+		return false
+	}
+	for _, workflow := range workflows {
+		if !slices.ContainsFunc(rec.Dispatches, func(d Dispatch) bool {
+			return d.Step == CredentialStep && d.Version == rec.Version &&
+				d.Workflow == workflow.Workflow && d.Outcome == dispatchPassed
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // dispatchForRun returns the index that already owns a run, or -1.
