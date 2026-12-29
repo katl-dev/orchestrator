@@ -88,7 +88,9 @@ type = "Line"
 Judge the supplied architectural evidence at the pinned checkout. Code has
 selected the measured candidates. Read the numbered evidence file in the
 output folder when the brief gives its path. Open cited files
-and definitions as needed. Change nothing. You have no web tools. Do not
+and definitions as needed. A plan's scope and required behaviour bind you. Its
+choices of owner and package do not, so check them against the evidence.
+Change nothing. You have no web tools. Do not
 build, test, execute project code, or start a wider search for measured evidence.
 On a head the entries in `SiteIDs` label the corresponding entries in
 `Head.Sites`. In a window each change and path shows its own `ID`.

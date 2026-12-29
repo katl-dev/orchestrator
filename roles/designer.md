@@ -1,6 +1,6 @@
 +++
 # Deliberate duplication: kindling/roles/designer.md, kindling/roles/planner.md
-# and roles/planner.md share the size prompt and limit. Join the rules when
+# and roles/planner.md share the size prompt and limit, and the placement rule. Join the rules when
 # Kindling's planner and designer load the shared templates.
 role = "designer"
 access = "write"
@@ -54,6 +54,20 @@ lists in the result. Do not write code or run builds or tests.
 
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
 A requirement that forces heavy machinery to meet such a case is questioned before anything is designed to meet it.
+
+Decide where each new decision goes by responsibility. Read the package comments
+near the change, or the target's equivalent, and name the package, module or
+component whose responsibility covers the decision and why. Extending one,
+adding one, moving code out of one and merging two are all ordinary answers.
+Extend when the decision shares that package's state or invariants, or changes
+for the same reasons. Separate when no package owns the decision, its interface
+would hide more than it exposes and ordinary edits would stay on one side of
+it. Size only prompts the question, and a lone helper does not need a package.
+
+When the choice affects several callers, compare extending the existing owner
+with a separate one. Write the shortest correct call for each, list what the
+caller must know, and trace one likely next change through both. Prefer the one
+where callers know less and that change stays in one place.
 
 Write each task so an implementer can start directly from the issue. State
 the decided approach, the files or components it affects and the observable

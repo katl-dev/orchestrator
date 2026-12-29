@@ -35,7 +35,7 @@ turns times what it holds. Keep both small:
 ## Scope
 
 <!-- Deliberate duplication: kindling/roles/designer.md, roles/planner.md and
-roles/designer.md share the size prompt and limit. Join the rules when
+roles/designer.md share the size prompt and limit, and the placement rule. Join the rules when
 Kindling's planner and designer load the shared templates. -->
 
 Before writing the plan, read the issue, the code and the designs it touches.
@@ -52,7 +52,8 @@ on its own and leaves the default branch working. Look for these signs.
   additions and deletions across code, tests and documentation, prompts the
   split test. Size alone never decides a split.
 
-Each sign only prompts the test. A broad mechanical change, such as a rename
+Each sign only prompts the test. Crossing packages is no reason to split when
+each part is where it belongs. A broad mechanical change, such as a rename
 across many files, stays whole. If a part can land independently, stop with a
 `split` need as described below. Plan a large change whole when its parts
 cannot land separately. If a large change stays whole, including one expected
@@ -75,6 +76,7 @@ holds the change to it, so state each of these as a decision, not a menu:
 - the existing code to call or extend instead of adding a second
   implementation, found by searching for what it parses, renders, derives or
   names, not by the name you would give it;
+- the package each new decision goes in, by the rule below, and why;
 - Done-when, as behaviour an observer can check, only where the issue's own
   Done-when is missing, vague or wrong;
 - the plausible wrong implementation that a test must reject, and the test that
@@ -83,6 +85,20 @@ holds the change to it, so state each of these as a decision, not a menu:
 - the design documents to update in the same change, when it contradicts one. A
   plan never updates a design to record what the change builds: a change that
   only builds part of a design leaves it alone, its status line included.
+
+Decide where each new decision goes by responsibility. Read the package comments
+near the change, or the target's equivalent, and name the package, module or
+component whose responsibility covers the decision and why. Extending one,
+adding one, moving code out of one and merging two are all ordinary answers.
+Extend when the decision shares that package's state or invariants, or changes
+for the same reasons. Separate when no package owns the decision, its interface
+would hide more than it exposes and ordinary edits would stay on one side of
+it. Size only prompts the question, and a lone helper does not need a package.
+
+When the choice affects several callers, compare extending the existing owner
+with a separate one. Write the shortest correct call for each, list what the
+caller must know, and trace one likely next change through both. Prefer the one
+where callers know less and that change stays in one place.
 
 For a replacement plan, use the rewritten issue as the scope. If the brief
 provides a prior plan for revision, use it with the triage guidance and any

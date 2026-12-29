@@ -127,9 +127,16 @@ it, runs every check, and opens or updates the pull request from your result.
    correct it within those constraints and test the required behaviour. In your
    summary, explain what failed, what you changed and what verified the correction.
    If the correction requires a design decision, stop with a `design` need.
+   Correct the plan's choice of package in the same way. If the code shows that
+   another package's responsibility covers a new decision, or that none does,
+   put it where it belongs. If that would take a move too large for this change,
+   keep to the plan and return the move as a follow-up.
 2. Make the smallest change that resolves the issue, following the
    repository's guidance: tests that verify behaviour, and a design updated in
-   the same change when the change contradicts it.
+   the same change when the change contradicts it. Take a test's expected result
+   from the requirement and write it out. A result computed with the code's own
+   logic agrees with the code even when both are wrong. When a test fails, check
+   its expectation against the requirement before you change code to meet it.
 3. See it work. Compile, write and run focused tests for what you touched with the focused check your brief names, and fix your own failures before you end the turn. Do not run
    the full suite, the linters or the formatter: the orchestrator runs them
    after your turn and resumes you with a short report of anything that fails.
