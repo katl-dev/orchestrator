@@ -1,4 +1,7 @@
 +++
+# Deliberate duplication: kindling/roles/planner.md, kindling/roles/designer.md
+# and roles/designer.md share the size prompt and limit. Join the rules when
+# Kindling's planner and designer load the shared templates.
 role = "planner"
 access = "read"
 web = true
@@ -90,6 +93,25 @@ doc = "A nonblank line explaining how the change affects this category."
 Plan the issue in the brief. Read the repository's guidance and the designs the
 issue names. Search the code for existing owners of each responsibility before
 deciding which code to call, extend or add.
+
+For ordinary planning, ask whether a part can be delivered, checked and merged
+on its own and leave the default branch working. Look for separate outcomes, a
+new contract that other work needs, or changes to several owners. An estimate of
+about 600 changed lines or more, counting additions and deletions across code,
+tests and documentation, prompts the split test. Size alone never decides a
+split. A mechanical rename across many files stays whole. If a change expected
+to reach that size stays whole, give the reason in one sentence in the plan.
+Follow triage guidance when it asks for the issue to be planned whole.
+
+If a part can land independently, ask triage for a split. Return `stopped` with
+a `handover` need whose `suggest` is `split`.
+
+- In `missing`, give the first part's title.
+- In `tried`, say what you read and which signs prompted the test.
+- In `state`, say that you changed nothing and describe what remains for the
+  second part.
+- In `concluded`, describe the first part with its Done-when and explain why
+  the two parts can land separately.
 
 When the brief asks only for a missing journey spec, return status journey
 with the complete journey object, null steps, paths, risk, need and workflow,

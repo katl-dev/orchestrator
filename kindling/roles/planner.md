@@ -34,6 +34,10 @@ turns times what it holds. Keep both small:
 
 ## Scope
 
+<!-- Deliberate duplication: kindling/roles/designer.md, roles/planner.md and
+roles/designer.md share the size prompt and limit. Join the rules when
+Kindling's planner and designer load the shared templates. -->
+
 Before writing the plan, read the issue, the code and the designs it touches.
 Judge whether the issue holds a part that can be delivered, checked and merged
 on its own and leaves the default branch working. Look for these signs.
@@ -44,11 +48,15 @@ on its own and leaves the default branch working. Look for these signs.
   interface that other work also needs, so it can land before its first caller.
 - **Several owners.** The change alters separate responsibilities, such as
   process lifecycle, Git state and brief rendering, each with its own ways to fail.
+- **Expected size.** An estimate of about 600 changed lines or more, counting
+  additions and deletions across code, tests and documentation, prompts the
+  split test. Size alone never decides a split.
 
 Each sign only prompts the test. A broad mechanical change, such as a rename
 across many files, stays whole. If a part can land independently, stop with a
 `split` need as described below. Plan a large change whole when its parts
-cannot land separately, and include one sentence in the plan saying why.
+cannot land separately. If a large change stays whole, including one expected
+to reach that size, give the reason in one sentence in the plan.
 Follow triage guidance when it asks for the issue to be planned whole.
 
 ## What to produce

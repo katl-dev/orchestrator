@@ -67,6 +67,8 @@ Status: proposal
 
 An issue that meets none of them is small and decided, and goes to the implementer directly. Line count alone cannot distinguish a mechanical rename from several independently deliverable changes. A decided approach can still bundle several deliveries.
 
+The Planner tests whether a part can be delivered, checked and merged on its own and leave the default branch working. An estimate of about 600 changed lines or more, counting additions and deletions across code, tests and documentation, prompts the test. [#1922](https://github.com/katl-dev/orchestrator/issues/1922) reports a correlation between change size and review follow-ups per merged pull request. The Designer applies the same test to each task it drafts, since those tasks skip the Planner. Size alone never decides a split. The estimate is a judgment for the role. Code neither measures it nor refuses a plan or draft for it. If a task expected to reach that size stays whole, the plan or draft body gives the reason in one sentence.
+
 **The signal.** One label, `no-plan` under the orchestrator's label prefix (`kindling/no-plan` here), says that an issue goes to the implementer without a plan ([issues.md](issues.md#labels)). It is an input. The control loop reads it when it decides whether to plan, and reads nothing else for that decision. The risk label outranks it: an issue that carries both is planned, because no mark can clear a mark that makes a change risky. It is a label and not a line in the body for two reasons. A label is the one thing the maintainer can set and filter by in one step, and a replan rewrites the body.
 
 **Who sets it.** Whoever scopes the issue sets it, by the criteria above.

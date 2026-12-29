@@ -878,6 +878,42 @@ func TestMovePreservationInstructions(t *testing.T) {
 	}
 }
 
+// Reject a split rule missing from either set of instructions, a size prompt
+// without its limit, or a designer rule that still requires a dependant.
+func TestExpectedSizeSplitInstructions(t *testing.T) {
+	c, err := Load("kindling.example.toml", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prompt = "An estimate of about 600 changed lines or more, counting additions and deletions across code, tests and documentation, prompts the split test."
+	const limit = "Size alone never decides a split."
+	for _, role := range []string{RolePlanner, RoleDesigner} {
+		template, err := roletemplates.Load(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for source, instructions := range map[string]string{
+			"kindling": c.Instructions[role],
+			"shared":   template.Body,
+		} {
+			t.Run(source+"/"+role, func(t *testing.T) {
+				body := strings.Join(strings.Fields(instructions), " ")
+				for _, sentence := range []string{prompt, limit} {
+					if !strings.Contains(body, sentence) {
+						t.Errorf("missing rule sentence %q", sentence)
+					}
+				}
+				if role == RoleDesigner && !strings.Contains(body, "draft ordered tasks linked with `after`, even if nothing else waits on it") {
+					t.Error("missing the instruction to separate an independent part without a dependant")
+				}
+				if source == "kindling" && role == RoleDesigner && strings.Contains(body, "if nothing waits on it or") {
+					t.Error("still requires a dependant to separate an independent part")
+				}
+			})
+		}
+	}
+}
+
 // Reject a default judge profile order that drifts from the configured Designer.
 func TestRequirementJudgeInheritsDesignerProfiles(t *testing.T) {
 	c, err := Load("kindling.example.toml", caps)
