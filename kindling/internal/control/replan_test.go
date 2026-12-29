@@ -515,6 +515,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 		failEdit      bool
 	}{
 		{name: "unchanged head", verdict: outcomeApprove},
+		{name: "retry unchanged head edit", verdict: outcomeApprove, failEdit: true},
 		{name: "title-only edit", verdict: outcomeDesign},
 		{name: "retry title-only edit", verdict: outcomeDesign, failEdit: true},
 	} {

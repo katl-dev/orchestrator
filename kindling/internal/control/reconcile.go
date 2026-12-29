@@ -79,7 +79,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
 		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
 			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
-			err := s.pushPending(pushCtx, nil, n, s.ws.Mirror(), doc.Push.Expected, head)
+			err := s.pushPending(pushCtx, nil, n)
 			cancel()
 			if err != nil {
 				return err
@@ -380,15 +380,25 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.closeMet(ctx, o)
 	case actOpenPR:
 		head := o.branchHead
-		var summary, keptHead string
-		if a := o.pendingKeptUpdate(); a != nil {
-			head, keptHead, summary = a.Head, a.Head, *a.KeptPRSummary
+		var title, summary, keptHead string
+		a := o.pendingKeptUpdate()
+		if a != nil {
+			head, keptHead = a.Head, a.Head
+		} else {
+			a = o.ledger.lastAuthor(o.authorRole()) // the delivery that holds the branch
 		}
-		msg, err := s.gh.CommitMessage(ctx, head)
-		if err != nil {
-			return err
+		if a != nil && a.KeptPRSummary != nil {
+			title, summary = a.KeptPRTitle, *a.KeptPRSummary
 		}
-		return s.ensurePR(ctx, nil, o, deliveryPRTitle(msg), summary, keptHead)
+		// Older records hold no text, so the commit supplies the title.
+		if title == "" {
+			msg, err := s.gh.CommitMessage(ctx, head)
+			if err != nil {
+				return err
+			}
+			title = deliveryPRTitle(msg)
+		}
+		return s.ensurePR(ctx, nil, o, title, summary, keptHead)
 	case actGroom:
 		return s.groom(ctx, o, hold)
 	case actFileDrafts:

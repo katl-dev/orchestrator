@@ -732,6 +732,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	push := donePush(2, 3, 2)
 	push.Expected, push.Error = "old", "remote rejected"
 	push.Carry = &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."}
+	push.Open = &pullRequestText{Title: "Extend the queue", Summary: summary}
 	epic := issues.IssueRef{Repository: "o/r", Number: 30}
 	first := issues.IssueRef{Repository: "o/r", Number: 31}
 	second := issues.IssueRef{Repository: "o/r", Number: 32}

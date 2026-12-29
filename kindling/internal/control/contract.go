@@ -149,14 +149,18 @@ func (s *Kindling) perform(m modelJob, o observed) func(context.Context, *job) e
 	}
 }
 
-// storeUpdate applies a job's update in one transaction, then publishes the
-// displays it left pending. A repeat finds the attempts already completed and
+// storeUpdate applies a job's update in one transaction, then carries out what
+// the document has pending: the staged push, then the displays. A repeat finds
+// the attempts already completed, repeats a push only under its lease and finds
 // each published display by its marker.
 func (s *Kindling) storeUpdate(ctx context.Context, j *job, update jobUpdate) error {
 	if err := s.store.edit(j.issue, func(d *issueDocument) { update.apply(j.issue, d) }); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.pushPending(ctx, j, j.issue); err != nil {
 		return err
 	}
 	defer j.showStep(updatingGitHub)()
