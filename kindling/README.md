@@ -1319,6 +1319,12 @@ Kindling takes every strong match as a duplicate and asks no model, so a wrong
 match shows as that comment on an issue the source now waits for. Issues under
 the draft's parent are compared first, and an epic is compared only with epics.
 
+A draft from a merged review goes through intake again if its match closes or
+is deleted before the source's filing completes. Kindling retires a pending
+draft comment on a deleted match. During a saved epic split, Kindling holds
+the source if any matched issue closes or is deleted. Reopen a closed match and
+remove `kindling/action-needed` to retry, or resolve the remaining filing by hand.
+
 A draft may name an open epic, or an earlier epic draft, as its parent. One that
 names none becomes a sub-issue of the parent of the issue being closed (the
 source for a design and triage, the issue the pull request closes for

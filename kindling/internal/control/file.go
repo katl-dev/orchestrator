@@ -378,7 +378,16 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				}
 				resolved[k] = &p
 			}
-			i, err := s.gh.Issue(ctx, placement.Child)
+			var i github.Issue
+			if placement.Matched {
+				var problem string
+				i, problem, err = s.openIssueByNumber(ctx, placement.Child)
+				if problem != "" {
+					return nil, refusal(fmt.Sprintf("The pending epic split's draft %q lost its match. %s", d.Key, problem))
+				}
+			} else {
+				i, err = s.gh.Issue(ctx, placement.Child)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -417,6 +426,26 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				matchedNumber = savedStanding[key]
 			}
 		}
+		var matched github.Issue
+		if matchedNumber != 0 {
+			// The pin survives edits, but only while the issue is open.
+			current, problem, err := s.openIssueByNumber(ctx, matchedNumber)
+			if err != nil {
+				return nil, err
+			}
+			if problem == "" {
+				matched = current
+			} else {
+				// The list can lag the direct read. Keep a recently closed
+				// issue available for the resemblance note on a new issue.
+				all = slices.DeleteFunc(all, func(i github.Issue) bool { return i.Number == matchedNumber })
+				if current.Number != 0 && current.PullRequest == nil {
+					all = append(all, current)
+					parents[matchedNumber] = s.gh.ParentOf(current)
+				}
+				matchedNumber = 0
+			}
+		}
 		if filed && matchedNumber == 0 {
 			stood[k] = standing{Issue: i, Matched: home == 0 && !s.ownedByBatch(i, source, batch)}
 			if !stood[k].Matched {
@@ -430,18 +459,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 
 		draftNote := note
-		var matched github.Issue
-		if matchedNumber != 0 {
-			// Intake already chose this issue. Changes to its text after
-			// an interrupted filing do not make the draft a new issue.
-			matched = known[matchedNumber]
-			if matched.Number == 0 {
-				matched, err = s.gh.Issue(ctx, matchedNumber)
-				if err != nil {
-					return nil, err
-				}
-			}
-		} else if !d.Distinct {
+		if matchedNumber == 0 && !d.Distinct {
 			corpus := map[int]github.Issue{}
 			for _, i := range all {
 				if s.comparableTo(i, d, source, home, parent, now) && !s.ownedByBatch(i, source, batch) {
@@ -455,7 +473,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			matched, ok = duplicateIssue(issues.Text{Title: d.Title, Body: d.Body}, corpus, near)
 			if ok && matched.State != "open" {
 				draftNote = fmt.Sprintf("%s\n\nThis resembles #%d, closed within the last 30 days, which no longer stands for it.", note, matched.Number)
-				matched = github.Issue{} // Only open matches stand on the first pass.
+				matched = github.Issue{} // Only open matches stand.
 			}
 		}
 		if matched.Number != 0 {

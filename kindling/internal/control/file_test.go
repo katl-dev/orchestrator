@@ -636,6 +636,96 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 	}
 }
 
+// Reject trusting a stale listing or a binding in Filed, keeping the old pin
+// through a new match or an interrupted create, and letting a comment on a
+// deleted match prevent filing from checking the pin.
+func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
+	for _, mode := range []string{"lost create", "saved standing only", "another match", "deleted match"} {
+		t.Run(mode, func(t *testing.T) {
+			finding, check := trialReviewFinding()
+			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
+			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
+			f := newMergedReviewFiling(t, r)
+			d := *r.Findings[0].Draft
+			f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body})
+			failOn, reason := "POST issues/50/comments", "not_planned"
+			if mode == "saved standing only" {
+				failOn, reason = "POST issues/7/comments", "completed"
+			}
+			f.edit(func(st *ghState) { st.FailOn = failOn })
+			if err := f.reconcile(); err == nil || f.state().Issue.State != "open" || f.state().FailOn != "" {
+				t.Fatalf("expected filing to stop at %s: %v, writes %v", failOn, err, f.state().Writes)
+			}
+			if mode == "saved standing only" {
+				if got := f.document().Filed[70][d.Key]; got != 50 {
+					t.Fatalf("original standing = #%d, want #50", got)
+				}
+				f.seed(func(doc *issueDocument) { delete(doc.ReviewFilings[70], d.Key) })
+			}
+			f.edit(func(st *ghState) {
+				if mode == "deleted match" {
+					delete(st.Others, 50)
+					st.DeletedIssue = 50
+					return
+				}
+				st.setIssueState(50, "closed", reason)
+				now := time.Now()
+				st.update(50, func(i *github.Issue) { i.ClosedAt = &now })
+				st.ListedOpen = map[int]bool{50: true}
+			})
+
+			number, wantCreates, exclusion := 100, 1, ""
+			switch mode {
+			case "lost create":
+				f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues", true })
+				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" || f.writes("POST issues") != 1 {
+					t.Fatalf("expected an interrupted create: %v, writes %v", err, f.state().Writes)
+				}
+				if body := f.state().view(number).Body; strings.Count(body, "This resembles #50") != 1 {
+					t.Fatalf("new issue should mention the recently closed match once: %q", body)
+				}
+				f.reopenStore()
+				f.edit(func(st *ghState) {
+					st.setIssueState(50, "open", "")
+					st.update(50, func(i *github.Issue) { i.ClosedAt = nil })
+				})
+			case "another match":
+				number, wantCreates, exclusion = 51, 0, "matched-issue"
+				f.add(github.Issue{Number: number, Title: d.Title, Body: d.Body})
+			}
+			f.must()
+			if mode == "deleted match" {
+				f.reopenStore()
+				f.must()
+				if f.writes(failOn) != 1 {
+					t.Errorf("duplicate comment was retried after its destination disappeared: %v", f.state().Writes)
+				}
+			}
+			if f.writes("POST issues") != wantCreates || f.state().Issue.State != "closed" {
+				t.Fatalf("filing did not complete with %d creates: %v", wantCreates, f.state().Writes)
+			}
+			closing := f.commentsOn(7, markerPrefix(kindClosing))
+			isMatch := mode == "another match"
+			if len(closing) != 1 || !strings.Contains(closing[0], fmt.Sprintf("- #%d ", number)) ||
+				strings.Contains(closing[0], "an existing issue stands") != isMatch {
+				t.Fatalf("closing comment should name #%d (matched %t): %q", number, isMatch, closing)
+			}
+			doc := f.document()
+			if got := doc.Filed[70][d.Key]; got != number {
+				t.Errorf("standing = #%d, want #%d", got, number)
+			}
+			if isMatch && doc.ReviewFilings[70][d.Key].Matched != number {
+				t.Errorf("replayed filing did not pin #%d: %+v", number, doc.ReviewFilings[70][d.Key])
+			}
+			issue := f.state().view(number)
+			got := f.filedReviewFollowUp(number)
+			if got.Exclusion != exclusion || got.Revision != reviewIssueRevision(issue.Title, issue.Body) {
+				t.Errorf("recovered provenance = %+v, want the issue's revision and exclusion %q", got, exclusion)
+			}
+		})
+	}
+}
+
 func TestDuplicateIsNotFiled(t *testing.T) {
 	existing := leaseDraft()
 	existing.Title = "Parse the lease file"
