@@ -569,12 +569,12 @@ func parent(o observed) action {
 // another: an issue that many triage filings from its root gets only a final
 // triage. Triage may thus split an issue and split a prerequisite it filed,
 // but not the prerequisite's own prerequisites.
-const maxTriageGeneration = 2
+const maxTriageGeneration = issues.MaxFilingGeneration
 
 const maxSplitCredits = 4
 
 // maxFinalLinks bounds final existing decisions between releases.
-const maxFinalLinks = 4
+const maxFinalLinks = issues.MaxFinalLinks
 
 // triageable reports whether ordinary triage is available: the issue
 // is within the generation bound and has triage allowance left.
