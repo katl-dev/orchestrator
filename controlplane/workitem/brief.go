@@ -56,6 +56,9 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 			return "", false, err
 		}
 	}
+	if isAuthor(role) && grant.JourneyRequestGeneration == 0 {
+		brief.WriteString(f.triageGuidance())
+	}
 	if grant.JourneyRequestGeneration != 0 && role == planner {
 		fmt.Fprintf(&brief, "\nSupply only the missing journey spec for pull request #%d at head %s. Return status journey, without a plan.\n", grant.BriefPR, grant.BriefPRHead)
 		appendPlan(&brief, latestPlan(item.Plans))

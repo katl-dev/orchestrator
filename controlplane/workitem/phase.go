@@ -93,6 +93,7 @@ type Facts struct {
 	priorMergedPRs           []int
 	releasedStops            []string
 	activeStopHolds          []string
+	raisedStopHolds          []string
 	lastRelease              time.Time
 	journeyRequestGeneration int64
 	risk                     riskMarks
@@ -180,7 +181,7 @@ func Compute(f Facts) (Phase, int) {
 		return ToPlan, 13
 	case rs.phase != "":
 		return rs.phase, 14
-	case f.JourneyFix || !f.NitHead && (verdict == review.Changes || f.ChecksFailed && !f.JudgedFlake):
+	case f.JourneyFix || !f.NitHead && (verdict == review.Changes || verdict == review.Design && f.retriedReviewStop() || f.ChecksFailed && !f.JudgedFlake):
 		return ToFix, fixRule
 	case verdict == review.Approve && f.ChecksPassed:
 		if f.NitsSettled {

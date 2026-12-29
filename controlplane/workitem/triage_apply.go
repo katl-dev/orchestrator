@@ -2,16 +2,22 @@ package workitem
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 type triageRefusal string
@@ -77,29 +83,78 @@ func (d *triageDecision) completeTriage(ctx context.Context, confirm func(contex
 	return nil
 }
 
-func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, item itemRecord, d *triageDecision, f Facts, readyLabel string) (time.Duration, error) {
+type triageChoice struct {
+	Action    string    `json:"action"`
+	Reason    string    `json:"reason"`
+	Guidance  string    `json:"guidance"`
+	Statement typedNeed `json:"statement"`
+}
+
+func (d triageDecision) choice() (triageChoice, error) {
+	var choice triageChoice
+	err := json.Unmarshal(d.Result, &choice)
+	return choice, err
+}
+
+func (d triageDecision) holdCause() string {
+	return fmt.Sprintf("triage-%d", d.Generation)
+}
+
+func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, item itemRecord, d *triageDecision, f Facts, cfg target.Config) (time.Duration, error) {
+	key := controlplane.IssueKey(item.Issue)
+	var keepDemand bool
+	defer func() {
+		if !keepDemand {
+			r.leases.Withdraw(key.ID)
+		}
+	}()
 	save := func(ctx context.Context, step string) error {
 		return r.checkpointTriage(ctx, row, item, d, step)
 	}
+	choice, decodeErr := d.choice()
+	check := func() (string, error) {
+		if decodeErr != nil {
+			return "", triageRefusal("The recorded triage result could not be read.")
+		}
+		return r.checkTriageDecision(ctx, key, *d, f, choice)
+	}
+	direct := choice.Action == "retry" || choice.Action == "maintainer"
 	// Holds are maintained even if the pull request used for this grant closed.
 	// After release the checks run again against the same decision and intents.
 	if d.Progress.Refusal != "" {
-		cause := fmt.Sprintf("triage-%d-%d", d.Generation, d.Progress.HoldRound)
+		cause := fmt.Sprintf("%s-%d", d.holdCause(), d.Progress.HoldRound)
 		if f.Hold && !slices.Contains(f.activeStopHolds, cause) {
 			return interval, nil
+		}
+		steps := "Resolve the stated conflict on GitHub, then release the hold to recheck the recorded decision."
+		if direct || decodeErr != nil {
+			steps = "Leave guidance on the issue. Releasing the hold resumes work without this decision."
 		}
 		state, next, err := r.decisions.Hold(ctx, decisions.HoldRequest{
 			Number: item.Issue, Category: decisions.HoldStop, Cause: cause,
 			Heading: "A recorded triage decision needs attention",
 			What:    fmt.Sprintf("Application of triage generation %d is paused.", d.Generation),
-			Why:     d.Progress.Refusal, Steps: "Resolve the stated conflict on GitHub, then release the hold to recheck the recorded decision.",
+			Why:     d.Progress.Refusal, Steps: steps,
 		})
 		if err != nil || state != decisions.Released {
 			return next, err
 		}
-		d.Progress.Refusal = ""
 		r.issues.InvalidateIssue(item.Issue)
+		if _, err := check(); err != nil {
+			var refusal triageRefusal
+			if !errors.As(err, &refusal) {
+				return 0, err
+			}
+			d.Progress.Superseded = true
+			return time.Millisecond, save(ctx, "superseded")
+		}
+		d.Progress.Refusal = ""
 		return time.Millisecond, save(ctx, "")
+	}
+	if observed := d.effectObserved(f, choice.Action); observed {
+		return time.Millisecond, d.completeTriage(ctx, func(context.Context) (bool, error) {
+			return observed, nil
+		}, save)
 	}
 	if f.Hold || f.Unanswered || f.Queued || slices.ContainsFunc(f.Attempts, busy) {
 		return interval, nil
@@ -107,9 +162,50 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 	// The action-specific callers own when shared effects are requested. A
 	// newly merged delivery can supersede even a decision they have yet to stage.
 	rewrite := item.issueRewrite(d.Generation)
-	if rewrite == nil && d.Progress.Disposal == nil && len(d.Progress.Transfers) == 0 && (f.PR == nil || !f.PR.Merged) {
+	if !direct && rewrite == nil && d.Progress.Disposal == nil && len(d.Progress.Transfers) == 0 && (f.PR == nil || !f.PR.Merged) {
 		return interval, nil
 	}
+
+	newMerge := f.PR != nil && f.PR.Merged && !slices.Contains(d.Input.PriorMergedPRs, f.PR.Number)
+	var after time.Duration
+	var err error
+	if direct && newMerge {
+		err = d.triageMerge(item)
+	} else {
+		var role string
+		role, err = check()
+		if err == nil {
+			switch {
+			case !direct || rewrite != nil || d.Progress.Disposal != nil || len(d.Progress.Transfers) != 0:
+				after, err = r.stepTriageEffects(ctx, row, item, d, rewrite, cfg.Work.ReadyLabel, save)
+			case choice.Action == "maintainer":
+				choice.Statement.Kind = "maintainer"
+				req := (workStop{need: choice.Statement}).holdRequest(item.Issue)
+				req.Cause = d.holdCause()
+				// The generation's hold key identifies the same publication on every pass.
+				_, after, err = r.decisions.Hold(ctx, req)
+			case choice.Action == "retry":
+				keepDemand, err = r.retryTriage(ctx, key, item, *d, cfg, role)
+			}
+		}
+	}
+	var refusal triageRefusal
+	switch {
+	case errors.Is(err, errTriageMerged):
+		d.Progress.Superseded = true
+		return time.Millisecond, save(ctx, "superseded")
+	case errors.Is(err, errTriagePaused):
+		return interval, nil
+	case errors.As(err, &refusal):
+		d.Progress.Refusal = refusal.Error()
+		d.Progress.HoldRound++
+		return time.Millisecond, save(ctx, "")
+	default:
+		return controlplane.Sooner(after, interval), err
+	}
+}
+
+func (r reconciler) stepTriageEffects(ctx context.Context, row *controlplane.Resource, item itemRecord, d *triageDecision, rewrite *admission.IssueRewrite, readyLabel string, save triageSave) (time.Duration, error) {
 	check := func(ctx context.Context) (github.PR, string, error) {
 		pr, branch, err := r.checkTriagePR(ctx, item, *d)
 		if err != nil {
@@ -149,20 +245,152 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 			}
 		}
 	}
-	var refusal triageRefusal
-	switch {
-	case errors.Is(err, errTriageMerged):
-		d.Progress.Superseded = true
-		return time.Millisecond, save(ctx, "superseded")
-	case errors.Is(err, errTriagePaused):
-		return interval, nil
-	case errors.As(err, &refusal):
-		d.Progress.Refusal = refusal.Error()
-		d.Progress.HoldRound++
-		return time.Millisecond, save(ctx, "")
-	default:
-		return controlplane.Sooner(after, interval), err
+	return after, err
+}
+
+func (d triageDecision) effectObserved(f Facts, action string) bool {
+	switch action {
+	case "retry":
+		return slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
+			return a.Generation > d.Generation && a.Kind() == controlplane.KindRole &&
+				isAuthor(a.Role) && a.JourneyRequestGeneration == 0
+		})
+	case "maintainer":
+		return slices.Contains(f.raisedStopHolds, d.holdCause())
 	}
+	return false
+}
+
+func (r reconciler) checkTriageDecision(ctx context.Context, key controlplane.Key, d triageDecision, f Facts, choice triageChoice) (string, error) {
+	switch choice.Action {
+	case "retry":
+		if strings.TrimSpace(choice.Guidance) == "" {
+			return "", triageRefusal("Retry requires guidance for the next attempt.")
+		}
+		role, err := r.triageRetryRole(ctx, key, d, f)
+		if err != nil {
+			return "", err
+		}
+		if role == "" {
+			return "", triageRefusal("Retry could not identify the stop it must resume.")
+		}
+		if f.Spike {
+			role = investigator
+		} else if role == investigator {
+			role = implementer
+		}
+		return role, nil
+	case "maintainer":
+		s := choice.Statement
+		if _, ok := maintainerReasons[s.Category]; !ok {
+			return "", triageRefusal("A maintainer decision requires a recognised category.")
+		}
+		for _, text := range []string{s.Missing, s.Blocks, s.Why, s.Steps} {
+			if strings.TrimSpace(text) == "" {
+				return "", triageRefusal("A maintainer decision requires all four statement fields.")
+			}
+		}
+	}
+	return "", nil
+}
+
+func (r reconciler) triageRetryRole(ctx context.Context, key controlplane.Key, d triageDecision, f Facts) (string, error) {
+	for _, a := range f.Attempts {
+		if a.ID == d.Input.Stop && a.Generation < d.Generation && a.JourneyRequestGeneration == 0 && authorStop(a) {
+			return a.Role, nil
+		}
+	}
+	if strings.HasPrefix(d.Input.Stop, "review-") {
+		reviews, err := itemReviews(ctx, r.store, key)
+		if err != nil {
+			return "", err
+		}
+		for _, rv := range reviews {
+			if rv.Generation < d.Generation && (workStop{review: rv}).cause() == d.Input.Stop {
+				return implementer, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// retryTriage reports whether to preserve the demand and its session wait.
+func (r reconciler) retryTriage(ctx context.Context, key controlplane.Key, item itemRecord, d triageDecision, cfg target.Config, role string) (bool, error) {
+	// Reconstruct the delivery facts past the stop without saving the copy.
+	item.TriageDecisions = slices.Clone(item.TriageDecisions)
+	for i := range item.TriageDecisions {
+		if item.TriageDecisions[i].Generation == d.Generation {
+			item.TriageDecisions[i].Progress.Completed = true
+		}
+	}
+	f, err := r.observe(ctx, key, item, cfg, true)
+	if err != nil {
+		return false, err
+	}
+	if item.Checks != nil {
+		checks := *item.Checks
+		item.Checks = &checks
+	}
+	item.PreviousEvidence = maps.Clone(item.PreviousEvidence)
+	item.observeCheckHead(f.PR, r.now())
+	checks, err := r.observeChecks(ctx, key, cfg, Branch(item.Issue), item.Checks, &f)
+	if err != nil {
+		return false, err
+	}
+	phase, rule := Compute(f)
+	switch phase {
+	case WaitBlockers:
+		if f.dependencyPendingOnly && !f.SplitBlocked {
+			r.leases.PauseDemand(key.ID)
+			return true, nil
+		}
+		return false, nil
+	case Done, WaitMaintainer, WaitAnswer, AtWork, Queued:
+		return false, nil
+	}
+	if f.PR != nil && !f.PR.Closed && !f.PR.Merged {
+		owned, err := r.openedByApp(ctx, f.PR)
+		if err != nil || !owned {
+			return false, err
+		}
+	}
+	var runs []github.MergeCheckRun
+	if checks != nil {
+		runs = checks.runs
+	}
+	// The lease generation fence rejects stale demand. The next pass finds
+	// the attempt in the store even if it has already ended or expired.
+	_, err = r.dispatch(ctx, key, item, f, rule, role, nextGeneration(f.Attempts), cfg.Work.ReadyLabel, runs, nil)
+	return err == nil, err
+}
+
+func (f Facts) triageGuidance() string {
+	applied := f.latestAuthor().Generation
+	var latest int64
+	var guidance string
+	for _, d := range f.triageDecisions {
+		if d.Progress.Superseded || d.JourneyRequestGeneration != 0 || d.Generation < applied || d.Generation <= latest {
+			continue
+		}
+		choice, err := d.choice()
+		if err == nil && choice.Action == "retry" && strings.TrimSpace(choice.Guidance) != "" {
+			latest = d.Generation
+			guidance = fmt.Sprintf("\n## Triage guidance\n\n%s\n\n%s\n", field.Neutralise(choice.Reason), field.Neutralise(choice.Guidance))
+		}
+	}
+	return guidance
+}
+
+func (f Facts) retriedReviewStop() bool {
+	rv := f.verdictReview()
+	cause := (workStop{review: rv}).cause()
+	return slices.ContainsFunc(f.triageDecisions, func(d triageDecision) bool {
+		if !d.Progress.Completed || d.Progress.Superseded || d.Input == nil || d.Input.Stop != cause || d.JourneyRequestGeneration != 0 {
+			return false
+		}
+		choice, err := d.choice()
+		return err == nil && choice.Action == "retry"
+	})
 }
 
 func (r reconciler) checkTriageScope(ctx context.Context, item itemRecord, d triageDecision, readyLabel string) error {

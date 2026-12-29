@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const rewriteReady = "ready"
@@ -98,7 +99,7 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 				r := newReconciler(f.store, f.newLeases(), f.budget, f.repo, source, f.material, nil)
 				r.admitSource, r.editSource = f.admitSource, f.editSource
 				row, item, d := readRewriteDecision(t, f)
-				_, err := r.stepTriage(ctx, &row, item, d, Facts{}, rewriteReady)
+				_, err := r.stepTriage(ctx, &row, item, d, Facts{}, target.Config{Work: target.Work{ReadyLabel: rewriteReady}})
 				return err
 			}
 			if err := resume(); !errors.Is(err, lost) || writes != 1 {

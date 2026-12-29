@@ -101,6 +101,11 @@ func (v HoldView) Active() bool {
 	return v.Phase == "requested" || v.Phase == "open" || v.Phase == string(Held)
 }
 
+// Raised reports whether publication of the hold has finished, even if it was released.
+func (v HoldView) Raised() bool {
+	return v.Phase == "open" || v.Phase == string(Held) || v.Phase == string(Released)
+}
+
 // PreventsCycleHold reports whether a recorded hold already serves the
 // representative, or a cycle hold serves another member of its component.
 func (v HoldView) PreventsCycleHold(representative int, members []int) bool {

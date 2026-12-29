@@ -557,6 +557,9 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 			f.lastRelease = hold.Released
 		}
 		if hold.Category == decisions.HoldStop {
+			if hold.Raised() {
+				f.raisedStopHolds = append(f.raisedStopHolds, hold.Cause)
+			}
 			if hold.Phase == string(decisions.Released) {
 				f.releasedStops = append(f.releasedStops, hold.Cause)
 			} else if hold.Active() {
@@ -599,10 +602,10 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	}()
 	if d := f.pendingTriage(); d != nil {
 		generation := d.Generation
-		r.leases.Withdraw(key.ID)
 		r.leases.WithdrawReview(key.ID)
 		for _, attempt := range f.Attempts {
 			if attempt.State == measures.StateEnded && !isReviewRole(attempt.Role) {
+				r.leases.Withdraw(key.ID)
 				return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 			}
 		}
@@ -622,8 +625,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			}
 		}
 		if pending := pendingTriage(item.TriageDecisions, f.IssueClosed); pending != nil && pending.Generation == generation {
-			return r.stepTriage(ctx, &row, item, pending, f, cfg.Work.ReadyLabel)
+			return r.stepTriage(ctx, &row, item, pending, f, cfg)
 		}
+		r.leases.Withdraw(key.ID)
 		return 0, nil
 	}
 	if slices.ContainsFunc(item.JourneyRuns, func(run journeyRun) bool {
@@ -1214,7 +1218,11 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		}
 		fixBrief += journeyBrief
 		job.Brief += fixBrief
-		if role == implementer && fixBrief != "" {
+		var guidance string
+		if role == implementer && request == nil {
+			guidance = f.triageGuidance()
+		}
+		if role == implementer && (fixBrief != "" || guidance != "") {
 			for _, attempt := range slices.Backward(f.Attempts) {
 				if attempt.Role != implementer {
 					continue
@@ -1225,6 +1233,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 					if err := appendJourneyContext(&resume, item); err != nil {
 						return false, err
 					}
+					resume.WriteString(guidance)
 					resume.WriteString(fixBrief)
 					job.ResumeBrief = resume.String()
 				}
