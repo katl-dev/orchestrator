@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -184,7 +186,7 @@ type epicSplitJob struct {
 	base func() string
 }
 
-func (j *epicSplitJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *epicSplitJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	p := o.EpicSplit
 	if p == nil || p.Groups != nil || p.Failure != "" {
 		return nil, nil
@@ -193,21 +195,21 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o issue.Snapshot) 
 	if err != nil {
 		return nil, err
 	}
-	work, err := c.open(ctx, j.base())
+	work, err := c.Open(ctx, j.base())
 	if err != nil {
 		return nil, err
 	}
 	cfg := j.cfg()
 	role := config.RoleDesigner
-	rec := issue.Attempt{Role: role, Profile: escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.envID(), Purpose: issue.PurposeEpicSplit}
+	rec := issue.Attempt{Role: role, Profile: jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.EnvID(), Purpose: issue.PurposeEpicSplit}
 	var groups []issues.SplitGroup
 	var plan issues.SplitPlan
-	read := func(run jobReply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.outcome, run.detail
-		if run.outcome != "" {
+	read := func(run jobs.Reply) ([]string, error) {
+		rec.Outcome, rec.Detail = run.Outcome, run.Detail
+		if run.Outcome != "" {
 			return nil, nil
 		}
-		if err := template.Validate(run.result, roles.Context{DraftCap: p.Snapshot.BatchCap}); err != nil {
+		if err := template.Validate(run.Result, roles.Context{DraftCap: p.Snapshot.BatchCap}); err != nil {
 			return validationProblems(err), nil
 		}
 		var result struct {
@@ -215,7 +217,7 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o issue.Snapshot) 
 			Groups []issues.SplitGroup
 			Need   *templateNeed
 		}
-		if err := json.Unmarshal(run.result, &result); err != nil {
+		if err := json.Unmarshal(run.Result, &result); err != nil {
 			return []string{err.Error()}, nil
 		}
 		if result.Status == "stopped" {
@@ -230,16 +232,16 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o issue.Snapshot) 
 		rec.Outcome, rec.Detail = issue.OutcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
 		return nil, nil
 	}
-	turn := jobTurn{
-		text: p.Brief, schema: template.Schema(),
-		instructions: &turnInstructions{text: template.CommonBody + "\n\n" + template.Body, web: template.Web},
-		timeout:      boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
+	turn := jobs.Turn{
+		Text: p.Brief, Schema: template.Schema(),
+		Instructions: &jobs.Instructions{Text: template.CommonBody + "\n\n" + template.Body, Web: template.Web},
+		Timeout:      boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
 	}
-	err = c.withSlot(ctx, func(slot jobSlot) error {
-		return askChecked(ctx, slot, work, &rec, turn, read)
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+		return jobs.AskChecked(ctx, slot, work, &rec, turn, read)
 	})
 	if err != nil {
-		if stopping(ctx, err) {
+		if jobs.Stopping(ctx, err) {
 			return nil, err
 		}
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()

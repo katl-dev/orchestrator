@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/issues"
@@ -149,7 +151,7 @@ func nextWindowEnd(history []string, doc spreadDocument, settings spread.Setting
 // windowController reviews the default branch over windows of first-parent
 // commits. It owns the cursor, the pending review and its stages in the
 // repository's spread document. derive never picks it, because it is not about
-// one issue, so it is no job: it borrows a jobContext for its one agent turn.
+// one issue, so it is no job: it borrows a jobs.Context for its one agent turn.
 type windowController struct {
 	cfg    func() *config.Config
 	base   func() string
@@ -180,7 +182,7 @@ type windowController struct {
 	}
 	// borrow publishes the review to status and lends it the loop's services
 	// until done is called.
-	borrow func() (c jobContext, showStep func(string) func(), done func())
+	borrow func() (c jobs.Context, showStep func(string) func(), done func())
 }
 
 // spreadRow is the stored spread document. Stored settings decode over the
@@ -196,7 +198,7 @@ func (s *Kindling) windowController() *windowController {
 	}
 }
 
-func (s *Kindling) lendWindow() (jobContext, func(string) func(), func()) {
+func (s *Kindling) lendWindow() (jobs.Context, func(string) func(), func()) {
 	j := &job{issue: windowJob, Kind: "window-review", Started: time.Now(), record: windowLaunches{s.spreadRow()}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -663,7 +665,7 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 		}); err != nil {
 			return err
 		}
-		if err := c.withSlot(ctx, func(slot jobSlot) error {
+		if err := c.WithSlot(ctx, func(slot jobs.Slot) error {
 			return r.judge(ctx, c, slot, doc, brief)
 		}); err != nil {
 			var undispatched windowUndispatched
@@ -709,7 +711,7 @@ type windowUndispatched struct{ err error }
 func (e windowUndispatched) Error() string { return e.err.Error() }
 func (e windowUndispatched) Unwrap() error { return e.err }
 
-func (r *windowController) judge(ctx context.Context, c jobContext, slot jobSlot, doc spreadDocument, brief string) error {
+func (r *windowController) judge(ctx context.Context, c jobs.Context, slot jobs.Slot, doc spreadDocument, brief string) error {
 	p := doc.Pending
 	profiles := r.cfg().Roles[config.RoleArchitecture].Profiles
 	if len(profiles) == 0 {
@@ -721,23 +723,23 @@ func (r *windowController) judge(ctx context.Context, c jobContext, slot jobSlot
 	if err != nil {
 		return windowUndispatched{err}
 	}
-	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: work.envID()}
+	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: work.EnvID()}
 	var result windowResult
 	var drafts []issue.Draft
-	read := func(run jobReply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.outcome, run.detail
-		if run.outcome != "" {
+	read := func(run jobs.Reply) ([]string, error) {
+		rec.Outcome, rec.Detail = run.Outcome, run.Detail
+		if run.Outcome != "" {
 			return nil, nil
 		}
 		var problems []string
-		result, drafts, problems = validateWindow(p, run.result)
+		result, drafts, problems = validateWindow(p, run.Result)
 		return problems, nil
 	}
-	turn := jobTurn{
-		text: brief, schema: json.RawMessage(windowSchema), once: true,
-		instructions: &turnInstructions{text: windowInstructions},
+	turn := jobs.Turn{
+		Text: brief, Schema: json.RawMessage(windowSchema), Once: true,
+		Instructions: &jobs.Instructions{Text: windowInstructions},
 	}
-	if err := askChecked(ctx, slot, work, &rec, turn, read); err != nil {
+	if err := jobs.AskChecked(ctx, slot, work, &rec, turn, read); err != nil {
 		return err // a started checkpoint will be settled on the next pass
 	}
 	if rec.Outcome != "" || result.Status != "done" {
@@ -752,12 +754,12 @@ func (r *windowController) judge(ctx context.Context, c jobContext, slot jobSlot
 
 // checkout opens the window's end. Unlike a job's, its shell has no fallback:
 // there is no diff for a review of the branch to explain the failure with.
-func (r *windowController) checkout(ctx context.Context, c jobContext, rev string) (workTree, error) {
-	work, err := c.checkout(ctx, rev, false)
+func (r *windowController) checkout(ctx context.Context, c jobs.Context, rev string) (jobs.Work, error) {
+	work, err := c.Checkout(ctx, rev, false)
 	if err != nil {
 		return nil, err
 	}
-	report, err := work.shell(ctx, false)
+	report, err := work.Shell(ctx, false)
 	if err == nil && report != "" {
 		err = fmt.Errorf("window shell: %s", report)
 	}

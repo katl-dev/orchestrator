@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -44,9 +46,9 @@ type reviewJob struct {
 // reviewing is one run of a reviewJob.
 type reviewing struct {
 	*reviewJob
-	c    jobContext
+	c    jobs.Context
 	o    issue.Snapshot
-	work workTree
+	work jobs.Work
 
 	files          map[string]string
 	added          map[string]map[int]bool // lines added since the earlier review
@@ -57,7 +59,7 @@ type reviewing struct {
 	rec, checker   issue.Attempt
 }
 
-func (j *reviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *reviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
 	role := o.ReviewRole()
 	previous := ""
@@ -82,12 +84,12 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (is
 		return nil, err
 	}
 	r.rec = issue.Attempt{
-		Role: role, Profile: profile, Head: head, EnvID: r.work.envID(), Started: started,
+		Role: role, Profile: profile, Head: head, EnvID: r.work.EnvID(), Started: started,
 		PlanStarted: o.PlanScope(),
 	}
 	result, err := r.find(ctx, brief)
 	if err != nil {
-		return failedRepair(ctx, r.rec, err)
+		return jobs.FailedRepair(ctx, r.rec, err)
 	}
 	if r.rec.Outcome != "" {
 		return issue.Completed{r.rec}, nil
@@ -102,12 +104,12 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (is
 // beside it.
 func (r *reviewing) prepare(ctx context.Context) (string, error) {
 	n, head := r.o.Issue.Number, r.o.PR.Head.SHA
-	work, err := r.c.open(ctx, head)
+	work, err := r.c.Open(ctx, head)
 	if err != nil {
 		return "", err
 	}
 	r.work = work
-	diff, err := r.git.Diff(ctx, work.dir(), r.base())
+	diff, err := r.git.Diff(ctx, work.Dir(), r.base())
 	if err != nil {
 		return "", err
 	}
@@ -120,7 +122,7 @@ func (r *reviewing) prepare(ctx context.Context) (string, error) {
 		}
 	}
 	if r.o.Review != nil {
-		changes, err := r.git.ChangesSince(ctx, work.dir(), r.o.Review.Head)
+		changes, err := r.git.ChangesSince(ctx, work.Dir(), r.o.Review.Head)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", err
@@ -137,25 +139,25 @@ func (r *reviewing) prepare(ctx context.Context) (string, error) {
 
 func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, error) {
 	o, head, rec := r.o, r.o.PR.Head.SHA, &r.rec
-	turn := jobTurn{text: brief, files: r.files}
+	turn := jobs.Turn{Text: brief, Files: r.files}
 	if o.Returnable() {
 		extended, err := withLowRisk(r.cfg().Templates[rec.Role].Schema())
 		if err != nil {
 			return reviewerResult{}, err
 		}
-		turn.schema = extended
+		turn.Schema = extended
 	}
 	counts := headLines{ws: r.git, ctx: ctx, rev: head, counts: map[string]int{}, contents: map[string][]string{}}
 	validation := reviewContext(o.Review)
 	validation.HeadLine = counts.headLine
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
-	read := func(run jobReply) ([]string, error) {
-		if run.outcome != "" {
-			rec.Outcome, rec.Detail = run.outcome, run.detail
+	read := func(run jobs.Reply) ([]string, error) {
+		if run.Outcome != "" {
+			rec.Outcome, rec.Detail = run.Outcome, run.Detail
 			return nil, nil
 		}
-		raw := run.result
+		raw := run.Result
 		var reason string
 		if o.Returnable() {
 			var problems []string
@@ -181,8 +183,8 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 		}
 		return r.refusals(ctx, o, result.Findings)
 	}
-	err := r.c.withSlot(ctx, func(slot jobSlot) error {
-		return askChecked(ctx, slot, r.work, rec, turn, read)
+	err := r.c.WithSlot(ctx, func(slot jobs.Slot) error {
+		return jobs.AskChecked(ctx, slot, r.work, rec, turn, read)
 	})
 	return result, err
 }
@@ -193,7 +195,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 	o := r.o
 	// The finder's checkpoint keeps its spend while the checker runs.
 	r.checker = issue.Attempt{
-		Role: config.RoleChecker, Profile: r.checkerProfile, Head: o.PR.Head.SHA, EnvID: r.work.envID(), Started: time.Now(),
+		Role: config.RoleChecker, Profile: r.checkerProfile, Head: o.PR.Head.SHA, EnvID: r.work.EnvID(), Started: time.Now(),
 		PlanStarted: o.PlanScope(),
 	}
 	var review issue.Review
@@ -208,12 +210,12 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 	for _, d := range o.HeadFollowUps {
 		c.FollowUpKeys = append(c.FollowUpKeys, d.Key)
 	}
-	readChecks := func(run jobReply) ([]string, error) {
-		r.checker.Outcome, r.checker.Detail = run.outcome, run.detail
-		if run.outcome != "" {
+	readChecks := func(run jobs.Reply) ([]string, error) {
+		r.checker.Outcome, r.checker.Detail = run.Outcome, run.Detail
+		if run.Outcome != "" {
 			return nil, nil
 		}
-		checks, problems := decodeChecker(r.cfg().Templates[config.RoleChecker], run.result, c)
+		checks, problems := decodeChecker(r.cfg().Templates[config.RoleChecker], run.Result, c)
 		if len(problems) > 0 {
 			return problems, nil
 		}
@@ -225,11 +227,11 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		}
 		return problems, nil
 	}
-	err = r.c.withSlot(ctx, func(slot jobSlot) error {
-		return askChecked(ctx, slot, r.work, &r.checker, jobTurn{text: checkBrief, files: r.files}, readChecks)
+	err = r.c.WithSlot(ctx, func(slot jobs.Slot) error {
+		return jobs.AskChecked(ctx, slot, r.work, &r.checker, jobs.Turn{Text: checkBrief, Files: r.files}, readChecks)
 	})
 	if err != nil || r.checker.Outcome != "" {
-		if stopping(ctx, err) {
+		if jobs.Stopping(ctx, err) {
 			return nil, errors.Join(err, ctx.Err())
 		}
 		r.rec.Outcome, r.rec.Detail = issue.OutcomeFailed, issue.CheckerFailedDetail

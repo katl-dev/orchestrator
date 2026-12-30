@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -50,8 +52,8 @@ type author struct {
 // takes all but the profile and session from what its predecessor saved.
 type delivery struct {
 	dependants []int
-	work       workTree // already at the attempt's starting point
-	expected   string   // the branch's commit the push must replace; "" when it must not exist
+	work       jobs.Work // already at the attempt's starting point
+	expected   string    // the branch's commit the push must replace; "" when it must not exist
 	profile    string
 	resume     string
 	brief      string
@@ -77,9 +79,9 @@ type deliveryState struct {
 
 // resumedDelivery returns what a suspended delivery left. A job can be resumed
 // from before its delivery began, which leaves nothing for it here.
-func resumedDelivery(c jobContext) (*deliveryState, bool) {
+func resumedDelivery(c jobs.Context) (*deliveryState, bool) {
 	st := new(deliveryState)
-	resumed := c.resume(deliveryKey, st)
+	resumed := c.Resume(deliveryKey, st)
 	return st, resumed && st.Brief != ""
 }
 
@@ -92,7 +94,7 @@ type suspendedDesignFix struct {
 // authorship is one delivery in progress.
 type authorship struct {
 	*author
-	c        jobContext
+	c        jobs.Context
 	o        issue.Snapshot
 	d        delivery
 	state    *deliveryState
@@ -107,7 +109,7 @@ type authorship struct {
 // deliver runs the issue's author and, if the checks pass, commits and returns
 // the delivery for the loop to push and open or update the pull request with.
 // Work that is not delivered is kept for the next attempt.
-func (a *author) deliver(ctx context.Context, c jobContext, slot jobSlot, o issue.Snapshot, d delivery) (issue.Update, error) {
+func (a *author) deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o issue.Snapshot, d delivery) (issue.Update, error) {
 	n := o.Issue.Number
 	started := time.Now()
 	r := &authorship{author: a, c: c, o: o, d: d}
@@ -121,7 +123,7 @@ func (a *author) deliver(ctx context.Context, c jobContext, slot jobSlot, o issu
 	}
 
 	// A resumed worktree can already hold edits when cancellation arrives.
-	startingCommit, err := a.git.Head(context.WithoutCancel(ctx), d.work.dir())
+	startingCommit, err := a.git.Head(context.WithoutCancel(ctx), d.work.Dir())
 	if err != nil {
 		a.log.Warn("record starting commit for kept work", "issue", n, "err", err)
 		startingCommit = "HEAD"
@@ -140,7 +142,7 @@ func (a *author) deliver(ctx context.Context, c jobContext, slot jobSlot, o issu
 	if update, err := r.prepare(ctx, started, applied); update != nil || err != nil {
 		return update, err
 	}
-	c.save(deliveryKey, r.state)
+	c.Save(deliveryKey, r.state)
 	if err := r.runRounds(ctx, slot, started); err != nil {
 		return r.record(ctx, r.res.record, err)
 	}
@@ -152,7 +154,7 @@ func (a *author) deliver(ctx context.Context, c jobContext, slot jobSlot, o issu
 // startFromKeptWork gives the attempt what an unfinished predecessor left, and
 // reports whether that was applied to the worktree.
 func (r *authorship) startFromKeptWork(ctx context.Context) bool {
-	n, dir := r.o.Issue.Number, r.d.work.dir()
+	n, dir := r.o.Issue.Number, r.d.work.Dir()
 	applied, patch, err := r.git.Restore(ctx, dir, n)
 	if err != nil {
 		r.log.Warn("restore kept work", "issue", n, "err", err)
@@ -175,7 +177,7 @@ func (r *authorship) startFromKeptWork(ctx context.Context) bool {
 }
 
 func (r *authorship) keepWork(ctx context.Context, startingCommit string) {
-	n, dir, startingTree := r.o.Issue.Number, r.d.work.dir(), r.state.StartingTree
+	n, dir, startingTree := r.o.Issue.Number, r.d.work.Dir(), r.state.StartingTree
 	// Give large snapshots time to finish even after the attempt is cancelled.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
@@ -200,7 +202,7 @@ func (r *authorship) keepWork(ctx context.Context, startingCommit string) {
 // An update says that the attempt ended here.
 func (r *authorship) prepare(ctx context.Context, started time.Time, applied bool) (issue.Update, error) {
 	n, work, conflicted := r.o.Issue.Number, r.d.work, r.state.Conflicted
-	unloadable, err := work.shell(ctx, r.resuming || applied || len(conflicted) != 0)
+	unloadable, err := work.Shell(ctx, r.resuming || applied || len(conflicted) != 0)
 	if err != nil || r.resuming {
 		return nil, err
 	}
@@ -214,7 +216,7 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 		}
 		return nil, nil
 	}
-	failure, err := work.install(ctx)
+	failure, err := work.Install(ctx)
 	if err != nil || failure == "" {
 		return nil, err
 	}
@@ -226,14 +228,14 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 	}
 	rec := issue.Attempt{
 		Role: r.o.AuthorRole(), Profile: r.d.profile, Outcome: issue.OutcomeFailed,
-		Detail: issue.PrepareFailedPrefix + lastLines(failure, 3), EnvID: work.envID(), Started: started, Resumed: r.d.resume != "",
+		Detail: issue.PrepareFailedPrefix + lastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.resume != "",
 	}
-	r.c.stamp(&rec)
+	r.c.Stamp(&rec)
 	return issue.Completed{rec}, nil
 }
 
 // runRounds has the author work until its checks pass or the attempt ends.
-func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.Time) error {
+func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time.Time) error {
 	cfg, o, d, st, work := r.cfg(), r.o, r.d, r.state, r.d.work
 	n := o.Issue.Number
 
@@ -253,11 +255,11 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 			return reloadEnvironment(ctx, work, tools)
 		},
 		attempt: func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
-			reply, err := slot.ask(ctx, work, rec, jobTurn{
-				text: turn.text, session: turn.resume, fresh: turn.freshBrief, files: st.Files,
-				progress: turn.progress, baseline: baseline,
+			reply, err := slot.Ask(ctx, work, rec, jobs.Turn{
+				Text: turn.text, Session: turn.resume, Fresh: turn.freshBrief, Files: st.Files,
+				Progress: turn.progress, Baseline: baseline,
 			})
-			return reply.run(), err
+			return runOf(reply), err
 		},
 		halt: r.halt,
 		check: func() (bool, string, error) {
@@ -266,18 +268,18 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 			}
 			// The turn may have declared a tool or a dependency: the checks,
 			// and the next turn, get the environment the worktree now declares.
-			report, err := work.refresh(ctx)
+			report, err := work.Refresh(ctx)
 			if err != nil || report != "" {
 				return false, report, err
 			}
 			// A change outside the role's paths is a judgment error, so it goes
 			// back to the author like any other failed round.
-			if report, err := r.text.outsidePaths(ctx, work.dir(), o.AuthorRole()); err != nil || report != "" {
+			if report, err := r.text.outsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
 				return false, report, err
 			}
 			if o.Spike() {
 				var report string
-				r.reportPath, report, err = r.spikeReport(ctx, work.dir(), n)
+				r.reportPath, report, err = r.spikeReport(ctx, work.Dir(), n)
 				if err != nil || report != "" {
 					return false, report, err
 				}
@@ -286,7 +288,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 						slices.Equal(a.Blocks, b.Blocks) && slices.Equal(a.After, b.After)
 				}) {
 					// Review is keyed to the commit. A revised filing must be visible in the report diff.
-					changed, err := r.git.ChangedFrom(ctx, work.dir(), "HEAD", ":(literal)"+r.reportPath)
+					changed, err := r.git.ChangedFrom(ctx, work.Dir(), "HEAD", ":(literal)"+r.reportPath)
 					if err != nil {
 						return false, "", err
 					}
@@ -295,7 +297,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 					}
 				}
 			}
-			passed, report, err := work.check(ctx, st.Conflicted, false)
+			passed, report, err := work.Check(ctx, st.Conflicted, false)
 			if passed || err != nil || !o.Design() {
 				return passed, report, err
 			}
@@ -325,7 +327,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 		}
 	}
 	if o.AuthorRole() == config.RoleImplementer {
-		rs.decisionWork = work.dir()
+		rs.decisionWork = work.Dir()
 		template := cfg.Templates[config.RoleImplementer]
 		// A result that breaks the template goes back for one repair, as one
 		// that breaks the drafts rules does.
@@ -336,17 +338,17 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 		rs.handover = func(rec *issue.Attempt) (issue.Need, bool, error) {
 			// Checkpoint directly into the attempt that will be completed,
 			// including usage from any interrupted handover launch.
-			reply, err := slot.ask(ctx, work, rec, jobTurn{
-				text: handoverBrief, session: rec.Session, files: st.Files, baseline: baseline,
-				timeout: cfg.Limits.HandoverTimeout.Duration, schema: template.Schema(),
+			reply, err := slot.Ask(ctx, work, rec, jobs.Turn{
+				Text: handoverBrief, Session: rec.Session, Files: st.Files, Baseline: baseline,
+				Timeout: cfg.Limits.HandoverTimeout.Duration, Schema: template.Schema(),
 			})
-			if errors.Is(err, errSwitching) {
+			if errors.Is(err, jobs.ErrSuspended) {
 				return issue.Need{}, false, err
 			}
-			if err != nil || reply.outcome != "" {
+			if err != nil || reply.Outcome != "" {
 				return issue.Need{}, false, nil
 			}
-			result, problems := decodeImplementer(template, reply.result, nil)
+			result, problems := decodeImplementer(template, reply.Result, nil)
 			if len(problems) > 0 {
 				return issue.Need{}, false, nil
 			}
@@ -356,7 +358,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 	}
 	var err error
 	r.res, err = rs.run(issue.Attempt{
-		Role: o.AuthorRole(), Profile: d.profile, EnvID: work.envID(), Started: started, PlanStarted: o.PlanScope(), Resumed: d.resume != "",
+		Role: o.AuthorRole(), Profile: d.profile, EnvID: work.EnvID(), Started: started, PlanStarted: o.PlanScope(), Resumed: d.resume != "",
 		ContinuesCodeHead: o.PR != nil && !o.Spike() && !o.DesignReview(),
 	}, st.Brief, d.resume)
 	return err
@@ -364,24 +366,24 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 
 // fixDesign runs the fixer on the failure the state holds. Its finished attempt
 // is recorded with the designer's; an unfinished one is left to the loop.
-func (r *authorship) fixDesign(ctx context.Context, slot jobSlot, failure *string) (bool, string, error) {
+func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *string) (bool, string, error) {
 	o, work, phase := r.o, r.d.work, r.state.DesignFix
 	rec, _, err := r.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
 		role: config.RoleFixer, brief: phase.Brief,
 		check: func() (bool, string, error) {
-			if report, err := r.text.outsidePaths(ctx, work.dir(), o.AuthorRole()); err != nil || report != "" {
+			if report, err := r.text.outsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
 				return false, report, err
 			}
-			return work.check(ctx, r.state.Conflicted, true)
+			return work.Check(ctx, r.state.Conflicted, true)
 		},
 	})
-	if err == nil || !stopping(ctx, err) {
+	if err == nil || !jobs.Stopping(ctx, err) {
 		r.embedded = append(r.embedded, rec)
 	}
 	if err == nil && rec.Outcome != issue.OutcomeDone {
 		*failure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
 	}
-	if !errors.Is(err, errSwitching) {
+	if !errors.Is(err, jobs.ErrSuspended) {
 		r.state.DesignFix = nil
 	}
 	return rec.Outcome == issue.OutcomeDone, phase.Report, err
@@ -416,8 +418,8 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 // when kindling's own step fails.
 func (r *authorship) record(ctx context.Context, rec issue.Attempt, err error) (issue.Update, error) {
 	n := r.o.Issue.Number
-	if stopping(ctx, err) {
-		if errors.Is(err, errSwitching) && r.res.report != "" {
+	if jobs.Stopping(ctx, err) {
+		if errors.Is(err, jobs.ErrSuspended) && r.res.report != "" {
 			r.text.writeLastReport(n, r.res.report)
 		}
 		return nil, err
@@ -432,7 +434,7 @@ func (r *authorship) record(ctx context.Context, rec issue.Attempt, err error) (
 // result commits a finished result and returns its delivery. committed says
 // that nothing is left for the worktree to keep.
 func (r *authorship) result(ctx context.Context) (update issue.Update, committed bool, err error) {
-	o, st, work, res := r.o, r.state, r.d.work.dir(), r.res
+	o, st, work, res := r.o, r.state, r.d.work.Dir(), r.res
 	n, rec := o.Issue.Number, res.record
 	end := func(err error) (issue.Update, bool, error) {
 		update, err := r.record(ctx, rec, err)

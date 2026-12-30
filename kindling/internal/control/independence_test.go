@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -646,8 +648,8 @@ func TestRecheckAndArchitectureChooseAProfileFirst(t *testing.T) {
 	f.s.config().Roles = nil
 	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("head", true), Review: &issue.Review{Head: "reviewed"}}}
 
-	for name, m := range map[string]modelJob{"recheck": f.s.recheck, "architecture": f.s.archReview} {
-		update, err := m.run(t.Context(), nil, o.Snapshot)
+	for name, m := range map[string]jobs.Job{"recheck": f.s.recheck, "architecture": f.s.archReview} {
+		update, err := m.Run(t.Context(), nil, o.Snapshot)
 		if update != nil || err == nil || err.Error() != "no profile is configured" {
 			t.Errorf("%s: update = %v, err = %v, want only the failed choice", name, update, err)
 		}

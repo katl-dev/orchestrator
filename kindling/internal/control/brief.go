@@ -845,21 +845,6 @@ func (s *Kindling) archBrief(ctx context.Context, o issue.Snapshot, marks []gitw
 	return b.String(), nil
 }
 
-// repairBrief asks the agent whose result was refused for the whole result
-// again.
-//
-// Deliberate duplication: roles/validate.go renders the same repair
-// request. Share it once kindling and the agent layer use the same result validator.
-func repairBrief(problems []string, what string) string {
-	var b strings.Builder
-	b.WriteString("Your result was refused, for these reasons:\n\n")
-	for _, p := range problems {
-		fmt.Fprintf(&b, "- %s\n", p)
-	}
-	fmt.Fprintf(&b, "\nReturn the whole result again with them corrected. Make no other change to your %s.\n", what)
-	return b.String()
-}
-
 // writeEarlierRounds lists the reviews before the latest one, one line each, so
 // a reader sees how the review moved without the full text of each.
 func writeEarlierRounds(b *strings.Builder, reviews []issue.Review) {

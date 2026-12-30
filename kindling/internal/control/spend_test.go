@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -110,7 +112,7 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, jobs.ErrSpendCap) {
 		t.Fatalf("grant above ordinary cap = %v", err)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -37,14 +39,14 @@ func (j *nitsJob) drop(ctx context.Context, o issue.Snapshot, reason string, att
 	return droppedNits{pr: o.PR.Number, source: *o.Review, reason: reason, attempts: attempts}, nil
 }
 
-func (j *nitsJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *nitsJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	from := o.PR.Head.SHA
 	if slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
 		return a.Nit && a.From == from && a.Outcome == issue.OutcomeAbandoned
 	}) {
 		return j.drop(ctx, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
 	}
-	resuming := c.resume("nits", nil)
+	resuming := c.Resume("nits", nil)
 	if !resuming {
 		if err := j.git.Sync(ctx); err != nil {
 			return nil, err
@@ -73,11 +75,11 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issu
 	if len(editable) == 0 {
 		return j.drop(ctx, o, fmt.Sprintf("The nit files %q are outside %s.", uneditable, bound))
 	}
-	work, err := c.checkout(ctx, from, false)
+	work, err := c.Checkout(ctx, from, false)
 	if err != nil {
 		return nil, err
 	}
-	report, err := work.prepare(ctx)
+	report, err := work.Prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -92,21 +94,21 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issu
 	brief.WriteString("\n" + nitList(editable))
 
 	var edit issue.Attempt
-	err = c.withSlot(ctx, func(slot jobSlot) error {
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
 		edit, _, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
 			role: config.RoleImplementer, from: from, brief: brief.String(), nit: true,
-			check: func() (bool, string, error) { return work.check(ctx, nil, true) },
+			check: func() (bool, string, error) { return work.Check(ctx, nil, true) },
 		})
 		return err
 	})
-	if edit.Started.IsZero() || errors.Is(err, errSwitching) {
+	if edit.Started.IsZero() || errors.Is(err, jobs.ErrSuspended) {
 		return nil, err
 	}
 	if err != nil || edit.Outcome != issue.OutcomeDone {
 		return j.drop(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}
-	edit.Head, err = j.git.Amend(ctx, work.dir())
+	edit.Head, err = j.git.Amend(ctx, work.Dir())
 	if err != nil {
 		return j.drop(ctx, o, err.Error(), edit)
 	}
@@ -193,7 +195,7 @@ type restoreNitsJob struct {
 	}
 }
 
-func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *restoreNitsJob) Run(ctx context.Context, _ jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
 	nit := o.Ledger.NitDelivery(head)
 	// The push is made from the mirror, which must hold the approved head.

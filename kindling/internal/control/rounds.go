@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -141,7 +143,7 @@ func (r rounds) run(rec issue.Attempt, brief, resume string) (res roundsResult, 
 					return res, nil
 				}
 				progress.RepairedLegacyNeed = true
-				turn = nextTurn(repairBrief(refusal, "result"), "Result to repair")
+				turn = nextTurn(jobs.RepairBrief(refusal, "result"), "Result to repair")
 				continue
 			}
 		}
@@ -199,7 +201,7 @@ func (r rounds) run(rec issue.Attempt, brief, resume string) (res roundsResult, 
 		var report string
 		refused := len(refusal) > 0
 		if refused {
-			report = repairBrief(refusal, "result")
+			report = jobs.RepairBrief(refusal, "result")
 		} else if r.validate != nil {
 			if report, err = r.validate(res.result, res.raw); err != nil {
 				return res, err
@@ -218,7 +220,7 @@ func (r rounds) run(rec issue.Attempt, brief, resume string) (res roundsResult, 
 				}
 			}
 			if passed, report, err = r.check(); err != nil {
-				if errors.Is(err, errSwitching) && report != "" {
+				if errors.Is(err, jobs.ErrSuspended) && report != "" {
 					res.report = report
 				}
 				return res, err
@@ -266,8 +268,8 @@ func (r rounds) run(rec issue.Attempt, brief, resume string) (res roundsResult, 
 // running any of the commands that prepare or check a delivery. The turn may
 // have left uncommitted edits, so the shell loads the tree the next commit
 // would contain.
-func reloadEnvironment(ctx context.Context, w workTree, tools []string) (string, error) {
-	report, err := w.shell(ctx, true)
+func reloadEnvironment(ctx context.Context, w jobs.Work, tools []string) (string, error) {
+	report, err := w.Shell(ctx, true)
 	if err != nil {
 		return "", err
 	}
@@ -275,7 +277,7 @@ func reloadEnvironment(ctx context.Context, w workTree, tools []string) (string,
 	b.WriteString("Development shell reload report:\n")
 	for _, tool := range tools {
 		status := "not on PATH"
-		if report == "" && w.provides(tool) {
+		if report == "" && w.Provides(tool) {
 			status = "provided"
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", tool, status)

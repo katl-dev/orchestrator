@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
@@ -28,23 +30,23 @@ type recheckJob struct {
 	}
 }
 
-func (j *recheckJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *recheckJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head, reviewed := o.PR.Head.SHA, o.Review.Head
 	profile, err := j.judges.profile(o, config.RoleRechecker, o.Ledger.LastProfile(config.RoleRechecker))
 	if err != nil {
 		return nil, err
 	}
 	started := time.Now()
-	work, err := c.open(ctx, head)
+	work, err := c.Open(ctx, head)
 	if err != nil {
 		return nil, err
 	}
-	current, err := j.git.Diff(ctx, work.dir(), j.base())
+	current, err := j.git.Diff(ctx, work.Dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: work.envID(), Started: started, PlanStarted: o.PlanScope()}
-	before, err := j.git.Git(ctx, work.dir(), nil, "diff", j.base()+"..."+reviewed)
+	rec := issue.Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: work.EnvID(), Started: started, PlanStarted: o.PlanScope()}
+	before, err := j.git.Git(ctx, work.Dir(), nil, "diff", j.base()+"..."+reviewed)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -53,7 +55,7 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (i
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, "reviewed head unavailable: "+err.Error()
 		return issue.Completed{rec}, nil
 	}
-	changes, err := j.git.Interdiff(ctx, work.dir(), j.base(), reviewed, head)
+	changes, err := j.git.Interdiff(ctx, work.Dir(), j.base(), reviewed, head)
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +72,8 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (i
 			return nil, err
 		}
 		files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
-		err = c.withSlot(ctx, func(slot jobSlot) error {
-			return askRecheck(ctx, slot, work, &rec, jobTurn{text: brief, files: files})
+		err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+			return askRecheck(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files})
 		})
 		if err != nil {
 			return nil, err
@@ -110,15 +112,15 @@ func (r recordedCarry) Apply(n int, d *issue.Document) error {
 	return nil
 }
 
-func askRecheck(ctx context.Context, slot jobSlot, w workTree, rec *issue.Attempt, t jobTurn) error {
-	run, err := slot.ask(ctx, w, rec, t)
+func askRecheck(ctx context.Context, slot jobs.Slot, w jobs.Work, rec *issue.Attempt, t jobs.Turn) error {
+	run, err := slot.Ask(ctx, w, rec, t)
 	if err != nil {
 		return err
 	}
-	rec.Outcome, rec.Detail = run.outcome, run.detail
-	if run.outcome == "" {
+	rec.Outcome, rec.Detail = run.Outcome, run.Detail
+	if run.Outcome == "" {
 		var result recheckerResult
-		if err := json.Unmarshal(run.result, &result); err != nil {
+		if err := json.Unmarshal(run.Result, &result); err != nil {
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
 			rec.Outcome, rec.Detail = result.Verdict, result.Summary

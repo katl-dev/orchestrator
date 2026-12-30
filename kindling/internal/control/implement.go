@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
@@ -32,14 +34,14 @@ type implementOrder struct {
 	freshAuthor bool      // the last author's session is not to be continued
 }
 
-func (j *implementJob) with(o implementOrder) modelJob { return &implementWork{j, o} }
+func (j *implementJob) with(o implementOrder) jobs.Job { return &implementWork{j, o} }
 
 type implementWork struct {
 	*implementJob
 	implementOrder
 }
 
-func (j implementWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j implementWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	profile, resume := chooseAuthor(o.Ledger, o.AuthorRole(), j.cfg().Roles[o.AuthorRole()].Profiles, j.canResume)
 	_, resuming := resumedDelivery(c)
 	if j.freshAuthor || o.Suspended != nil && !resuming {
@@ -56,7 +58,7 @@ func (j implementWork) run(ctx context.Context, c jobContext, o issue.Snapshot) 
 			base, expected = o.PR.Head.SHA, o.PR.Head.SHA
 		}
 	}
-	work, err := c.checkout(ctx, base, false)
+	work, err := c.Checkout(ctx, base, false)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +69,7 @@ func (j implementWork) run(ctx context.Context, c jobContext, o issue.Snapshot) 
 		}
 	}
 	var update issue.Update
-	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
+	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 		update, err = j.author.deliver(ctx, c, slot, o, d)
 		return err
 	})
@@ -80,7 +82,7 @@ func (j implementWork) brief(ctx context.Context, o issue.Snapshot, d *delivery)
 		return err
 	}
 	if o.Plan != nil && o.Plan.Base != "" {
-		head, err := j.git.Head(ctx, d.work.dir())
+		head, err := j.git.Head(ctx, d.work.Dir())
 		if err != nil {
 			j.log.Warn("read checkout head for plan history", "issue", o.Issue.Number, "base", o.Plan.Base, "err", err)
 		} else {

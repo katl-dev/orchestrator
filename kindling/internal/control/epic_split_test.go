@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -890,18 +892,18 @@ func TestEpicGroupingAsksOnTheSplitTemplate(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleDesigner: {Profiles: []string{"two/c/low"}}}}
 	cfg.Limits.AttemptTimeout.Duration = 100 * template.Limits.TurnRuntime
 	j := &epicSplitJob{cfg: func() *config.Config { return cfg }, base: func() string { return "main" }}
-	c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) {
-		return jobReply{outcome: issue.OutcomeFailed}, nil
+	c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
+		return jobs.Reply{Outcome: issue.OutcomeFailed}, nil
 	}}
-	if _, err := j.run(t.Context(), c, issue.Snapshot{EpicSplit: &issue.EpicSplit{Brief: "group"}}); err != nil {
+	if _, err := j.Run(t.Context(), c, issue.Snapshot{EpicSplit: &issue.EpicSplit{Brief: "group"}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.turns) != 1 {
 		t.Fatalf("turns = %d", len(c.turns))
 	}
 	turn := c.turns[0]
-	if turn.instructions == nil || !strings.Contains(turn.instructions.text, "epic split mode") ||
-		turn.timeout != template.Limits.TurnRuntime || template.Limits.TurnRuntime <= 0 {
-		t.Errorf("instructions = %+v, timeout = %v", turn.instructions, turn.timeout)
+	if turn.Instructions == nil || !strings.Contains(turn.Instructions.Text, "epic split mode") ||
+		turn.Timeout != template.Limits.TurnRuntime || template.Limits.TurnRuntime <= 0 {
+		t.Errorf("instructions = %+v, timeout = %v", turn.Instructions, turn.Timeout)
 	}
 }

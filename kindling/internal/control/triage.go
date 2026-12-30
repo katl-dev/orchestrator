@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -34,18 +36,18 @@ type triageOrder struct {
 	followClosure bool // the issue was just found to stand, so it may not be closed
 }
 
-func (j *triageJob) with(o triageOrder) modelJob { return &triageWork{j, o} }
+func (j *triageJob) with(o triageOrder) jobs.Job { return &triageWork{j, o} }
 
 type triageWork struct {
 	*triageJob
 	order triageOrder
 }
 
-func (j triageWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j triageWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	order := j.order
-	profile := escalate(o.Ledger, config.RoleTriager, j.cfg().Roles[config.RoleTriager].Profiles, 0)
+	profile := jobs.Escalate(o.Ledger, config.RoleTriager, j.cfg().Roles[config.RoleTriager].Profiles, 0)
 	started := time.Now()
-	work, err := c.open(ctx, j.base())
+	work, err := c.Open(ctx, j.base())
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +55,7 @@ func (j triageWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (is
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.envID(), Started: started, Final: order.final}
+	rec := issue.Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.EnvID(), Started: started, Final: order.final}
 	if order.restricted {
 		rec.Purpose = issue.PurposeCeilingTriage
 		rec.TriageTarget = &issue.TriageTarget{SourceScope: closureScope(o.Issue), Stop: order.reason, AllowFiling: order.allowFiling}
@@ -69,31 +71,31 @@ func (j triageWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (is
 		// assessment, so a failed final triage can report it after restart.
 		rec.TriageTarget = &issue.TriageTarget{Stop: order.reason}
 	}
-	turn := jobTurn{text: brief}
+	turn := jobs.Turn{Text: brief}
 	if order.restricted {
 		actions := `"close_issue", "maintainer"`
 		if order.allowFiling && o.AuthorRole() == config.RoleImplementer {
 			actions += `, "split"`
 		}
-		turn.schema = json.RawMessage(strings.Replace(string(triagerSchema),
+		turn.Schema = json.RawMessage(strings.Replace(string(triagerSchema),
 			`"retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"`, actions, 1))
 	}
-	var run jobReply
-	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
-		run, err = slot.ask(ctx, work, &rec, turn)
+	var run jobs.Reply
+	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
+		run, err = slot.Ask(ctx, work, &rec, turn)
 		return err
 	})
 	if err != nil {
-		if !order.final && !order.restricted || stopping(ctx, err) {
+		if !order.final && !order.restricted || jobs.Stopping(ctx, err) {
 			return nil, err
 		}
-		run.outcome, run.detail = issue.OutcomeFailed, err.Error()
+		run.Outcome, run.Detail = issue.OutcomeFailed, err.Error()
 	}
 
-	rec.Outcome, rec.Detail = run.outcome, run.detail
-	if run.outcome == "" {
+	rec.Outcome, rec.Detail = run.Outcome, run.Detail
+	if run.Outcome == "" {
 		var t issue.Triage
-		if err := json.Unmarshal(run.result, &t); err != nil {
+		if err := json.Unmarshal(run.Result, &t); err != nil {
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
 			rec.Outcome, rec.Detail, rec.Triage = issue.OutcomeDone, t.Action+": "+t.Reason, &t

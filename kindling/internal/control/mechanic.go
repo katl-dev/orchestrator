@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
@@ -34,15 +36,15 @@ type mechanicalTask struct {
 
 // attempt returns the attempt's ledger entry, with outcome done only when the
 // task's check passed, and the follow-ups it drafted.
-func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o issue.Snapshot, w workTree, t mechanicalTask) (issue.Attempt, []issue.Draft, error) {
+func (m *mechanic) attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot, w jobs.Work, t mechanicalTask) (issue.Attempt, []issue.Draft, error) {
 	cfg := m.cfg()
 	n, role, nit := o.Issue.Number, t.role, t.nit
 	profiles := cfg.Roles[role].Profiles
 	profile := profiles[0]
 	if !nit {
-		profile = escalate(o.Ledger, role, profiles, 0)
+		profile = jobs.Escalate(o.Ledger, role, profiles, 0)
 	}
-	rec := issue.Attempt{Role: role, Profile: profile, From: t.from, EnvID: w.envID(), Started: time.Now(), Nit: nit, Purpose: t.purpose}
+	rec := issue.Attempt{Role: role, Profile: profile, From: t.from, EnvID: w.EnvID(), Started: time.Now(), Nit: nit, Purpose: t.purpose}
 	if nit {
 		rec.PlanStarted = o.PlanScope()
 		rec.PR = o.PR.Number
@@ -56,14 +58,14 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o issue.Snapshot, 
 			return reloadEnvironment(ctx, w, tools)
 		},
 		attempt: func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
-			reply, err := slot.ask(ctx, w, rec, jobTurn{
-				text: turn.text, session: turn.resume, fresh: turn.freshBrief, files: t.files, progress: turn.progress,
+			reply, err := slot.Ask(ctx, w, rec, jobs.Turn{
+				Text: turn.text, Session: turn.resume, Fresh: turn.freshBrief, Files: t.files, Progress: turn.progress,
 			})
-			run := reply.run()
+			run := runOf(reply)
 			if err == nil && run.progress != nil && run.progress.ReloadedResult != nil {
 				// The replay returns the saved report. Restore the shell the
 				// next turn will use, since this process started from HEAD.
-				if _, loadErr := w.shell(ctx, true); loadErr != nil {
+				if _, loadErr := w.Shell(ctx, true); loadErr != nil {
 					return run, loadErr
 				}
 			}
@@ -97,7 +99,7 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o issue.Snapshot, 
 		(nit && rec.Outcome == issue.OutcomeMet) {
 		rec.Outcome = issue.OutcomeNotMechanical
 	}
-	if err != nil && !stopping(ctx, err) {
+	if err != nil && !jobs.Stopping(ctx, err) {
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 	}
 	if role == config.RoleImplementer && rec.Outcome == issue.OutcomeDone {

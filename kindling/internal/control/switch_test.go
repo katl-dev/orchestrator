@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -371,7 +373,7 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 	release()
 	select {
 	case err := <-result:
-		if !errors.Is(err, errSwitching) {
+		if !errors.Is(err, jobs.ErrSuspended) {
 			t.Errorf("waiting turn returned %v, want switch sentinel", err)
 		}
 	case <-ctx.Done():

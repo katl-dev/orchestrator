@@ -102,7 +102,7 @@ func (e *Invalid) Error() string {
 
 // RepairBrief asks for the whole result with the validation failures corrected.
 //
-// Deliberate duplication: kindling/internal/control/brief.go renders the same
+// Deliberate duplication: kindling/internal/control/jobs/repair.go renders the same
 // repair request. Share it once kindling and the agent layer use the same result validator.
 func (e *Invalid) RepairBrief() string {
 	return fmt.Sprintf("Your result was refused for these reasons:\n\n- %s\n\nReturn the whole result again with those problems corrected.",

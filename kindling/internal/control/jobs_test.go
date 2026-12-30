@@ -3,6 +3,8 @@ package control
 import (
 	"context"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
@@ -22,8 +24,8 @@ func runRebase(s *Kindling, ctx context.Context, j *job, o observed, _ action) e
 func runDelivery(s *Kindling, ctx context.Context, j *job, o observed, dir string, d delivery) error {
 	d.work = &issueTree{s: s, j: j, path: dir}
 	j.slotted = true // deliver runs inside the slot its caller took
-	m := jobFunc(func(ctx context.Context, c jobContext, o issue.Snapshot) (update issue.Update, err error) {
-		slotErr := c.withSlot(ctx, func(slot jobSlot) error {
+	m := jobFunc(func(ctx context.Context, c jobs.Context, o issue.Snapshot) (update issue.Update, err error) {
+		slotErr := c.WithSlot(ctx, func(slot jobs.Slot) error {
 			update, err = s.author.deliver(ctx, c, slot, o, d)
 			return err
 		})

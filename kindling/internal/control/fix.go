@@ -6,6 +6,8 @@ import (
 	"math"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -31,44 +33,44 @@ type fixJob struct {
 // fixOrder is what the loop decided when it chose the fixer.
 type fixOrder struct{ fix fixInput }
 
-func (j *fixJob) with(o fixOrder) modelJob { return &fixWork{j, o} }
+func (j *fixJob) with(o fixOrder) jobs.Job { return &fixWork{j, o} }
 
 type fixWork struct {
 	*fixJob
 	fixOrder
 }
 
-func (j fixWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j fixWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := j.fix.head
-	work, err := c.checkout(ctx, head, false)
+	work, err := c.Checkout(ctx, head, false)
 	if err != nil {
 		return nil, err
 	}
-	unloadable, err := work.prepare(ctx)
+	unloadable, err := work.Prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
 	// A base move can hide the jobs that prompted the fix. Use their original
 	// brief when the suspended job left one, including for a fresh session.
 	var brief string
-	if !c.resume(briefState, &brief) || brief == "" {
+	if !c.Resume(briefState, &brief) || brief == "" {
 		if brief, err = j.brief(ctx, o, unloadable); err != nil {
 			return nil, err
 		}
 	}
-	c.save(briefState, brief)
+	c.Save(briefState, brief)
 
 	var rec issue.Attempt
 	var drafts []issue.Draft
-	err = c.withSlot(ctx, func(slot jobSlot) error {
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
 		rec, drafts, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
 			role: config.RoleFixer, from: head, brief: brief,
 			check: func() (bool, string, error) {
-				if report, err := j.text.outsidePaths(ctx, work.dir(), o.AuthorRole()); err != nil || report != "" {
+				if report, err := j.text.outsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
 					return false, report, err
 				}
-				return work.check(ctx, nil, true)
+				return work.Check(ctx, nil, true)
 			},
 		})
 		return err
@@ -79,7 +81,7 @@ func (j fixWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue
 	if err == nil && rec.Outcome == issue.OutcomeDone {
 		// The fix belongs to the head's commit, whose message the merge takes.
 		var fixed string
-		if fixed, err = j.git.Amend(ctx, work.dir()); err == nil && fixed == head {
+		if fixed, err = j.git.Amend(ctx, work.Dir()); err == nil && fixed == head {
 			rec.Outcome, rec.Detail = issue.OutcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed
@@ -87,7 +89,7 @@ func (j fixWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue
 		}
 	}
 	if err != nil {
-		if stopping(ctx, err) {
+		if jobs.Stopping(ctx, err) {
 			return nil, err
 		}
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()

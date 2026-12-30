@@ -2,13 +2,14 @@ package control
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
@@ -30,8 +31,6 @@ type updateFailure struct {
 	at     time.Time
 	commit string
 }
-
-var errSwitching = errors.New("kindling is switching to a newer build")
 
 // updateContext ends at the timeout, when the parent ends, or when done closes.
 // The caller chooses the lifecycle signal and defers the returned cancel function.
@@ -140,7 +139,7 @@ func (s *Kindling) drainForSwitch() {
 	s.mu.Lock()
 	if !s.stopped {
 		s.switching = true
-		s.sched.Switch(errSwitching)
+		s.sched.Switch(jobs.ErrSuspended)
 	}
 	s.mu.Unlock()
 	s.Drain()
@@ -150,13 +149,9 @@ func (s *Kindling) switchHalt() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.switching {
-		return errSwitching
+		return jobs.ErrSuspended
 	}
 	return nil
-}
-
-func stopping(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || errors.Is(err, errSwitching) || errors.Is(err, errSpendCap)
 }
 
 // rebuildAfterDrain checks once for changes that landed while jobs were finishing.

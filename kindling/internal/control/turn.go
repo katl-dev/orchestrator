@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -79,13 +81,13 @@ type agentTurn struct {
 	timeout                  time.Duration
 	progress                 *issue.RoundProgress
 	once                     bool
-	compactions              *compactionLimit
-	instructions             *turnInstructions
+	compactions              *jobs.CompactionLimit
+	instructions             *jobs.Instructions
 }
 
 // launchRecord is where the runner keeps an attempt while it runs.
 type launchRecord interface {
-	// admit refuses with errSpendCap a launch that may not be made.
+	// admit refuses with jobs.ErrSpendCap a launch that may not be made.
 	admit(started time.Time, limits config.Limits, risky bool) error
 	// grant stores the pending launch before its child starts.
 	grant(a issue.Attempt, limits config.Limits, risky bool) error
@@ -107,7 +109,7 @@ func (l issueLaunches) admit(started time.Time, limits config.Limits, risky bool
 		return err
 	}
 	if !admitsAttempt(doc, started, limits, risky) {
-		return errSpendCap
+		return jobs.ErrSpendCap
 	}
 	return nil
 }
@@ -119,7 +121,7 @@ func (l issueLaunches) grant(a issue.Attempt, limits config.Limits, risky bool) 
 	var denied error
 	_, err := l.store.Update(l.n, func(d *issue.Document) bool {
 		if !admitsAttempt(*d, a.Started, limits, risky) {
-			denied = errSpendCap
+			denied = jobs.ErrSpendCap
 			return false
 		}
 		if a.Role == config.RoleRequirementJudge && !d.HasRunning(a.Started) {
@@ -337,7 +339,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *issue.Attempt,
 	}
 	instructions, web := cfg.Instructions[role], cfg.Roles[role].Web
 	if turn.instructions != nil {
-		instructions, web = turn.instructions.text, turn.instructions.web
+		instructions, web = turn.instructions.Text, turn.instructions.Web
 	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -443,7 +445,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *issue.Attempt,
 		if record.holds(rec.Started) {
 			j.noteRecorded(rec.Started)
 		}
-		if !errors.Is(err, errSpendCap) {
+		if !errors.Is(err, jobs.ErrSpendCap) {
 			s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
 		}
 		return agentRun{}, err
@@ -471,12 +473,12 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *issue.Attempt,
 		cmd.Stdout = io.MultiWriter(stream, writer)
 		live = make(chan decodedTurn, 1)
 		limit := turn.compactions
-		left := limit.max - compacted
+		left := limit.Max - compacted
 		go func() {
 			defer func() { _ = reader.Close() }()
 			report := decode(reader, func(count int) {
 				if count > left {
-					interrupt(limit.exceeded)
+					interrupt(limit.Exceeded)
 				}
 			})
 			// A decoder may return before the stream ends. Drain so the
@@ -532,8 +534,8 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *issue.Attempt,
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
 		run.outcome, run.detail = issue.OutcomeTimeout, "runtime limit "+timeout.String()
-	case turn.compactions != nil && (errors.Is(cause, turn.compactions.exceeded) || compacted+run.compactions > turn.compactions.max):
-		run.outcome, run.detail = issue.OutcomeFailed, turn.compactions.exceeded.Error()
+	case turn.compactions != nil && (errors.Is(cause, turn.compactions.Exceeded) || compacted+run.compactions > turn.compactions.Max):
+		run.outcome, run.detail = issue.OutcomeFailed, turn.compactions.Exceeded.Error()
 	case decodeErr != nil:
 		return run, decodeErr
 	case !completed:

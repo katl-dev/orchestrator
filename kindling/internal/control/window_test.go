@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -301,8 +303,8 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 			t.Fatalf("%s disposition = %+v, want a successful judgment at count 2", path, d)
 		}
 	}
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now(), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
-		t.Fatalf("ordinary issue grant at zero cap = %v, want %v", err, errSpendCap)
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now(), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, jobs.ErrSpendCap) {
+		t.Fatalf("ordinary issue grant at zero cap = %v, want %v", err, jobs.ErrSpendCap)
 	}
 }
 

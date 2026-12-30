@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -39,21 +41,21 @@ type scoutOrder struct {
 	line    string // what the architectural review found missing from the last report
 }
 
-func (j *scoutJob) with(o scoutOrder) modelJob { return &scoutWork{j, o} }
+func (j *scoutJob) with(o scoutOrder) jobs.Job { return &scoutWork{j, o} }
 
 type scoutWork struct {
 	*scoutJob
 	scoutOrder
 }
 
-func (j scoutWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j scoutWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
 	rec := issue.Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), Trigger: j.trigger}
-	work, err := c.open(ctx, head)
+	work, err := c.Open(ctx, head)
 	if err != nil {
 		return nil, err
 	}
-	diff, err := j.git.Diff(ctx, work.dir(), j.base())
+	diff, err := j.git.Diff(ctx, work.Dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
@@ -61,12 +63,12 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (iss
 	if o.Scout != nil {
 		// The scouted head must still be an ancestor: after a rebase the
 		// changes since it would mix in the default branch's work.
-		descends, err := j.git.Ancestor(ctx, work.dir(), o.Scout.Head, "HEAD")
+		descends, err := j.git.Ancestor(ctx, work.Dir(), o.Scout.Head, "HEAD")
 		if err != nil {
 			return nil, err
 		}
 		if descends {
-			changes, err := j.git.ChangesSince(ctx, work.dir(), o.Scout.Head)
+			changes, err := j.git.ChangesSince(ctx, work.Dir(), o.Scout.Head)
 			if err != nil {
 				return nil, err
 			}
@@ -82,17 +84,17 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (iss
 	if err != nil {
 		return nil, err
 	}
-	added, err := j.git.ChangeAdded(ctx, work.dir(), j.base())
+	added, err := j.git.ChangeAdded(ctx, work.Dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
-	docs, err := j.git.Matching(ctx, work.dir(), j.cfg().Architecture.Docs)
+	docs, err := j.git.Matching(ctx, work.Dir(), j.cfg().Architecture.Docs)
 	if err != nil {
 		return nil, err
 	}
 
 	var result scoutResult
-	read := func(reply jobReply) ([]string, error) {
+	read := func(reply jobs.Reply) ([]string, error) {
 		result = scoutResult{}
 		if !readArchitectureResult(&rec, reply, &result) {
 			return nil, nil
@@ -115,11 +117,11 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (iss
 		result.Candidates = kept
 		return problems, counts.err
 	}
-	err = c.withSlot(ctx, func(slot jobSlot) error {
-		return askChecked(ctx, slot, work, &rec, jobTurn{text: brief, files: files}, read)
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files}, read)
 	})
 	if err != nil {
-		return failedRepair(ctx, rec, err)
+		return jobs.FailedRepair(ctx, rec, err)
 	}
 	if rec.Outcome != issue.OutcomeDone {
 		return issue.Completed{rec}, nil
@@ -172,5 +174,5 @@ func (j *scoutJob) profile(o issue.Snapshot) string {
 	misses := o.Ledger.SincePlan(o.PlanScope(), func(a issue.Attempt) bool {
 		return a.Role == config.RoleArchitecture && a.Outcome == issue.OutcomeMore && a.Class().Active(issue.KindJudge)
 	})
-	return escalate(o.Ledger, config.RoleScout, j.cfg().Roles[config.RoleScout].Profiles, misses)
+	return jobs.Escalate(o.Ledger, config.RoleScout, j.cfg().Roles[config.RoleScout].Profiles, misses)
 }

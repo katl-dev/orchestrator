@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -442,7 +444,7 @@ func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
 				cancel()
 			}
 			err = f.s.perform(f.s.requirement, o)(ctx, jobOf(o))
-			if err == nil || tc.switching && !errors.Is(err, errSwitching) {
+			if err == nil || tc.switching && !errors.Is(err, jobs.ErrSuspended) {
 				t.Fatalf("judge did not report the stop: %v", err)
 			}
 			doc := f.document()
@@ -463,7 +465,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 		detail    string
 	}{
 		{name: "cancel", detail: context.Canceled.Error()},
-		{name: "switch before repair", switching: true, detail: errSwitching.Error()},
+		{name: "switch before repair", switching: true, detail: jobs.ErrSuspended.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := requirementFixture(t, []string{`{"action":"approve"}`}, holdChild)
