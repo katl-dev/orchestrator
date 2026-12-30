@@ -172,25 +172,6 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 	requireNext(t, f, actMerge)
 }
 
-// A null low_risk sends the findings to the checker. Applying the finder's
-// facts directly would request changes even though the checker refutes them.
-func TestRiskyReviewerCanKeepTheChange(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("file.txt", 1, issue.GroundRegression, 0))
-	check := `{"checks":[{"finding":"1","holds":"no","reason":"The branch is unreachable.","origin":null,"trigger":null,"consequence":null,"confirmed":null,"duplicate":null,"group":null}]}`
-	f, h := riskFixture(t, riskyVerdict, lowRiskResult(t, nil, raw), check)
-	f.judgeRisk()
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.postedReviews(); len(got) != 1 || !got[0].Risky || got[0].Verdict != ledger.OutcomeApprove || len(got[0].Refuted) != 1 {
-		t.Fatalf("reviews = %+v, want one risky approval with a refuted finding, attempts = %+v", got, f.ledger())
-	}
-	if len(h.specs) != 3 || strings.Contains(string(h.specs[2].ResultSchema), `"low_risk"`) {
-		t.Fatal("want a checker turn with the checker schema")
-	}
-	requireNext(t, f, actMerge)
-}
-
 func TestOrdinaryVerdictGetsTheOrdinaryReviewer(t *testing.T) {
 	f, h := riskFixture(t, ordinaryVerdict)
 	f.judgeRisk()

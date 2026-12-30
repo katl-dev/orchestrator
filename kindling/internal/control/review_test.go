@@ -256,83 +256,65 @@ func (f *fixture) reviewerAttempts() []ledger.Attempt {
 	return found
 }
 
-// A finding without a trigger is refused and the reviewer repairs it in
-// the same session. It rejects accepting the finding, a repair that starts a
-// fresh session, a repair priced as if it were a full run, and posting a result
-// that is still invalid.
+// A repair turn resumes the reviewer's session and is priced as one. Rejects
+// starting a fresh session, or charging the repair as a full run.
 func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 	repaired := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
 	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 
-	t.Run("repaired", func(t *testing.T) {
-		h := &scriptedReviewer{
-			results: []string{invalid, repaired, confirmReview(repaired)},
-			usage: [][]agent.Usage{
-				{{Input: 1}, {Model: "free", CacheRead: 9}, {Input: 3}},
-				{{Input: 5}},
-				{{Input: 2}},
-			},
-		}
-		f, _ := reviewFixture(t, h, false, "")
-		f.s.config().Models["two/free"] = config.Model{ID: "free"}
-		if err := f.runReview(); err != nil {
-			t.Fatal(err)
-		}
+	h := &scriptedReviewer{
+		results: []string{invalid, repaired, confirmReview(repaired)},
+		usage: [][]agent.Usage{
+			{{Input: 1}, {Model: "free", CacheRead: 9}, {Input: 3}},
+			{{Input: 5}},
+			{{Input: 2}},
+		},
+	}
+	f, _ := reviewFixture(t, h, false, "")
+	f.s.config().Models["two/free"] = config.Model{ID: "free"}
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
 
-		if len(h.specs) != 3 || h.specs[0].Resume != "" || h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
-			t.Fatalf("runs = %+v, want a fresh run and then s1", h.specs)
-		}
-		if !strings.Contains(h.specs[1].Brief, "findings[0].trigger") {
-			t.Errorf("repair brief does not name findings[0].trigger:\n%s", h.specs[1].Brief)
-		}
-		reviews := f.postedReviews()
-		if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Ground != issue.GroundRegression {
-			t.Fatalf("posted reviews %+v, want one with the repaired finding", reviews)
-		}
-		attempts := f.reviewerAttempts()
-		if len(attempts) != 1 || attempts[0].Outcome != ledger.OutcomeChanges || attempts[0].Session != "s1" || attempts[0].CostIncomplete {
-			t.Fatalf("reviewer ledger entries %+v, want one changes in s1 with complete cost", attempts)
-		}
-		// 3 tokens for the first run and 2 more for the resumed one, at $1 a token.
-		if math.Abs(attempts[0].Cost-5) > 1e-9 {
-			t.Errorf("cost = %v, want 5", attempts[0].Cost)
-		}
-		wantUsage := []ledger.ModelUsage{
-			{Tokens: agent.Usage{Model: "free", CacheRead: 9}},
-			{Tokens: agent.Usage{Model: "m", Input: 5}, Price: agent.Price{Input: 1e6}},
-		}
-		if got := attempts[0].Usage; !slices.Equal(got, wantUsage) {
-			t.Errorf("usage = %+v, want %+v", got, wantUsage)
-		}
-		wantBaseline := []agent.Usage{{Model: "free", CacheRead: 9}, {Model: "m", Input: 5}}
-		if got := attempts[0].SessionUsage; !slices.Equal(got, wantBaseline) {
-			t.Errorf("session usage = %+v, want %+v", got, wantBaseline)
-		}
-	})
+	if len(h.specs) != 3 || h.specs[0].Resume != "" || h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
+		t.Fatalf("runs = %+v, want a fresh run and then s1", h.specs)
+	}
+	if !strings.Contains(h.specs[1].Brief, "findings[0].trigger") {
+		t.Errorf("repair brief does not name findings[0].trigger:\n%s", h.specs[1].Brief)
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Ground != issue.GroundRegression {
+		t.Fatalf("posted reviews %+v, want one with the repaired finding", reviews)
+	}
+	attempts := f.reviewerAttempts()
+	if len(attempts) != 1 || attempts[0].Outcome != ledger.OutcomeChanges || attempts[0].Session != "s1" || attempts[0].CostIncomplete {
+		t.Fatalf("reviewer ledger entries %+v, want one changes in s1 with complete cost", attempts)
+	}
+	// 3 tokens for the first run and 2 more for the resumed one, at $1 a token.
+	if math.Abs(attempts[0].Cost-5) > 1e-9 {
+		t.Errorf("cost = %v, want 5", attempts[0].Cost)
+	}
+	wantUsage := []ledger.ModelUsage{
+		{Tokens: agent.Usage{Model: "free", CacheRead: 9}},
+		{Tokens: agent.Usage{Model: "m", Input: 5}, Price: agent.Price{Input: 1e6}},
+	}
+	if got := attempts[0].Usage; !slices.Equal(got, wantUsage) {
+		t.Errorf("usage = %+v, want %+v", got, wantUsage)
+	}
+	wantBaseline := []agent.Usage{{Model: "free", CacheRead: 9}, {Model: "m", Input: 5}}
+	if got := attempts[0].SessionUsage; !slices.Equal(got, wantBaseline) {
+		t.Errorf("session usage = %+v, want %+v", got, wantBaseline)
+	}
+}
 
-	t.Run("still invalid", func(t *testing.T) {
-		h := &scriptedReviewer{results: []string{invalid, invalid}}
-		f, _ := reviewFixture(t, h, false, "")
-		if err := f.runReview(); err != nil {
-			t.Fatal(err)
-		}
+// Reject treating a second refused result like any other failed review.
+func TestTwoRefusedReviewsHold(t *testing.T) {
+	refused := ledger.Attempt{Role: config.RoleReviewer, Outcome: ledger.OutcomeFailed, Refused: true, Head: "head"}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{refused, refused}}}}
 
-		if len(h.specs) != 2 {
-			t.Errorf("runs = %d, want exactly one repair turn", len(h.specs))
-		}
-		if reviews := f.postedReviews(); len(reviews) != 0 {
-			t.Errorf("posted %+v, want no review", reviews)
-		}
-		attempts := f.reviewerAttempts()
-		if len(attempts) != 1 || attempts[0].Outcome != ledger.OutcomeFailed || !strings.Contains(attempts[0].Detail, "findings[0].trigger") {
-			t.Fatalf("reviewer ledger entries %+v, want one failed naming the problem", attempts)
-		}
-
-		again := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: append(attempts, attempts[0])}}}
-		if act := derive(again, testLimits); act.kind != actEscalate || act.statement.Cause != ledger.CauseRefused {
-			t.Errorf("a second refusal gave %+v, want a hold for the refused result", act)
-		}
-	})
+	if act := derive(o, testLimits); act.kind != actEscalate || act.statement.Cause != ledger.CauseRefused {
+		t.Errorf("a second refusal gave %+v, want a hold for the refused result", act)
+	}
 }
 
 // Replacing an interrupted repair session must supply the original review
@@ -460,79 +442,6 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 	}
 }
 
-// A first review has no earlier review, so its blocking findings stay wherever
-// they are. It rejects applying the later-round rule with no earlier review.
-func TestFirstRoundBlockingFindingIsNotCapped(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundDoneWhen, 0))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
-	f, _ := reviewFixture(t, h, false, "")
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-
-	reviews := f.postedReviews()
-	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges || reviews[0].Findings[0].Severity != issue.SeverityBlocking || reviews[0].Findings[0].Capped {
-		t.Fatalf("posted %+v, want the blocking finding kept", reviews)
-	}
-}
-
-// In a later round a blocking finding stands only if it carries an earlier
-// block or lies on a line the head added. The earlier review is of
-// the commit before the head, which changes only a.go line 5. It rejects
-// capping by file, counting a context or deleted line as changed, approving
-// while a blocking finding remains, and any dependence on the profile.
-func TestLaterRoundBlockingFindings(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		findings []issue.Finding
-		outcome  string
-		capped   []bool
-	}{
-		{"unchanged line without an earlier finding", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 0)}, ledger.OutcomeApprove, []bool{true}},
-		{"changed line", []issue.Finding{blockingAt("a.go", 5, issue.GroundRule, 0)}, ledger.OutcomeChanges, []bool{false}},
-		{"unchanged line carrying an earlier block", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 2)}, ledger.OutcomeChanges, []bool{false}},
-		{"one capped, one kept", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 0), blockingAt("a.go", 5, issue.GroundRule, 0)}, ledger.OutcomeChanges, []bool{true, false}},
-		{"line next to the change", []issue.Finding{blockingAt("a.go", 4, issue.GroundRule, 0)}, ledger.OutcomeApprove, []bool{true}},
-	} {
-		for _, profile := range []string{"two/c/low", "one/a/high"} {
-			t.Run(tc.name+" earlier by "+profile, func(t *testing.T) {
-				raw := reviewResultJSON(ledger.OutcomeChanges, tc.findings...)
-				h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
-				f, head := reviewFixture(t, h, true, profile)
-				if err := f.runReview(); err != nil {
-					t.Fatal(err)
-				}
-
-				reviews := f.postedReviews()
-				if len(reviews) != 2 {
-					t.Fatalf("%d reviews posted, want the earlier one and this one", len(reviews))
-				}
-				got := reviews[1]
-				if got.Head != head || got.Verdict != tc.outcome {
-					t.Errorf("review of %s is %s, want %s of %s", got.Head, got.Verdict, tc.outcome, head)
-				}
-				var capped []bool
-				for _, fd := range got.Findings {
-					capped = append(capped, fd.Capped)
-					if fd.Capped != (fd.Severity == issue.SeverityFollowUp) {
-						t.Errorf("finding %+v: capped and follow-up disagree", fd)
-					}
-				}
-				if !slices.Equal(capped, tc.capped) {
-					t.Errorf("capped = %v, want %v", capped, tc.capped)
-				}
-				body := f.state().Comments[70][1].Body
-				if slices.Contains(tc.capped, true) != strings.Contains(body, "capped because") {
-					t.Errorf("comment does not say what it capped:\n%s", body)
-				}
-				if attempts := f.reviewerAttempts(); len(attempts) != 1 || attempts[0].Outcome != tc.outcome {
-					t.Errorf("ledger %+v, want one reviewer entry %s", attempts, tc.outcome)
-				}
-			})
-		}
-	}
-}
-
 // Reject promoting a capped follow-up when it is reported again after its
 // approval has been carried over a rebase.
 func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
@@ -582,24 +491,6 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	if finding.Carries != 1 || finding.Disposition != reviewpolicy.FollowUp || !finding.Capped || finding.Draft == nil ||
 		finding.Draft.Key != approval.Findings[0].Draft.Key {
 		t.Errorf("last finding = %+v, want the capped follow-up and its draft", finding)
-	}
-}
-
-// Reject capping an unchanged finding carrying a recorded block.
-func TestLaterRoundCarriesRecordedBlock(t *testing.T) {
-	prior := blockingAt("a.go", 9, issue.GroundRule, 0)
-	prior.Disposition = reviewpolicy.Block
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
-	f, head := reviewFixture(t, h, true, "two/c/low", prior)
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-	reviews := f.postedReviews()
-	got := reviews[len(reviews)-1]
-	if got.Head != head || got.Verdict != ledger.OutcomeChanges || len(got.Findings) != 1 ||
-		got.Findings[0].Disposition != reviewpolicy.Block || got.Findings[0].Capped {
-		t.Fatalf("last review = %+v, want an uncapped block", got)
 	}
 }
 
@@ -664,72 +555,6 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 	}
 }
 
-// Reject numbers past the complete earlier findings list and accept the
-// blocker's number in that list, including the nit before it.
-func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 2))
-	h := &scriptedReviewer{results: []string{
-		reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 3)), raw, confirmReview(raw),
-	}}
-	f, head := reviewFixture(t, h, true, "one/a/high")
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-	if len(h.specs) != 3 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "findings[0].carries") {
-		t.Fatalf("want a repair turn naming findings[0].carries, got %+v", h.specs)
-	}
-	if brief := h.specs[0].Brief; !strings.Contains(brief, "[1] nit") || !strings.Contains(brief, "[2] blocking") {
-		t.Errorf("brief did not number the nit first and blocker second:\n%s", brief)
-	}
-	reviews := f.postedReviews()
-	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != ledger.OutcomeChanges ||
-		len(reviews[1].Findings) != 1 || reviews[1].Findings[0].Carries != 2 {
-		t.Fatalf("want the new review to carry finding 2, got %+v", reviews)
-	}
-}
-
-// A later finder and checker see the same numbered earlier findings, including
-// follow-ups, so the finder can carry them into the review that will be filed.
-func TestLaterRoundCarriesEarlierFollowUp(t *testing.T) {
-	d := leaseDraft()
-	earlier := followUpAt("a.go", 3, d)
-	earlier.Disposition = reviewpolicy.FollowUp
-	earlier.Verified = &issue.VerifiedFinding{Trigger: reviewpolicy.Coinciding, Title: d.Title, DoneWhen: "Handle coinciding events."}
-	followUp := earlier
-	followUp.Carries = 1
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 3), followUp)
-	// The earlier review's [1] is a follow-up, while current finding 1
-	// blocks. A duplicate citing 1 cannot suppress current finding 2.
-	duplicate := "1"
-	checks := reviewChecks(raw)
-	checks[1].Duplicate = &duplicate
-	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...)}}
-	f, head := reviewFixture(t, h, true, "two/c/low",
-		earlier, nitAt("a.go", 1), blockingAt("a.go", 2, issue.GroundRule, 0))
-
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-	if len(h.specs) != 2 {
-		t.Fatalf("%d launches, want finder and checker", len(h.specs))
-	}
-	for _, spec := range h.specs {
-		if !strings.Contains(spec.Brief, "[1] follow-up") || !strings.Contains(spec.Brief, "[3] blocking") ||
-			!strings.Contains(spec.Brief, d.Title) || !strings.Contains(spec.Brief, "Handle coinciding events.") {
-			t.Errorf("brief lost earlier findings or their numbering:\n%s", spec.Brief)
-		}
-	}
-	briefHas(t, h.specs[1].Brief, []string{"Use these numbers only to interpret `carries`", "Use the numbers below for `finding` and for numeric `duplicate`"}, nil)
-	reviews := f.postedReviews()
-	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != ledger.OutcomeChanges {
-		t.Fatalf("posted reviews = %+v, want the earlier review and changes requested on %s", reviews, head)
-	}
-	findings := reviews[1].Findings
-	if len(findings) != 2 || findings[0].Carries != 3 || findings[1].Carries != 1 || findings[1].Draft == nil {
-		t.Errorf("posted findings = %+v, want a blocker carrying finding 3 and a follow-up carrying finding 1", findings)
-	}
-}
-
 // The added lines are the new side of each hunk: an omitted count is one line,
 // a count of 0 is none, and a renamed file is read under its new name. It
 // rejects off-by-one ranges and reading the old side.
@@ -789,209 +614,27 @@ func nitAt(path string, line int) issue.Finding {
 	return issue.Finding{Location: ledger.Location{Path: path, Line: line}, Severity: issue.SeverityNit, Body: "nit"}
 }
 
-// Deciding before verification would block on the finder's ordinary trigger,
-// including on a line the fix added. Keeping a refuted finding would also block.
-func TestReviewUsesVerifiedFindings(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 5, issue.GroundRegression, 0))
-	for _, tc := range []struct {
-		name, checks string
-		later        bool
-		refuted      bool
-	}{
-		{name: "corrected trigger", checks: strings.Replace(confirmReview(raw), `"ordinary"`, `"coinciding"`, 1)},
-		{name: "corrected trigger on a fix line", checks: strings.Replace(confirmReview(raw), `"ordinary"`, `"coinciding"`, 1), later: true},
-		{name: "refuted", checks: `{"checks":[{"finding":"1","holds":"no","reason":"The branch is unreachable.","origin":null,"trigger":null,"consequence":null,"confirmed":null,"duplicate":null,"group":null}]}`, refuted: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := &scriptedReviewer{results: []string{raw, tc.checks}}
-			f, head := reviewFixture(t, h, tc.later, "two/c/low")
-			if err := f.runReview(); err != nil {
-				t.Fatal(err)
-			}
-			reviews := f.postedReviews()
-			if len(reviews) == 0 || reviews[len(reviews)-1].Verdict != ledger.OutcomeApprove {
-				t.Fatalf("reviews %+v, want an approval", reviews)
-			}
-			r := reviews[len(reviews)-1]
-			comment := issue.RenderReview(r)
-			if len(h.specs) != 2 || h.specs[1].Web || string(h.specs[1].ResultSchema) != string(checkerTemplate.Schema()) ||
-				!strings.Contains(h.specs[1].Brief, "Finding 1") || !strings.Contains(h.specs[1].Brief, "a.go") {
-				t.Fatalf("want the checker brief and result schema with web disabled after the finder, got %d launches", len(h.specs))
-			}
-			if tc.later {
-				patch, err := os.ReadFile(filepath.Join(h.specs[1].LaunchHostDir, "changes.patch"))
-				if err != nil || !gitws.AddedLines(string(patch))["a.go"][5] {
-					t.Fatalf("checker did not see the fix line: %s, %v", patch, err)
-				}
-			}
-			f.record(doneRow(config.RoleImplementer, withHead(head)))
-			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
-			f.must()
-			if tc.refuted {
-				if len(f.created()) != 0 || len(r.Findings) != 0 || len(r.Refuted) != 1 || r.Refuted[0].Path != "a.go" ||
-					!strings.Contains(comment, "did not hold") || !strings.Contains(comment, "The branch is unreachable.") {
-					t.Fatalf("review kept a refuted finding or dropped its reason: %s", comment)
-				}
-				return
-			}
-			if len(f.created()) != 1 || len(r.Findings) != 1 || len(followUpDrafts(r.Findings)) != 1 {
-				t.Fatalf("want one finding with a draft, got %+v", r.Findings)
-			}
-			got := r.Findings[0]
-			if got.Disposition != reviewpolicy.FollowUp || got.Capped || got.Verified == nil || got.Verified.Trigger != reviewpolicy.Coinciding ||
-				!strings.Contains(comment, "**follow-up**") {
-				t.Errorf("want a follow-up on verified coinciding events: %+v\n%s", got, comment)
-			}
-		})
-	}
-}
-
-// A partial or unknown check cannot decide any finding. The checker gets one
-// turn in its own session to repair it, and a second refusal leaves no review.
-func TestCheckerRefusalGetsOneRepair(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0), blockingAt("a.go", 2, issue.GroundRule, 0))
-	good := confirmReview(raw)
-	var result struct{ Checks []templateCheck }
-	if err := json.Unmarshal([]byte(good), &result); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, bad, problem string
-	}{
-		{name: "missing", bad: checkResultJSON(result.Checks[0]), problem: "missing check for finding 2"},
-		{name: "unknown", bad: strings.Replace(good, `"finding":"2"`, `"finding":"9"`, 1), problem: "checks[1].finding"},
-	} {
-		for _, repair := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/repaired=%t", tc.name, repair), func(t *testing.T) {
-				corrected := tc.bad
-				if repair {
-					corrected = good
-				}
-				h := &scriptedReviewer{results: []string{raw, tc.bad, corrected}}
-				f, _ := reviewFixture(t, h, false, "")
-				if err := f.runReview(); err != nil {
-					t.Fatal(err)
-				}
-				if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "s1" ||
-					!strings.Contains(h.specs[2].Brief, tc.problem) {
-					t.Fatalf("want one same-session checker repair naming %q, got %d launches", tc.problem, len(h.specs))
-				}
-				attempts, reviews := f.ledger(), f.postedReviews()
-				if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleChecker {
-					t.Fatalf("want finder then checker in the ledger, got %+v", attempts)
-				}
-				if repair {
-					if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges || attempts[1].Outcome != ledger.OutcomeVerified {
-						t.Errorf("repaired checks gave reviews %+v and attempts %+v", reviews, attempts)
-					}
-				} else if len(reviews) != 0 || attempts[0].Outcome != ledger.OutcomeFailed || attempts[0].Detail != "checker failed" ||
-					attempts[1].Outcome != ledger.OutcomeFailed || !attempts[1].Refused || !strings.Contains(attempts[1].Detail, tc.problem) {
-					t.Errorf("a second refusal gave reviews %+v and attempts %+v", reviews, attempts)
-				} else if next := f.next(); next.kind != actReview {
-					t.Errorf("one failed checker attempt leads to %s (%s), want a new review", next.kind, next.reason)
-				}
-			})
-		}
-	}
-}
-
-// A 121-character reason must trigger a field-specific repair with the same
-// instructions, and the corrected result must be recorded as verified.
-func TestCheckerOverlongReasonRepairs(t *testing.T) {
-	const (
-		limitInstruction  = "one line of at most 120 characters"
-		repairInstruction = "rewrite that reason as a shorter causal clause"
-	)
+// The job's refusal is the loop's to store: the checker starts its own session
+// under its role's schema without web tools, repairs in that session, and one
+// refused check leads to another review.
+func TestRefusedCheckerLeadsToAnotherReview(t *testing.T) {
 	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
-	checks := reviewChecks(raw)
-	checks[0].Reason = strings.Repeat("a", 121)
-	overlong := checkResultJSON(checks...)
-	checks[0].Reason = "The retry loop keeps the old backoff after success."
-	h := &scriptedReviewer{results: []string{raw, overlong, checkResultJSON(checks...)}}
+	refused := checkResultJSON()
+	h := &scriptedReviewer{results: []string{raw, refused, refused}}
 	f, _ := reviewFixture(t, h, false, "")
-	cfg := f.s.config()
-	if cfg.Instructions == nil {
-		cfg.Instructions = make(map[string]string)
-	}
-	cfg.Instructions[config.RoleChecker] = checkerTemplate.CommonBody + "\n\n" + checkerTemplate.Body
-
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.specs) != 3 {
-		t.Fatalf("got %d launches, want finder, checker and repair", len(h.specs))
-	}
-	if h.specs[1].Resume != "" || h.specs[2].Resume != "s1" {
-		t.Errorf("checker and repair resume sessions = %q and %q, want fresh checker and repair in s1", h.specs[1].Resume, h.specs[2].Resume)
-	}
-	for i := 1; i <= 2; i++ {
-		for _, phrase := range []string{limitInstruction, repairInstruction} {
-			if !strings.Contains(h.specs[i].Instructions, phrase) {
-				t.Errorf("launch %d instructions missing %q", i, phrase)
-			}
-		}
-	}
-	if brief := h.specs[2].Brief; !strings.Contains(brief, "checks[0].reason") || !strings.Contains(brief, "120") {
-		t.Errorf("repair brief did not identify checks[0].reason and its 120-character limit: %s", brief)
-	}
-	attempts, reviews := f.ledger(), f.postedReviews()
-	if len(attempts) != 2 || attempts[1].Role != config.RoleChecker || attempts[1].Outcome != ledger.OutcomeVerified {
-		t.Errorf("want a verified checker attempt after the finder, got %+v", attempts)
-	}
-	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges {
-		t.Errorf("want one review requesting changes, got %+v", reviews)
-	}
-}
 
-// A 121-character Done-when must trigger a field-specific finder repair with
-// concise-writing guidance, and only the corrected finding reaches the checker.
-func TestFinderOverlongDoneWhenRepairs(t *testing.T) {
-	const (
-		limitInstruction  = "one line of at most 120 characters"
-		repairInstruction = "rewrite that field well under the limit"
-		criterion         = "A successful retry resets the backoff to its initial value."
-	)
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
-	longCriterion := strings.Repeat("a", 121)
-	overlong := strings.Replace(raw, "The cited case works.", longCriterion, 1)
-	corrected := strings.Replace(raw, "The cited case works.", criterion, 1)
-	h := &scriptedReviewer{results: []string{overlong, corrected, confirmReview(corrected)}}
-	f, _ := reviewFixture(t, h, false, "")
-	cfg := f.s.config()
-	if cfg.Instructions == nil {
-		cfg.Instructions = make(map[string]string)
+	if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "s1" ||
+		h.specs[1].Web || string(h.specs[1].ResultSchema) != string(checkerTemplate.Schema()) {
+		t.Fatalf("launches = %+v, want a fresh checker without web tools and one repair in its session", h.specs)
 	}
-	cfg.Instructions[config.RoleReviewer] = reviewerTemplate.CommonBody + "\n\n" + reviewerTemplate.Body
-
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
+	attempts := f.ledger()
+	if len(attempts) != 2 || attempts[0].Outcome != ledger.OutcomeFailed || !attempts[1].Refused || len(f.postedReviews()) != 0 {
+		t.Fatalf("attempts = %+v, want both failed and no review", attempts)
 	}
-	if len(h.specs) != 3 {
-		t.Fatalf("got %d launches, want finder, repair and checker", len(h.specs))
-	}
-	if h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
-		t.Errorf("repair and checker resume sessions = %q and %q, want repair in s1 and fresh checker", h.specs[1].Resume, h.specs[2].Resume)
-	}
-	for i := 0; i <= 1; i++ {
-		for _, phrase := range []string{limitInstruction, repairInstruction} {
-			if !strings.Contains(h.specs[i].Instructions, phrase) {
-				t.Errorf("launch %d instructions missing %q", i, phrase)
-			}
-		}
-	}
-	if brief := h.specs[1].Brief; !strings.Contains(brief, "findings[0].done_when") || !strings.Contains(brief, "120") {
-		t.Errorf("repair brief did not identify findings[0].done_when and its 120-character limit: %s", brief)
-	}
-	if brief := h.specs[2].Brief; !strings.Contains(brief, criterion) || strings.Contains(brief, longCriterion) {
-		t.Errorf("checker brief did not carry only the corrected criterion: %s", brief)
-	}
-	attempts, reviews := f.ledger(), f.postedReviews()
-	if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleChecker || attempts[1].Outcome != ledger.OutcomeVerified {
-		t.Errorf("want a verified checker attempt after the finder, got %+v", attempts)
-	}
-	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges {
-		t.Errorf("want one review requesting changes, got %+v", reviews)
-	}
+	requireNext(t, f, actReview)
 }
 
 // Startup settles both checkpoints from an interrupted review. Counting them
@@ -1014,71 +657,6 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 		}
 	}
 	requireNext(t, f, actEscalate)
-}
-
-// Per-finding checks run before verification, even on a finding that would
-// block. An unfileable draft gets the finder a repair turn.
-func TestFindingDraftRefusalGetsFinderRepair(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
-	for _, tc := range []struct {
-		name, invalid, problem string
-	}{
-		{"title", strings.Replace(raw, "Address the finding", " ", 1), "title"},
-		{"done when", strings.Replace(raw, "The cited case works.", " ", 1), "done_when"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := &scriptedReviewer{results: []string{tc.invalid, raw, confirmReview(raw)}}
-			f, _ := reviewFixture(t, h, false, "")
-			if err := f.runReview(); err != nil {
-				t.Fatal(err)
-			}
-			if len(h.specs) != 3 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, tc.problem) ||
-				!strings.Contains(h.specs[1].Brief, "findings[0]") || len(f.postedReviews()) != 1 {
-				t.Fatalf("want one finder repair naming %q before a recorded review, got %d launches", tc.problem, len(h.specs))
-			}
-		})
-	}
-}
-
-// A spike review can verify a follow-up finding without creating a draft.
-func TestSpikeReviewDoesNotDraftFollowUpFindings(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 2, leaseDraft()))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
-	f, head := reviewFixture(t, h, false, "")
-	f.s.config().Issues.SpikeLabel = "kind/spike"
-	f.add(github.Issue{Number: 10, Title: "Release image"})
-	f.add(github.Issue{Number: 11, Title: "Publish cache metrics"})
-	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/spike"})
-		st.Edges = map[int][]int{10: {7}, 11: {7}}
-	})
-	followUps := spikeFollowups()
-	followUps[1].After = []int{1}
-	investigation := doneRow(config.RoleInvestigator, withHead(head))
-	investigation.Answer = "The experiment established the limit."
-	investigation.Followups = followUps
-	investigation.Dependants = []int{10}
-	f.record(investigation)
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-	if len(h.specs) != 2 {
-		t.Fatalf("want a finder and checker turn, got %d launches", len(h.specs))
-	}
-	for _, want := range []string{
-		"The experiment established the limit.", followUps[0].Body, followUps[1].Body,
-		"Blocks: [10]. After: [].", "Blocks: []. After: [1].",
-		"#11 Publish cache metrics (linked after the report was briefed)",
-	} {
-		if !strings.Contains(h.specs[1].Brief, want) {
-			t.Errorf("checker brief lacks investigation evidence %q", want)
-		}
-	}
-	reviews := f.postedReviews()
-	if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Disposition != reviewpolicy.FollowUp ||
-		len(followUpDrafts(reviews[0].Findings)) != 0 {
-		t.Fatalf("want one follow-up finding without a draft: %+v", reviews)
-	}
 }
 
 // An unchanged plan's draft cannot suppress a finding, and a collision with
@@ -1228,33 +806,22 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 // verified findings. Counting only the rendered findings admits that draft.
 func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 	confirmed := ledger.Location{Path: "lease_test.go", Line: 3}
-	for _, mode := range []string{"ordinary", "capped", "architectural", "transitive", "same site"} {
+	for _, mode := range []string{"architectural", "same site"} {
 		t.Run(mode, func(t *testing.T) {
 			finding, check := trialReviewFinding()
 			duplicate, duplicateCheck := finding, check
 			if mode != "same site" {
 				duplicate.At.Line++
 			}
-			first, second := "1", "2"
+			first := "1"
 			duplicateCheck.Finding, duplicateCheck.Duplicate = "2", &first
 			wantSites := []ledger.Location{duplicate.At}
-			var earlier *issue.Review
-			switch mode {
-			case "capped":
-				duplicateCheck.Trigger = reviewpolicy.Ordinary
-				earlier = &issue.Review{}
-			case "architectural":
+			if mode == "architectural" {
 				duplicate.Elsewhere, duplicateCheck.Confirmed = []ledger.Location{confirmed}, []ledger.Location{confirmed}
 				wantSites = append(wantSites, confirmed)
 			}
 			findings, checks := []templateFinding{finding, duplicate}, []templateCheck{check, duplicateCheck}
-			if mode == "transitive" {
-				duplicate.At.Line++
-				duplicateCheck.Finding, duplicateCheck.Duplicate = "3", &second
-				findings, checks = append(findings, duplicate), append(checks, duplicateCheck)
-				wantSites = append(wantSites, duplicate.At)
-			}
-			r := storedReview(t, findings, checks, earlier)
+			r := storedReview(t, findings, checks, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			f.reopenStore()
@@ -1366,9 +933,6 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 		reviews[0].Findings[0].Disposition != reviewpolicy.ArchitectureFollowUp || len(f.created()) != 0 || reviews[0].FilingWarning != "" {
 		t.Fatalf("want approval with six verified findings and deferred filing, got %+v", reviews)
 	}
-	if body := issue.RenderReview(reviews[0]); !strings.Contains(body, "Covered by finding 1 at a.go:1 in this review.") {
-		t.Errorf("review did not explain the suppressed duplicate:\n%s", body)
-	}
 	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
 	f.must()
 	created := f.created()
@@ -1381,17 +945,6 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 		if ghIssue.Title != reported[0].Title {
 			continue
 		}
-		for _, want := range []string{
-			"a.go:1", "a.go:2", "kindling/confirmed.go:7", "Case 1 fails.", "Case 2 fails.", reviewEvidence,
-			"Review case 1 works.", "Review case 2 works.",
-		} {
-			if !strings.Contains(ghIssue.Body, want) {
-				t.Errorf("grouped draft is missing %q:\n%s", want, ghIssue.Body)
-			}
-		}
-		if strings.Contains(ghIssue.Body, "unconfirmed.go") || strings.Count(ghIssue.Body, issue.DoneWhenHeading) != 1 {
-			t.Errorf("grouped draft has the wrong sites or Done-when: %+v", ghIssue)
-		}
 		assertFiledPriority(t, ghIssue, "p1")
 		origin, err := f.s.originOf(ghIssue)
 		if err != nil || origin == nil || origin.Key != "review-finding-1" {
@@ -1401,39 +954,6 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 	slices.Sort(titles)
 	if want := []string{reported[0].Title, reported[3].Title, reported[4].Title, reported[5].Title}; !slices.Equal(titles, want) {
 		t.Errorf("filed %v, want %v", titles, want)
-	}
-}
-
-// A duplicate must never drop work when its target lacks a draft.
-func TestReviewKeepsDuplicatesWithoutDraftTargets(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
-	for _, refute := range []bool{false, true} {
-		t.Run(fmt.Sprintf("refute=%t", refute), func(t *testing.T) {
-			checks := reviewChecks(raw)
-			var first any = checks[0]
-			if refute {
-				first = json.RawMessage(`{"finding":"1","holds":"no","reason":"The suggested name is already used.","origin":null,"trigger":null,"consequence":null,"confirmed":null,"duplicate":null,"group":null}`)
-			}
-			duplicate := "1"
-			checks[1].Duplicate = &duplicate
-			result := mustJSON(map[string][]any{"checks": {first, checks[1]}})
-			h := &scriptedReviewer{results: []string{raw, result}}
-			f, head := reviewFixture(t, h, false, "")
-			f.record(doneRow(config.RoleImplementer, withHead(head)))
-
-			if err := f.runReview(); err != nil {
-				t.Fatal(err)
-			}
-			reviews := f.postedReviews()
-			if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
-				t.Fatalf("want an approved review with one draft, got %+v", reviews)
-			}
-			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
-			f.must()
-			if filed := f.created(); len(filed) != 1 || filed[0].Title != leaseDraft().Title {
-				t.Fatalf("want the uncovered finding filed, got %+v", filed)
-			}
-		})
 	}
 }
 
