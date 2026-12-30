@@ -10,7 +10,9 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -53,7 +55,7 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
+	env, report, err := f.s.attempts.LoadEnv(ctx, &attempt.Job{Issue: 7}, work, false)
 	if err != nil || report != "" {
 		t.Fatalf("load test shell: %s, %v", report, err)
 	}
@@ -62,13 +64,17 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.role, func(t *testing.T) {
 			rec := attemptRow(tt.role, withProfile("two/c/low"), withStarted(time.Now()))
-			run, err := f.s.runAgent(ctx, &job{issue: 7}, &rec, env, work, agentTurn{text: "brief"}, nil, nil)
-			if err != nil || string(run.result) != "{}" || run.outcome != "" {
-				t.Fatalf("attempt failed mount assertion: result %s, outcome %q (%s), error %v", run.result, run.outcome, run.detail, err)
+			run, err := f.s.attempts.RunAgent(ctx, &attempt.Job{Issue: 7}, &rec, env, work, jobs.Turn{Text: "brief"})
+			if err != nil || string(run.Result) != "{}" || run.Outcome != "" {
+				t.Fatalf("attempt failed mount assertion: result %s, outcome %q (%s), error %v", run.Result, run.Outcome, run.Detail, err)
 			}
 		})
 	}
-	if ok, report, err := f.s.checkWork(ctx, &job{issue: 7}, &env, work, nil); !ok || err != nil {
+	tree := f.s.attempts.Tree(&attempt.Job{Issue: 7}, work)
+	if _, err := tree.Shell(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if ok, report, err := tree.Check(ctx, nil, false); !ok || err != nil {
 		t.Fatalf("check failed mount assertion: %s, %v", report, err)
 	}
 }
@@ -99,20 +105,22 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, &job{issue: n}, work, false)
+	env, report, err := f.s.attempts.LoadEnv(ctx, &attempt.Job{Issue: n}, work, false)
 	if err != nil || report != "" {
 		f.t.Fatalf("load test shell: %s, %v", report, err)
 	}
 	s := f.s
-	startJob(f.t, s, ctx, n, func(ctx context.Context, j *job) error {
+	startJob(f.t, s, ctx, n, func(ctx context.Context, j *attempt.Job) error {
 		var baseline []agent.Usage
 		r := rounds{
 			max:       2,
 			canResume: func(string) bool { return true },
 			attempt: func(a *issue.Attempt, turn agentTurn) (agentRun, error) {
-				run, err := s.runAgent(ctx, j, a, env, work, turn, baseline, nil)
-				baseline = run.sessionUsage
-				return run, err
+				run, err := s.attempts.RunAgent(ctx, j, a, env, work, jobs.Turn{
+					Text: turn.text, Session: turn.resume, Fresh: turn.freshBrief, Progress: turn.progress, Baseline: baseline,
+				})
+				baseline = run.SessionUsage
+				return agentRun{outcome: run.Outcome, detail: run.Detail, session: run.Session, resume: run.Resume, result: run.Result, progress: run.Progress}, err
 			},
 			check: func() (bool, string, error) {
 				if failFirstCheck {

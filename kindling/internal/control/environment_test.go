@@ -14,7 +14,9 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
@@ -162,7 +164,7 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 		if err := os.Remove(filepath.Join(work, "flake.lock")); err != nil {
 			t.Fatal(err)
 		}
-		_, report, err := f.s.loadEnv(t.Context(), &job{issue: 7}, work, true)
+		_, report, err := f.s.attempts.LoadEnv(t.Context(), &attempt.Job{Issue: 7}, work, true)
 		if err != nil || !strings.Contains(report, "needs a regular flake.lock") {
 			t.Errorf("loading a tree with no lock: report %q, error %v", report, err)
 		}
@@ -360,7 +362,7 @@ func (f *environmentFixture) checkout() string {
 
 func (f *environmentFixture) load(work string, prospective bool) sandbox.Env {
 	f.t.Helper()
-	env, report, err := f.s.loadEnv(f.t.Context(), &job{issue: 7}, work, prospective)
+	env, report, err := f.s.attempts.LoadEnv(f.t.Context(), &attempt.Job{Issue: 7}, work, prospective)
 	if err != nil || report != "" {
 		f.t.Fatalf("load shell (prospective=%v): %s %v", prospective, report, err)
 	}
@@ -369,7 +371,7 @@ func (f *environmentFixture) load(work string, prospective bool) sandbox.Env {
 
 func (f *environmentFixture) check(name string, env sandbox.Env, work string) {
 	f.t.Helper()
-	ok, report, err := f.s.runCommand(f.t.Context(), &job{issue: 7}, name, f.s.config().Commands.Check, env, work, false)
+	ok, report, err := f.s.attempts.RunCommand(f.t.Context(), &attempt.Job{Issue: 7}, name, f.s.config().Commands.Check, env, work, false)
 	if !ok || err != nil {
 		f.t.Fatalf("run %s: %s %v", name, report, err)
 	}
@@ -378,9 +380,9 @@ func (f *environmentFixture) check(name string, env sandbox.Env, work string) {
 func (f *environmentFixture) turn(env sandbox.Env, work string) {
 	f.t.Helper()
 	rec := new(attemptRow(config.RoleImplementer, withProfile("two/c/low")))
-	run, err := f.s.runAgentTurn(f.t.Context(), &job{issue: 7}, rec, env, work, agentTurn{}, nil, nil)
-	if err != nil || run.outcome != "" || len(run.result) == 0 {
-		f.t.Fatalf("run agent: outcome %q, detail %q, error %v", run.outcome, run.detail, err)
+	run, err := f.s.attempts.RunAgent(f.t.Context(), &attempt.Job{Issue: 7}, rec, env, work, jobs.Turn{})
+	if err != nil || run.Outcome != "" || len(run.Result) == 0 {
+		f.t.Fatalf("run agent: outcome %q, detail %q, error %v", run.Outcome, run.Detail, err)
 	}
 }
 

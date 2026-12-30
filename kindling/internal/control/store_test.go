@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -133,7 +134,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		requireNext(t, f, actAskMerge)
 		f.must()
 		rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, head, withStarted(time.Now()))
-		if err := f.s.storeUpdate(ctx, &job{issue: 7}, recordedReview{pr: 70, review: issue.Review{Head: head, Verdict: issue.OutcomeApprove}, rec: rec}); err != nil {
+		if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, recordedReview{pr: 70, review: issue.Review{Head: head, Verdict: issue.OutcomeApprove}, rec: rec}); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actWait)
@@ -292,7 +293,7 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	if err := (issueLaunches{store: s, n: 7}).save(attemptRow(config.RoleImplementer, withStarted(start), withCost(3)), nil); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).Save(attemptRow(config.RoleImplementer, withStarted(start), withCost(3)), nil); err != nil {
 		t.Fatal(err)
 	}
 	runs := map[time.Time]*issue.StoredRun{start: {Result: json.RawMessage(replanDelivery)}}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -374,7 +375,7 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 	}
 
 	f.s.mu.Lock()
-	f.s.window = &job{Kind: "window-review", Started: time.Now()}
+	f.s.window = &attempt.Job{Kind: "window-review", Started: time.Now()}
 	f.s.mu.Unlock()
 	withReview := f.s.snapshot()
 	if !withReview.Stalled {
@@ -676,7 +677,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	allowFailure := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(allowFailure) })
 	t.Cleanup(finish)
-	if err := f.s.startFree(ctx, observed{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}, action{kind: actRebase}, "rebase", func(context.Context, *job) error {
+	if err := f.s.startFree(ctx, observed{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}, action{kind: actRebase}, "rebase", func(context.Context, *attempt.Job) error {
 		<-allowFailure
 		return errors.New("rebase failed")
 	}); err != nil {

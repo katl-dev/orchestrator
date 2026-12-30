@@ -143,12 +143,6 @@ func attemptAllowance(l issue.Ledger, role string, base int, openBlockers []int)
 	return base
 }
 
-// readsReferences reports which roles are instructed to read another repository.
-// Judging roles read the repository under review and their brief.
-func readsReferences(role string) bool {
-	return config.Declared(role).ReadsReferences
-}
-
 // refusedDecision records a decision that kindling could not carry out.
 func refusedDecision(problem string) issue.Attempt {
 	return issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeRefused, Detail: problem, Started: time.Now()}

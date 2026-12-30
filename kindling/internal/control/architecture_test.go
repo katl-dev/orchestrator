@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -1240,7 +1241,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			prior := reviewRow(config.RoleArchitecture, issue.OutcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("Search for display name resolvers."))
 			f.record(initial, prior)
 			ctx := context.Background()
-			if err := f.s.storeUpdate(ctx, &job{issue: 7}, scouted{pr: 70, report: issue.ScoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []issue.Candidate{first}}, rec: initial}); err != nil {
+			if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, scouted{pr: 70, report: issue.ScoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []issue.Candidate{first}}, rec: initial}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1382,7 +1383,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			f.record(prior, scout)
 			ctx := context.Background()
 			report := issue.ScoutReport{Head: head, Started: scout.Started, Searched: []string{"repo name"}, Candidates: []issue.Candidate{duplicateCandidate()}}
-			if err := f.s.storeUpdate(ctx, &job{issue: 7}, scouted{pr: 70, report: report, rec: scout}); err != nil {
+			if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, scouted{pr: 70, report: report, rec: scout}); err != nil {
 				t.Fatal(err)
 			}
 			o, err := f.s.observe(ctx, 7)

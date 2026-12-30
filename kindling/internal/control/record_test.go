@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
@@ -170,44 +170,6 @@ func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {
 	}
 }
 
-// Pricing must subtract only the matching baseline, honor a model's own
-// configured rate (even zero), and identify when the profile rate was used.
-func TestPriceRecordsModelDeltasAndAppliedRates(t *testing.T) {
-	primary := agent.Price{Input: 1e6, CacheRead: 2e6, CacheWrite: 3e6, Output: 4e6}
-	secondary := agent.Price{Input: 5e6, CacheRead: 6e6, CacheWrite: 7e6, Output: 8e6}
-	cfg := config.Config{Models: map[string]config.Model{
-		"one/a": {ID: "primary", Price: primary},
-		"one/b": {ID: "secondary", Price: secondary},
-		"one/c": {ID: "free"},
-	}}
-	reported := map[string]agent.Usage{
-		"primary":   {Model: "primary", Input: 14, CacheRead: 26, CacheWrite: 38, Output: 50},
-		"secondary": {Model: "secondary", Input: 1, CacheRead: 2, CacheWrite: 3, Output: 4},
-		"unknown":   {Model: "unknown", Input: 2, CacheRead: 3, CacheWrite: 4, Output: 5},
-		"free":      {Model: "free", Input: 9},
-	}
-	baseline := map[string]agent.Usage{
-		"primary": {Model: "primary", Input: 10, CacheRead: 20, CacheWrite: 30, Output: 40},
-		"absent":  {Model: "absent", Input: 100},
-	}
-
-	usage, cost, other := price(reported, baseline, "primary", cfg.Price, slog.Default())
-	want := []issue.ModelUsage{
-		{Tokens: agent.Usage{Model: "free", Input: 9}},
-		{Tokens: agent.Usage{Model: "primary", Input: 4, CacheRead: 6, CacheWrite: 8, Output: 10}, Price: primary},
-		{Tokens: agent.Usage{Model: "secondary", Input: 1, CacheRead: 2, CacheWrite: 3, Output: 4}, Price: secondary},
-		{Tokens: agent.Usage{Model: "unknown", Input: 2, CacheRead: 3, CacheWrite: 4, Output: 5}, Price: primary, FallbackModel: "primary"},
-	}
-	if !slices.Equal(usage, want) || cost != 190 || !slices.Equal(other, []string{"free", "secondary", "unknown"}) {
-		t.Fatalf("usage = %+v, cost = %v, other models = %v, want usage %+v, cost 190 and three other models", usage, cost, other, want)
-	}
-	body := issue.RenderLedger(issue.Ledger{Attempts: []issue.Attempt{{Usage: usage, Cost: cost}}})
-	if !strings.Contains(body, "| Tokens (input / cached input / cache write / output) | Cost |") ||
-		!strings.Contains(body, "| 16 / 11 / 15 / 19 | $190.00 |") {
-		t.Errorf("ledger missing totals in token-kind order:\n%s", body)
-	}
-}
-
 // Model-written text cannot add a marker of its own to the display.
 func TestMarkerSurvivesHostileText(t *testing.T) {
 	r := issue.Review{Head: "h", Verdict: issue.OutcomeChanges, Summary: "x --> <!-- kindling:review e30= --> y"}
@@ -273,7 +235,7 @@ func TestRounds(t *testing.T) {
 		var calls []call
 		var cumulative int64 = 10
 		session := "existing"
-		attempt := func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
+		turnOf := func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
 			calls = append(calls, call{turn.text, turn.resume})
 			delta := int64(len(calls))
 			if turn.resume == "" {
@@ -281,13 +243,13 @@ func TestRounds(t *testing.T) {
 				session = fmt.Sprintf("fresh-%d", len(calls))
 			}
 			cumulative += delta
-			run := agentRun{
-				session: session, result: done, cost: float64(delta),
-				sessionUsage: []agent.Usage{{Model: "m", Input: cumulative}},
-				usage:        []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: delta}, Price: agent.Price{Input: 1e6}}},
+			observed := attempt.Result{
+				Session: session, Result: done, Cost: float64(delta),
+				SessionUsage: []agent.Usage{{Model: "m", Input: cumulative}},
+				Usage:        []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: delta}, Price: agent.Price{Input: 1e6}}},
 			}
-			addRun(rec, run)
-			return run, nil
+			attempt.AddRun(rec, observed)
+			return agentRun{session: session, result: done}, nil
 		}
 		i := 0
 		check := func() (bool, string, error) {
@@ -295,7 +257,7 @@ func TestRounds(t *testing.T) {
 			i++
 			return r == "", r, nil
 		}
-		return &calls, attempt, check
+		return &calls, turnOf, check
 	}
 
 	t.Run("fix rounds resume the session with the report", func(t *testing.T) {

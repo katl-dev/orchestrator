@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -174,7 +175,7 @@ func TestBranchIssue(t *testing.T) {
 
 func TestLogsOnlyChanges(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*attempt.Job{}}
 	ci := action{kind: actWait, reason: "CI running on abc"}
 	o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
 
@@ -196,7 +197,7 @@ func TestLogsOnlyChanges(t *testing.T) {
 	}
 
 	// Work in between means the next idle state is news, even if it matches.
-	s.running[7] = &job{}
+	s.running[7] = &attempt.Job{}
 	s.logIfIdle()
 	delete(s.running, 7)
 	s.logIfIdle()
@@ -209,12 +210,12 @@ func TestLogsOnlyChanges(t *testing.T) {
 // reconciled again, so the idle log must not keep reporting its last step.
 func TestFinishesUnselectedIssues(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*attempt.Job{}}
 	merge := action{kind: actMerge, reason: "approved, green and up to date"}
 	for _, n := range []int{7, 8, 9} {
 		s.setStatus(observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n, State: "open"}}}, merge)
 	}
-	s.running[8] = &job{}
+	s.running[8] = &attempt.Job{}
 
 	s.finishUnselected(map[int]bool{9: true})
 	delete(s.running, 8)
@@ -235,7 +236,7 @@ func TestFinishesUnselectedIssues(t *testing.T) {
 // like any other idle state.
 func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*attempt.Job{}}
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "no open issue is selected") {
 		t.Errorf("with no issues:\n%s", &out)
@@ -289,7 +290,7 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 // Started work stays visible between jobs: a pull request or a recorded attempt
 // marks it, an untouched issue is not, and finishing an issue clears the mark.
 func TestStatusMarksStartedWork(t *testing.T) {
-	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}, running: map[int]*attempt.Job{}}
 	wait := action{kind: actWait, reason: "CI running on abc"}
 	fresh := openIssue()
 	withPR := github.Issue{Number: 8, State: "open"}
@@ -354,7 +355,7 @@ func TestStatusReportsCurrentBlockers(t *testing.T) {
 // issue that resync queued has been reconciled; a status read before then must
 // not pass for the whole picture.
 func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
-	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*attempt.Job{}}
 	one, two := github.Issue{Number: 1}, github.Issue{Number: 2}
 
 	s.reconciled(1)
@@ -374,7 +375,7 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 		t.Fatal("not synced with every queued issue reconciled")
 	}
 
-	s = &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
+	s = &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*attempt.Job{}}
 	s.mu.Lock()
 	s.awaitFirstSyncLocked(nil)
 	s.mu.Unlock()

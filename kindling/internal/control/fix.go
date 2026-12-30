@@ -53,12 +53,12 @@ func (j fixWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	// A base move can hide the jobs that prompted the fix. Use their original
 	// brief when the suspended job left one, including for a fresh session.
 	var brief string
-	if !c.Resume(briefState, &brief) || brief == "" {
+	if !c.Resume(issue.BriefState, &brief) || brief == "" {
 		if brief, err = j.brief(ctx, o, unloadable); err != nil {
 			return nil, err
 		}
 	}
-	c.Save(briefState, brief)
+	c.Save(issue.BriefState, brief)
 
 	var rec issue.Attempt
 	var drafts []issue.Draft

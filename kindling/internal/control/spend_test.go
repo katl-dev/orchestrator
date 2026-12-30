@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -33,7 +34,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	limits := spendLimits()
 	start := time.Now()
 	a := issue.Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
-	if err := (issueLaunches{store: s, n: 7}).grant(a, limits, false); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).Grant(a, limits, false); err != nil {
 		t.Fatal(err)
 	}
 	check := func(total, ceiling float64, risky bool) {
@@ -58,7 +59,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	check(3, 5, false)
 	a.Cost = 7
 	limits.RescopeAt.Ordinary = 100
-	if err := (issueLaunches{store: s, n: 7}).grant(a, limits, true); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).Grant(a, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	check(7, 10, true)
@@ -70,7 +71,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	}
 	check(7, 10, true)
 	b := issue.Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
-	if err := (issueLaunches{store: s, n: 7}).grant(b, limits, true); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).Grant(b, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	check(9, 10, true)
@@ -109,10 +110,10 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	if err != nil || o.Spend.Outcome != issues.BelowLimits || o.Spend.Cap != 40 || o.Spend.Ceiling != 200 || o.Spend.Total != 21 {
 		t.Fatalf("changed risk spend = %+v, %v", o.Spend, err)
 	}
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(issue.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, jobs.ErrSpendCap) {
+	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(issue.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, jobs.ErrSpendCap) {
 		t.Fatalf("grant above ordinary cap = %v", err)
 	}
 }
@@ -170,7 +171,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	cfg.Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
 
 	a := issue.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary", Cost: 7}
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, cfg.Limits, false); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, cfg.Limits, false); err != nil {
 		t.Fatal(err)
 	}
 	a.Outcome = issue.OutcomeAbandoned
@@ -220,11 +221,11 @@ func TestIssueSpendRiskMarkCannotLowerCeiling(t *testing.T) {
 	f := newFixture(t)
 	limits := spendLimits()
 	a := issue.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary"}
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, limits, false); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, limits, false); err != nil {
 		t.Fatal(err)
 	}
 	limits.RescopeAt.Risky = 4
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, limits, true); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 5 {
@@ -372,7 +373,7 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
-	startSlotless(t, ctx, s, 8, func(ctx context.Context, j *job) error {
+	startSlotless(t, ctx, s, 8, func(ctx context.Context, j *attempt.Job) error {
 		return s.sched.WithSlot(ctx, 8, func() error {
 			close(held)
 			<-release
@@ -430,7 +431,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 		t.Fatalf("green design action before the spend gate = %+v, want review", act)
 	}
 	// Exercise the review job directly to inspect its spend class at admission.
-	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
+	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 		return runReviewJob(f.s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
@@ -490,7 +491,7 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
+	if err := f.s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 		return runReviewJob(f.s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
@@ -514,7 +515,7 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	started := time.Now()
 	a := issue.Attempt{Started: started, Role: config.RolePlanner, Purpose: "ordinary", Cost: 21}
-	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, f.s.config().Limits, false); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, f.s.config().Limits, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := suspendAttempts(f.s.store, 7, []time.Time{started}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {

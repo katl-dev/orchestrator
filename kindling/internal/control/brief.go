@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -457,7 +458,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 
 	b.WriteString("\n## Sandbox\n\n")
 	p, _ := s.config().Profile(profile)
-	access, err := s.investigatorAccess(p.Harness)
+	access, err := s.attempts.InvestigatorAccess(p.Harness)
 	if err != nil {
 		return "", nil, err
 	}
@@ -466,10 +467,10 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 	} else {
 		b.WriteString("No scratch repository is set up.\n")
 	}
-	for _, name := range slices.Sorted(maps.Keys(access.executables)) {
-		fmt.Fprintf(&b, "- Headless executable for %s: `%s`\n", name, access.executables[name])
+	for _, name := range slices.Sorted(maps.Keys(access.Executables)) {
+		fmt.Fprintf(&b, "- Headless executable for %s: `%s`\n", name, access.Executables[name])
 	}
-	for _, mount := range access.mounts {
+	for _, mount := range access.Mounts {
 		fmt.Fprintf(&b, "- Read-only: `%s`\n", mount.Sandbox)
 	}
 	writeHandovers(&b, o.Ledger, o.AuthorRole())
@@ -574,7 +575,7 @@ func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
 		s.log.Warn("read job log", "job", id, "err", err)
 		return "(the job's log could not be read)"
 	}
-	return "```\n" + lastLines(log, 60) + "\n```"
+	return "```\n" + proc.LastLines(log, 60) + "\n```"
 }
 
 // reviewBrief briefs a review of the PR head. A later round carries the

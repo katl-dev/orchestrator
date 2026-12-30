@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -355,7 +356,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
+	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 		return runReviewJob(s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
@@ -366,7 +367,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	})
 	urgent := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}
 	releaseP0 := make(chan struct{})
-	runP0 := func(ctx context.Context, _ *job) error {
+	runP0 := func(ctx context.Context, _ *attempt.Job) error {
 		select {
 		case <-releaseP0:
 			return nil
@@ -1020,7 +1021,7 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 	for crash := range 2 {
 		started := time.Now()
 		for i, role := range []string{config.RoleReviewer, config.RoleChecker} {
-			if err := (issueLaunches{store: f.s.store, n: 7}).save(attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second))), nil); err != nil {
+			if err := (issueLaunches{store: f.s.store, n: 7}).Save(attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second))), nil); err != nil {
 				t.Fatal(err)
 			}
 		}

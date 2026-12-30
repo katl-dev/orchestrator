@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -48,11 +49,11 @@ func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"kind":"fix","work":"w","head":"h","brief":"original","attempts":[]}`), &old); err != nil {
 		t.Fatal(err)
 	}
-	j := &job{issue: 7}
-	j.adopt(&old)
+	j := &attempt.Job{Issue: 7}
+	j.Adopt(&old)
 
 	var brief string
-	if !(jobRun{j: j}).Resume(briefState, &brief) || brief != "original" {
+	if !(&attempt.Runner{}).Context(j).Resume(issue.BriefState, &brief) || brief != "original" {
 		t.Fatalf("resumed brief = %q, want the suspended record's", brief)
 	}
 }
@@ -63,7 +64,7 @@ func TestRestoreNitsWithoutItsReviewStagesNothing(t *testing.T) {
 	f := newFixture(t)
 	update := &restoredNits{pr: 70, rec: issue.Attempt{Role: issue.RoleKindling, From: "edited", Head: "approved", Started: time.Now()}}
 
-	err := f.s.storeUpdate(t.Context(), &job{issue: 7}, update)
+	err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, update)
 
 	if err == nil || !strings.Contains(err.Error(), "no carried nit review") {
 		t.Fatalf("error = %v, want the missing review", err)
@@ -182,8 +183,8 @@ func TestReplyKeepsTheResumedSession(t *testing.T) {
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c"}}
 	f.fakeDelivery(sessionlessHarness{&scriptedReviewer{results: []string{`{"status":"done"}`}}})
 	f.initStore()
-	j := &job{issue: 7, slotted: true}
-	run := jobRun{f.s, j}
+	j := &attempt.Job{Issue: 7, Slotted: true}
+	run := f.s.attempts.Context(j)
 	ctx := t.Context()
 	work, err := run.Open(ctx, "origin/main")
 	if err != nil {
@@ -208,11 +209,11 @@ func TestBrokenReloadKeepsTheShell(t *testing.T) {
 	f := newFixture(t)
 	f.fakeDelivery(deliveryHarness{})
 	ctx := t.Context()
-	work, err := jobRun{f.s, &job{issue: 7}}.Open(ctx, "origin/main")
+	work, err := f.s.attempts.Context(&attempt.Job{Issue: 7}).Open(ctx, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	setting := func() string { return work.(*issueTree).env.Vars["SHELL_SETTING"] }
+	setting := func() string { return work.(*attempt.Tree).Env().Vars["SHELL_SETTING"] }
 	write(t, "updated-shell")(work.Dir())
 	if report, err := work.Shell(ctx, true); report != "" || err != nil || setting() != "new" {
 		t.Fatalf("load the updated shell: %q %s %v", setting(), report, err)

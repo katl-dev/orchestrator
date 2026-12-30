@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
@@ -24,18 +25,20 @@ func TestDeliveryCheckReportsAndRestoresActivity(t *testing.T) {
 	s.config().Commands.Check = []string{"bash", "-ec", holdChild}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	work, err := s.jobCheckout(ctx, &job{issue: n}, s.defaultRef())
+	checkout, err := s.attempts.Context(&attempt.Job{Issue: n}).Checkout(ctx, s.defaultRef(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := s.loadEnv(ctx, &job{issue: n}, work, false)
-	if report != "" || err != nil {
-		t.Fatalf("load test shell: %s, %v", report, err)
-	}
+	work := checkout.Dir()
 	checked := make(chan error, 1)
-	startJob(t, s, ctx, n, func(ctx context.Context, j *job) error {
-		j.noteAttempt(nil)
-		ok, report, err := s.checkWork(ctx, j, &env, work, nil)
+	startJob(t, s, ctx, n, func(ctx context.Context, j *attempt.Job) error {
+		j.NoteAttempt(nil)
+		tree := s.attempts.Tree(j, work)
+		if report, err := tree.Shell(ctx, false); report != "" || err != nil {
+			checked <- fmt.Errorf("load test shell: %s (%v)", report, err)
+			return nil
+		}
+		ok, report, err := tree.Check(ctx, nil, false)
 		if !ok || err != nil {
 			checked <- fmt.Errorf("check failed: %s (%v)", report, err)
 		} else {
@@ -87,7 +90,7 @@ func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // the write, only on create, or without restoring the previous activity.
 func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 	const reviewPost = "POST /repos/o/r/issues/70/comments"
-	ensurePR := func(ctx context.Context, s *Kindling, j *job, o observed) error {
+	ensurePR := func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 		return s.ensurePR(ctx, j, o.Issue.Number, "Deliver change", "Delivery summary", issue.KeptPR{})
 	}
 	for _, tc := range []struct {
@@ -95,7 +98,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		request    string
 		createPR   bool
 		seedReview bool
-		publish    func(context.Context, *Kindling, *job, observed) error
+		publish    func(context.Context, *Kindling, *attempt.Job, observed) error
 	}{
 		{
 			name: "create PR", request: "POST /repos/o/r/pulls", createPR: true,
@@ -107,34 +110,34 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		},
 		{
 			name: "record review", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
 				return s.storeUpdate(ctx, j, recordedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
 				return s.storeUpdate(ctx, j, recordedCarry{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{
 			name: "record scout", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				rec := doneRow(config.RoleScout, withHead(o.PR.Head.SHA), withStarted(time.Now()))
 				return s.storeUpdate(ctx, j, scouted{pr: o.PR.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
 		{
 			name: "record architecture", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.PR.Number, rec: issue.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
 			},
 		},
 		{
 			name: "drop nits", seedReview: true,
-			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				return s.storeUpdate(ctx, j, droppedNits{pr: o.PR.Number, source: *o.Review, reason: "The edit did not pass checks."})
 			},
 		},
@@ -155,7 +158,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			if tc.seedReview {
 				o.Review.Nits.Status = issue.NitPending
 				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
-				if err := s.storeUpdate(ctx, &job{issue: n}, recordedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
+				if err := s.storeUpdate(ctx, &attempt.Job{Issue: n}, recordedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
 				review := f.document().PullRequests[o.PR.Number].Reviews[0]
@@ -165,7 +168,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			activity := func() string {
 				s.mu.Lock()
 				defer s.mu.Unlock()
-				return describeActivity(s.statusJobLocked(n).activity(), s.sched.Snapshot().Slots[n])
+				return describeActivity(s.statusJobLocked(n).Activity(), s.sched.Snapshot().Slots[n])
 			}
 			writes := make(map[string]string)
 			transport := publicationGitHub{
@@ -179,8 +182,8 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 
 			var publishErr error
 			var after string
-			startJob(t, s, ctx, n, func(ctx context.Context, j *job) error {
-				j.noteAttempt(nil)
+			startJob(t, s, ctx, n, func(ctx context.Context, j *attempt.Job) error {
+				j.NoteAttempt(nil)
 				publishErr = tc.publish(ctx, s, j, o)
 				after = activity()
 				return publishErr
@@ -243,7 +246,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, work, delivery{profile: "two/c/low"}); err != nil {
+				if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, work, delivery{profile: "two/c/low"}); err != nil {
 					t.Fatal(err)
 				}
 				if len(h.specs) != i+1 {

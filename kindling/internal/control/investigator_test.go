@@ -8,7 +8,9 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -91,7 +93,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}},
+			if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}},
 				work, delivery{profile: "two/c/low", dependants: []int{10}}); err != nil {
 				t.Fatal(err)
 			}
@@ -242,17 +244,17 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	}
 	if err := f.s.sched.WithSlot(ctx, 7, func() error {
 		for _, role := range []string{config.RoleInvestigator, config.RoleImplementer} {
-			env, _, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
+			env, _, err := f.s.attempts.LoadEnv(ctx, &attempt.Job{Issue: 7}, work, false)
 			if err != nil {
 				return err
 			}
 			rec := attemptRow(role, withProfile("two/c/low"))
-			run, err := f.s.runAgent(ctx, &job{issue: 7}, &rec, env, work, agentTurn{}, nil, nil)
+			run, err := f.s.attempts.RunAgent(ctx, &attempt.Job{Issue: 7}, &rec, env, work, jobs.Turn{})
 			if err != nil {
 				return err
 			}
-			if run.outcome != "" {
-				t.Errorf("%s launch failed: %s", role, run.detail)
+			if run.Outcome != "" {
+				t.Errorf("%s launch failed: %s", role, run.Detail)
 			}
 		}
 		return nil

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -94,15 +95,15 @@ func TestJobAsksOnlyWithASlot(t *testing.T) {
 
 	var kept jobs.Slot
 	ran := false
-	if err := (jobRun{s, &job{issue: 8}}).WithSlot(brief, func(jobs.Slot) error { ran = true; return nil }); err == nil || ran {
+	if err := s.attempts.Context(&attempt.Job{Issue: 8}).WithSlot(brief, func(jobs.Slot) error { ran = true; return nil }); err == nil || ran {
 		t.Errorf("a job without a slot ran while the only slot was held: err %v, ran %t", err, ran)
 	}
-	if err := (jobRun{s, &job{issue: 7, slotted: true}}).WithSlot(ctx, func(slot jobs.Slot) error { kept = slot; return nil }); err != nil {
+	if err := s.attempts.Context(&attempt.Job{Issue: 7, Slotted: true}).WithSlot(ctx, func(slot jobs.Slot) error { kept = slot; return nil }); err != nil {
 		t.Fatalf("a job that holds the only slot could not use it: %v", err)
 	}
 
-	if _, err := kept.Ask(t.Context(), &issueTree{}, &issue.Attempt{Role: config.RoleScout}, jobs.Turn{}); !errors.Is(err, errSlotReleased) {
-		t.Errorf("asking with a slot kept after its call = %v, want %v", err, errSlotReleased)
+	if _, err := kept.Ask(t.Context(), &attempt.Tree{}, &issue.Attempt{Role: config.RoleScout}, jobs.Turn{}); !errors.Is(err, attempt.ErrSlotReleased) {
+		t.Errorf("asking with a slot kept after its call = %v, want %v", err, attempt.ErrSlotReleased)
 	}
 }
 

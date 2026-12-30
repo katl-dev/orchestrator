@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
@@ -447,7 +448,7 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
 	})
 	rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, "unrecorded", withStarted(time.Now()))
-	if err := f.s.storeUpdate(t.Context(), &job{issue: 7}, recordedReview{pr: 71, rec: rec, review: issue.Review{
+	if err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, recordedReview{pr: 71, rec: rec, review: issue.Review{
 		Head: "unrecorded", Verdict: issue.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, tableDraft())},
 	}}); err != nil {
 		t.Fatal(err)

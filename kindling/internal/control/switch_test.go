@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -210,7 +211,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 			t.Fatal(err)
 		}
 		act := implementing(&fixInput{head: head, review: &review})
-		if err := s.start(ctx, o, act, "implement", func(ctx context.Context, j *job) error {
+		if err := s.start(ctx, o, act, "implement", func(ctx context.Context, j *attempt.Job) error {
 			return runImplement(s, ctx, j, o, act)
 		}); err != nil {
 			t.Fatal(err)
@@ -341,21 +342,21 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := s.loadEnv(ctx, &job{issue: 7}, work, false)
+	env, report, err := s.attempts.LoadEnv(ctx, &attempt.Job{Issue: 7}, work, false)
 	if err != nil || report != "" {
 		t.Fatalf("load test shell: %s, %v", report, err)
 	}
 
 	next := make(chan struct{})
 	result := make(chan error, 1)
-	startJob(t, s, ctx, 7, func(ctx context.Context, j *job) error {
+	startJob(t, s, ctx, 7, func(ctx context.Context, j *attempt.Job) error {
 		select {
 		case <-next:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 		a := attemptRow(config.RoleImplementer, withProfile(interruptedProfile), withStarted(time.Now()))
-		_, err := s.runAgent(ctx, j, &a, env, work, agentTurn{text: "brief"}, nil, nil)
+		_, err := s.attempts.RunAgent(ctx, j, &a, env, work, jobs.Turn{Text: "brief"})
 		result <- err
 		return err
 	})
@@ -398,14 +399,14 @@ func TestTurnAskedOnceIsNotRelaunched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := s.loadEnv(ctx, &job{issue: 7}, work, false)
+	env, report, err := s.attempts.LoadEnv(ctx, &attempt.Job{Issue: 7}, work, false)
 	if err != nil || report != "" {
 		t.Fatalf("load test shell: %s, %v", report, err)
 	}
 	result := make(chan error, 1)
-	startJob(t, s, ctx, 7, func(ctx context.Context, j *job) error {
+	startJob(t, s, ctx, 7, func(ctx context.Context, j *attempt.Job) error {
 		a := attemptRow(config.RoleImplementer, withProfile(interruptedProfile), withStarted(time.Now()))
-		_, err := s.runAgent(ctx, j, &a, env, work, agentTurn{text: "brief", once: true}, nil, nil)
+		_, err := s.attempts.RunAgent(ctx, j, &a, env, work, jobs.Turn{Text: "brief", Once: true})
 		result <- err
 		return err
 	})
@@ -514,7 +515,7 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *job) error {
+		if err := s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 			return runReviewJob(s, ctx, j, o, profile, profile)
 		}); err != nil {
 			t.Fatal(err)
@@ -599,7 +600,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 					fix = &fixInput{head: o.PR.Head.SHA}
 				}
 				act := implementing(fix)
-				if err := s.start(t.Context(), o, act, "implement", func(ctx context.Context, j *job) error {
+				if err := s.start(t.Context(), o, act, "implement", func(ctx context.Context, j *attempt.Job) error {
 					return runImplement(s, ctx, j, o, act)
 				}); err != nil {
 					t.Fatal(err)
@@ -713,7 +714,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 					t.Fatal(err)
 				}
 				act := action{kind: actRebase}
-				if err := s.startFree(t.Context(), o, act, "rebase", func(ctx context.Context, j *job) error {
+				if err := s.startFree(t.Context(), o, act, "rebase", func(ctx context.Context, j *attempt.Job) error {
 					return runRebase(s, ctx, j, o, act)
 				}); err != nil {
 					t.Fatal(err)
@@ -1016,7 +1017,7 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 			held, release := make(chan struct{}), make(chan struct{})
 			finish := sync.OnceFunc(func() { close(release) })
 			defer finish()
-			startSlotless(t, ctx, s, 8, func(ctx context.Context, j *job) error {
+			startSlotless(t, ctx, s, 8, func(ctx context.Context, j *attempt.Job) error {
 				return s.sched.WithSlot(ctx, 8, func() error {
 					close(held)
 					<-release

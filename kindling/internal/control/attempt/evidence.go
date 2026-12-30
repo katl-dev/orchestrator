@@ -1,4 +1,4 @@
-package control
+package attempt
 
 import (
 	"context"
@@ -27,13 +27,13 @@ type machineRecord struct {
 	CacheFilesystem string `json:"cache_filesystem"`
 }
 
-func (s *Kindling) recordExecution(ctx context.Context, env sandbox.Env, work, cache, path, harness, version string) (issue.ExecutionEvidence, error) {
-	head, err := s.ws.Head(ctx, work)
+func (s *Runner) recordExecution(ctx context.Context, env sandbox.Env, work, cache, path, harness, version string) (issue.ExecutionEvidence, error) {
+	head, err := s.Workspace.Head(ctx, work)
 	if err != nil {
 		return issue.ExecutionEvidence{}, err
 	}
 	// Persist the machine first so a launch record always resolves its digest.
-	machine, err := s.store.RecordMachine(observeMachine(ctx, cache))
+	machine, err := s.Machines.RecordMachine(observeMachine(ctx, cache))
 	if err != nil {
 		return issue.ExecutionEvidence{}, err
 	}

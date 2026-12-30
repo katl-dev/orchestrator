@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/field"
@@ -199,11 +200,11 @@ func (s *Kindling) windowController() *windowController {
 }
 
 func (s *Kindling) lendWindow() (jobs.Context, func(string) func(), func()) {
-	j := &job{issue: windowJob, Kind: "window-review", Started: time.Now(), record: windowLaunches{s.spreadRow()}}
+	j := &attempt.Job{Issue: windowJob, Kind: "window-review", Started: time.Now(), Record: windowLaunches{s.spreadRow()}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.window = j
-	return jobRun{s: s, j: j}, j.showStep, func() {
+	return s.attempts.Context(j), j.ShowStep, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.window = nil
@@ -216,15 +217,15 @@ type windowLaunches struct {
 	store store.SpreadRow[spreadDocument]
 }
 
-func (windowLaunches) admit(time.Time, config.Limits, bool) error { return nil }
+func (windowLaunches) Admit(time.Time, config.Limits, bool) error { return nil }
 
-func (w windowLaunches) grant(a issue.Attempt, _ config.Limits, _ bool) error { return w.save(a, nil) }
+func (w windowLaunches) Grant(a issue.Attempt, _ config.Limits, _ bool) error { return w.Save(a, nil) }
 
-func (windowLaunches) holds(time.Time) bool { return false }
+func (windowLaunches) Holds(time.Time) bool { return false }
 
-// save commits a completed result together with its usage, so that a restart
+// Save commits a completed result together with its usage, so that a restart
 // can validate it against the reserved evidence IDs without relaunching.
-func (w windowLaunches) save(a issue.Attempt, result json.RawMessage) error {
+func (w windowLaunches) Save(a issue.Attempt, result json.RawMessage) error {
 	if result == nil {
 		a.Outcome, a.Detail = "", ""
 	}

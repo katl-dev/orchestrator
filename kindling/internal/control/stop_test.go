@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -129,11 +130,11 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 func TestCancelledCommandHasNoReport(t *testing.T) {
 	f, _ := replanFixture(t, nil)
 	s, ctx := f.s, t.Context()
-	tree, err := jobRun{s, &job{issue: 7}}.Open(ctx, s.defaultRef())
+	tree, err := s.attempts.Context(&attempt.Job{Issue: 7}).Open(ctx, s.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, env := tree.Dir(), tree.(*issueTree).env
+	work, env := tree.Dir(), tree.(*attempt.Tree).Env()
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var ok bool
@@ -141,7 +142,7 @@ func TestCancelledCommandHasNoReport(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ok, report, err = s.runCommand(child, &job{issue: 7}, "check", []string{"bash", "-ec", holdChild}, env, work, false)
+		ok, report, err = s.attempts.RunCommand(child, &attempt.Job{Issue: 7}, "check", []string{"bash", "-ec", holdChild}, env, work, false)
 	}()
 	waitSwitchMarker(t, work, "ready")
 	cancel()
@@ -181,20 +182,20 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 func TestCommandTimeoutKeepsFailedReport(t *testing.T) {
 	f, _ := replanFixture(t, nil)
 	s, ctx := f.s, t.Context()
-	tree, err := jobRun{s, &job{issue: 7}}.Open(ctx, s.defaultRef())
+	tree, err := s.attempts.Context(&attempt.Job{Issue: 7}).Open(ctx, s.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, env := tree.Dir(), tree.(*issueTree).env
+	work, env := tree.Dir(), tree.(*attempt.Tree).Env()
 	s.config().Limits.AttemptTimeout.Duration = 2 * time.Second
 	const output = "command-timeout-output"
 	argv := []string{"bash", "-ec", "echo " + output + "; exec sleep 30"}
-	ok, report, err := s.runCommand(ctx, &job{issue: 7}, "check", argv, env, work, false)
+	ok, report, err := s.attempts.RunCommand(ctx, &attempt.Job{Issue: 7}, "check", argv, env, work, false)
 	if ok || err != nil || !strings.Contains(report, "\n"+output+"\n") {
 		t.Fatalf("timed out check = %v, %q, %v", ok, report, err)
 	}
 	s.config().Commands.Refresh = argv
-	report, err = s.refresh(ctx, &job{issue: 7}, &env, work, true)
+	report, err = tree.Refresh(ctx)
 	if err != nil || !strings.Contains(report, "\n"+output+"\n") {
 		t.Fatalf("timed out refresh = %q, %v", report, err)
 	}

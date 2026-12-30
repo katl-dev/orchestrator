@@ -83,18 +83,3 @@ func spendHold(sp issue.Spend) action {
 	reason := fmt.Sprintf("recorded issue spend $%.2f has reached the $%.2f cap (fixed ceiling $%.2f)", sp.Total, sp.Cap, sp.Ceiling)
 	return escalation(issue.CauseSpend, reason, reason)
 }
-
-func attemptPurpose(a issue.Attempt) string {
-	switch {
-	case a.Role == config.RoleRequirementJudge:
-		return config.RoleRequirementJudge
-	case a.Role == config.RoleDiagnoser:
-		return "diagnosis"
-	case !a.ClosureFor.IsZero():
-		return "closure-assessment"
-	case a.Final && a.Role == config.RoleTriager:
-		return "final-triage"
-	default:
-		return "ordinary"
-	}
-}
