@@ -31,15 +31,6 @@ func (f *fixture) keepEpics(withPR map[int]bool) {
 	}
 }
 
-func (f *fixture) issue(n int) github.Issue {
-	f.t.Helper()
-	i, ok := f.state().Find(n)
-	if !ok {
-		f.t.Fatalf("no issue #%d", n)
-	}
-	return i
-}
-
 // An epic is never worked, with or without sub-issues and whatever it carries.
 // An implementation that recognises an epic only by its sub-issues, or by the
 // label, or that reads no type from GraphQL, starts an attempt on it.

@@ -619,25 +619,3 @@ func TestMergedDependencyRefusalSettles(t *testing.T) {
 		})
 	}
 }
-
-func newMergedReviewFiling(t *testing.T, r issue.Review) *fixture {
-	t.Helper()
-	f := newFiling(t)
-	f.edit(func(st *githubtest.State) {
-		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), r.Head
-		st.PR = pr
-	})
-	f.record(decidetest.Implemented(r.Head, 1))
-	f.seedReview(r)
-	return f
-}
-
-func (f *fixture) filedReviewFollowUp(number int) issue.FiledReviewFollowUp {
-	f.t.Helper()
-	doc, err := f.s.store.Load(number)
-	if err != nil || len(doc.FiledReviewFollowUps) != 1 {
-		f.t.Fatalf("issue %d has review follow-ups %+v, want exactly one: %v", number, doc.FiledReviewFollowUps, err)
-	}
-	return doc.FiledReviewFollowUps[0]
-}

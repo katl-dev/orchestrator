@@ -12,13 +12,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
-func movedHandIssue(n int) github.Issue {
-	return github.Issue{
-		Number: n, State: "open", User: github.User{Login: "a"},
-		Title: "Parse the lease file", Body: "Read leases from disk and reject malformed entries.\n\n## Done when\n\nThe lease parser rejects a truncated entry.",
-	}
-}
-
 // admitted reports whether open issue n has been given the task kind.
 func (f *fixture) admitted(n int) bool {
 	i := f.issue(n)
@@ -42,14 +35,14 @@ func TestIngestDuplicate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.publishing()
-			first := movedHandIssue(20)
+			first := handIssue(20)
 			first.Body = "Intro\n\n## Done when\n\n- x"
 			first.UpdatedAt = time.Now().Add(-60 * 24 * time.Hour)
 			if prelabelled {
 				first.Labels = []github.Label{{Name: issue.LabelTask}, {Name: "kindling"}}
 			}
 			f.add(first)
-			second := movedHandIssue(21)
+			second := handIssue(21)
 			second.Body = first.Body
 			f.add(second)
 			f.ingest()
@@ -85,10 +78,10 @@ func TestIngestRecoversDuplicateClose(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.publishing()
-			first := movedHandIssue(20)
+			first := handIssue(20)
 			first.Labels = []github.Label{{Name: issue.LabelTask}, {Name: "kindling"}}
 			f.add(first)
-			f.add(movedHandIssue(21))
+			f.add(handIssue(21))
 			f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "close issues/21", lost })
 			f.ingest()
 			if !f.state().View(21).HasLabel(issue.LabelDuplicate) || f.writes("PATCH issues/21") != 1 {
@@ -121,7 +114,7 @@ func TestIngestRecoversDuplicateClose(t *testing.T) {
 func TestIngestWaitsForDoneWhen(t *testing.T) {
 	f := newFixture(t)
 	f.publishing()
-	i := movedHandIssue(20)
+	i := handIssue(20)
 	i.Body = "Read leases from disk."
 	f.add(i)
 	f.ingest()

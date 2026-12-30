@@ -447,20 +447,3 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		t.Errorf("fixer %+v; want done in 2 rounds with its fix pushed", fixer)
 	}
 }
-
-// mergedWithAuthorFollowUp makes issue 7 a task under epic 40 whose pull request
-// merged at head h1 after an implementer attempt with one follow-up.
-func mergedWithAuthorFollowUp(t *testing.T) *fixture {
-	t.Helper()
-	f := newFiling(t)
-	f.addEpic(40)
-	f.edit(func(st *githubtest.State) {
-		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
-		st.PR, st.Parent = pr, 40
-	})
-	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
-	f.postDrafts(started, filingtest.LeaseDraft())
-	return f
-}

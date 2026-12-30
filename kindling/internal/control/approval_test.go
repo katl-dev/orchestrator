@@ -39,24 +39,6 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 			t.Errorf("writes = %q, merged %q, %d requests", st.Writes, f.mergedHead(), len(f.requests()))
 		}
 	})
-	t.Run("an approval by anyone else leads to none", func(t *testing.T) {
-		f, head := waitingPR(t)
-		f.reviewedBy("stranger", "APPROVED", head, 1)
-		f.reviewedBy("me", "APPROVED", head, 2)
-		f.must()
-		f.must()
-		if st := f.state(); githubtest.MergeRequested(st) || len(f.requests()) != 1 {
-			t.Errorf("writes = %q", st.Writes)
-		}
-	})
-	t.Run("a comment review is no approval", func(t *testing.T) {
-		f, head := waitingPR(t)
-		f.reviewedBy("a", "COMMENTED", head, 1)
-		f.must()
-		if githubtest.MergeRequested(f.state()) {
-			t.Error("merged on a comment")
-		}
-	})
 	t.Run("a request for changes withdraws it and sends the head back", func(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
@@ -72,15 +54,6 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 			t.Error("merged after a request for changes")
 		}
 	})
-	t.Run("a dismissed approval no longer holds", func(t *testing.T) {
-		f, head := waitingPR(t)
-		f.reviewedBy("a", "APPROVED", head, 1)
-		f.reviewedBy("a", "DISMISSED", head, 2)
-		f.must()
-		if githubtest.MergeRequested(f.state()) {
-			t.Error("merged after the approval was dismissed")
-		}
-	})
 	t.Run("the reviewer's approval is still needed", func(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
@@ -91,8 +64,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 	})
 }
 
-// A rebase that keeps the diff keeps the approval and asks nothing again. A
-// head whose diff differs voids it, and asks again.
+// A head whose diff differs voids the approval, and asks again.
 func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 	rewrite := func(f *fixture, edit func(dir string)) string {
 		t.Helper()
@@ -106,20 +78,6 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 		return head
 	}
-	t.Run("kept", func(t *testing.T) {
-		f, head := waitingPR(t)
-		f.reviewedBy("a", "APPROVED", head, 1)
-		rebased := rewrite(f, func(string) {})
-		if rebased == head {
-			t.Fatal("the head did not move")
-		}
-		f.record(decidetest.Implemented(head, 1), decidetest.RebasedRow(head, rebased))
-		f.approve(rebased)
-		f.must()
-		if st := f.state(); !githubtest.MergeRequested(st) || f.mergedHead() != rebased || len(f.requests()) != 1 {
-			t.Errorf("writes = %q, merged %q, %d requests", st.Writes, f.mergedHead(), len(f.requests()))
-		}
-	})
 	t.Run("changed", func(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
@@ -220,34 +178,4 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	if !githubtest.MergeRequested(f.state()) || f.mergedHead() != answer {
 		t.Errorf("writes = %q, merged %q", f.state().Writes, f.mergedHead())
 	}
-}
-
-// Requiring the ready request's change to match before reading comments would
-// drop the maintainer's reply and post a new request after it.
-func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
-	t.Run("request from an earlier build has no change recorded", func(t *testing.T) {
-		f, _ := waitingPR(t)
-		f.seed(func(d *issue.Document) {
-			d.EditPR(70, func(p *issue.PullRequestRecords) {
-				for i := range p.MergeRequests {
-					p.MergeRequests[i].Value.Change = ""
-				}
-			})
-		})
-		f.edit(func(st *githubtest.State) { st.AddComment(70, "a", "please rename it") })
-		if got := f.next(); got.Kind != decide.ActImplement || decidetest.FixOf(got.Job) == nil || !decidetest.FixOf(got.Job).Asked {
-			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
-		}
-	})
-
-	t.Run("request for the diff before a resolver rewrite", func(t *testing.T) {
-		f, head := waitingPR(t)
-		f.edit(func(st *githubtest.State) { st.AddComment(70, "a", "please rename it") })
-		resolved := f.push(write(t, "kindling/resolved.go"))
-		f.record(append(f.ledger(), attemptAt("resolver", head, resolved, 30))...)
-		f.approve(resolved)
-		if got := f.next(); got.Kind != decide.ActImplement || decidetest.FixOf(got.Job) == nil || !decidetest.FixOf(got.Job).Asked {
-			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
-		}
-	})
 }

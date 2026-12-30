@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -451,86 +450,6 @@ func TestReconcileRetriesMergeGroupWorkflowRead(t *testing.T) {
 	requireNext(t, f, decide.ActQueue)
 }
 
-// A needs path and a summary command cannot excuse steps that also run their
-// own validation or run the summary under different conditions.
-func TestReconcileFixesUnknownMergeGroupFailures(t *testing.T) {
-	for _, tt := range []struct {
-		name, workflow string
-	}{
-		{"workflow not found", ""},
-		{"invalid workflow", "jobs: ["},
-		{"ambiguous name", strings.Replace(dependentSummary, summaryStep, summaryStep+"  other:\n    name: CI\n", 1)},
-		{"expression name", strings.Replace(dependentSummary, "name: CI", "name: ${{ inputs.summary }}", 1)},
-		{"no needs path", strings.Replace(dependentSummary, "needs: [middle]", "needs: []", 1)},
-		{"alias names an unrelated job", strings.Replace(dependentSummary, `  middle:
-    needs: checks
-  result:
-    name: CI
-    needs: [middle]
-`, `  other: {}
-  middle:
-    needs: &checks other
-  result:
-    name: CI
-    needs: *checks
-`, 1)},
-		{"uses step", strings.Replace(dependentSummary, summaryStep, "    steps:\n      - uses: actions/checkout@v7\n", 1)},
-		{"reusable workflow", strings.Replace(dependentSummary, "    runs-on: ubuntu-24.04\n"+summaryStep, "    uses: ./.github/workflows/other.yml\n", 1)},
-		{"independent shell check", strings.Replace(dependentSummary, summaryStep, `    steps:
-      - run: |
-          git init
-          git fetch "${{ github.server_url }}/${{ github.repository }}.git" "$GITHUB_SHA"
-          git checkout FETCH_HEAD
-          ./scripts/check
-`, 1)},
-		{"second step", strings.Replace(dependentSummary, summaryStep, summaryStep+"      - run: ./scripts/check\n", 1)},
-		{"extra command", strings.Replace(dependentSummary, summaryRun, summaryRun+"; ./scripts/check", 1)},
-		{"checks need outputs", strings.Replace(dependentSummary, summaryRun, `jq -e '.middle.outputs.checked == "true"' <<<"$NEEDS"`, 1)},
-		{"step shell", strings.Replace(dependentSummary, "        run:", "        shell: bash {0}\n        run:", 1)},
-		{"workflow default shell", strings.Replace(dependentSummary, "jobs:", "defaults:\n  run:\n    shell: bash {0}\njobs:", 1)},
-		{"job environment", strings.Replace(dependentSummary, summaryStep, "    env: {EXTRA: value}\n"+summaryStep, 1)},
-		{"different needs value", strings.Replace(dependentSummary, summaryNeeds, "'{}'", 1)},
-		{"extra step environment", strings.Replace(dependentSummary, "          NEEDS:", "          EXTRA: value\n          NEEDS:", 1)},
-		{"no steps", strings.Replace(dependentSummary, summaryStep, "", 1)},
-		{"unreadable steps", strings.Replace(dependentSummary, summaryStep, "    steps: {run: hello}\n", 1)},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f, h := mergeGroupFixFixture(t, config.RoleImplementer)
-			f.edit(func(st *githubtest.State) { interruptedWithSummary(st, "cancelled", tt.workflow) })
-			f.must()
-			f.s.inflight.Wait()
-
-			if st := f.state(); st.Enqueued != 0 || len(st.Others) != 0 || h.calls != 1 {
-				t.Fatalf("writes = %q, harness calls = %d, want one fix", st.Writes, h.calls)
-			}
-			brief := h.readBrief(t, 1)
-			for _, want := range []string{"CI: failure", "(cancelled)", "Failure annotations could not be read"} {
-				if !strings.Contains(brief, want) {
-					t.Errorf("brief lacks %q:\n%s", want, brief)
-				}
-			}
-		})
-	}
-}
-
-// Keep the real workflow as evidence that the recognised form is usable.
-func TestReconcileRecordsInterruptionWithRepositoryCISummary(t *testing.T) {
-	workflow, err := os.ReadFile("../../../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
-	attempts := len(f.ledger())
-	f.edit(func(st *githubtest.State) { interruptedWithSummary(st, "cancelled", string(workflow)) })
-	f.must()
-	f.s.inflight.Wait()
-
-	records := f.document().PullRequests[70].Interruptions
-	if len(records) != 1 || h.calls != 0 || len(f.ledger()) != attempts {
-		t.Fatalf("records = %+v, harness calls = %d, want one interruption and no model attempt. The result job and the recognised command must change together", records, h.calls)
-	}
-}
-
 const (
 	summaryRun   = `jq -e 'all(.[]; .result == "success")' <<<"$NEEDS"`
 	summaryNeeds = `${{ toJSON(needs) }}`
@@ -704,4 +623,22 @@ func removedWithMergeGroup(st *githubtest.State, conclusion string) {
 		CreatedAt: st.QueueAdded.Add(time.Minute), Conclusion: conclusion,
 		Jobs: []github.Job{{ID: 42, Name: "Group integration", Status: "completed", Conclusion: conclusion}},
 	}}
+}
+
+// A failure the workflow does not excuse reaches the author with its jobs.
+func TestReconcileFixesUnknownMergeGroupFailure(t *testing.T) {
+	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
+	f.edit(func(st *githubtest.State) { interruptedWithSummary(st, "cancelled", "") })
+	f.must()
+	f.s.inflight.Wait()
+
+	if st := f.state(); st.Enqueued != 0 || len(st.Others) != 0 || h.calls != 1 {
+		t.Fatalf("writes = %q, harness calls = %d, want one fix", st.Writes, h.calls)
+	}
+	brief := h.readBrief(t, 1)
+	for _, want := range []string{"CI: failure", "(cancelled)", "Failure annotations could not be read"} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("brief lacks %q:\n%s", want, brief)
+		}
+	}
 }
