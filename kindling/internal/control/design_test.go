@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 func designed(outcome, head string) issue.Attempt {

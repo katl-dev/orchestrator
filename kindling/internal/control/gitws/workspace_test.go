@@ -14,8 +14,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 

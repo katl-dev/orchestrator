@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 )
 
 func TestMain(m *testing.M) {

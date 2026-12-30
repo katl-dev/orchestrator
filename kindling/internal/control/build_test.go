@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 )
 
 // Reject a hash of the raw source directory, a tree in the wrong object

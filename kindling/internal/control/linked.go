@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
 func (s *Kindling) writeLinkedWork(ctx context.Context, b *strings.Builder, n int) error {

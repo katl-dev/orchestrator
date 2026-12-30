@@ -22,7 +22,7 @@ const (
 	trackerWait  = 30 * time.Second
 )
 
-// Deliberate duplication: kindling/internal/tracker/tracker.go declares the
+// Deliberate duplication: kindling/internal/control/tracker/tracker.go declares the
 // same tools and schemas. Share these declarations when Kindling launches
 // attempts through this client.
 type SearchArgs struct {

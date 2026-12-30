@@ -12,8 +12,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
 // adapter stands in for a running harness that Reload only looks up.

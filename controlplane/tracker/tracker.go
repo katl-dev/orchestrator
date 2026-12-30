@@ -74,7 +74,7 @@ type DiffRequest struct {
 // the caller. The caller's deadline bounds the GitHub reads.
 //
 // Deliberate duplication: search, read, readDiff, formatDiff and readFiles in
-// kindling/internal/tracker/tracker.go also rank tracker items and bound item and diff reads.
+// kindling/internal/control/tracker/tracker.go also rank tracker items and bound item and diff reads.
 // Share them when Kindling can use this reader and its admission and comparison API.
 func (r *Reader) ReadDiff(ctx context.Context, attempt controlplane.AttemptRecord, req DiffRequest) (string, error) {
 	if err := validate(req); err != nil {
