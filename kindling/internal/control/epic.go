@@ -36,8 +36,8 @@ type EpicState struct {
 
 // keepEpics makes the type of each open issue kindling admits decide its epic
 // labels, and works out what to report about epics. An issue of type Epic gets
-// labelEpic and loses every other kind/ label. An untyped issue labelled
-// labelEpic gets the type. labelEpic on an issue of another type is removed.
+// issue.LabelEpic and loses every other kind/ label. An untyped issue labelled
+// issue.LabelEpic gets the type. issue.LabelEpic on an issue of another type is removed.
 // Nothing else is written.
 //
 // A repeat is detected by reading the listing first: each write is decided
@@ -69,7 +69,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 		i := open[n]
 		p := s.gh.ParentOf(i)
 		switch {
-		case isEpic(i):
+		case issue.IsEpic(i):
 			epics = append(epics, EpicState{
 				Number: n, Title: i.Title, Empty: i.SubIssues.Total == 0,
 				Parent: p, Children: i.SubIssues.Total,
@@ -77,7 +77,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 			if withPR[n] {
 				report(n, problemEpicPR)
 			}
-			if !hasDoneWhen(i.Body) {
+			if !issue.HasDoneWhen(i.Body) {
 				report(n, problemNoDoneWhen)
 			}
 		}
@@ -93,7 +93,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 			}
 			closedParents[p] = parent
 		}
-		if parent.State == "closed" && isEpic(parent) && s.Selects(parent) {
+		if parent.State == "closed" && issue.IsEpic(parent) && s.Selects(parent) {
 			report(p, problemClosedEpic)
 		}
 	}
@@ -120,38 +120,38 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 // returns i with the type it has afterwards.
 func (s *Kindling) alignEpic(ctx context.Context, i github.Issue) github.Issue {
 	switch {
-	case i.Type == nil && i.HasLabel(labelEpic):
-		set, err := s.gh.SetIssueType(ctx, i.Number, typeEpic)
+	case i.Type == nil && i.HasLabel(issue.LabelEpic):
+		set, err := s.gh.SetIssueType(ctx, i.Number, issue.TypeEpic)
 		if err != nil {
 			s.log.Error("set issue type", "issue", i.Number, "err", err)
 			return i
 		}
-		if !isEpic(set) {
-			s.log.Error(fmt.Sprintf("issue type %s was not set on #%d; kindling's GitHub sign-in needs push access to set an issue's type", typeEpic, i.Number))
+		if !issue.IsEpic(set) {
+			s.log.Error(fmt.Sprintf("issue type %s was not set on #%d; kindling's GitHub sign-in needs push access to set an issue's type", issue.TypeEpic, i.Number))
 			return i
 		}
 		i.Type = set.Type
 		s.alignEpicLabels(ctx, i)
-	case isEpic(i):
+	case issue.IsEpic(i):
 		s.alignEpicLabels(ctx, i)
-	case i.HasLabel(labelEpic):
-		if err := s.gh.RemoveLabel(ctx, i.Number, labelEpic); err != nil {
-			s.log.Error("remove label", "issue", i.Number, "label", labelEpic, "err", err)
+	case i.HasLabel(issue.LabelEpic):
+		if err := s.gh.RemoveLabel(ctx, i.Number, issue.LabelEpic); err != nil {
+			s.log.Error("remove label", "issue", i.Number, "label", issue.LabelEpic, "err", err)
 		}
 	}
 	return i
 }
 
-// alignEpicLabels gives epic i labelEpic and takes its other kind/ labels off.
+// alignEpicLabels gives epic i issue.LabelEpic and takes its other kind/ labels off.
 func (s *Kindling) alignEpicLabels(ctx context.Context, i github.Issue) {
-	if !i.HasLabel(labelEpic) {
-		if err := s.gh.AddLabel(ctx, i.Number, labelEpic); err != nil {
-			s.log.Error("add label", "issue", i.Number, "label", labelEpic, "err", err)
+	if !i.HasLabel(issue.LabelEpic) {
+		if err := s.gh.AddLabel(ctx, i.Number, issue.LabelEpic); err != nil {
+			s.log.Error("add label", "issue", i.Number, "label", issue.LabelEpic, "err", err)
 			return
 		}
 	}
 	for _, l := range slices.Clone(i.Labels) {
-		if l.Name == labelEpic || !strings.HasPrefix(l.Name, "kind/") {
+		if l.Name == issue.LabelEpic || !strings.HasPrefix(l.Name, "kind/") {
 			continue
 		}
 		if err := s.gh.RemoveLabel(ctx, i.Number, l.Name); err != nil {

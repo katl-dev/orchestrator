@@ -230,7 +230,7 @@ func TestLinkReleasedPrerequisite(t *testing.T) {
 			f, h := releasedFixture(t)
 			history := f.ledger()
 			f.record(history[:len(history)-1]...)
-			f.markOrigin(origin{For: 9, Key: "triage", Generation: tc.generation})
+			f.markOrigin(issue.Origin{For: 9, Key: "triage", Generation: tc.generation})
 			if tc.cycle {
 				f.edit(func(st *ghState) { st.Edges = map[int][]int{31: {7}} })
 			}

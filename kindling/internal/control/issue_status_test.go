@@ -290,7 +290,7 @@ func TestIssueStatusRunningReview(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	f.s.review = reviewjob.New(f.s.config, f.s.defaultRef, f.s.log, f.s.judges, f.s.ws,
-		blockedBrief{Kindling: f.s, started: started, release: release}, f.s)
+		blockedBrief{Kindling: f.s, started: started, release: release}, f.s, f.s.filer)
 	requireNext(t, f, actReview)
 	f.must()
 	select {

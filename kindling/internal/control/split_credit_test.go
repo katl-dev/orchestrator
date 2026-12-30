@@ -291,7 +291,7 @@ func TestLandedSplitObservation(t *testing.T) {
 			failedRead := fmt.Sprintf("GET issues/%d", first)
 			f.edit(func(st *ghState) { st.FailOn = failedRead })
 			if scenario == "generation bound" {
-				f.markOrigin(origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
 				expectSplitHold(f)
 				if f.state().FailOn != failedRead {
 					t.Fatal("read the earlier part at the generation bound")

@@ -303,7 +303,7 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 	o.Ledger = o.Ledger.WithoutSpentDiagnosis()
 	closure, assessment := o.PendingClosure()
 	switch {
-	case o.Issue.State != "open" && (isEpic(o.Issue) || !o.unfinishedFiling()):
+	case o.Issue.State != "open" && (issue.IsEpic(o.Issue) || !o.unfinishedFiling()):
 		return action{kind: actNone, reason: "issue closed"}
 	// While any hold label is set, kindling only completes the hold record.
 	case o.held() && (!o.Ledger.Escalated() || o.needsHoldPR()):
@@ -320,18 +320,18 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actAssessEpicSplit, reason: "group a full epic", job: c.jobs.grouping}
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	// An issue that is not an epic is worked whether or not it has sub-issues.
-	case isParent(o.Issue):
+	case issue.IsParent(o.Issue):
 		return parent(o)
-	case isEpic(o.Issue):
+	case issue.IsEpic(o.Issue):
 		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}
 	case o.unfinishedFiling():
-		return filing(o)
+		return fileStep(o)
 	case o.PR != nil && o.PR.Merged && (o.Ledger.CeilingTriage() != nil || o.Ledger.PendingCeilingSplit() != nil ||
 		closure != nil && (o.Spend.Outcome == issues.AtCeiling || assessment != nil && assessment.Purpose == ledger.PurposeCeilingClosure)):
 		if o.Spike() {
 			return grooming(o)
 		}
-		return filing(o)
+		return fileStep(o)
 	case o.Ledger.PendingCeilingSplit() != nil:
 		return action{kind: actUnblock, reason: "apply the recorded ceiling split"}
 	case o.Ledger.Diagnosed():
@@ -357,7 +357,7 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 		if o.Spike() {
 			return grooming(o)
 		}
-		return filing(o)
+		return fileStep(o)
 
 	}
 
@@ -445,10 +445,10 @@ func awaitBlockers(o observed) action {
 	return action{kind: actWait, waitOnBlockers: true, reason: "blocked by " + issueRefs(o.blockedBy)}
 }
 
-// filing decides an issue whose pull request merged: its drafts are filed and
+// fileStep decides an issue whose pull request merged: its drafts are filed and
 // the issue closed. A design whose draft record is missing is the
 // exception, because closing would drop the work silently.
-func filing(o observed) action {
+func fileStep(o observed) action {
 	if o.Design() && o.Drafts == nil {
 		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are missing from the store", o.PR.Number)
 		return escalation(ledger.CauseDrafts, reason, reason)

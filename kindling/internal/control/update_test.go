@@ -20,7 +20,7 @@ import (
 // report the commits asked for and run onBuild before returning the binary.
 func updateFixture(t *testing.T, onBuild func(context.Context, string) error) (*fixture, string, *[]string) {
 	t.Helper()
-	return setupUpdateFixture(priorityFixture(t, labelTask), onBuild)
+	return setupUpdateFixture(priorityFixture(t, issue.LabelTask), onBuild)
 }
 
 func setupUpdateFixture(f *fixture, onBuild func(context.Context, string) error) (*fixture, string, *[]string) {
@@ -481,7 +481,7 @@ func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
 // blocking lock acquisition.
 func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
 	// The process-wide stack must only contain this test's mirror refresh.
-	f := setupPriorityFixture(newSerialFixture(t, labelTask))
+	f := setupPriorityFixture(newSerialFixture(t, issue.LabelTask))
 	_, head, built := setupUpdateFixture(f, nil)
 	f.checkBuild()
 	f.s.jobs.Wait()

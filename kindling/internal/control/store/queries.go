@@ -10,8 +10,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	_ "modernc.org/sqlite"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // InterruptedIssues lists the issues with a suspended job or a pending

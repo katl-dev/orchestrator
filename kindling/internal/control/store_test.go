@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -578,7 +579,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	reviewOrigin := issue.ReviewFollowUpOrigin{
 		Head: "old", Round: 1, Finding: 1, At: ledger.Location{Path: "kindling/main.go", Line: 4}, Exclusion: "capped-blocker",
 	}
-	filedRevision := reviewIssueRevision(reviewDraft.Title, reviewDraft.Body)
+	filedRevision := filing.Revision(reviewDraft.Title, reviewDraft.Body)
 	quote := "\t// Check it."
 	pr := issue.PullRequestRecords{
 		Labels:                []string{"kind/task", "area/control-plane"},
@@ -633,7 +634,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		Snapshot: issues.SplitSnapshot{
 			EpicPath: []issues.IssueRef{epic}, Home: 7,
 			PendingChild:    issues.IssueRef{Repository: "o/r", Number: 41},
-			RequiredSection: doneWhenName, BatchCap: 20,
+			RequiredSection: issue.DoneWhenName, BatchCap: 20,
 			Members: []issues.SplitMember{
 				{Issue: first, Parent: epic, Closed: true, Movable: true},
 				{Issue: second, Parent: epic, Movable: true},
@@ -859,36 +860,6 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 		}
 		checkRefusal("failed its integrity check")
 	})
-}
-
-// A replay must preserve the first revision and exclusion for the same
-// source and key. A different source can match the same issue and key.
-func TestStoreKeepsOriginalFiledReviewFollowUp(t *testing.T) {
-	f := newFixture(t)
-	const number = 100
-	first := issue.FiledReviewFollowUp{
-		SourcePR: 70, Key: "review-finding-1",
-		Origin:   issue.ReviewFollowUpOrigin{Head: "merged-head", Round: 1, Finding: 1, At: ledger.Location{Path: "lease.go", Line: 7}},
-		Revision: reviewIssueRevision("Refresh the lease", "The runner polls again."),
-	}
-	if err := f.s.recordReviewFollowUp(number, first); err != nil {
-		t.Fatal(err)
-	}
-	f.reopenStore()
-	replay := first
-	replay.Exclusion, replay.Revision = "changed-revision", reviewIssueRevision("Edited", "Edited body.")
-	if err := f.s.recordReviewFollowUp(number, replay); err != nil {
-		t.Fatal(err)
-	}
-	match := replay
-	match.SourcePR, match.Exclusion = 71, "matched-issue"
-	if err := f.s.recordReviewFollowUp(number, match); err != nil {
-		t.Fatal(err)
-	}
-	doc, err := f.s.store.Load(number)
-	if err != nil || !reflect.DeepEqual(doc.FiledReviewFollowUps, []issue.FiledReviewFollowUp{first, match}) {
-		t.Fatalf("stored review follow-ups = %+v, %v", doc.FiledReviewFollowUps, err)
-	}
 }
 
 // Reject leaving reservations for a wholly retired filing, or keeping a

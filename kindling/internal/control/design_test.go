@@ -47,9 +47,9 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 	f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
 	f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
 	f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
-	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(typeEpic), Body: withDoneWhen})
-	f.add(github.Issue{Number: 21, Title: "Release controller", Type: typed(typeEpic), Body: withDoneWhen})
-	f.add(github.Issue{Number: 22, Title: "Runner", Type: typed(typeEpic), Body: withDoneWhen})
+	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(issue.TypeEpic), Body: withDoneWhen})
+	f.add(github.Issue{Number: 21, Title: "Release controller", Type: typed(issue.TypeEpic), Body: withDoneWhen})
+	f.add(github.Issue{Number: 22, Title: "Runner", Type: typed(issue.TypeEpic), Body: withDoneWhen})
 	f.edit(func(st *ghState) {
 		st.Edges = map[int][]int{7: {8}, 9: {7}}
 		st.Parents = map[int]int{7: 21, 21: 20, 10: 20}
@@ -126,7 +126,7 @@ func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
 // A failed first read must not look like a successful read of an empty list.
 func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	f := newFixture(t)
-	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(typeEpic), Body: withDoneWhen})
+	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(issue.TypeEpic), Body: withDoneWhen})
 	f.edit(func(st *ghState) { st.FailOn = "GET issues?state=open&per_page=100" })
 
 	ctx := context.Background()

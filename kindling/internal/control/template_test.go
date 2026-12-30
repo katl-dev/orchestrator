@@ -327,7 +327,7 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	filed := f.mustFile(drafts...)
 
 	epic, first, second, third := filed[0].Issue.Number, filed[1].Issue.Number, filed[2].Issue.Number, filed[3].Issue.Number
-	if view := f.state().view(epic); view.Type == nil || view.Type.Name != typeEpic {
+	if view := f.state().view(epic); view.Type == nil || view.Type.Name != issue.TypeEpic {
 		t.Errorf("the epic filed as %+v", view)
 	}
 	for _, n := range []int{first, second, third} {

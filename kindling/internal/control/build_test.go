@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // Reject a hash of the raw source directory, a tree in the wrong object
@@ -62,7 +63,7 @@ func TestPackagedSourceTree(t *testing.T) {
 // Reject a match from a merged side branch and a failed lookup cached across
 // syncs. Once the same tree reaches first-parent history, the warning clears.
 func TestResolveBuildRetriesOnDefaultBranch(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.s.config().Self.Sources = []string{"kindling/"}
 	f.s.setBuildCommit("")
 	const topic = "build-source"

@@ -617,11 +617,11 @@ func TestWindowIntakeMatchRecovery(t *testing.T) {
 	f.add(github.Issue{Number: 90, Title: d.Title, Body: d.Body})
 	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
 	ctx := context.Background()
-	if _, err := f.s.fileDrafts(ctx, 0, 0, note, []issue.Draft{d}); err == nil {
+	if _, err := f.s.filer.File(ctx, 0, 0, note, []issue.Draft{d}); err == nil {
 		t.Fatal("expected loss of duplicate comment response")
 	}
 	f.reopenStore()
-	stood, err := f.s.fileDrafts(ctx, 0, 0, note, []issue.Draft{d})
+	stood, err := f.s.filer.File(ctx, 0, 0, note, []issue.Draft{d})
 	if err != nil || len(stood) != 1 || stood[0].Issue.Number != 90 || len(f.created()) != 0 {
 		t.Fatalf("recovered intake match = %+v, error %v, created %d", stood, err, len(f.created()))
 	}

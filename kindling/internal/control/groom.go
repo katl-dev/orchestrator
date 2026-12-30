@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -60,8 +61,8 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(ledger.State
 	}
 	// Filing finds earlier issues by origin key, checks for existing links
 	// before writing and reads each link back before returning.
-	stood, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
-	var r refusal
+	stood, err := s.filer.File(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
+	var r filing.Refusal
 	if errors.As(err, &r) {
 		return hold(fixedStatement(ledger.CauseSpike, r.Error()))
 	}

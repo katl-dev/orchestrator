@@ -55,7 +55,7 @@ func labelNames(i github.Issue) []string {
 // label, or that reads no type from GraphQL, starts an attempt on it.
 func TestEpicIsNeverWorked(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	f.edit(func(st *ghState) { st.Issue.Type = typed(typeEpic) })
+	f.edit(func(st *ghState) { st.Issue.Type = typed(issue.TypeEpic) })
 
 	act := f.next()
 	f.must()
@@ -68,7 +68,7 @@ func TestEpicIsNeverWorked(t *testing.T) {
 	}
 
 	t.Run("a task labelled as an epic is worked", func(t *testing.T) {
-		f := newFixture(t, "kind/task", labelEpic)
+		f := newFixture(t, "kind/task", issue.LabelEpic)
 		f.edit(func(st *ghState) { st.Issue.Type = typed("Task") })
 
 		if act := f.next(); act.kind == actNone {
@@ -82,32 +82,32 @@ func TestEpicIsNeverWorked(t *testing.T) {
 // touches an outsider's issue fails here.
 func TestEpicLabelFollowsType(t *testing.T) {
 	f := newFixture(t)
-	f.add(github.Issue{Number: 20, Type: typed(typeEpic), Labels: labelsNamed("kind/task", "area/x")})
-	f.add(github.Issue{Number: 21, Labels: labelsNamed(labelEpic, "kind/task")})
-	f.add(github.Issue{Number: 22, Type: typed("Task"), Labels: labelsNamed(labelEpic)})
-	f.add(github.Issue{Number: 23, Type: typed(typeEpic), Labels: labelsNamed(labelEpic)})
-	f.add(github.Issue{Number: 24, Type: typed(typeEpic), User: github.User{Login: "other"}, Labels: labelsNamed("kind/task")})
+	f.add(github.Issue{Number: 20, Type: typed(issue.TypeEpic), Labels: labelsNamed("kind/task", "area/x")})
+	f.add(github.Issue{Number: 21, Labels: labelsNamed(issue.LabelEpic, "kind/task")})
+	f.add(github.Issue{Number: 22, Type: typed("Task"), Labels: labelsNamed(issue.LabelEpic)})
+	f.add(github.Issue{Number: 23, Type: typed(issue.TypeEpic), Labels: labelsNamed(issue.LabelEpic)})
+	f.add(github.Issue{Number: 24, Type: typed(issue.TypeEpic), User: github.User{Login: "other"}, Labels: labelsNamed("kind/task")})
 
 	f.keepEpics(nil)
 
 	for n, want := range map[int][]string{
-		20: {"area/x", labelEpic},
-		21: {labelEpic},
+		20: {"area/x", issue.LabelEpic},
+		21: {issue.LabelEpic},
 		22: nil,
-		23: {labelEpic},
+		23: {issue.LabelEpic},
 		24: {"kind/task"},
 	} {
 		if got := labelNames(f.issue(n)); !slices.Equal(got, want) {
 			t.Errorf("#%d labels = %v, want %v", n, got, want)
 		}
 	}
-	if got := f.issue(21).Type; got == nil || got.Name != typeEpic {
+	if got := f.issue(21).Type; got == nil || got.Name != issue.TypeEpic {
 		t.Errorf("#21 type = %v, want Epic", got)
 	}
 	if got := f.issue(22).Type; got == nil || got.Name != "Task" {
 		t.Errorf("#22 type = %v, want Task", got)
 	}
-	if got := f.issue(24); got.Type.Name != typeEpic || len(got.Labels) != 1 {
+	if got := f.issue(24); got.Type.Name != issue.TypeEpic || len(got.Labels) != 1 {
 		t.Errorf("#24 changed: %+v", got)
 	}
 
@@ -124,12 +124,12 @@ func TestEpicTypeNotSetIsAnError(t *testing.T) {
 	f := newFixture(t)
 	var logged bytes.Buffer
 	f.logs.capture(&logged, slog.LevelInfo)
-	f.add(github.Issue{Number: 21, Labels: labelsNamed(labelEpic, "kind/task")})
+	f.add(github.Issue{Number: 21, Labels: labelsNamed(issue.LabelEpic, "kind/task")})
 	f.edit(func(st *ghState) { st.DropType = true })
 
 	f.keepEpics(nil)
 
-	if got := labelNames(f.issue(21)); !slices.Equal(got, []string{labelEpic, "kind/task"}) {
+	if got := labelNames(f.issue(21)); !slices.Equal(got, []string{issue.LabelEpic, "kind/task"}) {
 		t.Errorf("#21 labels = %v, want unchanged", got)
 	}
 	for _, w := range f.state().Writes {
@@ -147,7 +147,7 @@ func TestEpicTypeNotSetIsAnError(t *testing.T) {
 func TestEpicReportsChangeNothing(t *testing.T) {
 	f := newFixture(t)
 	epic := func(n int, body string, subs ...github.Issue) {
-		f.add(github.Issue{Number: n, Title: fmt.Sprintf("epic %d", n), Body: body, Type: typed(typeEpic), Labels: labelsNamed(labelEpic), SubIssues: github.SubIssuesSummary{Total: len(subs)}})
+		f.add(github.Issue{Number: n, Title: fmt.Sprintf("epic %d", n), Body: body, Type: typed(issue.TypeEpic), Labels: labelsNamed(issue.LabelEpic), SubIssues: github.SubIssuesSummary{Total: len(subs)}})
 		f.edit(func(st *ghState) {
 			if st.SubIssues == nil {
 				st.SubIssues = map[int][]github.Issue{}
@@ -163,7 +163,7 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 	epic(34, "Group of work.")        // no Done-when
 	epic(35, withDoneWhen, child(36)) // healthy with an ordinary child
 	epic(37, withDoneWhen, child(38)) // healthy
-	f.add(github.Issue{Number: 31, Title: "closed", Body: withDoneWhen, State: "closed", Type: typed(typeEpic)})
+	f.add(github.Issue{Number: 31, Title: "closed", Body: withDoneWhen, State: "closed", Type: typed(issue.TypeEpic)})
 	f.other(github.Issue{Number: 32, State: "open", User: github.User{Login: "me"}}, 31)
 	f.add(github.Issue{Number: 33, Type: typed("Task"), SubIssues: github.SubIssuesSummary{Total: 1}}) // not an epic: no report
 	f.add(child(36))
@@ -191,13 +191,13 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 func TestStatusGroupsByEpic(t *testing.T) {
 	f := newFixture(t)
 	f.edit(func(st *ghState) { st.ListIssues = true })
-	f.add(github.Issue{Number: 50, Title: "epic", Body: withDoneWhen, Type: typed(typeEpic), Labels: labelsNamed(labelEpic), SubIssues: github.SubIssuesSummary{Total: 2}})
+	f.add(github.Issue{Number: 50, Title: "epic", Body: withDoneWhen, Type: typed(issue.TypeEpic), Labels: labelsNamed(issue.LabelEpic), SubIssues: github.SubIssuesSummary{Total: 2}})
 	f.other(github.Issue{Number: 55, State: "open", User: github.User{Login: "me"}, SubIssues: github.SubIssuesSummary{Total: 1}}, 50)
 	f.other(github.Issue{Number: 56, State: "open", User: github.User{Login: "me"}}, 55)
 	f.add(github.Issue{Number: 57})
 	f.other(github.Issue{Number: 58, State: "closed", User: github.User{Login: "me"}, SubIssues: github.SubIssuesSummary{Total: 1}}, 50)
 	f.other(github.Issue{Number: 59, State: "open", User: github.User{Login: "me"}}, 58)
-	f.add(github.Issue{Number: 60, Title: "empty", Body: withDoneWhen, Type: typed(typeEpic), Labels: labelsNamed(labelEpic)})
+	f.add(github.Issue{Number: 60, Title: "empty", Body: withDoneWhen, Type: typed(issue.TypeEpic), Labels: labelsNamed(issue.LabelEpic)})
 	f.s.status[56] = IssueState{Number: 56}
 	f.s.status[57] = IssueState{Number: 57}
 	f.s.status[59] = IssueState{Number: 59}

@@ -4,10 +4,9 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-const priorityField = "Priority"
 
 type priority int
 
@@ -19,12 +18,10 @@ const (
 	p0
 )
 
-const labelPriorityPrefix = "priority/"
-
-var priorityOptions = [...]string{p0: "p0", p1: "p1", p2: "p2", p3: "p3"}
+var priorityOptions = [...]string{p0: issue.PriorityP0, p1: issue.PriorityP1, p2: issue.PriorityP2, p3: issue.PriorityP3}
 
 func explicitPriority(i github.Issue) priority {
-	if n := slices.Index(priorityOptions[:], i.FieldOption(priorityField)); n > 0 {
+	if n := slices.Index(priorityOptions[:], i.FieldOption(issue.PriorityField)); n > 0 {
 		return priority(n)
 	}
 	return unprioritised

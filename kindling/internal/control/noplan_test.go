@@ -22,9 +22,9 @@ func TestNoPlanLabelDecidesPlanning(t *testing.T) {
 		want   actionKind
 	}{
 		{"unlabelled", nil, "risk", actPlan},
-		{"labelled", []string{labelNoPlan}, "risk", actImplement},
-		{"labelled and risky", []string{labelNoPlan, "risk"}, "risk", actPlan},
-		{"risk label unset matches nothing", []string{labelNoPlan, "area/queue"}, "", actImplement},
+		{"labelled", []string{issue.LabelNoPlan}, "risk", actImplement},
+		{"labelled and risky", []string{issue.LabelNoPlan, "risk"}, "risk", actPlan},
+		{"risk label unset matches nothing", []string{issue.LabelNoPlan, "area/queue"}, "", actImplement},
 		{"unrelated labels", []string{"area/queue"}, "risk", actPlan},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
 
 	labelled := map[string]bool{}
 	for _, i := range f.created() {
-		labelled[i.Title] = f.state().view(i.Number).HasLabel(labelNoPlan)
+		labelled[i.Title] = f.state().view(i.Number).HasLabel(issue.LabelNoPlan)
 	}
 	want := map[string]bool{"Render the table": true, "Decide the table": false, spike.Title: false}
 	if len(labelled) != len(want) {
@@ -73,7 +73,7 @@ func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
 			t.Errorf("%q labelled %v, want %v", title, labelled[title], no)
 		}
 	}
-	if f.state().view(50).HasLabel(labelNoPlan) {
+	if f.state().view(50).HasLabel(issue.LabelNoPlan) {
 		t.Error("an existing issue that stands for a draft was relabelled")
 	}
 }
@@ -84,16 +84,16 @@ func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
 	t.Run("follow-up of a merged task", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
 		f.must()
-		if len(f.created()) != 1 || f.state().view(f.created()[0].Number).HasLabel(labelNoPlan) {
-			t.Errorf("filed %+v, want one task without %s", f.created(), labelNoPlan)
+		if len(f.created()) != 1 || f.state().view(f.created()[0].Number).HasLabel(issue.LabelNoPlan) {
+			t.Errorf("filed %+v, want one task without %s", f.created(), issue.LabelNoPlan)
 		}
 	})
 	t.Run("task filed by triage", func(t *testing.T) {
 		f := newFiling(t)
 		f.record(f.triagedDefect(ledger.TriageTask, issue.DefectNone))
 		f.must()
-		if got := f.createdLabels(); slices.Contains(got, labelNoPlan) {
-			t.Errorf("labels %v include %s", got, labelNoPlan)
+		if got := f.createdLabels(); slices.Contains(got, issue.LabelNoPlan) {
+			t.Errorf("labels %v include %s", got, issue.LabelNoPlan)
 		}
 	})
 }
@@ -214,7 +214,7 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				}
 				f, h := replanFixture(t, []string{planResult(t), replanDelivery}, "", script)
 				// An issue with no pull request reaches the implementer unplanned only by its label.
-				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelNoPlan}) })
+				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan}) })
 				if stop.limits != nil {
 					stop.limits(&f.s.config().Limits)
 				}

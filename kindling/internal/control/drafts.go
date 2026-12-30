@@ -6,13 +6,28 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
+
+// mergedFilingRefusal uses the ordinary hold path once. After its release a
+// second refusal records the terminal outcome for this merged head, leaving
+// the source open for manual resolution.
+func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r filing.Refusal, hold func(ledger.Statement) error) error {
+	if o.Ledger.ReleasedFilingHold(o.PR.Head.SHA) {
+		return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
+			Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Head: o.PR.Head.SHA,
+			Started: time.Now(), Detail: r.Error(),
+		})
+	}
+	return hold(fixedStatement(ledger.CauseDrafts, r.Error()))
+}
 
 // CheckResultDrafts returns what an author must correct before its turn ends: a
 // report when the drafts are more than limit, cannot be filed, reuse the key of
@@ -33,8 +48,8 @@ func (s *Kindling) CheckResultDrafts(ctx context.Context, n int, role string, dr
 		}
 		return refused(fmt.Sprintf("%d drafts; the limit is %d", len(drafts), limit)), nil
 	}
-	if _, err := s.checkDrafts(ctx, n, drafts); err != nil {
-		var r refusal
+	if _, err := s.filer.CheckDrafts(ctx, n, drafts); err != nil {
+		var r filing.Refusal
 		if errors.As(err, &r) {
 			return refused(r.Error()), nil
 		}
@@ -55,7 +70,7 @@ func (s *Kindling) CheckResultDrafts(ctx context.Context, n int, role string, dr
 // also when there is nothing to file. A design's drafts come from the design
 // issue, which stays their source. On other issues, the author and review
 // follow-ups are filed as one batch from the pull request. Each step finds its
-// own earlier effect: fileDrafts finds the issues by key and the parents and
+// own earlier effect: filing finds the issues by key and the parents and
 // links by reading GitHub, the closing comment is found by its marker, and a
 // recorded completion ends filing for this merge.
 func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.Statement) error) error {
@@ -71,14 +86,14 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.
 			drafts[i].NoPlan = true
 		}
 	}
-	var hooks []filingHooks
+	var hooks []filing.Hooks
 	if slices.ContainsFunc(drafts, func(d issue.Draft) bool { return d.ReviewOrigin != nil }) {
-		hooks = append(hooks, filingHooks{verify: func(stood []standing) error {
-			return s.recordFiledReviewFollowUps(n, source, drafts, stood)
+		hooks = append(hooks, filing.Hooks{Verify: func(stood []filing.Standing) error {
+			return s.filer.RecordFollowUps(n, source, drafts, stood)
 		}})
 	}
-	stood, err := s.fileDrafts(ctx, source, n, note, drafts, hooks...)
-	var r refusal
+	stood, err := s.filer.File(ctx, source, n, note, drafts, hooks...)
+	var r filing.Refusal
 	if errors.As(err, &r) {
 		return s.mergedFilingRefusal(ctx, o, r, hold)
 	} else if err != nil {
@@ -250,66 +265,4 @@ func reviewFollowUpExclusion(r issue.Review, f issue.Finding) string {
 	default:
 		return f.DraftEvidence.Exclusion
 	}
-}
-
-// The filing verify hook runs while new issues are still reserved. Replaying
-// the same source and key leaves the original revision and exclusion in place.
-func (s *Kindling) recordFiledReviewFollowUps(home, source int, drafts []issue.Draft, stood []standing) error {
-	doc, err := s.store.Load(home)
-	if err != nil {
-		return err
-	}
-	for k, d := range drafts {
-		if d.ReviewOrigin == nil {
-			continue
-		}
-		st := stood[k]
-		revision := reviewIssueRevision(st.Issue.Title, st.Issue.Body)
-		r := issue.FiledReviewFollowUp{
-			SourcePR: source, Key: d.FilingKey(), Origin: *d.ReviewOrigin, Revision: revision,
-			Exclusion: d.ReviewOrigin.Exclusion,
-		}
-		filing := doc.ReviewFilings[source][r.Key]
-		mark, markErr := s.originOf(st.Issue)
-		switch {
-		case st.Matched:
-			r.Exclusion = "matched-issue"
-			if filing.Origin.Equal(r.Origin) && filing.Matched == st.Issue.Number {
-				r.Revision = filing.Revision
-			}
-		case markErr != nil || mark == nil || mark.For != source || mark.key() != r.Key || st.Issue.User.Login != s.self ||
-			!filing.Origin.Equal(r.Origin) || filing.Matched != 0 || filing.Revision.Body == "":
-			r.Exclusion = "unverified-creation"
-		case revision != filing.Revision:
-			r.Revision = filing.Revision
-			r.Exclusion = "changed-revision"
-		}
-		if err := s.recordReviewFollowUp(st.Issue.Number, r); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Kindling) recordReviewFollowUp(number int, record issue.FiledReviewFollowUp) error {
-	_, err := s.store.Update(number, func(d *issue.Document) bool {
-		for _, r := range d.FiledReviewFollowUps {
-			if r.SourcePR == record.SourcePR && r.Key == record.Key {
-				return false
-			}
-		}
-		d.FiledReviewFollowUps = append(d.FiledReviewFollowUps, record)
-		return true
-	})
-	return err
-}
-
-// CheckDraft returns why d can never be filed for the issue source, or "".
-func (s *Kindling) CheckDraft(ctx context.Context, source int, d issue.Draft) (string, error) {
-	_, err := s.checkDrafts(ctx, source, []issue.Draft{d})
-	var r refusal
-	if errors.As(err, &r) {
-		return r.Error(), nil
-	}
-	return "", err
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -15,15 +16,15 @@ import (
 
 func (s *Kindling) hasIngestKind(i github.Issue) bool {
 	cfg := s.config().Issues
-	labels := slices.Concat([]string{labelTask, labelEpic, cfg.DesignLabel, cfg.DesignKind, cfg.SpikeLabel}, cfg.Labels)
-	return isEpic(i) || slices.ContainsFunc(labels, i.HasLabel)
+	labels := slices.Concat([]string{issue.LabelTask, issue.LabelEpic, cfg.DesignLabel, cfg.DesignKind, cfg.SpikeLabel}, cfg.Labels)
+	return issue.IsEpic(i) || slices.ContainsFunc(labels, i.HasLabel)
 }
 
 func (s *Kindling) handOpened(i github.Issue) bool {
 	if i.User.Login == s.self {
 		return false
 	}
-	o, err := s.originOf(i)
+	o, err := issue.OriginOf(i, s.trusts)
 	return err == nil && o == nil
 }
 
@@ -31,7 +32,7 @@ func (s *Kindling) handOpened(i github.Issue) bool {
 func (s *Kindling) ingest(ctx context.Context) {
 	now := time.Now()
 	// Items' since filters by update time, which would omit older open issues.
-	// comparableTo restricts the closed part of this complete listing.
+	// filing.Comparable restricts the closed part of this complete listing.
 	all, err := s.gh.Items(ctx, time.Time{})
 	if err != nil {
 		s.log.Error("list issues for intake", "err", err)
@@ -49,7 +50,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 		if _, out := s.inadmissible(i); out || !s.handOpened(i) {
 			continue
 		}
-		if i.State != "open" && !i.HasLabel(labelDuplicate) {
+		if i.State != "open" && !i.HasLabel(issue.LabelDuplicate) {
 			continue
 		}
 		doc, err := s.store.Load(i.Number)
@@ -91,7 +92,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 			if _, pending := candidates[m]; pending && m > n {
 				continue
 			}
-			if s.comparableTo(other, issue.Draft{Kind: issue.DraftTask}, n, n, parent, now) {
+			if s.filer.Comparable(other, issue.Draft{Kind: issue.DraftTask}, n, n, parent, now) {
 				corpus[m] = other
 			}
 		}
@@ -110,7 +111,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue.Ingestion, corpus map[int]github.Issue, parent int) error {
 	n := i.Number
 	if state.Matched == -1 {
-		if !issues.HasSection(issue.StripMarkers(i.Body), doneWhenName) {
+		if !issues.HasSection(issue.StripMarkers(i.Body), issue.DoneWhenName) {
 			if state.Asked != nil {
 				return s.publishPending(ctx, n)
 			}
@@ -122,7 +123,7 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue
 				issue.SetDisplay(&doc.Ingest.Asked, n, issue.KeyMarker(issue.KindIngest, "done-when"), request)
 			})
 		}
-		matched, ok := duplicateIssue(issueText(i), corpus, func(m int) bool {
+		matched, ok := filing.Duplicate(filing.Text(i), corpus, func(m int) bool {
 			return parent != 0 && s.gh.ParentOf(corpus[m]) == parent
 		})
 		state.Matched = 0
@@ -135,12 +136,12 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue
 			return err
 		}
 	}
-	labels := slices.Concat([]string{labelTask}, s.config().Issues.Labels)
+	labels := slices.Concat([]string{issue.LabelTask}, s.config().Issues.Labels)
 	if state.Matched > 0 {
 		if err := s.ingestDuplicate(ctx, i, state.Matched); err != nil {
 			return err
 		}
-		labels = []string{labelDuplicate}
+		labels = []string{issue.LabelDuplicate}
 	}
 	// Membership detects a repeated label write, including one whose response
 	// was lost. A checkpointed decision resumes even after a kind was added.
@@ -169,7 +170,7 @@ func (s *Kindling) ingestDuplicate(ctx context.Context, i github.Issue, matched 
 	// The source number makes the display on the matched issue unique. The
 	// store and publisher detect repeats using destination and marker.
 	marker := issue.KeyMarker(issue.KindIngest, fmt.Sprintf("duplicate-%d", i.Number))
-	body := fmt.Sprintf("**#%d repeats this issue:** %s\n\n%s", i.Number, issue.Neutralise(ledger.OneLine(i.Title, 200)), issue.Neutralise(doneWhen(issue.StripMarkers(i.Body))))
+	body := fmt.Sprintf("**#%d repeats this issue:** %s\n\n%s", i.Number, issue.Neutralise(ledger.OneLine(i.Title, 200)), issue.Neutralise(issue.DoneWhen(issue.StripMarkers(i.Body))))
 	return s.recordDisplay(ctx, i.Number, func(doc *issue.Document) {
 		doc.SetDuplicateDisplay(matched, marker, body)
 		doc.SetDuplicateDisplay(i.Number, marker, fmt.Sprintf("Kindling found this issue repeats #%d.", matched))

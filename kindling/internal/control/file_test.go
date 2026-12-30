@@ -17,6 +17,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -66,15 +67,15 @@ func (f *fixture) add(i github.Issue) {
 }
 
 func (f *fixture) addEpic(n int) {
-	f.add(github.Issue{Number: n, Title: fmt.Sprintf("Epic %d about unrelated things", n), Body: "Group of work number " + strconv.Itoa(n), Type: &github.IssueType{Name: typeEpic}})
+	f.add(github.Issue{Number: n, Title: fmt.Sprintf("Epic %d about unrelated things", n), Body: "Group of work number " + strconv.Itoa(n), Type: &github.IssueType{Name: issue.TypeEpic}})
 }
 
 // fileDrafts files drafts from issue 7.
-func (f *fixture) fileDrafts(drafts ...issue.Draft) ([]standing, error) {
-	return f.s.fileDrafts(context.Background(), 7, 7, note, drafts)
+func (f *fixture) fileDrafts(drafts ...issue.Draft) ([]filing.Standing, error) {
+	return f.s.filer.File(context.Background(), 7, 7, note, drafts)
 }
 
-func (f *fixture) mustFile(drafts ...issue.Draft) []standing {
+func (f *fixture) mustFile(drafts ...issue.Draft) []filing.Standing {
 	f.t.Helper()
 	got, err := f.fileDrafts(drafts...)
 	if err != nil {
@@ -116,7 +117,7 @@ func (f *fixture) commentsOn(n int, text string) []string {
 }
 
 func isRefusal(err error) bool {
-	var r refusal
+	var r filing.Refusal
 	return errors.As(err, &r)
 }
 
@@ -164,7 +165,7 @@ func TestFiledUnderNamedParent(t *testing.T) {
 
 	e, a, b := got[0].Issue, got[1].Issue, got[2].Issue
 	st := f.state().view(e.Number)
-	if st.Type == nil || st.Type.Name != typeEpic || !st.HasLabel(labelEpic) {
+	if st.Type == nil || st.Type.Name != issue.TypeEpic || !st.HasLabel(issue.LabelEpic) {
 		t.Errorf("epic %+v", st)
 	}
 	if f.parentOf(e.Number) != 30 || f.parentOf(a.Number) != e.Number || f.parentOf(b.Number) != 20 {
@@ -262,8 +263,8 @@ func TestDraftLabels(t *testing.T) {
 func TestParentMustBeAnEpic(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 21, Title: "A task", Body: "Just a task"})
-	f.add(github.Issue{Number: 22, Title: "A closed epic", Body: "Done", State: "closed", Type: &github.IssueType{Name: typeEpic}})
-	f.add(github.Issue{Number: 23, Title: "A labelled epic", Body: "Done", Labels: []github.Label{{Name: labelEpic}}})
+	f.add(github.Issue{Number: 22, Title: "A closed epic", Body: "Done", State: "closed", Type: &github.IssueType{Name: issue.TypeEpic}})
+	f.add(github.Issue{Number: 23, Title: "A labelled epic", Body: "Done", Labels: []github.Label{{Name: issue.LabelEpic}}})
 	byDraft, byNumber, closed, labelled := tableDraft(), leaseDraft(), budgetDraft(), tableDraft()
 	byDraft.ParentDraft = 1
 	byNumber.Parent = 21
@@ -383,7 +384,7 @@ func TestFilingRefusesInvalidBlocker(t *testing.T) {
 // has already been accepted as a blocker in the same batch.
 func TestFilingRefusesCompletedDependantOrParent(t *testing.T) {
 	f := newFiling(t)
-	f.add(github.Issue{Number: 27, State: "closed", StateReason: "completed", Type: &github.IssueType{Name: typeEpic}})
+	f.add(github.Issue{Number: 27, State: "closed", StateReason: "completed", Type: &github.IssueType{Name: issue.TypeEpic}})
 	blocker, dependant, parent := leaseDraft(), tableDraft(), budgetDraft()
 	blocker.BlockedBy = []int{27}
 	dependant.Blocks = []int{27}
@@ -457,7 +458,7 @@ func TestFilingSurvivesARestart(t *testing.T) {
 				}
 				for k, area := range []string{"area/a", "area/b", "area/c"} {
 					i := st.view(got[k].Issue.Number)
-					if !i.HasLabel(area) || !i.HasLabel(labelTask) || f.parentOf(i.Number) != 30 {
+					if !i.HasLabel(area) || !i.HasLabel(issue.LabelTask) || f.parentOf(i.Number) != 30 {
 						t.Errorf("draft %d: labels %v, parent %d", k+1, i.Labels, f.parentOf(i.Number))
 					}
 				}
@@ -518,7 +519,7 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 				f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/50/comments", true })
 			case "pre-existing origin":
 				number, wantCreates, exclusion = 50, 0, "unverified-creation"
-				title, body, err := draftIssueText(70, note, d)
+				title, body, err := filing.DraftText(70, note, d)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -531,11 +532,11 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 				}
 				if mode != "edited match" {
 					i := f.state().view(number)
-					mark, err := f.s.originOf(i)
+					mark, err := issue.OriginOf(i, f.s.trusts)
 					if err != nil || mark == nil {
 						t.Fatalf("expected the created issue to survive: %v, writes %v", err, f.state().Writes)
 					}
-					if claimed, err := f.s.store.ClaimEpic(number, mark.For, mark.key()); err != nil || claimed {
+					if claimed, err := f.s.store.ClaimEpic(number, mark.For, mark.DraftKey()); err != nil || claimed {
 						t.Fatalf("created issue was released before filing completed: claim %t, %v", claimed, err)
 					}
 				}
@@ -567,7 +568,7 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 			}
 			got := f.filedReviewFollowUp(number)
 			if got.SourcePR != 70 || got.Key != d.Key || got.Origin.At != finding.At || got.Exclusion != exclusion ||
-				got.Revision != reviewIssueRevision(original.Title, original.Body) {
+				got.Revision != filing.Revision(original.Title, original.Body) {
 				t.Fatalf("recovered provenance = %+v, want original revision and exclusion %q", got, exclusion)
 			}
 		})
@@ -607,15 +608,23 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 					t.Fatalf("expected a stored create intent, got %+v", intent)
 				}
 				f.reopenStore()
-				older := now.Add(-recentlyClosed - 24*time.Hour)
+				older := now.Add(-31 * 24 * time.Hour)
 				f.edit(func(st *ghState) {
 					st.update(50, func(i *github.Issue) { i.ClosedAt = &older })
 				})
 			} else {
 				stale := origin
 				stale.Head = "earlier-head"
-				if err := f.s.rememberReviewFiling(7, 70, key, issue.ReviewFiling{
-					Origin: stale, Matched: tc.matched, Revision: reviewIssueRevision("Earlier title", "Earlier body"),
+				if err := f.s.store.Edit(7, func(d *issue.Document) {
+					if d.ReviewFilings == nil {
+						d.ReviewFilings = map[int]map[string]issue.ReviewFiling{}
+					}
+					if d.ReviewFilings[70] == nil {
+						d.ReviewFilings[70] = map[string]issue.ReviewFiling{}
+					}
+					d.ReviewFilings[70][key] = issue.ReviewFiling{
+						Origin: stale, Matched: tc.matched, Revision: filing.Revision("Earlier title", "Earlier body"),
+					}
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -630,7 +639,7 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 				t.Errorf("filed body mentions the expired lookalike: %q", filed[0].Body)
 			}
 			got := f.filedReviewFollowUp(filed[0].Number)
-			wantRevision := reviewIssueRevision(filed[0].Title, filed[0].Body)
+			wantRevision := filing.Revision(filed[0].Title, filed[0].Body)
 			if got.SourcePR != 70 || got.Key != key || !got.Origin.Equal(origin) || got.Exclusion != "" || got.Revision != wantRevision {
 				t.Fatalf("filed provenance = %+v, want origin %+v, revision %+v and no exclusion", got, origin, wantRevision)
 			}
@@ -721,7 +730,7 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 			}
 			ghIssue := f.state().view(number)
 			got := f.filedReviewFollowUp(number)
-			if got.Exclusion != exclusion || got.Revision != reviewIssueRevision(ghIssue.Title, ghIssue.Body) {
+			if got.Exclusion != exclusion || got.Revision != filing.Revision(ghIssue.Title, ghIssue.Body) {
 				t.Errorf("recovered provenance = %+v, want the issue's revision and exclusion %q", got, exclusion)
 			}
 		})
@@ -851,7 +860,7 @@ func TestDraftWorkflowIsPublished(t *testing.T) {
 			t.Errorf("matched issue changed or repeat wrote again: %q", st.Writes)
 		}
 		comments := f.commentsOn(50, issue.MarkerPrefix(issue.KindDraft))
-		if len(comments) != 1 || !strings.Contains(comments[0], workflow+doneWhen(d.Body)) {
+		if len(comments) != 1 || !strings.Contains(comments[0], workflow+issue.DoneWhen(d.Body)) {
 			t.Errorf("duplicate comments lack the workflow and acceptance criteria: %q", comments)
 		}
 	})
@@ -865,8 +874,8 @@ func TestDraftWorkflowIsPublished(t *testing.T) {
 			if !strings.HasPrefix(got.Body, workflow+d.Body) {
 				t.Errorf("workflow must precede the submitted body:\n%s", got.Body)
 			}
-			want, _ := issues.Section(d.Body, doneWhenName)
-			section, ok := issues.Section(got.Body, doneWhenName)
+			want, _ := issues.Section(d.Body, issue.DoneWhenName)
+			section, ok := issues.Section(got.Body, issue.DoneWhenName)
 			if !ok || !strings.HasPrefix(section, want) || strings.Contains(section, "**Intended operator workflow**") {
 				t.Errorf("filed acceptance section %q, want %q without the workflow", section, want)
 			}
@@ -925,7 +934,7 @@ func TestTaskIsNotMatchedToItsEpic(t *testing.T) {
 			f := newFiling(t)
 			d := d
 			f.addEpic(20)
-			f.add(github.Issue{Number: 21, Title: d.Title, Body: d.Body, Type: &github.IssueType{Name: typeEpic}})
+			f.add(github.Issue{Number: 21, Title: d.Title, Body: d.Body, Type: &github.IssueType{Name: issue.TypeEpic}})
 			d.Parent = parent
 
 			got := f.mustFile(d)
@@ -940,7 +949,7 @@ func TestTaskIsNotMatchedToItsEpic(t *testing.T) {
 // Reading only open issues or accepting only one trusted login would repeat a
 // filing. Trusting every author lets outsiders suppress it.
 func TestKeyAlreadyFiled(t *testing.T) {
-	marker, err := encodeMarker(issue.KindOrigin, origin{For: 7, Key: "lease-parser"})
+	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 7, Key: "lease-parser"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -975,7 +984,7 @@ func TestKeyAlreadyFiled(t *testing.T) {
 	}
 	t.Run("another source", func(t *testing.T) {
 		f := newFiling(t)
-		other, _ := encodeMarker(issue.KindOrigin, origin{For: 8, Key: "lease-parser"})
+		other, _ := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 8, Key: "lease-parser"})
 		f.add(github.Issue{Number: 60, Title: "Something else", Body: "Different words.\n\n" + other})
 		if got := f.mustFile(d); f.writes("POST issues") != 1 || got[0].Matched {
 			t.Errorf("standing %+v", got[0])
@@ -994,7 +1003,7 @@ var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
 // from before keys files it again.
 func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	f := newFiling(t)
-	old, err := encodeMarker(issue.KindOrigin, struct {
+	old, err := issue.EncodeMarker(issue.KindOrigin, struct {
 		For     int       `json:"for"`
 		Started time.Time `json:"started"`
 	}{7, triageStart})
@@ -1142,9 +1151,9 @@ func TestLinksAcrossTaskSubIssues(t *testing.T) {
 		st.Edges = map[int][]int{41: {7}}
 	})
 	st := f.state()
-	links := []link{{st.Issue, st.view(40)}, {st.Issue, st.view(42)}}
+	links := []filing.Link{{Waiting: st.Issue, Blocker: st.view(40)}, {Waiting: st.Issue, Blocker: st.view(42)}}
 
-	if err := f.s.addLinks(context.Background(), links, nil); err != nil {
+	if err := f.s.filer.AddLinks(context.Background(), links, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state().Edges[7]; !slices.Equal(got, []int{40, 42}) || f.writes(postPrerequisite) != 2 {
@@ -1167,12 +1176,12 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	if len(made) != 1 {
 		t.Fatalf("%d issues filed", len(made))
 	}
-	o, err := f.s.originOf(made[0])
-	if err != nil || o == nil || o.For != 7 || o.key() != fmt.Sprintf("triage-%d", triageStart.UnixNano()) {
+	o, err := issue.OriginOf(made[0], f.s.trusts)
+	if err != nil || o == nil || o.For != 7 || o.DraftKey() != fmt.Sprintf("triage-%d", triageStart.UnixNano()) {
 		t.Errorf("origin %+v, %v", o, err)
 	}
 	i := f.state().view(made[0].Number)
-	if !i.HasLabel(labelTask) || !i.HasLabel("area/x") || f.parentOf(i.Number) != 30 || !slices.Equal(f.state().Edges[7], []int{i.Number}) {
+	if !i.HasLabel(issue.LabelTask) || !i.HasLabel("area/x") || f.parentOf(i.Number) != 30 || !slices.Equal(f.state().Edges[7], []int{i.Number}) {
 		t.Errorf("labels %v, parent %d, edges %v", i.Labels, f.parentOf(i.Number), f.state().Edges)
 	}
 
@@ -1807,12 +1816,6 @@ func TestEpicDraftHeadingDoneWhen(t *testing.T) {
 	f.mustFile(epic)
 }
 
-func TestDoneWhenRendering(t *testing.T) {
-	if got := doneWhen("A\n\n**Done when:** x\n**Design:** y"); got != "**Done when:** x" {
-		t.Fatalf("doneWhen = %q, want %q", got, "**Done when:** x")
-	}
-}
-
 // Membership alone must create no dependency, including in an epic whose
 // former acceptance task has not been retired by the operator yet.
 func TestLaterFilingLinksOnlyExplicitDependencies(t *testing.T) {
@@ -1836,10 +1839,10 @@ func TestLaterFilingLinksOnlyExplicitDependencies(t *testing.T) {
 		t.Errorf("unexpected placement or dependency links: parents %v, edges %v", st.Parents, st.Edges)
 	}
 	body := st.view(first).Body
-	if strings.Contains(body, "**Accepts:**") || !hasDoneWhen(body) {
+	if strings.Contains(body, "**Accepts:**") || !issue.HasDoneWhen(body) {
 		t.Errorf("unexpected filed body: %s", body)
 	}
-	if o, err := f.s.originOf(st.view(first)); err != nil || o == nil || o.Key != d.Key {
+	if o, err := issue.OriginOf(st.view(first), f.s.trusts); err != nil || o == nil || o.Key != d.Key {
 		t.Errorf("origin %+v, %v; want the draft marker", o, err)
 	}
 	if len(st.Writes) != writes {
@@ -1933,7 +1936,7 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	}
 	n := filed[0].Issue.Number
 	check(n, "p1", "kind/design")
-	check(filed[1].Issue.Number, "", labelTask, "kindling")
+	check(filed[1].Issue.Number, "", issue.LabelTask, "kindling")
 	check(50, "p3", "priority/p2")
 
 	// The maintainer may adjust a filed issue's priority before a replay.
@@ -1968,36 +1971,36 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 			// Reject p1 for every kindling draft.
 			name: "ordinary blocker", kindling: true, blocks: []int{ordinary},
 			option: "p0",
-			want:   []string{labelTask, "kindling"},
+			want:   []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Legacy markers must not exempt explicit dependants.
 			name: "legacy acceptance marker", kindling: true, blocks: []int{acceptance},
 			option: "p0",
-			want:   []string{labelTask, "kindling"},
+			want:   []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Multiple explicit dependants also raise priority.
 			name: "acceptance task and ordinary issue", kindling: true, blocks: []int{acceptance, ordinary},
 			option: "p0",
-			want:   []string{labelTask, "kindling"},
+			want:   []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// A marker naming a different epic also leaves priority unchanged.
 			name: "Accepts names a different epic", kindling: true, blocks: []int{wrongEpic},
 			option: "p0",
-			want:   []string{labelTask, "kindling"},
+			want:   []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Reject assigning a priority from blocks alone.
 			name: "ordinary change blocks an issue", blocks: []int{ordinary},
-			want: []string{labelTask, "kindling"},
+			want: []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Reject applying the ordinary kindling priority to a check failure.
 			name: "check failure", kindling: true, defect: issue.DefectFailsCheck,
 			option: "p0",
-			want:   []string{labelBug, labelTask, "kindling"},
+			want:   []string{issue.LabelBug, issue.LabelTask, "kindling"},
 		},
 	}
 	for _, tt := range tests {
@@ -2032,7 +2035,7 @@ func TestKindlingTriagePriorityOnCreation(t *testing.T) {
 
 	f.must()
 
-	if got, want := f.createdLabels(), []string{labelBug, labelTask, "kindling"}; !slices.Equal(got, want) {
+	if got, want := f.createdLabels(), []string{issue.LabelBug, issue.LabelTask, "kindling"}; !slices.Equal(got, want) {
 		t.Errorf("triage labels %v, want %v", got, want)
 	}
 	assertFiledPriority(t, f.created()[0], "p0")
@@ -2216,16 +2219,16 @@ func TestFilingReleasesRegistrationAfterRefusedTransfer(t *testing.T) {
 	f.addEpic(20)
 	ctx := context.Background()
 	destination := f.state().view(20)
-	hook := filingHooks{
-		destinations: []github.Issue{destination},
-		before: func() error {
+	hook := filing.Hooks{
+		Destinations: []github.Issue{destination},
+		Before: func() error {
 			if err := f.s.gh.SetIssueBody(ctx, 20, "Transferred scope", destination.Body); err != nil {
 				return err
 			}
-			return refusal("another destination changed")
+			return filing.Refusal("another destination changed")
 		},
 	}
-	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); !isRefusal(err) {
+	if _, err := f.s.filer.File(ctx, 7, 7, note, nil, hook); !isRefusal(err) {
 		t.Fatalf("partial transfer = %v, want refusal", err)
 	}
 	f.reopenStore()
@@ -2235,9 +2238,9 @@ func TestFilingReleasesRegistrationAfterRefusedTransfer(t *testing.T) {
 	if err := f.s.store.ReleaseEpic(20, false); err != nil {
 		t.Fatal(err)
 	}
-	hook.before = nil
-	hook.verify = func([]standing) error { return refusal("another transfer is unverified") }
-	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); !isRefusal(err) {
+	hook.Before = nil
+	hook.Verify = func([]filing.Standing) error { return filing.Refusal("another transfer is unverified") }
+	if _, err := f.s.filer.File(ctx, 7, 7, note, nil, hook); !isRefusal(err) {
 		t.Fatalf("unverified transfer = %v, want refusal", err)
 	}
 	if claimed, err := f.s.store.ClaimEpic(20, 0, ""); err != nil || !claimed {
@@ -2246,8 +2249,8 @@ func TestFilingReleasesRegistrationAfterRefusedTransfer(t *testing.T) {
 	if err := f.s.store.ReleaseEpic(20, false); err != nil {
 		t.Fatal(err)
 	}
-	hook.verify = nil
-	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); err != nil {
+	hook.Verify = nil
+	if _, err := f.s.filer.File(ctx, 7, 7, note, nil, hook); err != nil {
 		t.Fatal(err)
 	}
 	if pending, err := f.s.store.PendingFiling(20); err != nil || pending {
@@ -2330,28 +2333,28 @@ func TestDependencyCapacity(t *testing.T) {
 			f.add(github.Issue{Number: 30})
 			f.add(github.Issue{Number: 31})
 			st := f.state()
-			a, b := link{st.Issue, st.view(30)}, link{st.Issue, st.view(31)}
+			a, b := filing.Link{Waiting: st.Issue, Blocker: st.view(30)}, filing.Link{Waiting: st.Issue, Blocker: st.view(31)}
 			ctx := context.Background()
 			switch mode {
 			case "batch":
-				err := f.s.addLinks(ctx, []link{a, a, b}, nil)
+				err := f.s.filer.AddLinks(ctx, []filing.Link{a, a, b}, nil)
 				if !isRefusal(err) || !strings.Contains(err.Error(), "#31: 100 blockers, limit 100") || f.writes(postPrerequisite) != 0 {
 					t.Fatalf("overfull batch: %v, writes %v", err, f.state().Writes)
 				}
 			case "hidden":
 				f.edit(func(st *ghState) { st.HideEdges = 7 })
-				err := f.s.applyLinks(ctx, []link{a, b})
+				err := f.s.filer.ApplyLinks(ctx, []filing.Link{a, b})
 				if !isRefusal(err) || !strings.Contains(err.Error(), "#31: 100 blockers, limit 100") || f.writes(postPrerequisite) != 1 {
 					t.Fatalf("hidden addition: %v, writes %v", err, f.state().Writes)
 				}
 			case "sequential":
-				if err := f.s.applyLinks(ctx, []link{a, a}); err != nil {
+				if err := f.s.filer.ApplyLinks(ctx, []filing.Link{a, a}); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.s.addLinks(ctx, []link{a}, nil); err != nil {
+				if err := f.s.filer.AddLinks(ctx, []filing.Link{a}, nil); err != nil {
 					t.Fatal(err)
 				}
-				err := f.s.addLinks(ctx, []link{b}, nil)
+				err := f.s.filer.AddLinks(ctx, []filing.Link{b}, nil)
 				if !isRefusal(err) || !strings.Contains(err.Error(), "#7 cannot be recorded as blocked by #31: 100 blockers, limit 100") ||
 					f.writes(postPrerequisite) != 1 || len(f.state().Edges[7]) != 100 {
 					t.Fatalf("missing 101st: %v, writes %v", err, f.state().Writes)
@@ -2382,7 +2385,7 @@ func TestDependencyWriteRefusal(t *testing.T) {
 				}
 			})
 			st := f.state()
-			err := f.s.applyLinks(context.Background(), []link{{st.Issue, st.view(30)}})
+			err := f.s.filer.ApplyLinks(context.Background(), []filing.Link{{Waiting: st.Issue, Blocker: st.view(30)}})
 			switch mode {
 			case "visible":
 				if err != nil || len(f.state().Edges[7]) != 100 {

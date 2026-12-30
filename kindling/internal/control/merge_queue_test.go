@@ -199,7 +199,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	}
 	cause := records[0].Cause
 	ghIssue, ok := f.state().find(cause)
-	if !ok || !ghIssue.HasLabel(labelBug) {
+	if !ok || !ghIssue.HasLabel(issue.LabelBug) {
 		t.Fatalf("cause issue = %+v, want a bug", ghIssue)
 	}
 	for _, want := range []string{"PR #70", group, "[Checks](https://github.com/o/r/actions/runs/78/job/42) (cancelled)", "Failure annotations could not be read", issue.DoneWhenHeading} {
@@ -304,10 +304,10 @@ func TestReconcileRetriesMergeGroupWithOversizedAnnotations(t *testing.T) {
 			t.Errorf("cause issue lacks %q", want)
 		}
 	}
-	if !hasDoneWhen(ghIssue.Body) {
+	if !issue.HasDoneWhen(ghIssue.Body) {
 		t.Error("cause issue lacks a visible Done-when section")
 	}
-	if origin, err := f.s.originOf(ghIssue); err != nil || origin == nil || !strings.HasPrefix(origin.Key, mergeInterruptionKey) {
+	if origin, err := issue.OriginOf(ghIssue, f.s.trusts); err != nil || origin == nil || !strings.HasPrefix(origin.Key, mergeInterruptionKey) {
 		t.Errorf("cause issue origin = %+v, error = %v", origin, err)
 	}
 
@@ -355,7 +355,7 @@ func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T
 
 func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
-	marker, err := encodeMarker(issue.KindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
+	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{Key: "merge-interrupted-de07d072-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,11 +389,11 @@ func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 // from the recorded group after a restart, even if the base has advanced.
 func TestReconcileFixesRecordedRepeatInterruptionOfOwnIssue(t *testing.T) {
 	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
-	ownMarker, err := encodeMarker(issue.KindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
+	ownMarker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{Key: "merge-interrupted-de07d072-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherMarker, err := encodeMarker(issue.KindOrigin, origin{Key: "merge-interrupted-de07d072-42"})
+	otherMarker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{Key: "merge-interrupted-de07d072-42"})
 	if err != nil {
 		t.Fatal(err)
 	}

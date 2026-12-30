@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -47,7 +48,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 
 	if t.Replans() {
 		if err := s.checkReplanTarget(ctx, o, last); err != nil {
-			var rejected refusal
+			var rejected filing.Refusal
 			if errors.As(err, &rejected) {
 				return refuse(rejected.Error())
 			}
@@ -71,12 +72,12 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		if len(named) == 0 {
 			return refuse("The decision did not name any existing blockers.")
 		}
-		var links []link
+		var links []filing.Link
 		for _, number := range named {
 			if number == n || number <= 0 {
 				return refuse(fmt.Sprintf("The decision named issue %d as a blocker, which cannot block this one.", number))
 			}
-			b, problem, err := s.openIssueByNumber(ctx, number)
+			b, problem, err := s.filer.OpenIssue(ctx, number)
 			if err != nil {
 				return err
 			}
@@ -96,7 +97,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 				return refuse(problem)
 			}
 			blockers = append(blockers, number)
-			links = append(links, link{waiting: o.Issue, blocker: b})
+			links = append(links, filing.Link{Waiting: o.Issue, Blocker: b})
 		}
 		if len(links) == 0 && (!ceilingFault || len(blockers) == 0) {
 			return refuse(fmt.Sprintf("None of the named prerequisites (%s) is open.", issueRefs(named)))
@@ -107,8 +108,8 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		if err := s.releaseDependants(ctx, o.Issue, released); err != nil {
 			return err
 		}
-		if err := s.addLinks(ctx, links, nil); err != nil {
-			var rejected refusal
+		if err := s.filer.AddLinks(ctx, links, nil); err != nil {
+			var rejected filing.Refusal
 			if errors.As(err, &rejected) {
 				return refuse(rejected.Error())
 			}
@@ -125,7 +126,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		var markSplit func() error
 		if kind == ledger.TriageSplit {
 			kind = issue.DraftTask
-			marker, err := encodeMarker(issue.KindSplit, last.Started)
+			marker, err := issue.EncodeMarker(issue.KindSplit, last.Started)
 			if err != nil {
 				return err
 			}
@@ -151,12 +152,12 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		for _, d := range released {
 			blocks = append(blocks, d.Number)
 		}
-		filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []issue.Draft{{
-			Key: origin{Started: last.Started}.key(), Title: ledger.OneLine(t.Title, 200), Body: t.Body,
+		filed, err := s.filer.File(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []issue.Draft{{
+			Key: issue.Origin{Started: last.Started}.DraftKey(), Title: ledger.OneLine(t.Title, 200), Body: t.Body,
 			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: blocks, Defect: t.Defect, Distinct: t.Action == ledger.TriageSplit,
 			KindlingChange: t.KindlingChange, Generation: o.Generation + 1,
-		}}, filingHooks{before: markSplit})
-		var refused refusal
+		}}, filing.Hooks{Before: markSplit})
+		var refused filing.Refusal
 		if errors.As(err, &refused) {
 			return refuse(refused.Error())
 		} else if err != nil {
@@ -189,7 +190,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		body := issue.ReplacementBody(o.Issue, t.ReplacementBody)
 		// Check the live body even on a replay that observed the replacement.
 		if err := s.replaceIssueBody(ctx, o.Issue, body); err != nil {
-			var rejected refusal
+			var rejected filing.Refusal
 			if errors.As(err, &rejected) {
 				return refuse(rejected.Error())
 			}
@@ -197,7 +198,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		}
 		if t.PRDisposition == ledger.PrClose {
 			if err := s.disposeTriagePR(ctx, n, last, "**Closed for replanning.**\n\n"+issue.Neutralise(t.Reason)); err != nil {
-				var rejected refusal
+				var rejected filing.Refusal
 				if errors.As(err, &rejected) {
 					return refuse(rejected.Error())
 				}
@@ -306,7 +307,7 @@ func (s *Kindling) releaseDependants(ctx context.Context, source github.Issue, d
 				return err
 			}
 		}
-		if err := s.removeLink(ctx, link{waiting: d, blocker: source}); err != nil {
+		if err := s.filer.RemoveLink(ctx, filing.Link{Waiting: d, Blocker: source}); err != nil {
 			return err
 		}
 		s.log.Info("released dependant", "issue", d.Number, "from", source.Number)
@@ -319,49 +320,49 @@ func (s *Kindling) releaseDependants(ctx context.Context, source github.Issue, d
 func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *ledger.Attempt) error {
 	t, target := a.Triage, a.TriageTarget
 	if o.AuthorRole() != config.RoleImplementer || target == nil {
-		return refusal("Only an implementer issue can be replanned from recorded evidence.")
+		return filing.Refusal("Only an implementer issue can be replanned from recorded evidence.")
 	}
 	if a.Purpose == ledger.PurposeCeilingTriage {
 		if issue.ClosureScope(o.Issue) == target.SourceScope {
 			if problem := answers.ValidateCeilingChoice(o.Snapshot, a); problem != "" {
-				return refusal(problem)
+				return filing.Refusal(problem)
 			}
 		} else if !holdsReplacement(o.Issue, a) {
-			return refusal("The source scope changed after ceiling triage.")
+			return filing.Refusal("The source scope changed after ceiling triage.")
 		}
 	}
 	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || issue.ReplacementScope(t.ReplacementBody) == "" {
-		return refusal("Replanning requires a reason, guidance and a complete replacement issue body.")
+		return filing.Refusal("Replanning requires a reason, guidance and a complete replacement issue body.")
 	}
 	if t.Action == ledger.TriageChange && (!o.ReadablePlan() || target.PlanStarted.IsZero() || !target.PlanStarted.Equal(o.Plan.Started)) {
-		return refusal("The plan to revise is no longer in force or is unreadable.")
+		return filing.Refusal("The plan to revise is no longer in force or is unreadable.")
 	}
 	if len(issue.ReplacementBody(o.Issue, t.ReplacementBody)) > issue.MaxCommentBody {
-		return refusal("The replacement issue body exceeds GitHub's body limit.")
+		return filing.Refusal("The replacement issue body exceeds GitHub's body limit.")
 	}
 	if t.Action == ledger.TriageSplit && (strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" ||
 		!slices.Contains([]string{issue.DefectNone, issue.DefectMerged, issue.DefectFailsCheck}, t.Defect)) {
-		return refusal("A split requires a first part with a title, body and defect classification.")
+		return filing.Refusal("A split requires a first part with a title, body and defect classification.")
 	}
-	if t.Action == ledger.TriageSplit && !hasDoneWhen(t.Body) {
-		return refusal("The first part of a split must state a Done when on a line that begins `" + issue.DoneWhenHeading + "`.")
+	if t.Action == ledger.TriageSplit && !issue.HasDoneWhen(t.Body) {
+		return filing.Refusal("The first part of a split must state a Done when on a line that begins `" + issue.DoneWhenHeading + "`.")
 	}
 
 	if target.PR == 0 {
 		if t.PRDisposition != "" || o.PR != nil {
-			return refusal("Replanning without an open pull request requires an empty disposition and no replacement pull request.")
+			return filing.Refusal("Replanning without an open pull request requires an empty disposition and no replacement pull request.")
 		}
 		return nil
 	}
 	if (t.PRDisposition != ledger.PrKeep && t.PRDisposition != ledger.PrClose) || target.Head == "" {
-		return refusal("An open pull request requires a keep or close disposition and a recorded head.")
+		return filing.Refusal("An open pull request requires a keep or close disposition and a recorded head.")
 	}
 	_, err := s.checkTriagePR(ctx, o.Issue.Number, o.PR, o.BranchHead, target, t.PRDisposition == ledger.PrClose)
 	return err
 }
 
 func (s *Kindling) checkTriagePR(ctx context.Context, n int, observedPR *github.PR, head string, target *ledger.TriageTarget, closing bool) (*github.PR, error) {
-	refuse := refusal("The pull request or its head changed after triage.")
+	refuse := filing.Refusal("The pull request or its head changed after triage.")
 	if observedPR != nil && (observedPR.Number != target.PR || observedPR.Head.SHA != target.Head) {
 		return nil, refuse
 	}
@@ -381,7 +382,7 @@ func (s *Kindling) checkTriagePR(ctx context.Context, n int, observedPR *github.
 	}
 	if closing {
 		if head != "" && head != target.Head {
-			return nil, refusal("The branch points to a different head than the one shown to triage.")
+			return nil, filing.Refusal("The branch points to a different head than the one shown to triage.")
 		}
 		if err := s.checkStackBase(ctx, n, target.PR); err != nil {
 			return nil, err
@@ -397,7 +398,7 @@ func (s *Kindling) checkStackBase(ctx context.Context, n, pr int) error {
 	}
 	for _, p := range open {
 		if p.Number != pr && p.Base.Ref == issue.BranchName(n) {
-			return refusal(fmt.Sprintf("Open PR #%d still uses the issue's branch as its base. Restack it before continuing.", p.Number))
+			return filing.Refusal(fmt.Sprintf("Open PR #%d still uses the issue's branch as its base. Restack it before continuing.", p.Number))
 		}
 	}
 	return nil
@@ -445,7 +446,7 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *ledger.Attempt
 	if err != nil {
 		return err
 	}
-	marker, err := encodeMarker(issue.KindPRClose, a.Started)
+	marker, err := issue.EncodeMarker(issue.KindPRClose, a.Started)
 	if err != nil {
 		return err
 	}
@@ -468,7 +469,7 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *ledger.Attempt
 		}
 	}
 	if pr.Merged || pr.Head.SHA != target.Head {
-		return refusal("The pull request merged or changed before its closure could be confirmed.")
+		return filing.Refusal("The pull request merged or changed before its closure could be confirmed.")
 	}
 	if pr.State != "closed" {
 		return fmt.Errorf("PR #%d is not yet closed", target.PR)
@@ -479,7 +480,7 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *ledger.Attempt
 		return err
 	}
 	if v.PR != nil && (v.PR.State == "open" || v.PR.Merged) {
-		return refusal("An open pull request appeared on the branch before deletion.")
+		return filing.Refusal("An open pull request appeared on the branch before deletion.")
 	}
 	switch v.BranchHead {
 	case "":
@@ -497,7 +498,7 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *ledger.Attempt
 			return err
 		}
 	default:
-		return refusal("The branch changed before deletion.")
+		return filing.Refusal("The branch changed before deletion.")
 	}
 	v, err = s.gh.Observe(ctx, n, branch)
 	if err == nil && v.BranchHead != "" {

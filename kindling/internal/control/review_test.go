@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -691,7 +692,7 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	if len(filed) != 2 || filed[0].Title != leaseDraft().Title || filed[1].Title != tableDraft().Title {
 		t.Fatalf("want the writer's draft and the verified finding, got %+v", filed)
 	}
-	origin, err := f.s.originOf(filed[1])
+	origin, err := issue.OriginOf(filed[1], f.s.trusts)
 	if err != nil || origin == nil || origin.Key != "review-finding-1-2" {
 		t.Errorf("want a distinct generated origin key, got %+v, %v", origin, err)
 	}
@@ -782,13 +783,13 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 			f.reopenStore()
 			f.must()
 			filed := f.created()
-			if len(filed) != 1 || f.state().Issue.State != "closed" || filed[0].HasLabel(labelNoPlan) {
+			if len(filed) != 1 || f.state().Issue.State != "closed" || filed[0].HasLabel(issue.LabelNoPlan) {
 				t.Fatalf("expected normal filing and closure, got %+v", filed)
 			}
 			got := f.filedReviewFollowUp(filed[0].Number)
 			if got.SourcePR != 70 || got.Origin.Head != r.Head || got.Origin.Round != 1 || got.Origin.Finding != 1 ||
 				got.Origin.At != findings[0].At || got.Origin.AdditionalSites != tc.additionalSites || got.Exclusion != tc.exclusion ||
-				got.Revision != reviewIssueRevision(filed[0].Title, filed[0].Body) {
+				got.Revision != filing.Revision(filed[0].Title, filed[0].Body) {
 				t.Fatalf("filed provenance = %+v, want exclusion %q and %d additional sites", got, tc.exclusion, tc.additionalSites)
 			}
 			if tc.exclusion == "" {
@@ -946,7 +947,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 			continue
 		}
 		assertFiledPriority(t, ghIssue, "p1")
-		origin, err := f.s.originOf(ghIssue)
+		origin, err := issue.OriginOf(ghIssue, f.s.trusts)
 		if err != nil || origin == nil || origin.Key != "review-finding-1" {
 			t.Errorf("grouped draft origin = %+v, %v", origin, err)
 		}

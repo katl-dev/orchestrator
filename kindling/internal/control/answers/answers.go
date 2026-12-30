@@ -149,7 +149,7 @@ func TranslateNeed(in Need) ledger.Need {
 // TranslateFollowUps turns follow-ups into drafts. A key in parent_draft or
 // after becomes the one-based position of an earlier follow-up, and one that
 // names no earlier follow-up is refused with its path under prefix. What a
-// draft must satisfy to be filed is left to checkDrafts.
+// draft must satisfy to be filed is left to filing.CheckDrafts.
 //
 // Deliberate duplication: findingDraft in kindling/internal/control/jobs/review/judge.go
 // renders drafts from verified findings. This path preserves the author's

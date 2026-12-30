@@ -1,8 +1,10 @@
 package issue
 
-import "github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+import (
+	"slices"
 
-import "slices"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+)
 
 // FollowupDraft is the draft that files a spike's follow-up.
 func FollowupDraft(f ledger.Followup, areas []string, blocks []int) Draft {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -49,7 +50,7 @@ func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 	}
 	ghIssue := got[0]
 	assertFiledPriority(t, ghIssue, "p0")
-	for _, l := range []string{labelTask, labelBug} {
+	for _, l := range []string{issue.LabelTask, issue.LabelBug} {
 		if !ghIssue.HasLabel(l) {
 			t.Errorf("labels = %v, want %s", ghIssue.Labels, l)
 		}

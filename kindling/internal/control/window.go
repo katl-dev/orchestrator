@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/field"
@@ -177,15 +178,32 @@ type windowController struct {
 	}
 	issues interface {
 		spreadCorpus(all []github.Issue, exclude int) map[int]issues.Text
-		openIssueByNumber(ctx context.Context, n int) (github.Issue, string, error)
 		trusts(login string) bool
 	}
 	filing interface {
-		fileDrafts(ctx context.Context, source, home int, note string, drafts []issue.Draft, hooks ...filingHooks) ([]standing, error)
+		File(ctx context.Context, source, home int, note string, drafts []issue.Draft, hooks ...filing.Hooks) ([]filing.Standing, error)
+		OpenIssue(ctx context.Context, n int) (github.Issue, string, error)
 	}
 	// borrow publishes the review to status and lends it the loop's services
 	// until done is called.
 	borrow func() (c jobs.Context, showStep func(string) func(), done func())
+}
+
+// spreadFiled is the spread document as filing keeps what a repository review
+// filed, which has no home issue.
+type spreadFiled struct{ s *Kindling }
+
+func (r spreadFiled) Filed() (map[string]int, error) {
+	doc, err := r.s.spreadRow().Load()
+	return doc.Filed, err
+}
+
+func (r spreadFiled) Bind(filed map[string]int) error {
+	return r.s.spreadRow().Edit(func(doc *spreadDocument) {
+		for key, number := range filed {
+			doc.bind(key, number)
+		}
+	})
 }
 
 // spreadRow is the stored spread document. Stored settings decode over the
@@ -197,7 +215,7 @@ func (s *Kindling) spreadRow() store.SpreadRow[spreadDocument] {
 func (s *Kindling) windowController() *windowController {
 	return &windowController{
 		cfg: s.config, base: s.defaultRef, log: s.log, mirror: s.ws, store: s.spreadRow(),
-		history: s, tracker: s.gh, issues: s, filing: s, borrow: s.lendWindow,
+		history: s, tracker: s.gh, issues: s, filing: s.filer, borrow: s.lendWindow,
 	}
 }
 
@@ -808,19 +826,19 @@ func (r *windowController) file(ctx context.Context, showStep func(string) func(
 		if a.CoveredBy == nil {
 			continue
 		}
-		i, problem, err := r.issues.openIssueByNumber(ctx, *a.CoveredBy)
+		i, problem, err := r.filing.OpenIssue(ctx, *a.CoveredBy)
 		if err != nil {
 			return err
 		}
 		key := issue.SpreadReviewKey(a, p.End)
-		if problem == "" && r.issues.trusts(i.User.Login) && !isEpic(i) {
+		if problem == "" && r.issues.trusts(i.User.Login) && !issue.IsEpic(i) {
 			bindings[key] = i.Number
 		} else {
 			unfiled[key] = "cited coverage is no longer admitted open work"
 		}
 	}
-	stood, err := r.filing.fileDrafts(ctx, 0, 0, "_Filed by kindling from a default-branch spread review._", p.Drafts)
-	var refused refusal
+	stood, err := r.filing.File(ctx, 0, 0, "_Filed by kindling from a default-branch spread review._", p.Drafts)
+	var refused filing.Refusal
 	if errors.As(err, &refused) {
 		for _, d := range p.Drafts {
 			unfiled[d.Key] = refused.Error()

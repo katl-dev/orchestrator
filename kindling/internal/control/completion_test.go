@@ -313,7 +313,7 @@ func TestIssueCompletionFilesMergeAfterEarlierClose(t *testing.T) {
 // A completed delivery's remaining branch, replan and drafts cannot become
 // active work again. GitHub dependencies still get their usual wait.
 func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
-	f := newFiling(t, labelNoPlan)
+	f := newFiling(t, issue.LabelNoPlan)
 	head := f.repo.Commit(issue.BranchName(7), map[string]string{"delivered": "old work"}, "Deliver the old change")
 	started := time.Now().Add(-time.Minute)
 	pl := issue.Plan{Started: started, Text: "Old guidance"}

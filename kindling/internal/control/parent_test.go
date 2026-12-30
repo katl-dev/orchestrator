@@ -19,7 +19,7 @@ func subIssue(n int, state, reason string) github.Issue {
 // subIssues makes issue 7 an epic with the given sub-issues.
 func (f *fixture) subIssues(subs ...github.Issue) {
 	f.edit(func(st *ghState) {
-		st.Issue.Type = typed(typeEpic)
+		st.Issue.Type = typed(issue.TypeEpic)
 		st.Issue.User.Login = "me"
 		st.SubIssues = map[int][]github.Issue{7: subs}
 	})
@@ -37,7 +37,7 @@ func (f *fixture) other(i github.Issue, parent int, blockers ...github.Issue) {
 // closingComment posts a closing marker on issue n as author.
 func (f *fixture) closingComment(n int, author string, moved ...int) {
 	f.t.Helper()
-	marker, err := encodeMarker(issue.KindClosing, issue.Closing{Moved: moved})
+	marker, err := issue.EncodeMarker(issue.KindClosing, issue.Closing{Moved: moved})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
 			f := newFixture(t, "kind/task")
 			f.subIssues(subIssue(8, "open", ""))
 			child := subIssue(8, "open", "")
-			child.Type = typed(typeEpic)
+			child.Type = typed(issue.TypeEpic)
 			child.User.Login = "me"
 			f.other(child, 7)
 			f.other(subIssue(12, "open", ""), 0)
@@ -283,7 +283,7 @@ func TestParentRecoversLostCloseResponse(t *testing.T) {
 
 func TestIssueBlockedByParentWaits(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	blocker := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
+	blocker := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
 	f.edit(func(st *ghState) { st.Blockers = []github.Issue{blocker} })
 
 	act := f.next()
@@ -301,7 +301,7 @@ func TestIssueBlockedByParentWaits(t *testing.T) {
 func TestParentsBlockerHoldsSubIssue(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	blocker := github.Issue{Number: 5, Title: "prerequisite", State: "open"}
-	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
+	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
 	f.edit(func(st *ghState) { st.Parent = 9 })
 	f.other(parent, 0, blocker)
 
@@ -322,7 +322,7 @@ func TestParentsBlockerHoldsSubIssue(t *testing.T) {
 func TestAncestorsBlockersHoldSubIssueThroughEveryLevel(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	open := func(n, total int) github.Issue {
-		return github.Issue{Number: n, State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: total}}
+		return github.Issue{Number: n, State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: total}}
 	}
 	f.edit(func(st *ghState) { st.Parent = 9 })
 	f.other(open(9, 1), 10)
@@ -437,7 +437,7 @@ func TestOnlyEpicsBlockersHoldThroughNonEpicParents(t *testing.T) {
 	for _, state := range []string{"open", "closed"} {
 		t.Run(state, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
-			epic := github.Issue{Number: 10, State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
+			epic := github.Issue{Number: 10, State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
 			middle := github.Issue{Number: 9, State: state, Type: typed("Task"), SubIssues: github.SubIssuesSummary{Total: 1}}
 			f.edit(func(st *ghState) { st.Parent = 9 })
 			f.other(middle, 10, github.Issue{Number: 5, State: "open"})

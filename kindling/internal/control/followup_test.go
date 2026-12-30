@@ -222,7 +222,7 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 		}
 	}
 	for _, i := range created {
-		o, err := f.s.originOf(i)
+		o, err := issue.OriginOf(i, f.s.trusts)
 		if err != nil || o == nil || o.For != 70 {
 			t.Errorf("#%d origin %+v, %v; want one for the pull request, 70", i.Number, o, err)
 		}
@@ -606,7 +606,7 @@ func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 			t.Fatalf("%d issues filed: %+v, want the author's and the review's", len(created), created)
 		}
 		for _, i := range created {
-			if o, err := f.s.originOf(i); err != nil || o == nil || o.For != 70 {
+			if o, err := issue.OriginOf(i, f.s.trusts); err != nil || o == nil || o.For != 70 {
 				t.Errorf("#%d origin %+v, %v; want one for the pull request, 70", i.Number, o, err)
 			}
 			if p := f.parentOf(i.Number); p != 40 {

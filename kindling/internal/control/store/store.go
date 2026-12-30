@@ -13,10 +13,11 @@ import (
 	"strings"
 	"sync"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/katl-dev/orchestrator/internal/filelock"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	_ "modernc.org/sqlite"
 )
 
 const (

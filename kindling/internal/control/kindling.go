@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
@@ -83,6 +84,7 @@ type Kindling struct {
 	log        *slog.Logger
 	CA         string // pinned certificate bundle from the installation
 	attempts   *attempt.Runner
+	filer      *filing.Filer
 
 	self          string   // the gh user kindling acts as
 	trusted       []string // configured trusted logins
@@ -101,7 +103,7 @@ type Kindling struct {
 
 	sched *sched.Scheduler // takes its own lock after mu
 
-	stepMu           sync.Mutex    // serializes reconcile steps, acquired before placementMu or mu
+	stepMu           sync.Mutex    // serializes reconcile steps, acquired before the filer's placement lock or mu
 	merges           atomic.Uint64 // direct merge calls completed, including errors
 	dependencyWrites atomic.Uint64 // dependency link calls completed, including errors
 
@@ -109,9 +111,6 @@ type Kindling struct {
 	drainOnce sync.Once
 	drained   chan struct{} // closed by Drain
 	stop      chan struct{} // closed by Stop
-
-	placementMu  sync.Mutex           // serializes placement and split requests
-	splitWaiters map[int]map[int]bool // epic to waiting homes, guarded by placementMu
 
 	issueStatusMu  sync.Mutex
 	issueStatusIDs map[status]string // cached once available, guarded by issueStatusMu
@@ -241,8 +240,14 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.buildUpdate = s.build
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges.New(s.config)
+	s.filer = filing.New(filing.Deps{
+		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: spreadFiled{s},
+		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.Render,
+		Lineage: s.lineage, Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
+		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
+	})
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
-	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s)
+	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s, s.filer)
 	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)
 	s.archReview = architecture.New(s.config, s.defaultRef, s.judges, s.ws, s, s)
 	s.triage = triage.New(s.config, s.defaultRef, s, s.store)
@@ -592,7 +597,7 @@ func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
 
 func (s *Kindling) settleReconcile(n int, err error) {
 	switch {
-	case errors.Is(err, errEpicSplitPending):
+	case errors.Is(err, filing.ErrSplitPending):
 		s.log.Debug("waiting for epic split", "issue", n)
 	case err != nil:
 		s.log.Error("reconcile", "issue", n, "err", err)

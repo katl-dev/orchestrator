@@ -46,10 +46,10 @@ func TestIngestSelectsHandIssue(t *testing.T) {
 	f.s.resync(context.Background())
 
 	got := f.state().view(20)
-	if !got.HasLabel(labelTask) || !got.HasLabel("area/runner") || !got.HasLabel(issue.LabelActionNeeded) || !f.selectedForIngest(20) {
+	if !got.HasLabel(issue.LabelTask) || !got.HasLabel("area/runner") || !got.HasLabel(issue.LabelActionNeeded) || !f.selectedForIngest(20) {
 		t.Fatalf("held issue labels = %+v", got.Labels)
 	}
-	if !f.s.queued(21) || !f.state().view(21).HasLabel(labelTask) {
+	if !f.s.queued(21) || !f.state().view(21).HasLabel(issue.LabelTask) {
 		t.Fatalf("hand issue not queued: writes %q", f.state().Writes)
 	}
 	before := len(f.state().Writes)
@@ -72,7 +72,7 @@ func TestIngestDuplicate(t *testing.T) {
 			first.Body = "Intro\n\n## Done when\n\n- x"
 			first.UpdatedAt = time.Now().Add(-60 * 24 * time.Hour)
 			if prelabelled {
-				first.Labels = []github.Label{{Name: labelTask}, {Name: "kindling"}}
+				first.Labels = []github.Label{{Name: issue.LabelTask}, {Name: "kindling"}}
 			}
 			f.add(first)
 			second := handIssue(21)
@@ -80,7 +80,7 @@ func TestIngestDuplicate(t *testing.T) {
 			f.add(second)
 			f.ingest()
 			got := f.state().view(21)
-			if got.State != "closed" || !got.HasLabel(labelDuplicate) || got.HasLabel(labelTask) ||
+			if got.State != "closed" || !got.HasLabel(issue.LabelDuplicate) || got.HasLabel(issue.LabelTask) ||
 				!f.selectedForIngest(20) || f.selectedForIngest(21) {
 				t.Fatalf("duplicate = %+v, original = %+v", got, f.state().view(20))
 			}
@@ -114,7 +114,7 @@ func TestIngestDoesNotMatchWaitingIssue(t *testing.T) {
 	}
 	f.add(handIssue(21))
 	f.ingest()
-	if !f.selectedForIngest(21) || f.state().view(21).HasLabel(labelDuplicate) {
+	if !f.selectedForIngest(21) || f.state().view(21).HasLabel(issue.LabelDuplicate) {
 		t.Fatalf("waiting issue stood for well-formed work: %+v", f.state().view(21))
 	}
 	if f.selectedForIngest(20) {
@@ -132,7 +132,7 @@ func TestIngestMatchesExcludedIssue(t *testing.T) {
 	f.add(handIssue(21))
 	f.ingest()
 	got := f.state().view(21)
-	if got.State != "closed" || !got.HasLabel(labelDuplicate) || f.selectedForIngest(21) {
+	if got.State != "closed" || !got.HasLabel(issue.LabelDuplicate) || f.selectedForIngest(21) {
 		t.Fatalf("hand-worked issue did not stand for its duplicate: %+v", got)
 	}
 	if f.writes("POST issues/20/labels") != 0 || f.writes("PATCH issues/20") != 0 ||
@@ -155,7 +155,7 @@ func TestIngestLeavesOtherIssuesAlone(t *testing.T) {
 	outsider.User.Login = "stranger"
 	own := handIssue(22)
 	own.User.Login = "me"
-	marker, err := encodeMarker(issue.KindOrigin, origin{For: 7, Key: "lease"})
+	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 7, Key: "lease"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,12 +185,12 @@ func TestIngestRecoversDuplicateClose(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newIngestion(t)
 			first := handIssue(20)
-			first.Labels = []github.Label{{Name: labelTask}, {Name: "kindling"}}
+			first.Labels = []github.Label{{Name: issue.LabelTask}, {Name: "kindling"}}
 			f.add(first)
 			f.add(handIssue(21))
 			f.edit(func(st *ghState) { st.FailOn, st.Lost = "close issues/21", lost })
 			f.ingest()
-			if !f.state().view(21).HasLabel(labelDuplicate) || f.writes("PATCH issues/21") != 1 {
+			if !f.state().view(21).HasLabel(issue.LabelDuplicate) || f.writes("PATCH issues/21") != 1 {
 				t.Fatalf("first pass writes %q", f.state().Writes)
 			}
 			// Change the corpus: the stored decision must still stand.
@@ -220,13 +220,13 @@ func TestIngestRecoversPartialLabels(t *testing.T) {
 	f.add(handIssue(20))
 	f.edit(func(st *ghState) { st.FailAt = 2 })
 	f.ingest()
-	if !f.state().view(20).HasLabel(labelTask) || f.selectedForIngest(20) {
+	if !f.state().view(20).HasLabel(issue.LabelTask) || f.selectedForIngest(20) {
 		t.Fatalf("expected partial labels, got %+v", f.state().view(20))
 	}
 	// An already decided distinct task stays distinct even when a match
 	// arrives while the remaining label write is pending.
 	match := handIssue(21)
-	match.Labels = []github.Label{{Name: labelTask}, {Name: "kindling"}}
+	match.Labels = []github.Label{{Name: issue.LabelTask}, {Name: "kindling"}}
 	f.add(match)
 	f.reopenStore()
 	f.ingest()
@@ -244,7 +244,7 @@ func TestIngestRecentClosedMatch(t *testing.T) {
 	f.add(closed)
 	f.add(handIssue(21))
 	f.ingest()
-	if !f.selectedForIngest(21) || f.state().view(21).HasLabel(labelDuplicate) {
+	if !f.selectedForIngest(21) || f.state().view(21).HasLabel(issue.LabelDuplicate) {
 		t.Fatalf("closed issue stood for new work: %+v", f.state().view(21))
 	}
 }
@@ -268,7 +268,7 @@ func TestIngestWaitsForDoneWhen(t *testing.T) {
 		st.update(20, func(i *github.Issue) { i.Body += "\n\n## Done when\n\nThe parser rejects truncated leases." })
 	})
 	f.ingest()
-	if !f.selectedForIngest(20) || !f.state().view(20).HasLabel(labelTask) {
+	if !f.selectedForIngest(20) || !f.state().view(20).HasLabel(issue.LabelTask) {
 		t.Fatalf("updated issue not selected: %+v", f.state().view(20))
 	}
 }
