@@ -22,16 +22,18 @@ func fixed(outcome, from, head string) ledger.Attempt {
 
 // designPR is a design issue's open PR head h1, with the given CI state and
 // ledger, and an approving review.
-func designPR(ci issue.CIState, history ...ledger.Attempt) observed {
-	return observed{
-		Snapshot: issue.Snapshot{
-			Author:   config.RoleDesigner,
-			Issue:    openIssue(),
-			PR:       githubtest.OpenPR("h1", false),
-			CI:       ci,
-			Review:   &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
-			Ledger:   ledger.Ledger{Attempts: history},
-			CIFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
+func designPR(ci issue.CIState, history ...ledger.Attempt) Observation {
+	return Observation{
+		Facts: Facts{
+			Snapshot: issue.Snapshot{
+				Author:   config.RoleDesigner,
+				Issue:    openIssue(),
+				PR:       githubtest.OpenPR("h1", false),
+				CI:       ci,
+				Review:   &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
+				Ledger:   ledger.Ledger{Attempts: history},
+				CIFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
+			},
 		},
 	}
 }
@@ -67,7 +69,7 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 		{name: "replacement plan", replan: new(attemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7), Replan: tt.replan}}
+			o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7), Replan: tt.replan}}}
 			if tt.fix != nil {
 				o.PR = githubtest.OpenPR(tt.fix.Head, false)
 			}
@@ -116,7 +118,7 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	if err := f.s.keepEpics(ctx, nil); err == nil {
 		t.Fatal("expected the first epic read to fail")
 	}
-	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}}
 	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -145,22 +147,22 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 	for name, role := range map[string]string{"designer": config.RoleDesigner, "legacy implementer": config.RoleImplementer} {
 		t.Run(name, func(t *testing.T) {
 			a := endedRow(role, ledger.OutcomeChecksFailed)
-			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{a, a, a}}}}
+			o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{a, a, a}}}}}
 			act := derive(o, limits)
-			if act.kind != actTriage || !triageOf(act).Final || !strings.Contains(act.reason, "3 designer attempts") {
-				t.Errorf("after 3 attempts: %v %q, want final triage naming designer attempts", act.kind, act.reason)
+			if act.Kind != ActTriage || !triageOf(act).Final || !strings.Contains(act.Reason, "3 designer attempts") {
+				t.Errorf("after 3 attempts: %v %q, want final triage naming designer attempts", act.Kind, act.Reason)
 			}
 			o.Ledger.Attempts = o.Ledger.Attempts[:2]
-			if act := derive(o, limits); act.kind != actImplement {
-				t.Errorf("after 2 attempts: %v, want another attempt", act.kind)
+			if act := derive(o, limits); act.Kind != ActImplement {
+				t.Errorf("after 2 attempts: %v, want another attempt", act.Kind)
 			}
 		})
 	}
 
 	// The implementer's attempts on an ordinary issue are not the designer's.
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, "")}}}}
-	if act := derive(o, limits); act.kind != actImplement {
-		t.Errorf("designer entries limited an ordinary issue: %v", act.kind)
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, "")}}}}}
+	if act := derive(o, limits); act.Kind != ActImplement {
+		t.Errorf("designer entries limited an ordinary issue: %v", act.Kind)
 	}
 }
 
@@ -170,21 +172,21 @@ func TestDesignReviewGatesMerge(t *testing.T) {
 		name    string
 		verdict string
 		own     bool
-		want    actionKind
+		want    ActionKind
 		inLane  bool
 	}{
-		{name: "unreviewed", want: actReview},
-		{name: "rejected", verdict: ledger.OutcomeChanges, want: actImplement},
-		{name: "decision to settle", verdict: ledger.OutcomeDesign, want: actImplement},
-		{name: "approved", verdict: ledger.OutcomeApprove, want: actQueue, inLane: true},
-		{name: "unreviewed on own paths", own: true, want: actReview},
-		{name: "approved on own paths", own: true, verdict: ledger.OutcomeApprove, want: actAskMerge},
+		{name: "unreviewed", want: ActReview},
+		{name: "rejected", verdict: ledger.OutcomeChanges, want: ActImplement},
+		{name: "decision to settle", verdict: ledger.OutcomeDesign, want: ActImplement},
+		{name: "approved", verdict: ledger.OutcomeApprove, want: ActQueue, inLane: true},
+		{name: "unreviewed on own paths", own: true, want: ActReview},
+		{name: "approved on own paths", own: true, verdict: ledger.OutcomeApprove, want: ActAskMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := designPR(issue.CISuccess, designDone("h1"))
-			o.queueConfigured, o.mergeQueue.On = true, true
+			o.MergeQueue.On = true
 			if tc.own {
-				o.own = []string{"kindling/README.md"}
+				o.Own = []string{"kindling/README.md"}
 			}
 			if tc.verdict == "" {
 				o.Review = nil
@@ -195,8 +197,8 @@ func TestDesignReviewGatesMerge(t *testing.T) {
 			if entry, ok := o.laneEntry(); !ok || entry.InLane != tc.inLane {
 				t.Errorf("lane = %+v, want in lane %t", entry, tc.inLane)
 			}
-			if act := derive(o, testLimits); act.kind != tc.want {
-				t.Errorf("derive = %v (%s), want %v", act.kind, act.reason, tc.want)
+			if act := deriveQueued(o, testLimits); act.Kind != tc.want {
+				t.Errorf("derive = %v (%s), want %v", act.Kind, act.Reason, tc.want)
 			}
 		})
 	}
@@ -221,7 +223,7 @@ func TestDesignReviewExhaustion(t *testing.T) {
 			limits := withTriage
 			limits.Attempts, limits.ReviewRounds = tc.attempts, tc.rounds
 			act := derive(o, limits)
-			if act.kind != actEscalate || act.statement == nil || act.statement.Cause != ledger.CauseDesignReview || !ownsPath(act.statement.Cause) {
+			if act.Kind != ActEscalate || act.Statement == nil || act.Statement.Cause != ledger.CauseDesignReview || !OwnsPath(act.Statement.Cause) {
 				t.Fatalf("derive = %+v, want direct design-review hold", act)
 			}
 		})
@@ -243,9 +245,9 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := designPR(issue.CIFailure, append([]ledger.Attempt{designDone("h1")}, tt.attempts...)...)
-			o.behind = true
-			if act := derive(o, withTriage); act.kind != actRebase {
-				t.Errorf("derive = %v (%s), want rebase", act.kind, act.reason)
+			o.Behind = true
+			if act := derive(o, withTriage); act.Kind != ActRebase {
+				t.Errorf("derive = %v (%s), want rebase", act.Kind, act.Reason)
 			}
 		})
 	}
@@ -255,8 +257,8 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
 	o := designPR(issue.CISuccess, implemented("h1", 1))
 	o.Author, o.Review = "", nil
-	if act := derive(o, testLimits); act.kind != actReview {
-		t.Errorf("green unreviewed ordinary PR: %v, want review", act.kind)
+	if act := derive(o, testLimits); act.Kind != ActReview {
+		t.Errorf("green unreviewed ordinary PR: %v, want review", act.Kind)
 	}
 }
 
@@ -265,7 +267,7 @@ func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
 func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	o := designPR(issue.CIFailure, designDone("h1"))
 	act := derive(o, testLimits)
-	if act.kind != actFix || fixOf(act) == nil || fixOf(act).Head != "h1" || len(fixOf(act).CI) != 1 {
+	if act.Kind != ActFix || fixOf(act) == nil || fixOf(act).Head != "h1" || len(fixOf(act).CI) != 1 {
 		t.Fatalf("CI failure on a design PR: %+v, want the fixer on h1 with the failing job", act)
 	}
 
@@ -273,28 +275,28 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	// authored the head, and a second failure is fixed once more.
 	o = designPR(issue.CIFailure, designDone("h1"), fixDone("h1", "h2"))
 	o.PR = githubtest.OpenPR("h2", false)
-	if act := derive(o, testLimits); act.kind != actFix {
-		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.kind)
+	if act := derive(o, testLimits); act.Kind != ActFix {
+		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.Kind)
 	}
 
 	// A fixer that left the head failing the checks sends it to final triage.
 	o = designPR(issue.CIFailure, designDone("h1"), fixed(ledger.OutcomeChecksFailed, "h1", ""))
-	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).Final {
-		t.Errorf("after the fixer failed: %v, want final triage", act.kind)
+	if act := derive(o, testLimits); act.Kind != ActTriage || !triageOf(act).Final {
+		t.Errorf("after the fixer failed: %v, want final triage", act.Kind)
 	}
 
 	// The loop is bounded by the attempt limit.
 	o = designPR(issue.CIFailure, designDone("h1"),
 		fixDone("h1", "h2"), fixDone("h2", "h3"), fixDone("h3", "h4"))
 	o.PR = githubtest.OpenPR("h4", false)
-	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).Final {
-		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
+	if act := derive(o, testLimits); act.Kind != ActTriage || !triageOf(act).Final {
+		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.Kind)
 	}
 
 	// The maintainer's request for changes still goes to the designer.
 	o = designPR(issue.CISuccess, designDone("h1"))
-	o.asked = true
-	if act := derive(o, testLimits); act.kind != actImplement {
-		t.Errorf("maintainer asked for changes: %v, want the designer", act.kind)
+	o.Asked = true
+	if act := derive(o, testLimits); act.Kind != ActImplement {
+		t.Errorf("maintainer asked for changes: %v, want the designer", act.Kind)
 	}
 }

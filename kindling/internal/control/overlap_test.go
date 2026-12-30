@@ -231,8 +231,8 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						t.Fatal(err)
 					}
 					f.s.noteLane(&o)
-					act := f.s.preferReadyOverlap(ctx, o, derive(o, testLimits))
-					if !mergeReady(act) {
+					act := f.s.preferReadyOverlap(ctx, o, deriveUnder(f.s, o, testLimits))
+					if !MergeReady(act) {
 						t.Fatalf("older move is blocked by newer move: %+v", act)
 					}
 				}

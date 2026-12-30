@@ -75,7 +75,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runRebase(f.s, t.Context(), jobOf(o), o, action{}); err != nil {
+		if err := runRebase(f.s, t.Context(), jobOf(o), o, Action{}); err != nil {
 			t.Fatal(err)
 		}
 		head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
@@ -155,13 +155,13 @@ func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 				waitSwitchMarker(t, work, "ready")
 				f.s.drainForSwitch()
 				releaseSwitchChild(t, work)
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				assertSuspended(t, f, before)
 				f.restartReplan()
-				t.Cleanup(f.s.jobs.Wait)
+				t.Cleanup(f.s.inflight.Wait)
 			}
 			f.s.config().Commands.Check = []string{"bash", "-ec", `test "$(cat a.go)" = 'otherRegistration()'`}
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			if got := f.lastAttempt(config.RoleImplementer); got.Outcome != ledger.OutcomeDone || len(h.specs) != 1 {
 				t.Fatalf("expected one passing delivery, got %+v and %d launches", got, len(h.specs))
 			}

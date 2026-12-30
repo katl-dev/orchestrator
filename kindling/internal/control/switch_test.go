@@ -114,7 +114,7 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 				f.s.drainForSwitch()
 			}
 			releaseSwitchChild(t, work)
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 
 			if operator {
 				if len(h.specs) != 2 {
@@ -145,13 +145,13 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			}
 
 			f.restartReplan()
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 			reopened := assertSuspended(t, f, before).Attempt
 			if !reopened.Started.Equal(suspended.Started) || reopened.Cost != suspended.Cost ||
 				!slices.Equal(reopened.Usage, suspended.Usage) {
 				t.Fatalf("startup changed the suspended attempt: %+v", reopened)
 			}
-			requireNext(t, f, actImplement)
+			requireNext(t, f, ActImplement)
 			f.s.config().Commands.Check = []string{
 				"bash", "-ec",
 				`test "$(cat partial.txt)" = unfinished && test "$(cat after-snapshot.txt)" = retained &&
@@ -160,7 +160,7 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			if err := f.s.reconcile(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			for path, want := range map[string]string{"a.txt": "edited", "b.txt": "retained-tracked"} {
 				content, err := os.ReadFile(filepath.Join(work, path))
 				if err != nil || string(content) != want {
@@ -225,7 +225,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	work := f.s.ws.IssueWorktree(7)
 	_, updateHead, _ := setupUpdateFixture(f, nil)
 	start()
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	waitSwitchMarker(t, work, "ready")
 	live := f.document().Running
 	if len(live) != 1 {
@@ -237,7 +237,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	behindFor(t, f.s, 30*time.Minute)
 	f.checkBuild()
 	done := make(chan struct{})
-	go func() { f.s.jobs.Wait(); close(done) }()
+	go func() { f.s.inflight.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -267,7 +267,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 
 	f.restartReplan()
 	start()
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	waitSwitchMarker(t, work, "second-ready")
 	h.mu.Lock()
 	specs := slices.Clone(h.specs)
@@ -293,7 +293,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 
 	f.s.drainForSwitch()
 	done = make(chan struct{})
-	go func() { f.s.jobs.Wait(); close(done) }()
+	go func() { f.s.inflight.Wait(); close(done) }()
 	select {
 	case <-done:
 		t.Fatal("second switch interrupted the same attempt again")
@@ -318,7 +318,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 
 	f.restartReplan()
 	start()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	doc = f.document()
 	got := doc.Ledger.Last()
 	if len(h.specs) != 2 || doc.Suspended != nil || len(doc.Running) != 0 ||
@@ -382,7 +382,7 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("waiting turn did not leave after its slot was granted")
 	}
-	s.jobs.Wait()
+	s.inflight.Wait()
 	if len(h.specs) != 0 || s.heldSlots() != 0 {
 		t.Errorf("after switch: %d harness launches and %d slots held", len(h.specs), s.heldSlots())
 	}
@@ -419,13 +419,13 @@ func TestTurnAskedOnceIsNotRelaunched(t *testing.T) {
 	if err := <-result; !errors.Is(err, sched.ErrSwitchInterrupted) || len(h.specs) != 1 {
 		t.Errorf("turn returned %v after %d launches, want %v after 1", err, len(h.specs), sched.ErrSwitchInterrupted)
 	}
-	s.jobs.Wait()
+	s.inflight.Wait()
 }
 
 func switchAuthorFixture(t *testing.T, results []string, scripts ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
 	f, h := replanFixture(t, results, scripts...)
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	f.s.config().Limits.Attempts = 1
 	models := f.s.config().Models
 	m := models["two/c"]
@@ -433,7 +433,7 @@ func switchAuthorFixture(t *testing.T, results []string, scripts ...string) (*fi
 	m.Price.Input = 1e6
 	models["two/c"] = m
 	f.seedReplan("", attemptRow(""))
-	requireNext(t, f, actImplement)
+	requireNext(t, f, ActImplement)
 	return f, h
 }
 
@@ -517,20 +517,20 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context, j *attempt.Job) error {
+		if err := s.start(t.Context(), o, Action{Kind: ActReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 			return runReviewJob(s, ctx, j, o, profile, profile)
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	before := f.document().Ledger
 	start(original)
 	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	done := make(chan struct{})
-	go func() { f.s.jobs.Wait(); close(done) }()
+	go func() { f.s.inflight.Wait(); close(done) }()
 	select {
 	case <-done:
 		t.Fatal("switch interrupted the read-only reviewer")
@@ -548,12 +548,12 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 	}
 
 	f.restartReplan()
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	for _, role := range []string{config.RoleReviewer, config.RoleChecker} {
 		f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{reordered, original}}
 	}
 	start(reordered)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if len(h.specs) != 2 || h.specs[1].Profile.String() != reordered || !strings.Contains(h.specs[1].Brief, "a.go:3") {
 		t.Fatalf("checker did not receive the saved finding: %+v", h.specs)
 	}
@@ -614,7 +614,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 			waitSwitchMarker(t, work, "ready")
 			f.s.drainForSwitch()
 			releaseSwitchChild(t, work)
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			entry := assertSuspended(t, f, before)
 			if h.specs[0].Resume != "s1" || entry.Attempt.Cost != 2 {
 				t.Fatalf("expected the suspended fix to reuse the previous session, got %+v", entry.Attempt)
@@ -627,7 +627,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 			}
 
 			f.restartReplan()
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 			// Wait for the replacement child so its attempt is live while
 			// checking that the fallback itself consumed no allowance.
 			start()
@@ -658,7 +658,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(work, "replacement-release"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 		})
 	}
 }
@@ -715,28 +715,28 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				act := action{kind: actRebase}
+				act := Action{Kind: ActRebase}
 				if err := s.startFree(t.Context(), o, act, "rebase", func(ctx context.Context, j *attempt.Job) error {
 					return runRebase(s, ctx, j, o, act)
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 			start()
 			work := f.s.ws.IssueWorktree(7)
 			waitSwitchMarker(t, work, "ready")
 			f.s.drainForSwitch()
 			releaseSwitchChild(t, work)
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if _, err := os.Stat(filepath.Join(work, "checked")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("fixer's check started during the switch: %v", err)
 			}
 
 			f.restartReplan()
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 			start()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if len(h.specs) != len(results) {
 				t.Fatalf("rebase launched %d turns, want %d", len(h.specs), len(results))
 			}
@@ -768,7 +768,7 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	entry := assertSuspended(t, f, before)
 	if entry.Attempt.Rounds != 2 || entry.Attempt.Cost != 5 ||
 		entry.Attempt.FixRounds == nil || *entry.Attempt.FixRounds != 1 {
@@ -776,8 +776,8 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 	}
 
 	f.restartReplan()
-	t.Cleanup(f.s.jobs.Wait)
-	f.replanStep(actImplement)
+	t.Cleanup(f.s.inflight.Wait)
+	f.replanStep(ActImplement)
 	got := f.document().Ledger.Last()
 	if len(h.specs) != 2 || got == nil || got.Outcome != ledger.OutcomeDone ||
 		got.Rounds != 2 || got.Cost != 5 || !got.Started.Equal(entry.Attempt.Started) ||
@@ -796,7 +796,7 @@ func TestSwitchResumesAfterManualHold(t *testing.T) {
 	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, f.s.ws.IssueWorktree(7))
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	entry := assertSuspended(t, f, before)
 	total := f.document().RecordedSpend()
 	if total == 0 {
@@ -807,16 +807,16 @@ func TestSwitchResumesAfterManualHold(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
-	f.replanStep(actRecordHold)
+	f.replanStep(ActRecordHold)
 	if d := f.document(); d.Suspended == nil || !d.Ledger.Escalated() || d.RecordedSpend() != total {
 		t.Fatalf("manual hold changed the suspended round: %+v", d)
 	}
 	f.removeLabel(issue.LabelActionNeeded)
-	f.replanStep(actRelease)
+	f.replanStep(ActRelease)
 	if d := f.document(); d.Suspended == nil || d.RecordedSpend() != total {
 		t.Fatalf("release changed the suspended round: %+v", d)
 	}
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	d := f.document()
 	got := d.Ledger.Last()
 	if d.Suspended != nil || len(d.Running) != 0 || len(h.specs) != 1 || got == nil ||
@@ -845,7 +845,7 @@ func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	entry := assertSuspended(t, f, before)
 	if entry.Attempt.Profile != original || entry.Attempt.Cost != 3 {
 		t.Fatalf("unexpected suspended author: %+v", entry.Attempt)
@@ -853,7 +853,7 @@ func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
 
 	f.restartReplan()
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{reordered, original}}
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	doc := f.document()
 	got := doc.Ledger.Last()
 	if len(h.specs) != 1 || doc.Suspended != nil || len(doc.Running) != 0 ||
@@ -869,23 +869,23 @@ func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
 	f, h := replanFixture(t, []string{`{"status":"stopped","need":{}}`, planResult(t)}, holdChild)
 	f.s.config().Limits.Attempts = 1
 	work := f.s.ws.IssueWorktree(7)
-	requireNext(t, f, actPlan)
-	t.Cleanup(f.s.jobs.Wait)
+	requireNext(t, f, ActPlan)
+	t.Cleanup(f.s.inflight.Wait)
 	f.must()
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	entry := assertSuspended(t, f, ledger.Ledger{})
 
 	f.restartReplan()
-	f.replanStep(actPlan)
+	f.replanStep(ActPlan)
 	doc := f.document()
 	plan := doc.LatestPlan(entry.Attempt.Started)
 	if plan == nil || plan.Text != newPlanText || len(h.specs) != 2 || h.specs[1].Resume != "s1" {
 		t.Fatalf("repaired plan is missing its original identity: plan %+v, launches %d", plan, len(h.specs))
 	}
-	requireNext(t, f, actImplement)
+	requireNext(t, f, ActImplement)
 }
 
 // Replaying the second turn must compare its check to the first failure.
@@ -904,10 +904,10 @@ func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	f.restartReplan()
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	got := f.document().Ledger.Last()
 	if got == nil || got.Outcome != ledger.OutcomeNoProgress || got.Rounds != 2 ||
 		len(h.specs) != 3 || h.specs[2].Brief != author.HandoverBrief {
@@ -928,10 +928,10 @@ func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	f.restartReplan()
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	got := f.document().Ledger.Last()
 	if got == nil || got.Need == nil || got.Need.Kind != ledger.NeedPrerequisite ||
 		len(h.specs) != 3 || got.Rounds != 2 {
@@ -1005,7 +1005,7 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 			eventually(t, "interrupted turn waiting for slot", func() bool { return s.claimCount() == 1 })
 			s.drainForSwitch()
 			finish()
-			s.jobs.Wait()
+			s.inflight.Wait()
 			doc := f.document()
 			if doc.Suspended == nil || len(doc.Suspended.Attempts) != 1 || len(h.specs) != tc.resumeAt {
 				t.Fatalf("interrupted round did not suspend: %+v, launches %d", doc.Suspended, len(h.specs))
@@ -1016,7 +1016,7 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 			}
 
 			f.restartReplan()
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			got := f.document().Ledger.Last()
 			if got == nil || got.Outcome != tc.wantOutcome || got.Rounds != tc.wantRounds || !got.Started.Equal(entry.Started) || len(h.specs) != len(tc.results) {
 				t.Fatalf("resumed attempt lost round progress: %+v, launches %d", got, len(h.specs))
@@ -1060,13 +1060,13 @@ func TestSwitchResumedDeliveryPreservesUnappliedPatch(t *testing.T) {
 	waitSwitchMarker(t, gate, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, gate)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if !strings.Contains(h.specs[0].Brief, "/launch/kept.patch") {
 		t.Fatal("expected older work to be provided as a patch")
 	}
 
 	f.restartReplan()
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	_, patch, err := f.s.ws.Restore(ctx, work, 7)
 	if err != nil || !strings.Contains(patch, "partial.txt") {
 		t.Fatalf("resume lost the earlier kept patch, error %v, patch %q", err, patch)
@@ -1092,19 +1092,19 @@ func TestSwitchResumesEmbeddedDesignFixer(t *testing.T) {
 	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Commands.Check = []string{"bash", "-ec", "test \"$(cat docs/design.md)\" = fixed"}
 	gate := filepath.Join(f.s.ws.IssueWorktree(7), "docs", "gate")
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	f.must()
 	waitSwitchMarker(t, gate, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, gate)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	suspended := f.document().Suspended
 	if suspended == nil || len(suspended.Attempts) != 2 {
 		t.Fatalf("expected designer and fixer to suspend together: %+v", suspended)
 	}
 
 	f.restartReplan()
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	fixer := f.lastAttempt(config.RoleFixer)
 	if len(h.specs) != 2 || fixer.Outcome != ledger.OutcomeDone || !fixer.Started.Equal(suspended.Attempts[1].Attempt.Started) {
 		t.Fatalf("original fixer did not complete: %+v, launches %d", fixer, len(h.specs))
@@ -1114,10 +1114,10 @@ func TestSwitchResumesEmbeddedDesignFixer(t *testing.T) {
 // An approved green head can merge inline without launching its suspended CI fixer.
 func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 	f, _ := designFixture(t, true)
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	head := f.state().PR.Head.SHA
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "one/b/low"})
-	requireNext(t, f, actMerge)
+	requireNext(t, f, ActMerge)
 	f.seed(func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "fix", Expected: head, Attempts: []issue.SuspendedAttempt{{
 			Attempt: attemptRow(config.RoleFixer, withStarted(time.Now()), withCost(5)),
@@ -1174,10 +1174,10 @@ func TestSwitchResumedRoundKeepsRefusalRound(t *testing.T) {
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	f.restartReplan()
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	got := f.document().Ledger.Last()
 	if got == nil || got.Outcome != ledger.OutcomeDone || got.Rounds != 3 || len(h.specs) != 3 {
 		t.Fatalf("resumed attempt lost its extra round: %+v, launches %d", got, len(h.specs))

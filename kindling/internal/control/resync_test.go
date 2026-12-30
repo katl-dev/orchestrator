@@ -258,9 +258,9 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 				f.s.setBuildCommit("")
 			}
 
-			f.replanStep(actTriage)
-			f.replanStep(actUnblock)
-			f.replanStep(actWait)
+			f.replanStep(ActTriage)
+			f.replanStep(ActUnblock)
+			f.replanStep(ActWait)
 			prHead := f.repo.Commit(issue.BranchName(9), map[string]string{tc.path: "blocker's change\n"}, "deliver blocker")
 			f.repo.Commit("main", map[string]string{"kindling/unrelated.go": "package main\n"}, "update kindling independently")
 			f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-q", "-m", "merge blocker", issue.BranchName(9))
@@ -279,7 +279,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			if tc.wantWait {
 				before := f.outcomes()
 				for range 2 {
-					f.replanStep(actWait)
+					f.replanStep(ActWait)
 					assertNoStatements(t, f)
 					assertNotHeld(t, f)
 					assertOutcomes(t, f, before)
@@ -290,7 +290,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 				}
 				f.s.setBuildCommit(merged)
 			}
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			assertNotHeld(t, f)
 			if len(h.specs) != 2 || f.state().PR == nil {
 				t.Errorf("author did not deliver after the blocker closed: ledger %q, labels %q, model calls %d", f.outcomes(), f.labels(), len(h.specs))
@@ -678,7 +678,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	allowFailure := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(allowFailure) })
 	t.Cleanup(finish)
-	if err := f.s.startFree(ctx, observed{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}, action{kind: actRebase}, "rebase", func(context.Context, *attempt.Job) error {
+	if err := f.s.startFree(ctx, Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}}, Action{Kind: ActRebase}, "rebase", func(context.Context, *attempt.Job) error {
 		<-allowFailure
 		return errors.New("rebase failed")
 	}); err != nil {
@@ -693,7 +693,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	assertOutcomes(t, f, "")
 
 	finish()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if got := f.s.queueLen(); got != 0 {
 		t.Fatalf("failed job queued %d issues, want none", got)
 	}

@@ -21,13 +21,13 @@ func TestNoPlanLabelDecidesPlanning(t *testing.T) {
 		name   string
 		labels []string
 		risk   string
-		want   actionKind
+		want   ActionKind
 	}{
-		{"unlabelled", nil, "risk", actPlan},
-		{"labelled", []string{issue.LabelNoPlan}, "risk", actImplement},
-		{"labelled and risky", []string{issue.LabelNoPlan, "risk"}, "risk", actPlan},
-		{"risk label unset matches nothing", []string{issue.LabelNoPlan, "area/queue"}, "", actImplement},
-		{"unrelated labels", []string{"area/queue"}, "risk", actPlan},
+		{"unlabelled", nil, "risk", ActPlan},
+		{"labelled", []string{issue.LabelNoPlan}, "risk", ActImplement},
+		{"labelled and risky", []string{issue.LabelNoPlan, "risk"}, "risk", ActPlan},
+		{"risk label unset matches nothing", []string{issue.LabelNoPlan, "area/queue"}, "", ActImplement},
+		{"unrelated labels", []string{"area/queue"}, "risk", ActPlan},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFiling(t)
@@ -38,8 +38,8 @@ func TestNoPlanLabelDecidesPlanning(t *testing.T) {
 				}
 			})
 
-			if got := f.next(); got.kind != tt.want {
-				t.Errorf("next = %s (%s), want %s", got.kind, got.reason, tt.want)
+			if got := f.next(); got.Kind != tt.want {
+				t.Errorf("next = %s (%s), want %s", got.Kind, got.Reason, tt.want)
 			}
 		})
 	}
@@ -121,46 +121,50 @@ func TestUnplannedStopsGoToOnePlan(t *testing.T) {
 
 	for _, tt := range []struct {
 		name string
-		o    observed
-		want actionKind
+		o    Observation
+		want ActionKind
 	}{
-		{"handover suggests design", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{handoverStop("design")}}}}, actPlanStop},
-		{"handover suggests split", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{handoverStop("split")}}}}, actPlanStop},
+		{"handover suggests design", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{handoverStop("design")}}}}}, ActPlanStop},
+		{"handover suggests split", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{handoverStop("split")}}}}}, ActPlanStop},
 		// Without a pull request only a no-plan issue reaches the implementer unplanned.
-		{"spent attempts", observed{
-			Snapshot: issue.Snapshot{
-				Issue: openIssue(),
-				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-					impl(ledger.OutcomeChecksFailed, "", 1), impl(ledger.OutcomeNoProgress, "", 1), impl(ledger.OutcomeChecksFailed, "", 1),
-				}},
+		{"spent attempts", Observation{
+			Facts: Facts{
+				Snapshot: issue.Snapshot{
+					Issue: openIssue(),
+					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
+						impl(ledger.OutcomeChecksFailed, "", 1), impl(ledger.OutcomeNoProgress, "", 1), impl(ledger.OutcomeChecksFailed, "", 1),
+					}},
+				},
+				NoPlan: true,
 			},
-			noPlan: true,
-		}, actPlanStop},
-		{"review rounds", rejected(nil, impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges)), actPlanStop},
-		{"review asks for a design", rejected(nil, impl1, reviewed(ledger.OutcomeDesign)), actPlanStop},
+		}, ActPlanStop},
+		{"review rounds", rejected(nil, impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges)), ActPlanStop},
+		{"review asks for a design", rejected(nil, impl1, reviewed(ledger.OutcomeDesign)), ActPlanStop},
 
-		{"the same handover on a planned issue", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{planned(), handoverStop("design")}}}}, actTriage},
-		{"the same rounds on a planned issue", rejected(inForce, impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges)), actTriage},
-		{"the same design review on a planned issue", rejected(inForce, impl1, reviewed(ledger.OutcomeDesign)), actTriage},
-		{"prerequisite", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{prerequisite}}}}, actTriage},
-		{"design need", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{design}}}}, actTriage},
-		{"maintainer need", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{maintainer}}}}, actEscalate},
-		{"harness failures", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: implFailed}}}, actEscalate},
-		{"push failures", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: pushFailed}}}, actEscalate},
-		{"a planner that spent its attempts", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: append(slices.Clone(plannerSpent), handoverStop("design"))}}}, actTriage},
-		{"a design issue", observed{
-			Snapshot: issue.Snapshot{
-				Issue:  openIssue(),
-				Author: config.RoleDesigner,
-				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-					endedRow(config.RoleDesigner, ledger.OutcomeChecksFailed), endedRow(config.RoleDesigner, ledger.OutcomeChecksFailed), endedRow(config.RoleDesigner, ledger.OutcomeChecksFailed),
-				}},
+		{"the same handover on a planned issue", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{planned(), handoverStop("design")}}}}}, ActTriage},
+		{"the same rounds on a planned issue", rejected(inForce, impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges), impl1, reviewed(ledger.OutcomeChanges)), ActTriage},
+		{"the same design review on a planned issue", rejected(inForce, impl1, reviewed(ledger.OutcomeDesign)), ActTriage},
+		{"prerequisite", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{prerequisite}}}}}, ActTriage},
+		{"design need", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{design}}}}}, ActTriage},
+		{"maintainer need", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{maintainer}}}}}, ActEscalate},
+		{"harness failures", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: implFailed}}}}, ActEscalate},
+		{"push failures", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: pushFailed}}}}, ActEscalate},
+		{"a planner that spent its attempts", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: append(slices.Clone(plannerSpent), handoverStop("design"))}}}}, ActTriage},
+		{"a design issue", Observation{
+			Facts: Facts{
+				Snapshot: issue.Snapshot{
+					Issue:  openIssue(),
+					Author: config.RoleDesigner,
+					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
+						endedRow(config.RoleDesigner, ledger.OutcomeChecksFailed), endedRow(config.RoleDesigner, ledger.OutcomeChecksFailed), endedRow(config.RoleDesigner, ledger.OutcomeChecksFailed),
+					}},
+				},
 			},
-		}, actTriage},
+		}, ActTriage},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := derive(tt.o, withTriage); got.kind != tt.want {
-				t.Errorf("derive = %s (%s), want %s", got.kind, got.reason, tt.want)
+			if got := derive(tt.o, withTriage); got.Kind != tt.want {
+				t.Errorf("derive = %s (%s), want %s", got.Kind, got.Reason, tt.want)
 			}
 		})
 	}
@@ -237,7 +241,7 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				}
 				f.record(attempts...)
 
-				f.replanStep(actPlanStop)
+				f.replanStep(ActPlanStop)
 				entry := f.document().Ledger.Last()
 				if entry.Role != ledger.RoleKindling || entry.Outcome != ledger.OutcomeReplanned || entry.Triage == nil || entry.Replan == nil ||
 					!entry.Replan.TriageStarted.Equal(entry.Started) || (entry.Triage.PRDisposition == ledger.PrKeep) != withPR {
@@ -246,7 +250,7 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				if got := f.state().Issue.Body; got != "Original scope" {
 					t.Errorf("the issue body was rewritten: %q", got)
 				}
-				f.replanStep(actPlan)
+				f.replanStep(ActPlan)
 				if n := len(h.specs); n != 1 {
 					t.Fatalf("%d model calls, want one plan", n)
 				}
@@ -259,7 +263,7 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 					}
 				}
 
-				f.replanStep(actImplement)
+				f.replanStep(ActImplement)
 				if len(h.specs) != 2 || h.specs[1].Resume != "" {
 					t.Fatalf("%d model calls, resume %q, want one fresh author attempt", len(h.specs), h.specs[1].Resume)
 				}
@@ -288,8 +292,8 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				// The issue has now had a plan: the same stop goes to triage.
 				o.Ledger.Attempts = append(slices.Clone(o.Ledger.Attempts), handoverStop("design"))
 				o.PR, o.Review = nil, nil
-				if got := derive(o, f.s.config().Limits); got.kind != actTriage {
-					t.Errorf("second stop: derive = %s (%s), want triage", got.kind, got.reason)
+				if got := deriveUnder(f.s, o, f.s.config().Limits); got.Kind != ActTriage {
+					t.Errorf("second stop: derive = %s (%s), want triage", got.Kind, got.Reason)
 				}
 			})
 		}

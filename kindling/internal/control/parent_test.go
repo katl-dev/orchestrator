@@ -67,8 +67,8 @@ func TestParentIsNeverWorked(t *testing.T) {
 	act := f.next()
 	f.must()
 
-	if act.kind != actWait || !strings.Contains(act.reason, "1 of 2") {
-		t.Errorf("next = %v %q, want a wait on 1 of 2 sub-issues closed", act.kind, act.reason)
+	if act.Kind != ActWait || !strings.Contains(act.Reason, "1 of 2") {
+		t.Errorf("next = %v %q, want a wait on 1 of 2 sub-issues closed", act.Kind, act.Reason)
 	}
 	if w := f.state().Writes; len(w) != 0 {
 		t.Errorf("reconcile wrote %q for a parent that waits", w)
@@ -289,14 +289,14 @@ func TestIssueBlockedByParentWaits(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{blocker} })
 
 	act := f.next()
-	if act.kind != actWait || !strings.Contains(act.reason, "#9") {
-		t.Errorf("next = %v %q, want a wait on #9", act.kind, act.reason)
+	if act.Kind != ActWait || !strings.Contains(act.Reason, "#9") {
+		t.Errorf("next = %v %q, want a wait on #9", act.Kind, act.Reason)
 	}
 
 	blocker.State = "closed"
 	f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{blocker} })
-	if act := f.next(); act.kind != actPlan {
-		t.Errorf("next = %v %q after the parent closed, want a plan", act.kind, act.reason)
+	if act := f.next(); act.Kind != ActPlan {
+		t.Errorf("next = %v %q after the parent closed, want a plan", act.Kind, act.Reason)
 	}
 }
 
@@ -308,14 +308,14 @@ func TestParentsBlockerHoldsSubIssue(t *testing.T) {
 	f.other(parent, 0, blocker)
 
 	act := f.next()
-	if act.kind != actWait || !strings.Contains(act.reason, "#5") {
-		t.Errorf("next = %v %q, want a wait on #5", act.kind, act.reason)
+	if act.Kind != ActWait || !strings.Contains(act.Reason, "#5") {
+		t.Errorf("next = %v %q, want a wait on #5", act.Kind, act.Reason)
 	}
 
 	blocker.State = "closed"
 	f.other(parent, 0, blocker)
-	if act := f.next(); act.kind != actPlan {
-		t.Errorf("next = %v %q after the blocker closed, want a plan", act.kind, act.reason)
+	if act := f.next(); act.Kind != ActPlan {
+		t.Errorf("next = %v %q after the blocker closed, want a plan", act.Kind, act.Reason)
 	}
 }
 
@@ -330,8 +330,8 @@ func TestAncestorsBlockersHoldSubIssueThroughEveryLevel(t *testing.T) {
 	f.other(open(9, 1), 10)
 	f.other(open(10, 1), 0, open(5, 0))
 
-	if act := f.next(); act.kind != actWait || !strings.Contains(act.reason, "#5") {
-		t.Errorf("next = %v %q, want a wait on the grandparent's blocker #5", act.kind, act.reason)
+	if act := f.next(); act.Kind != ActWait || !strings.Contains(act.Reason, "#5") {
+		t.Errorf("next = %v %q, want a wait on the grandparent's blocker #5", act.Kind, act.Reason)
 	}
 }
 
@@ -355,8 +355,8 @@ func TestIssueWithFollowUpSubIssueGetsImplementerAttempt(t *testing.T) {
 	})
 	f.followUp(subIssue(8, "open", ""))
 
-	f.replanStep(actPlan)
-	f.replanStep(actImplement)
+	f.replanStep(ActPlan)
+	f.replanStep(ActImplement)
 
 	if len(h.specs) != 2 {
 		t.Fatalf("got %d model calls, want a planner and an implementer", len(h.specs))
@@ -377,8 +377,8 @@ func TestClosingFollowUpSubIssueLeavesIssueWorked(t *testing.T) {
 			f := newFixture(t, "kind/task")
 			f.followUp(subIssue(8, "closed", reason))
 
-			if act := f.next(); act.kind != actPlan {
-				t.Errorf("next = %v %q, want a plan", act.kind, act.reason)
+			if act := f.next(); act.Kind != ActPlan {
+				t.Errorf("next = %v %q, want a plan", act.Kind, act.Reason)
 			}
 			f.must()
 
@@ -406,8 +406,8 @@ func TestOnlyEpicsBlockersHoldThroughNonEpicParents(t *testing.T) {
 
 			act := f.next()
 
-			if act.kind != actWait || !strings.Contains(act.reason, "#6") || strings.Contains(act.reason, "#5") {
-				t.Errorf("next = %v %q, want a wait on #6 and not #5", act.kind, act.reason)
+			if act.Kind != ActWait || !strings.Contains(act.Reason, "#6") || strings.Contains(act.Reason, "#5") {
+				t.Errorf("next = %v %q, want a wait on #6 and not #5", act.Kind, act.Reason)
 			}
 		})
 	}

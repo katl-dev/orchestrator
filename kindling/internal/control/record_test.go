@@ -31,7 +31,7 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const base = 4
 			role := config.RoleImplementer
-			o := observed{Snapshot: issue.Snapshot{Plan: inForce}, blockedBy: tc.openBlockers}
+			o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Plan: inForce}, BlockedBy: tc.openBlockers}}
 			failed := endedRow(role, ledger.OutcomeChecksFailed)
 			// A model that reports a need spends an attempt. An operator
 			// stop below leaves the allowance intact.
@@ -48,12 +48,12 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 			}
 			o.Ledger.Attempts = append(o.Ledger.Attempts, operatorStoppedRow(role))
 			limits := config.Limits{Attempts: base}
-			if act := authorStep(o, limits, nil, "try again"); act.kind != actImplement {
-				t.Fatalf("after %d author attempts, got %s (%s), want another attempt", tc.want-1, act.kind, act.reason)
+			if act := authorStep(o, limits, nil, "try again"); act.Kind != ActImplement {
+				t.Fatalf("after %d author attempts, got %s (%s), want another attempt", tc.want-1, act.Kind, act.Reason)
 			}
 			o.Ledger.Attempts = append(o.Ledger.Attempts, failed)
-			if act := authorStep(o, limits, nil, "try again"); act.kind != actEscalate || act.statement.Cause != ledger.CauseBudget {
-				t.Errorf("after %d author attempts, got %s (%s), want a budget escalation", tc.want, act.kind, act.reason)
+			if act := authorStep(o, limits, nil, "try again"); act.Kind != ActEscalate || act.Statement.Cause != ledger.CauseBudget {
+				t.Errorf("after %d author attempts, got %s (%s), want a budget escalation", tc.want, act.Kind, act.Reason)
 			}
 			o.Ledger.Attempts = append(o.Ledger.Attempts, kindlingRow(ledger.OutcomeReleased))
 			if got := attemptAllowance(o.Ledger, role, base, nil); got != base || o.Ledger.SpentAttempts(role) != 0 {

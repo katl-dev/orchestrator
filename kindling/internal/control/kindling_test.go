@@ -182,13 +182,13 @@ func TestBranchIssue(t *testing.T) {
 func TestLogsOnlyChanges(t *testing.T) {
 	var out bytes.Buffer
 	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]status.IssueState{}, running: map[int]*attempt.Job{}}
-	ci := action{kind: actWait, reason: "CI running on abc"}
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
+	ci := Action{Kind: ActWait, Reason: "CI running on abc"}
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue()}}}
 
 	if !s.setStatus(o, ci) || s.setStatus(o, ci) {
 		t.Error("setStatus must report the first decision as a change and a repeat as none")
 	}
-	if !s.setStatus(o, action{kind: actReview, reason: "head abc not reviewed"}) {
+	if !s.setStatus(o, Action{Kind: ActReview, Reason: "head abc not reviewed"}) {
 		t.Error("a new step is not reported as a change")
 	}
 
@@ -217,9 +217,9 @@ func TestLogsOnlyChanges(t *testing.T) {
 func TestFinishesUnselectedIssues(t *testing.T) {
 	var out bytes.Buffer
 	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]status.IssueState{}, running: map[int]*attempt.Job{}}
-	merge := action{kind: actMerge, reason: "approved, green and up to date"}
+	merge := Action{Kind: ActMerge, Reason: "approved, green and up to date"}
 	for _, n := range []int{7, 8, 9} {
-		s.setStatus(observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n, State: "open"}}}, merge)
+		s.setStatus(Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n, State: "open"}}}}, merge)
 	}
 	s.running[8] = &attempt.Job{}
 
@@ -256,7 +256,7 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 		t.Errorf("with only blocked issues:\n%s", &out)
 	}
 
-	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, action{kind: actWait, reason: "CI running on abc"})
+	s.setStatus(Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue()}}}, Action{Kind: ActWait, Reason: "CI running on abc"})
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "nothing to progress until GitHub changes") {
 		t.Errorf("with an unblocked issue waiting:\n%s", &out)
@@ -297,14 +297,14 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 // marks it, an untouched issue is not, and finishing an issue clears the mark.
 func TestStatusMarksStartedWork(t *testing.T) {
 	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]status.IssueState{}, running: map[int]*attempt.Job{}}
-	wait := action{kind: actWait, reason: "CI running on abc"}
+	wait := Action{Kind: ActWait, Reason: "CI running on abc"}
 	fresh := openIssue()
 	withPR := github.Issue{Number: 8, State: "open"}
 	withAttempt := github.Issue{Number: 9, State: "open"}
 
-	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: fresh}}, wait)
-	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: withPR, PR: &github.PR{Number: 31}}}, wait)
-	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: withAttempt, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{attemptRow("implementer")}}}}, wait)
+	s.setStatus(Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: fresh}}}, wait)
+	s.setStatus(Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: withPR, PR: &github.PR{Number: 31}}}}, wait)
+	s.setStatus(Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: withAttempt, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{attemptRow("implementer")}}}}}, wait)
 
 	got := map[int]status.IssueState{}
 	for _, is := range s.snapshot().Issues {
@@ -327,12 +327,12 @@ func TestStatusMarksStartedWork(t *testing.T) {
 func TestStatusReportsCurrentBlockers(t *testing.T) {
 	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]status.IssueState{}}
 	blocker := github.Issue{Number: 42, Title: "Blocker"}
-	blocked := observed{Snapshot: issue.Snapshot{Issue: openIssue()}, blockedBy: []int{blocker.Number}}
+	blocked := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue()}, BlockedBy: []int{blocker.Number}}}
 	s.setStatus(blocked, derive(blocked, config.Limits{}))
-	blocked.blockedBy[0] = 50 // The status owns the numbers from the recorded decision.
+	blocked.BlockedBy[0] = 50 // The status owns the numbers from the recorded decision.
 	s.setBlocked(github.Issue{Number: 8}, []github.Issue{blocker}, nil, nil)
 
-	ci := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 9, State: "open"}, PR: githubtest.OpenPR("abc", false), CI: issue.CIPending}, blockedBy: []int{blocker.Number}}
+	ci := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 9, State: "open"}, PR: githubtest.OpenPR("abc", false), CI: issue.CIPending}, BlockedBy: []int{blocker.Number}}}
 	s.setStatus(ci, derive(ci, config.Limits{}))
 
 	st := s.snapshot()
@@ -394,15 +394,17 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 // Repeated observations of the same merged issue must count only once.
 func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
 	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), status: map[int]status.IssueState{}}
-	o := observed{
-		Snapshot: issue.Snapshot{
-			Issue:  openIssue(),
-			PR:     &github.PR{Number: 70, Merged: true},
-			Ledger: ledger.Ledger{Attempts: []ledger.Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *ledger.Attempt) { a.Rounds = 1 })}},
+	o := Observation{
+		Facts: Facts{
+			Snapshot: issue.Snapshot{
+				Issue:  openIssue(),
+				PR:     &github.PR{Number: 70, Merged: true},
+				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *ledger.Attempt) { a.Rounds = 1 })}},
+			},
 		},
 	}
 	for range 2 {
-		s.setStatus(o, action{kind: actNone})
+		s.setStatus(o, Action{Kind: ActNone})
 	}
 	o.Ledger.Attempts[0].Cost = 100
 	delete(s.status, o.Issue.Number)

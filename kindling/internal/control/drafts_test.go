@@ -108,7 +108,7 @@ func (f *fixture) runAuthor() error {
 	if err != nil {
 		return err
 	}
-	return runImplement(f.s, context.Background(), jobOf(o), o, action{kind: actImplement})
+	return runImplement(f.s, context.Background(), jobOf(o), o, Action{Kind: ActImplement})
 }
 
 func (f *fixture) draftComments() []issue.AttemptDrafts {
@@ -158,16 +158,16 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	reviewer := &scriptedReviewer{results: []string{rejected, confirmReview(rejected), later, confirmReview(later)}}
 	f.harnesses["one"] = reviewer
 
-	step := func(want actionKind) {
+	step := func(want ActionKind) {
 		t.Helper()
-		if act := f.next(); act.kind != want {
-			t.Fatalf("next = %s (%s), want %s; ledger %q", act.kind, act.reason, want, f.outcomes())
+		if act := f.next(); act.Kind != want {
+			t.Fatalf("next = %s (%s), want %s; ledger %q", act.Kind, act.Reason, want, f.outcomes())
 		}
 		f.must()
-		f.s.jobs.Wait()
+		f.s.inflight.Wait()
 	}
-	step(actImplement)
-	step(actReview)
+	step(ActImplement)
+	step(ActReview)
 	first := f.state().PR.Head.SHA
 	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != first || answer.Outcome != ledger.OutcomeChanges {
 		t.Fatalf("review = %+v, want a rejection on %s", answer, first)
@@ -175,7 +175,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	briefHas(t, reviewer.specs[1].Brief, []string{"Drafts in force", old.Key, `"kindling_change": false`}, nil)
 	// The designer needs both the findings and the failed CI jobs on this head.
 	f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
-	step(actImplement)
+	step(ActImplement)
 	briefHas(t, designer.readBrief(t, 2), []string{"## CI failures", "## Review findings", finding.Body, "Drafts in force", old.Key}, nil)
 	second := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	if second == first || f.repo.Run(f.repo.Origin, "rev-parse", second+"^") != first ||
@@ -186,11 +186,11 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 		t.Errorf("designer attempt = %+v, want head %s with ContinuesCodeHead false", answer, second)
 	}
 	f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "in_progress", "" })
-	if act := f.next(); act.kind != actWait {
+	if act := f.next(); act.Kind != ActWait {
 		t.Fatalf("draft-only head with pending CI = %+v, want wait", act)
 	}
 	f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "completed", "success" })
-	step(actReview)
+	step(ActReview)
 	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != second {
 		t.Errorf("design reviewer attempt = %+v, want head %s", answer, second)
 	}
@@ -200,14 +200,14 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	if last.Verdict != ledger.OutcomeApprove || len(last.Findings) != 1 || !last.Findings[0].Capped || last.Findings[0].Draft != nil {
 		t.Fatalf("later review = %+v, want approval with a visible follow-up and no review draft", last)
 	}
-	step(actMerge)
+	step(ActMerge)
 	if st := f.state(); !githubtest.MergeRequested(st) || st.MergedSHA != second {
 		t.Fatalf("merge guard = %s, want %s", st.MergedSHA, second)
 	}
 	f.edit(func(st *githubtest.State) {
 		st.PR.State, st.PR.Merged, st.PR.Head.SHA = "closed", true, second
 	})
-	step(actFileDrafts)
+	step(ActFileDrafts)
 	created := f.created()
 	if len(created) != 1 || !strings.Contains(created[0].Body, revised.Body) || f.state().Issue.State != "closed" {
 		t.Fatalf("filed %+v, want only the revised draft and the design issue closed", created)
@@ -591,12 +591,14 @@ func TestMissingDraftsMakeTheDesignActionNeeded(t *testing.T) {
 // its result replaces, which drops them, or one that shows them on every issue.
 func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	f := newFiling(t)
-	design := observed{
-		Snapshot: issue.Snapshot{
-			Author: config.RoleDesigner,
-			Issue:  openIssue(),
-			PR:     githubtest.OpenPR("h1", false),
-			Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(filingtest.LeaseDraft(), "lease-parser", "Parse"), named(filingtest.TableDraft(), "status-table", "Render")}},
+	design := Observation{
+		Facts: Facts{
+			Snapshot: issue.Snapshot{
+				Author: config.RoleDesigner,
+				Issue:  openIssue(),
+				PR:     githubtest.OpenPR("h1", false),
+				Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(filingtest.LeaseDraft(), "lease-parser", "Parse"), named(filingtest.TableDraft(), "status-table", "Render")}},
+			},
 		},
 	}
 	fix := &issue.Fix{Head: "h1", Asked: true}
@@ -611,7 +613,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 		}
 	}
 
-	ordinary := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false)}}
+	ordinary := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false)}}}
 	if brief, err := f.s.briefs.ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
 		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
@@ -710,12 +712,14 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 
 			task := named(filingtest.LeaseDraft(), "renew-leases", "Renew leases")
 			task.BlockedBy = tt.blockedBy
-			o := observed{
-				Snapshot: issue.Snapshot{
-					Author: config.RoleDesigner,
-					Issue:  openIssue(),
-					PR:     githubtest.OpenPR("h1", false),
-					Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{task}},
+			o := Observation{
+				Facts: Facts{
+					Snapshot: issue.Snapshot{
+						Author: config.RoleDesigner,
+						Issue:  openIssue(),
+						PR:     githubtest.OpenPR("h1", false),
+						Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{task}},
+					},
 				},
 			}
 			present := append([]string{`"key": "renew-leases"`}, tt.present...)
@@ -774,14 +778,14 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 		blockedBy := func(i github.Issue) { f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{i} }) }
 
 		blockedBy(epic) // whatever has closed under it, the epic has not
-		if act := f.next(); act.kind != actWait || !strings.Contains(act.reason, "#100") {
-			t.Errorf("with the epic open: %v %q, want a wait on #100", act.kind, act.reason)
+		if act := f.next(); act.Kind != ActWait || !strings.Contains(act.Reason, "#100") {
+			t.Errorf("with the epic open: %v %q, want a wait on #100", act.Kind, act.Reason)
 		}
 
 		epic.State = "closed"
 		blockedBy(epic)
-		if act := f.next(); act.kind != actPlan {
-			t.Errorf("with the epic closed: %v %q, want a plan", act.kind, act.reason)
+		if act := f.next(); act.Kind != ActPlan {
+			t.Errorf("with the epic closed: %v %q, want a plan", act.Kind, act.Reason)
 		}
 	})
 }

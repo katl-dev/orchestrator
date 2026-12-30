@@ -103,12 +103,12 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	requireNext(t, f, actNits)
+	requireNext(t, f, ActNits)
 	if githubtest.MergeRequested(f.state()) {
 		t.Fatal("merged with unsettled nits")
 	}
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	fixed := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	if fixed == start || !strings.HasPrefix(f.repo.Run(f.repo.Origin, "show", fixed+":a.go"), "Line 1\n") {
 		t.Fatalf("nit edit was not pushed: %s", fixed)
@@ -134,7 +134,7 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	if len(reviews) != 2 || reviews[1].Nits.Status != issue.NitMade || reviews[1].Family != reviews[0].Family || reviews[1].Author != reviews[0].Author {
 		t.Fatalf("want the original approval carried to the nit head, got %+v", reviews)
 	}
-	requireNext(t, f, actMerge)
+	requireNext(t, f, ActMerge)
 	f.must()
 	if f.mergedHead() != fixed {
 		t.Fatalf("merged %s, want nit head %s", f.mergedHead(), fixed)
@@ -169,9 +169,9 @@ func TestNitFinderPreservesEditLines(t *testing.T) {
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	requireNext(t, f, actNits)
+	requireNext(t, f, ActNits)
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "" {
 		t.Fatalf("want finder, checker and nit attempt without repair, got %d launches", len(h.specs))
 	}
@@ -199,9 +199,9 @@ func TestNitFinderRepairsOptionalEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	requireNext(t, f, actNits)
+	requireNext(t, f, ActNits)
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if len(h.specs) != 4 || !strings.Contains(h.specs[3].Brief, nit.Body) || strings.Contains(h.specs[3].Brief, `"replace":["Line 1"]`) {
 		t.Fatalf("want the editless finding in one nit attempt, got %d launches", len(h.specs))
 	}
@@ -243,17 +243,17 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 				len(r.Findings[0].Edits) != 0 || len(followUpDrafts(r.Findings)) != 0 {
 				t.Fatalf("want an approving nit without edits or a draft, got %+v", r)
 			}
-			requireNext(t, f, actNits)
+			requireNext(t, f, ActNits)
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			o, err := f.s.observe(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if o.riskUnjudged {
+			if o.RiskUnjudged {
 				t.Fatal("the ordinary risk judgment did not carry to the nit head")
 			}
-			requireNext(t, f, actMerge)
+			requireNext(t, f, ActMerge)
 			f.must()
 			fixed := f.mergedHead()
 			if len(h.specs) != 3 || fixed == "" || fixed == start {
@@ -290,14 +290,14 @@ func TestNitEditDoesNotStartFirstScout(t *testing.T) {
 	f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1}
 	f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Roles[config.RoleArchitecture] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	requireNext(t, f, actReview)
+	requireNext(t, f, ActReview)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	requireNext(t, f, actNits)
+	requireNext(t, f, ActNits)
 	f.must()
-	f.s.jobs.Wait()
-	requireNext(t, f, actMerge)
+	f.s.inflight.Wait()
+	requireNext(t, f, ActMerge)
 	f.must()
 	fixed := f.mergedHead()
 	if len(h.specs) != 3 || fixed == "" || fixed == start {
@@ -319,7 +319,7 @@ func TestStructureFindingDoesNotStartNitJob(t *testing.T) {
 	if len(r.Findings) != 1 || r.Findings[0].Disposition != reviewpolicy.Structure {
 		t.Fatalf("want a structure finding, got %+v", r)
 	}
-	requireNext(t, f, actMerge)
+	requireNext(t, f, ActMerge)
 	f.must()
 	if f.mergedHead() != head || len(h.specs) != 2 {
 		t.Fatalf("merged %s after %d launches, want the reviewed head without a nit job", f.mergedHead(), len(h.specs))
@@ -348,9 +348,9 @@ func TestNitEditRespectsImplementerPaths(t *testing.T) {
 				h.scripts[0] += "\n" + forbidden
 			}
 			f.seedPendingNit(head)
-			requireNext(t, f, actNits)
+			requireNext(t, f, ActNits)
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			requireDroppedNit(t, f, head, `"README.md"`)
 			if got := f.postedReviews()[0].Nits.Reason; !strings.Contains(got, "configured paths") {
 				t.Fatalf("drop reason does not explain the role restriction: %s", got)
@@ -358,7 +358,7 @@ func TestNitEditRespectsImplementerPaths(t *testing.T) {
 			if len(h.specs) != 1 || strings.Contains(h.specs[0].Brief, `- "README.md"`) || !strings.Contains(h.specs[0].Brief, `- "a.go"`) {
 				t.Fatalf("expected only a.go in the allowed list of one attempt, got %+v", h.specs)
 			}
-			requireNext(t, f, actMerge)
+			requireNext(t, f, ActMerge)
 			f.must()
 			if f.mergedHead() != head {
 				t.Fatalf("merged %s, want the approved head %s", f.mergedHead(), head)
@@ -401,9 +401,9 @@ func TestNitEditReportsUneditableFindings(t *testing.T) {
 				Nits:     issue.ReviewNits{Status: issue.NitPending},
 			})
 
-			requireNext(t, f, actNits)
+			requireNext(t, f, ActNits)
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if len(h.specs) != 1 {
 				t.Fatalf("expected one nit attempt, got %d", len(h.specs))
 			}
@@ -430,7 +430,7 @@ func TestNitEditReportsUneditableFindings(t *testing.T) {
 				strings.Contains(dropped, "`a.go:1`") || strings.Contains(dropped, editable.Body) {
 				t.Fatalf("expected only the uneditable nit and its reason in the carried review, got %q", dropped)
 			}
-			requireNext(t, f, actMerge)
+			requireNext(t, f, ActMerge)
 			f.must()
 			if f.mergedHead() != fixed {
 				t.Fatalf("merged %s, want nit head %s", f.mergedHead(), fixed)
@@ -452,14 +452,14 @@ func TestNitEditSkipsWhenNoFindingIsEditable(t *testing.T) {
 		Nits:     issue.ReviewNits{Status: issue.NitPending},
 	})
 
-	requireNext(t, f, actNits)
+	requireNext(t, f, ActNits)
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if len(h.specs) != 0 {
 		t.Fatalf("expected no nit attempt, got %d", len(h.specs))
 	}
 	requireDroppedNit(t, f, head, `["b.go"] are outside the approved change`)
-	requireNext(t, f, actMerge)
+	requireNext(t, f, ActMerge)
 	f.must()
 	if f.mergedHead() != head {
 		t.Fatalf("merged %s, want the approved head %s", f.mergedHead(), head)
@@ -482,10 +482,10 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 	if wantSpent != f.s.config().Limits.Attempts || wantProfile == profiles[0] {
 		t.Fatal("fixture must spend the whole allowance and advance the ordinary author profile")
 	}
-	requireNext(t, f, actNits)
+	requireNext(t, f, ActNits)
 	f.must()
-	f.s.jobs.Wait()
-	requireNext(t, f, actMerge)
+	f.s.inflight.Wait()
+	requireNext(t, f, ActMerge)
 	after := f.document().Ledger
 	profile, resume := author.Choose(after, config.RoleImplementer, profiles, f.s.attempts.CanResume)
 	if spent := after.SpentAttempts(config.RoleImplementer); spent != wantSpent || profile != wantProfile || resume != wantResume {
@@ -508,9 +508,9 @@ func TestNitFindingsReachBlockingFixRound(t *testing.T) {
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	requireNext(t, f, actImplement)
+	requireNext(t, f, ActImplement)
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if len(h.specs) != 3 {
 		t.Fatalf("want reviewer, checker and implementer, got %d launches", len(h.specs))
 	}
@@ -564,11 +564,11 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 					d.Ledger.Attempts = append(d.Ledger.Attempts, prior)
 				})
 			}
-			requireNext(t, f, actNits)
+			requireNext(t, f, ActNits)
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			requireDroppedNit(t, f, head, tc.reason)
-			requireNext(t, f, actMerge)
+			requireNext(t, f, ActMerge)
 			f.must()
 			if f.mergedHead() != head || len(h.specs) != len(h.results) {
 				t.Fatalf("merged %s after %d launches, want %s after %d", f.mergedHead(), len(h.specs), head, len(h.results))
@@ -588,15 +588,15 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 // approving review as having unsettled nits.
 func TestNitPhaseRespectsRebaseAndLegacyReviews(t *testing.T) {
 	o := lanePR(7)
-	if act := step(o, testLimits); act.kind != actRebase {
+	if act := step(o, testLimits); act.Kind != ActRebase {
 		t.Fatalf("behind legacy review: %v", act)
 	}
 	o.Review.Nits.Status = issue.NitPending
-	if act := step(o, testLimits); act.kind != actRebase {
+	if act := step(o, testLimits); act.Kind != ActRebase {
 		t.Fatalf("behind with nits: %v", act)
 	}
-	o.behind = false
-	if act := step(o, testLimits); act.kind != actNits {
+	o.Behind = false
+	if act := step(o, testLimits); act.Kind != ActNits {
 		t.Fatalf("up to date with nits: %v", act)
 	}
 	var legacy issue.Review
@@ -604,13 +604,13 @@ func TestNitPhaseRespectsRebaseAndLegacyReviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.Review = &legacy
-	if act := step(o, testLimits); act.kind != actMerge {
+	if act := step(o, testLimits); act.Kind != ActMerge {
 		t.Fatalf("up-to-date legacy review: %v", act)
 	}
 
 	o.Ledger.Attempts = []ledger.Attempt{doneRow(config.RoleFixer, withFrom("start"), withHead("h"), func(a *ledger.Attempt) { a.Nit = true })}
-	o.groupFailed = []github.Job{{Name: "merge group"}}
-	if act := step(o, testLimits); act.kind != actImplement {
+	o.GroupFailed = []github.Job{{Name: "merge group"}}
+	if act := step(o, testLimits); act.Kind != ActImplement {
 		t.Fatalf("merge-group failure on a nit head: %v", act)
 	}
 }
@@ -624,7 +624,7 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 			f, start := nitFixture(t, h)
 			f.seedPendingNit(start)
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			fixed := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			if fixed == start {
 				t.Fatal("fixture never pushed the edit")
@@ -642,12 +642,12 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 				st.MainJobs = []github.Job{{Name: "validate", Status: "completed", Conclusion: "failure"}}
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(bool), "dirty"
 			})
-			requireNext(t, f, actRestoreNits)
-			if !f.next().free {
+			requireNext(t, f, ActRestoreNits)
+			if !f.next().Free {
 				t.Fatal("restoring a nit head waits for a slot it never uses")
 			}
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			requireDroppedNit(t, f, start, "validate")
 			if f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) != start || f.document().Ledger.RewriteOf(start, fixed) {
 				t.Fatal("the original head must be restored without a rewrite edge")
@@ -655,7 +655,7 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 			f.edit(func(st *githubtest.State) {
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, ""
 			})
-			requireNext(t, f, actMerge)
+			requireNext(t, f, ActMerge)
 			f.must()
 			if f.mergedHead() != start || len(h.specs) != 1 {
 				t.Fatalf("merged %s after %d launches, want %s after one", f.mergedHead(), len(h.specs), start)
@@ -682,7 +682,7 @@ func TestNitPushRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.perform(f.s.nits, o)(ctx, jobOf(o)); err == nil {
+			if err := f.s.perform(f.s.jobs.Nits, o)(ctx, jobOf(o)); err == nil {
 				t.Fatal("expected the push to stop before settlement")
 			}
 			doc := f.document()
@@ -701,7 +701,7 @@ func TestNitPushRecovery(t *testing.T) {
 			}
 			f.reopenStore()
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if f.mergedHead() != want || len(h.specs) != 1 || f.document().Push != nil {
 				t.Fatalf("merged %s after %d launches, want %s after one and no pending push", f.mergedHead(), len(h.specs), want)
 			}

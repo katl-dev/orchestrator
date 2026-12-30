@@ -14,17 +14,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 )
 
-func grooming(o observed) action {
-	inv := o.investigation
-	if inv.Answer == "inconclusive" && len(inv.Followups) == 0 {
-		reason := fmt.Sprintf("The report merged in #%d is inconclusive and names no follow-up, so nothing would hold the dependants back.", o.PR.Number)
-		return escalation(ledger.CauseSpike, reason, reason)
-	}
-	return action{kind: actGroom, reason: fmt.Sprintf("spike report merged in #%d: filing %d follow-ups", o.PR.Number, len(inv.Followups))}
-}
-
-func (s *Kindling) groom(ctx context.Context, o observed, hold func(ledger.Statement) error) error {
-	inv, n := o.investigation, o.Issue.Number
+func (s *Kindling) groom(ctx context.Context, o Observation, hold func(ledger.Statement) error) error {
+	inv, n := o.Investigation, o.Issue.Number
 	dependants, err := s.gh.OpenDependants(ctx, n)
 	if err != nil {
 		return err
@@ -54,7 +45,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(ledger.State
 	stood, err := s.filer.File(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
 	var r filing.Refusal
 	if errors.As(err, &r) {
-		return hold(fixedStatement(ledger.CauseSpike, r.Error()))
+		return hold(FixedStatement(ledger.CauseSpike, r.Error()))
 	}
 	if err != nil {
 		return err

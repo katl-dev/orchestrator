@@ -71,12 +71,12 @@ func TestCeilingReplacementPrepareFails(t *testing.T) {
 		st.OtherPRs = []github.PR{*fix}
 	})
 	f.s.setBuildCommit(merged)
-	if next := f.next(); next.kind != actImplement || !next.recovery {
+	if next := f.next(); next.Kind != ActImplement || !next.Recovery {
 		t.Fatalf("next = %+v, want replacement author attempt", next)
 	}
 	for range 4 {
 		f.must()
-		f.s.jobs.Wait()
+		f.s.inflight.Wait()
 		f.restartReplan()
 		f.s.setBuildCommit(merged)
 	}
@@ -135,7 +135,7 @@ func TestCeilingDiagnosisResults(t *testing.T) {
 			}
 			for range 4 {
 				f.must()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				f.restartReplan()
 			}
 			assertHeld(t, f)
@@ -234,10 +234,10 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		}
 		h.results = append([]string{fmt.Sprintf(`{"action":"existing","reason":"The cap promotes follow-ups","blocked_by":[41],"affected_attempts":%s}`, marshal(t, affected))}, h.results...)
 		f.record(attempts...)
-		f.replanStep(actDiagnose)
+		f.replanStep(ActDiagnose)
 		f.restartReplan()
 		f.s.setBuildCommit(old)
-		f.replanStep(actUnblock)
+		f.replanStep(ActUnblock)
 		f.restartReplan()
 		f.s.setBuildCommit(old)
 		calls++
@@ -257,28 +257,28 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		f.record(attempts...)
 	}
 	before := f.document().RecordedSpend()
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 	f.restartReplan()
 	f.s.setBuildCommit(old)
 	merged := mergeCeilingFix(f, mode)
 	if mode == "unlinked" {
 		// A mere cross-reference to a merged PR is insufficient evidence.
 		f.s.setBuildCommit(merged)
-		f.replanStep(actEscalate)
+		f.replanStep(ActEscalate)
 		assertHeld(t, f)
 		if len(h.specs) != 0 || f.document().RecordedSpend() != before {
 			t.Fatal("unlinked merge granted work or changed spend")
 		}
 		return
 	}
-	if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+	if next := f.next(); next.Kind != ActWait || next.WaitStage != "Waiting for build" {
 		t.Fatalf("next = %+v", next)
 	}
 	f.restartReplan()
 	f.s.setBuildCommit(merged)
 	if mode == "unverified" {
 		f.s.setBuildCommit("")
-		f.replanStep(actEscalate)
+		f.replanStep(ActEscalate)
 		assertHeld(t, f)
 		if len(h.specs) != 0 || f.document().RecordedSpend() != before {
 			t.Fatal("unverified build granted work or changed spend")
@@ -286,7 +286,7 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		return
 	}
 	if mode == "unrelated" {
-		f.replanStep(actEscalate)
+		f.replanStep(ActEscalate)
 		assertHeld(t, f)
 		if len(h.specs) != 0 || f.document().RecordedSpend() != before {
 			t.Fatalf("unrelated deferral granted work or changed spend")
@@ -296,21 +296,21 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	reviewHead := head
 	if mode != "handmade" {
 		f.edit(func(st *githubtest.State) { st.TrackPR = true })
-		if next := f.next(); next.kind != actRebase || next.recovery {
+		if next := f.next(); next.Kind != ActRebase || next.Recovery {
 			t.Fatalf("next = %+v, want ordinary prerequisite rebase", next)
 		}
-		f.replanStep(actRebase)
+		f.replanStep(ActRebase)
 		reviewHead = f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 		if reviewHead == head {
 			t.Fatal("rebase did not move the head")
 		}
 	}
-	f.replanStep(actReview)
+	f.replanStep(ActReview)
 	f.restartReplan()
 	f.s.setBuildCommit(merged)
 	d := f.document()
 	if mode == "failed recovery" {
-		f.replanStep(actEscalate)
+		f.replanStep(ActEscalate)
 		assertHeld(t, f)
 		if len(h.specs) != 2 || d.RecordedSpend() <= before {
 			t.Fatal("recovery was repeated or its spend lost")
@@ -334,11 +334,11 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		t.Fatal("recovery changed the PR")
 	}
 	f.edit(func(st *githubtest.State) { st.CIStatus = "in_progress" })
-	if next := f.next(); next.kind != actWait || next.waitStage != "Running CI" {
+	if next := f.next(); next.Kind != ActWait || next.WaitStage != "Running CI" {
 		t.Fatalf("recovery bypassed required checks: %+v", next)
 	}
 	f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "completed", "success" })
-	if next := f.next(); next.kind == actDiagnose || next.kind == actTriage || next.kind == actReview || strings.Contains(next.reason, "scope") {
+	if next := f.next(); next.Kind == ActDiagnose || next.Kind == ActTriage || next.Kind == ActReview || strings.Contains(next.Reason, "scope") {
 		t.Fatalf("repeated recovery %+v", next)
 	}
 }
@@ -355,13 +355,13 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 	}})
 	for _, tc := range []struct {
 		name, role, result string
-		grant, after       actionKind
+		grant, after       ActionKind
 		update             bool
 	}{
-		{"planner failed", config.RolePlanner, "{}", actPlan, actEscalate, false},
-		{"planner done", config.RolePlanner, planResult(t), actPlan, actImplement, false},
-		{"author failed", config.RoleImplementer, handover, actImplement, actEscalate, false},
-		{"self-update", config.RolePlanner, planResult(t), actPlan, actImplement, true},
+		{"planner failed", config.RolePlanner, "{}", ActPlan, ActEscalate, false},
+		{"planner done", config.RolePlanner, planResult(t), ActPlan, ActImplement, false},
+		{"author failed", config.RoleImplementer, handover, ActImplement, ActEscalate, false},
+		{"self-update", config.RolePlanner, planResult(t), ActPlan, ActImplement, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := diagnosisFixture(t, tc.result)
@@ -401,18 +401,18 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			old := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			f.s.setBuildCommit(old)
 
-			f.replanStep(actWait)
+			f.replanStep(ActWait)
 			f.restartReplan()
 			f.s.setBuildCommit(old)
-			if next := f.next(); next.kind != actWait || !strings.Contains(next.reason, "#41") {
+			if next := f.next(); next.Kind != ActWait || !strings.Contains(next.Reason, "#41") {
 				t.Fatalf("waiting on fix: %+v", next)
 			}
 			merged := mergeCeilingFix(f, "legacy")
-			if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+			if next := f.next(); next.Kind != ActWait || next.WaitStage != "Waiting for build" {
 				t.Fatalf("next = %+v", next)
 			}
 			if tc.update {
-				f.replanStep(actWait)
+				f.replanStep(ActWait)
 				assertNotHeld(t, f)
 				assertNoStatements(t, f)
 				if !f.s.awaitingBuild[7] {
@@ -423,7 +423,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 					return updateBinary(commit), nil
 				}
 				f.checkBuild()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				if got := f.s.Next(); got != updateBinary(merged) {
 					t.Fatalf("next binary = %q, want the build containing the fix while another job runs", got)
 				}
@@ -434,17 +434,17 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			f.restartReplan()
 			f.s.setBuildCommit(merged)
 
-			if next := f.next(); next.kind != tc.after {
-				t.Fatalf("after replacement next = %s (%s), want %s", next.kind, next.reason, tc.after)
+			if next := f.next(); next.Kind != tc.after {
+				t.Fatalf("after replacement next = %s (%s), want %s", next.Kind, next.Reason, tc.after)
 			}
-			if tc.after == actEscalate {
-				f.replanStep(actEscalate)
+			if tc.after == ActEscalate {
+				f.replanStep(ActEscalate)
 				assertHeld(t, f)
 				heldLedger, heldStatements := f.ledger(), f.statements()
 				f.restartReplan()
 				f.s.setBuildCommit(merged)
 				f.must()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				assertHeld(t, f)
 				if !reflect.DeepEqual(f.ledger(), heldLedger) || !reflect.DeepEqual(f.statements(), heldStatements) {
 					t.Fatal("restart changed the held issue's ledger or statements")
@@ -469,7 +469,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			if allowance := attemptAllowance(d.Ledger, tc.role, limit, nil); allowance != limit {
 				t.Fatalf("allowance = %d, want %d", allowance, limit)
 			}
-			if (observed{Snapshot: issue.Snapshot{Ledger: d.Ledger}}).ReplacesRole(tc.role) {
+			if (Observation{Facts: Facts{Snapshot: issue.Snapshot{Ledger: d.Ledger}}}).ReplacesRole(tc.role) {
 				t.Fatal("replacement bypass is still available")
 			}
 		})
@@ -511,7 +511,7 @@ func TestCeilingDiagnosedBuildInstallationHold(t *testing.T) {
 			mergeCeilingFix(f, "legacy")
 			tc.disable(f.s)
 
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertHeld(t, f)
 			statements := f.statements()
 			if len(statements) != 1 {
@@ -531,7 +531,7 @@ func TestCeilingDiagnosedFixOffDefaultBranch(t *testing.T) {
 	f := diagnosedBuildFixture(t)
 	mergeCeilingFix(f, "maintenance")
 
-	f.replanStep(actEscalate)
+	f.replanStep(ActEscalate)
 	assertHeld(t, f)
 	statements := f.statements()
 	if len(statements) != 1 {
@@ -585,7 +585,7 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				// The retry delay has passed since any earlier failure.
 				f.s.updates.Now = func() time.Time { return now.Add(30 * time.Minute) }
 				f.checkBuild()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				if builds != before+1 || !f.s.updates.Failing() {
 					t.Fatal("checkBuild did not record the failed update")
 				}
@@ -612,15 +612,15 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 			}
 
 			if !tc.hold {
-				if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+				if next := f.next(); next.Kind != ActWait || next.WaitStage != "Waiting for build" {
 					t.Fatalf("next = %+v, want to wait for the build", next)
 				}
-				f.replanStep(actWait)
+				f.replanStep(ActWait)
 				assertNotHeld(t, f)
 				assertNoStatements(t, f)
 				return
 			}
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertHeld(t, f)
 			statements := f.statements()
 			if len(statements) != 1 {
@@ -686,7 +686,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 				// The retry delay has passed since any earlier failure.
 				f.s.updates.Now = func() time.Time { return now.Add(30 * time.Minute) }
 				f.checkBuild()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				if builds != i+1 || !f.s.updates.Failing() {
 					t.Fatal("checkBuild did not record the failed update")
 				}
@@ -697,9 +697,9 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			act := derive(o, f.s.config().Limits)
-			if act.kind != actEscalate || !errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) || act.statement.Category != ledger.CategoryInstallation {
-				t.Fatalf("next = %+v, recovery problem = %v, want an installation hold for failed updates", act, o.recoveryProblem)
+			act := deriveUnder(f.s, o, f.s.config().Limits)
+			if act.Kind != ActEscalate || !errors.Is(o.RecoveryProblem, ErrRecoveryUpdateFailed) || act.Statement.Category != ledger.CategoryInstallation {
+				t.Fatalf("next = %+v, recovery problem = %v, want an installation hold for failed updates", act, o.RecoveryProblem)
 			}
 			f.s.updates.Now = func() time.Time { return now.Add(30 * time.Minute) }
 
@@ -712,7 +712,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 				return updateBinary(commit), nil
 			}
 			f.checkBuild()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			wantNext := updateBinary(merged)
 			if tc.deferSwitch {
 				wantNext = ""
@@ -725,7 +725,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 				t.Fatal("issue was already queued before the hold")
 			}
 			rows := len(f.ledger())
-			if err := f.s.handOver(ctx, o, *act.statement); err != nil {
+			if err := f.s.handOver(ctx, o, *act.Statement); err != nil {
 				t.Fatal(err)
 			}
 			assertNotHeld(t, f)
@@ -737,14 +737,14 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 				t.Fatal("issue was not queued for another pass")
 			}
 			if tc.deferSwitch {
-				f.replanStep(actWait)
+				f.replanStep(ActWait)
 				if !f.s.awaitingBuild[7] {
 					t.Fatal("the recovery wait did not make the update due")
 				}
 			}
 
-			other := ceilingHold(o, "The restricted triage is spent.")
-			if err := f.s.handOver(ctx, o, *other.statement); err != nil {
+			other := CeilingHold(o.Facts, "The restricted triage is spent.")
+			if err := f.s.handOver(ctx, o, *other.Statement); err != nil {
 				t.Fatal(err)
 			}
 			assertHeld(t, f)
@@ -840,11 +840,11 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			f.add(github.Issue{Number: 41, Title: "Correct the repair handover", Labels: []github.Label{{Name: "bug"}}})
 			build := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			f.s.setBuildCommit(build)
-			f.replanStep(actWait)
+			f.replanStep(ActWait)
 			f.restartReplan()
 			f.s.setBuildCommit(build)
 			installed := mergeCeilingFix(f, "handmade")
-			if next := f.next(); next.kind != actWait || next.waitStage != "Waiting for build" {
+			if next := f.next(); next.Kind != ActWait || next.WaitStage != "Waiting for build" {
 				t.Fatalf("before installation: %+v", next)
 			}
 			f.restartReplan()
@@ -853,7 +853,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				t.Fatalf("spend before replacement = %f, want %f", spend, before)
 			}
 			if mode == "undelivered fixer" {
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 				if rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); rebased == head {
 					t.Fatal("rebase did not move the head")
 				}
@@ -861,17 +861,17 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			}
 			next := f.next()
 			if mode == "unrelated fixer" || mode == "undelivered fixer" {
-				if next.kind != actEscalate || !strings.Contains(next.reason, "does not explain the next step") || len(h.specs) != 0 {
+				if next.Kind != ActEscalate || !strings.Contains(next.Reason, "does not explain the next step") || len(h.specs) != 0 {
 					t.Fatalf("unrelated fault: %+v, calls %d", next, len(h.specs))
 				}
-				f.replanStep(actEscalate)
+				f.replanStep(ActEscalate)
 				assertHeld(t, f)
 				return
 			}
-			if next.kind != actImplement || !next.recovery || fixOf(next).Repair == nil {
+			if next.Kind != ActImplement || !next.Recovery || fixOf(next).Repair == nil {
 				t.Fatalf("next = %+v, want the replacement author", next)
 			}
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			f.restartReplan()
 			f.s.setBuildCommit(installed)
 			d := f.document()
@@ -894,14 +894,14 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				briefHas(t, h.specs[0].Brief, []string{"Outstanding rejection", "## Review findings"}, nil)
 			}
 			if mode == "failed replacement" {
-				if next := f.next(); next.kind != actEscalate || !strings.Contains(next.reason, "The replacement step failed.") {
+				if next := f.next(); next.Kind != ActEscalate || !strings.Contains(next.Reason, "The replacement step failed.") {
 					t.Fatalf("failed replacement: %+v", next)
 				}
-				f.replanStep(actEscalate)
+				f.replanStep(ActEscalate)
 				f.restartReplan()
 				f.s.setBuildCommit(installed)
 				f.must()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				assertHeld(t, f)
 				if len(h.specs) != 1 {
 					t.Fatal("restart granted another replacement")
@@ -912,11 +912,11 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				t.Fatalf("replacement changed PR disposition: %+v", pr)
 			}
 			f.edit(func(st *githubtest.State) { st.CIStatus = "in_progress" })
-			if next := f.next(); next.kind != actWait || next.waitStage != "Running CI" {
+			if next := f.next(); next.Kind != ActWait || next.WaitStage != "Running CI" {
 				t.Fatalf("replacement bypassed CI: %+v", next)
 			}
 			f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "completed", "success" })
-			if next := f.next(); next.kind != actReview || next.recovery {
+			if next := f.next(); next.Kind != ActReview || next.Recovery {
 				t.Fatalf("replacement bypassed normal review: %+v", next)
 			}
 		})
@@ -944,16 +944,16 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
 			if late {
 				f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-				if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).Head != head {
+				if next := f.next(); next.Kind != ActImplement || !next.Recovery || fixOf(next).Head != head {
 					t.Fatalf("before the base moved = %+v, want author recovery on %s", next, head)
 				}
 			}
 			before := f.document().RecordedSpend()
 			conflictCeilingBase(f)
-			if next := f.next(); next.kind != actRebase || next.recovery || next.escalated {
+			if next := f.next(); next.Kind != ActRebase || next.Recovery || next.Escalated {
 				t.Fatalf("next = %+v, want ordinary rebase", next)
 			}
-			f.replanStep(actRebase)
+			f.replanStep(ActRebase)
 			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			resolver, fixer := f.lastAttempt(config.RoleResolver), f.lastAttempt(config.RoleFixer)
 			if rebased == head || fixer.Head != rebased || resolver.Outcome != ledger.OutcomeDone || fixer.Outcome != ledger.OutcomeDone ||
@@ -970,21 +970,21 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 				}
 			})
 			if late {
-				f.replanStep(actJudgeRisk)
-				f.replanStep(actReview)
+				f.replanStep(ActJudgeRisk)
+				f.replanStep(ActReview)
 				if judge, reviewer := f.lastAttempt(config.RoleRiskJudge), f.lastAttempt(config.RoleReviewer); judge.Head != rebased ||
 					judge.Purpose != "ordinary" || reviewer.Purpose != "ordinary" || reviewer.Outcome != ledger.OutcomeChanges {
 					t.Fatalf("expected ordinary judgment and rejection on the rebase, got %+v and %+v", judge, reviewer)
 				}
 			}
-			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).Head != rebased {
+			if next := f.next(); next.Kind != ActImplement || !next.Recovery || fixOf(next).Head != rebased {
 				t.Fatalf("after rebase = %+v, want author recovery on %s", next, rebased)
 			}
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			assertNotHeld(t, f)
 			assertNoStatements(t, f)
 			f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertVerifiedRecoveryHold(t, f, "The replacement step has already been granted.")
 			fault, grants := f.document().Ledger.CeilingFault()
 			if fault == nil || fault.CeilingDiagnosis.Head != head || !oneCeilingReplacement(grants, config.RoleImplementer) || len(h.specs) != len(h.results) {
@@ -999,20 +999,20 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		kind        actionKind
+		kind        ActionKind
 		below       bool
 		foreignHead bool
 	}{
-		{name: "author at ceiling", kind: actImplement},
-		{name: "author below ceiling", kind: actImplement, below: true},
-		{name: "escalated rebase with conflict gone", kind: actRebase},
-		{name: "foreign head", kind: actImplement, foreignHead: true},
+		{name: "author at ceiling", kind: ActImplement},
+		{name: "author below ceiling", kind: ActImplement, below: true},
+		{name: "escalated rebase with conflict gone", kind: ActRebase},
+		{name: "foreign head", kind: ActImplement, foreignHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const role = config.RoleImplementer
 			results := []string{replanDelivery}
 			scripts := []string{"printf finished > replacement.txt\n" + holdChild}
-			if tc.kind == actRebase {
+			if tc.kind == ActRebase {
 				unresolved := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
 					Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 				}})
@@ -1022,12 +1022,12 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			f, h, head, build := ceilingRebaseFixture(t, role, "legacy", results, scripts...)
 			h.reported = []int{len(results) - 1}
 			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f replacement.txt"}
-			t.Cleanup(f.s.jobs.Wait)
-			if tc.kind == actRebase {
+			t.Cleanup(f.s.inflight.Wait)
+			if tc.kind == ActRebase {
 				conflictCeilingBase(f)
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 			}
-			if next := f.next(); next.kind != tc.kind || !next.recovery || next.escalated != (tc.kind == actRebase) {
+			if next := f.next(); next.Kind != tc.kind || !next.Recovery || next.Escalated != (tc.kind == ActRebase) {
 				t.Fatalf("before switch = %+v, want recovery %s", next, tc.kind)
 			}
 			before := f.document().Ledger
@@ -1036,18 +1036,18 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			waitSwitchMarker(t, work, "ready")
 			f.s.drainForSwitch()
 			releaseSwitchChild(t, work)
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			entry := assertSuspended(t, f, before)
 
 			f.restartReplan()
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 			f.s.setBuildCommit(build)
 			if tc.below {
 				f.seed(func(d *issue.Document) {
 					d.Ledger.Ceiling = &ledger.Ceiling{Dollars: d.RecordedSpend() + 1}
 				})
 			}
-			if tc.kind == actRebase {
+			if tc.kind == ActRebase {
 				f.repo.Run(f.repo.Origin, "revert", "--no-edit", "HEAD")
 				f.edit(func(st *githubtest.State) {
 					st.Behind, st.PR.Mergeable, st.PR.MergeableState = 2, new(true), "clean"
@@ -1058,7 +1058,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			}
 			if tc.foreignHead {
 				f.repo.Commit(issue.BranchName(7), map[string]string{"foreign.txt": "foreign edit\n"}, "advance the PR head")
-				f.replanStep(actEscalate)
+				f.replanStep(ActEscalate)
 				assertVerifiedRecoveryHold(t, f, "The interrupted head or plan changed before recovery.")
 				if len(h.specs) != len(results) {
 					t.Fatalf("foreign head launched another turn: %d launches", len(h.specs))
@@ -1066,11 +1066,11 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 				return
 			}
 
-			if next := f.next(); next.kind != tc.kind || !next.recovery || next.escalated != (tc.kind == actRebase) {
+			if next := f.next(); next.Kind != tc.kind || !next.Recovery || next.Escalated != (tc.kind == ActRebase) {
 				t.Fatalf("after base move = %+v, want suspended recovery %s", next, tc.kind)
 			}
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			doc := f.document()
 			pushed := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			settled := 0
@@ -1089,8 +1089,8 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			}
 			assertNotHeld(t, f)
 			assertNoStatements(t, f)
-			if tc.kind == actImplement {
-				if next := f.next(); next.kind != actRebase || next.recovery || next.escalated {
+			if tc.kind == ActImplement {
+				if next := f.next(); next.Kind != ActRebase || next.Recovery || next.Escalated {
 					t.Fatalf("after delivery = %+v, want ordinary rebase", next)
 				}
 			}
@@ -1141,29 +1141,29 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 				}
 			})
 
-			if next := f.next(); next.kind != actFix || !next.recovery {
+			if next := f.next(); next.Kind != ActFix || !next.Recovery {
 				t.Fatalf("before switch = %+v, want recovery fix", next)
 			}
 			before := f.document().Ledger
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 			f.must()
 			waitSwitchMarker(t, firstGate, "ready")
 			f.s.drainForSwitch()
 			releaseSwitchChild(t, firstGate)
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			entry := assertSuspended(t, f, before)
 
 			f.restartReplan()
 			f.s.setBuildCommit(build)
 			conflictCeilingBase(f)
-			if next := f.next(); next.kind != actFix || !next.recovery {
+			if next := f.next(); next.Kind != ActFix || !next.Recovery {
 				t.Fatalf("after base move = %+v, want suspended recovery fix", next)
 			}
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 			f.must()
 			waitSwitchMarker(t, secondGate, "ready")
 			f.s.drainForSwitch()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if len(h.specs) != 2 || h.specs[1].Resume != "s1" {
 				t.Fatalf("reload did not resume the original session: %+v", h.specs)
 			}
@@ -1175,7 +1175,7 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 
 			f.restartReplan()
 			f.s.setBuildCommit(build)
-			f.replanStep(actFix)
+			f.replanStep(ActFix)
 			if len(h.specs) != 3 || h.specs[2].Resume != "" {
 				t.Fatalf("interrupted reload did not start a fresh session: %+v", h.specs)
 			}
@@ -1210,7 +1210,7 @@ func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
 			wantLaunches := 0
 			if mode == "foreign push after rebase" {
 				conflictCeilingBase(f)
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 				wantLaunches = 1
 			}
 			from := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
@@ -1224,17 +1224,17 @@ func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, ""
 				st.CIStatus = "in_progress"
 			})
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertVerifiedRecoveryHold(t, f, "The interrupted head or plan changed before recovery.")
 			if len(h.specs) != wantLaunches {
 				t.Fatalf("got %d launches, want %d", len(h.specs), wantLaunches)
 			}
 			f.removeLabel(issue.LabelActionNeeded)
-			f.replanStep(actNone)
+			f.replanStep(ActNone)
 			f.removePRLabel(issue.LabelActionNeeded)
-			f.replanStep(actRelease)
+			f.replanStep(ActRelease)
 			f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "completed", "success" })
-			requireNext(t, f, actReview)
+			requireNext(t, f, ActReview)
 		})
 	}
 }
@@ -1270,13 +1270,13 @@ func TestCeilingRecoveryHoldsUndeliveredRebaseHead(t *testing.T) {
 			branch := issue.BranchName(7)
 			if tc.priorDelivery {
 				passingBase := f.repo.Commit("main", map[string]string{"repaired": ""}, "advance base with passing checks")
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 				if first := f.repo.Run(f.repo.Origin, "rev-parse", branch); first == original || len(h.specs) != 0 {
 					t.Fatalf("first rebase head = %s after %d launches, want a clean delivery from %s", first, len(h.specs), original)
 				}
 				f.repo.Run(f.repo.Origin, "revert", "--no-edit", passingBase)
 			}
-			f.replanStep(actRebase)
+			f.replanStep(ActRebase)
 			pushed := f.repo.Run(f.repo.Origin, "rev-parse", branch)
 			fixer := f.lastAttempt(config.RoleFixer)
 			if fixer.Head != pushed || fixer.From == "" || fixer.From == pushed {
@@ -1286,13 +1286,13 @@ func TestCeilingRecoveryHoldsUndeliveredRebaseHead(t *testing.T) {
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, ""
 				st.CIStatus = "in_progress"
 			})
-			if next := f.next(); next.kind != actWait || next.waitStage != "Running CI" {
+			if next := f.next(); next.Kind != ActWait || next.WaitStage != "Running CI" {
 				t.Fatalf("next on delivered head = %+v, want to wait for CI", next)
 			}
 
 			// The intermediate commit exists in the mirror but was never pushed.
 			f.repo.Run(f.s.ws.Mirror(), "push", "--force", f.repo.Origin, fixer.From+":refs/heads/"+branch)
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertVerifiedRecoveryHold(t, f, "The interrupted head or plan changed before recovery.")
 			if len(h.specs) != len(results) {
 				t.Fatalf("got %d launches, want %d", len(h.specs), len(results))
@@ -1315,10 +1315,10 @@ func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
 				Findings: []issue.Finding{finding}, Nits: issue.ReviewNits{Status: issue.NitPending},
 			})
 			f.edit(func(st *githubtest.State) { st.Behind = 1 })
-			f.replanStep(actRebase)
+			f.replanStep(ActRebase)
 			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			f.edit(func(st *githubtest.State) { st.Behind, st.CIConclusion = 0, "success" })
-			f.replanStep(actNits)
+			f.replanStep(ActNits)
 			edit := f.lastAttempt(config.RoleImplementer)
 			if !edit.Nit || edit.From != rebased || edit.Head == "" || edit.Head == rebased || edit.Purpose != "ordinary" {
 				t.Fatalf("expected an ordinary nit edit from %s, got %+v", rebased, edit)
@@ -1327,16 +1327,16 @@ func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
 			f.restartReplan()
 			f.s.setBuildCommit(build)
 			f.edit(func(st *githubtest.State) { st.CIStatus = "in_progress" })
-			f.replanStep(actWait)
+			f.replanStep(ActWait)
 			f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "completed", ci })
 			want := edit.Head
 			if ci == "failure" {
-				f.replanStep(actRestoreNits)
+				f.replanStep(ActRestoreNits)
 				requireDroppedNit(t, f, rebased, "Required CI failed")
 				f.edit(func(st *githubtest.State) { st.CIConclusion = "success" })
 				want = rebased
 			}
-			f.replanStep(actMerge)
+			f.replanStep(ActMerge)
 			if f.mergedHead() != want || len(h.specs) != 1 {
 				t.Fatalf("merged %s after %d launches, want %s after one nit attempt", f.mergedHead(), len(h.specs), want)
 			}
@@ -1356,15 +1356,15 @@ func TestCeilingRecoveryRebaseHandsOffToAuthor(t *testing.T) {
 			f, h, _, _ := ceilingRebaseFixture(t, role, "legacy", []string{unresolved, replanDelivery},
 				"", "printf 'resolved by the author\n' > old-pr.txt")
 			conflictCeilingBase(f)
-			f.replanStep(actRebase)
+			f.replanStep(ActRebase)
 			if resolver := f.lastAttempt(config.RoleResolver); resolver.Purpose != "ordinary" || resolver.Outcome == ledger.OutcomeDone {
 				t.Fatalf("expected an ordinary failed resolver, got %+v", resolver)
 			}
 			if role == config.RoleImplementer {
-				if next := f.next(); next.kind != actRebase || !next.escalated || !next.recovery {
+				if next := f.next(); next.Kind != ActRebase || !next.Escalated || !next.Recovery {
 					t.Fatalf("next = %+v, want author replacement in the conflicting worktree", next)
 				}
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 				_, grants := f.document().Ledger.CeilingFault()
 				if len(h.specs) != 2 || !oneCeilingReplacement(grants, role) || f.lastAttempt(role).Outcome != ledger.OutcomeDone {
 					t.Fatalf("expected one successful replacement, got %d launches and ledger %q", len(h.specs), f.outcomes())
@@ -1373,7 +1373,7 @@ func TestCeilingRecoveryRebaseHandsOffToAuthor(t *testing.T) {
 				assertNoStatements(t, f)
 				return
 			}
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertVerifiedRecoveryHold(t, f, "The rebase before recovery failed and needs the author.", role, "the resolver could not resolve it")
 			if len(h.specs) != 1 {
 				t.Fatalf("got %d launches, want only the resolver", len(h.specs))
@@ -1411,13 +1411,13 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 			check := []string{"bash", "-ec", "test -f repaired"}
 			f.s.config().Commands.Check = check
 			conflictCeilingBase(f)
-			f.replanStep(actRebase)
+			f.replanStep(ActRebase)
 			f.repo.Run(f.repo.Origin, "rm", "old-pr.txt")
 			f.repo.Commit("main", nil, "remove conflicting addition from the base")
 			f.edit(func(st *githubtest.State) {
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(true), "clean"
 			})
-			if next := f.next(); next.kind != actRebase || !next.escalated || !next.recovery {
+			if next := f.next(); next.Kind != ActRebase || !next.Escalated || !next.Recovery {
 				t.Fatalf("next = %+v, want escalated rebase with provisional author recovery", next)
 			}
 
@@ -1430,13 +1430,13 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 				waitSwitchMarker(t, work, "ready")
 				f.s.drainForSwitch()
 				releaseSwitchChild(t, work)
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				suspended = assertSuspended(t, f, before)
 
 				f.restartReplan()
-				t.Cleanup(f.s.jobs.Wait)
+				t.Cleanup(f.s.inflight.Wait)
 				f.s.setBuildCommit(build)
-				if next := f.next(); next.kind != actRebase || !next.escalated || !next.recovery {
+				if next := f.next(); next.Kind != ActRebase || !next.Escalated || !next.Recovery {
 					t.Fatalf("after switch = %+v, want escalated rebase with provisional author recovery", next)
 				}
 				checkHold := strings.NewReplacer("ready", "check-ready", "release", "check-release").Replace(holdChild)
@@ -1451,13 +1451,13 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(work, "check-release"), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 				if !retained {
 					t.Error("resumed clean rebase must retain the ceiling")
 				}
 				f.s.config().Commands.Check = check
 			} else {
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 			}
 
 			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
@@ -1476,11 +1476,11 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 			f.restartReplan()
 			f.s.setBuildCommit(build)
 			f.edit(func(st *githubtest.State) { st.Behind = 0 })
-			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next) == nil || fixOf(next).Head != rebased ||
+			if next := f.next(); next.Kind != ActImplement || !next.Recovery || fixOf(next) == nil || fixOf(next).Head != rebased ||
 				tc.outcome == ledger.OutcomeChecksFailed && fixOf(next).Repair == nil {
 				t.Fatalf("after rebase = %+v, want author replacement on %s", next, rebased)
 			}
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			assertNotHeld(t, f)
 			assertNoStatements(t, f)
 			_, grants := f.document().Ledger.CeilingFault()
@@ -1505,8 +1505,8 @@ func TestCeilingRecoveryResolverMaintainerHold(t *testing.T) {
 	stopped := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: need})
 	f, h, _, _ := ceilingRebaseFixture(t, config.RoleImplementer, "legacy", []string{stopped})
 	conflictCeilingBase(f)
-	f.replanStep(actRebase)
-	f.replanStep(actEscalate)
+	f.replanStep(ActRebase)
+	f.replanStep(ActEscalate)
 
 	assertHeld(t, f)
 	statements := f.statements()
@@ -1538,13 +1538,13 @@ func TestCeilingRecoveryFailedRepairHoldsForReviewer(t *testing.T) {
 		"printf 'resolved\n' > old-pr.txt", "touch discarded")
 	f.s.config().Commands.Check = []string{"false"}
 	conflictCeilingBase(f)
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	if repair := f.document().Ledger.FailedRebaseRepair(head); repair == nil || repair.Purpose != "ordinary" {
 		t.Fatalf("expected ordinary failed repair on %s, got %+v", head, repair)
 	}
 	f.edit(func(st *githubtest.State) { st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, "" })
-	f.replanStep(actEscalate)
+	f.replanStep(ActEscalate)
 	assertVerifiedRecoveryHold(t, f, "The rebase before recovery failed and needs the author.", config.RoleReviewer, "CI failed on "+issue.ShortSHA(head))
 	if len(h.specs) != 2 {
 		t.Fatalf("got %d launches, want only resolver and fixer", len(h.specs))
@@ -1648,7 +1648,7 @@ func TestCeilingBelowLimit(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.record(failedRow(config.RolePlanner, "Earlier plan failed", withCost(4)))
-	f.replanStep(actPlan)
+	f.replanStep(ActPlan)
 	if len(h.specs) != 1 || f.document().Ledger.Last().Role != config.RolePlanner {
 		t.Fatalf("below the ceiling: %d calls, ledger %q", len(h.specs), f.outcomes())
 	}
@@ -1657,29 +1657,31 @@ func TestCeilingBelowLimit(t *testing.T) {
 // Direct holds take precedence over the queue wait. Escalations that would
 // lead to ceiling diagnosis wait for the queue to dispose of the entry first.
 func TestCeilingActionOwnsPath(t *testing.T) {
-	o := observed{
-		Snapshot: issue.Snapshot{
-			Issue: openIssue(),
-			PR:    githubtest.OpenPR("h1", false),
+	o := Observation{
+		Facts: Facts{
+			Snapshot: issue.Snapshot{
+				Issue: openIssue(),
+				PR:    githubtest.OpenPR("h1", false),
+			},
+			MergeQueue: github.MergeQueueState{Queued: true},
 		},
-		mergeQueue: github.MergeQueueState{Queued: true},
 	}
 	o.Spend.Outcome = issues.AtCeiling
 	for _, cause := range []string{ledger.CauseNeed, ledger.CauseParent, ledger.CauseUnassignedDrafts, ledger.CauseSpend, ledger.CauseCeiling, ledger.CauseHarness} {
-		act := action{kind: actEscalate, reason: "original stop", statement: &ledger.Statement{Cause: cause}}
+		act := Action{Kind: ActEscalate, Reason: "original stop", Statement: &ledger.Statement{Cause: cause}}
 		if got := ceilingAction(o, act, spendLimits()); got != act {
 			t.Errorf("ceilingAction for %q = %+v, want unchanged escalation", cause, got)
 		}
 	}
 	for _, cause := range []string{ledger.CauseRefused, ledger.CauseDelivery} {
-		act := action{kind: actEscalate, reason: "original stop", statement: &ledger.Statement{Cause: cause}}
-		if got := ceilingAction(o, act, spendLimits()); got.kind != actWait || got.waitStage != "Queued" {
+		act := Action{Kind: ActEscalate, Reason: "original stop", Statement: &ledger.Statement{Cause: cause}}
+		if got := ceilingAction(o, act, spendLimits()); got.Kind != ActWait || got.WaitStage != "Queued" {
 			t.Errorf("ceilingAction for %q = %+v, want a queue wait", cause, got)
 		}
 	}
-	o.mergeQueue.Queued = false
-	act := action{kind: actEscalate, reason: "original stop", statement: &ledger.Statement{Cause: ledger.CauseBudget}}
-	if got := ceilingAction(o, act, spendLimits()); got.kind != actDiagnose {
+	o.MergeQueue.Queued = false
+	act := Action{Kind: ActEscalate, Reason: "original stop", Statement: &ledger.Statement{Cause: ledger.CauseBudget}}
+	if got := ceilingAction(o, act, spendLimits()); got.Kind != ActDiagnose {
 		t.Errorf("ceilingAction for %q = %+v, want diagnosis", ledger.CauseBudget, got)
 	}
 }
@@ -1694,13 +1696,13 @@ func TestCeilingActionMaintainerNeed(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		cause    string
-		observed observed
+		observed Observation
 		annotate bool
 	}{
 		{name: "verified", cause: ledger.CauseNeed, annotate: true},
-		{name: "verification failed", cause: ledger.CauseNeed, observed: observed{recoveryProblem: errRecoveryInstallation}},
-		{name: "waiting for build", cause: ledger.CauseNeed, observed: observed{needsBuild: &rebuildNeed{blocker: 41}}},
-		{name: "blocker open", cause: ledger.CauseNeed, observed: observed{blockedBy: []int{41}}},
+		{name: "verification failed", cause: ledger.CauseNeed, observed: Observation{Facts: Facts{RecoveryProblem: ErrRecoveryInstallation}}},
+		{name: "waiting for build", cause: ledger.CauseNeed, observed: Observation{Facts: Facts{NeedsBuild: &RebuildNeed{Blocker: 41}}}},
+		{name: "blocker open", cause: ledger.CauseNeed, observed: Observation{Facts: Facts{BlockedBy: []int{41}}}},
 		{name: "parent hold", cause: ledger.CauseParent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1712,15 +1714,15 @@ func TestCeilingActionMaintainerNeed(t *testing.T) {
 				Category: "access", Cause: tc.cause, Raised: time.Unix(1, 0), URL: "https://example.com/hold",
 			}
 			input, want := original, original
-			act := action{kind: actEscalate, reason: "original stop", statement: &input}
+			act := Action{Kind: ActEscalate, Reason: "original stop", Statement: &input}
 			wantAct := act
-			wantAct.statement = &want
+			wantAct.Statement = &want
 			if tc.annotate {
 				want.Blocks += "\n\nThe running build contains the diagnosed fix from #41."
 			}
 			got := ceilingAction(o, act, spendLimits())
 			if !reflect.DeepEqual(got, wantAct) {
-				t.Errorf("action = %+v with statement %+v, want %+v with statement %+v", got, got.statement, wantAct, want)
+				t.Errorf("action = %+v with statement %+v, want %+v with statement %+v", got, got.Statement, wantAct, want)
 			}
 			if input != original {
 				t.Errorf("input statement changed to %+v, want %+v", input, original)
@@ -1753,13 +1755,13 @@ func TestCeilingRemainder(t *testing.T) {
 		st.Issue.Body = filingtest.FormBody("Read leases and expire them.", moved+" the queue expires leases.")
 	})
 	f.record(doneRow(config.RolePlanner, withCost(6)))
-	f.replanStep(actDiagnose)
-	f.replanStep(actTriage)
+	f.replanStep(ActDiagnose)
+	f.replanStep(ActTriage)
 	briefHas(t, h.specs[1].Brief, []string{"One ceiling decision", "close_issue or maintainer", "moved_outcome", moved}, []string{"Choose from retry", "choose redo"})
 	f.restartReplan()
-	f.replanStep(actUnblock)
+	f.replanStep(ActUnblock)
 	f.restartReplan()
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 	filed := f.created()
 	if len(filed) != 1 || len(f.document().Ledger.SplitParts()) != 0 {
 		t.Fatalf("filed %+v, credited parts %v", filed, f.document().Ledger.SplitParts())
@@ -1771,20 +1773,20 @@ func TestCeilingRemainder(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 	})
-	f.replanStep(actPlan)
+	f.replanStep(ActPlan)
 	briefHas(t, h.specs[2].Brief, []string{"excluded_outcome", wrapped, "the queue expires leases."}, []string{priorPlanText})
-	if next := f.next(); next.kind != actImplement {
+	if next := f.next(); next.Kind != ActImplement {
 		t.Fatalf("next = %+v, want implementation", next)
 	}
 	if plan := f.document().LatestPlan(); plan == nil || plan.ExcludedOutcome != decision.MovedOutcome {
 		t.Fatalf("stored plan = %+v, want exclusion %q", plan, decision.MovedOutcome)
 	}
 	f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "open" }) })
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 	f.edit(func(st *githubtest.State) {
 		st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "not_planned" })
 	})
-	f.replanStep(actEscalate)
+	f.replanStep(ActEscalate)
 	assertHeld(t, f)
 	if len(h.specs) != 3 {
 		t.Fatalf("got %d model calls", len(h.specs))
@@ -1821,8 +1823,8 @@ func TestCeilingTriageBriefKeepsOriginalNeed(t *testing.T) {
 			}
 			f.record(attempts...)
 
-			f.replanStep(actDiagnose)
-			f.replanStep(actTriage)
+			f.replanStep(ActDiagnose)
+			f.replanStep(ActTriage)
 			if len(h.specs) != 2 {
 				t.Fatalf("got %d model calls, want diagnosis and restricted triage", len(h.specs))
 			}
@@ -1864,16 +1866,16 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 				f.s.config().Limits.Triages = 0
 			}
 			if name == "generation" {
-				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: MaxTriageGeneration})
 			}
-			f.replanStep(actDiagnose)
+			f.replanStep(ActDiagnose)
 			next := f.next()
-			if !next.restricted || triageOf(next).AllowFiling == (name == "no filing" || name == "generation") {
+			if !next.Restricted || triageOf(next).AllowFiling == (name == "no filing" || name == "generation") {
 				t.Fatalf("wrong choices: %+v", next)
 			}
-			f.replanStep(actTriage)
+			f.replanStep(ActTriage)
 			f.restartReplan()
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertHeld(t, f)
 			if len(h.specs) != 2 || len(f.created()) != 0 || f.state().PR.State != "open" || f.state().PR.Head.SHA != head || !branchPushed(f) {
 				t.Fatalf("invalid decision changed work: %v", f.state().Writes)
@@ -1885,8 +1887,8 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 func ceilingSplitFixture(t *testing.T, withPR bool, plans ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
 	f, h := setupCeilingSplitFixture(t, withPR, plans...)
-	f.replanStep(actDiagnose)
-	f.replanStep(actTriage)
+	f.replanStep(ActDiagnose)
+	f.replanStep(ActTriage)
 	return f, h
 }
 
@@ -1925,8 +1927,8 @@ func ceilingSplitFixtureWithSetup(t *testing.T, withPR bool, setup func(*fixture
 func TestCeilingSplitGroupsFullEpic(t *testing.T) {
 	f, h := setupCeilingSplitFixture(t, true, splitResult(t, 1000, 1001))
 	f.fillEpic(30)
-	f.replanStep(actDiagnose)
-	f.replanStep(actTriage)
+	f.replanStep(ActDiagnose)
+	f.replanStep(ActTriage)
 
 	createdIssue := func(title string) int {
 		t.Helper()
@@ -1939,7 +1941,7 @@ func TestCeilingSplitGroupsFullEpic(t *testing.T) {
 		return 0
 	}
 
-	requireNext(t, f, actUnblock)
+	requireNext(t, f, ActUnblock)
 	if err := f.reconcile(); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatalf("first filing = %v, want pending placement", err)
 	}
@@ -1951,13 +1953,13 @@ func TestCeilingSplitGroupsFullEpic(t *testing.T) {
 
 	f.restartReplan()
 	f.waitForSplitReservation()
-	f.replanStep(actAssessEpicSplit)
-	f.replanStep(actUnblock)
+	f.replanStep(ActAssessEpicSplit)
+	f.replanStep(ActUnblock)
 	f.assertSplitWaiterQueued()
-	if next := f.next(); next.kind != actWait || next.reason != fmt.Sprintf("waiting for ceiling split part #%d", part) {
-		t.Fatalf("next = %s (%s), want to wait for part #%d", next.kind, next.reason, part)
+	if next := f.next(); next.Kind != ActWait || next.Reason != fmt.Sprintf("waiting for ceiling split part #%d", part) {
+		t.Fatalf("next = %s (%s), want to wait for part #%d", next.Kind, next.Reason, part)
 	}
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 
 	group := createdIssue("Related completed work")
 	st = f.state()
@@ -1988,15 +1990,17 @@ func TestCeilingSplitGroupsFullEpic(t *testing.T) {
 
 // Grouping requires a new model grant and must still stop at the outer cap.
 func TestCeilingSplitGroupingHonorsSpendCap(t *testing.T) {
-	o := observed{
-		Snapshot: issue.Snapshot{
-			Issue:     openIssue(),
-			EpicSplit: &issue.EpicSplit{},
-			Spend:     issue.Spend{Outcome: issues.AtCap},
+	o := Observation{
+		Facts: Facts{
+			Snapshot: issue.Snapshot{
+				Issue:     openIssue(),
+				EpicSplit: &issue.EpicSplit{},
+				Spend:     issue.Spend{Outcome: issues.AtCap},
+			},
 		},
 	}
-	if next := derive(o, spendLimits()); next.kind != actEscalate || next.statement == nil || next.statement.Cause != ledger.CauseSpend {
-		t.Fatalf("next = %s (%s), want a spend hold", next.kind, next.reason)
+	if next := derive(o, spendLimits()); next.Kind != ActEscalate || next.Statement == nil || next.Statement.Cause != ledger.CauseSpend {
+		t.Fatalf("next = %s (%s), want a spend hold", next.Kind, next.Reason)
 	}
 }
 
@@ -2004,8 +2008,8 @@ func TestCeilingSplitGroupingHonorsSpendCap(t *testing.T) {
 // after its completion.
 func TestCeilingSplitResumesAfterReleaseAndEpicGrouping(t *testing.T) {
 	f, h := ceilingSplitFixtureWithSetup(t, false, func(f *fixture) { f.fillEpic(30) }, splitResult(t, 1000, 1001))
-	f.replanStep(actDiagnose)
-	f.replanStep(actTriage)
+	f.replanStep(ActDiagnose)
+	f.replanStep(ActTriage)
 	history := f.document().Ledger
 	decision := history.CeilingTriage()
 	if decision == nil || decision.Triage == nil {
@@ -2024,24 +2028,24 @@ func TestCeilingSplitResumesAfterReleaseAndEpicGrouping(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
-	f.replanStep(actRecordHold)
+	f.replanStep(ActRecordHold)
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool { return l.Name == issue.LabelActionNeeded })
 	})
-	f.replanStep(actRelease)
+	f.replanStep(ActRelease)
 	f.restartReplan()
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(ActAssessEpicSplit)
 	if !strings.Contains(f.state().Issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
 		t.Fatal("pending split marker disappeared during grouping")
 	}
 	f.restartReplan()
-	f.replanStep(actUnblock)
+	f.replanStep(ActUnblock)
 	if body, want := f.state().Issue.Body, strings.TrimSpace(decision.Triage.ReplacementBody); body != want {
 		t.Fatalf("source body after split = %q, want %q", body, want)
 	}
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 	f.restartReplan()
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 
 	completions := 0
 	for _, a := range f.document().Ledger.Attempts {
@@ -2076,13 +2080,13 @@ func TestCeilingSplitWaitsForQueue(t *testing.T) {
 		st.CIConclusion = "failure"
 	})
 
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 	if len(f.created()) != 0 || len(h.specs) != 2 || f.state().PR.State != "open" || !branchPushed(f) {
 		t.Fatalf("queued split changed work: %d harness calls, writes %v", len(h.specs), f.state().Writes)
 	}
 
 	f.edit(func(st *githubtest.State) { st.Queued = false })
-	f.replanStep(actUnblock)
+	f.replanStep(ActUnblock)
 	if len(f.created()) != 1 || f.state().PR.State != "closed" || branchPushed(f) {
 		t.Fatalf("split did not settle after queue removal: %v", f.state().Writes)
 	}
@@ -2096,12 +2100,12 @@ func TestCeilingSplitLostWrites(t *testing.T) {
 		failures     []string
 		lastLost     bool
 		checkReached func(*testing.T, *fixture, int)
-		next         actionKind
+		next         ActionKind
 	}{
-		{"PATCH issues/7", []string{"PATCH issues/7"}, true, nil, actUnblock},
-		{"POST issues", []string{"POST issues"}, true, nil, actUnblock},
-		{"POST issues/7/dependencies/blocked_by", []string{"POST issues/7/dependencies/blocked_by"}, true, nil, actUnblock},
-		{"PATCH pulls/70", []string{"PATCH pulls/70"}, true, nil, actUnblock},
+		{"PATCH issues/7", []string{"PATCH issues/7"}, true, nil, ActUnblock},
+		{"POST issues", []string{"POST issues"}, true, nil, ActUnblock},
+		{"POST issues/7/dependencies/blocked_by", []string{"POST issues/7/dependencies/blocked_by"}, true, nil, ActUnblock},
+		{"PATCH pulls/70", []string{"PATCH pulls/70"}, true, nil, ActUnblock},
 		{
 			name:     "after rewrite",
 			failures: []string{"POST issues/7/dependencies/blocked_by", "PATCH issues/7"},
@@ -2116,7 +2120,7 @@ func TestCeilingSplitLostWrites(t *testing.T) {
 					t.Fatalf("interruption did not land before disposal and completion: writes %v, ledger %s", st.Writes, f.outcomes())
 				}
 			},
-			next: actUnblock,
+			next: ActUnblock,
 		},
 		{
 			name:     "after branch deletion",
@@ -2129,7 +2133,7 @@ func TestCeilingSplitLostWrites(t *testing.T) {
 					t.Fatalf("expected disposal with the split still pending: body %q, writes %v, ledger %s", st.Issue.Body, st.Writes, f.outcomes())
 				}
 			},
-			next: actUnblock,
+			next: ActUnblock,
 		},
 		{
 			name:     "after completion",
@@ -2142,7 +2146,7 @@ func TestCeilingSplitLostWrites(t *testing.T) {
 					t.Fatalf("expected a recorded completion with its split marker still present: body %q, ledger %s", st.Issue.Body, f.outcomes())
 				}
 			},
-			next: actWait,
+			next: ActWait,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2164,8 +2168,8 @@ func TestCeilingSplitLostWrites(t *testing.T) {
 				t.Fatal("resync dropped the source before finishing the split")
 			}
 			f.replanStep(tc.next)
-			if tc.next == actUnblock {
-				f.replanStep(actWait)
+			if tc.next == ActUnblock {
+				f.replanStep(ActWait)
 			}
 
 			st, created := f.state(), f.created()
@@ -2227,9 +2231,9 @@ func TestCeilingSplitRefusesChangedTarget(t *testing.T) {
 					st.OtherPRs = []github.PR{p}
 				})
 			}
-			f.replanStep(actUnblock)
+			f.replanStep(ActUnblock)
 			f.restartReplan()
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertHeld(t, f)
 			statements := f.statements()
 			if len(statements) != 1 {
@@ -2311,7 +2315,7 @@ func TestCeilingSplitPreservesEditsDuringWrites(t *testing.T) {
 					t.Fatalf("source body = %q, want %q", got, edited)
 				}
 			}
-			f.replanStep(actUnblock)
+			f.replanStep(ActUnblock)
 			checkBody()
 			parts := f.created()
 			if len(parts) != tc.parts || f.writes("POST issues") != tc.parts {
@@ -2331,14 +2335,14 @@ func TestCeilingSplitPreservesEditsDuringWrites(t *testing.T) {
 				if completions != 1 || f.state().PR.State != "closed" || branchPushed(f) {
 					t.Fatalf("split did not settle: %v, ledger %s", f.state().Writes, f.outcomes())
 				}
-				f.replanStep(actWait)
+				f.replanStep(ActWait)
 				f.edit(func(st *githubtest.State) {
 					st.Update(parts[0].Number, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 				})
 			} else if completions != 0 || f.state().PR.State != "open" || !branchPushed(f) {
 				t.Fatalf("refused split disposed of work: %v, ledger %s", f.state().Writes, f.outcomes())
 			}
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertHeld(t, f)
 			checkBody()
 			if tc.completed && len(f.commentsOn(7, "The recorded remainder scope changed.")) == 0 {
@@ -2407,7 +2411,7 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 						t.Fatal("expected a lost write response")
 					}
 				} else {
-					f.replanStep(actUnblock)
+					f.replanStep(ActUnblock)
 					filed := f.created()
 					if len(filed) != 1 {
 						t.Fatalf("filed %d parts, want one", len(filed))
@@ -2422,7 +2426,7 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 				f.edit(func(st *githubtest.State) { edit.apply(&st.Issue) })
 				if replay {
 					f.restartReplan()
-					f.replanStep(actUnblock)
+					f.replanStep(ActUnblock)
 					d := f.document()
 					if last := d.Ledger.Last(); last == nil || last.Outcome != ledger.OutcomeRefused || last.Detail != "The source scope changed after ceiling triage." {
 						t.Fatalf("last attempt = %+v, want changed-scope refusal", last)
@@ -2431,7 +2435,7 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 						t.Fatal("replay recorded a remainder completion after the edit")
 					}
 				}
-				f.replanStep(actEscalate)
+				f.replanStep(ActEscalate)
 				assertHeld(t, f)
 				if !replay {
 					if statements := f.statements(); len(statements) != 1 || !strings.Contains(statements[0], "The recorded remainder scope changed.") {
@@ -2454,11 +2458,11 @@ func TestCeilingClosureStands(t *testing.T) {
 	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.edit(func(st *githubtest.State) { st.Issue.Body = closureSource })
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
-	f.replanStep(actDiagnose)
-	f.replanStep(actTriage)
-	f.replanStep(actAssessClosure)
+	f.replanStep(ActDiagnose)
+	f.replanStep(ActTriage)
+	f.replanStep(ActAssessClosure)
 	f.restartReplan()
-	f.replanStep(actEscalate)
+	f.replanStep(ActEscalate)
 	assertHeld(t, f)
 	if len(h.specs) != 3 || f.state().PR.State != "open" || !branchPushed(f) {
 		t.Fatalf("closure disagreement changed work: %v", f.state().Writes)
@@ -2474,12 +2478,12 @@ func TestCeilingClosureOfAChangedIssueHolds(t *testing.T) {
 	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.edit(func(st *githubtest.State) { st.Issue.Body = closureSource })
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
-	f.replanStep(actDiagnose)
-	f.replanStep(actTriage)
+	f.replanStep(ActDiagnose)
+	f.replanStep(ActTriage)
 
 	f.edit(func(st *githubtest.State) { st.Issue.Body = closureSource + "\nchanged" })
-	f.replanStep(actAssessClosure)
-	f.replanStep(actEscalate)
+	f.replanStep(ActAssessClosure)
+	f.replanStep(ActEscalate)
 
 	assertHeld(t, f)
 	if statements := f.statements(); len(statements) != 1 || !strings.Contains(statements[0], "The source issue scope changed after triage.") {
@@ -2495,7 +2499,7 @@ func TestCeilingReadyPR(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	f.approvedPR(write(t, "ready.txt"))
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
-	f.replanStep(actMerge)
+	f.replanStep(ActMerge)
 	if len(h.specs) != 0 || !githubtest.MergeRequested(f.state()) {
 		t.Fatalf("ready PR did not merge mechanically: %v", f.state().Writes)
 	}
@@ -2524,7 +2528,7 @@ func TestCeilingQueuedPRWithFailedCI(t *testing.T) {
 			attempts := len(f.ledger())
 
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if status := f.s.status[7]; status.Action != "wait" || status.Reason != "PR #70 is in the merge queue" {
 				t.Errorf("status = %+v, want a wait in the merge queue", status)
 			}
@@ -2536,8 +2540,8 @@ func TestCeilingQueuedPRWithFailedCI(t *testing.T) {
 			}
 
 			f.edit(func(st *githubtest.State) { st.Queued = false })
-			if got := f.next(); got.kind != actDiagnose {
-				t.Errorf("after queue removal: next = %s (%s), want diagnosis", got.kind, got.reason)
+			if got := f.next(); got.Kind != ActDiagnose {
+				t.Errorf("after queue removal: next = %s (%s), want diagnosis", got.Kind, got.Reason)
 			}
 		})
 	}
@@ -2563,7 +2567,7 @@ func TestCeilingRemainderBounds(t *testing.T) {
 			}
 			f, h := ceilingSplitFixture(t, false, marshal(t, result), mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: stop}), mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: stop}))
 			f.add(github.Issue{Number: 42, Title: "Another interface"})
-			f.replanStep(actUnblock)
+			f.replanStep(ActUnblock)
 			part := f.created()[0].Number
 			f.edit(func(st *githubtest.State) {
 				if mode == "missing part" {
@@ -2573,22 +2577,22 @@ func TestCeilingRemainderBounds(t *testing.T) {
 				}
 			})
 			if mode != "missing part" {
-				f.replanStep(actPlan)
+				f.replanStep(ActPlan)
 			}
 			calls := 3
 			switch mode {
 			case "missing part":
 				calls = 2
 			case "two authors":
-				f.replanStep(actImplement)
-				f.replanStep(actImplement)
+				f.replanStep(ActImplement)
+				f.replanStep(ActImplement)
 				calls = 5
 			case "second split", "prerequisite":
-				f.replanStep(actImplement)
+				f.replanStep(ActImplement)
 				calls = 4
 			}
 			f.restartReplan()
-			f.replanStep(actEscalate)
+			f.replanStep(ActEscalate)
 			assertHeld(t, f)
 			f.restartReplan()
 			f.must()
@@ -2618,7 +2622,7 @@ func TestCeilingRemainderObservation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := ceilingSplitFixture(t, false)
-			f.replanStep(actUnblock)
+			f.replanStep(ActUnblock)
 			part := f.created()[0].Number
 			if tc.atLimit {
 				f.s.config().Limits.Triages = 1
@@ -2655,14 +2659,14 @@ func TestCeilingRemainderObservation(t *testing.T) {
 				t.Errorf("read part #%d %d times, want once", part, reads)
 			}
 			if tc.missing {
-				if !reflect.DeepEqual(o.remainderPart, github.Issue{}) {
-					t.Errorf("remainder part = %+v, want zero issue", o.remainderPart)
+				if !reflect.DeepEqual(o.RemainderPart, github.Issue{}) {
+					t.Errorf("remainder part = %+v, want zero issue", o.RemainderPart)
 				}
-			} else if got := o.remainderPart; got.Number != part || got.State != "closed" || got.StateReason != "completed" {
+			} else if got := o.RemainderPart; got.Number != part || got.State != "closed" || got.StateReason != "completed" {
 				t.Errorf("remainder part = #%d %s/%s, want #%d closed/completed", got.Number, got.State, got.StateReason, part)
 			}
-			if len(o.blockedBy) != 0 {
-				t.Errorf("blockers = %v, want none", o.blockedBy)
+			if len(o.BlockedBy) != 0 {
+				t.Errorf("blockers = %v, want none", o.BlockedBy)
 			}
 			if tc.atLimit && o.LandedSplits != 0 {
 				t.Errorf("landed splits = %d, want no credit for a ceiling split", o.LandedSplits)
@@ -2686,15 +2690,15 @@ func TestCeilingRemainderPlannerResult(t *testing.T) {
 		name string
 		need ledger.Need
 		ref  string
-		next actionKind
+		next ActionKind
 		want []string
 	}{
-		{name: "design", need: ledger.Need{Kind: ledger.NeedDesign}, next: actEscalate},
-		{name: "split", need: ledger.Need{Kind: ledger.NeedSplit, State: state}, next: actEscalate, want: []string{state}},
-		{name: "prerequisite", need: ledger.Need{Kind: ledger.NeedPrerequisite, Issue: 42}, next: actEscalate, want: []string{"#42"}},
-		{name: "maintainer", need: ledger.Need{Kind: ledger.NeedMaintainer, Category: "outside", Do: do}, next: actEscalate, want: []string{do}},
-		{name: "unchecked met", ref: "missing.txt", next: actEscalate, want: []string{"could not verify path"}},
-		{name: "verified met", ref: "a.txt", next: actCloseMet},
+		{name: "design", need: ledger.Need{Kind: ledger.NeedDesign}, next: ActEscalate},
+		{name: "split", need: ledger.Need{Kind: ledger.NeedSplit, State: state}, next: ActEscalate, want: []string{state}},
+		{name: "prerequisite", need: ledger.Need{Kind: ledger.NeedPrerequisite, Issue: 42}, next: ActEscalate, want: []string{"#42"}},
+		{name: "maintainer", need: ledger.Need{Kind: ledger.NeedMaintainer, Category: "outside", Do: do}, next: ActEscalate, want: []string{do}},
+		{name: "unchecked met", ref: "missing.txt", next: ActEscalate, want: []string{"could not verify path"}},
+		{name: "verified met", ref: "a.txt", next: ActCloseMet},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var result plannerResult
@@ -2711,19 +2715,19 @@ func TestCeilingRemainderPlannerResult(t *testing.T) {
 
 			f, h := ceilingSplitFixture(t, false, marshal(t, result))
 			f.add(github.Issue{Number: 42, Title: "Decide retry ordering"})
-			f.replanStep(actUnblock)
+			f.replanStep(ActUnblock)
 			part := f.created()[0].Number
 			f.edit(func(st *githubtest.State) {
 				st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 			})
-			f.replanStep(actPlan)
+			f.replanStep(ActPlan)
 			f.restartReplan()
 			f.replanStep(tc.next)
 			f.restartReplan()
 			f.must()
 
 			comments := f.statements()
-			if tc.next == actCloseMet {
+			if tc.next == ActCloseMet {
 				ghIssue := f.state().Issue
 				if ghIssue.State != "closed" || ghIssue.StateReason != "completed" {
 					t.Errorf("issue is %s as %q, want closed as completed", ghIssue.State, ghIssue.StateReason)
@@ -2767,11 +2771,11 @@ func TestCeilingClosureFilingBound(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
-	f.replanStep(actDiagnose)
-	f.replanStep(actTriage)
-	f.replanStep(actAssessClosure)
+	f.replanStep(ActDiagnose)
+	f.replanStep(ActTriage)
+	f.replanStep(ActAssessClosure)
 	briefHas(t, h.specs[2].Brief, []string{"Return no new drafts"}, nil)
-	f.replanStep(actApplyClosure)
+	f.replanStep(ActApplyClosure)
 	assertHeld(t, f)
 	// The fourth run is the repair turn. The ceiling grants no second assessment.
 	if len(h.specs) != 4 || len(f.created()) != 0 || f.state().PR.State != "open" || !branchPushed(f) {
@@ -2790,12 +2794,12 @@ func TestCeilingClosureAlreadyDue(t *testing.T) {
 	f.s.config().Limits.Triages = 1
 	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.replanStep(actTriage)
+	f.replanStep(ActTriage)
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
-	f.replanStep(actAssessClosure)
+	f.replanStep(ActAssessClosure)
 	briefHas(t, h.specs[1].Brief, []string{"Return no new drafts"}, nil)
 	f.restartReplan()
-	f.replanStep(actApplyClosure)
+	f.replanStep(ActApplyClosure)
 	st := f.state()
 	destination, _ := st.Find(30)
 	if len(h.specs) != 2 || len(f.created()) != 0 || destination.Body != closureIntegrated ||
@@ -2832,45 +2836,45 @@ func TestCeilingRemainderReview(t *testing.T) {
 				h.scripts = append(h.scripts, "", "", "printf 'fixed\\n' > replacement.txt")
 			}
 			f.s.config().Limits.ReviewRounds = 3
-			f.replanStep(actUnblock)
+			f.replanStep(ActUnblock)
 			part := f.created()[0].Number
 			f.edit(func(st *githubtest.State) {
 				st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 			})
-			f.replanStep(actPlan)
-			f.replanStep(actImplement)
+			f.replanStep(ActPlan)
+			f.replanStep(ActImplement)
 			briefHas(t, h.specs[3].Brief, []string{newPlanText}, []string{priorPlanText, priorReviewText})
 			if h.specs[3].Resume != "" || f.state().PR.Number == 70 {
 				t.Fatal("remainder reused the original session or pull request")
 			}
-			f.replanStep(actReview)
+			f.replanStep(ActReview)
 			f.restartReplan()
 			if mode != "approve" {
 				firstHead := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
-				f.replanStep(actImplement)
+				f.replanStep(ActImplement)
 				briefHas(t, h.specs[6].Brief, []string{"Review findings", "defect at replacement.txt:1"}, []string{priorReviewText})
 				if f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) == firstHead {
 					t.Fatal("the second author grant did not deliver a new head")
 				}
-				f.replanStep(actReview)
+				f.replanStep(ActReview)
 				f.restartReplan()
 			}
 			if mode != "changes-changes" {
 				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "open" }) })
-				f.replanStep(actWait)
+				f.replanStep(ActWait)
 				if f.entry(7).InLane || f.entry(7).Owned {
 					t.Fatal("the remainder's approved PR blocked other deliveries while its part was open")
 				}
 				f.edit(func(st *githubtest.State) {
 					st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 				})
-				f.replanStep(actMerge)
+				f.replanStep(ActMerge)
 				head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 				if st := f.state(); st.MergedSHA != head || len(h.specs) != len(results)+2 {
 					t.Fatal("approved remainder did not merge mechanically")
 				}
 			} else {
-				f.replanStep(actEscalate)
+				f.replanStep(ActEscalate)
 				assertHeld(t, f)
 				if len(h.specs) != len(results)+2 {
 					t.Fatal("a rejected remainder gained another author grant")
@@ -2909,19 +2913,19 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 			f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 			f.s.config().Commands.Check = []string{"bash", "-ec", "test ! -f base.txt || cmp -s base.txt repair.txt"}
 
-			f.replanStep(actUnblock)
+			f.replanStep(ActUnblock)
 			part := f.created()[0].Number
 			f.edit(func(st *githubtest.State) {
 				st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 			})
-			f.replanStep(actPlan)
-			f.replanStep(actImplement)
+			f.replanStep(ActPlan)
+			f.replanStep(ActImplement)
 
 			rebase := func(base, wantOutcome string) {
 				t.Helper()
 				f.repo.Commit("main", map[string]string{"base.txt": base}, "advance base")
 				f.edit(func(st *githubtest.State) { st.Behind, st.CIConclusion = 1, "failure" })
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 				if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != wantOutcome {
 					t.Fatalf("fixer ended %s, want %s, ledger %q", fixer.Outcome, wantOutcome, f.outcomes())
 				}
@@ -2932,11 +2936,11 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 				f.edit(func(st *githubtest.State) { st.Behind = 0 })
 			} else {
 				f.edit(func(st *githubtest.State) { st.Behind, st.CIConclusion = 0, "success" })
-				f.replanStep(actReview)
+				f.replanStep(ActReview)
 			}
 			f.restartReplan()
 			before := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			after := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			if author := f.lastAttempt(config.RoleImplementer); after == before || author.Outcome != ledger.OutcomeDone || author.Head != after {
 				t.Fatalf("second author grant did not deliver a new head, ledger %q", f.outcomes())
@@ -2947,26 +2951,26 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			limits := f.s.config().Limits
-			for _, act := range []action{{kind: actImplement}, {kind: actFix}, {kind: actRebase, escalated: true}} {
+			for _, act := range []Action{{Kind: ActImplement}, {Kind: ActFix}, {Kind: ActRebase, Escalated: true}} {
 				got := ceilingAction(o, act, limits)
-				if got.kind != actEscalate || !strings.Contains(got.reason, "The two remainder author grants are spent.") {
-					t.Errorf("ceilingAction for %s (escalated=%t) = %s with reason %q, want author grant hold", act.kind, act.escalated, got.kind, got.reason)
+				if got.Kind != ActEscalate || !strings.Contains(got.Reason, "The two remainder author grants are spent.") {
+					t.Errorf("ceilingAction for %s (escalated=%t) = %s with reason %q, want author grant hold", act.Kind, act.Escalated, got.Kind, got.Reason)
 				}
 			}
-			act := action{kind: actRebase, reason: "behind the default branch"}
+			act := Action{Kind: ActRebase, Reason: "behind the default branch"}
 			if got := ceilingAction(o, act, limits); got != act {
 				t.Errorf("ceilingAction for rebase without escalation = %+v, want unchanged action", got)
 			}
 
 			f.edit(func(st *githubtest.State) { st.CIConclusion = "success" })
-			f.replanStep(actReview)
-			f.replanStep(actEscalate)
+			f.replanStep(ActReview)
+			f.replanStep(ActEscalate)
 			assertHeld(t, f)
 			if st := f.statements(); len(st) != 1 || !strings.Contains(st[0], "2 of 2 author") {
 				t.Fatalf("hold statements = %q, want one reporting 2 of 2 author", st)
 			}
 			f.restartReplan()
-			f.replanStep(actNone)
+			f.replanStep(ActNone)
 			ledger := f.document().Ledger
 			if ledger.RemainderRuns(config.RoleFixer) != wantFixers || ledger.RemainderRuns(config.RoleImplementer) != 2 || len(h.specs) != len(results)+2 {
 				t.Fatalf("calls %d, ledger %q, want %d fixer and two implementer attempts after the split", len(h.specs), f.outcomes(), wantFixers)

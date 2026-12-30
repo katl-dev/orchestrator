@@ -40,7 +40,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	}
 	marker, log := f.stallPush(false)
 	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
-		return runRebase(f.s, ctx, jobOf(o), o, action{})
+		return runRebase(f.s, ctx, jobOf(o), o, Action{})
 	})
 	doc := f.document()
 	head, pending := doc.PendingHead()
@@ -56,7 +56,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	}
 	f.edit(func(st *githubtest.State) { st.Behind, st.CIStatus = 0, "in_progress" })
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	reviews := f.document().PullRequests[70].Reviews
 	if len(reviews) != 2 || len(h.specs) != 0 {
@@ -99,7 +99,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+		if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 			t.Fatal(err)
 		}
 		head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))

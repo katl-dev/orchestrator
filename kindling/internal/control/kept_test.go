@@ -90,7 +90,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			}()
 			go func() {
 				defer close(finished)
-				deliveryErr = runImplement(f.s, interrupted, jobOf(o), o, action{kind: actImplement})
+				deliveryErr = runImplement(f.s, interrupted, jobOf(o), o, Action{Kind: ActImplement})
 			}()
 			waitSwitchMarker(t, gate, "ready")
 			cancel()
@@ -289,7 +289,7 @@ func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 		"printf 'delivered\\n' > delivery.txt")
 	f.seedReplan("", attemptRow(""))
 	f.interruptPush(true)
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	head := f.lastAttempt(config.RoleImplementer).Head
 	if got := f.keptCommit(); head == "" || got != head {
 		t.Fatalf("kept work before settlement = %q, want the attempted head %q", got, head)
@@ -342,7 +342,7 @@ func TestLandedPushUsesLinkedAttempt(t *testing.T) {
 	}
 
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	doc := f.document()
 	if got := doc.Ledger.Attempts[linked].Outcome; got != ledger.OutcomeRebased {
 		t.Errorf("settled outcome = %s, want %s", got, ledger.OutcomeRebased)
@@ -363,11 +363,11 @@ func TestMissedPushKeepsWork(t *testing.T) {
 		"test \"$(cat delivery.txt)\" = delivered\ngit rev-parse "+gitws.KeptRef(7)+" > '"+seen+"'")
 	f.seedReplan("", attemptRow(""))
 	f.interruptPush(false)
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	missed := f.lastAttempt(config.RoleImplementer)
 
 	f.must() // settle the push and run the next author
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if i := slices.IndexFunc(f.ledger(), func(a ledger.Attempt) bool { return a.Started.Equal(missed.Started) }); i < 0 || f.ledger()[i].Outcome != ledger.OutcomePushFailed {
 		t.Fatalf("the missed push did not settle as push_failed: %q", f.outcomes())
 	}
@@ -412,7 +412,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 		t.Fatal(err)
 	}
 	if after := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); after == before || f.document().Push != nil {
@@ -445,8 +445,8 @@ func TestReplanDropsKeptWork(t *testing.T) {
 			}
 			f.seedReplan(verdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
 			kept := f.keepUnfinished("origin/main")
-			f.replanStep(actTriage)
-			f.replanStep(actUnblock)
+			f.replanStep(ActTriage)
+			f.replanStep(ActUnblock)
 			if last := f.ledger()[len(f.ledger())-1]; last.Outcome != ledger.OutcomeReplanned {
 				t.Fatalf("the decision was not carried out: %q", f.outcomes())
 			}

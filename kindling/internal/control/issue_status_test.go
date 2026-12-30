@@ -53,14 +53,14 @@ func TestBoardStatusCoversPRStages(t *testing.T) {
 			t.Errorf("stage %q: mapped = %t", shown, ok)
 		}
 	}
-	for kind := actionKind(0); kind < actCount; kind++ {
-		check(prStage(observed{}, action{kind: kind}))
+	for kind := ActionKind(0); kind < actCount; kind++ {
+		check(prStage(Observation{}, Action{Kind: kind}))
 	}
 	for _, stage := range []string{"Needs approval", "Waiting for build", "Running CI", "Queued", "Waiting for CI", "Waiting to merge"} {
-		check(prStage(observed{}, action{kind: actWait, waitStage: stage}))
+		check(prStage(Observation{}, Action{Kind: ActWait, WaitStage: stage}))
 	}
-	check(prStage(observed{conflict: true}, action{kind: actRebase}))
-	check(prStage(observed{Snapshot: issue.Snapshot{Issue: openIssue(issue.LabelActionNeeded)}}, action{kind: actRecordHold}))
+	check(prStage(Observation{Facts: Facts{Conflict: true}}, Action{Kind: ActRebase}))
+	check(prStage(Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(issue.LabelActionNeeded)}}}, Action{Kind: ActRecordHold}))
 	check("Diagnosis")
 }
 
@@ -84,22 +84,22 @@ func TestIssueStatusLifecycle(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.IssueStatusID = "option-In Review" })
 	f.must()
 	f.board("Todo")
-	requireNext(t, f, actPlan)
+	requireNext(t, f, ActPlan)
 
 	f.edit(func(st *githubtest.State) { st.IssueStatusID = "option-In Review" })
 	f.s.sched.End(8, false)
-	f.replanStep(actPlan)
+	f.replanStep(ActPlan)
 	f.board("In Progress")
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	if f.state().PR == nil {
-		f.replanStep(actOpenPR)
+		f.replanStep(ActOpenPR)
 	}
-	f.replanStep(actReview)
+	f.replanStep(ActReview)
 	f.board("In Review")
 	if !f.state().PR.HasLabel(stage.Prefix + "Review") {
 		t.Fatalf("review stage missing: %v", f.prLabels())
 	}
-	f.replanStep(actMerge)
+	f.replanStep(ActMerge)
 	// The fake records the merge request. Observe its completed PR next.
 	f.edit(func(st *githubtest.State) {
 		if !githubtest.MergeRequested(st) {
@@ -108,7 +108,7 @@ func TestIssueStatusLifecycle(t *testing.T) {
 		st.PR.State, st.PR.Merged, st.PR.Head.SHA = "closed", true, st.MergedSHA
 	})
 	beforeClose := len(statusMutations(f.state().Writes))
-	f.replanStep(actFileDrafts)
+	f.replanStep(ActFileDrafts)
 	f.board("Done")
 	if len(statusMutations(f.state().Writes)) != beforeClose {
 		t.Fatal("closure used a status mutation")
@@ -129,7 +129,7 @@ func TestIssueStatusMatchesPRStage(t *testing.T) {
 		f.issueStatus()
 		f.approvedPR(write(t, "change.txt"))
 		f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
-		f.replanStep(actImplement)
+		f.replanStep(ActImplement)
 		f.board("In Progress")
 		if !f.state().PR.HasLabel(stage.Prefix + "Fixing CI") {
 			t.Fatalf("PR stage = %v", f.prLabels())
@@ -162,7 +162,7 @@ func TestIssueStatusWriteFailure(t *testing.T) {
 		st.IssueStatusID = "option-Todo"
 		st.FailOn = "status update"
 	})
-	f.replanStep(actPlan)
+	f.replanStep(ActPlan)
 	if len(h.specs) != 1 || f.document().LatestPlan() == nil || !strings.Contains(log.String(), "level=WARN msg=\"show issue status\"") {
 		t.Fatalf("planning calls %d, log %s", len(h.specs), log.String())
 	}
@@ -229,13 +229,13 @@ func TestIssueStatusPreviewUnavailable(t *testing.T) {
 	if err := f.s.CheckIssueStatus(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	f.replanStep(actPlan)
+	f.replanStep(ActPlan)
 	if len(h.specs) != 1 || len(statusMutations(f.state().Writes)) != 0 {
 		t.Fatalf("planning calls %d, writes %v", len(h.specs), f.state().Writes)
 	}
 	f.edit(func(st *githubtest.State) { st.StatusSchemaError = false })
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	f.board("In Progress")
 }
 
@@ -257,10 +257,10 @@ func TestIssueStatusPreviewNullConnection(t *testing.T) {
 func TestIssueStatusObsoleteClosure(t *testing.T) {
 	f, _ := closureFixture(t, moveQueueRequirements(), true)
 	f.issueStatus()
-	f.replanStep(actTriage)
-	f.replanStep(actAssessClosure)
+	f.replanStep(ActTriage)
+	f.replanStep(ActAssessClosure)
 	before := len(statusMutations(f.state().Writes))
-	f.replanStep(actApplyClosure)
+	f.replanStep(ActApplyClosure)
 	f.board("Not planned")
 	if f.state().Issue.State != "closed" || len(statusMutations(f.state().Writes)) != before {
 		t.Fatalf("obsolete closure: %v", f.state().Writes)
@@ -276,9 +276,9 @@ func TestIssueStatusRunningReview(t *testing.T) {
 	f.clearReviews()
 	started, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	f.s.review = reviewjob.New(f.s.config, f.s.defaultRef, f.s.log, f.s.judges, f.s.ws,
+	f.s.jobs.Review = reviewjob.New(f.s.config, f.s.defaultRef, f.s.log, f.s.judges, f.s.ws,
 		blockedBrief{Facts: f.s.facts, started: started, release: release}, f.s.consolidation, f.s.filer, f.s.gh)
-	requireNext(t, f, actReview)
+	requireNext(t, f, ActReview)
 	f.must()
 	select {
 	case <-started:
@@ -309,7 +309,7 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 	takeSlot(t, f.s, 8)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	requireNext(t, f, actRebase)
+	requireNext(t, f, ActRebase)
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 	f.must()
 	f.board("Todo")
 	f.s.sched.End(8, false)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 }
 
 // Filing can switch from its empty stage into diagnosis during a pass.
@@ -334,7 +334,7 @@ func TestIssueStatusFilingDiagnosis(t *testing.T) {
 	a := designDone("h1")
 	mergedDesign(f, a)
 	f.postDrafts(a.Started, issue.Draft{Key: "invalid key", Kind: issue.DraftTask, Title: "Repair the queue", Body: filingtest.FormBody("Fix the queue.", "the queue works.")})
-	f.replanStep(actFileDrafts)
+	f.replanStep(ActFileDrafts)
 	f.board("In Progress")
 	if len(h.specs) != 1 {
 		t.Fatalf("diagnosis calls = %d", len(h.specs))

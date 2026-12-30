@@ -46,8 +46,8 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 			f.markOrigin(tc.mark)
 			f.record(endedRow(config.RoleImplementer, "blocked", withDetail("The lease parser needs a separate change.")))
 
-			f.replanStep(actTriage)
-			f.replanStep(actUnblock)
+			f.replanStep(ActTriage)
+			f.replanStep(ActUnblock)
 
 			filed := f.created()
 			if len(h.specs) != 1 || len(filed) != 1 || strings.Contains(h.specs[0].Brief, "Only `maintainer` may be returned") {

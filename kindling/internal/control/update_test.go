@@ -56,7 +56,7 @@ func (f *fixture) checkBuild() {
 func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	f, merged, _ := updateFixture(t, nil)
 	grant := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32}}
-	o := observed{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{grant}}}}
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{grant}}}}}
 	ctx := context.Background()
 	need, err := f.s.observeRebuild(ctx, o)
 	if need != nil || err != nil {
@@ -72,7 +72,7 @@ func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	})
 	o.Ledger.Attempts[0].Blockers = []int{32, 39}
 	need, err = f.s.observeRebuild(ctx, o)
-	if err != nil || need == nil || need.blocker != 39 || need.merged != merged {
+	if err != nil || need == nil || need.Blocker != 39 || need.Merged != merged {
 		t.Fatalf("rebuild need = %+v, error = %v, want the merge for #39", need, err)
 	}
 }
@@ -124,7 +124,7 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 			}
 
 			f.checkBuild()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 
 			if got := f.s.Next() != ""; got != tc.wantDrain || f.s.snapshot().Draining != tc.wantDrain {
 				t.Fatalf("switching = %v, draining = %v, want %v", got, f.s.snapshot().Draining, tc.wantDrain)
@@ -158,7 +158,7 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 	checkBeforeDue := func() {
 		t.Helper()
 		f.checkBuild()
-		s.jobs.Wait()
+		s.inflight.Wait()
 		if len(*built) != 0 || s.snapshot().Draining {
 			t.Fatalf("built %q or started draining before the delay", *built)
 		}
@@ -176,7 +176,7 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 	// Due only when the clock still runs from the first observation.
 	now = now.Add(10 * time.Minute)
 	f.checkBuild()
-	s.jobs.Wait()
+	s.inflight.Wait()
 	s.rebuildAfterDrain(t.Context())
 	if !slices.Equal(*built, []string{head}) || s.Next() != updateBinary(head) || !s.snapshot().Draining {
 		t.Fatalf("built %q and selected %q, want one switch to %s", *built, s.Next(), head)
@@ -195,7 +195,7 @@ func TestFailedUpdateKeepsRunning(t *testing.T) {
 
 	for range 2 {
 		f.checkBuild()
-		f.s.jobs.Wait()
+		f.s.inflight.Wait()
 	}
 
 	st := f.s.snapshot()
@@ -208,7 +208,7 @@ func TestFailedUpdateKeepsRunning(t *testing.T) {
 
 	f.s.updates.Now = func() time.Time { return time.Now().Add(30 * time.Minute) }
 	f.checkBuild()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if len(*built) != 2 {
 		t.Errorf("builds = %d, want a retry once the delay has passed", len(*built))
 	}
@@ -232,7 +232,7 @@ func TestSuccessfulUpdateClearsFailuresBeforeSwitch(t *testing.T) {
 	})
 
 	f.checkBuild()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if !f.s.updates.Failing() {
 		t.Fatal("the failed build was not recorded")
 	}
@@ -240,7 +240,7 @@ func TestSuccessfulUpdateClearsFailuresBeforeSwitch(t *testing.T) {
 	fail = false
 	f.s.updates.Now = func() time.Time { return time.Now().Add(30 * time.Minute) }
 	f.checkBuild()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if len(*built) != 2 || f.s.Next() != "" || f.s.snapshot().Draining {
 		t.Fatal("the successful build should defer the switch")
 	}
@@ -280,7 +280,7 @@ func TestRebuildAfterDrain(t *testing.T) {
 			var logs bytes.Buffer
 			f.logs.capture(&logs, slog.LevelInfo)
 			f.checkBuild()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if f.s.Next() != updateBinary(head) || !f.s.snapshot().Draining {
 				t.Fatal("the first build did not start the drain")
 			}
@@ -316,7 +316,7 @@ func TestStopAbandonsUpdate(t *testing.T) {
 	t.Run("during drain", func(t *testing.T) {
 		f, _, _ := updateFixture(t, nil)
 		f.checkBuild()
-		f.s.jobs.Wait()
+		f.s.inflight.Wait()
 		f.s.Stop()
 		if next := f.s.Next(); next != "" {
 			t.Errorf("a stop during the drain switches to %s", next)
@@ -335,7 +335,7 @@ func TestStopAbandonsUpdate(t *testing.T) {
 		<-building
 		f.s.Stop()
 		done := make(chan struct{})
-		go func() { f.s.jobs.Wait(); close(done) }()
+		go func() { f.s.inflight.Wait(); close(done) }()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -360,7 +360,7 @@ func TestDrainAbandonsInitialUpdate(t *testing.T) {
 	<-building
 	f.s.Drain()
 	done := make(chan struct{})
-	go func() { f.s.jobs.Wait(); close(done) }()
+	go func() { f.s.inflight.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -377,7 +377,7 @@ func TestDrainAbandonsInitialUpdate(t *testing.T) {
 func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
 	f, _, _ := updateFixture(t, nil)
 	f.checkBuild()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	head2 := f.repo.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
 	building := make(chan context.Context, 1)
 	f.s.updates.Builder = func(ctx context.Context, commit string) (string, error) {
@@ -423,7 +423,7 @@ func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
 	f := setupPriorityFixture(newSerialFixture(t, issue.LabelTask))
 	_, head, built := setupUpdateFixture(f, nil)
 	f.checkBuild()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	f.repo.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
 	unlock, err := f.s.ws.LockMirror(context.Background())
 	if err != nil {

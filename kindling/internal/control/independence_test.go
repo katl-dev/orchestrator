@@ -54,7 +54,7 @@ func judged(f *fixture) (kind, profile string) {
 	defer f.useHarnesses(harnesses)
 	f.s.setSlots(1)
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	select {
 	case got := <-asked:
 		return got[0], got[1]
@@ -123,7 +123,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
@@ -193,7 +193,7 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 				}
 			})
 			if tc.approval == "risky" {
-				requireNext(t, f, actMerge)
+				requireNext(t, f, ActMerge)
 			} else if job, profile := judged(f); job != tc.job || profile != tc.profile {
 				t.Errorf("started %s on %s, want %s on %s", job, profile, tc.job, tc.profile)
 			}
@@ -360,7 +360,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
@@ -471,7 +471,7 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 			for range 2 {
 				f.s.seen = nil
 				f.must()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 			}
 
 			if got := strings.Count(logs.String(), `msg="job failed" issue=7 job=review err="no profile is configured"`); got != 2 {

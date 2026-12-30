@@ -37,19 +37,19 @@ func TestDeriveReleasedPrerequisite(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		o    observed
-		want actionKind
+		o    Observation
+		want ActionKind
 	}{
-		{"link before planning", observed{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}}, actUnblock},
-		{"inside a replan", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Replan: replan, NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}}, actUnblock},
-		{"a blocker GitHub records", observed{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}, blockedBy: []int{30}}, actWait},
-		{"one link already recorded", observed{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30, 31}, Ledger: released(config.RolePlanner, blockedNeed)}, blockedBy: []int{30}}, actUnblock},
-		{"every named issue closed", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: released(config.RolePlanner, blockedNeed)}}, actPlan},
-		{"another kind of stop", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: released(config.RolePlanner, other)}}, actPlan},
+		{"link before planning", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}}}, ActUnblock},
+		{"inside a replan", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Replan: replan, NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}}}, ActUnblock},
+		{"a blocker GitHub records", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}, BlockedBy: []int{30}}}, ActWait},
+		{"one link already recorded", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30, 31}, Ledger: released(config.RolePlanner, blockedNeed)}, BlockedBy: []int{30}}}, ActUnblock},
+		{"every named issue closed", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: released(config.RolePlanner, blockedNeed)}}}, ActPlan},
+		{"another kind of stop", Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: released(config.RolePlanner, other)}}}, ActPlan},
 	} {
 		got := derive(tc.o, limits)
-		if got.kind != tc.want {
-			t.Errorf("%s: %v (%s), want %v", tc.name, got.kind, got.reason, tc.want)
+		if got.Kind != tc.want {
+			t.Errorf("%s: %v (%s), want %v", tc.name, got.Kind, got.Reason, tc.want)
 		}
 	}
 }
@@ -73,31 +73,33 @@ func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 		pr       *github.PR
 		after    []ledger.Attempt
 		blockers []int
-		want     actionKind
+		want     ActionKind
 	}{
-		{"open blocker after release", pr, hold, []int{30}, actWait},
-		{"open blocker after two releases and an operator stop", pr, slices.Concat(hold, []ledger.Attempt{operatorStop}, hold), []int{30}, actWait},
-		{"closed blocker after release", pr, hold, nil, actMerge},
-		{"closed blocker without a hold", pr, nil, nil, actMerge},
-		{"open blocker without a pull request", nil, hold, []int{30}, actWait},
+		{"open blocker after release", pr, hold, []int{30}, ActWait},
+		{"open blocker after two releases and an operator stop", pr, slices.Concat(hold, []ledger.Attempt{operatorStop}, hold), []int{30}, ActWait},
+		{"closed blocker after release", pr, hold, nil, ActMerge},
+		{"closed blocker without a hold", pr, nil, nil, ActMerge},
+		{"open blocker without a pull request", nil, hold, []int{30}, ActWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := observed{
-				Snapshot: issue.Snapshot{
-					Issue:  openIssue(),
-					PR:     tc.pr,
-					CI:     issue.CISuccess,
-					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
-					Ledger: ledger.Ledger{Attempts: slices.Concat(linked, tc.after)},
+			o := Observation{
+				Facts: Facts{
+					Snapshot: issue.Snapshot{
+						Issue:  openIssue(),
+						PR:     tc.pr,
+						CI:     issue.CISuccess,
+						Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
+						Ledger: ledger.Ledger{Attempts: slices.Concat(linked, tc.after)},
+					},
+					BlockedBy: tc.blockers,
 				},
-				blockedBy: tc.blockers,
 			}
 			got := derive(o, withTriage)
-			if got.kind != tc.want {
-				t.Fatalf("next = %v (%s), want %v", got.kind, got.reason, tc.want)
+			if got.Kind != tc.want {
+				t.Fatalf("next = %v (%s), want %v", got.Kind, got.Reason, tc.want)
 			}
-			if tc.want == actWait && !strings.Contains(got.reason, "blocked by #30") {
-				t.Errorf("wait reason = %q, want blocker #30", got.reason)
+			if tc.want == ActWait && !strings.Contains(got.Reason, "blocked by #30") {
+				t.Errorf("wait reason = %q, want blocker #30", got.Reason)
 			}
 		})
 	}
@@ -110,26 +112,26 @@ func TestReleasedLinkedPullRequestWaits(t *testing.T) {
 	need := prerequisiteNeed(30)
 	head := f.seedReplan(ledger.OutcomeApprove, stoppedRow(config.RoleImplementer, need, withDetail("")))
 	f.add(github.Issue{Number: 30})
-	f.replanStep(actUnblock)
+	f.replanStep(ActUnblock)
 	f.edit(func(st *githubtest.State) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
-	f.replanStep(actRecordHold)
+	f.replanStep(ActRecordHold)
 	f.edit(func(st *githubtest.State) {
 		st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool {
 			return l.Name == issue.LabelActionNeeded
 		})
 	})
-	f.replanStep(actRelease)
+	f.replanStep(ActRelease)
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if didMerge := githubtest.MergeRequested(f.state()); didMerge || len(h.specs) != 0 {
 		t.Fatalf("while #30 was open, merged = %t and agent runs = %d", didMerge, len(h.specs))
 	}
-	requireNext(t, f, actWait)
+	requireNext(t, f, ActWait)
 
 	f.edit(func(st *githubtest.State) { st.Update(30, func(i *github.Issue) { i.State = "closed" }) })
-	f.replanStep(actMerge)
+	f.replanStep(ActMerge)
 	if f.mergedHead() != head || len(h.specs) != 0 {
 		t.Fatalf("merged %q, want %q, with %d agent runs, want zero", f.mergedHead(), head, len(h.specs))
 	}
@@ -146,29 +148,29 @@ func releasedFixture(t *testing.T, results ...string) (*fixture, *scriptedReview
 func TestReleasedPrerequisiteObservation(t *testing.T) {
 	t.Run("only the second named issue is open", func(t *testing.T) {
 		f, _ := releasedFixture(t)
-		if got := f.next(); got.kind != actUnblock {
-			t.Fatalf("next = %v (%s), want unblock", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActUnblock {
+			t.Fatalf("next = %v (%s), want unblock", got.Kind, got.Reason)
 		}
 	})
 	t.Run("every named issue closed", func(t *testing.T) {
 		f, _ := releasedFixture(t)
 		f.add(github.Issue{Number: 31, State: "closed"})
-		if got := f.next(); got.kind != actPlan {
-			t.Fatalf("next = %v (%s), want plan", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActPlan {
+			t.Fatalf("next = %v (%s), want plan", got.Kind, got.Reason)
 		}
 	})
 	t.Run("a number that does not exist counts as closed", func(t *testing.T) {
 		f, _ := releasedFixture(t)
 		f.record(stoppedBy(config.RolePlanner, &ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Blocked by #99:"})...)
-		if got := f.next(); got.kind != actPlan {
-			t.Fatalf("next = %v (%s), want plan", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActPlan {
+			t.Fatalf("next = %v (%s), want plan", got.Kind, got.Reason)
 		}
 	})
 	t.Run("a blocker GitHub already records", func(t *testing.T) {
 		f, _ := releasedFixture(t)
 		f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{{Number: 31, State: "open"}} })
-		if got := f.next(); got.kind != actWait || !strings.Contains(got.reason, "blocked by #31") {
-			t.Fatalf("next = %v (%s), want wait on #31", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActWait || !strings.Contains(got.Reason, "blocked by #31") {
+			t.Fatalf("next = %v (%s), want wait on #31", got.Kind, got.Reason)
 		}
 	})
 }
@@ -182,8 +184,8 @@ func TestLinkReleasedPrerequisite(t *testing.T) {
 		cycle      bool
 	}{
 		{name: "ordinary issue"},
-		{name: "generation bound", generation: maxTriageGeneration},
-		{name: "cycle at generation bound", generation: maxTriageGeneration, cycle: true},
+		{name: "generation bound", generation: MaxTriageGeneration},
+		{name: "cycle at generation bound", generation: MaxTriageGeneration, cycle: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := releasedFixture(t)
@@ -194,20 +196,20 @@ func TestLinkReleasedPrerequisite(t *testing.T) {
 				f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{31: {7}} })
 			}
 
-			f.replanStep(actRelease)
-			f.replanStep(actUnblock)
+			f.replanStep(ActRelease)
+			f.replanStep(ActUnblock)
 			if tc.cycle {
 				if len(f.state().Edges[7]) != 0 || f.document().Ledger.Last().Outcome != ledger.OutcomeRefused {
 					t.Fatal("release should record the cycle refusal without linking")
 				}
-				requireNext(t, f, actPlan)
+				requireNext(t, f, ActPlan)
 			} else {
-				f.replanStep(actWait)
+				f.replanStep(ActWait)
 				if got := f.document().Ledger.Last(); got.Outcome != ledger.OutcomeLinked || !slices.Equal(got.Blockers, []int{31}) {
 					t.Fatalf("last attempt = %+v, want the link to #31", got)
 				}
 				f.edit(func(st *githubtest.State) { st.Update(31, func(i *github.Issue) { i.State = "closed" }) })
-				requireNext(t, f, actPlan)
+				requireNext(t, f, ActPlan)
 			}
 			assertNotHeld(t, f)
 			if len(h.specs) != 0 {

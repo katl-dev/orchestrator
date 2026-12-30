@@ -50,8 +50,8 @@ func TestEpicIsNeverWorked(t *testing.T) {
 	act := f.next()
 	f.must()
 
-	if act.kind != actNone {
-		t.Errorf("next = %v (%s), want none", act.kind, act.reason)
+	if act.Kind != ActNone {
+		t.Errorf("next = %v (%s), want none", act.Kind, act.Reason)
 	}
 	if w := f.state().Writes; len(w) != 0 {
 		t.Errorf("writes %q", w)
@@ -61,8 +61,8 @@ func TestEpicIsNeverWorked(t *testing.T) {
 		f := newFixture(t, "kind/task", issue.LabelEpic)
 		f.edit(func(st *githubtest.State) { st.Issue.Type = typed("Task") })
 
-		if act := f.next(); act.kind == actNone {
-			t.Errorf("next = none (%s), want work", act.reason)
+		if act := f.next(); act.Kind == ActNone {
+			t.Errorf("next = none (%s), want work", act.Reason)
 		}
 	})
 }

@@ -13,7 +13,7 @@ import (
 const updatingGitHub = "updating GitHub"
 
 // perform returns the job function that runs m and stores what it decided.
-func (s *Kindling) perform(m jobs.Job, o observed) func(context.Context, *attempt.Job) error {
+func (s *Kindling) perform(m jobs.Job, o Observation) func(context.Context, *attempt.Job) error {
 	return func(ctx context.Context, j *attempt.Job) error {
 		update, err := m.Run(ctx, s.attempts.Context(j), o.Snapshot)
 		if update == nil {

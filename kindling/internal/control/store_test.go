@@ -60,10 +60,10 @@ func releaseFixtureStoreLock(t *testing.T, lock *os.File) {
 	}
 }
 
-func requireNext(t *testing.T, f *fixture, want actionKind) {
+func requireNext(t *testing.T, f *fixture, want ActionKind) {
 	t.Helper()
-	if got := f.next(); got.kind != want {
-		t.Fatalf("next = %v (%s), want %v", got.kind, got.reason, want)
+	if got := f.next(); got.Kind != want {
+		t.Fatalf("next = %v (%s), want %v", got.Kind, got.Reason, want)
 	}
 }
 
@@ -83,14 +83,14 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err := runPlan(f.s, ctx, jobOf(o), o); err != nil {
 			t.Fatal(err)
 		}
-		requireNext(t, f, actImplement)
+		requireNext(t, f, ActImplement)
 		f.edit(func(st *githubtest.State) {
 			st.Comments[7] = nil
 			st.AddComment(7, "me", legacyMarker("plan", `{"text":"Replacement."}`))
 		})
 		f.reopenStore()
 
-		requireNext(t, f, actImplement)
+		requireNext(t, f, ActImplement)
 		o, err = f.s.observe(ctx, 7)
 		if err != nil || o.Plan == nil || o.Plan.Text != "Keep the saved plan." || h.calls != 1 {
 			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.Plan, h.calls, err)
@@ -116,10 +116,10 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if got := f.commentsOn(7, "<!-- kindling:drafts key:"); len(got) != 1 || !strings.Contains(got[0], d.Body) {
 			t.Fatalf("draft display does not contain the filing text: %q", got)
 		}
-		requireNext(t, f, actFileDrafts)
+		requireNext(t, f, ActFileDrafts)
 		f.edit(func(st *githubtest.State) { st.Comments[7] = nil })
 		f.reopenStore()
-		requireNext(t, f, actFileDrafts)
+		requireNext(t, f, ActFileDrafts)
 		f.must()
 		if created := f.created(); len(created) != 1 || created[0].Title != d.Title {
 			t.Fatalf("created issues = %+v, want %q", created, d.Title)
@@ -130,13 +130,13 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		f := newFixture(t)
 		f.initStore()
 		head := f.approvedPR(write(t, "kindling/main.go"))
-		requireNext(t, f, actAskMerge)
+		requireNext(t, f, ActAskMerge)
 		f.must()
 		rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, head, withStarted(time.Now()))
 		if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, publishedReview{pr: 70, review: issue.Review{Head: head, Verdict: ledger.OutcomeApprove}, rec: rec}); err != nil {
 			t.Fatal(err)
 		}
-		requireNext(t, f, actWait)
+		requireNext(t, f, ActWait)
 		f.edit(func(st *githubtest.State) {
 			st.Comments[70] = slices.DeleteFunc(st.Comments[70], func(c github.Comment) bool {
 				return strings.Contains(c.Body, "<!-- kindling:ready ")
@@ -144,9 +144,9 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 			st.Comments[70][len(st.Comments[70])-1].Body = "Please change this edited display."
 		})
 		f.reopenStore()
-		requireNext(t, f, actWait)
+		requireNext(t, f, ActWait)
 		f.edit(func(st *githubtest.State) { st.AddComment(70, "me", "Please rename it.") })
-		requireNext(t, f, actImplement)
+		requireNext(t, f, ActImplement)
 		o, err := f.s.observe(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
@@ -169,7 +169,7 @@ func TestInitIgnoresLegacyDecisions(t *testing.T) {
 			st.AddComment(7, "me", "<!-- kindling:ledger key:ledger -->")
 		})
 		f.initStore()
-		requireNext(t, f, actPlan)
+		requireNext(t, f, ActPlan)
 		if data, found := f.rawDocument(7); found {
 			t.Fatalf("key-only ledger has a stored document: %s", data)
 		}

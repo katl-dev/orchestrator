@@ -8,51 +8,51 @@ import (
 )
 
 // A stage names the selected work even while it waits for a slot.
-func prStage(o observed, act action) string {
-	switch act.kind {
-	case actRecordHold, actNone:
+func prStage(o Observation, act Action) string {
+	switch act.Kind {
+	case ActRecordHold, ActNone:
 		if o.PR != nil && o.PR.HasLabel(issue.LabelActionNeeded) {
 			return ""
 		}
-		if o.held() {
+		if o.Held() {
 			return stage.ActionNeeded
 		}
 		return ""
-	case actWait:
-		if act.waitStage != "" {
-			return act.waitStage
+	case ActWait:
+		if act.WaitStage != "" {
+			return act.WaitStage
 		}
 		return stage.Blocked
-	case actAskMerge:
+	case ActAskMerge:
 		return stage.NeedsApproval
-	case actMerge, actQueue, actRecordInterruption:
+	case ActMerge, ActQueue, ActRecordInterruption:
 		return stage.ReadyToMerge
-	case actRebase:
-		if o.conflict {
+	case ActRebase:
+		if o.Conflict {
 			return stage.ResolvingConflicts
 		}
 		return stage.Rebase
-	case actScout, actArchReview:
+	case ActScout, ActArchReview:
 		return stage.ArchitecturalReview
-	case actJudgeRisk, actReview, actRecheck:
+	case ActJudgeRisk, ActReview, ActRecheck:
 		return stage.Review
-	case actFix, actRestoreNits:
+	case ActFix, ActRestoreNits:
 		return stage.FixingCI
-	case actImplement, actNits, actOpenPR:
+	case ActImplement, ActNits, ActOpenPR:
 		switch {
-		case act.repairs == repairCI:
+		case act.Repairs == RepairCI:
 			return stage.FixingCI
-		case act.repairs == repairFindings || act.kind == actNits:
+		case act.Repairs == RepairFindings || act.Kind == ActNits:
 			return stage.FixingFindings
 		}
 		return stage.UpdatingPR
-	case actJudgeRequirement, actApplyRequirement:
+	case ActJudgeRequirement, ActApplyRequirement:
 		return stage.RequirementJudgment
-	case actDiagnose:
+	case ActDiagnose:
 		return stage.Diagnosis
-	case actTriage, actUnblock, actAssessClosure, actApplyClosure, actAssessEpicSplit:
+	case ActTriage, ActUnblock, ActAssessClosure, ActApplyClosure, ActAssessEpicSplit:
 		return stage.Triage
-	case actPlan, actPlanStop:
+	case ActPlan, ActPlanStop:
 		return stage.Planning
 	default:
 		return ""

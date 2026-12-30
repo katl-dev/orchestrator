@@ -403,8 +403,8 @@ func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	if f.writes("POST issues") != 0 || len(st.Edges[7]) != 0 {
 		t.Errorf("writes %q, statements %q, labels %q", st.Writes, f.statements(), f.labels())
 	}
-	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "#60") || !strings.Contains(next.reason, "closed") {
-		t.Errorf("next = %s, %q, want triage with the refusal", next.kind, next.reason)
+	if next := f.next(); next.Kind != ActTriage || !strings.Contains(next.Reason, "#60") || !strings.Contains(next.Reason, "closed") {
+		t.Errorf("next = %s, %q, want triage with the refusal", next.Kind, next.Reason)
 	}
 }
 
@@ -462,8 +462,8 @@ func TestTriageRefusesCycle(t *testing.T) {
 	if len(st.Edges[7]) != 0 {
 		t.Errorf("edges %v, labels %q, statements %q", st.Edges, f.labels(), f.statements())
 	}
-	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "cycle") {
-		t.Errorf("next = %s, %q, want triage with the cycle", next.kind, next.reason)
+	if next := f.next(); next.Kind != ActTriage || !strings.Contains(next.Reason, "cycle") {
+		t.Errorf("next = %s, %q, want triage with the cycle", next.Kind, next.Reason)
 	}
 	if f.writes("POST issues") != 0 {
 		t.Errorf("writes %q", st.Writes)
@@ -559,8 +559,8 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	f.s.resync(ctx)
 	o, err := f.s.observe(ctx, 30)
 	selected := f.selection()
-	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || selected[100] {
-		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", parent(o), err, selected)
+	if err != nil || Parent(o.Facts).Reason != "parent: waiting for filing to finish" || selected[100] {
+		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", Parent(o.Facts), err, selected)
 	}
 	f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 	f.reopenStore()
@@ -581,8 +581,8 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	f.s.resync(ctx)
 	o, err = f.s.observe(ctx, 30)
 	selected = f.selection()
-	if err != nil || parent(o).reason == "parent: waiting for filing to finish" || !selected[100] {
-		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", parent(o), err, selected)
+	if err != nil || Parent(o.Facts).Reason == "parent: waiting for filing to finish" || !selected[100] {
+		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", Parent(o.Facts), err, selected)
 	}
 	f.edit(func(st *githubtest.State) {
 		st.Update(100, func(i *github.Issue) { i.State = "closed" })
@@ -698,8 +698,8 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 30)
-	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || f.document().Closing != nil {
-		t.Fatalf("expected unfinished grooming reservation: %v, %v", parent(o), err)
+	if err != nil || Parent(o.Facts).Reason != "parent: waiting for filing to finish" || f.document().Closing != nil {
+		t.Fatalf("expected unfinished grooming reservation: %v, %v", Parent(o.Facts), err)
 	}
 	f.s.resync(ctx)
 	if membership, err := f.s.store.Membership(); err != nil || membership.Homes[7] {
@@ -709,8 +709,8 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 		t.Fatalf("closed spike reservation = %t, %v", pending, err)
 	}
 	o, err = f.s.observe(ctx, 30)
-	if err != nil || parent(o).reason == "parent: waiting for filing to finish" {
-		t.Fatalf("closed spike still holds epic: %v, %v", parent(o), err)
+	if err != nil || Parent(o.Facts).Reason == "parent: waiting for filing to finish" {
+		t.Fatalf("closed spike still holds epic: %v, %v", Parent(o.Facts), err)
 	}
 }
 
@@ -918,7 +918,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 		t.Fatalf("expected refusal after placement: %v, writes %v", err, f.state().Writes)
 	}
 	ctx := context.Background()
-	if err := f.s.handOver(ctx, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue}}, fixedStatement(ledger.CauseTriage, err.Error())); err != nil {
+	if err := f.s.handOver(ctx, Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue}}}, FixedStatement(ledger.CauseTriage, err.Error())); err != nil {
 		t.Fatal(err)
 	}
 	assertHeld(t, f)
@@ -1080,7 +1080,7 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 	})
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 20)
-	if err != nil || parent(o).kind != actCloseParent {
+	if err != nil || Parent(o.Facts).Kind != ActCloseParent {
 		t.Fatalf("initial observation: %+v, %v", o, err)
 	}
 	d := filingtest.LeaseDraft()

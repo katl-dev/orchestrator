@@ -125,8 +125,8 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f.reviewedBy("b", "CHANGES_REQUESTED", head, 2)
 		// The author started before the request, as it did.
 		got := f.next()
-		if got.kind != actImplement || !fixOf(got).Asked {
-			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
+		if got.Kind != ActImplement || !fixOf(got).Asked {
+			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
 		}
 		f.must()
 		if githubtest.MergeRequested(f.state()) {
@@ -146,8 +146,8 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
 		f.seed(func(d *issue.Document) { d.EditPR(70, func(p *issue.PullRequestRecords) { p.Reviews = nil }) })
-		if got := f.next(); got.kind != actReview {
-			t.Errorf("next = %v (%s), want the reviewer", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActReview {
+			t.Errorf("next = %v (%s), want the reviewer", got.Kind, got.Reason)
 		}
 	})
 }
@@ -249,9 +249,9 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := derive(o, f.s.config().Limits)
-	if got.kind != actImplement || fixOf(got) == nil || !fixOf(got).Asked {
-		t.Fatalf("after the resolver: %v (%s), want the author with the request", got.kind, got.reason)
+	got := deriveUnder(f.s, o, f.s.config().Limits)
+	if got.Kind != ActImplement || fixOf(got) == nil || !fixOf(got).Asked {
+		t.Fatalf("after the resolver: %v (%s), want the author with the request", got.Kind, got.Reason)
 	}
 	// Render the author's brief from the fix input that carries the observed review.
 	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, fixOf(got))
@@ -267,8 +267,8 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	answer := f.push(write(t, "kindling/answer.go"))
 	f.record(authorRow, attemptAt("resolver", head, resolved, 30), attemptAt("implementer", resolved, answer, 60))
 	f.approve(answer)
-	if got := f.next(); got.kind != actAskMerge {
-		t.Fatalf("after the author: %v (%s), want the maintainer asked", got.kind, got.reason)
+	if got := f.next(); got.Kind != ActAskMerge {
+		t.Fatalf("after the author: %v (%s), want the maintainer asked", got.Kind, got.Reason)
 	}
 	f.must()
 	f.reviewedBy("b", "APPROVED", answer, 90)
@@ -296,8 +296,8 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 			})
 		})
 		f.edit(func(st *githubtest.State) { st.AddComment(70, "a", "please rename it") })
-		if got := f.next(); got.kind != actImplement || fixOf(got) == nil || !fixOf(got).Asked {
-			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActImplement || fixOf(got) == nil || !fixOf(got).Asked {
+			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
 		}
 	})
 
@@ -307,8 +307,8 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 		resolved := f.push(write(t, "kindling/resolved.go"))
 		f.record(append(f.ledger(), attemptAt("resolver", head, resolved, 30))...)
 		f.approve(resolved)
-		if got := f.next(); got.kind != actImplement || fixOf(got) == nil || !fixOf(got).Asked {
-			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActImplement || fixOf(got) == nil || !fixOf(got).Asked {
+			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
 		}
 	})
 }

@@ -26,32 +26,60 @@ import (
 )
 
 // testCascade holds jobs that reach nothing, which is all deciding needs.
-func testCascade() cascade {
-	return cascade{jobs: jobSet{
-		implement: &implement.Job{}, fix: &fix.Job{}, rebase: &rebase.Job{}, nits: &nits.Job{}, restoreNits: &nits.RestoreJob{},
-		plan: &plan.Job{}, scout: &scout.Job{}, archReview: &architecture.Job{}, risk: &risk.Job{}, review: &reviewjob.Job{}, recheck: &recheck.Job{},
-		triage: &triage.Job{}, diagnose: &diagnose.Job{}, requirement: &requirement.Job{}, grouping: &epicsplit.Job{}, closure: &closure.Job{},
+func testCascade() Cascade {
+	return Cascade{Jobs: Jobs{
+		Implement: &implement.Job{}, Fix: &fix.Job{}, Rebase: &rebase.Job{}, Nits: &nits.Job{}, RestoreNits: &nits.RestoreJob{},
+		Plan: &plan.Job{}, Scout: &scout.Job{}, ArchReview: &architecture.Job{}, Risk: &risk.Job{}, Review: &reviewjob.Job{}, Recheck: &recheck.Job{},
+		Triage: &triage.Job{}, Diagnose: &diagnose.Job{}, Requirement: &requirement.Job{}, Grouping: &epicsplit.Job{}, Closure: &closure.Job{},
 	}}
 }
 
-func derive(o observed, limits config.Limits) action { return testCascade().derive(o, limits) }
-
-func deriveNext(o observed, limits config.Limits) action { return testCascade().deriveNext(o, limits) }
-
-func step(o observed, limits config.Limits) action { return testCascade().step(o, limits) }
-
-func triaged(o observed, limits config.Limits) action { return testCascade().triaged(o, limits) }
-
-func ceilingAction(o observed, act action, limits config.Limits) action {
-	return testCascade().ceilingAction(o, act, limits)
+// ruled is testCascade under the given limits and no other configuration.
+func ruled(limits config.Limits) Cascade {
+	c := testCascade()
+	c.Rules.Limits = limits
+	return c
 }
 
-func authorStep(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
-	return testCascade().implement(o, limits, fix, reason)
+func derive(o Observation, limits config.Limits) Action { return ruled(limits).Derive(o.Facts) }
+
+// deriveUnder is derive under the rest of s's configuration, for an issue s
+// observed.
+func deriveUnder(s *Kindling, o Observation, limits config.Limits) Action {
+	c := testCascade()
+	c.Rules = s.rules()
+	c.Rules.Limits = limits
+	c.Rules.NoRequirementJudge, c.Rules.NoDiagnoser = false, false
+	return c.Derive(o.Facts)
+}
+
+// deriveQueued is derive with merge.queue on.
+func deriveQueued(o Observation, limits config.Limits) Action {
+	c := ruled(limits)
+	c.Rules.QueueConfigured = true
+	return c.Derive(o.Facts)
+}
+
+func deriveNext(o Observation, limits config.Limits) Action {
+	return ruled(limits).deriveNext(o.Facts, limits)
+}
+
+func step(o Observation, limits config.Limits) Action { return ruled(limits).step(o.Facts, limits) }
+
+func triaged(o Observation, limits config.Limits) Action {
+	return ruled(limits).triaged(o.Facts, limits)
+}
+
+func ceilingAction(o Observation, act Action, limits config.Limits) Action {
+	return ruled(limits).ceilingAction(o.Facts, act, limits)
+}
+
+func authorStep(o Observation, limits config.Limits, fix *issue.Fix, reason string) Action {
+	return ruled(limits).implement(o.Facts, limits, fix, reason)
 }
 
 // The orders the decided job was built with.
-func fixOf(a action) *issue.Fix {
+func fixOf(a Action) *issue.Fix {
 	if o := orderOf[implement.Order](a); o != nil {
 		return o.Fix
 	}
@@ -61,12 +89,12 @@ func fixOf(a action) *issue.Fix {
 	return nil
 }
 
-func freshAuthorOf(a action) bool {
+func freshAuthorOf(a Action) bool {
 	o := orderOf[implement.Order](a)
 	return o != nil && o.FreshAuthor
 }
 
-func triageOf(a action) triage.Order {
+func triageOf(a Action) triage.Order {
 	if o := orderOf[triage.Order](a); o != nil {
 		return *o
 	}
@@ -74,11 +102,11 @@ func triageOf(a action) triage.Order {
 }
 
 // scoutOf is the order of a decided scout, else nil.
-func scoutOf(a action) *scout.Order { return orderOf[scout.Order](a) }
+func scoutOf(a Action) *scout.Order { return orderOf[scout.Order](a) }
 
 // orderOf is the order of type T that the decided job was built with, else nil.
-func orderOf[T any](a action) *T {
-	v := reflect.ValueOf(a.job)
+func orderOf[T any](a Action) *T {
+	v := reflect.ValueOf(a.Job)
 	if v.Kind() != reflect.Struct {
 		return nil
 	}
@@ -91,37 +119,35 @@ func orderOf[T any](a action) *T {
 }
 
 // implementing is the implement step a test runs without deciding it.
-func implementing(fix *issue.Fix) action { return testCascade().implementStep("", fix, false) }
-
-func architectureStep(o observed, head string) action { return testCascade().architectureStep(o, head) }
+func implementing(fix *issue.Fix) Action { return testCascade().implementStep("", fix, false) }
 
 // Rejects renaming a job: status shows these names, and a suspended record is
 // adopted only by a job of the same name.
 func TestJobNames(t *testing.T) {
-	ordinary := observed{}
-	risky := observed{Snapshot: issue.Snapshot{Risk: issue.RiskMarks{Label: true}}}
+	ordinary := Observation{}
+	risky := Observation{Facts: Facts{Snapshot: issue.Snapshot{Risk: issue.RiskMarks{Label: true}}}}
 	for _, tc := range []struct {
-		kind actionKind
-		o    observed
+		kind ActionKind
+		o    Observation
 		want string
 	}{
-		{actImplement, ordinary, "implement"},
-		{actFix, ordinary, "fix"},
-		{actRebase, ordinary, "rebase"},
-		{actNits, ordinary, "nits"},
-		{actRestoreNits, ordinary, "restore-nits"},
-		{actPlan, ordinary, "plan"},
-		{actScout, ordinary, "scout"},
-		{actArchReview, ordinary, "architecture"},
-		{actJudgeRisk, ordinary, "risk"},
-		{actReview, ordinary, "review"},
-		{actReview, risky, "risky-review"},
-		{actRecheck, ordinary, "recheck"},
-		{actTriage, ordinary, "triage"},
-		{actDiagnose, ordinary, "diagnosis"},
-		{actJudgeRequirement, ordinary, "requirement judge"},
-		{actAssessEpicSplit, ordinary, "epic split designer"},
-		{actAssessClosure, ordinary, "closure designer"},
+		{ActImplement, ordinary, "implement"},
+		{ActFix, ordinary, "fix"},
+		{ActRebase, ordinary, "rebase"},
+		{ActNits, ordinary, "nits"},
+		{ActRestoreNits, ordinary, "restore-nits"},
+		{ActPlan, ordinary, "plan"},
+		{ActScout, ordinary, "scout"},
+		{ActArchReview, ordinary, "architecture"},
+		{ActJudgeRisk, ordinary, "risk"},
+		{ActReview, ordinary, "review"},
+		{ActReview, risky, "risky-review"},
+		{ActRecheck, ordinary, "recheck"},
+		{ActTriage, ordinary, "triage"},
+		{ActDiagnose, ordinary, "diagnosis"},
+		{ActJudgeRequirement, ordinary, "requirement judge"},
+		{ActAssessEpicSplit, ordinary, "epic split designer"},
+		{ActAssessClosure, ordinary, "closure designer"},
 	} {
 		if got := jobName(tc.o, tc.kind); got != tc.want {
 			t.Errorf("jobName(%s) = %q, want %q", tc.kind, got, tc.want)
@@ -141,7 +167,7 @@ func TestImplementStepStage(t *testing.T) {
 		{"failed CI", &issue.Fix{Head: "h", CI: []github.Job{{}}}, "Fixing CI"},
 		{"a failed merge group", &issue.Fix{Head: "h", Group: true}, "Fixing CI"},
 	} {
-		if got := prStage(observed{}, implementing(tc.fix)); got != tc.want {
+		if got := prStage(Observation{}, implementing(tc.fix)); got != tc.want {
 			t.Errorf("%s: stage = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -150,9 +176,9 @@ func TestImplementStepStage(t *testing.T) {
 // Rejects launching a diagnosis the ceiling asked for as ordinary work, which
 // the ceiling would refuse.
 func TestCeilingDiagnosisIsMarkedAtTheCeiling(t *testing.T) {
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Spend: issue.Spend{Outcome: issues.AtCeiling, Ceiling: 5}}}
-	got := ceilingAction(o, action{kind: actImplement, reason: "no pull request yet"}, spendLimits())
-	if got.kind != actDiagnose || !got.atCeiling || got.job == nil {
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Spend: issue.Spend{Outcome: issues.AtCeiling, Ceiling: 5}}}}
+	got := ceilingAction(o, Action{Kind: ActImplement, Reason: "no pull request yet"}, spendLimits())
+	if got.Kind != ActDiagnose || !got.AtCeiling || got.Job == nil {
 		t.Fatalf("next = %+v, want a diagnosis job granted at the ceiling", got)
 	}
 }

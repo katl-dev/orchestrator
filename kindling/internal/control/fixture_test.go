@@ -188,7 +188,7 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 		}
 	})
 	// A resync that a step started must end before the state file goes.
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	return f
 }
 
@@ -288,13 +288,13 @@ func (f *fixture) must() {
 	}
 }
 
-func (f *fixture) next() action {
+func (f *fixture) next() Action {
 	f.t.Helper()
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return derive(o, f.s.config().Limits)
+	return deriveUnder(f.s, o, f.s.config().Limits)
 }
 
 func (f *fixture) seed(edit func(*issue.Document)) {
@@ -488,6 +488,6 @@ func assertOutcomes(t *testing.T, f *fixture, want string) {
 }
 
 // jobOf is a job for o's issue that no scheduler launched.
-func jobOf(o observed) *attempt.Job {
+func jobOf(o Observation) *attempt.Job {
 	return &attempt.Job{Issue: o.Issue.Number, Slotted: true}
 }

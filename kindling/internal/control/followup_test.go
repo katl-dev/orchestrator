@@ -109,7 +109,7 @@ func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
 		t.Fatal("the delivery must be pushed without a pull request")
 	}
 
-	f.replanStep(actOpenPR)
+	f.replanStep(ActOpenPR)
 	st := f.state()
 	if st.PR == nil || st.PRTitle != "Change the leases" || h.calls != 1 {
 		t.Fatalf("recovered pull request = %+v, title = %q, author calls = %d", st.PR, st.PRTitle, h.calls)
@@ -126,8 +126,8 @@ func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
 	}
-	f.replanStep(actReview)
-	f.replanStep(actImplement)
+	f.replanStep(ActReview)
+	f.replanStep(ActImplement)
 	if st := f.state(); st.PRTitle != subject || f.writes("POST pulls") != 1 || f.writes("PATCH pulls/70") != 1 {
 		t.Fatalf("pull request title = %q, writes = %q", st.PRTitle, st.Writes)
 	}
@@ -277,8 +277,8 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 		st.PR = pr
 	})
 
-	if got := f.next(); got.kind == actFileDrafts {
-		t.Fatalf("next = %v (%s) for a pull request closed unmerged", got.kind, got.reason)
+	if got := f.next(); got.Kind == ActFileDrafts {
+		t.Fatalf("next = %v (%s) for a pull request closed unmerged", got.Kind, got.Reason)
 	}
 	f.must()
 
@@ -516,7 +516,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -685,7 +685,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	if len(o.FollowUps) != 3 {
 		t.Fatalf("%d follow-ups in force, want the 3 seeded", len(o.FollowUps))
 	}
-	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -752,7 +752,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 		t.Fatal(err)
 	}
 

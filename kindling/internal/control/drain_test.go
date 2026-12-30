@@ -236,8 +236,8 @@ func drainFixture() *Kindling {
 
 func startJob(t *testing.T, s *Kindling, ctx context.Context, n int, run func(context.Context, *attempt.Job) error) {
 	t.Helper()
-	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
-	if err := s.start(ctx, o, action{kind: actPlan}, "plan", run); err != nil {
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}}
+	if err := s.start(ctx, o, Action{Kind: ActPlan}, "plan", run); err != nil {
 		t.Fatal(err)
 	}
 }

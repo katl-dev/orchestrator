@@ -107,7 +107,7 @@ func TestSnapshotReadsRunningJobConsistently(t *testing.T) {
 			restore()
 		}
 	})
-	defer s.jobs.Wait()
+	defer s.inflight.Wait()
 	defer close(stop)
 
 	for range 2000 {

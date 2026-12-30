@@ -390,7 +390,7 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 				t.Fatal("window delayed ready merge")
 			}
 			cancel()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 		})
 	}
 }

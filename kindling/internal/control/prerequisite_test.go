@@ -49,9 +49,9 @@ func deferOnDesign(t *testing.T, f *fixture, head string) {
 	t.Helper()
 	stop := stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedDesign, Summary: "The design needs a decision", What: prerequisiteFinding}, withHead(head))
 	f.record(append(f.ledger(), stop)...)
-	f.replanStep(actTriage)
-	f.replanStep(actUnblock)
-	f.replanStep(actWait)
+	f.replanStep(ActTriage)
+	f.replanStep(ActUnblock)
+	f.replanStep(ActWait)
 }
 
 func mergePrerequisite(f *fixture, files map[string]string) string {
@@ -81,8 +81,8 @@ func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
 		"", "test -f old-pr.txt; test -f design.md; touch answer.txt")
 	deferOnDesign(t, f, head)
 	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
-	f.replanStep(actRebase)
-	f.replanStep(actImplement)
+	f.replanStep(ActRebase)
+	f.replanStep(ActImplement)
 	if len(h.specs) != 2 || f.document().Ledger.SpentAttempts(config.RoleImplementer) != 3 {
 		t.Fatalf("unexpected attempts: %q, %d launches", f.outcomes(), len(h.specs))
 	}
@@ -125,7 +125,7 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 			f, h, head := rejectedPrerequisite(t, append(results, replanDelivery), append(scripts, answer)...)
 			f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f fixture.txt"}
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			last := f.document().Ledger.Last()
 			if last.Outcome != ledger.OutcomeStopped || last.Need == nil || last.Need.Suggest != "retry" ||
 				last.Head != "" || last.FixRounds == nil || *last.FixRounds != 1 {
@@ -133,11 +133,11 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 			}
 			base := f.repo.Commit("main", files, "add the check fixture")
 			f.edit(func(st *githubtest.State) { st.Behind = 1 })
-			f.replanStep(actRebase)
+			f.replanStep(ActRebase)
 
 			author := 2
 			if tc.conflict {
-				if next := f.next(); next.kind != actRebase || !next.escalated {
+				if next := f.next(); next.Kind != ActRebase || !next.Escalated {
 					t.Fatalf("next = %+v, want escalated rebase after the resolver; ledger %q", next, f.outcomes())
 				}
 				if len(h.specs) != 3 {
@@ -145,7 +145,7 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 				}
 				briefHas(t, h.specs[2].Brief, []string{"These files hold conflict markers:", "- a.txt"}, []string{prerequisiteFinding})
 				author++
-				f.replanStep(actRebase)
+				f.replanStep(ActRebase)
 			} else {
 				rebased := f.issueBranchHead()
 				if rebased == head {
@@ -153,10 +153,10 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 				}
 				f.repo.Commit("main", map[string]string{"later.txt": "another change\n"}, "move the base again")
 				f.edit(func(st *githubtest.State) { st.Behind = 1 })
-				if next := f.next(); next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != rebased {
+				if next := f.next(); next.Kind != ActImplement || fixOf(next) == nil || fixOf(next).Head != rebased {
 					t.Fatalf("next = %+v, want author on rebased head %s", next, rebased)
 				}
-				f.replanStep(actImplement)
+				f.replanStep(ActImplement)
 			}
 			if len(h.specs) != author+1 || f.document().Ledger.Last().Outcome != ledger.OutcomeDone {
 				t.Fatalf("author did not deliver from the new base: %d launches, ledger %q", len(h.specs), f.outcomes())
@@ -185,9 +185,9 @@ func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
 			f.edit(func(st *githubtest.State) {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 			})
-			f.replanStep(actRecordHold)
+			f.replanStep(ActRecordHold)
 			f.removeLabel(issue.LabelActionNeeded)
-			f.replanStep(actRelease)
+			f.replanStep(ActRelease)
 
 			o, err := f.s.observe(context.Background(), 7)
 			if err != nil {
@@ -196,7 +196,7 @@ func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
 			const role = config.RoleImplementer
 			limit := f.s.config().Limits.Attempts
 			spent := o.Ledger.SpentAttempts(role)
-			allowance := attemptAllowance(o.Ledger, role, limit, o.blockedBy)
+			allowance := attemptAllowance(o.Ledger, role, limit, o.BlockedBy)
 			rejections, _ := o.Ledger.Rejections(o.PlanScope(), role)
 			if spent != 0 || allowance != limit || rejections != 0 {
 				t.Fatalf("after release: spent %d, allowance %d, rejections %d, want 0, %d, 0", spent, allowance, rejections, limit)
@@ -205,8 +205,8 @@ func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
 			if restart {
 				f.restartReplan()
 			}
-			f.replanStep(actRebase)
-			f.replanStep(actImplement)
+			f.replanStep(ActRebase)
+			f.replanStep(ActImplement)
 			if len(h.specs) != 2 || f.document().Ledger.SpentAttempts(role) != 1 {
 				t.Fatalf("unexpected attempts: %q, %d launches", f.outcomes(), len(h.specs))
 			}
@@ -228,18 +228,18 @@ func TestFailedRebaseRepairIncorporatesMergedPrerequisite(t *testing.T) {
 	f.approvedPR(write(t, "change.txt"))
 	f.repo.Commit("main", map[string]string{"base.txt": "move base\n"}, "move base")
 	f.edit(func(st *githubtest.State) { st.Behind, st.CIConclusion = 1, "failure" })
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != ledger.OutcomeChecksFailed {
 		t.Fatalf("fixer = %+v, want failed repair", fixer)
 	}
 	f.add(github.Issue{Number: 41})
 	f.record(append(f.ledger(), kindlingRow(ledger.OutcomeDeferred, func(a *ledger.Attempt) { a.Blockers = []int{41} }))...)
-	f.replanStep(actWait)
+	f.replanStep(ActWait)
 	merged := mergePrerequisite(f, map[string]string{"dependency.txt": "ready\n"})
 	f.restartReplan()
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	f.edit(func(st *githubtest.State) { st.Behind = 0 })
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeDone {
 		t.Fatalf("calls %d, ledger %q, want one fixer and one author", len(h.specs), f.outcomes())
 	}
@@ -311,8 +311,8 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 		ledger.Need{Kind: ledger.NeedDesign, Summary: "Still missing the decision", What: prerequisiteFinding}, withHead(head)),
 		triageRow(ledger.Triage{Action: ledger.TriageMaintainer, Reason: "The author still cannot see the design."}))...)
 	f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/d/low"}}
-	f.replanStep(actEscalate) // diagnosis precedes the hold
-	f.replanStep(actUnblock)
+	f.replanStep(ActEscalate) // diagnosis precedes the hold
+	f.replanStep(ActUnblock)
 	f.restartReplan()
 	switch variant {
 	case "failed fixer":
@@ -322,7 +322,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	case "risk judge":
 		f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	}
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	f.restartReplan()
 	if reviews := f.postedReviews(); len(reviews) != 2 {
 		t.Fatalf("rebase carried a review during recovery: %+v", reviews)
@@ -333,16 +333,16 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 		}
 	}
 	if variant == "risk judge" {
-		f.replanStep(actJudgeRisk)
+		f.replanStep(ActJudgeRisk)
 		f.restartReplan()
 	}
 	if variant == "architecture" {
-		f.replanStep(actScout)
+		f.replanStep(ActScout)
 		f.restartReplan()
-		f.replanStep(actArchReview)
+		f.replanStep(ActArchReview)
 		f.restartReplan()
 	}
-	f.replanStep(actReview)
+	f.replanStep(ActReview)
 	if len(h.specs) != len(results)-1 {
 		t.Fatalf("got %d launches, want %d including full reviewer; ledger %q", len(h.specs), len(results)-1, f.outcomes())
 	}
@@ -367,14 +367,14 @@ func TestPrerequisiteRebaseCIFailureKeepsFindings(t *testing.T) {
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	deferOnDesign(t, f, head)
 	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n", "a.txt": "one\nTWO from design\nthree\n"})
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	if len(f.postedReviews()) != 1 {
 		t.Fatal("resolver rewrite should not carry the review")
 	}
 	rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	f.repo.Run(f.repo.Origin, "merge-base", "--is-ancestor", merged, rebased)
 	f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	if len(h.specs) != 3 {
 		t.Fatalf("got %d launches, want triage, resolver and author", len(h.specs))
 	}
@@ -405,10 +405,10 @@ func TestRejectedPRPrerequisiteOutsideDefaultBranch(t *testing.T) {
 			if len(o.Prerequisites) != 0 || f.s.ws.HasCommit(context.Background(), merged) != available {
 				t.Fatalf("observed prerequisites = %+v, want none (merge available: %t)", o.Prerequisites, available)
 			}
-			if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != head {
+			if next := deriveUnder(f.s, o, f.s.config().Limits); next.Kind != ActImplement || fixOf(next) == nil || fixOf(next).Head != head {
 				t.Fatalf("next = %+v, want implementation on %s", next, head)
 			}
-			f.replanStep(actImplement)
+			f.replanStep(ActImplement)
 			if len(h.specs) != 1 || f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeDone {
 				t.Fatalf("got %d launches, ledger %q, want only author delivery", len(h.specs), f.outcomes())
 			}
@@ -438,10 +438,10 @@ func TestRejectedSpikeWithMergedPrerequisite(t *testing.T) {
 	if !o.Spike() || len(o.Prerequisites) != 0 {
 		t.Fatalf("spike = %t, prerequisites = %+v", o.Spike(), o.Prerequisites)
 	}
-	if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != head {
+	if next := deriveUnder(f.s, o, f.s.config().Limits); next.Kind != ActImplement || fixOf(next) == nil || fixOf(next).Head != head {
 		t.Fatalf("next = %+v, want investigation on %s", next, head)
 	}
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	if len(h.specs) != 1 || f.lastAttempt(config.RoleInvestigator).Outcome != ledger.OutcomeDone {
 		t.Fatalf("got %d launches, ledger %q, want only investigator delivery", len(h.specs), f.outcomes())
 	}
@@ -501,8 +501,8 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 			if !slices.Equal(o.Prerequisites, want) {
 				t.Errorf("observed prerequisites = %+v, want %+v", o.Prerequisites, want)
 			}
-			next := derive(o, f.s.config().Limits)
-			if next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != head {
+			next := deriveUnder(f.s, o, f.s.config().Limits)
+			if next.Kind != ActImplement || fixOf(next) == nil || fixOf(next).Head != head {
 				t.Fatalf("after %s, next = %+v, want implementation on %s", merged, next, head)
 			}
 		})
@@ -522,11 +522,11 @@ func TestPrerequisiteRebaseConflictKeepsFindings(t *testing.T) {
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	deferOnDesign(t, f, head)
 	merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n", "a.txt": "one\nTWO from design\nthree\n"})
-	f.replanStep(actRebase)
-	if next := f.next(); next.kind != actRebase || !next.escalated {
+	f.replanStep(ActRebase)
+	if next := f.next(); next.Kind != ActRebase || !next.Escalated {
 		t.Fatalf("next = %+v, want escalated rebase; ledger %q, %d launches", next, f.outcomes(), len(h.specs))
 	}
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	if len(h.specs) != 3 {
 		t.Fatalf("got %d launches, want triage, resolver and author; ledger %q", len(h.specs), f.outcomes())
 	}
@@ -576,16 +576,16 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 	}{
 		{name: "spent budgets", spent: 2, role: config.RolePlanner, open: []int{30}},
 		{name: "remaining allowance", spent: 1, role: config.RolePlanner, open: []int{30}},
-		{name: "generation bound", generation: maxTriageGeneration, role: config.RolePlanner, open: []int{30}},
+		{name: "generation bound", generation: MaxTriageGeneration, role: config.RolePlanner, open: []int{30}},
 		{name: "multiple", role: config.RolePlanner, open: []int{30, 31}},
 		{name: "mixed", role: config.RolePlanner, open: []int{30}, closed: []int{31}},
 		{name: "implementer", spent: 2, role: config.RoleImplementer, open: []int{30, 31}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			need := prerequisiteNeed(slices.Concat(tc.open, tc.closed)...)
-			next, resumed := actPlan, planResult(t)
+			next, resumed := ActPlan, planResult(t)
 			if tc.role == config.RoleImplementer {
-				next, resumed = actImplement, replanDelivery
+				next, resumed = ActImplement, replanDelivery
 			}
 			f, h := replanFixture(t, []string{prerequisiteResult(t, tc.role, need), resumed}, "", "touch delivery.txt")
 			f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/c/low"}}
@@ -608,8 +608,8 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 			}
 
 			f.replanStep(next)
-			f.replanStep(actUnblock)
-			f.replanStep(actWait)
+			f.replanStep(ActUnblock)
+			f.replanStep(ActWait)
 			if got := f.state().Edges[7]; !slices.Equal(got, tc.open) {
 				t.Fatalf("blockers = %v, want %v", got, tc.open)
 			}
@@ -620,7 +620,7 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 			for i, n := range tc.open {
 				f.edit(func(st *githubtest.State) { st.Update(n, func(i *github.Issue) { i.State = "closed" }) })
 				if i+1 < len(tc.open) {
-					f.replanStep(actWait)
+					f.replanStep(ActWait)
 				}
 			}
 			f.replanStep(next)
@@ -640,10 +640,10 @@ func TestPrerequisiteLinksPreserveAuthorAttemptLimits(t *testing.T) {
 	for _, role := range []string{config.RolePlanner, config.RoleImplementer} {
 		t.Run(role, func(t *testing.T) {
 			f, h := replanFixture(t, nil)
-			run := actPlan
+			run := ActPlan
 			if role == config.RoleImplementer {
 				f.seedReplan("", attemptRow(""))
-				run = actImplement
+				run = ActImplement
 			}
 			limit := f.s.config().Limits.Attempts
 			for i := range limit {
@@ -653,12 +653,12 @@ func TestPrerequisiteLinksPreserveAuthorAttemptLimits(t *testing.T) {
 			}
 			for i := range limit {
 				f.replanStep(run)
-				f.replanStep(actUnblock)
-				f.replanStep(actWait)
+				f.replanStep(ActUnblock)
+				f.replanStep(ActWait)
 				f.edit(func(st *githubtest.State) { st.Update(30+i, func(i *github.Issue) { i.State = "closed" }) })
 				f.restartReplan()
 			}
-			requireNext(t, f, actTriage)
+			requireNext(t, f, ActTriage)
 			if len(h.specs) != limit || f.writes(postPrerequisite) != limit {
 				t.Fatalf("calls = %d, links = %d, want %d each", len(h.specs), f.writes(postPrerequisite), limit)
 			}
@@ -690,19 +690,19 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 			for _, n := range numbers {
 				f.add(github.Issue{Number: n})
 			}
-			f.replanStep(actPlan)
+			f.replanStep(ActPlan)
 			pending := ledger.OutcomeStopped
 			if tc.released {
 				f.edit(func(st *githubtest.State) {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 				})
-				f.replanStep(actRecordHold)
+				f.replanStep(ActRecordHold)
 				f.edit(func(st *githubtest.State) {
 					st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool {
 						return l.Name == issue.LabelActionNeeded
 					})
 				})
-				f.replanStep(actRelease)
+				f.replanStep(ActRelease)
 				pending = ledger.OutcomeReleased
 			}
 			if tc.fail != "" {
@@ -721,9 +721,9 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 			if err := f.reconcileRecovery(); err != nil {
 				t.Fatal(err)
 			}
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			f.restartReplan()
-			f.replanStep(actWait)
+			f.replanStep(ActWait)
 			var linked []ledger.Attempt
 			for _, a := range f.ledger() {
 				if a.Outcome == ledger.OutcomeLinked {
@@ -785,7 +785,7 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			}
 			f, h := replanFixture(t, []string{marshal(t, ledger.Triage{Action: decision, Reason: "Inspected the prerequisite.", Defect: issue.DefectNone})})
 			if tc.final {
-				f.markOrigin(issue.Origin{For: 9, Key: "triage", Generation: maxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "triage", Generation: MaxTriageGeneration})
 			}
 			f.add(github.Issue{Number: 30})
 			for _, i := range tc.issues {
@@ -818,20 +818,20 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			}
 			f.record(history...)
 			if len(tc.numbers) > 0 {
-				f.replanStep(actUnblock)
+				f.replanStep(ActUnblock)
 				f.restartReplan()
 			}
 			if tc.released {
-				requireNext(t, f, actWait)
+				requireNext(t, f, ActWait)
 				if got := f.writes(postPrerequisite); got != 2 {
 					t.Fatalf("wrote %d links, want both prerequisites linked", got)
 				}
 				return
 			}
-			if next := f.next(); next.kind != actTriage || triageOf(next).Final != tc.final {
+			if next := f.next(); next.Kind != ActTriage || triageOf(next).Final != tc.final {
 				t.Fatalf("next = %+v, want triage with final=%v", next, tc.final)
 			}
-			f.replanStep(actTriage)
+			f.replanStep(ActTriage)
 			if len(h.specs) != 1 {
 				t.Fatalf("calls = %d, want one triage", len(h.specs))
 			}
@@ -841,8 +841,8 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			}
 			briefHas(t, h.specs[0].Brief, []string{reason}, nil)
 			if !tc.final {
-				f.replanStep(actUnblock)
-				requireNext(t, f, actPlan)
+				f.replanStep(ActUnblock)
+				requireNext(t, f, ActPlan)
 			}
 			if f.writes(postPrerequisite) != 0 {
 				t.Fatalf("wrote links for a refused stop or decision: %v", f.state().Edges[7])
@@ -870,7 +870,7 @@ func TestRebaseFixerPrerequisiteLinksAreBounded(t *testing.T) {
 	}
 	for i := range limit + 1 {
 		f.repo.Commit("main", map[string]string{"base.txt": fmt.Sprintf("base %d\n", i)}, "merge a prerequisite")
-		f.replanStep(actRebase)
+		f.replanStep(ActRebase)
 		fixer := f.lastAttempt(config.RoleFixer)
 		if fixer.Outcome != ledger.OutcomeNotMechanical || fixer.Need == nil {
 			t.Fatalf("last fixer = %+v, want a recorded prerequisite stop", fixer)
@@ -878,17 +878,17 @@ func TestRebaseFixerPrerequisiteLinksAreBounded(t *testing.T) {
 		if i == limit {
 			break
 		}
-		f.replanStep(actUnblock)
-		f.replanStep(actWait)
+		f.replanStep(ActUnblock)
+		f.replanStep(ActWait)
 		f.edit(func(st *githubtest.State) { st.Update(30+i, func(i *github.Issue) { i.State = "closed" }) })
 		f.restartReplan()
-		requireNext(t, f, actImplement)
+		requireNext(t, f, ActImplement)
 		// Each new author head can need its own rebase repair. The limit
 		// on mechanical links must still hold across those deliveries.
 		f.repo.Commit(issue.BranchName(7), map[string]string{"author.txt": fmt.Sprintf("repair %d\n", i)}, "author repair")
 	}
 	f.edit(func(st *githubtest.State) { st.Behind = 0 })
-	requireNext(t, f, actImplement)
+	requireNext(t, f, ActImplement)
 	if len(h.specs) != limit+1 || f.writes(postPrerequisite) != limit {
 		t.Fatalf("calls = %d, links = %d, want %d and %d", len(h.specs), f.writes(postPrerequisite), limit+1, limit)
 	}
@@ -908,15 +908,15 @@ func TestResolverPrerequisitePreservesConflictFallback(t *testing.T) {
 					st.Edges = map[int][]int{30: {7}}
 				}
 			})
-			f.replanStep(actRebase)
-			f.replanStep(actUnblock)
+			f.replanStep(ActRebase)
+			f.replanStep(ActUnblock)
 			if !cycle {
-				f.replanStep(actWait)
+				f.replanStep(ActWait)
 				f.edit(func(st *githubtest.State) { st.Update(30, func(i *github.Issue) { i.State = "closed" }) })
 			}
 			f.restartReplan()
 			l := f.document().Ledger
-			if next := f.next(); !l.ResolverGaveUp(head) || next.kind != actRebase || !next.escalated || len(h.specs) != 1 {
+			if next := f.next(); !l.ResolverGaveUp(head) || next.Kind != ActRebase || !next.Escalated || len(h.specs) != 1 {
 				t.Fatalf("next = %+v, calls = %d, ledger = %q", next, len(h.specs), f.outcomes())
 			}
 		})
@@ -928,15 +928,15 @@ func TestResolverPrerequisiteLinkLimitAcrossHeads(t *testing.T) {
 	for i := range testLimits.Attempts + 1 {
 		need := prerequisiteNeed(30 + i)
 		l.Attempts = append(l.Attempts, endedRow(config.RoleResolver, ledger.OutcomeNotMechanical, withFrom(fmt.Sprint(i)), func(a *ledger.Attempt) { a.Need = &need }))
-		o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: l, PR: githubtest.OpenPR(fmt.Sprint(i), true)}, conflict: true}
+		o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: l, PR: githubtest.OpenPR(fmt.Sprint(i), true)}, Conflict: true}}
 		next := derive(o, testLimits)
 		if i == testLimits.Attempts {
-			if next.kind != actRebase || !next.escalated {
+			if next.Kind != ActRebase || !next.Escalated {
 				t.Fatalf("at the bound, next = %+v, want the author rebase", next)
 			}
 			break
 		}
-		if next.kind != actUnblock {
+		if next.Kind != ActUnblock {
 			t.Fatalf("before the bound, next = %+v, want to link the prerequisite", next)
 		}
 		l.Attempts = append(l.Attempts, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeLinked, Blockers: []int{30 + i}})
@@ -949,9 +949,9 @@ func TestNitFixerPrerequisiteDoesNotBlockMerge(t *testing.T) {
 	f, head := nitFixture(t, h)
 	f.add(github.Issue{Number: 30})
 	f.seedPendingNit(head)
-	f.replanStep(actNits)
+	f.replanStep(ActNits)
 	requireDroppedNit(t, f, head, need.Summary)
-	f.replanStep(actMerge)
+	f.replanStep(ActMerge)
 	if f.mergedHead() != head || f.writes(postPrerequisite) != 0 || len(h.specs) != 1 {
 		t.Fatalf("merged %s, wrote %d links and ran %d agents", f.mergedHead(), f.writes(postPrerequisite), len(h.specs))
 	}
@@ -1019,18 +1019,18 @@ func TestCapacityLinkWaitRestoredOnReopen(t *testing.T) {
 	f.add(github.Issue{Number: 30})
 	f.record(stoppedRow(config.RolePlanner, prerequisiteNeed(30)))
 	f.must()
-	requireNext(t, f, actWait)
+	requireNext(t, f, ActWait)
 	f.edit(func(st *githubtest.State) {
 		for _, n := range st.Edges[7] {
 			st.Update(n, func(i *github.Issue) { i.State = "closed" })
 		}
 	})
-	if got := f.next(); got.kind == actWait {
+	if got := f.next(); got.Kind == ActWait {
 		t.Fatalf("closed blockers still held the source: %+v", got)
 	}
 	f.edit(func(st *githubtest.State) { st.Update(30, func(i *github.Issue) { i.State = "open" }) })
 	f.reopenStore()
-	requireNext(t, f, actWait)
+	requireNext(t, f, ActWait)
 	if len(f.state().Edges[7]) != 100 || f.writes(postPrerequisite) != 1 {
 		t.Fatalf("reopening changed dependency links: %v", f.state().Writes)
 	}

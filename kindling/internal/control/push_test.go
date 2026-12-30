@@ -37,7 +37,7 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 				t.Fatal(err)
 			}
 			gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
-				return runImplement(f.s, ctx, jobOf(o), o, action{kind: actImplement})
+				return runImplement(f.s, ctx, jobOf(o), o, Action{Kind: ActImplement})
 			})
 			doc := f.document()
 			head, pending := doc.PendingHead()
@@ -66,7 +66,7 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 				}
 				f.must()
 			}
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if pr := f.state().PR; pr == nil || pr.Head.SHA != head || f.writes("POST pulls") != 1 {
 				t.Fatalf("recovery did not open one pull request at %s: %+v", head, pr)
 			}
@@ -91,7 +91,7 @@ func TestPendingPushWithoutPRText(t *testing.T) {
 
 	f.must() // push and settle
 	f.must() // open the pull request
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	st := f.state()
 	if st.PR == nil || st.PR.Head.SHA != head || st.PRTitle != "Checked change" || st.PRBody != issue.DeliveryPRBody(7, "") {
@@ -270,9 +270,9 @@ func TestRejectedRebasePush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	act := derive(o, f.s.config().Limits)
-	if act.kind != actRebase {
-		t.Fatalf("next = %v (%s), want rebase", act.kind, act.reason)
+	act := deriveUnder(f.s, o, f.s.config().Limits)
+	if act.Kind != ActRebase {
+		t.Fatalf("next = %v (%s), want rebase", act.Kind, act.Reason)
 	}
 	// Run the job synchronously to check its error before reconciling again.
 	if err := runRebase(f.s, ctx, jobOf(o), o, act); err == nil || !strings.Contains(err.Error(), "remote rejected") {
@@ -289,7 +289,7 @@ func TestRejectedRebasePush(t *testing.T) {
 
 	f.reopenStore()
 	f.must() // settle the first rejection and schedule another rebase
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	second := f.document()
 	settled := second.Ledger.Attempts[first.Push.Attempt]
 	if settled.Outcome != ledger.OutcomePushFailed || settled.Role != ledger.RoleKindling {
@@ -304,7 +304,7 @@ func TestRejectedRebasePush(t *testing.T) {
 		t.Errorf("trailing harness failures = %d, want 0", n)
 	}
 	assertNotHeld(t, f)
-	if f.next().kind == actEscalate {
+	if f.next().Kind == ActEscalate {
 		t.Fatal("one rejected push escalated")
 	}
 	if second.Push == nil || !strings.Contains(second.Push.Error, "remote rejected") {
@@ -364,13 +364,13 @@ func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 
 func TestPushFailureBreaksHarnessStreak(t *testing.T) {
 	failed := failedImpl("", 0)
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{failed, failed}}}}
-	if got := derive(o, withTriage); got.kind != actEscalate || got.statement.Cause != ledger.CauseHarness {
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{failed, failed}}}}}
+	if got := derive(o, withTriage); got.Kind != ActEscalate || got.Statement.Cause != ledger.CauseHarness {
 		t.Fatalf("two harness failures = %+v, want harness hold", got)
 	}
 
 	o.Ledger.Attempts = []ledger.Attempt{failed, kindlingRow(ledger.OutcomePushFailed, withHead("missed")), failed}
-	if got := derive(o, withTriage); got.kind != actImplement {
-		t.Errorf("harness failures around a rejected push = %v (%s), want implement", got.kind, got.reason)
+	if got := derive(o, withTriage); got.Kind != ActImplement {
+		t.Errorf("harness failures around a rejected push = %v (%s), want implement", got.Kind, got.Reason)
 	}
 }

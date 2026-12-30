@@ -19,7 +19,7 @@ const switchStopDetail = "kindling stopped to switch to a newer build"
 // predatesState reports a suspended author or rebase recorded before these jobs
 // kept their inputs in State. It cannot be continued, only settled.
 func predatesState(sj issue.SuspendedJob) bool {
-	return sj.State == nil && (sj.Kind == actImplement.String() || sj.Kind == actRebase.String())
+	return sj.State == nil && (sj.Kind == ActImplement.String() || sj.Kind == ActRebase.String())
 }
 
 // Moving the owned checkpoints out of Running makes a repeated suspension a no-op.

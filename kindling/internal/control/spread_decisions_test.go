@@ -62,9 +62,9 @@ func authorSpreadFixture(t *testing.T, minAdded int) (*fixture, *scriptedReviewe
 	return f, h, head, files
 }
 
-func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o observed, answers []roles.SpreadAnswer) {
+func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o Observation, answers []roles.SpreadAnswer) {
 	t.Helper()
-	if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
+	if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != ActArchReview {
 		t.Fatalf("action = %+v, want architecture judgment", act)
 	}
 	h.results = append(h.results, mustJSON(archResult{Status: "judged", SpreadAnswers: answers}))
@@ -95,11 +95,11 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 	group := append(threeDecisionFiles(), roles.DecisionSite{Path: "d.go", Line: 3})
 	f.record(decisionDelivery(head, files, group...))
 	o := spreadObserve(t, f)
-	if act := derive(o, f.s.config().Limits); act.kind != actScout {
+	if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != ActScout {
 		t.Fatalf("action = %+v, want scout", act)
 	} else {
 		h.results = append(h.results, mustJSON(scoutResult{Searched: []string{"role"}}))
-		if err := f.s.perform(f.s.scout.With(*scoutOf(act)), o)(t.Context(), jobOf(o)); err != nil {
+		if err := f.s.perform(f.s.jobs.Scout.With(*scoutOf(act)), o)(t.Context(), jobOf(o)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 		t.Fatalf("spread = %+v", o.SpreadHead)
 	}
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.SpreadHead.Candidates[0])})
-	if len(h.specs) != 2 || f.next().kind != actReview {
+	if len(h.specs) != 2 || f.next().Kind != ActReview {
 		t.Fatal("expected one scout and one judgment before correctness")
 	}
 	last := f.lastAttempt(config.RoleArchitecture)
@@ -172,7 +172,7 @@ func TestMixedDecisionSpreadSharesCap(t *testing.T) {
 		answers = append(answers, answerSpread(c, "leave"))
 	}
 	runSpreadJudgment(t, f, h, o, answers)
-	if len(h.specs) != 1 || f.next().kind != actReview {
+	if len(h.specs) != 1 || f.next().Kind != ActReview {
 		t.Fatal("mixed evidence did not settle in one judgment")
 	}
 }
@@ -386,7 +386,7 @@ func TestDecisionSpreadKeepsUnfiledSitesAndBindsCoverage(t *testing.T) {
 			c := o.SpreadHead.Candidates[0]
 			answer := answerSpread(c, decision)
 			if decision == "issue" {
-				_, matches, err := f.s.archReview.SpreadBrief(t.Context(), o.Snapshot)
+				_, matches, err := f.s.jobs.ArchReview.SpreadBrief(t.Context(), o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered coverage: %v, %v", matches, err)
 				}
@@ -490,7 +490,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	}
 
 	st := f.state()
-	o = observed{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR, Ledger: f.document().Ledger}}
+	o = Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR, Ledger: f.document().Ledger}}}
 	if err := f.s.observeArchitecture(ctx, &o, issue.PullRequestRecords{}); err != nil {
 		t.Fatal(err)
 	}
@@ -726,7 +726,7 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 			if len(candidates) != 2 || candidates[0].Kind != spread.RepeatedEdit || candidates[1].Kind != spread.AuthorDecision {
 				t.Fatalf("expected a wide repeated edit followed by an author decision, got %d candidates", len(candidates))
 			}
-			brief, evidence, err := f.s.archReview.SpreadBrief(t.Context(), o.Snapshot)
+			brief, evidence, err := f.s.jobs.ArchReview.SpreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -853,7 +853,7 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 			if len(o.SpreadHead.Candidates) != 2 {
 				t.Fatalf("long evidence dropped a candidate: %d candidates", len(o.SpreadHead.Candidates))
 			}
-			brief, evidence, err := f.s.archReview.SpreadBrief(t.Context(), o.Snapshot)
+			brief, evidence, err := f.s.jobs.ArchReview.SpreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}

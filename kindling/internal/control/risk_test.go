@@ -26,15 +26,15 @@ func TestJudgeFailuresDoNotStopTheIssue(t *testing.T) {
 		"judge only":              {failed, failed},
 		"judge then one reviewer": {failed, failed, reviewer},
 	} {
-		o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: history}}}
-		o.Risk.Judged, o.riskUnjudged = o.Ledger.JudgedRisk("h1", o.PlanScope())
-		if got := derive(o, testLimits); got.kind != actReview || o.ReviewRole() != config.RoleRiskyReviewer {
-			t.Errorf("%s: %v (%s) by %s, want a risky-change review", name, got.kind, got.reason, o.ReviewRole())
+		o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: history}}}}
+		o.Risk.Judged, o.RiskUnjudged = o.Ledger.JudgedRisk("h1", o.PlanScope())
+		if got := derive(o, testLimits); got.Kind != ActReview || o.ReviewRole() != config.RoleRiskyReviewer {
+			t.Errorf("%s: %v (%s) by %s, want a risky-change review", name, got.Kind, got.Reason, o.ReviewRole())
 		}
 	}
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{reviewer, failed, reviewer}}}}
-	if got := derive(o, testLimits); got.kind != actEscalate {
-		t.Errorf("two reviewer failures around a judge's: %v, want escalate", got.kind)
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{reviewer, failed, reviewer}}}}}
+	if got := derive(o, testLimits); got.Kind != ActEscalate {
+		t.Errorf("two reviewer failures around a judge's: %v, want escalate", got.Kind)
 	}
 }
 
@@ -57,10 +57,10 @@ func riskFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) 
 
 func (f *fixture) judgeRisk() {
 	f.t.Helper()
-	requireNext(f.t, f, actJudgeRisk)
+	requireNext(f.t, f, ActJudgeRisk)
 	o, err := f.s.observe(context.Background(), 7)
 	if err == nil {
-		err = f.s.perform(f.s.risk, o)(context.Background(), jobOf(o))
+		err = f.s.perform(f.s.jobs.Risk, o)(context.Background(), jobOf(o))
 	}
 	if err != nil {
 		f.t.Fatal(err)
@@ -94,7 +94,7 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 		reviewResultJSON(ledger.OutcomeApprove),
 	)
 	f.judgeRisk()
-	requireNext(t, f, actReview)
+	requireNext(t, f, ActReview)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 		t.Errorf("risky brief does not give the judge's reason and the hand-back:\n%s", brief)
 	}
 
-	requireNext(t, f, actReview)
+	requireNext(t, f, ActReview)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -126,13 +126,13 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 	if strings.Contains(string(h.specs[3].ResultSchema), `"low_risk"`) {
 		t.Error("the ordinary reviewer was offered low_risk")
 	}
-	requireNext(t, f, actMerge)
+	requireNext(t, f, ActMerge)
 }
 
 func TestOrdinaryVerdictGetsTheOrdinaryReviewer(t *testing.T) {
 	f, h := riskFixture(t, ordinaryVerdict)
 	f.judgeRisk()
-	requireNext(t, f, actReview)
+	requireNext(t, f, ActReview)
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
 			f, _ := riskFixture(t)
 			tt.setup(f)
 
-			requireNext(t, f, actReview)
+			requireNext(t, f, ActReview)
 			o, err := f.s.observe(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)

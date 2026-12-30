@@ -39,7 +39,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 			f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 1, 1
 			f.seedReplan("", endedRow(config.RoleImplementer, ledger.OutcomeNoProgress))
 			if tc.spawned {
-				marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+				marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 9, Key: "lease-format", Generation: MaxTriageGeneration})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -51,9 +51,9 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 				})
 			}
 
-			f.replanStep(actTriage)
-			f.replanStep(actEscalate)
-			f.replanStep(actNone)
+			f.replanStep(ActTriage)
+			f.replanStep(ActEscalate)
+			f.replanStep(ActNone)
 			l := f.document().Ledger
 			assertHeld(t, f)
 			if len(h.specs) != 1 || l.SpentAttempts(config.RoleImplementer) != 1 ||
@@ -129,7 +129,7 @@ func TestTriageBriefKeepsOriginalNeed(t *testing.T) {
 				})
 			}
 
-			f.replanStep(actTriage)
+			f.replanStep(ActTriage)
 			if len(h.specs) != 1 {
 				t.Fatalf("launched %d attempts, want one triage", len(h.specs))
 			}
@@ -182,7 +182,7 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "last-check.md"), []byte("Check failed: lease expiry is absent.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.replanStep(actTriage)
+	f.replanStep(ActTriage)
 	brief := h.specs[0].Brief
 	previous := -1
 	for _, section := range []string{
@@ -206,9 +206,9 @@ func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
 	decision := ledger.Triage{Action: ledger.TriageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
 	f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
 	f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing."}))
-	f.replanStep(actTriage)
-	f.replanStep(actUnblock)
-	f.replanStep(actImplement)
+	f.replanStep(ActTriage)
+	f.replanStep(ActUnblock)
+	f.replanStep(ActImplement)
 	brief := h.specs[1].Brief
 	guidance := "## Triage guidance\n\n" + decision.Reason + "\n\n" + decision.Guidance
 	if i, j := strings.Index(brief, guidance), strings.Index(brief, priorPlanText); i < 0 || j <= i {
@@ -239,13 +239,13 @@ func TestRetryGuidanceReachesAuthorResolvingConflict(t *testing.T) {
 		st.PR.MergeableState = "dirty"
 	})
 
-	f.replanStep(actTriage)
-	f.replanStep(actUnblock)
-	f.replanStep(actRebase)
-	if next := f.next(); next.kind != actRebase || !next.escalated {
+	f.replanStep(ActTriage)
+	f.replanStep(ActUnblock)
+	f.replanStep(ActRebase)
+	if next := f.next(); next.Kind != ActRebase || !next.Escalated {
 		t.Fatalf("resolver did not hand the conflict to the author: %+v", next)
 	}
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	if len(h.specs) < 3 {
 		t.Fatalf("author did not receive a brief: %s", f.outcomes())
 	}
@@ -275,8 +275,8 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			}, "", "", tc.authorScript)
 			f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 
-			f.replanStep(actTriage)
-			f.replanStep(actUnblock)
+			f.replanStep(ActTriage)
+			f.replanStep(ActUnblock)
 			if tc.disposition == ledger.PrClose {
 				// The tracker holds only the latest PR once delivery opens a new one.
 				st := f.state()
@@ -285,11 +285,11 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 					t.Fatalf("redo did not close PR #70 once with its reason and delete its branch: PR %+v, writes %v", st.PR, st.Writes)
 				}
 			}
-			f.replanStep(actPlan)
-			f.replanStep(actImplement)
-			f.replanStep(actReview)
-			if next := f.next(); next.kind != actMerge {
-				t.Errorf("approved replacement leads to %s (%s), want merge", next.kind, next.reason)
+			f.replanStep(ActPlan)
+			f.replanStep(ActImplement)
+			f.replanStep(ActReview)
+			if next := f.next(); next.Kind != ActMerge {
+				t.Errorf("approved replacement leads to %s (%s), want merge", next.Kind, next.Reason)
 			}
 
 			if len(h.specs) != 4 {
@@ -343,8 +343,8 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 				st.Edges = map[int][]int{7: {8}, 40: {7}}
 			})
 
-			f.replanStep(actTriage)
-			f.replanStep(actAssessClosure)
+			f.replanStep(ActTriage)
+			f.replanStep(ActAssessClosure)
 			before := f.state()
 			if before.Issue.State != "open" || slices.ContainsFunc(before.Writes, func(write string) bool {
 				return write == "PATCH issues/30" || write == "POST issues" || strings.HasSuffix(write, "/dependencies/blocked_by")
@@ -354,11 +354,11 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			runs := 2
 			if tc.evidence == "" {
 				// A drop with no decision is no usable answer: repaired, then asked again.
-				f.replanStep(actAssessClosure)
-				f.replanStep(actEscalate)
+				f.replanStep(ActAssessClosure)
+				f.replanStep(ActEscalate)
 				runs = 5
 			} else {
-				f.replanStep(actApplyClosure)
+				f.replanStep(ActApplyClosure)
 			}
 
 			if len(h.specs) != runs {

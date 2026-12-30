@@ -110,8 +110,8 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	t.Run("it is still rebased when behind", func(t *testing.T) {
 		f, _ := waiting(t)
 		f.edit(func(st *githubtest.State) { st.Behind = 1 })
-		if got := f.next(); got.kind != actRebase {
-			t.Errorf("next = %v (%s)", got.kind, got.reason)
+		if got := f.next(); got.Kind != ActRebase {
+			t.Errorf("next = %v (%s)", got.Kind, got.Reason)
 		}
 	})
 	t.Run("a rebased head is not asked about again", func(t *testing.T) {
@@ -125,8 +125,8 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 		f.record(implemented(head, 1), rebasedRow(head, rebased))
 		f.approve(rebased)
 		f.must()
-		if got := f.next(); got.kind != actWait || len(f.requests()) != 1 {
-			t.Errorf("next = %v, %d requests", got.kind, len(f.requests()))
+		if got := f.next(); got.Kind != ActWait || len(f.requests()) != 1 {
+			t.Errorf("next = %v, %d requests", got.Kind, len(f.requests()))
 		}
 
 		// A head the author changed is a new thing to read.
@@ -142,11 +142,11 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	for name, tt := range map[string]struct {
 		author string
 		old    bool
-		want   actionKind
+		want   ActionKind
 	}{
-		"a comment since the request is a change request": {"me", false, actImplement},
-		"an outsider's comment is not":                    {"someone", false, actWait},
-		"an earlier comment is not":                       {"me", true, actWait},
+		"a comment since the request is a change request": {"me", false, ActImplement},
+		"an outsider's comment is not":                    {"someone", false, ActWait},
+		"an earlier comment is not":                       {"me", true, ActWait},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := waiting(t)
@@ -156,8 +156,8 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 					st.Comments[70][len(st.Comments[70])-1].CreatedAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 				}
 			})
-			if got := f.next(); got.kind != tt.want {
-				t.Errorf("next = %v (%s), want %v", got.kind, got.reason, tt.want)
+			if got := f.next(); got.Kind != tt.want {
+				t.Errorf("next = %v (%s), want %v", got.Kind, got.Reason, tt.want)
 			}
 		})
 	}
@@ -270,7 +270,7 @@ func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 			first()
 			f.must()
 			assertOutcomes(t, f, "failed failed escalated")
-			if f.next().kind != actNone {
+			if f.next().Kind != ActNone {
 				t.Fatalf("removing one label changed the hold: %q", f.outcomes())
 			}
 			second()
@@ -378,8 +378,8 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 			f.must()
 			f.must()
 			assertOutcomes(t, f, before)
-			if act := f.next(); act.kind != actNone {
-				t.Fatalf("next = %v (%s), want none while the pull request carries the label", act.kind, act.reason)
+			if act := f.next(); act.Kind != ActNone {
+				t.Fatalf("next = %v (%s), want none while the pull request carries the label", act.Kind, act.Reason)
 			}
 
 			f.edit(func(st *githubtest.State) {
@@ -498,15 +498,15 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 			f.edit(func(st *githubtest.State) { st.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}} })
 			if closed {
 				f.closePR()
-				if act := f.next(); act.kind != actPlan {
-					t.Fatalf("closed PR yielded %v, want plan", act.kind)
+				if act := f.next(); act.Kind != ActPlan {
+					t.Fatalf("closed PR yielded %v, want plan", act.Kind)
 				}
 				f.must()
 				assertOutcomes(t, f, "")
 			} else {
 				f.must()
 				assertOutcomes(t, f, "escalated")
-				if f.ledger()[0].Statement.Cause != ledger.CauseManual || f.next().kind != actNone {
+				if f.ledger()[0].Statement.Cause != ledger.CauseManual || f.next().Kind != ActNone {
 					t.Errorf("open PR did not record a manual hold: ledger %q", f.outcomes())
 				}
 			}
@@ -531,8 +531,8 @@ func TestHandAppliedHold(t *testing.T) {
 	f.removeLabel(issue.LabelActionNeeded)
 	f.must()
 	assertOutcomes(t, f, "escalated released")
-	if f.next().kind != actPlan {
-		t.Errorf("ledger %q, next %v", f.outcomes(), f.next().kind)
+	if f.next().Kind != ActPlan {
+		t.Errorf("ledger %q, next %v", f.outcomes(), f.next().Kind)
 	}
 }
 
@@ -571,10 +571,10 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				t.Fatalf("ledger %q, labels %q, statements %q, edges %v", f.outcomes(), f.labels(), f.statements(), f.state().Edges)
 			}
 			next := f.next()
-			if next.kind != actTriage || triageOf(next).Final != (tc.limit == 1) ||
-				!strings.Contains(next.reason, "cannot finish linking leases") ||
-				!strings.Contains(next.reason, "Kindling could not carry out the previous decision (existing):") ||
-				!strings.Contains(next.reason, tc.problem) {
+			if next.Kind != ActTriage || triageOf(next).Final != (tc.limit == 1) ||
+				!strings.Contains(next.Reason, "cannot finish linking leases") ||
+				!strings.Contains(next.Reason, "Kindling could not carry out the previous decision (existing):") ||
+				!strings.Contains(next.Reason, tc.problem) {
 				t.Errorf("next = %+v, want triage with the refusal, final = %v", next, tc.limit == 1)
 			}
 			if f.s.queueLen() != 1 {

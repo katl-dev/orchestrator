@@ -35,9 +35,9 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				body, c.Decision = publish.MetClosingBody(&a), a.Started
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
-				f.replanStep(actTriage)
-				f.replanStep(actAssessClosure)
-				decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}).PendingClosure()
+				f.replanStep(ActTriage)
+				f.replanStep(ActAssessClosure)
+				decision, _ := (Observation{Facts: Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
 				c.Decision = decision.Started
 				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
 				marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nA replacement exists.\n\n"+prose
@@ -89,9 +89,9 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 					body, c.Decision = publish.MetClosingBody(&a), a.Started
 				case "obsolete":
 					f, _ = closureFixture(t, moveQueueRequirements(), false)
-					f.replanStep(actTriage)
-					f.replanStep(actAssessClosure)
-					decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}).PendingClosure()
+					f.replanStep(ActTriage)
+					f.replanStep(ActAssessClosure)
+					decision, _ := (Observation{Facts: Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
 					c.Decision = decision.Started
 					f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
 					marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nThe requirements go elsewhere."
@@ -135,13 +135,13 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 		name  string
 		label string
 		role  string
-		after actionKind
+		after ActionKind
 	}{
-		{name: "merged task", role: config.RoleImplementer, after: actPlan},
-		{name: "merged design", label: "kind/design", role: config.RoleDesigner, after: actImplement},
-		{name: "merged spike", label: "kind/spike", role: config.RoleInvestigator, after: actImplement},
-		{name: "obsolete", after: actPlan},
-		{name: "met", after: actPlan},
+		{name: "merged task", role: config.RoleImplementer, after: ActPlan},
+		{name: "merged design", label: "kind/design", role: config.RoleDesigner, after: ActImplement},
+		{name: "merged spike", label: "kind/spike", role: config.RoleInvestigator, after: ActImplement},
+		{name: "obsolete", after: ActPlan},
+		{name: "met", after: ActPlan},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var f *fixture
@@ -149,8 +149,8 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 			switch tc.name {
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
-				f.replanStep(actTriage)
-				f.replanStep(actAssessClosure)
+				f.replanStep(ActTriage)
+				f.replanStep(ActAssessClosure)
 				o, err := f.s.observe(t.Context(), 7)
 				if err != nil {
 					t.Fatal(err)
@@ -158,13 +158,13 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 				decision, _ := o.PendingClosure()
 				c.Decision = decision.Started
 				f.s.setSlots(0)
-				requireNext(t, f, actApplyClosure)
+				requireNext(t, f, ActApplyClosure)
 			case "met":
 				f = newFiling(t)
 				a := metAttempt()
 				c.Decision = a.Started
 				f.record(a)
-				requireNext(t, f, actCloseMet)
+				requireNext(t, f, ActCloseMet)
 			default:
 				f = newFiling(t, tc.label)
 				a := doneRow(tc.role, withHead("h1"), withStarted(time.Now()))
@@ -174,11 +174,11 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 				switch tc.role {
 				case config.RoleDesigner:
 					f.postDrafts(a.Started)
-					requireNext(t, f, actFileDrafts)
+					requireNext(t, f, ActFileDrafts)
 				case config.RoleInvestigator:
-					requireNext(t, f, actGroom)
+					requireNext(t, f, ActGroom)
 				default:
-					requireNext(t, f, actFileDrafts)
+					requireNext(t, f, ActFileDrafts)
 				}
 			}
 			f.must()
@@ -340,10 +340,10 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	if o.PR != nil || o.BranchHead != head || o.Plan != nil || o.Replan != nil || len(o.FollowUps) != 0 {
 		t.Fatalf("previous delivery is still active: PR %v, branch %q, plan %v, replan %v, drafts %v", o.PR, o.BranchHead, o.Plan, o.Replan, o.FollowUps)
 	}
-	requireNext(t, f, actImplement)
+	requireNext(t, f, ActImplement)
 	f.add(github.Issue{Number: 9, Title: "New dependency"})
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {9}} })
-	requireNext(t, f, actWait)
+	requireNext(t, f, ActWait)
 }
 
 // A clock correction can reverse timestamps across a completion. A later
@@ -365,26 +365,26 @@ func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 		attempts []ledger.Attempt
 		plans    []issue.Plan
 		wantPlan *issue.Plan
-		wantNext actionKind
+		wantNext ActionKind
 	}{
 		{
 			name:     "completion retires a plan with a later timestamp",
 			attempts: []ledger.Attempt{oldPlanner, earlyCompletion},
 			plans:    []issue.Plan{oldPlan},
-			wantNext: actPlan,
+			wantNext: ActPlan,
 		},
 		{
 			name:     "a new plan with an earlier timestamp stays current",
 			attempts: []ledger.Attempt{oldPlanner, lateCompletion, newPlanner},
 			plans:    []issue.Plan{oldPlan, newPlan},
 			wantPlan: &newPlan,
-			wantNext: actImplement,
+			wantNext: ActImplement,
 		},
 		{
 			name:     "a planner row without its plan leaves the old plan retired",
 			attempts: []ledger.Attempt{oldPlanner, earlyCompletion, newPlanner},
 			plans:    []issue.Plan{oldPlan},
-			wantNext: actPlan,
+			wantNext: ActPlan,
 		},
 	}
 	for _, tt := range tests {
@@ -424,10 +424,10 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 			switch name {
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
-				f.replanStep(actTriage)
-				f.replanStep(actAssessClosure)
+				f.replanStep(ActTriage)
+				f.replanStep(ActAssessClosure)
 				doc := f.document()
-				decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: doc.Ledger}}).PendingClosure()
+				decision, _ := (Observation{Facts: Facts{Snapshot: issue.Snapshot{Ledger: doc.Ledger}}}).PendingClosure()
 				c.Decision = decision.Started
 				f.s.setSlots(0)
 				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
@@ -455,7 +455,7 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 			if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != 0 || !f.document().Ledger.HasCompletion(c) {
 				t.Fatalf("legacy completion did not settle: %s, writes %v", f.outcomes(), f.state().Writes)
 			}
-			requireNext(t, f, actPlan)
+			requireNext(t, f, ActPlan)
 		})
 	}
 }
@@ -475,7 +475,7 @@ func TestLegacyClosedMetAccountDoesNotCompleteLaterDecision(t *testing.T) {
 	})
 	f.seed(func(d *issue.Document) { d.Closing = &account })
 	f.reopenIssue()
-	requireNext(t, f, actPlan)
+	requireNext(t, f, ActPlan)
 
 	next := metAttempt()
 	f.record(prior, next)

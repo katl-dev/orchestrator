@@ -68,12 +68,12 @@ func TestReconcileRespectsMergeBarriers(t *testing.T) {
 		behind     int
 		conflict   bool
 		held       bool
-		want       actionKind
+		want       ActionKind
 	}{
-		{name: "behind with queue off", path: "a.txt", behind: 1, want: actRebase},
-		{name: "conflicting", path: "a.txt", queue: true, conflict: true, want: actRebase},
-		{name: "maintainer merges", path: "kindling/README.md", queue: true, want: actAskMerge},
-		{name: "action needed", path: "a.txt", queue: true, held: true, want: actRecordHold},
+		{name: "behind with queue off", path: "a.txt", behind: 1, want: ActRebase},
+		{name: "conflicting", path: "a.txt", queue: true, conflict: true, want: ActRebase},
+		{name: "maintainer merges", path: "kindling/README.md", queue: true, want: ActAskMerge},
+		{name: "action needed", path: "a.txt", queue: true, held: true, want: ActRecordHold},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -95,7 +95,7 @@ func TestReconcileRespectsMergeBarriers(t *testing.T) {
 				t.Fatal(err)
 			}
 			cancel()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 
 			if st := f.state(); st.Enqueued != 0 || githubtest.MergeRequested(st) {
 				t.Errorf("writes = %q, want no merge or enqueue", st.Writes)
@@ -113,12 +113,12 @@ func TestReconcileRequiresMatchingMergeQueueConfiguration(t *testing.T) {
 		name        string
 		configured  bool
 		branchQueue bool
-		want        actionKind
+		want        ActionKind
 		reason      string
 	}{
-		{name: "both off", want: actMerge},
-		{name: "rule on", branchQueue: true, want: actWait, reason: "main merges only through its merge queue, but merge.queue is off: set merge.queue = true"},
-		{name: "key on", configured: true, want: actWait, reason: "main has no merge queue: turn it on in the branch rules for main"},
+		{name: "both off", want: ActMerge},
+		{name: "rule on", branchQueue: true, want: ActWait, reason: "main merges only through its merge queue, but merge.queue is off: set merge.queue = true"},
+		{name: "key on", configured: true, want: ActWait, reason: "main has no merge queue: turn it on in the branch rules for main"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -128,7 +128,7 @@ func TestReconcileRequiresMatchingMergeQueueConfiguration(t *testing.T) {
 
 			f.must()
 
-			if st := f.state(); githubtest.MergeRequested(st) != (tt.want == actMerge) || st.Enqueued != 0 {
+			if st := f.state(); githubtest.MergeRequested(st) != (tt.want == ActMerge) || st.Enqueued != 0 {
 				t.Errorf("writes = %q, want %s", st.Writes, tt.want)
 			}
 			if got := f.s.status[7]; got.Action != tt.want.String() || !strings.Contains(got.Reason, tt.reason) {
@@ -232,24 +232,24 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	if st := f.state(); st.Enqueued != 1 || st.MergeGroupReads != 2 || len(st.Others) != 1 || len(st.Edges[7]) != 0 {
 		t.Fatalf("waiting read %d groups and made these writes: %q", st.MergeGroupReads, st.Writes)
 	}
-	causeWork := observed{Snapshot: issue.Snapshot{Issue: ghIssue}}
+	causeWork := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: ghIssue}}}
 	f.s.noteLane(&causeWork)
-	if causeWork.place.OpenPRs != 0 || f.entry(7).InLane {
+	if causeWork.Place.OpenPRs != 0 || f.entry(7).InLane {
 		t.Error("the waiting pull request still counts against the merge lane or the open-PR limit")
 	}
 	waiting, err := f.s.observe(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	waiting.asked = true
-	if got := derive(waiting, f.s.config().Limits); got.kind != actImplement {
+	waiting.Asked = true
+	if got := deriveUnder(f.s, waiting, f.s.config().Limits); got.Kind != ActImplement {
 		t.Errorf("next step with a maintainer change request = %+v, want an implementer fix", got)
 	}
 
 	f.edit(func(st *githubtest.State) { st.Update(cause, func(i *github.Issue) { i.State = "closed" }) })
 	f.must()
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if st := f.state(); st.Enqueued != 2 || !st.Queued || st.PR.Head.SHA != head || len(st.Others) != 1 {
 		t.Errorf("settled cause writes = %q, want a single retry of the unchanged head", st.Writes)
 	}
@@ -347,7 +347,7 @@ func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T
 	}
 	f.edit(func(st *githubtest.State) { st.Update(cause, func(i *github.Issue) { i.State = "closed" }) })
 	f.must()
-	requireNext(t, f, actAskMerge)
+	requireNext(t, f, ActAskMerge)
 	records := f.document().PullRequests[70].Interruptions
 	if st := f.state(); st.Enqueued != 0 || len(st.Others) != 1 || len(records) != 1 || records[0].Cause != cause {
 		t.Errorf("retry of filing = %+v, writes = %q", records, st.Writes)
@@ -376,7 +376,7 @@ func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 		st.MergeGroupRuns[1].Jobs = st.MergeGroupRuns[1].Jobs[:1]
 	})
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if st := f.state(); st.Enqueued != 1 || st.Queued || h.calls != 1 {
 		t.Fatalf("repeat writes = %q, harness calls = %d, want one fix", st.Writes, h.calls)
 	}
@@ -425,7 +425,7 @@ func TestReconcileFixesRecordedRepeatInterruptionOfOwnIssue(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.BehindHeads = map[string]int{records[1].Group: 1} })
 	f.reopenStore()
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	if st := f.state(); st.Enqueued != 1 || st.Queued || h.calls != 1 {
 		t.Fatalf("repeat writes = %q, harness calls = %d, want one fix without another enqueue", st.Writes, h.calls)
 	}
@@ -446,7 +446,7 @@ func TestReconcileRetriesMergeGroupWorkflowRead(t *testing.T) {
 		t.Fatal("transient workflow read failure should retry the pass")
 	}
 	f.must()
-	requireNext(t, f, actQueue)
+	requireNext(t, f, ActQueue)
 }
 
 // A needs path and a summary command cannot excuse steps that also run their
@@ -496,7 +496,7 @@ func TestReconcileFixesUnknownMergeGroupFailures(t *testing.T) {
 			f, h := mergeGroupFixFixture(t, config.RoleImplementer)
 			f.edit(func(st *githubtest.State) { interruptedWithSummary(st, "cancelled", tt.workflow) })
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 
 			if st := f.state(); st.Enqueued != 0 || len(st.Others) != 0 || h.calls != 1 {
 				t.Fatalf("writes = %q, harness calls = %d, want one fix", st.Writes, h.calls)
@@ -521,7 +521,7 @@ func TestReconcileRecordsInterruptionWithRepositoryCISummary(t *testing.T) {
 	attempts := len(f.ledger())
 	f.edit(func(st *githubtest.State) { interruptedWithSummary(st, "cancelled", string(workflow)) })
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	records := f.document().PullRequests[70].Interruptions
 	if len(records) != 1 || h.calls != 0 || len(f.ledger()) != attempts {
@@ -598,7 +598,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 			})
 
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 
 			if st := f.state(); st.Enqueued != 0 || githubtest.MergeRequested(st) {
 				t.Errorf("writes = %q, want a fix attempt", st.Writes)
@@ -635,9 +635,9 @@ func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 			attempts := len(f.ledger())
 
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 
 			if st := f.state(); st.Enqueued != 1 || !st.Queued {
 				t.Fatalf("writes = %q, want one requeue", st.Writes)
@@ -658,7 +658,7 @@ func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 			})
 
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 
 			if st := f.state(); st.Enqueued != 1 || st.Queued {
 				t.Errorf("writes = %q, want no second requeue", st.Writes)

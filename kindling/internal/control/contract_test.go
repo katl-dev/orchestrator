@@ -28,7 +28,7 @@ func TestFailedJobStoresWhatFinished(t *testing.T) {
 	m := jobFunc(func(context.Context, jobs.Context, issue.Snapshot) (issue.Update, error) {
 		return issue.Completed{finished}, failure
 	})
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue()}}}
 
 	for range 2 {
 		if err := f.s.perform(m, o)(t.Context(), jobOf(o)); !errors.Is(err, failure) {

@@ -52,7 +52,7 @@ func spreadFixture(t *testing.T, h *scriptedReviewer, tests bool, minAdded int) 
 	return f, head, old
 }
 
-func spreadObserve(t *testing.T, f *fixture) observed {
+func spreadObserve(t *testing.T, f *fixture) Observation {
 	t.Helper()
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
@@ -99,11 +99,11 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 					instances = []ledger.Instance{instance}
 				}
 				h.results = append(h.results, mustJSON(report))
-				act := derive(o, f.s.config().Limits)
-				if act.kind != actScout {
+				act := deriveUnder(f.s, o, f.s.config().Limits)
+				if act.Kind != ActScout {
 					t.Fatalf("first action = %+v", act)
 				}
-				if err := f.s.perform(f.s.scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
+				if err := f.s.perform(f.s.jobs.Scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 					t.Fatal(err)
 				}
 				o = spreadObserve(t, f)
@@ -111,7 +111,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			answer := answerSpread(c, "leave")
 			answer.Reason = "This is a one-time rename."
 			h.results = append(h.results, mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{answer}}))
-			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
+			if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != ActArchReview {
 				t.Fatalf("action = %+v, want architectural judgment", act)
 			}
 			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
@@ -124,7 +124,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			if !strings.Contains(h.specs[len(h.specs)-1].Brief, c.ID) || len(h.specs) != len(h.results) {
 				t.Fatalf("expected one joint judgment with evidence, got %d runs", len(h.specs))
 			}
-			if act := f.next(); act.kind != actReview {
+			if act := f.next(); act.Kind != ActReview {
 				t.Fatalf("unchanged head action = %+v", act)
 			}
 			f.repo.Commit("main", map[string]string{"unrelated.txt": "new base\n"}, "advance base")
@@ -135,7 +135,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = rebased })
 			f.record(append(f.ledger(), rebasedRow(head, rebased))...)
 			o = spreadObserve(t, f)
-			if len(o.SpreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+			if len(o.SpreadHead.Candidates) != 0 || deriveUnder(f.s, o, f.s.config().Limits).Kind != ActReview {
 				t.Fatalf("unchanged rebase repeats review: %+v", o.SpreadHead)
 			}
 			if len(f.commentsOn(70, "Repeated-edit answers")) != 1 {
@@ -168,7 +168,7 @@ func TestSpreadRefusedJudgment(t *testing.T) {
 	if last := f.lastAttempt(config.RoleArchitecture); !last.Refused {
 		t.Fatalf("accepted missing spread answer: %+v", last)
 	}
-	if act := f.next(); act.kind != actReview {
+	if act := f.next(); act.Kind != ActReview {
 		t.Fatalf("refused judgment blocked correctness: %+v", act)
 	}
 }
@@ -185,11 +185,11 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			candidate := duplicateCandidate()
 			candidate.Sites[0].At.Path = "existing.go"
 			h.results = []string{mustJSON(scoutResult{Searched: []string{"resolver"}, Candidates: []issue.Candidate{candidate}})}
-			act := derive(o, f.s.config().Limits)
-			if act.kind != actScout {
+			act := deriveUnder(f.s, o, f.s.config().Limits)
+			if act.Kind != ActScout {
 				t.Fatalf("first action = %+v", act)
 			}
-			if err := f.s.perform(f.s.scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
+			if err := f.s.perform(f.s.jobs.Scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o = spreadObserve(t, f)
@@ -227,7 +227,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 				}
 			}
 			o = spreadObserve(t, f)
-			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
+			if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != ActArchReview {
 				t.Fatalf("failed combined judgment lost duplicate retry: %+v", act)
 			}
 			if len(o.SpreadHead.Candidates) != 0 || o.ScoutReport == nil || len(o.ScoutReport.Candidates) != 1 {
@@ -255,11 +255,11 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			} else if !last.ArchJudgment() || len(last.Instances) != 1 {
 				t.Fatalf("duplicate retry did not record its judgment: %+v", last)
 			}
-			want := actReview
+			want := ActReview
 			if name == "timeout then refused" {
-				want = actEscalate
+				want = ActEscalate
 			}
-			if act := f.next(); act.kind != want {
+			if act := f.next(); act.Kind != want {
 				t.Fatalf("duplicate review did not settle at its usual limit: %+v", act)
 			}
 		})
@@ -287,7 +287,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			}
 			var instances []ledger.Instance
 			if name == "covered" {
-				_, matches, err := f.s.archReview.SpreadBrief(ctx, o.Snapshot)
+				_, matches, err := f.s.jobs.ArchReview.SpreadBrief(ctx, o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered match: %v, %v", matches, err)
 				}
@@ -372,7 +372,7 @@ func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, head, _ := spreadFixture(t, h, false, 100)
 	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 5 })
-	if o := spreadObserve(t, f); len(o.SpreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+	if o := spreadObserve(t, f); len(o.SpreadHead.Candidates) != 0 || deriveUnder(f.s, o, f.s.config().Limits).Kind != ActReview {
 		t.Fatalf("below-floor change reached architectural review: %+v", o.SpreadHead)
 	}
 	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 4 })
@@ -383,7 +383,7 @@ func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
 		st.PR.Base.Ref = "stack-parent"
 	})
 	f.record(implemented(child, 0))
-	if o := spreadObserve(t, f); len(o.SpreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+	if o := spreadObserve(t, f); len(o.SpreadHead.Candidates) != 0 || deriveUnder(f.s, o, f.s.config().Limits).Kind != ActReview {
 		t.Fatalf("stack parent's edits reached child's architectural review: %+v", o.SpreadHead)
 	}
 }

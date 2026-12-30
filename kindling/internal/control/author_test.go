@@ -100,7 +100,7 @@ func TestHandoverTurnHasItsOwnTimeLimit(t *testing.T) {
 	f.s.config().Limits.HandoverTimeout.Duration = 200 * time.Millisecond
 	f.s.config().Commands.Check = []string{"bash", "-ec", "exit 1"}
 
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 
 	got := f.document().Ledger.Last()
 	if len(h.specs) != 2 || got == nil || got.Need == nil || !got.Need.Built {

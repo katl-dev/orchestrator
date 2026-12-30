@@ -315,9 +315,9 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 // Reject treating a second refused result like any other failed review.
 func TestTwoRefusedReviewsHold(t *testing.T) {
 	refused := ledger.Attempt{Role: config.RoleReviewer, Outcome: ledger.OutcomeFailed, Refused: true, Head: "head"}
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{refused, refused}}}}
+	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{refused, refused}}}}}
 
-	if act := derive(o, testLimits); act.kind != actEscalate || act.statement.Cause != ledger.CauseRefused {
+	if act := derive(o, testLimits); act.Kind != ActEscalate || act.Statement.Cause != ledger.CauseRefused {
 		t.Errorf("a second refusal gave %+v, want a hold for the refused result", act)
 	}
 }
@@ -338,12 +338,12 @@ while :; do sleep 0.05; done`, repairStarted)},
 	s.setSlots(1)
 	s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	t.Cleanup(func() { cancel(); s.jobs.Wait() })
+	t.Cleanup(func() { cancel(); s.inflight.Wait() })
 	o, err := s.observe(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context, j *attempt.Job) error {
+	if err := s.start(ctx, o, Action{Kind: ActReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 		return runReviewJob(s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
@@ -352,7 +352,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 		_, err := os.Stat(repairStarted)
 		return err == nil
 	})
-	urgent := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}
+	urgent := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}}
 	releaseP0 := make(chan struct{})
 	runP0 := func(ctx context.Context, _ *attempt.Job) error {
 		select {
@@ -362,7 +362,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 			return ctx.Err()
 		}
 	}
-	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
+	if err := s.start(ctx, urgent, Action{Kind: ActImplement}, "implement", runP0); err != nil {
 		t.Fatal(err)
 	}
 	// Let the reviewer claim while issue 8 is still queued. The claim offers
@@ -375,12 +375,12 @@ while :; do sleep 0.05; done`, repairStarted)},
 	if n := nextPriorityIssue(t, ctx, s); n != 8 {
 		t.Fatalf("next issue = %d, want 8", n)
 	}
-	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
+	if err := s.start(ctx, urgent, Action{Kind: ActImplement}, "implement", runP0); err != nil {
 		t.Fatal(err)
 	}
 	s.sched.Done(8)
 	close(releaseP0)
-	s.jobs.Wait()
+	s.inflight.Wait()
 
 	if len(h.specs) != 4 {
 		t.Fatalf("got %d launches, want initial review, resumed repair, fresh continuation and checker", len(h.specs))
@@ -470,7 +470,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 		t.Fatal(err)
 	}
 	branch := issue.BranchName(7)
@@ -597,7 +597,7 @@ func TestRefusedCheckerLeadsToAnotherReview(t *testing.T) {
 	if len(attempts) != 2 || attempts[0].Outcome != ledger.OutcomeFailed || !attempts[1].Refused || len(f.postedReviews()) != 0 {
 		t.Fatalf("attempts = %+v, want both failed and no review", attempts)
 	}
-	requireNext(t, f, actReview)
+	requireNext(t, f, ActReview)
 }
 
 // Startup settles both checkpoints from an interrupted review. Counting them
@@ -616,10 +616,10 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 			t.Fatalf("after %d crashes, counted %d failed reviews", crash+1, n)
 		}
 		if crash == 0 {
-			requireNext(t, f, actReview)
+			requireNext(t, f, ActReview)
 		}
 	}
-	requireNext(t, f, actEscalate)
+	requireNext(t, f, ActEscalate)
 }
 
 // An unchanged plan's draft cannot suppress a finding, and a collision with
@@ -954,8 +954,8 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	if notes := f.commentsOn(70, "**Follow-up filing limit.**"); len(notes) != 1 || !strings.Contains(notes[0], "3 drafts; the limit is 2") {
 		t.Fatalf("want a pre-merge notice including the surviving architectural draft, got %q", notes)
 	}
-	if got := f.next(); got.kind != actMerge {
-		t.Fatalf("review warning changed merge readiness to %s (%s)", got.kind, got.reason)
+	if got := f.next(); got.Kind != ActMerge {
+		t.Fatalf("review warning changed merge readiness to %s (%s)", got.Kind, got.Reason)
 	}
 
 	f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })

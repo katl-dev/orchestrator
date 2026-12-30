@@ -14,12 +14,12 @@ import (
 func TestPRStage(t *testing.T) {
 	for _, tt := range []struct {
 		want string
-		o    observed
+		o    Observation
 	}{
-		{"Running CI", observed{Snapshot: issue.Snapshot{CI: issue.CIPending}, blockedBy: []int{9}}},
-		{"Blocked", observed{Snapshot: issue.Snapshot{CI: issue.CIPending, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{kindlingRow(ledger.OutcomeDeferred)}}}, blockedBy: []int{9}}},
-		{"Resolving conflicts", observed{conflict: true}},
-		{"Review", observed{Snapshot: issue.Snapshot{CI: issue.CISuccess}}},
+		{"Running CI", Observation{Facts: Facts{Snapshot: issue.Snapshot{CI: issue.CIPending}, BlockedBy: []int{9}}}},
+		{"Blocked", Observation{Facts: Facts{Snapshot: issue.Snapshot{CI: issue.CIPending, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{kindlingRow(ledger.OutcomeDeferred)}}}, BlockedBy: []int{9}}}},
+		{"Resolving conflicts", Observation{Facts: Facts{Conflict: true}}},
+		{"Review", Observation{Facts: Facts{Snapshot: issue.Snapshot{CI: issue.CISuccess}}}},
 		{"Fixing findings", rejected(inForce, reviewed(ledger.OutcomeChanges))},
 	} {
 		o := tt.o
@@ -27,7 +27,7 @@ func TestPRStage(t *testing.T) {
 		o.PR = githubtest.OpenPR("h1", true)
 		a := derive(o, testLimits)
 		if got := prStage(o, a); got != tt.want {
-			t.Errorf("%s: got %q, want %q", a.reason, got, tt.want)
+			t.Errorf("%s: got %q, want %q", a.Reason, got, tt.want)
 		}
 	}
 }

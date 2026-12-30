@@ -159,7 +159,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		}
 	}
 
-	if act := f.next(); act.kind != actEscalate || act.statement.Cause != ledger.CauseHarness {
+	if act := f.next(); act.Kind != ActEscalate || act.Statement.Cause != ledger.CauseHarness {
 		t.Fatalf("after abandonment, next action = %+v, want a harness-failure hold", act)
 	}
 	f.must()
@@ -237,7 +237,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 
 		// The next reconcile may publish the display, and it must still
 		// choose the designer with the allowance of one.
-		requireNext(t, f, actImplement)
+		requireNext(t, f, ActImplement)
 		f.must()
 		if f.writes("POST issues/7/labels") != 0 {
 			t.Fatalf("an operator stop applied a label: %v", f.labels())
@@ -245,7 +245,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		if i == 0 {
 			f.restart()
 			f.reopenStore()
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 		}
 	}
 	if got := h.specs[2].Resume; got != "s1" {
@@ -261,18 +261,20 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 
 // A stop that resets the failure streak would send the issue back to a role.
 func TestOperatorStopPreservesHarnessFailureStreak(t *testing.T) {
-	o := observed{
-		Snapshot: issue.Snapshot{
-			Issue: openIssue(),
-			Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-				failedRow(config.RoleImplementer, ""),
-				operatorStoppedRow(config.RoleImplementer),
-				endedRow(config.RoleImplementer, ledger.OutcomeTimeout),
-			}},
+	o := Observation{
+		Facts: Facts{
+			Snapshot: issue.Snapshot{
+				Issue: openIssue(),
+				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
+					failedRow(config.RoleImplementer, ""),
+					operatorStoppedRow(config.RoleImplementer),
+					endedRow(config.RoleImplementer, ledger.OutcomeTimeout),
+				}},
+			},
 		},
 	}
 	act := derive(o, withTriage)
-	if act.kind != actEscalate || act.statement.Cause != ledger.CauseHarness {
+	if act.Kind != ActEscalate || act.Statement.Cause != ledger.CauseHarness {
 		t.Fatalf("failure, stop, failure gave %+v, want a harness-failure hold", act)
 	}
 }

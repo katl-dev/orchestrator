@@ -138,8 +138,8 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			}
 			document := mustJSON(f.windowDoc())
 			o := spreadObserve(t, f)
-			act := derive(o, f.s.config().Limits)
-			if act.kind != before.kind || (act.kind == actArchReview) != tc.due {
+			act := deriveUnder(f.s, o, f.s.config().Limits)
+			if act.Kind != before.Kind || (act.Kind == ActArchReview) != tc.due {
 				t.Fatalf("action = %+v, before the window %+v", act, before)
 			}
 			if !tc.due {

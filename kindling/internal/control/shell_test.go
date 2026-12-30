@@ -26,7 +26,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Behind, st.CIConclusion = 1, "failure"
 	})
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 	fixer := f.lastAttempt(config.RoleFixer)
@@ -45,13 +45,13 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 		st.MainSHA, st.MainLog = head, "integration mismatch"
 		st.MainJobs = []github.Job{{ID: 42, Name: "Integration", Status: "completed", Conclusion: "failure"}}
 	})
-	if next := f.next(); next.kind != actImplement || fixOf(next).Head != head || len(fixOf(next).CI) != 1 {
+	if next := f.next(); next.Kind != ActImplement || fixOf(next).Head != head || len(fixOf(next).CI) != 1 {
 		t.Fatalf("next = %+v, want CI repair on delivered head", next)
 	}
 	f.repo.Commit("main", map[string]string{"another.txt": "main again\n"}, "move base again")
 	f.edit(func(st *githubtest.State) { st.Behind = 1 })
 	f.restartReplan()
-	f.replanStep(actImplement)
+	f.replanStep(ActImplement)
 	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeDone {
 		t.Fatalf("calls %d, ledger %q, want one fixer and one successful author", len(h.specs), f.outcomes())
 	}
@@ -70,7 +70,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	f.approvedPR(write(t, "change.txt"))
 	f.repo.Commit("main", map[string]string{"base.txt": "first base\n"}, "move base")
 	f.edit(func(st *githubtest.State) { st.Behind, st.CIConclusion = 1, "failure" })
-	f.replanStep(actRebase)
+	f.replanStep(ActRebase)
 	delivery := f.lastAttempt(ledger.RoleKindling)
 	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.IsZero() {
 		t.Fatalf("clean delivery = %+v, want explicit absence of a failed repair", delivery)
@@ -82,7 +82,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runRebase(f.s, ctx, jobOf(o), o, derive(o, f.s.config().Limits)); err == nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, deriveUnder(f.s, o, f.s.config().Limits)); err == nil {
 		t.Fatal("expected the fixer's worktree failure to prevent delivery")
 	}
 	history := f.document().Ledger
@@ -94,7 +94,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 		t.Fatalf("branch moved to %s, want %s", head, delivery.Head)
 	}
 	f.restartReplan()
-	requireNext(t, f, actRebase)
+	requireNext(t, f, ActRebase)
 }
 
 // A head whose own change breaks its development shell is the author's or
@@ -122,7 +122,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
 				t.Fatalf("rebase failed instead of handing the shell to the fixer: %v", err)
 			}
 

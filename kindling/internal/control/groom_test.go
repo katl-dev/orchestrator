@@ -138,13 +138,15 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 			f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{10: {7}} })
 			pr := githubtest.OpenPR("report-head", true)
 			pr.Merged, pr.State = true, "closed"
-			o := observed{
-				Snapshot: issue.Snapshot{
-					Issue:  f.state().Issue,
-					Author: config.RoleInvestigator,
-					PR:     pr,
+			o := Observation{
+				Facts: Facts{
+					Snapshot: issue.Snapshot{
+						Issue:  f.state().Issue,
+						Author: config.RoleInvestigator,
+						PR:     pr,
+					},
+					Investigation: &ledger.Attempt{Answer: "answered", Followups: []ledger.Followup{followup}, Dependants: tc.dependants},
 				},
-				investigation: &ledger.Attempt{Answer: "answered", Followups: []ledger.Followup{followup}, Dependants: tc.dependants},
 			}
 
 			if err := f.s.groom(context.Background(), o, func(st ledger.Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
@@ -217,7 +219,7 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	f.reopenStore()
 	f.must()
 	f.must()
-	requireNext(t, f, actImplement)
+	requireNext(t, f, ActImplement)
 	for _, a := range f.ledger()[attemptsBeforeRelease:] {
 		if a.Outcome == ledger.OutcomeFilingRefused || a.Outcome == ledger.OutcomeGroomed {
 			t.Fatalf("grooming outcome after release: %+v", a)

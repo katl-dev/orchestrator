@@ -19,7 +19,7 @@ func (s *Kindling) criticalPathLocked(g *backlog.Graph, target int64) status.Cri
 	result := status.CriticalPath{Cycles: cycles}
 	for _, node := range chain {
 		i, listed := node.Issue, node.Listed
-		row := status.IssueState{Number: i.Number, Action: actNone.String(), Reason: "not looked at yet"}
+		row := status.IssueState{Number: i.Number, Action: ActNone.String(), Reason: "not looked at yet"}
 		onHold := false
 		if listed {
 			if observed, ok := s.status[i.Number]; ok {

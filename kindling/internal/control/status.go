@@ -26,12 +26,12 @@ import (
 
 // idle reports whether the issue's last pass found no step to take.
 func idle(is status.IssueState) bool {
-	return is.Action == actNone.String() || is.Waiting()
+	return is.Action == ActNone.String() || is.Waiting()
 }
 
 // setStatus records an issue's next step and reports whether it differs from
 // the last one recorded, which is when it is worth logging.
-func (s *Kindling) setStatus(o observed, act action) bool {
+func (s *Kindling) setStatus(o Observation, act Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if o.PR != nil && o.PR.Merged {
@@ -52,15 +52,15 @@ func (s *Kindling) setStatus(o observed, act action) bool {
 			last += ": " + d
 		}
 	}
-	changed := !seen || prev.Action != act.kind.String() || prev.Reason != act.reason
+	changed := !seen || prev.Action != act.Kind.String() || prev.Reason != act.Reason
 	var blockedBy []int
-	if act.waitOnBlockers {
-		blockedBy = slices.Clone(o.blockedBy)
+	if act.WaitOnBlockers {
+		blockedBy = slices.Clone(o.BlockedBy)
 	}
 	s.status[o.Issue.Number] = status.IssueState{
-		Number: o.Issue.Number, Title: o.Issue.Title, Action: act.kind.String(), Reason: act.reason,
+		Number: o.Issue.Number, Title: o.Issue.Title, Action: act.Kind.String(), Reason: act.Reason,
 		Started: o.PR != nil || len(o.Ledger.Attempts) > 0, PR: prNumber(o.PR), BlockedBy: blockedBy,
-		Architecture: o.architectureStats, Spend: o.Ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
+		Architecture: o.ArchitectureStats, Spend: o.Ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
 }
@@ -79,7 +79,7 @@ func (s *Kindling) logIfIdle() {
 	for _, n := range slices.Sorted(maps.Keys(s.status)) {
 		st := s.status[n]
 		switch {
-		case st.Action == actNone.String() && st.Reason != reasonActionNeeded:
+		case st.Action == ActNone.String() && st.Reason != ReasonActionNeeded:
 		case st.Waiting() && strings.HasPrefix(st.Reason, "blocked by"):
 			blocked++
 		default:
