@@ -88,6 +88,56 @@ type agentTurn struct {
 	instructions             *turnInstructions
 }
 
+// launchRecord is where the runner keeps an attempt while it runs.
+type launchRecord interface {
+	// admit refuses with errSpendCap a launch that may not be made.
+	admit(started time.Time, limits config.Limits, risky bool) error
+	// grant stores the pending launch before its child starts.
+	grant(a Attempt, limits config.Limits, risky bool) error
+	// holds reports whether a launch of the attempt may be stored.
+	holds(started time.Time) bool
+	// save stores a, with the result of a launch that completed or nil.
+	save(a Attempt, result json.RawMessage) error
+}
+
+// issueLaunches keeps a launch in its issue's document.
+type issueLaunches struct {
+	store *issueStore
+	n     int
+}
+
+func (l issueLaunches) admit(started time.Time, limits config.Limits, risky bool) error {
+	doc, err := l.store.load(l.n)
+	if err != nil {
+		return err
+	}
+	if !doc.admitsAttempt(started, limits, risky) {
+		return errSpendCap
+	}
+	return nil
+}
+
+func (l issueLaunches) grant(a Attempt, limits config.Limits, risky bool) error {
+	return l.store.grantRunning(l.n, a, limits, risky)
+}
+
+// A document that cannot be read cannot rule the launch out.
+func (l issueLaunches) holds(started time.Time) bool {
+	doc, err := l.store.load(l.n)
+	return err != nil || doc.hasRunning(started)
+}
+
+func (l issueLaunches) save(a Attempt, _ json.RawMessage) error {
+	return l.store.saveRunning(l.n, a)
+}
+
+func (s *Kindling) recordOf(j *job) launchRecord {
+	if j.record != nil {
+		return j.record
+	}
+	return issueLaunches{store: s.store, n: j.issue}
+}
+
 // runAgent continues a launch interrupted for a slot or a switch in the same
 // logical round, keeping recorded spend and starting a fresh session. During
 // a switch, beginTurn suspends the round until the next process adopts it.
@@ -101,7 +151,7 @@ func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandb
 	saved, interrupted := j.adoptRun(rec)
 	if saved != nil && !saved.Interrupted {
 		rec.EnvID = env.ID
-		err := s.store.saveRunning(n, *rec)
+		err := s.recordOf(j).save(*rec, nil)
 		return agentRun{
 			outcome: saved.Outcome, detail: saved.Detail, session: saved.Session,
 			resume: saved.Resume, result: saved.Result, sessionUsage: saved.SessionUsage, progress: saved.Progress,
@@ -129,9 +179,8 @@ func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandb
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, j, rec, env, work, turn, baseline, files, readOnlySchema...)
-		if (n == windowJob || turn.once) && interruptedCause(err) {
-			// A window, like any turn asked once, spends its grant even when
-			// interrupted.
+		if turn.once && interruptedCause(err) {
+			// A turn asked once spends its grant even when interrupted.
 			return run, err
 		}
 		if !interruptedCause(err) {
@@ -216,15 +265,9 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	role, profile := rec.Role, rec.Profile
 	cfg := s.config()
 	n := j.issue
-	if n != windowJob {
-		// The window job has no issue ledger, so issue spend admission does not apply.
-		doc, err := s.store.load(n)
-		if err != nil {
-			return agentRun{}, err
-		}
-		if !doc.admitsAttempt(rec.Started, cfg.Limits, j.risky) {
-			return agentRun{}, errSpendCap
-		}
+	record := s.recordOf(j)
+	if err := record.admit(rec.Started, cfg.Limits, j.risky); err != nil {
+		return agentRun{}, err
 	}
 	p, model := cfg.Profile(profile)
 	brief, resume := turn.text, turn.resume
@@ -268,9 +311,6 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	instructions, web := cfg.Instructions[role], cfg.Roles[role].Web
 	if turn.instructions != nil {
 		instructions, web = turn.instructions.text, turn.instructions.web
-	}
-	if n == windowJob {
-		instructions, web = windowInstructions, false
 	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -368,15 +408,13 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	// checkpoint replaces it with the evidence and usage from observed runs.
 	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
 	checkpoint.CostIncomplete = true
-	if err := s.store.grantRunning(n, checkpoint, s.config().Limits, j.risky); err != nil {
+	if err := record.grant(checkpoint, s.config().Limits, j.risky); err != nil {
 		s.endTurn(n)
 		j.noteAttempt(nil)
 		// A write that reports an error may still have reached the disk. A
 		// launch that cannot be ruled out counts as recorded.
-		if n != windowJob {
-			if doc, readErr := s.store.load(n); readErr != nil || doc.hasRunning(rec.Started) {
-				j.noteRecorded(rec.Started)
-			}
+		if record.holds(rec.Started) {
+			j.noteRecorded(rec.Started)
 		}
 		if !errors.Is(err, errSpendCap) {
 			s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
@@ -449,17 +487,11 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	if errors.Is(cause, errSwitchInterrupted) && !completed {
 		rec.SwitchInterrupted = true
 	}
-	var checkpointErr error
-	if n == windowJob && completed && decodeErr == nil && !errors.Is(cause, context.DeadlineExceeded) {
-		// Commit usage and the completed result together. A restart can
-		// validate it against the reserved evidence IDs without relaunching.
-		checkpointErr = s.store.editSpread(func(doc *spreadDocument) {
-			doc.Pending.Attempt = rec
-			doc.Pending.Raw = run.result
-		})
-	} else {
-		checkpointErr = s.store.saveRunning(n, *rec)
+	var result json.RawMessage
+	if completed && decodeErr == nil && !errors.Is(cause, context.DeadlineExceeded) {
+		result = run.result
 	}
+	checkpointErr := record.save(*rec, result)
 	if checkpointErr != nil {
 		s.log.Error("checkpoint attempt", "issue", n, "role", role, "err", checkpointErr)
 		return run, checkpointErr
@@ -624,16 +656,6 @@ func (s *Kindling) runCommand(caller context.Context, j *job, name string, argv 
 		return true, "", nil
 	}
 	return false, fmt.Sprintf("`%s` failed (%v). Last lines of its output:\n\n```\n%s\n```", strings.Join(argv, " "), runErr, lastLines(out.String(), 40)), nil
-}
-
-// runWithRepair is askChecked for the jobs that still hold their own worktree
-// and slot.
-func (s *Kindling) runWithRepair(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(jobReply) ([]string, error), readOnlySchema ...json.RawMessage) error {
-	turn := jobTurn{text: brief, files: files}
-	if len(readOnlySchema) > 0 {
-		turn.schema = readOnlySchema[0]
-	}
-	return askChecked(ctx, &heldSlot{s: s, j: j}, &issueTree{s: s, j: j, path: work, env: env}, rec, turn, read)
 }
 
 func (s *Kindling) canResume(profile string) bool {

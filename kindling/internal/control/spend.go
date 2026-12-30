@@ -99,10 +99,6 @@ func (s *issueStore) observeSpend(n int, doc issueDocument, limits config.Limits
 // Later launches of this identity are part of the existing bounded attempt.
 // A different attempt in the same job must pass admission again.
 func (s *issueStore) grantRunning(n int, a Attempt, limits config.Limits, risky bool) error {
-	if n == windowJob {
-		// The window job has no issue ledger; its checkpoint lives in the spread row.
-		return s.saveRunning(n, a)
-	}
 	var denied error
 	_, err := s.update(n, func(d *issueDocument) bool {
 		if !d.admitsAttempt(a.Started, limits, risky) {
