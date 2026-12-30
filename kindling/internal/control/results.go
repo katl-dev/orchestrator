@@ -165,18 +165,6 @@ var (
   }
 }`, "MET_PROPERTY", metProperty))
 
-	riskJudgeSchema = json.RawMessage(`{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["verdict", "category", "path", "reason"],
-  "properties": {
-    "verdict": {"type": "string", "enum": ["risky", "ordinary"]},
-    "category": {"type": "string", "enum": ["", "disk", "update", "security", "trust", "recovery"]},
-    "path": {"type": "string"},
-    "reason": {"type": "string"}
-  }
-}`)
-
 	recheckerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
