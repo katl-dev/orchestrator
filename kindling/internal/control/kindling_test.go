@@ -92,7 +92,7 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.implementBrief(ctx, o, nil)
+		brief, err := f.s.implementBrief(ctx, o.Snapshot, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +176,7 @@ func TestLogsOnlyChanges(t *testing.T) {
 	var out bytes.Buffer
 	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
 	ci := action{kind: actWait, reason: "CI running on abc"}
-	o := observed{issue: openIssue()}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
 
 	if !s.setStatus(o, ci) || s.setStatus(o, ci) {
 		t.Error("setStatus must report the first decision as a change and a repeat as none")
@@ -212,7 +212,7 @@ func TestFinishesUnselectedIssues(t *testing.T) {
 	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
 	merge := action{kind: actMerge, reason: "approved, green and up to date"}
 	for _, n := range []int{7, 8, 9} {
-		s.setStatus(observed{issue: github.Issue{Number: n, State: "open"}}, merge)
+		s.setStatus(observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n, State: "open"}}}, merge)
 	}
 	s.running[8] = &job{}
 
@@ -249,7 +249,7 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 		t.Errorf("with only blocked issues:\n%s", &out)
 	}
 
-	s.setStatus(observed{issue: openIssue()}, action{kind: actWait, reason: "CI running on abc"})
+	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, action{kind: actWait, reason: "CI running on abc"})
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "nothing to progress until GitHub changes") {
 		t.Errorf("with an unblocked issue waiting:\n%s", &out)
@@ -295,9 +295,9 @@ func TestStatusMarksStartedWork(t *testing.T) {
 	withPR := github.Issue{Number: 8, State: "open"}
 	withAttempt := github.Issue{Number: 9, State: "open"}
 
-	s.setStatus(observed{issue: fresh}, wait)
-	s.setStatus(observed{issue: withPR, pr: &github.PR{Number: 31}}, wait)
-	s.setStatus(observed{issue: withAttempt, ledger: issue.Ledger{Attempts: []issue.Attempt{attemptRow("implementer")}}}, wait)
+	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: fresh}}, wait)
+	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: withPR, PR: &github.PR{Number: 31}}}, wait)
+	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: withAttempt, Ledger: issue.Ledger{Attempts: []issue.Attempt{attemptRow("implementer")}}}}, wait)
 
 	got := map[int]IssueState{}
 	for _, is := range s.snapshot().Issues {
@@ -320,12 +320,12 @@ func TestStatusMarksStartedWork(t *testing.T) {
 func TestStatusReportsCurrentBlockers(t *testing.T) {
 	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}}
 	blocker := github.Issue{Number: 42, Title: "Blocker"}
-	blocked := observed{issue: openIssue(), blockedBy: []int{blocker.Number}}
+	blocked := observed{Snapshot: issue.Snapshot{Issue: openIssue()}, blockedBy: []int{blocker.Number}}
 	s.setStatus(blocked, derive(blocked, config.Limits{}))
 	blocked.blockedBy[0] = 50 // The status owns the numbers from the recorded decision.
 	s.setBlocked(github.Issue{Number: 8}, []github.Issue{blocker}, nil, nil)
 
-	ci := observed{issue: github.Issue{Number: 9, State: "open"}, pr: openPR("abc", false), ci: ciPending, blockedBy: []int{blocker.Number}}
+	ci := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 9, State: "open"}, PR: openPR("abc", false), CI: issue.CIPending}, blockedBy: []int{blocker.Number}}
 	s.setStatus(ci, derive(ci, config.Limits{}))
 
 	st := s.snapshot()
@@ -333,7 +333,7 @@ func TestStatusReportsCurrentBlockers(t *testing.T) {
 		t.Fatalf("status has %d issues, want 3", len(st.Issues))
 	}
 	for _, is := range st.Issues {
-		if is.Number == ci.issue.Number {
+		if is.Number == ci.Issue.Number {
 			if is.Reason != "CI running on abc" || len(is.BlockedBy) != 0 {
 				t.Errorf("CI wait has reason %q and blockers %v", is.Reason, is.BlockedBy)
 			}
@@ -388,14 +388,17 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
 	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}}
 	o := observed{
-		issue: openIssue(), pr: &github.PR{Number: 70, Merged: true},
-		ledger: issue.Ledger{Attempts: []issue.Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *issue.Attempt) { a.Rounds = 1 })}},
+		Snapshot: issue.Snapshot{
+			Issue:  openIssue(),
+			PR:     &github.PR{Number: 70, Merged: true},
+			Ledger: issue.Ledger{Attempts: []issue.Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *issue.Attempt) { a.Rounds = 1 })}},
+		},
 	}
 	for range 2 {
 		s.setStatus(o, action{kind: actNone})
 	}
-	o.ledger.Attempts[0].Cost = 100
-	delete(s.status, o.issue.Number)
+	o.Ledger.Attempts[0].Cost = 100
+	delete(s.status, o.Issue.Number)
 	want := Measures{Merged: 1, Cost: 4, ReachedCheck: 1, PassedFirst: 1, Rounds: 1, FreshStarts: 1}
 	if got := s.snapshot().Measures; got != want {
 		t.Errorf("measures = %+v, want %+v", got, want)

@@ -34,33 +34,33 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const base = 4
 			role := config.RoleImplementer
-			o := observed{blockedBy: tc.openBlockers, plan: inForce}
+			o := observed{Snapshot: issue.Snapshot{Plan: inForce}, blockedBy: tc.openBlockers}
 			failed := endedRow(role, issue.OutcomeChecksFailed)
 			// A model that reports a need spends an attempt. An operator
 			// stop below leaves the allowance intact.
-			o.ledger.Attempts = append(o.ledger.Attempts, stoppedRow(role, issue.Need{Kind: issue.NeedPrerequisite}))
+			o.Ledger.Attempts = append(o.Ledger.Attempts, stoppedRow(role, issue.Need{Kind: issue.NeedPrerequisite}))
 			for range base - 2 {
-				o.ledger.Attempts = append(o.ledger.Attempts, failed)
+				o.Ledger.Attempts = append(o.Ledger.Attempts, failed)
 			}
 			for _, a := range tc.deferrals {
 				a.Role, a.Outcome = issue.RoleKindling, issue.OutcomeDeferred
-				o.ledger.Attempts = append(o.ledger.Attempts, a)
+				o.Ledger.Attempts = append(o.Ledger.Attempts, a)
 			}
 			for spent := base - 1; spent < tc.want-1; spent++ {
-				o.ledger.Attempts = append(o.ledger.Attempts, failed)
+				o.Ledger.Attempts = append(o.Ledger.Attempts, failed)
 			}
-			o.ledger.Attempts = append(o.ledger.Attempts, operatorStoppedRow(role))
+			o.Ledger.Attempts = append(o.Ledger.Attempts, operatorStoppedRow(role))
 			limits := config.Limits{Attempts: base}
 			if act := implement(o, limits, nil, "try again"); act.kind != actImplement {
 				t.Fatalf("after %d author attempts, got %s (%s), want another attempt", tc.want-1, act.kind, act.reason)
 			}
-			o.ledger.Attempts = append(o.ledger.Attempts, failed)
+			o.Ledger.Attempts = append(o.Ledger.Attempts, failed)
 			if act := implement(o, limits, nil, "try again"); act.kind != actEscalate || act.statement.Cause != issue.CauseBudget {
 				t.Errorf("after %d author attempts, got %s (%s), want a budget escalation", tc.want, act.kind, act.reason)
 			}
-			o.ledger.Attempts = append(o.ledger.Attempts, kindlingRow(issue.OutcomeReleased))
-			if got := attemptAllowance(o.ledger, role, base, nil); got != base || o.ledger.SpentAttempts(role) != 0 {
-				t.Errorf("release kept spent attempts or credits: allowance %d, spent %d", got, o.ledger.SpentAttempts(role))
+			o.Ledger.Attempts = append(o.Ledger.Attempts, kindlingRow(issue.OutcomeReleased))
+			if got := attemptAllowance(o.Ledger, role, base, nil); got != base || o.Ledger.SpentAttempts(role) != 0 {
+				t.Errorf("release kept spent attempts or credits: allowance %d, spent %d", got, o.Ledger.SpentAttempts(role))
 			}
 		})
 	}

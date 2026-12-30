@@ -207,23 +207,23 @@ func TestDiagnosable(t *testing.T) {
 		want  bool
 	}{
 		{"a broken harness", issue.CauseHarness, nil, true},
-		{"a broken harness at the ceiling", issue.CauseHarness, func(o *observed) { o.spend.outcome = issues.AtCeiling }, false},
+		{"a broken harness at the ceiling", issue.CauseHarness, func(o *observed) { o.Spend.Outcome = issues.AtCeiling }, false},
 		{"a triager's question", issue.CauseTriage, nil, true},
 		{"an attempt's maintainer need", issue.CauseNeed, nil, false},
 		{"a sub-issue dropped", issue.CauseParent, nil, false},
 		{"drafts without an author", issue.CauseUnassignedDrafts, nil, false},
 		{"a spend cap", issue.CauseSpend, nil, false},
 		{"a ceiling hold", issue.CauseCeiling, nil, false},
-		{"a second stop", issue.CauseBudget, func(o *observed) { o.ledger.Attempts = []issue.Attempt{diagnosis, endedRow("", issue.OutcomeDeferred)} }, false},
-		{"a stop after a release", issue.CauseBudget, func(o *observed) { o.ledger.Attempts = []issue.Attempt{diagnosis, released} }, true},
-		{"a diagnosis the operator stopped", issue.CauseBudget, func(o *observed) { o.ledger.Attempts = []issue.Attempt{stopped} }, true},
-		{"the end of a chain of filings", issue.CauseBudget, func(o *observed) { o.generation = maxTriageGeneration }, false},
-		{"a closed issue", issue.CauseDrafts, func(o *observed) { o.issue.State = "closed" }, false},
+		{"a second stop", issue.CauseBudget, func(o *observed) { o.Ledger.Attempts = []issue.Attempt{diagnosis, endedRow("", issue.OutcomeDeferred)} }, false},
+		{"a stop after a release", issue.CauseBudget, func(o *observed) { o.Ledger.Attempts = []issue.Attempt{diagnosis, released} }, true},
+		{"a diagnosis the operator stopped", issue.CauseBudget, func(o *observed) { o.Ledger.Attempts = []issue.Attempt{stopped} }, true},
+		{"the end of a chain of filings", issue.CauseBudget, func(o *observed) { o.Generation = maxTriageGeneration }, false},
+		{"a closed issue", issue.CauseDrafts, func(o *observed) { o.Issue.State = "closed" }, false},
 		{"a closure under way", issue.CauseTriage, func(o *observed) {
-			o.ledger.Attempts = []issue.Attempt{triageRow(issue.Triage{Action: issue.TriageClose})}
+			o.Ledger.Attempts = []issue.Attempt{triageRow(issue.Triage{Action: issue.TriageClose})}
 		}, false},
 	} {
-		o := observed{issue: openIssue()}
+		o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
 		if tt.edit != nil {
 			tt.edit(&o)
 		}
@@ -233,7 +233,7 @@ func TestDiagnosable(t *testing.T) {
 	}
 
 	delete(f.s.config().Roles, config.RoleDiagnoser)
-	if f.s.diagnosable(observed{issue: openIssue()}, issue.CauseHarness) {
+	if f.s.diagnosable(observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, issue.CauseHarness) {
 		t.Error("diagnosed without a configured role")
 	}
 }
@@ -243,7 +243,7 @@ func TestDiagnosable(t *testing.T) {
 func TestMergedIssueWaitsForTheRebuild(t *testing.T) {
 	merged := openPR("h1", false)
 	merged.State, merged.Merged = "closed", true
-	o := observed{issue: openIssue(), pr: merged, needsBuild: &rebuildNeed{blocker: 41, merged: "new", built: "old"}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: merged}, needsBuild: &rebuildNeed{blocker: 41, merged: "new", built: "old"}}
 	if act := derive(o, testLimits); act.kind != actWait || act.statement != nil {
 		t.Errorf("next = %s (%s), want a wait for the newer build", act.kind, act.reason)
 	}

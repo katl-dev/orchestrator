@@ -16,7 +16,7 @@ const stagePrefix = "kindling/status/"
 func prStage(o observed, act action) string {
 	switch act.kind {
 	case actRecordHold, actNone:
-		if o.pr != nil && o.pr.HasLabel(labelActionNeeded) {
+		if o.PR != nil && o.PR.HasLabel(labelActionNeeded) {
 			return ""
 		}
 		if o.held() {

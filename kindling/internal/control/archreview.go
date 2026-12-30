@@ -30,22 +30,22 @@ type archReviewJob struct {
 		LineChanges(ctx context.Context, from, head string, paths []string) (gitws.LineChanges, error)
 	}
 	text interface {
-		archBrief(ctx context.Context, o observed, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error)
+		archBrief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error)
 	}
 	// spread reads the repeated edits and what the repository's windows recorded.
 	spread interface {
-		spreadBrief(ctx context.Context, o observed) (string, []spread.Evidence, error)
-		unitContext(o observed, rendered int) string
+		spreadBrief(ctx context.Context, o issue.Snapshot) (string, []spread.Evidence, error)
+		unitContext(o issue.Snapshot, rendered int) string
 	}
 }
 
-func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	head := o.pr.Head.SHA
-	profile, err := j.judges.profile(o, config.RoleArchitecture, o.ledger.LastProfile(config.RoleArchitecture))
+func (j *archReviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	head := o.PR.Head.SHA
+	profile, err := j.judges.profile(o, config.RoleArchitecture, o.Ledger.LastProfile(config.RoleArchitecture))
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope(), PR: o.pr.Number}
+	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), PR: o.PR.Number}
 	work, err := c.open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -59,13 +59,13 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (issu
 	if err != nil {
 		return nil, err
 	}
-	moreAllowed := o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 && !o.scoutRan(head, issue.ScoutMore)
-	if o.scoutReport == nil {
-		o.scoutReport = &issue.ScoutReport{}
+	moreAllowed := o.ScoutReport != nil && len(o.ScoutReport.Candidates) > 0 && !o.ScoutRan(head, issue.ScoutMore)
+	if o.ScoutReport == nil {
+		o.ScoutReport = &issue.ScoutReport{}
 	}
-	rec.Candidates = len(o.scoutReport.Candidates)
-	rec.SpreadCandidates = o.spreadHead.Candidates
-	rec.SpreadDiscarded = o.spreadHead.Discarded
+	rec.Candidates = len(o.ScoutReport.Candidates)
+	rec.SpreadCandidates = o.SpreadHead.Candidates
+	rec.SpreadDiscarded = o.SpreadHead.Discarded
 	spreadText, evidence, err := j.spread.spreadBrief(ctx, o)
 	if err != nil {
 		return nil, err
@@ -76,14 +76,14 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (issu
 		return nil, err
 	}
 	check := instanceCheck{added: added, moreAllowed: moreAllowed}
-	for _, c := range o.scoutReport.Candidates {
+	for _, c := range o.ScoutReport.Candidates {
 		for _, site := range c.Sites {
 			check.sites = append(check.sites, site.At)
 		}
 	}
-	if earlier := o.latestJudged; earlier != nil {
-		if o.ledger.KeptChange(head, earlier.Head) {
-			check.judgedOnHead = o.judgedOnHead
+	if earlier := o.LatestJudged; earlier != nil {
+		if o.Ledger.KeptChange(head, earlier.Head) {
+			check.judgedOnHead = o.JudgedOnHead
 		} else {
 			check.earlier = slices.Clone(earlier.Instances)
 			changes, err := j.git.ChangesSince(ctx, work.dir(), earlier.Head)
@@ -145,7 +145,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (issu
 			}
 		} else {
 			problems = append(problems, spread.ValidateAnswers(evidence, result.SpreadAnswers, func(a roles.SpreadAnswer) error {
-				_, err := spreadDraft(a, rec.SpreadCandidates, o.pr.Number)
+				_, err := spreadDraft(a, rec.SpreadCandidates, o.PR.Number)
 				return err
 			})...)
 		}
@@ -173,7 +173,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (issu
 	}
 	if rec.Outcome != "" {
 		// A failed judgment is shown only where it settles repeated edits.
-		return recordedJudgment{pr: o.pr.Number, rec: rec, show: len(rec.SpreadCandidates) > 0}, nil
+		return recordedJudgment{pr: o.PR.Number, rec: rec, show: len(rec.SpreadCandidates) > 0}, nil
 	}
 
 	if result.Status == issue.OutcomeMore {
@@ -183,7 +183,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (issu
 		rec.JudgedLines = judgedLines
 		rec.SpreadAnswers = result.SpreadAnswers
 	}
-	return recordedJudgment{pr: o.pr.Number, rec: rec, show: true}, nil
+	return recordedJudgment{pr: o.PR.Number, rec: rec, show: true}, nil
 }
 
 // recordedJudgment stores a judgment's attempt and, with show, its display on the

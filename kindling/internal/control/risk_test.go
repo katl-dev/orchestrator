@@ -51,7 +51,7 @@ func TestJudgedRisk(t *testing.T) {
 		{"failures on an earlier change", "h2", []issue.Attempt{failedRow(config.RoleRiskJudge, "", withHead("h1")), failedRow(config.RoleRiskJudge, "", withHead("h1")), implemented("h2", 1)}, false, true},
 		{"a verdict under another plan", "h1", []issue.Attempt{otherPlan}, false, true},
 	} {
-		mark, unjudged := issue.Ledger{Attempts: tt.ledger}.JudgedRisk(tt.head, observed{}.planScope())
+		mark, unjudged := issue.Ledger{Attempts: tt.ledger}.JudgedRisk(tt.head, observed{}.PlanScope())
 		if (mark != nil) != tt.marked || unjudged != tt.unjudged {
 			t.Errorf("%s: marked %t, unjudged %t; want %t, %t", tt.name, mark != nil, unjudged, tt.marked, tt.unjudged)
 		}
@@ -67,13 +67,13 @@ func TestJudgeFailuresDoNotStopTheIssue(t *testing.T) {
 		"judge only":              {failed, failed},
 		"judge then one reviewer": {failed, failed, reviewer},
 	} {
-		o := observed{issue: openIssue(), pr: openPR("h1", false), ci: ciSuccess, ledger: issue.Ledger{Attempts: ledger}}
-		o.risk.judged, o.risk.unjudged = o.ledger.JudgedRisk("h1", o.planScope())
-		if got := derive(o, testLimits); got.kind != actReview || o.reviewRole() != config.RoleRiskyReviewer {
-			t.Errorf("%s: %v (%s) by %s, want a risky-change review", name, got.kind, got.reason, o.reviewRole())
+		o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false), CI: issue.CISuccess, Ledger: issue.Ledger{Attempts: ledger}}}
+		o.Risk.Judged, o.riskUnjudged = o.Ledger.JudgedRisk("h1", o.PlanScope())
+		if got := derive(o, testLimits); got.kind != actReview || o.ReviewRole() != config.RoleRiskyReviewer {
+			t.Errorf("%s: %v (%s) by %s, want a risky-change review", name, got.kind, got.reason, o.ReviewRole())
 		}
 	}
-	o := observed{issue: openIssue(), pr: openPR("h1", false), ci: ciSuccess, ledger: issue.Ledger{Attempts: []issue.Attempt{reviewer, failed, reviewer}}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false), CI: issue.CISuccess, Ledger: issue.Ledger{Attempts: []issue.Attempt{reviewer, failed, reviewer}}}}
 	if got := derive(o, testLimits); got.kind != actEscalate {
 		t.Errorf("two reviewer failures around a judge's: %v, want escalate", got.kind)
 	}
@@ -197,8 +197,8 @@ func TestOrdinaryVerdictGetsTheOrdinaryReviewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.reviewRole() != config.RoleReviewer {
-		t.Errorf("role = %s, want the ordinary reviewer", o.reviewRole())
+	if o.ReviewRole() != config.RoleReviewer {
+		t.Errorf("role = %s, want the ordinary reviewer", o.ReviewRole())
 	}
 	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(riskJudgeSchema) {
 		t.Errorf("judge ran %d times, want once with its own schema and no web tools", len(h.specs))
@@ -232,8 +232,8 @@ func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if o.reviewRole() != tt.role || o.returnable() {
-				t.Errorf("role %s, returnable %t; want %s, not returnable", o.reviewRole(), o.returnable(), tt.role)
+			if o.ReviewRole() != tt.role || o.Returnable() {
+				t.Errorf("role %s, returnable %t; want %s, not returnable", o.ReviewRole(), o.Returnable(), tt.role)
 			}
 		})
 	}

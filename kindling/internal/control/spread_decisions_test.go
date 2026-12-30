@@ -100,10 +100,10 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 		}
 	}
 	o = spreadObserve(t, f)
-	if len(o.spreadHead.Candidates) != 1 || o.spreadHead.Candidates[0].Kind != spread.AuthorDecision {
-		t.Fatalf("spread = %+v", o.spreadHead)
+	if len(o.SpreadHead.Candidates) != 1 || o.SpreadHead.Candidates[0].Kind != spread.AuthorDecision {
+		t.Fatalf("spread = %+v", o.SpreadHead)
 	}
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.spreadHead.Candidates[0])})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.SpreadHead.Candidates[0])})
 	if len(h.specs) != 2 || f.next().kind != actReview {
 		t.Fatal("expected one scout and one judgment before correctness")
 	}
@@ -159,12 +159,12 @@ func TestMixedDecisionSpreadSharesCap(t *testing.T) {
 	head := f.repo.Commit(decisionBranch, after, "extend five calls and role lists")
 	recordSpreadHead(f, decisionDelivery(head, after, sites...))
 	o := spreadObserve(t, f)
-	if len(o.spreadHead.Candidates) != 5 || len(o.spreadHead.Identities) != 6 ||
-		o.spreadHead.OmittedCandidates != 1 || o.spreadHead.Candidates[0].Kind != spread.AuthorDecision {
-		t.Fatalf("mixed candidates or order = %+v", o.spreadHead)
+	if len(o.SpreadHead.Candidates) != 5 || len(o.SpreadHead.Identities) != 6 ||
+		o.SpreadHead.OmittedCandidates != 1 || o.SpreadHead.Candidates[0].Kind != spread.AuthorDecision {
+		t.Fatalf("mixed candidates or order = %+v", o.SpreadHead)
 	}
 	var answers []roles.SpreadAnswer
-	for _, c := range o.spreadHead.Candidates {
+	for _, c := range o.SpreadHead.Candidates {
 		answers = append(answers, answerSpread(c, "leave"))
 	}
 	runSpreadJudgment(t, f, h, o, answers)
@@ -178,7 +178,7 @@ func TestMixedDecisionSpreadSharesCap(t *testing.T) {
 func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	f, h, a, files := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
-	c := o.spreadHead.Candidates[0]
+	c := o.SpreadHead.Candidates[0]
 	answer := spreadIssue(c)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
 	f.repo.Commit("main", map[string]string{"unrelated.txt": "advance base\n"}, "new base")
@@ -186,7 +186,7 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	f.repo.Run(f.repo.Origin, "rebase", "main")
 	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	recordSpreadHead(f, rebasedRow(a, rebased))
-	if got := spreadObserve(t, f).spreadHead; len(got.Candidates) != 0 {
+	if got := spreadObserve(t, f).SpreadHead; len(got.Candidates) != 0 {
 		t.Fatalf("unchanged rebase demanded another judgment: %+v", got)
 	}
 	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")
@@ -194,7 +194,7 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	b := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(rebased, b))
-	if got := spreadObserve(t, f).spreadHead; len(got.Candidates) != 0 || len(got.Discarded) != 0 {
+	if got := spreadObserve(t, f).SpreadHead; len(got.Candidates) != 0 || len(got.Discarded) != 0 {
 		t.Fatalf("rename lost the decision or its judgment: %+v", got)
 	}
 	files["renamed.go"] = strings.Replace(files["a.go"], "package fixture\n\nvar a = resolveOld()", "package moved\n\nvar other = fixtureResolver()", 1)
@@ -202,13 +202,13 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	sites := threeDecisionFiles()
 	sites[0].Path = "renamed.go"
 	recordSpreadHead(f, decisionDelivery(head, files, sites...))
-	got := spreadObserve(t, f).spreadHead
+	got := spreadObserve(t, f).SpreadHead
 	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID == c.ID {
 		t.Fatalf("delivery after rename did not carry judgment: %+v", got)
 	}
 	git := f.s.ws.LiteralMirrorGit(t.Context())
 	translation, err := spread.ReadTreeTranslation(git, a, head, f.s.config().Architecture.Classify)
-	if err != nil || len(spread.MatchHead(o.spreadHead, got, translation)) != 0 {
+	if err != nil || len(spread.MatchHead(o.SpreadHead, got, translation)) != 0 {
 		t.Fatalf("fixture must defeat endpoint matching: %v", err)
 	}
 	squashSpreadHead(t, f)
@@ -237,7 +237,7 @@ func TestDecisionSpreadRechecksSquash(t *testing.T) {
 				recordSpreadHead(f, decisionDelivery(head, files, sites...))
 			}
 			o := spreadObserve(t, f)
-			c := o.spreadHead.Candidates[0]
+			c := o.SpreadHead.Candidates[0]
 			answer := spreadIssue(c)
 			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
 			merge := squashSpreadTree(t, f, func() {
@@ -307,7 +307,7 @@ func TestDecisionSpreadWaitsForSquashSHA(t *testing.T) {
 		t.Run(fmt.Sprintf("detail available %t", available), func(t *testing.T) {
 			f, h, _, _ := authorSpreadFixture(t, 100)
 			o := spreadObserve(t, f)
-			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.spreadHead.Candidates[0])})
+			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.SpreadHead.Candidates[0])})
 			merge := squashSpreadTree(t, f, func() {})
 			f.edit(func(st *ghState) {
 				st.OmitListMergeSHA = true
@@ -350,8 +350,8 @@ func TestFollowUpFilesWithoutSquashSHA(t *testing.T) {
 func TestDecisionSpreadOversizedSquashEvidence(t *testing.T) {
 	f, h, _, _ := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
-	answer := spreadIssue(o.spreadHead.Candidates[0])
-	d, err := spreadDraft(answer, o.spreadHead.Candidates, 70)
+	answer := spreadIssue(o.SpreadHead.Candidates[0])
+	d, err := spreadDraft(answer, o.SpreadHead.Candidates, 70)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,10 +379,10 @@ func TestDecisionSpreadKeepsUnfiledSitesAndBindsCoverage(t *testing.T) {
 				f.add(github.Issue{Number: 91, Title: "Extend role registration and dispatch", Body: "a.go b.go c.go\n\n**Done when:** Roles share one registry."})
 			}
 			o := spreadObserve(t, f)
-			c := o.spreadHead.Candidates[0]
+			c := o.SpreadHead.Candidates[0]
 			answer := answerSpread(c, decision)
 			if decision == "issue" {
-				_, matches, err := f.s.spreadBrief(t.Context(), o)
+				_, matches, err := f.s.spreadBrief(t.Context(), o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered coverage: %v, %v", matches, err)
 				}
@@ -415,7 +415,7 @@ func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, _, _ := spreadFixture(t, h, false, 100)
 	o := spreadObserve(t, f)
-	c := o.spreadHead.Candidates[0]
+	c := o.SpreadHead.Candidates[0]
 	a := spreadIssue(c)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{a})
 
@@ -426,7 +426,7 @@ func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(pushed, rebased))
-	got := spreadObserve(t, f).spreadHead
+	got := spreadObserve(t, f).SpreadHead
 	if len(got.Identities) != 1 || got.Identities[0].ID != c.ID {
 		t.Fatalf("the repeated edit must still be measured: %+v", got)
 	}
@@ -453,7 +453,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, judged, _ := spreadFixture(t, h, false, 100)
 	o := spreadObserve(t, f)
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(o.spreadHead.Candidates[0], "leave")})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(o.SpreadHead.Candidates[0], "leave")})
 
 	f.repo.Commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
 	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
@@ -486,14 +486,14 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	}
 
 	st := f.state()
-	o = observed{issue: st.Issue, pr: st.PR, ledger: f.document().Ledger}
+	o = observed{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR, Ledger: f.document().Ledger}}
 	if err := f.s.observeArchitecture(ctx, &o, issue.PullRequestRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	if tokenCalls != 0 {
 		t.Errorf("token calls = %d, want none", tokenCalls)
 	}
-	if got := o.spreadHead; len(got.Identities) != 1 || len(got.Candidates) != 0 {
+	if got := o.SpreadHead; len(got.Identities) != 1 || len(got.Candidates) != 0 {
 		t.Errorf("spread = %+v, want one identity and no pending candidates", got)
 	}
 }
@@ -506,7 +506,7 @@ func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, issue.Attem
 	sites := append(threeDecisionFiles(), roles.DecisionSite{Path: "d.go", Line: 4})
 	recordSpreadHead(f, decisionDelivery(a, files, sites...))
 	o := spreadObserve(t, f)
-	c := o.spreadHead.Candidates[0]
+	c := o.SpreadHead.Candidates[0]
 	if c.Kind != spread.AuthorDecision || c.FileCount != 4 {
 		t.Fatalf("expected a four-file decision before the nit: %+v", c)
 	}
@@ -516,7 +516,7 @@ func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, issue.Attem
 	nit := implemented(f.repo.Commit(decisionBranch, map[string]string{"d.go": fixed}, "make the role name explicit"), 0)
 	nit.From, nit.Nit = a, true
 	recordSpreadHead(f, nit)
-	got := spreadObserve(t, f).spreadHead
+	got := spreadObserve(t, f).SpreadHead
 	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID == c.ID || len(got.Discarded) != 1 {
 		t.Fatalf("expected a qualifying but excluded decision after the nit: %+v", got)
 	}
@@ -533,7 +533,7 @@ func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
 	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(nit.Head, rebased))
-	got := spreadObserve(t, f).spreadHead
+	got := spreadObserve(t, f).SpreadHead
 	if len(got.Candidates) != 0 || len(got.Identities) != 1 || got.Identities[0].ID != nitID {
 		t.Fatalf("rebasing the nit reopened the author decision: %+v", got)
 	}
@@ -556,7 +556,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	o := spreadObserve(t, f)
 	var repeatID, decisionID string
 	var answers []roles.SpreadAnswer
-	for _, c := range o.spreadHead.Candidates {
+	for _, c := range o.SpreadHead.Candidates {
 		switch c.Kind {
 		case spread.RepeatedEdit:
 			repeatID = c.ID
@@ -566,7 +566,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 		answers = append(answers, answerSpread(c, "leave"))
 	}
 	if repeatID == "" || decisionID == "" || len(answers) != 2 {
-		t.Fatalf("expected one repeated edit and one author decision: %+v", o.spreadHead)
+		t.Fatalf("expected one repeated edit and one author decision: %+v", o.SpreadHead)
 	}
 	runSpreadJudgment(t, f, h, o, answers)
 
@@ -575,14 +575,14 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	nit := implemented(f.repo.Commit(decisionBranch, map[string]string{"a.go": fixed}, "make the resolver and role names explicit"), 0)
 	nit.From, nit.Nit = a, true
 	recordSpreadHead(f, nit)
-	if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
+	if got := spreadObserve(t, f).SpreadHead; len(got.Identities) != 0 {
 		t.Fatalf("nit still has a qualifying identity: %+v", got)
 	}
 	recordNitRestore(f, nit)
 
 	pushed := f.repo.Commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = pushed })
-	got := spreadObserve(t, f).spreadHead
+	got := spreadObserve(t, f).SpreadHead
 	if len(got.Identities) != 1 || got.Identities[0].ID != repeatID || len(got.Candidates) != 0 {
 		t.Errorf("maintainer push reopened the repeated edit: %+v", got)
 	}
@@ -591,7 +591,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, a)
 	c := f.repo.Commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
 	recordSpreadHead(f, decisionDelivery(c, files, threeDecisionFiles()...))
-	got = spreadObserve(t, f).spreadHead
+	got = spreadObserve(t, f).SpreadHead
 	if !spreadIDs(got)[decisionID] || len(got.Candidates) != 0 {
 		t.Errorf("delivery reopened the approved decision: %+v", got)
 	}
@@ -603,7 +603,7 @@ func TestDecisionSpreadDiscardsExclusionAfterNitRestore(t *testing.T) {
 	recordNitRestore(f, nit)
 	c := f.repo.Commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
 	recordSpreadHead(f, decisionDelivery(c, files, threeDecisionFiles()...))
-	got := spreadObserve(t, f).spreadHead
+	got := spreadObserve(t, f).SpreadHead
 	if len(got.Candidates) != 1 || got.Candidates[0].ID != nitID {
 		t.Fatalf("expected a fresh judgment on the three-site decision: %+v", got)
 	}
@@ -626,23 +626,23 @@ func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
 				f.edit(func(st *ghState) { st.PR.Head.SHA = a })
 				o = spreadObserve(t, f)
 			}
-			if len(o.spreadHead.Candidates) != 1 || o.spreadHead.Candidates[0].Kind != spread.RepeatedEdit {
-				t.Fatalf("expected one repeated edit before the nit: %+v", o.spreadHead)
+			if len(o.SpreadHead.Candidates) != 1 || o.SpreadHead.Candidates[0].Kind != spread.RepeatedEdit {
+				t.Fatalf("expected one repeated edit before the nit: %+v", o.SpreadHead)
 			}
-			candidate := o.spreadHead.Candidates[0]
+			candidate := o.SpreadHead.Candidates[0]
 			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(candidate, "leave")})
 
 			nit := implemented(f.repo.Commit(decisionBranch, map[string]string{"a.go": old["a.go"]}, "keep the original caller"), 0)
 			nit.From, nit.Nit = a, true
 			recordSpreadHead(f, nit)
-			if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
+			if got := spreadObserve(t, f).SpreadHead; len(got.Identities) != 0 {
 				t.Fatalf("nit still has a repeated edit: %+v", got)
 			}
 			recordNitRestore(f, nit)
 
 			c := f.repo.Commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
 			recordSpreadHead(f, implemented(c, 0))
-			got := spreadObserve(t, f).spreadHead
+			got := spreadObserve(t, f).SpreadHead
 			if len(got.Identities) != 1 || got.Identities[0].ID != candidate.ID || len(got.Candidates) != 0 {
 				t.Fatalf("delivery reopened the repeated edit: %+v", got)
 			}
@@ -655,7 +655,7 @@ func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
 func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
 	f, h, _, files := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
-	c := o.spreadHead.Candidates[0]
+	c := o.SpreadHead.Candidates[0]
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
 	old := map[string]string{"unrelated.txt": "intermediate change\n"}
 	for _, site := range threeDecisionFiles() {
@@ -663,14 +663,14 @@ func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
 	}
 	b := f.repo.Commit(decisionBranch, old, "retire role additions")
 	recordSpreadHead(f, implemented(b, 0))
-	if got := spreadObserve(t, f).spreadHead; len(got.Identities) != 0 {
+	if got := spreadObserve(t, f).SpreadHead; len(got.Identities) != 0 {
 		t.Fatalf("intermediate head still has the role decision: %+v", got)
 	}
 	head := f.repo.Commit(decisionBranch, files, "restore role additions")
 	recordSpreadHead(f, decisionDelivery(head, files, threeDecisionFiles()...))
 	o = spreadObserve(t, f)
-	if len(o.spreadHead.Candidates) != 1 || o.spreadHead.Candidates[0].ID != c.ID {
-		t.Fatalf("restored identity did not demand fresh judgment: %+v", o.spreadHead)
+	if len(o.SpreadHead.Candidates) != 1 || o.SpreadHead.Candidates[0].ID != c.ID {
+		t.Fatalf("restored identity did not demand fresh judgment: %+v", o.SpreadHead)
 	}
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
 }
@@ -718,11 +718,11 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 				}
 			}
 			o := spreadObserve(t, f)
-			candidates := o.spreadHead.Candidates
+			candidates := o.SpreadHead.Candidates
 			if len(candidates) != 2 || candidates[0].Kind != spread.RepeatedEdit || candidates[1].Kind != spread.AuthorDecision {
 				t.Fatalf("expected a wide repeated edit followed by an author decision, got %d candidates", len(candidates))
 			}
-			brief, evidence, err := f.s.spreadBrief(t.Context(), o)
+			brief, evidence, err := f.s.spreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -794,13 +794,13 @@ func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
 	head := f.repo.Commit(decisionBranch, after, "switch role registrations and resolvers")
 	recordSpreadHead(f, implemented(head, 0))
 	o := spreadObserve(t, f)
-	candidates := o.spreadHead.Candidates
+	candidates := o.SpreadHead.Candidates
 	if len(candidates) != 2 || len(candidates[0].Paths) != wideFiles || len(strings.Join(candidates[0].Paths, ", ")) <= field.ProseCap {
 		t.Fatal("expected two candidates and a measured path list larger than the draft body cap")
 	}
 	wide := candidates[0]
 	answer := spreadIssue(wide)
-	d, err := spreadDraft(answer, candidates, o.pr.Number)
+	d, err := spreadDraft(answer, candidates, o.PR.Number)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -846,10 +846,10 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 			head := f.repo.Commit(decisionBranch, files, "cite long role evidence")
 			recordSpreadHead(f, decisionDelivery(head, files, threeDecisionFiles()...))
 			o := spreadObserve(t, f)
-			if len(o.spreadHead.Candidates) != 2 {
-				t.Fatalf("long evidence dropped a candidate: %d candidates", len(o.spreadHead.Candidates))
+			if len(o.SpreadHead.Candidates) != 2 {
+				t.Fatalf("long evidence dropped a candidate: %d candidates", len(o.SpreadHead.Candidates))
 			}
-			brief, evidence, err := f.s.spreadBrief(t.Context(), o)
+			brief, evidence, err := f.s.spreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -860,14 +860,14 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 			if name == "JSON quoting" {
 				return
 			}
-			author := o.spreadHead.Candidates[1]
+			author := o.SpreadHead.Candidates[1]
 			if author.Kind != spread.AuthorDecision || len(author.Sites) != 3 || author.Sites[0].OmittedAfterBytes == 0 {
 				t.Fatal("missing clipped first site or its two short successors")
 			}
-			other := answerSpread(o.spreadHead.Candidates[0], "leave")
+			other := answerSpread(o.SpreadHead.Candidates[0], "leave")
 			for _, a := range []roles.SpreadAnswer{answerSpread(author, "leave"), spreadIssue(author)} {
 				problems := spread.ValidateAnswers(evidence, []roles.SpreadAnswer{other, a}, func(answer roles.SpreadAnswer) error {
-					_, err := spreadDraft(answer, o.spreadHead.Candidates, o.pr.Number)
+					_, err := spreadDraft(answer, o.SpreadHead.Candidates, o.PR.Number)
 					return err
 				})
 				if len(problems) > 0 {
@@ -897,7 +897,7 @@ func TestRepeatedSpreadFilesAfterRename(t *testing.T) {
 	oldHead := f.repo.Commit(decisionBranch, callers, "change all resolvers")
 	recordSpreadHead(f, implemented(oldHead, 0))
 	o := spreadObserve(t, f)
-	a := spreadIssue(o.spreadHead.Candidates[0])
+	a := spreadIssue(o.SpreadHead.Candidates[0])
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{a})
 	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
 	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")
@@ -905,7 +905,7 @@ func TestRepeatedSpreadFilesAfterRename(t *testing.T) {
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 	recordSpreadHead(f, rebasedRow(oldHead, head))
-	if got := spreadObserve(t, f).spreadHead; len(got.Candidates) != 0 {
+	if got := spreadObserve(t, f).SpreadHead; len(got.Candidates) != 0 {
 		t.Fatalf("rename demanded another judgment: %+v", got)
 	}
 	squashSpreadHead(t, f)

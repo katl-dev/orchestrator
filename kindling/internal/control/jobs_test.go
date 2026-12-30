@@ -22,7 +22,7 @@ func runRebase(s *Kindling, ctx context.Context, j *job, o observed, _ action) e
 func runDelivery(s *Kindling, ctx context.Context, j *job, o observed, dir string, d delivery) error {
 	d.work = &issueTree{s: s, j: j, path: dir}
 	j.slotted = true // deliver runs inside the slot its caller took
-	m := jobFunc(func(ctx context.Context, c jobContext, o observed) (update issue.Update, err error) {
+	m := jobFunc(func(ctx context.Context, c jobContext, o issue.Snapshot) (update issue.Update, err error) {
 		slotErr := c.withSlot(ctx, func(slot jobSlot) error {
 			update, err = s.author.deliver(ctx, c, slot, o, d)
 			return err
@@ -45,7 +45,7 @@ func onlyProfile(s *Kindling, role, profile string) {
 // runReviewJob runs the review as the loop would, without admission, with the
 // named finder and checker.
 func runReviewJob(s *Kindling, ctx context.Context, j *job, o observed, profile, checker string) error {
-	onlyProfile(s, o.reviewRole(), profile)
+	onlyProfile(s, o.ReviewRole(), profile)
 	onlyProfile(s, config.RoleChecker, checker)
 	return s.perform(s.review, o)(ctx, j)
 }

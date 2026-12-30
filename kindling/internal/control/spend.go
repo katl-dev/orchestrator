@@ -18,9 +18,8 @@ var (
 )
 
 type issueSpend struct {
-	total, ceiling, cap float64
-	risky               bool
-	outcome             issues.SpendOutcome
+	issue.Spend
+	risky bool
 }
 
 func dollarsForRisk(d issues.DollarsByRisk, risky bool) float64 {
@@ -36,11 +35,11 @@ func documentSpend(d issue.Document, limits config.Limits, risky bool) issueSpen
 		ceiling = d.Ledger.Ceiling.Dollars
 	}
 	total, cap := d.RecordedSpend(), dollarsForRisk(limits.SpendCap, risky)
-	return issueSpend{total: total, ceiling: ceiling, cap: cap, risky: risky, outcome: issues.AssessSpend(total, ceiling, cap)}
+	return issueSpend{Spend: issue.Spend{Total: total, Ceiling: ceiling, Cap: cap, Outcome: issues.AssessSpend(total, ceiling, cap)}, risky: risky}
 }
 
 func admitsAttempt(d issue.Document, started time.Time, limits config.Limits, risky bool) bool {
-	return d.HasRunning(started) || documentSpend(d, limits, risky).outcome != issues.AtCap
+	return d.HasRunning(started) || documentSpend(d, limits, risky).Outcome != issues.AtCap
 }
 
 // bindCeiling records the initial allowance or its one transition to risky.
@@ -81,8 +80,8 @@ func (s *Kindling) observeSpend(n int, doc issue.Document, limits config.Limits,
 	return documentSpend(doc, limits, risky), nil
 }
 
-func (sp issueSpend) hold() action {
-	reason := fmt.Sprintf("recorded issue spend $%.2f has reached the $%.2f cap (fixed ceiling $%.2f)", sp.total, sp.cap, sp.ceiling)
+func spendHold(sp issue.Spend) action {
+	reason := fmt.Sprintf("recorded issue spend $%.2f has reached the $%.2f cap (fixed ceiling $%.2f)", sp.Total, sp.Cap, sp.Ceiling)
 	return escalation(issue.CauseSpend, reason, reason)
 }
 

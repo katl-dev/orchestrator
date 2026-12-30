@@ -94,9 +94,9 @@ func (r refusal) Error() string { return string(r) }
 // second refusal records the terminal outcome for this merged head, leaving
 // the source open for manual resolution.
 func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r refusal, hold func(issue.Statement) error) error {
-	if o.ledger.ReleasedFilingHold(o.pr.Head.SHA) {
-		return s.appendAttempt(ctx, nil, o.issue.Number, issue.Attempt{
-			Role: issue.RoleKindling, Outcome: issue.OutcomeFilingRefused, Head: o.pr.Head.SHA,
+	if o.Ledger.ReleasedFilingHold(o.PR.Head.SHA) {
+		return s.appendAttempt(ctx, nil, o.Issue.Number, issue.Attempt{
+			Role: issue.RoleKindling, Outcome: issue.OutcomeFilingRefused, Head: o.PR.Head.SHA,
 			Started: time.Now(), Detail: r.Error(),
 		})
 	}

@@ -188,7 +188,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			heldHomes[n] = true
 		// The graph may predate this observation. A home that reopened
 		// in between is live and keeps its filing state.
-		case o.issue.State == "open" || o.unfinishedFiling():
+		case o.Issue.State == "open" || o.unfinishedFiling():
 			protected[n] = true
 			pendingHomes[n] = true
 		}
@@ -323,7 +323,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		// The graph may predate this observation if the home reopened
 		// after the listing.
-		if o.issue.State == "open" || o.unfinishedFiling() {
+		if o.Issue.State == "open" || o.unfinishedFiling() {
 			pendingHomes[n] = true
 		}
 	}
@@ -379,11 +379,11 @@ func (s *Kindling) resync(ctx context.Context) {
 			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
-			o := observed{issue: i, ledger: doc.Ledger.WithoutSpentDiagnosis(), blockedBy: blockedBy[n]}
-			if stop := o.releasedPrerequisite(); stop != nil {
+			o := observed{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, blockedBy: blockedBy[n]}
+			if stop := o.ReleasedPrerequisite(); stop != nil {
 				for _, b := range stop.Need.NamedIssues(n) {
 					if _, open := localByNumber[b]; open {
-						o.namedOpen = append(o.namedOpen, b)
+						o.NamedOpen = append(o.NamedOpen, b)
 					}
 				}
 			}

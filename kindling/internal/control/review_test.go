@@ -327,7 +327,7 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 			t.Fatalf("reviewer ledger entries %+v, want one failed naming the problem", attempts)
 		}
 
-		again := observed{issue: openIssue(), ledger: issue.Ledger{Attempts: append(attempts, attempts[0])}}
+		again := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: issue.Ledger{Attempts: append(attempts, attempts[0])}}}
 		if act := derive(again, testLimits); act.kind != actEscalate || act.statement.Cause != issue.CauseRefused {
 			t.Errorf("a second refusal gave %+v, want a hold for the refused result", act)
 		}
@@ -364,7 +364,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 		_, err := os.Stat(repairStarted)
 		return err == nil
 	})
-	urgent := observed{issue: github.Issue{Number: 8}}
+	urgent := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}
 	releaseP0 := make(chan struct{})
 	runP0 := func(ctx context.Context, _ *job) error {
 		select {

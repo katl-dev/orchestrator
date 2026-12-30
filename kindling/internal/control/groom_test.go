@@ -137,7 +137,11 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 			pr := openPR("report-head", true)
 			pr.Merged, pr.State = true, "closed"
 			o := observed{
-				issue: f.state().Issue, author: config.RoleInvestigator, pr: pr,
+				Snapshot: issue.Snapshot{
+					Issue:  f.state().Issue,
+					Author: config.RoleInvestigator,
+					PR:     pr,
+				},
 				investigation: &issue.Attempt{Answer: "answered", Followups: []issue.Followup{followup}, Dependants: tc.dependants},
 			}
 

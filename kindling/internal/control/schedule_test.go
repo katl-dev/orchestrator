@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -43,7 +44,7 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 		}
 	}
 	ask := func(n int, run func(context.Context, *job) error) {
-		o := observed{issue: github.Issue{Number: n}}
+		o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
 		if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", run); err != nil {
 			t.Fatal(err)
 		}

@@ -30,16 +30,16 @@ type nitsJob struct {
 
 // drop gives up the nits, recording the attempts made at them. A stopped
 // kindling writes nothing, so that the loop settles the launches.
-func (j *nitsJob) drop(ctx context.Context, o observed, reason string, attempts ...issue.Attempt) (issue.Update, error) {
+func (j *nitsJob) drop(ctx context.Context, o issue.Snapshot, reason string, attempts ...issue.Attempt) (issue.Update, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return droppedNits{pr: o.pr.Number, source: *o.review, reason: reason, attempts: attempts}, nil
+	return droppedNits{pr: o.PR.Number, source: *o.Review, reason: reason, attempts: attempts}, nil
 }
 
-func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	from := o.pr.Head.SHA
-	if slices.ContainsFunc(o.ledger.Attempts, func(a issue.Attempt) bool {
+func (j *nitsJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	from := o.PR.Head.SHA
+	if slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
 		return a.Nit && a.From == from && a.Outcome == issue.OutcomeAbandoned
 	}) {
 		return j.drop(ctx, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
@@ -57,7 +57,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (issue.Upda
 	}
 	var editable []issue.Finding
 	var uneditable []string
-	for _, f := range o.review.Findings {
+	for _, f := range o.Review.Findings {
 		if f.Disposition != reviewpolicy.Nit {
 			continue
 		}
@@ -128,7 +128,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (issue.Upda
 	if len(stray) != 0 {
 		return j.drop(ctx, o, "The nit edit touched files outside "+bound+": "+strings.Join(stray, ", ")+".", edit)
 	}
-	source := *o.review
+	source := *o.Review
 	source.Nits = issue.ReviewNits{Status: issue.NitMade}
 	note := "The implementer made the nits, the checks passed, and no further review ran."
 	if len(uneditable) > 0 {
@@ -136,7 +136,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (issue.Upda
 		source.Nits.Reason = "These nits are in files outside " + bound + ", so the implementer could not make them."
 		note = "The implementer made the nits in the files it may change, the checks passed, and no further review ran."
 	}
-	carry := &issue.PushReview{PR: o.pr.Number, Source: source, Note: note}
+	carry := &issue.PushReview{PR: o.PR.Number, Source: source, Note: note}
 	return issue.Delivery{Batch: []issue.Attempt{edit}, Expected: from, Carry: carry}, nil
 }
 
@@ -193,15 +193,15 @@ type restoreNitsJob struct {
 	}
 }
 
-func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o observed) (issue.Update, error) {
-	head := o.pr.Head.SHA
-	nit := o.ledger.NitDelivery(head)
+func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o issue.Snapshot) (issue.Update, error) {
+	head := o.PR.Head.SHA
+	nit := o.Ledger.NitDelivery(head)
 	// The push is made from the mirror, which must hold the approved head.
 	if err := j.git.Sync(ctx); err != nil {
 		return nil, err
 	}
 	var jobs []string
-	for _, job := range o.ciFailed {
+	for _, job := range o.CIFailed {
 		jobs = append(jobs, job.Name)
 	}
 	reason := "Required CI failed on the nit edit."
@@ -209,7 +209,7 @@ func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o observed) (iss
 		reason = "Required CI failed on the nit edit in " + strings.Join(jobs, ", ") + "."
 	}
 	return restoredNits{
-		pr: o.pr.Number, planStarted: nit.PlanStarted, reason: reason,
+		pr: o.PR.Number, planStarted: nit.PlanStarted, reason: reason,
 		rec: issue.Attempt{Role: issue.RoleKindling, From: head, Head: nit.From, Outcome: issue.OutcomeRestored, Started: time.Now()},
 	}, nil
 }

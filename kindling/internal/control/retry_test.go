@@ -234,7 +234,7 @@ func TestPendingClosureAmongAssessmentRows(t *testing.T) {
 	run := func(outcome string) issue.Attempt {
 		return endedRow(config.RoleDesigner, outcome, func(a *issue.Attempt) { a.ClosureFor = at })
 	}
-	failed, stopped, unsure, closed := run(issue.OutcomeFailed), run(issue.OutcomeStopped), run(closureUnsure), run(closureClose)
+	failed, stopped, unsure, closed := run(issue.OutcomeFailed), run(issue.OutcomeStopped), run(issue.ClosureUnsure), run(issue.ClosureClose)
 	ceiling := failed
 	ceiling.Purpose = issue.PurposeCeilingClosure
 	held, released := kindlingRow(issue.OutcomeEscalated), kindlingRow(issue.OutcomeReleased)
@@ -253,14 +253,14 @@ func TestPendingClosureAmongAssessmentRows(t *testing.T) {
 		{"an unsure answer is carried to the maintainer", []issue.Attempt{unsure}, actApplyClosure},
 		{"the one assessment at the ceiling stands", []issue.Attempt{ceiling}, actApplyClosure},
 	} {
-		got := derive(observed{issue: openIssue(), ledger: issue.Ledger{Attempts: append([]issue.Attempt{decision}, tc.rows...)}}, config.Limits{Triages: 2})
+		got := derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: issue.Ledger{Attempts: append([]issue.Attempt{decision}, tc.rows...)}}}, config.Limits{Triages: 2})
 		if got.kind != tc.want {
 			t.Errorf("%s: next = %s (%s), want %s", tc.name, got.kind, got.reason, tc.want)
 		}
 	}
 	for _, rows := range [][]issue.Attempt{{unsure, held, released}, {closed, kindlingRow(issue.OutcomeRefused)}} {
-		o := observed{ledger: issue.Ledger{Attempts: append([]issue.Attempt{decision}, slices.Clone(rows)...)}}
-		if d, _ := o.pendingClosure(); d != nil {
+		o := observed{Snapshot: issue.Snapshot{Ledger: issue.Ledger{Attempts: append([]issue.Attempt{decision}, slices.Clone(rows)...)}}}
+		if d, _ := o.PendingClosure(); d != nil {
 			t.Errorf("rows %v still carry a closure", rows)
 		}
 	}
@@ -274,7 +274,7 @@ func TestGrantedTriageIsNotAskedAgain(t *testing.T) {
 		"ceiling": func(a *issue.Attempt) { a.Purpose = issue.PurposeCeilingTriage },
 	} {
 		row := failedRow(config.RoleTriager, "signed out", grant)
-		got := triaged(observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{row}}}, config.Limits{Triages: 2})
+		got := triaged(observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: issue.Ledger{Attempts: []issue.Attempt{row}}}}, config.Limits{Triages: 2})
 		if got.kind != actEscalate {
 			t.Errorf("%s: next = %s (%s), want a hold", name, got.kind, got.reason)
 		}

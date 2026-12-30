@@ -25,7 +25,7 @@ func slotFixture(slots int) *Kindling {
 func holdSlot(t *testing.T, s *Kindling, n int) (finish func()) {
 	t.Helper()
 	gate, started := make(chan struct{}), make(chan struct{})
-	o := observed{issue: github.Issue{Number: n}}
+	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
 	err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context, *job) error {
 		close(started)
 		<-gate
@@ -40,7 +40,7 @@ func holdSlot(t *testing.T, s *Kindling, n int) (finish func()) {
 
 func startSlotless(t *testing.T, ctx context.Context, s *Kindling, n int, run func(context.Context, *job) error) {
 	t.Helper()
-	o := observed{issue: github.Issue{Number: n}}
+	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
 	if err := s.startFree(ctx, o, action{kind: actRebase}, "rebase", run); err != nil {
 		t.Fatal(err)
 	}
@@ -204,9 +204,14 @@ func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
 	s.running[7].noteAttempt(&issue.Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
 	s.window.noteAttempt(&issue.Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
 	defer s.running[9].showStep("running checks")()
-	s.setStatus(observed{issue: github.Issue{Number: 7}, ledger: issue.Ledger{Attempts: []issue.Attempt{
-		{Role: config.RolePlanner, Outcome: "done", Started: last, Cost: 1.5},
-	}}}, action{kind: actImplement})
+	s.setStatus(observed{
+		Snapshot: issue.Snapshot{
+			Issue: github.Issue{Number: 7},
+			Ledger: issue.Ledger{Attempts: []issue.Attempt{
+				{Role: config.RolePlanner, Outcome: "done", Started: last, Cost: 1.5},
+			}},
+		},
+	}, action{kind: actImplement})
 
 	st := s.snapshot()
 	wantSlots := []SlotState{
@@ -292,7 +297,7 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 // its slot until finish is closed.
 func ask(t *testing.T, s *Kindling, n int, finish <-chan struct{}) bool {
 	t.Helper()
-	o := observed{issue: github.Issue{Number: n}}
+	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
 	err := s.start(context.Background(), o, action{kind: actPlan}, "plan", func(context.Context, *job) error {
 		<-finish
 		return nil
@@ -346,7 +351,7 @@ func TestQueuedIssueThatHasNotAskedHoldsNoSlotBack(t *testing.T) {
 			case tc.running:
 				defer holdSlot(t, s, 1)()
 			case tc.last >= 0:
-				s.setStatus(observed{issue: github.Issue{Number: 1}}, action{kind: tc.last})
+				s.setStatus(observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 1}}}, action{kind: tc.last})
 			}
 			s.sched.Add(1)
 

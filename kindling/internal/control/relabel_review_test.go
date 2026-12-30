@@ -59,8 +59,8 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if o.authorRole() != config.RoleDesigner || o.reviewRole() != tt.reviewer {
-				t.Errorf("author = %s, reviewer = %s, want designer and %s", o.authorRole(), o.reviewRole(), tt.reviewer)
+			if o.AuthorRole() != config.RoleDesigner || o.ReviewRole() != tt.reviewer {
+				t.Errorf("author = %s, reviewer = %s, want designer and %s", o.AuthorRole(), o.ReviewRole(), tt.reviewer)
 			}
 			if lane, ok := o.laneEntry(); !ok || lane.inLane {
 				t.Errorf("lane = %+v, want open PR outside the lane", lane)
@@ -112,8 +112,8 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.pr.Head.SHA != rec.Head || o.reviewRole() != config.RoleRiskyReviewer {
-		t.Errorf("PR head = %s, reviewer = %s, want new head %s and risky-change review", o.pr.Head.SHA, o.reviewRole(), rec.Head)
+	if o.PR.Head.SHA != rec.Head || o.ReviewRole() != config.RoleRiskyReviewer {
+		t.Errorf("PR head = %s, reviewer = %s, want new head %s and risky-change review", o.PR.Head.SHA, o.ReviewRole(), rec.Head)
 	}
 	if act := derive(o, f.s.config().Limits); act.kind != actReview {
 		t.Errorf("derive = %s (%s), want review of the designer's new head", act.kind, act.reason)

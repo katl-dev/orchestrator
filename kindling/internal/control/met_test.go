@@ -221,7 +221,7 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 			if rec.Outcome != issue.OutcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {
 				t.Fatalf("attempt = %+v, evidence = %+v, want unchecked for %q", rec, rec.Met, tc.reason)
 			}
-			o := observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{rec}}}
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: issue.Ledger{Attempts: []issue.Attempt{rec}}}}
 			act := derive(o, withTriage)
 			if act.kind != actTriage || !strings.Contains(act.reason, tc.reason) || !strings.Contains(act.reason, claim.Account) {
 				t.Errorf("next = %s (%s), want triage with evidence", act.kind, act.reason)
@@ -248,7 +248,7 @@ func TestDeriveMet(t *testing.T) {
 				Role: config.RoleImplementer, Outcome: issue.OutcomeMet, Started: planStarted.Add(time.Minute),
 				Met: &issue.MetEvidence{Account: "Evidence for the criterion.", Refs: []string{"a.txt"}, Closed: tc.closed},
 			}
-			o := observed{issue: openIssue(), pr: tc.pr, plan: inForce, ledger: issue.Ledger{Attempts: []issue.Attempt{planned(), a}}}
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: tc.pr, Plan: inForce, Ledger: issue.Ledger{Attempts: []issue.Attempt{planned(), a}}}}
 			if act := derive(o, withTriage); act.kind != tc.want {
 				t.Errorf("next = %s (%s), want %s", act.kind, act.reason, tc.want)
 			}

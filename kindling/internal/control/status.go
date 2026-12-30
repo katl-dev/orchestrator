@@ -60,18 +60,18 @@ func (is IssueState) idle() bool {
 func (s *Kindling) setStatus(o observed, act action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if o.pr != nil && o.pr.Merged {
+	if o.PR != nil && o.PR.Merged {
 		if s.merged == nil {
 			s.merged = make(map[int]issue.Ledger)
 		}
-		ledger := o.ledger
+		ledger := o.Ledger
 		ledger.Attempts = slices.Clone(ledger.Attempts)
-		s.merged[o.issue.Number] = ledger
+		s.merged[o.Issue.Number] = ledger
 	}
-	prev, seen := s.status[o.issue.Number]
+	prev, seen := s.status[o.Issue.Number]
 	var last string
 	var lastAt time.Time
-	if rows := o.ledger.Attempts; len(rows) > 0 {
+	if rows := o.Ledger.Attempts; len(rows) > 0 {
 		a := rows[len(rows)-1]
 		last, lastAt = a.Role+" "+a.Outcome, a.Started
 		if d, _, _ := strings.Cut(strings.TrimSpace(a.Detail), "\n"); d != "" {
@@ -83,10 +83,10 @@ func (s *Kindling) setStatus(o observed, act action) bool {
 	if act.waitOnBlockers {
 		blockedBy = slices.Clone(o.blockedBy)
 	}
-	s.status[o.issue.Number] = IssueState{
-		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
-		Started: o.pr != nil || len(o.ledger.Attempts) > 0, PR: prNumber(o.pr), BlockedBy: blockedBy,
-		architecture: o.architectureStats, Spend: o.ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
+	s.status[o.Issue.Number] = IssueState{
+		Number: o.Issue.Number, Title: o.Issue.Title, Action: act.kind.String(), Reason: act.reason,
+		Started: o.PR != nil || len(o.Ledger.Attempts) > 0, PR: prNumber(o.PR), BlockedBy: blockedBy,
+		architecture: o.architectureStats, Spend: o.Ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
 }

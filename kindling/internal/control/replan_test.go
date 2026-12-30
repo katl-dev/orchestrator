@@ -425,7 +425,7 @@ func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
 		if next := derive(o, f.s.config().Limits); next.kind != tc.next {
 			t.Errorf("with #32 %s, next = %s (%s), want %s", tc.state, next.kind, next.reason, tc.next)
 		}
-		if allowance := attemptAllowance(o.ledger, config.RoleImplementer, 1, o.blockedBy); allowance != 1+tc.credit {
+		if allowance := attemptAllowance(o.Ledger, config.RoleImplementer, 1, o.blockedBy); allowance != 1+tc.credit {
 			t.Errorf("with #32 %s, allowance = %d, want %d", tc.state, allowance, 1+tc.credit)
 		}
 	}

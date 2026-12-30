@@ -230,7 +230,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	if st := f.state(); st.Enqueued != 1 || st.MergeGroupReads != 2 || len(st.Others) != 1 || len(st.Edges[7]) != 0 {
 		t.Fatalf("waiting read %d groups and made these writes: %q", st.MergeGroupReads, st.Writes)
 	}
-	causeWork := observed{issue: ghIssue}
+	causeWork := observed{Snapshot: issue.Snapshot{Issue: ghIssue}}
 	f.s.noteLane(&causeWork)
 	if causeWork.openPRs != 0 || f.s.lane[7].inLane {
 		t.Error("the waiting pull request still counts against the merge lane or the open-PR limit")

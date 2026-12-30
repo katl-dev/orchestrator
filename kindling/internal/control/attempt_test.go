@@ -308,12 +308,14 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 // A stop that resets the failure streak would send the issue back to a role.
 func TestOperatorStopPreservesHarnessFailureStreak(t *testing.T) {
 	o := observed{
-		issue: openIssue(),
-		ledger: issue.Ledger{Attempts: []issue.Attempt{
-			failedRow(config.RoleImplementer, ""),
-			operatorStoppedRow(config.RoleImplementer),
-			endedRow(config.RoleImplementer, issue.OutcomeTimeout),
-		}},
+		Snapshot: issue.Snapshot{
+			Issue: openIssue(),
+			Ledger: issue.Ledger{Attempts: []issue.Attempt{
+				failedRow(config.RoleImplementer, ""),
+				operatorStoppedRow(config.RoleImplementer),
+				endedRow(config.RoleImplementer, issue.OutcomeTimeout),
+			}},
+		},
 	}
 	act := derive(o, withTriage)
 	if act.kind != actEscalate || act.statement.Cause != issue.CauseHarness {

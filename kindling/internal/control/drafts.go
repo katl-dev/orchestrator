@@ -59,10 +59,10 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 // links by reading GitHub, the closing comment is found by its marker, and a
 // recorded completion ends filing for this merge.
 func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.Statement) error) error {
-	n := o.issue.Number
-	source, drafts := o.pr.Number, o.mergedDrafts()
+	n := o.Issue.Number
+	source, drafts := o.PR.Number, o.mergedDrafts()
 	note, what := fmt.Sprintf("_Filed by kindling from #%d, the pull request for #%d._", source, n), "The pull request"
-	if o.design() {
+	if o.Design() {
 		source = n
 		note, what = fmt.Sprintf("_Filed by kindling from the design of #%d._", n), "The design"
 		// The designer drafts each task to a plan's standard.
@@ -95,9 +95,9 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 				doc.SpreadMerges = map[int]issue.SpreadMerge{}
 			}
 			merged := *o.spreadMerged
-			merged.Cohorts = doc.SpreadMerges[o.pr.Number].Cohorts
+			merged.Cohorts = doc.SpreadMerges[o.PR.Number].Cohorts
 			if len(o.spreadBindings) == 0 {
-				doc.SpreadMerges[o.pr.Number] = merged
+				doc.SpreadMerges[o.PR.Number] = merged
 				return
 			}
 			if doc.Filed == nil {
@@ -133,17 +133,17 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 					}
 				}
 			}
-			doc.SpreadMerges[o.pr.Number] = merged
+			doc.SpreadMerges[o.PR.Number] = merged
 		}); err != nil {
 			return err
 		}
 	}
 
-	if len(o.unassignedDrafts) > 0 && !slices.ContainsFunc(o.ledger.Attempts, func(a issue.Attempt) bool {
-		return a.Outcome == issue.OutcomeReleased && a.Head == o.pr.Head.SHA
+	if len(o.unassignedDrafts) > 0 && !slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
+		return a.Outcome == issue.OutcomeReleased && a.Head == o.PR.Head.SHA
 	}) {
 		var facts strings.Builder
-		fmt.Fprintf(&facts, "No recorded author wrote the merged head %s. These drafts may still need filing:\n", issue.ShortSHA(o.pr.Head.SHA))
+		fmt.Fprintf(&facts, "No recorded author wrote the merged head %s. These drafts may still need filing:\n", issue.ShortSHA(o.PR.Head.SHA))
 		for _, d := range o.unassignedDrafts {
 			fmt.Fprintf(&facts, "\n- %s (key %s)", d.Title, d.Key)
 		}
@@ -152,9 +152,9 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 
 	var b strings.Builder
 	if len(stood) == 0 {
-		fmt.Fprintf(&b, "%s merged in #%d and creates no issues.", what, o.pr.Number)
+		fmt.Fprintf(&b, "%s merged in #%d and creates no issues.", what, o.PR.Number)
 	} else {
-		fmt.Fprintf(&b, "%s merged in #%d, and kindling filed the issues it creates:\n\n", what, o.pr.Number)
+		fmt.Fprintf(&b, "%s merged in #%d, and kindling filed the issues it creates:\n\n", what, o.PR.Number)
 	}
 	for i, st := range stood {
 		fmt.Fprintf(&b, "- #%d %s", st.Issue.Number, issue.Neutralise(issue.OneLine(st.Issue.Title, 200)))
@@ -169,10 +169,10 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 	for _, unfiled := range o.spreadUnfiled {
 		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
-	if err := s.publishClosing(ctx, n, b.String(), nil, &issue.Completion{PR: o.pr.Number}); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), nil, &issue.Completion{PR: o.PR.Number}); err != nil {
 		return err
 	}
-	s.log.Info("closing merged issue", "issue", n, "pr", o.pr.Number, "drafts", len(stood))
+	s.log.Info("closing merged issue", "issue", n, "pr", o.PR.Number, "drafts", len(stood))
 	return s.closeCompletedIssue(ctx, n)
 }
 
@@ -189,9 +189,9 @@ func writeDrafts(b *strings.Builder, drafts []issue.Draft, note string) {
 
 // writeAuthorDrafts is writeDrafts for the drafts in force of o's author. The
 // implementer's result names follow-ups by key, so it is shown them so.
-func writeAuthorDrafts(b *strings.Builder, o observed, note string) {
-	drafts := o.authorDrafts()
-	if o.authorRole() != config.RoleImplementer {
+func writeAuthorDrafts(b *strings.Builder, o issue.Snapshot, note string) {
+	drafts := o.AuthorDrafts()
+	if o.AuthorRole() != config.RoleImplementer {
 		writeDrafts(b, drafts, note)
 		return
 	}
@@ -230,10 +230,10 @@ func reusedKey(drafts, kept []issue.Draft) (string, bool) {
 // review of the pull request's head, in finding order, and none when no review
 // is of that head. An earlier head's review is not filed, because what it asked
 // for may already be in the change.
-func reviewFollowUps(o observed) []issue.Draft {
-	for i := len(o.reviews) - 1; i >= 0; i-- {
-		r := o.reviews[i]
-		if r.Head != o.pr.Head.SHA {
+func reviewFollowUps(o issue.Snapshot) []issue.Draft {
+	for i := len(o.Reviews) - 1; i >= 0; i-- {
+		r := o.Reviews[i]
+		if r.Head != o.PR.Head.SHA {
 			continue
 		}
 		var drafts []issue.Draft

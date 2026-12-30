@@ -92,8 +92,8 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 
 		requireNext(t, f, actImplement)
 		o, err = f.s.observe(ctx, 7)
-		if err != nil || o.plan == nil || o.plan.Text != "Keep the saved plan." || h.calls != 1 {
-			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.plan, h.calls, err)
+		if err != nil || o.Plan == nil || o.Plan.Text != "Keep the saved plan." || h.calls != 1 {
+			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.Plan, h.calls, err)
 		}
 		if err := f.s.appendAttempt(ctx, nil, 7, failedImpl("", 1)); err != nil {
 			t.Fatal(err)
@@ -151,7 +151,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.implementBrief(ctx, o, fixOf(f.next()))
+		brief, err := f.s.implementBrief(ctx, o.Snapshot, fixOf(f.next()))
 		if err != nil || !strings.Contains(brief, "Please rename it.") || strings.Contains(brief, "edited display") {
 			t.Errorf("brief = %q, err = %v", brief, err)
 		}
@@ -909,7 +909,7 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 		"closure_assessments": []map[string]any{{
 			"display": issue.Display{Marker: issue.KeyMarker(issue.KindClosure, issue.TimeKey(started))},
 			"value": map[string]any{
-				"verdict": closureClose, "reason": "Transfer work",
+				"verdict": issue.ClosureClose, "reason": "Transfer work",
 				"account": []issue.RequirementDisposition{
 					{Quote: "First requirement", Disposition: "draft", Draft: "old-acceptance"},
 					{Quote: "Second requirement", Disposition: "draft", Draft: "other-work"},

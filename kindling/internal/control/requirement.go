@@ -37,20 +37,20 @@ func maintainerNeedStatement(n issue.Need) issue.Statement {
 func (c cascade) requirementRoute(o observed, limits config.Limits, stop *issue.Attempt) action {
 	st := maintainerNeedStatement(*stop.Need)
 	hold := action{kind: actEscalate, reason: st.Summary, statement: &st}
-	if !localRequirementStop(stop) || o.ledger.CeilingRemainder() != nil || o.ledger.CeilingTriage() != nil ||
-		o.recoveryProblem != nil || o.needsBuild != nil || o.suspended != nil || o.mergeQueue.Queued {
+	if !localRequirementStop(stop) || o.Ledger.CeilingRemainder() != nil || o.Ledger.CeilingTriage() != nil ||
+		o.recoveryProblem != nil || o.needsBuild != nil || o.Suspended != nil || o.mergeQueue.Queued {
 		return hold
 	}
-	role := o.authorRole()
+	role := o.AuthorRole()
 	if issue.Authored(*stop, config.RolePlanner) {
 		role = config.RolePlanner
 	}
 	switch {
-	case o.ledger.RequirementGrantSpent():
+	case o.Ledger.RequirementGrantSpent():
 		st.Blocks += "\n\nThe Requirement judge grant between maintainer releases is spent."
-	case o.spend.outcome == issues.AtCeiling || o.spend.outcome == issues.AtCap:
-		st.Blocks += fmt.Sprintf("\n\nThe Requirement judge needs spend below the issue ceiling. Recorded spend is $%.2f, ceiling $%.2f, cap $%.2f.", o.spend.total, o.spend.ceiling, o.spend.cap)
-	case o.ledger.SpentAttempts(role) >= attemptAllowance(o.ledger, role, limits.Attempts, o.blockedBy):
+	case o.Spend.Outcome == issues.AtCeiling || o.Spend.Outcome == issues.AtCap:
+		st.Blocks += fmt.Sprintf("\n\nThe Requirement judge needs spend below the issue ceiling. Recorded spend is $%.2f, ceiling $%.2f, cap $%.2f.", o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap)
+	case o.Ledger.SpentAttempts(role) >= attemptAllowance(o.Ledger, role, limits.Attempts, o.blockedBy):
 		st.Blocks += "\n\nThere is no ordinary attempt left for the interrupted job."
 	default:
 		return action{kind: actJudgeRequirement, reason: st.Summary, statement: &st, job: c.jobs.requirement}
@@ -112,12 +112,12 @@ type requirementJob struct {
 	facts interface {
 		selects(ghIssue github.Issue) bool
 		requirementComments(ctx context.Context, n int) ([]github.Comment, error)
-		requirementBrief(o observed, comments []github.Comment, stop *issue.Attempt, j issue.RequirementJudgment) string
+		requirementBrief(o issue.Snapshot, comments []github.Comment, stop *issue.Attempt, j issue.RequirementJudgment) string
 	}
 }
 
-func (j *requirementJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	stop := o.ledger.Last()
+func (j *requirementJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	stop := o.Ledger.Last()
 	rec := issue.Attempt{
 		Role: config.RoleRequirementJudge, Started: time.Now(),
 		Requirement: &issue.RequirementJudgment{Stop: stop.Started},
@@ -133,8 +133,8 @@ func (j *requirementJob) run(ctx context.Context, c jobContext, o observed) (iss
 }
 
 // ask takes the judgment into rec and reports whether the judge was launched.
-func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop, rec *issue.Attempt) (launched bool, err error) {
-	n := o.issue.Number
+func (j *requirementJob) ask(ctx context.Context, c jobContext, o issue.Snapshot, stop, rec *issue.Attempt) (launched bool, err error) {
+	n := o.Issue.Number
 	cfg := j.cfg()
 	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.family)
 	if err != nil {
@@ -167,12 +167,12 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop
 	if err != nil {
 		return false, err
 	}
-	judgment.Inputs = requirementInput(o.issue, o.pr, comments)
+	judgment.Inputs = requirementInput(o.Issue, o.PR, comments)
 	live, err := j.live.Observe(ctx, n, branchName(n))
 	if err != nil {
 		return false, err
 	}
-	live.PR = o.ledger.WithoutCompletedPR(live.Issue, live.PR)
+	live.PR = o.Ledger.WithoutCompletedPR(live.Issue, live.PR)
 	if held(live.Issue, live.PR) {
 		return false, fmt.Errorf("a maintainer hold arrived before the Requirement judge ran")
 	}
@@ -226,21 +226,21 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop
 // inputs. Recording the disposition and its keyed display together lets
 // publication recover without applying a late answer or asking again.
 func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
-	last := o.ledger.Last()
+	last := o.Ledger.Last()
 	j := last.Requirement
-	n := o.issue.Number
+	n := o.Issue.Number
 	v, err := s.gh.Observe(ctx, n, branchName(n))
 	if err != nil {
 		return err
 	}
-	v.PR = o.ledger.WithoutCompletedPR(v.Issue, v.PR)
+	v.PR = o.Ledger.WithoutCompletedPR(v.Issue, v.PR)
 	if held(v.Issue, v.PR) {
-		return s.recordHold(ctx, observed{issue: v.Issue, pr: v.PR})
+		return s.recordHold(ctx, observed{Snapshot: issue.Snapshot{Issue: v.Issue, PR: v.PR}})
 	}
 	if v.Issue.State != "open" || v.PR != nil && v.PR.Merged {
 		return nil
 	}
-	stop := o.ledger.RequirementAuthor(j.Stop)
+	stop := o.Ledger.RequirementAuthor(j.Stop)
 	why := ""
 	switch {
 	case !s.selects(v.Issue):
@@ -301,7 +301,7 @@ func (c cascade) requirementNext(o observed, limits config.Limits, a *issue.Atte
 		return c.ordinaryTriageStep(o, limits, "The Requirement judge identified a separate design question.\n\n"+
 			a.Need.What+"\n\n"+a.Need.Why), true
 	case issue.RequirementHold, issue.RequirementRefuse:
-		stop := o.ledger.RequirementAuthor(j.Stop)
+		stop := o.Ledger.RequirementAuthor(j.Stop)
 		if !issue.RequirementStop(stop) {
 			return escalation(issue.CauseNeed, "Requirement judgment has no live author stop", j.Detail), true
 		}
@@ -322,8 +322,8 @@ func (c cascade) requirementNext(o observed, limits config.Limits, a *issue.Atte
 // resumeRequirement keeps the old head out of review and merge until the
 // interrupted author has delivered under the changed criterion.
 func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bool) {
-	direction, since := o.ledger.RequirementDirection()
-	saved := o.ledger.ReleasedRequirement()
+	direction, since := o.Ledger.RequirementDirection()
+	saved := o.Ledger.ReleasedRequirement()
 	if direction == nil && saved == nil {
 		return action{}, false
 	}
@@ -336,14 +336,14 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 	case direction.Reversal != nil:
 		reason = "deliver the maintainer's replacement direction"
 	case direction.Requirement != nil:
-		stop = o.ledger.RequirementAuthor(direction.Requirement.Stop)
+		stop = o.Ledger.RequirementAuthor(direction.Requirement.Stop)
 	}
-	role := o.authorRole()
+	role := o.AuthorRole()
 	if stop != nil && issue.Authored(*stop, config.RolePlanner) {
 		role = config.RolePlanner
 	}
 	// A delivery satisfies this direction across releases and deferrals.
-	if saved == nil && slices.ContainsFunc(o.ledger.Attempts, func(a issue.Attempt) bool {
+	if saved == nil && slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
 		return a.Outcome == issue.OutcomeDone && a.Started.After(since) && issue.Authored(a, role)
 	}) {
 		return action{}, false
@@ -358,15 +358,15 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 		}
 		return act, true
 	}
-	if o.pr == nil {
+	if o.PR == nil {
 		if act, wait := atCap(o, limits); wait {
 			return act, true
 		}
 		return c.withFreshAuthor(c.implement(o, limits, nil, reason), nil), true
 	}
 	fix := &fixInput{
-		head: o.pr.Head.SHA, review: o.latestReview, asked: o.asked, requested: o.requested,
-		ci: o.ciFailed, interrupted: o.groupInterrupted, repair: o.ledger.FailedRebaseRepair(o.pr.Head.SHA),
+		head: o.PR.Head.SHA, review: o.LatestReview, asked: o.asked, requested: o.requested,
+		ci: o.CIFailed, interrupted: o.groupInterrupted, repair: o.Ledger.FailedRebaseRepair(o.PR.Head.SHA),
 	}
 	if len(o.groupFailed) > 0 || o.groupOwnCause {
 		fix.ci, fix.group = o.groupFailed, true
@@ -401,9 +401,9 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.
 		event github.IssueEvent
 	}
 	var labels []labelEvent
-	numbers := []int{o.issue.Number}
-	if o.pr != nil && o.pr.State == "open" && !o.pr.Merged {
-		numbers = append(numbers, o.pr.Number)
+	numbers := []int{o.Issue.Number}
+	if o.PR != nil && o.PR.State == "open" && !o.PR.Merged {
+		numbers = append(numbers, o.PR.Number)
 	}
 	// Covered PRs kept the hold in force even after closing.
 	covered := hold.CoveredPRs()
@@ -445,7 +445,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.
 			}
 		}
 	}
-	comments, err := s.requirementComments(ctx, o.issue.Number)
+	comments, err := s.requirementComments(ctx, o.Issue.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -471,12 +471,12 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.
 // The issue notice URL is the persisted address and the stop key recovers
 // the pointer after a lost POST.
 func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc issue.Document) error {
-	if o.pr == nil || o.pr.State != "open" || o.held() {
+	if o.PR == nil || o.PR.State != "open" || o.held() {
 		return nil
 	}
-	pr := o.pr.Number
+	pr := o.PR.Number
 	var missing []issue.DisplayRecord[time.Time]
-	for _, j := range o.ledger.RequirementDecisions() {
+	for _, j := range o.Ledger.RequirementDecisions() {
 		for _, notice := range doc.Requirements {
 			if notice.Value.Equal(j.Stop) && notice.Display.URL != "" &&
 				!slices.ContainsFunc(doc.PullRequests[pr].RequirementLinks, func(link issue.DisplayRecord[time.Time]) bool {
@@ -489,7 +489,7 @@ func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc
 	if len(missing) == 0 {
 		return nil
 	}
-	return s.recordDisplay(ctx, o.issue.Number, func(d *issue.Document) {
+	return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) {
 		d.EditPR(pr, func(p *issue.PullRequestRecords) {
 			for _, notice := range missing {
 				issue.AddRecord(&p.RequirementLinks, notice.Value, pr, issue.KeyMarker(issue.KindRequirementLink, issue.TimeKey(notice.Value)),

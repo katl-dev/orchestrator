@@ -481,5 +481,5 @@ func assertOutcomes(t *testing.T, f *fixture, want string) {
 
 // jobOf is a job for o's issue that no scheduler launched.
 func jobOf(o observed) *job {
-	return &job{issue: o.issue.Number, slotted: true}
+	return &job{issue: o.Issue.Number, slotted: true}
 }

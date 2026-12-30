@@ -20,9 +20,9 @@ type implementJob struct {
 		Head(ctx context.Context, work string) (string, error)
 	}
 	text interface {
-		implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error)
-		investigateBrief(ctx context.Context, o observed, fix *fixInput, profile string) (string, []int, error)
-		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) planHistory
+		implementBrief(ctx context.Context, o issue.Snapshot, fix *fixInput) (string, error)
+		investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error)
+		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
 	}
 }
 
@@ -39,21 +39,21 @@ type implementWork struct {
 	implementOrder
 }
 
-func (j implementWork) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	profile, resume := chooseAuthor(o.ledger, o.authorRole(), j.cfg().Roles[o.authorRole()].Profiles, j.canResume)
+func (j implementWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	profile, resume := chooseAuthor(o.Ledger, o.AuthorRole(), j.cfg().Roles[o.AuthorRole()].Profiles, j.canResume)
 	_, resuming := resumedDelivery(c)
-	if j.freshAuthor || o.suspended != nil && !resuming {
+	if j.freshAuthor || o.Suspended != nil && !resuming {
 		// The observation predates settlement of the suspended attempt.
 		// Its earlier successful session is no longer safe to resume.
 		resume = ""
 	}
-	base, expected := j.base(), o.branchHead
+	base, expected := j.base(), o.BranchHead
 	if j.fix != nil {
 		base, expected = j.fix.head, j.fix.head
 	} else {
 		resume = "" // fresh work has nothing to continue
-		if o.applyingPlan() && o.pr != nil {
-			base, expected = o.pr.Head.SHA, o.pr.Head.SHA
+		if o.ApplyingPlan() && o.PR != nil {
+			base, expected = o.PR.Head.SHA, o.PR.Head.SHA
 		}
 	}
 	work, err := c.checkout(ctx, base, false)
@@ -74,17 +74,17 @@ func (j implementWork) run(ctx context.Context, c jobContext, o observed) (issue
 	return update, err
 }
 
-func (j implementWork) brief(ctx context.Context, o observed, d *delivery) (err error) {
-	if o.spike() {
+func (j implementWork) brief(ctx context.Context, o issue.Snapshot, d *delivery) (err error) {
+	if o.Spike() {
 		d.brief, d.dependants, err = j.text.investigateBrief(ctx, o, j.fix, d.profile)
 		return err
 	}
-	if o.plan != nil && o.plan.Base != "" {
+	if o.Plan != nil && o.Plan.Base != "" {
 		head, err := j.git.Head(ctx, d.work.dir())
 		if err != nil {
-			j.log.Warn("read checkout head for plan history", "issue", o.issue.Number, "base", o.plan.Base, "err", err)
+			j.log.Warn("read checkout head for plan history", "issue", o.Issue.Number, "base", o.Plan.Base, "err", err)
 		} else {
-			o.planHistory = j.text.planHistory(ctx, o.issue.Number, o.plan, head)
+			o.PlanHistory = j.text.planHistory(ctx, o.Issue.Number, o.Plan, head)
 		}
 	}
 	d.brief, err = j.text.implementBrief(ctx, o, j.fix)

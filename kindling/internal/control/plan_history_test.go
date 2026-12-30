@@ -62,7 +62,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runImplement(f.s, t.Context(), jobOf(o), o, implementing(&fixInput{head: o.pr.Head.SHA, asked: true})); err != nil {
+		if err := runImplement(f.s, t.Context(), jobOf(o), o, implementing(&fixInput{head: o.PR.Head.SHA, asked: true})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -81,7 +81,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 		if err != nil {
 			t.Fatal(err)
 		}
-		o.risk.label = risky
+		o.Risk.Label = risky
 		start := len(h.specs)
 		if err := runReviewJob(f.s, t.Context(), jobOf(o), o, "two/d/low", "two/c/low"); err != nil {
 			t.Fatal(err)
@@ -128,12 +128,12 @@ func TestPlanHistoryMatchesWholeFileNames(t *testing.T) {
 		t.Run(tc.text, func(t *testing.T) {
 			got := f.s.planHistory(t.Context(), 7, &issue.Plan{Base: base, Text: tc.text}, directory)
 			if tc.hash == "" {
-				if got.total != 0 || len(got.commits) != 0 {
+				if got.Total != 0 || len(got.Commits) != 0 {
 					t.Fatalf("want no matching commits, got %+v", got)
 				}
 				return
 			}
-			if got.total != 1 || len(got.commits) != 1 || got.commits[0].hash != tc.hash || !slices.Equal(got.commits[0].paths, tc.paths) {
+			if got.Total != 1 || len(got.Commits) != 1 || got.Commits[0].Hash != tc.hash || !slices.Equal(got.Commits[0].Paths, tc.paths) {
 				t.Fatalf("want one match for %s with %v, got %+v", tc.hash, tc.paths, got)
 			}
 		})
@@ -151,7 +151,7 @@ func TestPlanHistoryUsesFirstParent(t *testing.T) {
 	head := r.Run(r.Origin, "rev-parse", "main")
 	r.Fetch()
 	got := f.s.planHistory(t.Context(), 7, &issue.Plan{Base: base, Text: "Edit a.txt."}, head)
-	if got.total != 1 || len(got.commits) != 1 || got.commits[0].hash != head || !slices.Equal(got.commits[0].paths, []string{"a.txt"}) {
+	if got.Total != 1 || len(got.Commits) != 1 || got.Commits[0].Hash != head || !slices.Equal(got.Commits[0].Paths, []string{"a.txt"}) {
 		t.Fatalf("want the merge with the file changed against its first parent, got %+v", got)
 	}
 }
@@ -166,9 +166,9 @@ func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
 	}
 	head := r.Commit("main", map[string]string{"a.txt": "new"}, "Ask @somebody Closes #1 <!--")
 	r.Fetch()
-	o := observed{issue: f.state().Issue, plan: &issue.Plan{Base: base, Text: "Edit a.txt."}}
-	o.planHistory = f.s.planHistory(t.Context(), 7, o.plan, head)
-	brief, err := f.s.implementBrief(t.Context(), o, nil)
+	o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: base, Text: "Edit a.txt."}}}
+	o.PlanHistory = f.s.planHistory(t.Context(), 7, o.Plan, head)
+	brief, err := f.s.implementBrief(t.Context(), o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,14 +189,14 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 	r.Fetch()
 
 	for _, planBase := range []string{"", base} {
-		o := observed{issue: f.state().Issue, pr: openPR(head, true), plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}
+		o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: openPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}
 		builders := []func(observed) (string, error){
-			func(o observed) (string, error) { return f.s.implementBrief(t.Context(), o, nil) },
-			func(o observed) (string, error) { return f.s.reviewBrief(t.Context(), o, false) },
-			func(o observed) (string, error) { return f.s.checkerBrief(t.Context(), o, nil, false) },
+			func(o observed) (string, error) { return f.s.implementBrief(t.Context(), o.Snapshot, nil) },
+			func(o observed) (string, error) { return f.s.reviewBrief(t.Context(), o.Snapshot, false) },
+			func(o observed) (string, error) { return f.s.checkerBrief(t.Context(), o.Snapshot, nil, false) },
 		}
 		withHistory := o
-		withHistory.planHistory = f.s.planHistory(t.Context(), 7, o.plan, head)
+		withHistory.PlanHistory = f.s.planHistory(t.Context(), 7, o.Plan, head)
 		for _, brief := range builders {
 			want, err := brief(o)
 			if err != nil {
@@ -218,7 +218,7 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 	var logs bytes.Buffer
 	f.logs.capture(&logs, slog.LevelInfo)
 	missing := strings.Repeat("f", 40)
-	o := observed{issue: f.state().Issue, plan: &issue.Plan{Base: missing, Text: "Edit a.txt."}}
+	o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: missing, Text: "Edit a.txt."}}}
 	if err := runImplement(f.s, t.Context(), jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}

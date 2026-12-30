@@ -14,15 +14,15 @@ func TestPRStage(t *testing.T) {
 		want string
 		o    observed
 	}{
-		{"Running CI", observed{ci: ciPending, blockedBy: []int{9}}},
-		{"Blocked", observed{ci: ciPending, blockedBy: []int{9}, ledger: issue.Ledger{Attempts: []issue.Attempt{kindlingRow(issue.OutcomeDeferred)}}}},
+		{"Running CI", observed{Snapshot: issue.Snapshot{CI: issue.CIPending}, blockedBy: []int{9}}},
+		{"Blocked", observed{Snapshot: issue.Snapshot{CI: issue.CIPending, Ledger: issue.Ledger{Attempts: []issue.Attempt{kindlingRow(issue.OutcomeDeferred)}}}, blockedBy: []int{9}}},
 		{"Resolving conflicts", observed{conflict: true}},
-		{"Review", observed{ci: ciSuccess}},
+		{"Review", observed{Snapshot: issue.Snapshot{CI: issue.CISuccess}}},
 		{"Fixing findings", rejected(inForce, reviewed(issue.OutcomeChanges))},
 	} {
 		o := tt.o
-		o.issue = openIssue()
-		o.pr = openPR("h1", true)
+		o.Issue = openIssue()
+		o.PR = openPR("h1", true)
 		a := derive(o, testLimits)
 		if got := prStage(o, a); got != tt.want {
 			t.Errorf("%s: got %q, want %q", a.reason, got, tt.want)

@@ -44,7 +44,7 @@ func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *issue.Attemp
 	switch d.Closing.Marker {
 	case issue.KeyMarker(issue.KindClosing, "obsolete"):
 		if d.MovedRequirements != nil {
-			if decision, _ := (observed{ledger: d.Ledger}).pendingClosure(); decision != nil {
+			if decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: d.Ledger}}).PendingClosure(); decision != nil {
 				return issue.Completion{Decision: decision.Started}
 			}
 		}

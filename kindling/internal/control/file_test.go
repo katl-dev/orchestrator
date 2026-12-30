@@ -1595,7 +1595,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 		t.Fatalf("expected refusal after placement: %v, writes %v", err, f.state().Writes)
 	}
 	ctx := context.Background()
-	if err := f.s.handOver(ctx, observed{issue: f.state().Issue}, fixedStatement(issue.CauseTriage, err.Error())); err != nil {
+	if err := f.s.handOver(ctx, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue}}, fixedStatement(issue.CauseTriage, err.Error())); err != nil {
 		t.Fatal(err)
 	}
 	assertHeld(t, f)

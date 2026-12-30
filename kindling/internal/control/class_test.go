@@ -54,8 +54,8 @@ func TestArchitectureCountClass(t *testing.T) {
 				t.Errorf("architecture limit after reset candidate = %t, want %t", got, wantIncomplete)
 			}
 
-			o := observed{plan: inForce, replan: &issue.Attempt{}, ledger: issue.Ledger{Attempts: []issue.Attempt{scout, more}}}
-			if got := (&scoutJob{cfg: s.config}).profile(o); got != tc.profile {
+			o := observed{Snapshot: issue.Snapshot{Plan: inForce, Replan: &issue.Attempt{}, Ledger: issue.Ledger{Attempts: []issue.Attempt{scout, more}}}}
+			if got := (&scoutJob{cfg: s.config}).profile(o.Snapshot); got != tc.profile {
 				t.Errorf("scout profile = %q, want %q", got, tc.profile)
 			}
 		})

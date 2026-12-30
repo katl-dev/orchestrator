@@ -31,8 +31,8 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.review == nil || o.review.Head != from || o.rereview {
-		t.Fatalf("rebase setup did not select the review of %s: %+v", from, o.review)
+	if o.Review == nil || o.Review.Head != from || o.Rereview {
+		t.Fatalf("rebase setup did not select the review of %s: %+v", from, o.Review)
 	}
 	marker, log := f.stallPush(false)
 	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
@@ -99,7 +99,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
-		if head == o.pr.Head.SHA {
+		if head == o.PR.Head.SHA {
 			t.Fatal("rebase did not move the remote head")
 		}
 		f.edit(func(st *ghState) { st.PR.Head.SHA = head })
@@ -112,7 +112,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		}
 		header := fmt.Sprintf("**Kindling review** of %s by `one/a/low`: **approve**\n", head[:12])
 		link := fmt.Sprintf("[review of %s](%s)", from[:12], original)
-		for _, want := range []string{header, "Carried over from " + o.pr.Head.SHA[:12], link} {
+		for _, want := range []string{header, "Carried over from " + o.PR.Head.SHA[:12], link} {
 			if !strings.Contains(carried.Display.Body, want) {
 				t.Errorf("carried comment = %q, missing %q", carried.Display.Body, want)
 			}

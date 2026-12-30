@@ -638,9 +638,9 @@ func TestWriteHandoversSkipsNits(t *testing.T) {
 // to replace; the resolver's result has no field for them.
 func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
 	f := newFiling(t)
-	o := observed{issue: openIssue(), pr: openPR("h1", false), followUps: []issue.Draft{leaseDraft()}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false), FollowUps: []issue.Draft{leaseDraft()}}}
 	for _, author := range []bool{true, false} {
-		brief, err := f.s.conflictBrief(context.Background(), o, []string{"a.txt"}, author)
+		brief, err := f.s.conflictBrief(context.Background(), o.Snapshot, []string{"a.txt"}, author)
 		if err != nil {
 			t.Fatal(err)
 		}

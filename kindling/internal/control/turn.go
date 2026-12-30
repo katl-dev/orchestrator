@@ -131,7 +131,7 @@ func (l issueLaunches) grant(a issue.Attempt, limits config.Limits, risky bool) 
 				denied = errRequirementGrant
 				return false
 			}
-			if documentSpend(*d, limits, risky).outcome == issues.AtCeiling {
+			if documentSpend(*d, limits, risky).Outcome == issues.AtCeiling {
 				denied = errRequirementCeiling
 				return false
 			}

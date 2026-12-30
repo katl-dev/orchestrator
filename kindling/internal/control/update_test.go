@@ -53,7 +53,7 @@ func (f *fixture) checkBuild() {
 func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	f, merged, _ := updateFixture(t, nil)
 	grant := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blockers: []int{32}}
-	o := observed{ledger: issue.Ledger{Attempts: []issue.Attempt{grant}}}
+	o := observed{Snapshot: issue.Snapshot{Ledger: issue.Ledger{Attempts: []issue.Attempt{grant}}}}
 	ctx := context.Background()
 	need, err := f.s.observeRebuild(ctx, o)
 	if need != nil || err != nil {
@@ -67,7 +67,7 @@ func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 		pr.Merged, pr.MergeCommitSHA = true, merged
 		st.OtherPRs = []github.PR{*pr}
 	})
-	o.ledger.Attempts[0].Blockers = []int{32, 39}
+	o.Ledger.Attempts[0].Blockers = []int{32, 39}
 	need, err = f.s.observeRebuild(ctx, o)
 	if err != nil || need == nil || need.blocker != 39 || need.merged != merged {
 		t.Fatalf("rebuild need = %+v, error = %v, want the merge for #39", need, err)

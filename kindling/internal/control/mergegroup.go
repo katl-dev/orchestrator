@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"gopkg.in/yaml.v3"
 )
 
 type mergeGroupOutcome struct {
@@ -223,12 +224,12 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 }
 
 func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) error {
-	n, pr := o.issue.Number, o.pr.Number
+	n, pr := o.Issue.Number, o.PR.Number
 	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
-	head, added := o.pr.Head.SHA, o.mergeQueue.Added
+	head, added := o.PR.Head.SHA, o.mergeQueue.Added
 	// A reconcile may have observed the entry before another recorded it.
 	// Check again under stepMu before writing the cause or the record.
 	for _, r := range doc.PullRequests[pr].Interruptions {

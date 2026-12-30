@@ -184,8 +184,8 @@ type epicSplitJob struct {
 	base func() string
 }
 
-func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	p := o.epicSplit
+func (j *epicSplitJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	p := o.EpicSplit
 	if p == nil || p.Groups != nil || p.Failure != "" {
 		return nil, nil
 	}
@@ -199,7 +199,7 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (issue
 	}
 	cfg := j.cfg()
 	role := config.RoleDesigner
-	rec := issue.Attempt{Role: role, Profile: escalate(o.ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.envID(), Purpose: issue.PurposeEpicSplit}
+	rec := issue.Attempt{Role: role, Profile: escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.envID(), Purpose: issue.PurposeEpicSplit}
 	var groups []issues.SplitGroup
 	var plan issues.SplitPlan
 	read := func(run jobReply) ([]string, error) {

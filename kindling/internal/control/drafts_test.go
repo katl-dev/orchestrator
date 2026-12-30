@@ -653,12 +653,16 @@ func TestMissingDraftsMakeTheDesignActionNeeded(t *testing.T) {
 func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	f := newFiling(t)
 	design := observed{
-		author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false),
-		drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
+		Snapshot: issue.Snapshot{
+			Author: config.RoleDesigner,
+			Issue:  openIssue(),
+			PR:     openPR("h1", false),
+			Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
+		},
 	}
 	fix := &fixInput{head: "h1", asked: true}
 
-	brief, err := f.s.implementBrief(context.Background(), design, fix)
+	brief, err := f.s.implementBrief(context.Background(), design.Snapshot, fix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,8 +672,8 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 		}
 	}
 
-	ordinary := observed{issue: openIssue(), pr: openPR("h1", false)}
-	if brief, err := f.s.implementBrief(context.Background(), ordinary, fix); err != nil || strings.Contains(brief, "Drafts in force") {
+	ordinary := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false)}}
+	if brief, err := f.s.implementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
 		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
 }
@@ -768,22 +772,26 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			task := named(leaseDraft(), "renew-leases", "Renew leases")
 			task.BlockedBy = tt.blockedBy
 			o := observed{
-				author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false),
-				drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{task}},
+				Snapshot: issue.Snapshot{
+					Author: config.RoleDesigner,
+					Issue:  openIssue(),
+					PR:     openPR("h1", false),
+					Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{task}},
+				},
 			}
 			present := append([]string{`"key": "renew-leases"`}, tt.present...)
 			if len(tt.blockedBy) > 0 {
 				present = append(present, section)
 			}
 			t.Run("reviewer", func(t *testing.T) {
-				brief, err := f.s.reviewBrief(ctx, o, false)
+				brief, err := f.s.reviewBrief(ctx, o.Snapshot, false)
 				if err != nil {
 					t.Fatal(err)
 				}
 				briefHas(t, brief, present, tt.absent)
 			})
 			t.Run("checker", func(t *testing.T) {
-				brief, err := f.s.checkerBrief(ctx, o, nil, false)
+				brief, err := f.s.checkerBrief(ctx, o.Snapshot, nil, false)
 				if err != nil {
 					t.Fatal(err)
 				}

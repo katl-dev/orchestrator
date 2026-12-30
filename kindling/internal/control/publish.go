@@ -134,10 +134,10 @@ func addArchitectures(d *issue.Document, pr int, attempts ...issue.Attempt) {
 // The ledger can be committed before its PR display. Recover that display
 // before taking another step, including on heads with a correctness verdict.
 func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, doc issue.Document) error {
-	if o.pr == nil || o.designReview() || o.issue.State != "open" {
+	if o.PR == nil || o.DesignReview() || o.Issue.State != "open" {
 		return nil
 	}
-	head, scope, pr := o.pr.Head.SHA, o.planScope(), o.pr.Number
+	head, scope, pr := o.PR.Head.SHA, o.PlanScope(), o.PR.Number
 	recorded := map[string]bool{}
 	for _, p := range doc.PullRequests {
 		for _, r := range p.Architectures {
@@ -145,22 +145,22 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 		}
 	}
 	var missing []issue.Attempt
-	for _, a := range o.ledger.Attempts {
+	for _, a := range o.Ledger.Attempts {
 		if a.Role != config.RoleArchitecture || (!a.ArchJudgment() && a.Outcome != issue.OutcomeMore && len(a.SpreadCandidates) == 0) ||
 			a.Started.IsZero() || recorded[issue.TimeKey(a.Started)] {
 			continue
 		}
-		if a.PR == pr || a.PR == 0 && a.PlanStarted.Equal(scope) && o.ledger.KeptChange(head, a.Head) {
+		if a.PR == pr || a.PR == 0 && a.PlanStarted.Equal(scope) && o.Ledger.KeptChange(head, a.Head) {
 			missing = append(missing, a)
 		}
 	}
-	if last := o.ledger.IncompleteArchitecture(head, scope); last != nil && !slices.ContainsFunc(doc.PullRequests[pr].Architectures, func(r issue.DisplayRecord[time.Time]) bool {
+	if last := o.Ledger.IncompleteArchitecture(head, scope); last != nil && !slices.ContainsFunc(doc.PullRequests[pr].Architectures, func(r issue.DisplayRecord[time.Time]) bool {
 		return r.Value.Equal(last.Started)
 	}) {
 		missing = append(missing, *last)
 	}
 	if len(missing) > 0 {
-		return s.recordDisplay(ctx, o.issue.Number, func(d *issue.Document) { addArchitectures(d, pr, missing...) })
+		return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) { addArchitectures(d, pr, missing...) })
 	}
 	return nil
 }

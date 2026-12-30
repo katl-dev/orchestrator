@@ -33,7 +33,7 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
 				f.replanStep(actTriage)
 				f.replanStep(actAssessClosure)
-				decision, _ := (observed{ledger: f.document().Ledger}).pendingClosure()
+				decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}).PendingClosure()
 				c.Decision = decision.Started
 				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
 				marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nA replacement exists.\n\n"+prose
@@ -87,7 +87,7 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 					f, _ = closureFixture(t, moveQueueRequirements(), false)
 					f.replanStep(actTriage)
 					f.replanStep(actAssessClosure)
-					decision, _ := (observed{ledger: f.document().Ledger}).pendingClosure()
+					decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}).PendingClosure()
 					c.Decision = decision.Started
 					f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
 					marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nThe requirements go elsewhere."
@@ -151,7 +151,7 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				decision, _ := o.pendingClosure()
+				decision, _ := o.PendingClosure()
 				c.Decision = decision.Started
 				f.s.setSlots(0)
 				requireNext(t, f, actApplyClosure)
@@ -333,8 +333,8 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.pr != nil || o.branchHead != head || o.plan != nil || o.replan != nil || len(o.followUps) != 0 {
-		t.Fatalf("previous delivery is still active: PR %v, branch %q, plan %v, replan %v, drafts %v", o.pr, o.branchHead, o.plan, o.replan, o.followUps)
+	if o.PR != nil || o.BranchHead != head || o.Plan != nil || o.Replan != nil || len(o.FollowUps) != 0 {
+		t.Fatalf("previous delivery is still active: PR %v, branch %q, plan %v, replan %v, drafts %v", o.PR, o.BranchHead, o.Plan, o.Replan, o.FollowUps)
 	}
 	requireNext(t, f, actImplement)
 	f.add(github.Issue{Number: 9, Title: "New dependency"})
@@ -397,11 +397,11 @@ func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tt.wantPlan == nil {
-				if o.plan != nil {
-					t.Fatalf("observed plan = %+v, want none", o.plan)
+				if o.Plan != nil {
+					t.Fatalf("observed plan = %+v, want none", o.Plan)
 				}
-			} else if o.plan == nil || *o.plan != *tt.wantPlan {
-				t.Fatalf("observed plan = %+v, want %+v", o.plan, tt.wantPlan)
+			} else if o.Plan == nil || *o.Plan != *tt.wantPlan {
+				t.Fatalf("observed plan = %+v, want %+v", o.Plan, tt.wantPlan)
 			}
 			requireNext(t, f, tt.wantNext)
 		})
@@ -423,7 +423,7 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 				f.replanStep(actTriage)
 				f.replanStep(actAssessClosure)
 				doc := f.document()
-				decision, _ := (observed{ledger: doc.Ledger}).pendingClosure()
+				decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: doc.Ledger}}).PendingClosure()
 				c.Decision = decision.Started
 				f.s.setSlots(0)
 				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })

@@ -11,40 +11,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-// riskMarks is what makes the head risky. The paths and the label are the
-// maintainer's and nothing clears them.
-type riskMarks struct {
-	paths []string
-	label bool
-	// judged is the attempt behind the judge's mark: its risky verdict, or its
-	// last failure when it could not judge the change.
-	judged *issue.Attempt
-	// unjudged is set when the judge has yet to see the head's change and
-	// nothing else marks it.
-	unjudged bool
-}
-
-func (r riskMarks) risky() bool {
-	return len(r.paths) > 0 || r.label || r.judged != nil
-}
-
-// returnable reports whether the risky-change reviewer may hand the change to
-// the ordinary reviewer: only the judge marked it, and no risky-change review
-// of it exists to be dropped by doing so.
-func (o observed) returnable() bool {
-	return o.risk.judged != nil && len(o.risk.paths) == 0 && !o.risk.label && o.review == nil
-}
-
-func (o observed) reviewRole() string {
-	if o.designReview() {
-		return config.RoleDesignReviewer
-	}
-	if o.risk.risky() {
-		return config.RoleRiskyReviewer
-	}
-	return config.RoleReviewer
-}
-
 type riskVerdict struct {
 	Verdict  string `json:"verdict"`
 	Category string `json:"category"`
@@ -52,23 +18,23 @@ type riskVerdict struct {
 	Reason   string `json:"reason"`
 }
 
-func (s *Kindling) writeRisk(b *strings.Builder, o observed) {
-	if !o.risk.risky() {
+func (s *Kindling) writeRisk(b *strings.Builder, o issue.Snapshot) {
+	if !o.Risk.Risky() {
 		return
 	}
 	b.WriteString("\n## Risk\n\nThis change is marked as hard to undo.\n")
-	for _, path := range o.risk.paths {
+	for _, path := range o.Risk.Paths {
 		fmt.Fprintf(b, "- Changed risk path %q\n", path)
 	}
-	if o.risk.label {
+	if o.Risk.Label {
 		fmt.Fprintf(b, "- The issue or pull request carries the %q label\n", s.config().Risk.Label)
 	}
-	if a := o.risk.judged; a != nil && a.Outcome == issue.OutcomeRisky {
+	if a := o.Risk.Judged; a != nil && a.Outcome == issue.OutcomeRisky {
 		fmt.Fprintf(b, "- A cheap model judged it risky. Its reason, which is a claim to check: %s\n", issue.Neutralise(issue.OneLine(a.Detail, 600)))
 	} else if a != nil {
 		b.WriteString("- The risk judge could not run on it\n")
 	}
-	if o.returnable() {
+	if o.Returnable() {
 		b.WriteString(`
 Decide first whether the mark is right, before you review. The change is low risk
 when no plausible mistake in it could leak a credential, let a change merge
@@ -113,14 +79,14 @@ type riskJob struct {
 		Diff(ctx context.Context, dir, base string) (string, error)
 	}
 	text interface {
-		issueText(ctx context.Context, o observed) (string, error)
+		issueText(ctx context.Context, o issue.Snapshot) (string, error)
 	}
 }
 
-func (j *riskJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	head := o.pr.Head.SHA
-	profile := escalate(o.ledger, config.RoleRiskJudge, j.cfg().Roles[config.RoleRiskJudge].Profiles, 0)
-	rec := issue.Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
+func (j *riskJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	head := o.PR.Head.SHA
+	profile := escalate(o.Ledger, config.RoleRiskJudge, j.cfg().Roles[config.RoleRiskJudge].Profiles, 0)
+	rec := issue.Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope()}
 	work, err := c.open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -133,7 +99,7 @@ func (j *riskJob) run(ctx context.Context, c jobContext, o observed) (issue.Upda
 	if err != nil {
 		return nil, err
 	}
-	brief := text + fmt.Sprintf("\n# Task\n\nJudge the change pull request #%d makes for this issue. It is in /launch/diff.patch, and /work holds its head, read-only.\n", o.pr.Number)
+	brief := text + fmt.Sprintf("\n# Task\n\nJudge the change pull request #%d makes for this issue. It is in /launch/diff.patch, and /work holds its head, read-only.\n", o.PR.Number)
 
 	var reply jobReply
 	err = c.withSlot(ctx, func(slot jobSlot) (err error) {

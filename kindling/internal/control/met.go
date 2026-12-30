@@ -83,8 +83,8 @@ func metClosingBody(a *issue.Attempt) string {
 }
 
 func (s *Kindling) closeMet(ctx context.Context, o observed) error {
-	n := o.issue.Number
-	a := o.ledger.Last()
+	n := o.Issue.Number
+	a := o.Ledger.Last()
 	if err := s.publishClosing(ctx, n, metClosingBody(a), nil, &issue.Completion{Decision: a.Started}); err != nil {
 		return err
 	}

@@ -800,7 +800,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	waiting, _ := f.state().find(8)
 	d := tableDraft()
 	d.Parent, d.Distinct = 30, true
-	o := observed{issue: waiting, pr: &github.PR{Number: 80, State: "closed", Merged: true}, followUps: []issue.Draft{d}}
+	o := observed{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}
 	ctx := context.Background()
 	if err := f.s.fileMerged(ctx, o, func(st issue.Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
 		t.Fatal(err)
@@ -893,7 +893,7 @@ func TestEpicGroupingAsksOnTheSplitTemplate(t *testing.T) {
 	c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) {
 		return jobReply{outcome: issue.OutcomeFailed}, nil
 	}}
-	if _, err := j.run(t.Context(), c, observed{epicSplit: &issue.EpicSplit{Brief: "group"}}); err != nil {
+	if _, err := j.run(t.Context(), c, issue.Snapshot{EpicSplit: &issue.EpicSplit{Brief: "group"}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.turns) != 1 {

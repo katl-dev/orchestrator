@@ -649,11 +649,11 @@ func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 	merged := func(head string) observed {
 		pr := &github.PR{Number: 70, State: "closed", Merged: true}
 		pr.Head.SHA = head
-		return observed{pr: pr}
+		return observed{Snapshot: issue.Snapshot{PR: pr}}
 	}
 	keys := func(o observed) []string {
 		var k []string
-		for _, d := range reviewFollowUps(o) {
+		for _, d := range reviewFollowUps(o.Snapshot) {
 			k = append(k, d.Key)
 		}
 		return k
@@ -673,7 +673,7 @@ func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			o := merged(tt.head)
-			o.reviews = tt.reviews
+			o.Reviews = tt.reviews
 			if got := keys(o); !slices.Equal(got, tt.want) {
 				t.Errorf("filed %q, want %q", got, tt.want)
 			}
@@ -751,8 +751,8 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(o.followUps) != 3 {
-		t.Fatalf("%d follow-ups in force, want the 3 seeded", len(o.followUps))
+	if len(o.FollowUps) != 3 {
+		t.Fatalf("%d follow-ups in force, want the 3 seeded", len(o.FollowUps))
 	}
 	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)

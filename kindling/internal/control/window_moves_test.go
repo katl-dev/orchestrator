@@ -486,7 +486,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			if !tc.due {
 				return
 			}
-			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(o.spreadHead.Candidates[0], "leave")}})}
+			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(o.SpreadHead.Candidates[0], "leave")}})}
 			if err := runArchReview(f.s, context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
@@ -534,7 +534,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			o := spreadObserve(t, f)
-			c := &o.spreadHead.Candidates[0]
+			c := &o.SpreadHead.Candidates[0]
 			if largeExcerpts {
 				c.Edit.Before, c.Edit.After = strings.Repeat("x", 6000), strings.Repeat("y", 6000)
 				for i := range c.Sites {

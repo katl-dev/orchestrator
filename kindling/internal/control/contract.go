@@ -20,7 +20,7 @@ import (
 // because it is what finished before the failure. When stopping reports true
 // for an error, run returns it with a nil update.
 type modelJob interface {
-	run(ctx context.Context, c jobContext, o observed) (issue.Update, error)
+	run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error)
 }
 
 // jobContext is what the loop lends a running job.
@@ -181,7 +181,7 @@ func askRepair(ctx context.Context, slot jobSlot, w workTree, rec *issue.Attempt
 // perform returns the job function that runs m and stores what it decided.
 func (s *Kindling) perform(m modelJob, o observed) func(context.Context, *job) error {
 	return func(ctx context.Context, j *job) error {
-		update, err := m.run(ctx, jobRun{s: s, j: j}, o)
+		update, err := m.run(ctx, jobRun{s: s, j: j}, o.Snapshot)
 		if update == nil {
 			return err
 		}
