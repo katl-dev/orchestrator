@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -15,7 +16,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -64,15 +64,6 @@ func spreadObserve(t *testing.T, f *fixture) observe.Observation {
 	return o
 }
 
-func answerSpread(c spread.Candidate, decision string) roles.SpreadAnswer {
-	return roles.SpreadAnswer{
-		Candidates: []roles.SpreadCitation{{Candidate: c.ID, Evidence: []string{"1", "2"}}},
-		Decision:   decision, Reason: "The callers all share the same resolver choice.",
-		Obligation: "Resolve the repository name", NextEdit: "Change which resolver all callers use.",
-		Cost: "One shared resolver removes edits to every caller.",
-	}
-}
-
 // Reject gating spread on scout output or code-only paths, and using separate
 // reviewer calls for the two kinds of evidence.
 func TestSpreadJudgmentWithScout(t *testing.T) {
@@ -101,7 +92,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 					instance.Existing[0].Path = "existing.go"
 					instances = []ledger.Instance{instance}
 				}
-				h.results = append(h.results, mustJSON(report))
+				h.results = append(h.results, jobstest.JSON(report))
 				act := deriveUnder(f.s, o, f.s.config().Limits)
 				if act.Kind != decide.ActScout {
 					t.Fatalf("first action = %+v", act)
@@ -111,9 +102,9 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 				}
 				o = spreadObserve(t, f)
 			}
-			answer := answerSpread(c, "leave")
+			answer := jobstest.SpreadAnswer(c, "leave")
 			answer.Reason = "This is a one-time rename."
-			h.results = append(h.results, mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{answer}}))
+			h.results = append(h.results, jobstest.JSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{answer}}))
 			if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActArchReview {
 				t.Fatalf("action = %+v, want architectural judgment", act)
 			}
@@ -155,11 +146,11 @@ func TestSpreadRefusedJudgment(t *testing.T) {
 	f, _, _ := spreadFixture(t, h, true, 100)
 	o := spreadObserve(t, f)
 	c := o.SpreadHead.Candidates[0]
-	a := answerSpread(c, "consolidate")
+	a := jobstest.SpreadAnswer(c, "consolidate")
 	a.Candidates[0].Evidence = []string{"unknown"}
 	h.results = []string{
-		mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}}),
-		mustJSON(archResult{Status: "judged"}),
+		jobstest.JSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{a}}),
+		jobstest.JSON(archResult{Status: "judged"}),
 	}
 	if err := runArchReview(f.s, context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
@@ -187,7 +178,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			o := spreadObserve(t, f)
 			candidate := duplicateCandidate()
 			candidate.Sites[0].At.Path = "existing.go"
-			h.results = []string{mustJSON(scoutResult{Searched: []string{"resolver"}, Candidates: []issue.Candidate{candidate}})}
+			h.results = []string{jobstest.JSON(scoutResult{Searched: []string{"resolver"}, Candidates: []issue.Candidate{candidate}})}
 			act := deriveUnder(f.s, o, f.s.config().Limits)
 			if act.Kind != decide.ActScout {
 				t.Fatalf("first action = %+v", act)
@@ -201,7 +192,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			}
 			instance := decidetest.DuplicateInstance()
 			instance.Existing[0].Path = "existing.go"
-			judgment := mustJSON(archResult{Status: "judged", Instances: []ledger.Instance{instance}})
+			judgment := jobstest.JSON(archResult{Status: "judged", Instances: []ledger.Instance{instance}})
 			if name == ledger.OutcomeTimeout || name == ledger.OutcomeAbandoned || name == "timeout then refused" {
 				// Recover the failed combined attempt from the ledger, as
 				// observation does after a timeout or interrupted launch.
@@ -239,7 +230,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			refuseRetry := name == "refusal limit" || name == "timeout then refused"
 			if refuseRetry {
 				instance.Added.Line = 99
-				bad := mustJSON(archResult{Status: "judged", Instances: []ledger.Instance{instance}})
+				bad := jobstest.JSON(archResult{Status: "judged", Instances: []ledger.Instance{instance}})
 				h.results = append(h.results, bad, bad)
 			} else {
 				h.results = append(h.results, judgment)
@@ -282,7 +273,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			}
 			o := spreadObserve(t, f)
 			c := o.SpreadHead.Candidates[0]
-			a := answerSpread(c, "issue")
+			a := jobstest.SpreadAnswer(c, "issue")
 			a.Correction = &roles.SpreadCorrection{
 				Title: "Resolve the repository name", Kind: "task",
 				Change:     "One implementation serves the sites at b.go:3 and existing.go:3.",
@@ -313,7 +304,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				candidate.Sites[0].At.Path = "existing.go"
 				o.ScoutReport = &issue.ScoutReport{Candidates: []issue.Candidate{candidate}}
 			}
-			h.results = []string{mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{a}})}
+			h.results = []string{jobstest.JSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{a}})}
 			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}

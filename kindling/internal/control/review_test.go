@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -26,13 +25,14 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review/reviewtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
-	"github.com/katl-dev/orchestrator/roles"
 )
 
 // scriptedReviewer returns the next scripted result on each run and reports a
@@ -104,89 +104,6 @@ func (h *scriptedReviewer) Decode(stream io.Reader, emit func(agent.Event) error
 	return emit(agent.Event{Kind: agent.EventEnd})
 }
 
-var reviewerTemplate = func() *roles.Template {
-	tmpl, err := roles.Load("reviewer")
-	if err != nil {
-		panic(err)
-	}
-	return tmpl
-}()
-
-const reviewEvidence = "The cited line shows the behaviour."
-
-// reviewResultJSON renders findings in the finder template's shape.
-func reviewResultJSON(verdict string, findings ...issue.Finding) string {
-	entries := make([]templateFinding, 0, len(findings))
-	for _, f := range findings {
-		entry := templateFinding{
-			At: f.Location, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Ordinary,
-			Consequence: reviewpolicy.WrongResult, Effect: f.Body, OnMain: "The prior behaviour holds.",
-			Elsewhere: []ledger.Location{}, Evidence: reviewEvidence, Title: "Address the finding",
-			DoneWhen: "The cited case works.",
-		}
-		switch {
-		case f.Severity == issue.SeverityFollowUp:
-			entry.Trigger = reviewpolicy.Coinciding
-			entry.Title = f.Draft.Title
-		case f.Severity == issue.SeverityNit:
-			entry.Consequence = reviewpolicy.Cosmetic
-			line := fmt.Sprintf("line %d", f.Line)
-			entry.Edit = []issue.TemplateLineEdit{{At: f.Location, Text: &line, Replace: []string{fmt.Sprintf("Line %d", f.Line)}}}
-		case f.Ground == issue.GroundDoneWhen:
-			entry.Question = reviewpolicy.DoneWhen
-		case f.Ground == issue.GroundRule:
-			entry.Question = reviewpolicy.Rule
-		}
-		if f.Carries != 0 {
-			carries := strconv.Itoa(f.Carries)
-			entry.Carries = &carries
-		}
-		entries = append(entries, entry)
-	}
-	var openDecision *string
-	if verdict == ledger.OutcomeDesign {
-		decision := "Choose which behaviour the design requires."
-		openDecision = &decision
-	}
-	return mustJSON(templateReview{Summary: "s", Findings: entries, OpenDecision: openDecision})
-}
-
-var checkerTemplate = func() *roles.Template {
-	tmpl, err := roles.Load("checker")
-	if err != nil {
-		panic(err)
-	}
-	return tmpl
-}()
-
-func checkResultJSON(checks ...templateCheck) string {
-	return mustJSON(map[string][]templateCheck{"checks": checks})
-}
-
-// confirmReview gives each finding a check that confirms its reported facts.
-func confirmReview(raw string) string {
-	return checkResultJSON(reviewChecks(raw)...)
-}
-
-func reviewChecks(raw string) []templateCheck {
-	var review templateReview
-	if err := json.Unmarshal([]byte(raw), &review); err != nil {
-		panic(err)
-	}
-	checks := make([]templateCheck, 0, len(review.Findings))
-	for i, f := range review.Findings {
-		checks = append(checks, templateCheck{
-			Finding: strconv.Itoa(i + 1), Holds: "yes", Reason: "The code shows the behaviour.",
-			Origin: f.Origin, Trigger: f.Trigger, Consequence: f.Consequence, Confirmed: f.Elsewhere,
-		})
-	}
-	return checks
-}
-
-func blockingAt(path string, line int, ground string, carries int) issue.Finding {
-	return issue.Finding{Location: ledger.Location{Path: path, Line: line}, Severity: issue.SeverityBlocking, Ground: ground, Carries: carries, Body: fmt.Sprintf("defect at %s:%d", path, line)}
-}
-
 // reviewFixture prepares a pull request on branch kindling/issue-7 whose head
 // is returned, with the scripted reviewer configured. With earlier set, the head
 // changes only line 5 of a.go. The pull request holds a review of the previous
@@ -224,7 +141,7 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 	})
 	if earlier {
 		if len(findings) == 0 {
-			findings = []issue.Finding{nitAt("a.go", 1), blockingAt("a.go", 2, issue.GroundRule, 0)}
+			findings = []issue.Finding{jobstest.NitAt("a.go", 1), jobstest.BlockingAt("a.go", 2, issue.GroundRule, 0)}
 		}
 		f.seedReview(issue.Review{
 			Head: reviewed, Verdict: ledger.OutcomeChanges, Profile: earlierProfile,
@@ -244,16 +161,6 @@ func (f *fixture) runReview() error {
 	return runReviewJob(f.s, ctx, jobOf(o), o, "two/c/low", "two/c/low")
 }
 
-// postedReviews returns the reviews on the pull request, oldest first.
-func (f *fixture) postedReviews() []issue.Review {
-	f.t.Helper()
-	var reviews []issue.Review
-	for _, r := range f.document().PullRequests[70].Reviews {
-		reviews = append(reviews, r.Value)
-	}
-	return reviews
-}
-
 func (f *fixture) reviewerAttempts() []ledger.Attempt {
 	var found []ledger.Attempt
 	for _, a := range f.ledger() {
@@ -267,11 +174,11 @@ func (f *fixture) reviewerAttempts() []ledger.Attempt {
 // A repair turn resumes the reviewer's session and is priced as one. Rejects
 // starting a fresh session, or charging the repair as a full run.
 func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
-	repaired := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
+	repaired := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 3, issue.GroundRegression, 0))
 	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 
 	h := &scriptedReviewer{
-		results: []string{invalid, repaired, confirmReview(repaired)},
+		results: []string{invalid, repaired, jobstest.ConfirmReview(repaired)},
 		usage: [][]agent.Usage{
 			{{Input: 1}, {Model: "free", CacheRead: 9}, {Input: 3}},
 			{{Input: 5}},
@@ -318,11 +225,11 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 // Replacing an interrupted repair session must supply the original review
 // brief and refused findings as well as the instructions for repairing them.
 func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
-	repaired := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
+	repaired := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 3, issue.GroundRegression, 0))
 	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 	repairStarted := filepath.Join(t.TempDir(), "repair-started")
 	h := &scriptedReviewer{
-		results: []string{invalid, repaired, repaired, confirmReview(repaired)},
+		results: []string{invalid, repaired, repaired, jobstest.ConfirmReview(repaired)},
 		scripts: []string{"", fmt.Sprintf(`touch %q
 while :; do sleep 0.05; done`, repairStarted)},
 	}
@@ -395,7 +302,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 // Rewriting the issue's ledger after a rate change must keep the old row's
 // rate and charge and apply the new rate to the new row.
 func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
-	approved := reviewResultJSON(ledger.OutcomeApprove)
+	approved := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
 	h := &scriptedReviewer{
 		results: []string{approved, approved},
 		usage:   [][]agent.Usage{{{Input: 3}}, {{Input: 3}}},
@@ -443,9 +350,9 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 // Reject promoting a capped follow-up when it is reported again after its
 // approval has been carried over a rebase.
 func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
-	first := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 0))
-	repeated := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
-	h := &scriptedReviewer{results: []string{first, confirmReview(first), repeated, confirmReview(repeated)}}
+	first := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 9, issue.GroundRule, 0))
+	repeated := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1))
+	h := &scriptedReviewer{results: []string{first, jobstest.ConfirmReview(first), repeated, jobstest.ConfirmReview(repeated)}}
 	f, head := reviewFixture(t, h, true, "two/c/low")
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
@@ -496,8 +403,8 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 // lines can support new blocking findings. An ancestry check would hide it,
 // and a context diff would report more of a.go as added than the cap uses.
 func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 5, issue.GroundRule, 0), blockingAt("a.go", 9, issue.GroundRule, 0))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 5, issue.GroundRule, 0), jobstest.BlockingAt("a.go", 9, issue.GroundRule, 0))
+	h := &scriptedReviewer{results: []string{raw, jobstest.ConfirmReview(raw)}}
 	f, reviewed := reviewFixture(t, h, false, "")
 	r := f.repo
 	// The earlier head must already be in the mirror when the branch moves.
@@ -514,7 +421,7 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 	f.seedReview(issue.Review{
 		Head: reviewed, Verdict: ledger.OutcomeChanges, Profile: "one/a/high",
-		Findings: []issue.Finding{blockingAt("a.go", 2, issue.GroundRule, 0)},
+		Findings: []issue.Finding{jobstest.BlockingAt("a.go", 2, issue.GroundRule, 0)},
 	})
 
 	if err := f.runReview(); err != nil {
@@ -553,29 +460,12 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 	}
 }
 
-func mustJSON(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		panic(err)
-	}
-	return string(b)
-}
-
-// followUpAt is a follow-up finding that files the draft.
-func followUpAt(path string, line int, d issue.Draft) issue.Finding {
-	return issue.Finding{Location: ledger.Location{Path: path, Line: line}, Severity: issue.SeverityFollowUp, Ground: "none", Body: "worth doing: " + d.Title, Draft: &d}
-}
-
-func nitAt(path string, line int) issue.Finding {
-	return issue.Finding{Location: ledger.Location{Path: path, Line: line}, Severity: issue.SeverityNit, Body: "nit"}
-}
-
 // The job's refusal is the loop's to store: the checker starts its own session
 // under its role's schema without web tools, repairs in that session, and one
 // refused check leads to another review.
 func TestRefusedCheckerLeadsToAnotherReview(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
-	refused := checkResultJSON()
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 1, issue.GroundRule, 0))
+	refused := jobstest.CheckResultJSON()
 	h := &scriptedReviewer{results: []string{raw, refused, refused}}
 	f, _ := reviewFixture(t, h, false, "")
 	if err := f.runReview(); err != nil {
@@ -583,7 +473,7 @@ func TestRefusedCheckerLeadsToAnotherReview(t *testing.T) {
 	}
 
 	if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "s1" ||
-		h.specs[1].Web || string(h.specs[1].ResultSchema) != string(checkerTemplate.Schema()) {
+		h.specs[1].Web || string(h.specs[1].ResultSchema) != string(reviewtest.Checker.Schema()) {
 		t.Fatalf("launches = %+v, want a fresh checker without web tools and one repair in its session", h.specs)
 	}
 	attempts := f.ledger()
@@ -618,11 +508,11 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 // An unchanged plan's draft cannot suppress a finding, and a collision with
 // the writer's key is resolved by Kindling without a finder repair.
 func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, filingtest.TableDraft()))
-	checks := reviewChecks(raw)
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft()))
+	checks := jobstest.ReviewChecks(raw)
 	planOnly := "plan-only"
 	checks[0].Duplicate = &planOnly
-	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...), confirmReview(raw)}}
+	h := &scriptedReviewer{results: []string{raw, jobstest.CheckResultJSON(checks...), jobstest.ConfirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	started := time.Now()
 	unchanged := started.Add(time.Second)
@@ -661,24 +551,6 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	}
 }
 
-// Deliberate duplication: trialFinding in jobs/review builds the same finding.
-// Join them if the job's result types are shared.
-func trialReviewFinding() (templateFinding, templateCheck) {
-	f := templateFinding{
-		At: ledger.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
-		Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
-		DoneWhen: "The runner polls again after an expired lease.", OnMain: "The prior behaviour holds.",
-		Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding,
-		Consequence: reviewpolicy.WrongResult, Elsewhere: []ledger.Location{},
-	}
-	c := templateCheck{
-		Finding: "1", Holds: "yes", Reason: "The code shows the behaviour.",
-		Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult,
-		Confirmed: []ledger.Location{},
-	}
-	return f, c
-}
-
 // Drafting every verified finding as a task is insufficient evidence that it
 // was an ordinary, single-site follow-up with all the finding text intact.
 func TestStoredReviewFollowUpProvenance(t *testing.T) {
@@ -701,7 +573,7 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 		{name: "legacy draft", exclusion: "missing-review-provenance"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			finding, check := trialReviewFinding()
+			finding, check := jobstest.TrialReviewFinding()
 			var earlier *issue.Review
 			switch tc.name {
 			case "architectural with an additional site":
@@ -710,14 +582,14 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 				check.Trigger = reviewpolicy.Ordinary
 				earlier = &issue.Review{}
 			}
-			findings, checks := []templateFinding{finding}, []templateCheck{check}
+			findings, checks := []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}
 			if tc.name == "grouped" {
 				finding.At.Line++
 				group := "lease expiry"
 				checks[0].Group, check.Group, check.Finding = &group, &group, "2"
 				findings, checks = append(findings, finding), append(checks, check)
 			}
-			r := storedReview(t, findings, checks, earlier)
+			r := reviewtest.Stored(t, findings, checks, earlier)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			switch tc.name {
 			case "risky review":
@@ -764,7 +636,7 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 	confirmed := ledger.Location{Path: "lease_test.go", Line: 3}
 	for _, mode := range []string{"architectural", "same site"} {
 		t.Run(mode, func(t *testing.T) {
-			finding, check := trialReviewFinding()
+			finding, check := jobstest.TrialReviewFinding()
 			duplicate, duplicateCheck := finding, check
 			if mode != "same site" {
 				duplicate.At.Line++
@@ -776,8 +648,8 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 				duplicate.Elsewhere, duplicateCheck.Confirmed = []ledger.Location{confirmed}, []ledger.Location{confirmed}
 				wantSites = append(wantSites, confirmed)
 			}
-			findings, checks := []templateFinding{finding, duplicate}, []templateCheck{check, duplicateCheck}
-			r := storedReview(t, findings, checks, nil)
+			findings, checks := []jobstest.ReviewFinding{finding, duplicate}, []jobstest.ReviewCheck{check, duplicateCheck}
+			r := reviewtest.Stored(t, findings, checks, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			f.reopenStore()
@@ -802,10 +674,10 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 // Oversized evidence must leave space for all group members' criteria and
 // sites. An existing issue standing for the draft must also get those sites.
 func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
-	findings, checks := []templateFinding{}, []templateCheck{}
+	findings, checks := []jobstest.ReviewFinding{}, []jobstest.ReviewCheck{}
 	group := "lease failure"
 	for i := 1; i <= 9; i++ {
-		finding, check := trialReviewFinding()
+		finding, check := jobstest.TrialReviewFinding()
 		finding.At = ledger.Location{Path: "primary.go", Line: i}
 		finding.Title = "Repair lease failure"
 		finding.DoneWhen = fmt.Sprintf("Lease case %d succeeds.", i)
@@ -814,7 +686,7 @@ func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
 		check.Finding, check.Group, check.Confirmed = strconv.Itoa(i), &group, finding.Elsewhere
 		findings, checks = append(findings, finding), append(checks, check)
 	}
-	d := *storedReview(t, findings, checks, nil).Findings[0].Draft
+	d := *reviewtest.Stored(t, findings, checks, nil).Findings[0].Draft
 	for _, match := range []bool{false, true} {
 		t.Run(fmt.Sprintf("match=%t", match), func(t *testing.T) {
 			f := newFiling(t)
@@ -847,17 +719,17 @@ func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
 // These checks reject a batch cap, filing each finding separately, filing a
 // duplicate, omitting a confirmed site or copying an unconfirmed site.
 func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
-	var reported []templateFinding
-	var checks []templateCheck
+	var reported []jobstest.ReviewFinding
+	var checks []jobstest.ReviewCheck
 	group, duplicate := "wider failure", "1"
 	for i := 1; i <= 6; i++ {
-		f := templateFinding{
+		f := jobstest.ReviewFinding{
 			At: ledger.Location{Path: "a.go", Line: i}, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change,
 			Trigger: reviewpolicy.Ordinary, Consequence: reviewpolicy.WrongResult, Elsewhere: []ledger.Location{},
 			Title: fmt.Sprintf("Correct review case %d", i), DoneWhen: fmt.Sprintf("Review case %d works.", i),
-			Effect: fmt.Sprintf("Case %d fails.", i), Evidence: reviewEvidence, OnMain: "The prior behaviour holds.",
+			Effect: fmt.Sprintf("Case %d fails.", i), Evidence: jobstest.ReviewEvidence, OnMain: "The prior behaviour holds.",
 		}
-		check := templateCheck{
+		check := jobstest.ReviewCheck{
 			Finding: strconv.Itoa(i), Holds: "yes", Reason: "The code shows the behaviour.",
 			Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult,
 			Confirmed: []ledger.Location{},
@@ -876,8 +748,8 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 		checks = append(checks, check)
 	}
 	slices.Reverse(checks) // The first member and its key follow finder order.
-	raw := mustJSON(templateReview{Summary: "The review.", Findings: reported})
-	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...)}}
+	raw := jobstest.JSON(jobstest.ReviewResult{Summary: "The review.", Findings: reported})
+	h := &scriptedReviewer{results: []string{raw, jobstest.CheckResultJSON(checks...)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits.FiledDrafts = 4
 	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head)))
@@ -917,8 +789,8 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 // its approval and all draft work. A limit checked only at filing hides the
 // refusal until after merge, and a limit used for the verdict blocks the PR.
 func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, filingtest.TableDraft()))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft()))
+	h := &scriptedReviewer{results: []string{raw, jobstest.ConfirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits.FiledDrafts = 2
 	started := time.Now()

@@ -86,14 +86,6 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 	return order
 }
 
-func labelled(n int, labels ...string) github.Issue {
-	i := github.Issue{Number: n}
-	for _, l := range labels {
-		i.Labels = append(i.Labels, github.Label{Name: l})
-	}
-	return i
-}
-
 // TestSlotGoesByRank fails an implementation that grants the slot in the order
 // issues were requeued (the listing is newest first), that prefers the newest
 // issue, that takes the waiting issues in map order, or that counts only direct
@@ -110,7 +102,7 @@ func TestSlotGoesByRank(t *testing.T) {
 		{
 			// Oldest-first alone would start 5 before 9.
 			name:     "started work before new work",
-			selected: []github.Issue{labelled(5), labelled(9), labelled(7)},
+			selected: []github.Issue{githubtest.Labelled(5), githubtest.Labelled(9), githubtest.Labelled(7)},
 			started:  map[int]bool{9: true},
 			ready:    []int{5, 9, 7},
 			want:     []int{9, 5, 7},
@@ -118,7 +110,7 @@ func TestSlotGoesByRank(t *testing.T) {
 		{
 			// The prioritised issues are the newest, and 9 has higher priority.
 			name:     "priority before none, highest first",
-			selected: []github.Issue{labelled(3), githubtest.Prioritised(labelled(8), "p2"), githubtest.Prioritised(labelled(9), "p1"), labelled(4)},
+			selected: []github.Issue{githubtest.Labelled(3), githubtest.Prioritised(githubtest.Labelled(8), "p2"), githubtest.Prioritised(githubtest.Labelled(9), "p1"), githubtest.Labelled(4)},
 			ready:    []int{3, 8, 9, 4},
 			want:     []int{9, 8, 3, 4},
 		},
@@ -126,14 +118,14 @@ func TestSlotGoesByRank(t *testing.T) {
 			// 9 blocks 5 which blocks 6: two wait on it, one of them indirectly.
 			// 4 blocks only 10, and is older. 2 and 3 block nothing.
 			name:      "more dependants first, through other issues, then older",
-			selected:  []github.Issue{labelled(2), labelled(3), labelled(4), labelled(9), labelled(5), labelled(6), labelled(10)},
+			selected:  []github.Issue{githubtest.Labelled(2), githubtest.Labelled(3), githubtest.Labelled(4), githubtest.Labelled(9), githubtest.Labelled(5), githubtest.Labelled(6), githubtest.Labelled(10)},
 			blockedBy: map[int][]int{5: {9}, 6: {5}, 10: {4}},
 			ready:     []int{2, 3, 4, 9},
 			want:      []int{9, 4, 2, 3},
 		},
 		{
 			name:      "started outranks priority, which outranks dependants",
-			selected:  []github.Issue{labelled(1), githubtest.Prioritised(labelled(2), "p1"), labelled(3), labelled(4)},
+			selected:  []github.Issue{githubtest.Labelled(1), githubtest.Prioritised(githubtest.Labelled(2), "p1"), githubtest.Labelled(3), githubtest.Labelled(4)},
 			started:   map[int]bool{3: true},
 			blockedBy: map[int][]int{4: {1}},
 			ready:     []int{1, 2, 3},

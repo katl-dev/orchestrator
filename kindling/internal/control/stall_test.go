@@ -11,7 +11,7 @@ import (
 )
 
 func stallIssue(n int, labels ...string) github.Issue {
-	i := labelled(n, labels...)
+	i := githubtest.Labelled(n, labels...)
 	i.ID, i.State, i.User.Login = int64(n)*1000, "open", "me"
 	return i
 }
@@ -20,7 +20,7 @@ func stallIssue(n int, labels ...string) github.Issue {
 func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0)
-	f.add(labelled(13, issue.LabelTask))
+	f.add(githubtest.Labelled(13, issue.LabelTask))
 	f.edit(func(st *githubtest.State) {
 		pr := githubtest.OpenPR("head", false)
 		pr.Head.Ref = issue.BranchName(13)
@@ -41,9 +41,9 @@ func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
 func TestResyncSelectsSpikeBehindDesign(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0)
-	f.add(labelled(13, "kind/design"))
-	f.add(labelled(14, "kind/spike"))
-	f.add(labelled(15, "kind/spike"))
+	f.add(githubtest.Labelled(13, "kind/design"))
+	f.add(githubtest.Labelled(14, "kind/spike"))
+	f.add(githubtest.Labelled(15, "kind/spike"))
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13}, 13: {14}, 14: {15}} })
 
 	f.s.resync(context.Background())

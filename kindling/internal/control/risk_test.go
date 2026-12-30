@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -55,7 +56,7 @@ func lowRiskResult(t *testing.T, reason any, review string) string {
 		t.Fatal(err)
 	}
 	result["low_risk"] = reason
-	return mustJSON(result)
+	return jobstest.JSON(result)
 }
 
 const (
@@ -67,12 +68,12 @@ const (
 // approval, which merges an unreviewed change, offering it again or judging
 // again on the same head, and a repair turn that loses the field.
 func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
-	finding := blockingAt("file.txt", 1, issue.GroundRegression, 0)
+	finding := jobstest.BlockingAt("file.txt", 1, issue.GroundRegression, 0)
 	f, h := riskFixture(
 		t, riskyVerdict,
-		lowRiskResult(t, "Only wording changes.", reviewResultJSON(ledger.OutcomeChanges, finding)),
-		lowRiskResult(t, "Only wording changes.", reviewResultJSON(ledger.OutcomeApprove)),
-		reviewResultJSON(ledger.OutcomeApprove),
+		lowRiskResult(t, "Only wording changes.", jobstest.ReviewResultJSON(ledger.OutcomeChanges, finding)),
+		lowRiskResult(t, "Only wording changes.", jobstest.ReviewResultJSON(ledger.OutcomeApprove)),
+		jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 	)
 	f.judgeRisk()
 	requireNext(t, f, decide.ActReview)

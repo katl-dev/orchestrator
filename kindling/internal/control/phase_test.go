@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -25,9 +26,9 @@ import (
 // spending the recovery on an attempt without a verdict, or granting another
 // recovery review after a reviewer has returned a verdict.
 func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1))
 	invalid := strings.Replace(raw, `"trigger":"ordinary"`, `"trigger":null`, 1)
-	h := &scriptedReviewer{results: []string{invalid, invalid, raw, confirmReview(raw)}}
+	h := &scriptedReviewer{results: []string{invalid, invalid, raw, jobstest.ConfirmReview(raw)}}
 	f, _ := reviewFixture(t, h, false, "")
 	// The PR already includes the prerequisite. The running build still
 	// lacks it, so recovery must wait for that build as before.
@@ -46,14 +47,14 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 		fix.Merged, fix.MergeCommitSHA = true, merged
 		st.OtherPRs = []github.PR{*fix}
 	})
-	prior := followUpAt("a.go", 9, filingtest.TableDraft())
+	prior := jobstest.FollowUpAt("a.go", 9, filingtest.TableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	approval := issue.Review{
 		Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
 		Summary: "Carried approval with a capped follow-up.", Findings: []issue.Finding{prior},
 		Carried: &issue.CarriedReview{From: "earlier", Origin: "earlier"},
 	}
-	block := blockingAt("a.go", 9, issue.GroundRule, 1)
+	block := jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1)
 	block.Disposition = reviewpolicy.Block
 	rejection := issue.Review{
 		Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/c/low",
@@ -197,19 +198,19 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 // Reject rechecking instead of reviewing during recovery, or restoring the
 // erroneous rejection after a recheck attempt, including an interrupted carry.
 func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1))
+	h := &scriptedReviewer{results: []string{raw, jobstest.ConfirmReview(raw)}}
 	f, earlier := reviewFixture(t, h, false, "")
 	lines := f.repo.Run(f.repo.Origin, "show", earlier+":a.go") + "\n"
 	head := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
 	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
-	prior := followUpAt("a.go", 9, filingtest.TableDraft())
+	prior := jobstest.FollowUpAt("a.go", 9, filingtest.TableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	approval := issue.Review{
 		Head: earlier, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
 		Summary: "Earlier capped follow-up.", Findings: []issue.Finding{prior},
 	}
-	block := blockingAt("a.go", 9, issue.GroundRule, 1)
+	block := jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1)
 	block.Disposition = reviewpolicy.Block
 	f.seedReview(approval)
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/c/low", Findings: []issue.Finding{block}})

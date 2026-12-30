@@ -16,8 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
@@ -37,28 +35,6 @@ func legacyMarker(kind, payload string) string {
 func (f *fixture) initStore() {
 	f.t.Helper()
 	f.reopenStore()
-}
-
-func (f *fixture) reopenStore() {
-	f.t.Helper()
-	if err := f.s.store.Close(); err != nil {
-		f.t.Fatal(err)
-	}
-	lock, _, err := f.s.store.Start(f.s.config().Repo, f.s.log)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	releaseFixtureStoreLock(f.t, lock)
-}
-
-func releaseFixtureStoreLock(t *testing.T, lock *os.File) {
-	t.Helper()
-	defer func() { _ = lock.Close() }()
-	// A child forked by a parallel fixture can inherit the descriptor until
-	// exec. Release this fixture's lock before another open can race that exec.
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func requireNext(t *testing.T, f *fixture, want decide.ActionKind) {

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/controltest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -133,7 +134,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 	}
 	f.s.id.self = self.Login
 	f.s.publisher.Interrupted(ctx, pending)
-	releaseFixtureStoreLock(t, lock)
+	controltest.ReleaseStoreLock(t, lock)
 	if d := f.readAttemptDocument(8); d.LedgerDisplay == nil || !d.LedgerDisplay.Pending {
 		t.Fatalf("failed publication lost its pending display: %+v", d.LedgerDisplay)
 	}

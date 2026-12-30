@@ -27,7 +27,7 @@ func TestMirrorLabels(t *testing.T) {
 		st.PR.Labels = labelsNamed("area/y", "priority/p0", "priority/custom")
 	})
 	f.s.rankBy(backlog.Keys(
-		[]github.Issue{f.state().Issue, githubtest.Prioritised(labelled(8, issue.LabelTask), "p0")},
+		[]github.Issue{f.state().Issue, githubtest.Prioritised(githubtest.Labelled(8, issue.LabelTask), "p0")},
 		map[int]bool{7: true, 8: true}, nil, map[int][]int{8: {7}},
 	))
 	if !f.s.ranks.Urgent(7) {

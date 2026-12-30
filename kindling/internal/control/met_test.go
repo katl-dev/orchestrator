@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -43,7 +44,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			claim := author.MetClaim{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{head, "a.txt"}}
 			h := &scriptedReviewer{}
 			if tc.role == config.RolePlanner {
-				h.results = []string{mustJSON(plannerResult{Status: "met", Met: claim})}
+				h.results = []string{jobstest.JSON(plannerResult{Status: "met", Met: claim})}
 			} else {
 				h.results = []string{templated(t, author.ImplementerResult{Status: ledger.OutcomeMet, Met: claim})}
 
@@ -139,7 +140,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	h.results = []string{
 		mustTemplated(author.ImplementerResult{Status: ledger.OutcomeMet, Met: claim}),
 		planResult(t),
-		mustJSON(ledger.Triage{Action: ledger.TriageMaintainer, Summary: "Review the remaining work"}),
+		jobstest.JSON(ledger.Triage{Action: ledger.TriageMaintainer, Summary: "Review the remaining work"}),
 	}
 	f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 4, 2
 	f.seedReplan("", decidetest.AttemptRow(""))

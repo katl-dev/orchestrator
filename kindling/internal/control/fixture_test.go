@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,10 +19,12 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/controltest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review/reviewtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/prlabels"
@@ -153,10 +154,10 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 		// The implementer's result schema and decoding derive from its template.
 		Templates: map[string]*roles.Template{
 			config.RoleImplementer:    implementerTemplate(t),
-			config.RoleReviewer:       reviewerTemplate,
-			config.RoleDesignReviewer: reviewerTemplate,
-			config.RoleRiskyReviewer:  reviewerTemplate,
-			config.RoleChecker:        checkerTemplate,
+			config.RoleReviewer:       reviewtest.Reviewer,
+			config.RoleDesignReviewer: reviewtest.Reviewer,
+			config.RoleRiskyReviewer:  reviewtest.Reviewer,
+			config.RoleChecker:        reviewtest.Checker,
 		},
 	}
 	f.gh, f.harnesses = gh, map[string]agent.Harness{}
@@ -182,15 +183,7 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	f.s.id.signIn("me", cfg.GitHub.Trusted)
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
 
-	// Whatever a test does, kindling never removes the maintainer's label.
-	t.Cleanup(func() {
-		for _, w := range f.state().Writes {
-			request, _ := url.PathUnescape(w)
-			if strings.HasPrefix(request, "DELETE ") && strings.HasSuffix(request, "/labels/"+issue.LabelActionNeeded) {
-				t.Errorf("kindling removed %s: %s", issue.LabelActionNeeded, w)
-			}
-		}
-	})
+	controltest.GuardActionNeeded(t, f.fake())
 	// A resync that a step started must end before the state file goes.
 	t.Cleanup(f.s.inflight.Wait)
 	return f
@@ -256,20 +249,12 @@ func waitForGoroutine(t *testing.T, done <-chan struct{}, deadline time.Time, fr
 	}
 }
 
-func (f *fixture) state() *githubtest.State { return githubtest.LoadState(f.file) }
-
 // A completed triage starts a background resync, so tests must use a snapshot
 // instead of reading the selection field directly.
 func (f *fixture) selection() map[int]bool {
 	f.s.mu.Lock()
 	defer f.s.mu.Unlock()
 	return maps.Clone(f.s.poll.selected)
-}
-
-func (f *fixture) edit(change func(*githubtest.State)) {
-	st := f.state()
-	change(st)
-	st.Save(f.file)
 }
 
 func (f *fixture) reconcile() error { return f.s.reconcile(context.Background(), 7) }
@@ -299,27 +284,6 @@ func (f *fixture) next() decide.Action {
 		f.t.Fatal(err)
 	}
 	return deriveUnder(f.s, o, f.s.config().Limits)
-}
-
-func (f *fixture) seed(edit func(*issue.Document)) {
-	f.t.Helper()
-	if err := f.s.store.Edit(7, edit); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func (f *fixture) document() issue.Document {
-	f.t.Helper()
-	d, err := f.s.store.Load(7)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return d
-}
-
-func (f *fixture) record(attempts ...ledger.Attempt) {
-	f.t.Helper()
-	f.seed(func(d *issue.Document) { d.Ledger.Attempts = attempts })
 }
 
 func (f *fixture) ledger() []ledger.Attempt {
@@ -359,83 +323,12 @@ func (f *fixture) pointers() []github.Comment {
 	})
 }
 
-func (f *fixture) removePRLabel(name string) {
-	f.edit(func(st *githubtest.State) {
-		st.PR.Labels = st.DropLabel(st.PR.Number, st.PR.Labels, name, "a")
-	})
-}
-
-func (f *fixture) addOpenPR() {
-	f.t.Helper()
-	head := f.repo.Run(f.repo.Origin, "rev-parse", "main")
-	f.edit(func(st *githubtest.State) {
-		st.PR = githubtest.OpenPR(head, true)
-		st.PR.Head.Ref = issue.BranchName(7)
-	})
-}
-
-func (f *fixture) closePR() {
-	f.edit(func(st *githubtest.State) { st.PR.State = "closed" })
-}
-
-func (f *fixture) replacePR(number int) {
-	f.edit(func(st *githubtest.State) {
-		st.PR.State = "closed"
-		st.OtherPRs = append(st.OtherPRs, *st.PR)
-		pr := githubtest.OpenPR(st.PR.Head.SHA, true)
-		pr.Number, pr.Head.Ref = number, st.PR.Head.Ref
-		st.PR = pr
-	})
-}
-
-func (f *fixture) removeLabel(name string) {
-	f.edit(func(st *githubtest.State) {
-		st.Issue.Labels = st.DropLabel(st.Issue.Number, st.Issue.Labels, name, "a")
-	})
-}
-
 func (f *fixture) outcomes() string {
 	var o []string
 	for _, a := range f.ledger() {
 		o = append(o, a.Outcome)
 	}
 	return strings.Join(o, " ")
-}
-
-// approvedPR gives the issue an open, approved and green pull request whose
-// head changes the default branch as edit does.
-func (f *fixture) approvedPR(edit func(dir string)) string {
-	f.t.Helper()
-	r := f.repo
-	r.Commit("main", map[string]string{"kindling/main.go": "package main\n\nfunc main() {}\n"}, "kindling")
-	r.Run(r.Origin, "checkout", "-q", "-b", "kindling/issue-7")
-	edit(r.Origin)
-	r.Run(r.Origin, "add", "-A")
-	r.Run(r.Origin, "commit", "-q", "-m", "change")
-	head := r.Run(r.Origin, "rev-parse", "HEAD")
-	r.Run(r.Origin, "checkout", "-q", "main")
-
-	f.edit(func(st *githubtest.State) {
-		pr := githubtest.OpenPR(head, true)
-		pr.Head.Ref = "kindling/issue-7"
-		st.PR = pr
-		st.Message = "Change it\n\nKindling-Refs: #7\n"
-	})
-	f.approve(head)
-	f.record(decidetest.Implemented(head, 1))
-	return head
-}
-
-func (f *fixture) approve(head string) {
-	f.t.Helper()
-	f.postReview(head)
-}
-
-func (f *fixture) clearReviews() {
-	f.seed(func(d *issue.Document) {
-		delete(d.PullRequests, 70)
-	})
-	f.edit(func(st *githubtest.State) { delete(st.Comments, 70) })
 }
 
 // requests returns the comments asking the maintainer to merge.
@@ -500,4 +393,119 @@ func jobOf(o observe.Observation) *attempt.Job {
 func shown(s *Kindling, n int) status.IssueState {
 	st, _ := s.statuses.Of(n)
 	return st
+}
+
+// The methods below lend the fixture what packages below the loop test with.
+
+func (f *fixture) state() *githubtest.State { return f.fake().State() }
+
+func (f *fixture) edit(change func(*githubtest.State)) { f.fake().Edit(change) }
+
+func (f *fixture) add(i github.Issue) { f.fake().Add(i) }
+
+func (f *fixture) addEpic(n int) { controltest.AddEpic(f.fake(), n) }
+
+func (f *fixture) created() []github.Issue { return f.fake().Created() }
+
+func (f *fixture) writes(route string) int { return f.fake().WriteCount(route) }
+
+func (f *fixture) commentsOn(n int, text string) []string { return f.fake().CommentsOn(n, text) }
+
+func (f *fixture) removeLabel(name string) { f.fake().RemoveLabel(name) }
+
+func (f *fixture) removePRLabel(name string) { f.fake().RemovePRLabel(name) }
+
+func (f *fixture) closePR() { f.fake().ClosePR() }
+
+func (f *fixture) replacePR(number int) { f.fake().ReplacePR(number) }
+
+func (f *fixture) reviewedBy(login, state, commit string, minutes int) {
+	f.fake().AddReview(login, state, commit, minutes)
+}
+
+func (f *fixture) subIssues(subs ...github.Issue) { controltest.SubIssues(f.fake(), subs...) }
+
+func (f *fixture) other(i github.Issue, parent int, blockers ...github.Issue) {
+	f.fake().AddOther(i, parent, blockers...)
+}
+
+// closingComment posts a closing marker on issue n as author.
+func (f *fixture) closingComment(n int, author string, moved ...int) {
+	f.t.Helper()
+	controltest.AddMarker(f.t, f.fake(), n, author, "Its requirements moved.", issue.KindClosing, issue.Closing{Moved: moved})
+}
+
+func (f *fixture) closings() []string { return f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing)) }
+
+func (f *fixture) markOrigin(o issue.Origin) {
+	f.t.Helper()
+	controltest.MarkOrigin(f.t, f.fake(), o)
+}
+
+func (f *fixture) closeBeforeFiling() { controltest.CloseBeforeFiling(f.fake()) }
+
+func (f *fixture) seed(edit func(*issue.Document)) {
+	f.t.Helper()
+	controltest.Edit(f.t, f.s.store, 7, edit)
+}
+
+func (f *fixture) document() issue.Document {
+	f.t.Helper()
+	return controltest.Load(f.t, f.s.store, 7)
+}
+
+func (f *fixture) record(attempts ...ledger.Attempt) {
+	f.t.Helper()
+	controltest.Record(f.t, f.s.store, 7, attempts...)
+}
+
+func (f *fixture) reopenStore() {
+	f.t.Helper()
+	controltest.RestartStore(f.t, f.s.store, f.s.config().Repo, f.s.log)
+}
+
+func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
+	f.t.Helper()
+	controltest.PostDrafts(f.t, f.s.store, f.fake(), 7, started, drafts...)
+}
+
+func (f *fixture) postReview(head string, findings ...issue.Finding) {
+	f.t.Helper()
+	controltest.PostReview(f.t, f.s.store, f.fake(), head, findings...)
+}
+
+func (f *fixture) seedReview(review issue.Review) {
+	f.t.Helper()
+	controltest.SeedReview(f.t, f.s.store, f.fake(), review)
+}
+
+func (f *fixture) postedReviews() []issue.Review {
+	f.t.Helper()
+	return controltest.Reviews(f.t, f.s.store)
+}
+
+func (f *fixture) clearReviews() {
+	f.t.Helper()
+	controltest.ClearReviews(f.t, f.s.store, f.fake())
+}
+
+func (f *fixture) addOpenPR() { controltest.OpenPR(f.repo, f.fake()) }
+
+func (f *fixture) approvedPR(edit func(dir string)) string {
+	f.t.Helper()
+	head := controltest.ApprovedPR(f.t, f.repo, f.s.store, f.fake(), edit)
+	f.record(decidetest.Implemented(head, 1))
+	return head
+}
+
+func (f *fixture) approve(head string) {
+	f.t.Helper()
+	f.postReview(head)
+}
+
+// mergedDesign merges issue 7's design under epic 40 after attempts.
+func mergedDesign(f *fixture, attempts ...ledger.Attempt) {
+	f.t.Helper()
+	controltest.MergedSource(f.fake())
+	f.record(attempts...)
 }

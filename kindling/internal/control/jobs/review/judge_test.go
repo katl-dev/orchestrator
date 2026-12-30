@@ -20,7 +20,7 @@ func loadTemplate(t *testing.T, name string) *roles.Template {
 	return tmpl
 }
 
-// Deliberate duplication: trialReviewFinding in control's review_test.go builds
+// Deliberate duplication: jobstest.TrialReviewFinding builds
 // the same finding in the templates' shape. Join them if these types are shared.
 func trialFinding() (finderFinding, findingCheck) {
 	f := finderFinding{

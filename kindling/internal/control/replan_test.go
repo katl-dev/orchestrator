@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -502,7 +503,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 				change += "\nprintf replacement > replacement.txt"
 			}
 			f, h := replanFixture(t, []string{
-				triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
+				triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 			}, "", "", change)
 			f.s.config().Limits.Attempts = 1
 			if verdict == ledger.OutcomeApprove {
@@ -573,10 +574,10 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 // The current plan gets its own round limit and retains the PR's previous
 // reviewer if that profile is still independent of the replacement writer.
 func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
 		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery,
-		raw, confirmReview(raw),
+		raw, jobstest.ConfirmReview(raw),
 		replanDelivery,
 	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "", "printf 'fixed\\n' > replacement.txt")
 	f.s.config().Limits.ReviewRounds = 2
@@ -611,7 +612,7 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 // attempt would be outside the author allowance.
 func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), []string{
-		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
+		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 	}, "", "", "printf 'replacement\\n' > replacement.txt")
 	f.s.config().Limits.Attempts = 1
 	before := f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))

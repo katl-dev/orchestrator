@@ -34,11 +34,12 @@ type asked struct {
 // hundred lines, agents that answer in order, and the little the job takes from
 // the issue and from filing.
 //
-// Deliberate duplication: scriptedRun and reviewResultJSON in control's tests
-// lend the job the same and write the same results. Join them if a second
-// package needs to run this job.
+// Deliberate duplication: jobstest.Replies and jobstest.ReviewResultJSON lend
+// the job the same and write the same results. This one also keeps each turn's
+// role and fails on a turn past the script.
 type reviewRun struct {
 	*jobstest.Context
+	jobstest.Head
 
 	cfg     *config.Config
 	replies []string
@@ -79,14 +80,8 @@ func newRun(t *testing.T, replies ...string) *reviewRun {
 	return r
 }
 
-func (*reviewRun) Diff(context.Context, string, string) (string, error) { return "", nil }
-
 func (r *reviewRun) ChangesSince(context.Context, string, string) (string, error) {
 	return r.changes, nil
-}
-
-func (*reviewRun) BlobLines(context.Context, string, string) ([]string, bool, error) {
-	return strings.SplitAfter(strings.Repeat("line\n", 100), "\n")[:100], true, nil
 }
 
 func (*reviewRun) IssueText(context.Context, issue.Snapshot) (string, error) { return "", nil }

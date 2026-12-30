@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,55 +15,13 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
-func subIssue(n int, state, reason string) github.Issue {
-	return github.Issue{ID: int64(n), Number: n, Title: fmt.Sprintf("part %d", n), State: state, StateReason: reason}
-}
-
-// subIssues makes issue 7 an epic with the given sub-issues.
-func (f *fixture) subIssues(subs ...github.Issue) {
-	f.edit(func(st *githubtest.State) {
-		st.Issue.Type = typed(issue.TypeEpic)
-		st.Issue.User.Login = "me"
-		st.SubIssues = map[int][]github.Issue{7: subs}
-	})
-}
-
-func (f *fixture) other(i github.Issue, parent int, blockers ...github.Issue) {
-	f.edit(func(st *githubtest.State) {
-		if st.Others == nil {
-			st.Others = map[int]githubtest.OtherIssue{}
-		}
-		st.Others[i.Number] = githubtest.OtherIssue{Issue: i, Parent: parent, Blockers: blockers}
-	})
-}
-
-// closingComment posts a closing marker on issue n as author.
-func (f *fixture) closingComment(n int, author string, moved ...int) {
-	f.t.Helper()
-	marker, err := issue.EncodeMarker(issue.KindClosing, issue.Closing{Moved: moved})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.edit(func(st *githubtest.State) { st.AddComment(n, author, "Its requirements moved.\n\n"+marker) })
-}
-
-func (f *fixture) closings() []string {
-	var found []string
-	for _, c := range f.state().Comments[7] {
-		if strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing)) {
-			found = append(found, c.Body)
-		}
-	}
-	return found
-}
-
 // A parent, an epic with sub-issues, is never planned or implemented, whatever it carries
 // and whichever of its sub-issues are open. An implementation that recognises a
 // parent only while one is open would plan it once they all closed, which the
 // closing test covers.
 func TestParentIsNeverWorked(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	f.subIssues(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
+	f.subIssues(githubtest.SubIssue(8, "open", ""), githubtest.SubIssue(9, "closed", "completed"))
 
 	act := f.next()
 	f.must()
@@ -79,14 +36,14 @@ func TestParentIsNeverWorked(t *testing.T) {
 
 func TestParentClosesOnceWhenEverySubIssueCompletes(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	f.subIssues(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
+	f.subIssues(githubtest.SubIssue(8, "open", ""), githubtest.SubIssue(9, "closed", "completed"))
 	f.must()
 	if w := f.state().Writes; len(w) != 0 {
 		t.Fatalf("closed or wrote %q while a sub-issue is open", w)
 	}
 
 	// The close is the second write, after the comment.
-	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", "completed"))
+	f.subIssues(githubtest.SubIssue(8, "closed", "completed"), githubtest.SubIssue(9, "closed", "completed"))
 	f.edit(func(st *githubtest.State) { st.FailAt = 2 })
 	if err := f.reconcile(); err == nil {
 		t.Fatal("the failed close was not reported")
@@ -112,15 +69,15 @@ func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
 	for _, reason := range []string{"completed", "not_planned", "duplicate", ""} {
 		t.Run(reason, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
-			f.subIssues(subIssue(8, "open", ""))
-			child := subIssue(8, "open", "")
+			f.subIssues(githubtest.SubIssue(8, "open", ""))
+			child := githubtest.SubIssue(8, "open", "")
 			child.Type = typed(issue.TypeEpic)
 			child.User.Login = "me"
 			f.other(child, 7)
-			f.other(subIssue(12, "open", ""), 0)
+			f.other(githubtest.SubIssue(12, "open", ""), 0)
 			f.closingComment(9, "a", 12)
 			f.edit(func(st *githubtest.State) {
-				st.SubIssues[8] = []github.Issue{subIssue(9, "closed", reason)}
+				st.SubIssues[8] = []github.Issue{githubtest.SubIssue(9, "closed", reason)}
 				st.SubIssues[7] = []github.Issue{child}
 			})
 			f.must()
@@ -157,10 +114,10 @@ func TestParentRequiresCompleteNonemptyMembership(t *testing.T) {
 		subs  []github.Issue
 	}{
 		{"empty", 0, nil},
-		{"missing", 2, []github.Issue{subIssue(8, "closed", "completed")}},
-		{"duplicate", 2, []github.Issue{subIssue(8, "closed", ""), subIssue(8, "closed", "")}},
-		{"unknown state", 1, []github.Issue{subIssue(8, "", "")}},
-		{"open", 1, []github.Issue{subIssue(8, "open", "")}},
+		{"missing", 2, []github.Issue{githubtest.SubIssue(8, "closed", "completed")}},
+		{"duplicate", 2, []github.Issue{githubtest.SubIssue(8, "closed", ""), githubtest.SubIssue(8, "closed", "")}},
+		{"unknown state", 1, []github.Issue{githubtest.SubIssue(8, "", "")}},
+		{"open", 1, []github.Issue{githubtest.SubIssue(8, "open", "")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
@@ -178,8 +135,8 @@ func TestParentRequiresCompleteNonemptyMembership(t *testing.T) {
 // children with the same number still constitute a complete membership.
 func TestParentClosesWithCrossRepositoryChildren(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	local := subIssue(8, "closed", "completed")
-	external := subIssue(8, "closed", "not_planned")
+	local := githubtest.SubIssue(8, "closed", "completed")
+	external := githubtest.SubIssue(8, "closed", "not_planned")
 	external.ID = 8000
 	external.RepositoryURL = "https://api.github.com/repos/other/repo"
 	f.subIssues(local, external)
@@ -206,12 +163,12 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
-			f.subIssues(subIssue(8, "closed", "not_planned"))
-			f.other(subIssue(9, "open", ""), 0)
+			f.subIssues(githubtest.SubIssue(8, "closed", "not_planned"))
+			f.other(githubtest.SubIssue(9, "open", ""), 0)
 			f.s.config().Issues.Exclude = []string{"kindling/skip"}
 			f.edit(func(st *githubtest.State) {
 				st.ListGraph = true
-				st.Blockers = []github.Issue{subIssue(9, "open", "")}
+				st.Blockers = []github.Issue{githubtest.SubIssue(9, "open", "")}
 				st.Issue.User.Login = tc.author
 				if tc.label != "" {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: tc.label})
@@ -241,13 +198,13 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 // claim survived a failed write and a maintainer adds an open child.
 func TestParentRefreshesMembershipUnderRecoveredClaim(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	f.subIssues(subIssue(8, "closed", "completed"))
+	f.subIssues(githubtest.SubIssue(8, "closed", "completed"))
 	f.edit(func(st *githubtest.State) { st.FailAt = 2 })
 	if err := f.reconcile(); err == nil {
 		t.Fatal("expected close failure")
 	}
 	f.reopenStore()
-	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "open", ""))
+	f.subIssues(githubtest.SubIssue(8, "closed", "completed"), githubtest.SubIssue(9, "open", ""))
 	f.must()
 	if f.state().Issue.State != "open" {
 		t.Fatal("closed with a newly open member")
@@ -262,7 +219,7 @@ func TestParentRefreshesMembershipUnderRecoveredClaim(t *testing.T) {
 // restart, even though the epic is no longer listed among open issues.
 func TestParentRecoversLostCloseResponse(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	f.subIssues(subIssue(8, "closed", "duplicate"))
+	f.subIssues(githubtest.SubIssue(8, "closed", "duplicate"))
 	f.edit(func(st *githubtest.State) {
 		st.FailOn, st.Lost = "close issues/7", true
 		st.ListGraph = true
@@ -355,7 +312,7 @@ func TestIssueWithFollowUpSubIssueGetsImplementerAttempt(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Body = filingtest.FormBody("The queue expires leases.", "the queue expires leases.")
 	})
-	f.followUp(subIssue(8, "open", ""))
+	f.followUp(githubtest.SubIssue(8, "open", ""))
 
 	f.replanStep(decide.ActPlan)
 	f.replanStep(decide.ActImplement)
@@ -377,7 +334,7 @@ func TestClosingFollowUpSubIssueLeavesIssueWorked(t *testing.T) {
 	for _, reason := range []string{"completed", "not_planned", "duplicate"} {
 		t.Run(reason, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
-			f.followUp(subIssue(8, "closed", reason))
+			f.followUp(githubtest.SubIssue(8, "closed", reason))
 
 			if act := f.next(); act.Kind != decide.ActPlan {
 				t.Errorf("next = %v %q, want a plan", act.Kind, act.Reason)
@@ -451,7 +408,7 @@ func TestParentSelectionSurvivesLastSelectedChild(t *testing.T) {
 func TestOrdinaryIssueClosesWithOpenFollowUp(t *testing.T) {
 	f := newFiling(t, "kind/task")
 	mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1")))
-	f.followUp(subIssue(8, "open", ""))
+	f.followUp(githubtest.SubIssue(8, "open", ""))
 	f.must()
 	if f.state().Issue.State != "closed" {
 		t.Fatal("merged ordinary issue waited for its open follow-up")

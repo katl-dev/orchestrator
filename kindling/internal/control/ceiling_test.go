@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -188,8 +189,8 @@ func TestCeilingDiagnosedReview(t *testing.T) {
 }
 
 func testCeilingDiagnosedReview(t *testing.T, mode string) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1))
+	h := &scriptedReviewer{results: []string{raw, jobstest.ConfirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Limits.FiledDrafts = 20
@@ -206,10 +207,10 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	if mode == "failed recovery" {
 		h.results = []string{"{}", "{}"}
 	}
-	prior := followUpAt("a.go", 9, filingtest.TableDraft())
+	prior := jobstest.FollowUpAt("a.go", 9, filingtest.TableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low", Summary: "Earlier approval", Findings: []issue.Finding{prior}})
-	block := blockingAt("a.go", 9, issue.GroundRule, 1)
+	block := jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1)
 	block.Disposition = reviewpolicy.Block
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/c/low", Summary: "False rejection", Findings: []issue.Finding{block}})
 	at := time.Now().Add(-time.Hour)
@@ -937,8 +938,8 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 			fixMode := "legacy"
 			if late {
 				fixMode = "handmade"
-				raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("old-pr.txt", 1, issue.GroundRegression, 0))
-				results = append(results, ordinaryVerdict, raw, confirmReview(raw))
+				raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("old-pr.txt", 1, issue.GroundRegression, 0))
+				results = append(results, ordinaryVerdict, raw, jobstest.ConfirmReview(raw))
 				scripts = append(scripts, "", "", "")
 			}
 			f, h, head, build := ceilingRebaseFixture(t, config.RoleImplementer, fixMode,
@@ -1310,7 +1311,7 @@ func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
 		t.Run(ci, func(t *testing.T) {
 			f, h, head, build := ceilingRebaseFixture(t, config.RoleImplementer, "legacy",
 				[]string{doneResult(t)}, "printf 'Changed\n' > old-pr.txt")
-			finding := nitAt("old-pr.txt", 1)
+			finding := jobstest.NitAt("old-pr.txt", 1)
 			finding.Disposition = reviewpolicy.Nit
 			f.seedReview(issue.Review{
 				Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/d/low",
@@ -2723,16 +2724,16 @@ func TestCeilingClosureAlreadyDue(t *testing.T) {
 func TestCeilingRemainderReview(t *testing.T) {
 	for _, mode := range []string{"approve", "changes-approve", "changes-changes"} {
 		t.Run(mode, func(t *testing.T) {
-			approval := reviewResultJSON(ledger.OutcomeApprove)
+			approval := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
 			results := []string{
 				marshal(t, plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}),
 				replanDelivery,
 			}
 			if mode != "approve" {
-				raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
-				results = append(results, raw, confirmReview(raw), replanDelivery)
+				raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
+				results = append(results, raw, jobstest.ConfirmReview(raw), replanDelivery)
 				if mode == "changes-changes" {
-					results = append(results, raw, confirmReview(raw))
+					results = append(results, raw, jobstest.ConfirmReview(raw))
 				} else {
 					results = append(results, approval)
 				}
@@ -2802,7 +2803,7 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			plan := plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}
 			repair := `{"status":"done","commit_subject":"Repair"}`
-			reject := reviewResultJSON(ledger.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
+			reject := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
 			results := []string{marshal(t, plan), replanDelivery, repair}
 			scripts := []string{"", "", "", "printf 'replacement\\n' > replacement.txt", "cp base.txt repair.txt"}
 			wantFixers := 1
@@ -2811,10 +2812,10 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 				scripts = append(scripts, "printf 'partial repair\\n' > repair.txt")
 				wantFixers++
 			} else {
-				results = append(results, reject, confirmReview(reject))
+				results = append(results, reject, jobstest.ConfirmReview(reject))
 				scripts = append(scripts, "", "")
 			}
-			results = append(results, replanDelivery, reject, confirmReview(reject))
+			results = append(results, replanDelivery, reject, jobstest.ConfirmReview(reject))
 			scripts = append(scripts, "cp base.txt repair.txt\nprintf 'fixed\\n' > replacement.txt")
 			f, h := ceilingSplitFixture(t, true, results...)
 			h.scripts = scripts

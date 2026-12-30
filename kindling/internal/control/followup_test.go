@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -121,8 +122,8 @@ func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
 func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
 	const subject = "queue: Correct lease expiry"
 	fix := templated(t, author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "Corrected expiry.", CommitSubject: subject})
-	review := reviewResultJSON(ledger.OutcomeChanges, blockingAt("lease.txt", 1, issue.GroundDoneWhen, 0))
-	f, _ := replanFixture(t, []string{doneResult(t), review, confirmReview(review), fix},
+	review := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("lease.txt", 1, issue.GroundDoneWhen, 0))
+	f, _ := replanFixture(t, []string{doneResult(t), review, jobstest.ConfirmReview(review), fix},
 		"printf 'initial\n' > lease.txt", "", "", "printf 'fixed\n' > lease.txt")
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
@@ -396,8 +397,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 				decidetest.TriageRow(ledger.Triage{Action: ledger.TriageRedo}),
 				ledger.Attempt{Role: "kindling", Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{}},
 			)
-			f.postReview("h1", followUpAt("a.go", 1, filingtest.TableDraft()))
-			f.postReview("later", followUpAt("b.go", 1, filingtest.BudgetDraft()))
+			f.postReview("h1", jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft()))
+			f.postReview("later", jobstest.FollowUpAt("b.go", 1, filingtest.BudgetDraft()))
 			if tc.hasDrafts {
 				f.postDrafts(started, filingtest.LeaseDraft())
 			}
@@ -454,7 +455,7 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 	})
 	rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, "unrecorded", decidetest.WithStarted(time.Now()))
 	if err := f.s.delivery.Apply(t.Context(), 7, nil, publishedReview{pr: 71, rec: rec, review: issue.Review{
-		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, filingtest.TableDraft())},
+		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft())},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -539,22 +540,6 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 	}
 }
 
-// postReview posts a review of head by the fixture's reviewer on the pull request.
-func (f *fixture) postReview(head string, findings ...issue.Finding) {
-	f.t.Helper()
-	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "codex/sol/medium", Findings: findings})
-}
-
-func (f *fixture) seedReview(value issue.Review) {
-	shown := issue.Display{Destination: 70, Marker: issue.KeyMarker(issue.KindReview, fmt.Sprintf("seed-%d", len(f.postedReviews()))), Body: issue.RenderReview(value)}
-	f.edit(func(st *githubtest.State) { shown.SetAddress(st.AddComment(70, "me", shown.Text())) })
-	f.seed(func(d *issue.Document) {
-		d.EditPR(70, func(p *issue.PullRequestRecords) {
-			p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: value, Display: shown})
-		})
-	})
-}
-
 // mergedWithAuthorFollowUp makes issue 7 a task under epic 40 whose pull request
 // merged at head h1 after an implementer attempt with one follow-up.
 func mergedWithAuthorFollowUp(t *testing.T) *fixture {
@@ -577,7 +562,7 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 	t.Run("merged", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", nitAt("a.go", 4), followUpAt("a.go", 3, filingtest.TableDraft()))
+		f.postReview("h1", jobstest.NitAt("a.go", 4), jobstest.FollowUpAt("a.go", 3, filingtest.TableDraft()))
 
 		// The first pass files the issues, then fails reading the parents back, so
 		// the repeats must find what it filed instead of filing again.
@@ -619,7 +604,7 @@ func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 
 	t.Run("closed unmerged", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", followUpAt("a.go", 3, filingtest.TableDraft()))
+		f.postReview("h1", jobstest.FollowUpAt("a.go", 3, filingtest.TableDraft()))
 		f.edit(func(st *githubtest.State) { st.PR.Merged = false })
 
 		f.must()
@@ -637,9 +622,9 @@ func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 
 	t.Run("filed from the comments of a merged pull request", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h0", followUpAt("a.go", 1, x))
-		f.postReview("h1", followUpAt("a.go", 1, y))
-		f.postReview("h1", followUpAt("a.go", 1, z))
+		f.postReview("h0", jobstest.FollowUpAt("a.go", 1, x))
+		f.postReview("h1", jobstest.FollowUpAt("a.go", 1, y))
+		f.postReview("h1", jobstest.FollowUpAt("a.go", 1, z))
 
 		f.must()
 

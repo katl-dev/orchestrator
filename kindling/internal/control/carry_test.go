@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -83,7 +84,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		Summary: "The change preserves the issue graph.",
 		Findings: []issue.Finding{
 			{Path: "file.txt", Line: 1, Severity: issue.SeverityNit, Body: "Use a more specific example."},
-			followUpAt("file.txt", 2, filingtest.TableDraft()),
+			jobstest.FollowUpAt("file.txt", 2, filingtest.TableDraft()),
 		},
 	}
 	f.seedReview(source)

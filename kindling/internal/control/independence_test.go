@@ -17,6 +17,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review/reviewtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -210,9 +212,9 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Risk.Label = "risk"
-	finding := blockingAt("file.txt", 1, issue.GroundRegression, 0)
-	raw := reviewResultJSON(ledger.OutcomeChanges, finding)
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	finding := jobstest.BlockingAt("file.txt", 1, issue.GroundRegression, 0)
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, finding)
+	h := &scriptedReviewer{results: []string{raw, jobstest.ConfirmReview(raw)}}
 	f.fakeDelivery(h)
 	head := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
@@ -240,7 +242,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if got := f.commentsOn(70, "**Kindling risky-change review**"); len(got) != 1 {
 		t.Errorf("risky review displays = %q, want one", got)
 	}
-	if len(h.specs) != 2 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewerTemplate.Schema()) ||
+	if len(h.specs) != 2 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewtest.Reviewer.Schema()) ||
 		!strings.Contains(h.specs[0].Brief, "## Risk") || !strings.Contains(h.specs[0].Brief, `carries the "risk" label`) {
 		t.Error("want one review turn with the reviewer schema, risk brief and web tools disabled")
 	}

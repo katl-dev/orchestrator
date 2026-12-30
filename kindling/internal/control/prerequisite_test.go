@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -264,7 +265,7 @@ func TestDiagnosedResumeWithMergedPrerequisite(t *testing.T) {
 
 func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	t.Helper()
-	raw := reviewResultJSON(ledger.OutcomeApprove)
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
 	results := []string{designDeferralResult(t), marshal(t, ledger.Triage{
 		Action: ledger.TriageRetry, Reason: "Read the now-merged decision.",
 	})}
@@ -285,7 +286,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 			marshal(t, archResult{Status: "judged", Summary: "The names serve different callers.", Instances: []ledger.Instance{}}))
 		scripts = append(scripts, "printf 'resolved\\n' > a.txt", "test -f design.md", "test -f design.md")
 	}
-	results = append(results, raw, confirmReview(raw))
+	results = append(results, raw, jobstest.ConfirmReview(raw))
 	scripts = append(scripts, "test -f old-pr.txt; test -f design.md")
 	f, h, head := rejectedPrerequisite(t, results, scripts...)
 	rejection := f.postedReviews()[0]

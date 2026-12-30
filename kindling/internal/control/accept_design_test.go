@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -199,7 +200,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 // goes to the fixer on its head, and a green head needs design review.
 func designMergesGreen(t *testing.T) {
 	f, launched := designFixture(t, true)
-	f.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(ledger.OutcomeApprove), specs: launched}
+	f.harnesses["one"] = roleHarness{name: "one", result: jobstest.ReviewResultJSON(ledger.OutcomeApprove), specs: launched}
 	head := func() string { return f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) }
 	step := func(want decide.ActionKind) {
 		t.Helper()

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -273,7 +274,7 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{
-				triageResult(t, ledger.TriageRedo, tc.disposition), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
+				triageResult(t, ledger.TriageRedo, tc.disposition), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 			}, "", "", tc.authorScript)
 			f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
 

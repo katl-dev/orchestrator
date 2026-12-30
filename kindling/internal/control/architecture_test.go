@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
@@ -73,10 +74,10 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			in := decidetest.DuplicateInstance()
 			in.Decision, in.Revisit = decision, "A third implementation of the same contract appears."
 			h := &scriptedReviewer{results: []string{
-				mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{invalid}}),
-				mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid}}),
-				mustJSON(archResult{Status: "judged", Summary: "The two name resolvers overlap.", Instances: []ledger.Instance{in}}),
-				reviewResultJSON(ledger.OutcomeApprove),
+				jobstest.JSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{invalid}}),
+				jobstest.JSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid}}),
+				jobstest.JSON(archResult{Status: "judged", Summary: "The two name resolvers overlap.", Instances: []ledger.Instance{in}}),
+				jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
@@ -187,8 +188,8 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 			}
 			const summary = "The review considered both callers."
 			h := &scriptedReviewer{results: []string{
-				mustJSON(archResult{Status: "judged", Summary: summary, Instances: instances}),
-				reviewResultJSON(ledger.OutcomeApprove),
+				jobstest.JSON(archResult{Status: "judged", Summary: summary, Instances: instances}),
+				jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
@@ -591,7 +592,7 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 	}, decidetest.Implemented(head, 0))
 	f.seedReview(issue.Review{
 		Head: head, Verdict: ledger.OutcomeChanges,
-		Findings: []issue.Finding{blockingAt("b.go", 3, issue.GroundRegression, 0)},
+		Findings: []issue.Finding{jobstest.BlockingAt("b.go", 3, issue.GroundRegression, 0)},
 	})
 	ctx := context.Background()
 	o, err := f.s.reader.Read(ctx, 7)
@@ -720,21 +721,21 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 			judgment := decidetest.DuplicateInstance()
 			judgment.Added = ledger.Location{Path: "a.go", Line: 40}
 			judgment.Existing = []ledger.Location{{Path: "b.txt", Line: 1}}
-			bad := mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{invalid}})
+			bad := jobstest.JSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{invalid}})
 			h := &scriptedReviewer{}
 			var actions []decide.ActionKind
 			refusedAction := decide.ActScout
 			if role == config.RoleArchitecture {
-				h.results = append(h.results, mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid}}))
+				h.results = append(h.results, jobstest.JSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid}}))
 				actions = append(actions, decide.ActScout)
-				bad = mustJSON(archResult{Status: "judged", Instances: []ledger.Instance{judgment}})
+				bad = jobstest.JSON(archResult{Status: "judged", Instances: []ledger.Instance{judgment}})
 				refusedAction = decide.ActArchReview
 			}
 			for range ledger.MaxHarnessFailures {
 				h.results = append(h.results, bad, bad)
 				actions = append(actions, refusedAction)
 			}
-			approval := reviewResultJSON(ledger.OutcomeApprove)
+			approval := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
 			h.results = append(h.results, approval, approval)
 			f, _ := reviewFixture(t, h, false, "")
 			f.configure(func(c *config.Config) {
@@ -949,8 +950,8 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			}
 
 			h := &scriptedReviewer{results: []string{
-				mustJSON(search),
-				mustJSON(archResult{Status: "judged", Summary: "Reuse the existing resolvers.", Instances: decisions}),
+				jobstest.JSON(search),
+				jobstest.JSON(archResult{Status: "judged", Summary: "Reuse the existing resolvers.", Instances: decisions}),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
@@ -1042,8 +1043,8 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			in := decidetest.DuplicateInstance()
 			in.Decision, in.Revisit = ledger.DecisionLeave, "A third resolver appears."
 			h := &scriptedReviewer{results: []string{
-				mustJSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []ledger.Instance{in}}),
-				mustJSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []ledger.Instance{}}),
+				jobstest.JSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []ledger.Instance{in}}),
+				jobstest.JSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []ledger.Instance{}}),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)

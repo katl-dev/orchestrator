@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -24,7 +25,7 @@ func hotAnswers(decisions map[string]string) string {
 	for path, decision := range decisions {
 		answers = append(answers, windowAnswer(hotKey(path), decision))
 	}
-	return mustJSON(windowResult{Status: "done", SpreadAnswers: answers})
+	return jobstest.JSON(windowResult{Status: "done", SpreadAnswers: answers})
 }
 
 // Reject following an absent format-8 key through a fresh file or choosing
@@ -138,7 +139,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			document := mustJSON(f.windowDoc())
+			document := jobstest.JSON(f.windowDoc())
 			o := spreadObserve(t, f)
 			act := deriveUnder(f.s, o, f.s.config().Limits)
 			if act.Kind != before.Kind || (act.Kind == decide.ActArchReview) != tc.due {
@@ -147,7 +148,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			if !tc.due {
 				return
 			}
-			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(o.SpreadHead.Candidates[0], "leave")}})}
+			h.results = []string{jobstest.JSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{jobstest.SpreadAnswer(o.SpreadHead.Candidates[0], "leave")}})}
 			if err := runArchReview(f.s, context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
@@ -167,7 +168,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 					t.Fatalf("note = %+v", got)
 				}
 			}
-			if mustJSON(f.windowDoc()) != document {
+			if jobstest.JSON(f.windowDoc()) != document {
 				t.Fatal("the annotation changed the window's record")
 			}
 		})
@@ -207,7 +208,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 			} else {
 				c.Paths = append(c.Paths, strings.Repeat("x", spread.MaxEvidenceBytes-300)+".go")
 			}
-			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(*c, "leave")}})}
+			h.results = []string{jobstest.JSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{jobstest.SpreadAnswer(*c, "leave")}})}
 			if err := runArchReview(f.s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}

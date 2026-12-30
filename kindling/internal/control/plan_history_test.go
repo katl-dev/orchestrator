@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -23,10 +24,10 @@ const planHistoryHeading = "## Merges since the plan"
 // Pin the checkout before the planner runs, even if a concurrent fetch moves
 // the mirror during the turn. Then reject using the mirror tip for a stale PR.
 func TestPlanHistoryAcrossDeliveryAndReview(t *testing.T) {
-	found := reviewResultJSON(ledger.OutcomeChanges, blockingAt("delivery.txt", 1, issue.GroundDoneWhen, 0))
+	found := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("delivery.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
 		marshal(t, plannerResult{Status: "plan", Plan: "Update `a.txt`."}),
-		replanDelivery, replanDelivery, replanDelivery, found, confirmReview(found), found, confirmReview(found),
+		replanDelivery, replanDelivery, replanDelivery, found, jobstest.ConfirmReview(found), found, jobstest.ConfirmReview(found),
 	})
 	r := f.repo
 	base := r.Run(r.Origin, "rev-parse", "main")

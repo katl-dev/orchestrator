@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
 	"github.com/katl-dev/orchestrator/field"
@@ -70,7 +71,7 @@ func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o observe.
 	if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActArchReview {
 		t.Fatalf("action = %+v, want architecture judgment", act)
 	}
-	h.results = append(h.results, mustJSON(archResult{Status: "judged", SpreadAnswers: answers}))
+	h.results = append(h.results, jobstest.JSON(archResult{Status: "judged", SpreadAnswers: answers}))
 	if err := runArchReview(f.s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,15 +81,6 @@ func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o observe.
 	if len(h.specs) != len(h.results) {
 		t.Fatalf("launched %d turns for %d results", len(h.specs), len(h.results))
 	}
-}
-
-func spreadIssue(c spread.Candidate) roles.SpreadAnswer {
-	a := answerSpread(c, "issue")
-	a.Correction = &roles.SpreadCorrection{
-		Title: "Centralize role registration", Kind: "task", Planning: "plan",
-		Change: "Use one role registry while preserving dispatch and validation.", Acceptance: "A new role is registered and dispatched by extending one list.",
-	}
-	return a
 }
 
 // Unlike role additions must trigger a single judgment even with an empty
@@ -101,7 +93,7 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 	if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActScout {
 		t.Fatalf("action = %+v, want scout", act)
 	} else {
-		h.results = append(h.results, mustJSON(scoutResult{Searched: []string{"role"}}))
+		h.results = append(h.results, jobstest.JSON(scoutResult{Searched: []string{"role"}}))
 		if err := f.s.perform(f.s.jobs.Scout.With(*decidetest.ScoutOf(act.Job)), o)(t.Context(), jobOf(o)); err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +102,7 @@ func TestAuthorDecisionSpreadWithEmptyScout(t *testing.T) {
 	if len(o.SpreadHead.Candidates) != 1 || o.SpreadHead.Candidates[0].Kind != spread.AuthorDecision {
 		t.Fatalf("spread = %+v", o.SpreadHead)
 	}
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.SpreadHead.Candidates[0])})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{jobstest.SpreadIssue(o.SpreadHead.Candidates[0])})
 	if len(h.specs) != 2 || f.next().Kind != decide.ActReview {
 		t.Fatal("expected one scout and one judgment before correctness")
 	}
@@ -172,7 +164,7 @@ func TestMixedDecisionSpreadSharesCap(t *testing.T) {
 	}
 	var answers []roles.SpreadAnswer
 	for _, c := range o.SpreadHead.Candidates {
-		answers = append(answers, answerSpread(c, "leave"))
+		answers = append(answers, jobstest.SpreadAnswer(c, "leave"))
 	}
 	runSpreadJudgment(t, f, h, o, answers)
 	if len(h.specs) != 1 || f.next().Kind != decide.ActReview {
@@ -186,7 +178,7 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 	f, h, a, files := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
 	c := o.SpreadHead.Candidates[0]
-	answer := spreadIssue(c)
+	answer := jobstest.SpreadIssue(c)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
 	f.repo.Commit("main", map[string]string{"unrelated.txt": "advance base\n"}, "new base")
 	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
@@ -245,7 +237,7 @@ func TestDecisionSpreadRechecksSquash(t *testing.T) {
 			}
 			o := spreadObserve(t, f)
 			c := o.SpreadHead.Candidates[0]
-			answer := spreadIssue(c)
+			answer := jobstest.SpreadIssue(c)
 			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer})
 			merge := squashSpreadTree(t, f, func() {
 				if filesBefore == 4 {
@@ -314,7 +306,7 @@ func TestDecisionSpreadWaitsForSquashSHA(t *testing.T) {
 		t.Run(fmt.Sprintf("detail available %t", available), func(t *testing.T) {
 			f, h, _, _ := authorSpreadFixture(t, 100)
 			o := spreadObserve(t, f)
-			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.SpreadHead.Candidates[0])})
+			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{jobstest.SpreadIssue(o.SpreadHead.Candidates[0])})
 			merge := squashSpreadTree(t, f, func() {})
 			f.edit(func(st *githubtest.State) {
 				st.OmitListMergeSHA = true
@@ -357,7 +349,7 @@ func TestFollowUpFilesWithoutSquashSHA(t *testing.T) {
 func TestDecisionSpreadOversizedSquashEvidence(t *testing.T) {
 	f, h, _, _ := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
-	answer := spreadIssue(o.SpreadHead.Candidates[0])
+	answer := jobstest.SpreadIssue(o.SpreadHead.Candidates[0])
 	d, err := consolidation.SpreadDraft(answer, o.SpreadHead.Candidates, 70)
 	if err != nil {
 		t.Fatal(err)
@@ -387,7 +379,7 @@ func TestDecisionSpreadKeepsUnfiledSitesAndBindsCoverage(t *testing.T) {
 			}
 			o := spreadObserve(t, f)
 			c := o.SpreadHead.Candidates[0]
-			answer := answerSpread(c, decision)
+			answer := jobstest.SpreadAnswer(c, decision)
 			if decision == "issue" {
 				_, matches, err := f.s.jobs.ArchReview.SpreadBrief(t.Context(), o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
@@ -423,7 +415,7 @@ func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 	f, _, _ := spreadFixture(t, h, false, 100)
 	o := spreadObserve(t, f)
 	c := o.SpreadHead.Candidates[0]
-	a := spreadIssue(c)
+	a := jobstest.SpreadIssue(c)
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{a})
 
 	pushed := f.repo.Commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
@@ -460,7 +452,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, judged, _ := spreadFixture(t, h, false, 100)
 	o := spreadObserve(t, f)
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(o.SpreadHead.Candidates[0], "leave")})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{jobstest.SpreadAnswer(o.SpreadHead.Candidates[0], "leave")})
 
 	f.repo.Commit("main", map[string]string{"base.txt": "advance base\n"}, "new base")
 	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
@@ -517,7 +509,7 @@ func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, ledger.Atte
 	if c.Kind != spread.AuthorDecision || c.FileCount != 4 {
 		t.Fatalf("expected a four-file decision before the nit: %+v", c)
 	}
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{jobstest.SpreadAnswer(c, "leave")})
 
 	fixed := strings.Replace(files["d.go"], "documentRole()", "documentNewRole()", 1)
 	nit := decidetest.Implemented(f.repo.Commit(decisionBranch, map[string]string{"d.go": fixed}, "make the role name explicit"), 0)
@@ -570,7 +562,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 		case spread.AuthorDecision:
 			decisionID = c.ID
 		}
-		answers = append(answers, answerSpread(c, "leave"))
+		answers = append(answers, jobstest.SpreadAnswer(c, "leave"))
 	}
 	if repeatID == "" || decisionID == "" || len(answers) != 2 {
 		t.Fatalf("expected one repeated edit and one author decision: %+v", o.SpreadHead)
@@ -637,7 +629,7 @@ func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
 				t.Fatalf("expected one repeated edit before the nit: %+v", o.SpreadHead)
 			}
 			candidate := o.SpreadHead.Candidates[0]
-			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(candidate, "leave")})
+			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{jobstest.SpreadAnswer(candidate, "leave")})
 
 			nit := decidetest.Implemented(f.repo.Commit(decisionBranch, map[string]string{"a.go": old["a.go"]}, "keep the original caller"), 0)
 			nit.From, nit.Nit = a, true
@@ -663,7 +655,7 @@ func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
 	f, h, _, files := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
 	c := o.SpreadHead.Candidates[0]
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{jobstest.SpreadAnswer(c, "leave")})
 	old := map[string]string{"unrelated.txt": "intermediate change\n"}
 	for _, site := range threeDecisionFiles() {
 		old[site.Path] = strings.Join(strings.SplitN(files[site.Path], "\n", 4)[:3], "\n") + "\n"
@@ -679,7 +671,7 @@ func TestDecisionSpreadRetiresAcrossAbsentHead(t *testing.T) {
 	if len(o.SpreadHead.Candidates) != 1 || o.SpreadHead.Candidates[0].ID != c.ID {
 		t.Fatalf("restored identity did not demand fresh judgment: %+v", o.SpreadHead)
 	}
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answerSpread(c, "leave")})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{jobstest.SpreadAnswer(c, "leave")})
 }
 
 // Reject clipping during measurement or rendering, sharing spare space only
@@ -806,12 +798,12 @@ func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
 		t.Fatal("expected two candidates and a measured path list larger than the draft body cap")
 	}
 	wide := candidates[0]
-	answer := spreadIssue(wide)
+	answer := jobstest.SpreadIssue(wide)
 	d, err := consolidation.SpreadDraft(answer, candidates, o.PR.Number)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer, answerSpread(candidates[1], "leave")})
+	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{answer, jobstest.SpreadAnswer(candidates[1], "leave")})
 	squashSpreadHead(t, f)
 	created := f.created()
 	if len(created) != 1 || !strings.Contains(created[0].Body, d.Body) {
@@ -871,8 +863,8 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 			if author.Kind != spread.AuthorDecision || len(author.Sites) != 3 || author.Sites[0].OmittedAfterBytes == 0 {
 				t.Fatal("missing clipped first site or its two short successors")
 			}
-			other := answerSpread(o.SpreadHead.Candidates[0], "leave")
-			for _, a := range []roles.SpreadAnswer{answerSpread(author, "leave"), spreadIssue(author)} {
+			other := jobstest.SpreadAnswer(o.SpreadHead.Candidates[0], "leave")
+			for _, a := range []roles.SpreadAnswer{jobstest.SpreadAnswer(author, "leave"), jobstest.SpreadIssue(author)} {
 				problems := spread.ValidateAnswers(evidence, []roles.SpreadAnswer{other, a}, func(answer roles.SpreadAnswer) error {
 					_, err := consolidation.SpreadDraft(answer, o.SpreadHead.Candidates, o.PR.Number)
 					return err
@@ -904,7 +896,7 @@ func TestRepeatedSpreadFilesAfterRename(t *testing.T) {
 	oldHead := f.repo.Commit(decisionBranch, callers, "change all resolvers")
 	recordSpreadHead(f, decidetest.Implemented(oldHead, 0))
 	o := spreadObserve(t, f)
-	a := spreadIssue(o.SpreadHead.Candidates[0])
+	a := jobstest.SpreadIssue(o.SpreadHead.Candidates[0])
 	runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{a})
 	f.repo.Run(f.repo.Origin, "checkout", "-q", decisionBranch)
 	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")

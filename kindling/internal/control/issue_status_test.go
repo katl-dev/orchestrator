@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -70,7 +71,7 @@ func TestBoardStatusCoversPRStages(t *testing.T) {
 // A display that stays at its first value, writes every pass, or uses the
 // current board value to decide what work to do fails these checks.
 func TestIssueStatusLifecycle(t *testing.T) {
-	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove)}, "", "printf change > change.txt")
+	f, h := replanFixture(t, []string{planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove)}, "", "printf change > change.txt")
 	f.issueStatus()
 
 	takeSlot(t, f.s, 8)

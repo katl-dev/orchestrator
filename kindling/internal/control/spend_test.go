@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -393,7 +394,7 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 // Reject using the spend label to choose a design's reviewer, and using the
 // design's ordinary reviewer class to select its spend limits.
 func TestIssueSpendDesignRiskLabel(t *testing.T) {
-	h := &scriptedReviewer{results: []string{reviewResultJSON(ledger.OutcomeApprove)}}
+	h := &scriptedReviewer{results: []string{jobstest.ReviewResultJSON(ledger.OutcomeApprove)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Issues.DesignLabel = "kind/design"
 	f.s.config().Risk.Label = "risk"
@@ -472,8 +473,8 @@ func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 // A finder and checker are separate bounded attempts even when dispatched as
 // one review job. The finder can reach the cap before the checker is granted.
 func TestIssueSpendStopsCheckerGrant(t *testing.T) {
-	result := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
-	h := &scriptedReviewer{results: []string{result, confirmReview(result)}}
+	result := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 3, issue.GroundRegression, 0))
+	h := &scriptedReviewer{results: []string{result, jobstest.ConfirmReview(result)}}
 	f, _ := reviewFixture(t, h, false, "")
 	f.s.config().Limits.RescopeAt.Ordinary = 2
 	f.s.config().Limits.SpendCap.Ordinary = 3

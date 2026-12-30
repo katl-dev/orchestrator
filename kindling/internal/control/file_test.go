@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +19,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review/reviewtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -48,17 +49,6 @@ func setupFiling(f *fixture) *fixture {
 	return f
 }
 
-// add puts an issue into the tracker, authored by kindling and open unless it
-// says otherwise.
-func (f *fixture) add(i github.Issue) {
-	f.t.Helper()
-	f.edit(func(st *githubtest.State) { st.Add(i) })
-}
-
-func (f *fixture) addEpic(n int) {
-	f.add(github.Issue{Number: n, Title: fmt.Sprintf("Epic %d about unrelated things", n), Body: "Group of work number " + strconv.Itoa(n), Type: &github.IssueType{Name: issue.TypeEpic}})
-}
-
 // fileDrafts files drafts from issue 7.
 func (f *fixture) fileDrafts(drafts ...issue.Draft) ([]filing.Standing, error) {
 	return f.s.filer.File(context.Background(), 7, 7, note, drafts)
@@ -71,38 +61,6 @@ func (f *fixture) mustFile(drafts ...issue.Draft) []filing.Standing {
 		f.t.Fatal(err)
 	}
 	return got
-}
-
-// created returns the issues a test opened, by number.
-func (f *fixture) created() []github.Issue {
-	var found []github.Issue
-	for _, i := range f.state().All() {
-		if i.Number >= 100 {
-			found = append(found, i)
-		}
-	}
-	return found
-}
-
-func (f *fixture) writes(route string) int {
-	n := 0
-	for _, w := range f.state().Writes {
-		if w == route {
-			n++
-		}
-	}
-	return n
-}
-
-// commentsOn returns the comments on issue n that hold text.
-func (f *fixture) commentsOn(n int, text string) []string {
-	var found []string
-	for _, c := range f.state().Comments[n] {
-		if strings.Contains(c.Body, text) {
-			found = append(found, c.Body)
-		}
-	}
-	return found
 }
 
 func isRefusal(err error) bool {
@@ -140,8 +98,8 @@ func (f *fixture) filedReviewFollowUp(number int) issue.FiledReviewFollowUp {
 func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 	for _, mode := range []string{"lost create", "unverified placement", "edited title", "edited body", "edited match", "pre-existing origin"} {
 		t.Run(mode, func(t *testing.T) {
-			finding, check := trialReviewFinding()
-			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
+			finding, check := jobstest.TrialReviewFinding()
+			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -227,8 +185,8 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 		{name: "match from another origin", matched: 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			finding, check := trialReviewFinding()
-			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
+			finding, check := jobstest.TrialReviewFinding()
+			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -292,8 +250,8 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 	for _, mode := range []string{"lost create", "saved standing only", "another match", "deleted match"} {
 		t.Run(mode, func(t *testing.T) {
-			finding, check := trialReviewFinding()
-			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
+			finding, check := jobstest.TrialReviewFinding()
+			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -1078,7 +1036,7 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(20)
 	f.edit(func(st *githubtest.State) {
-		st.SubIssues = map[int][]github.Issue{20: {subIssue(21, "closed", "completed")}}
+		st.SubIssues = map[int][]github.Issue{20: {githubtest.SubIssue(21, "closed", "completed")}}
 		st.FailOn, st.Lost = "POST issues", true
 	})
 	ctx := context.Background()
@@ -1124,7 +1082,7 @@ func TestFilingCannotAttachToClaimedEpic(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(20)
 	f.edit(func(st *githubtest.State) {
-		st.SubIssues = map[int][]github.Issue{20: {subIssue(21, "closed", "completed")}}
+		st.SubIssues = map[int][]github.Issue{20: {githubtest.SubIssue(21, "closed", "completed")}}
 	})
 	ctx := context.Background()
 	if claimed, err := f.s.store.ClaimEpic(20, 0, ""); err != nil || !claimed {

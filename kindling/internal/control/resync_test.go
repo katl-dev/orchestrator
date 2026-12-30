@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -30,17 +31,6 @@ import (
 
 func (s *Kindling) setBuildCommit(commit string) {
 	s.updates.Identify(commit, "")
-}
-
-func (f *fixture) closeBeforeFiling() {
-	f.edit(func(st *githubtest.State) {
-		st.SetIssueState(7, "closed", "completed")
-		st.Issue.User.Login = "me"
-		st.ListGraph = true
-		st.Update(40, func(i *github.Issue) {
-			i.Labels = []github.Label{{Name: issue.LabelEpic}}
-		})
-	})
 }
 
 func (f *fixture) reconcileRecovery() error {
@@ -70,7 +60,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 			f.postDrafts(started, filingtest.LeaseDraft())
 			reviewDraft := filingtest.TableDraft()
-			f.postReview("h1", followUpAt("a.go", 1, reviewDraft))
+			f.postReview("h1", jobstest.FollowUpAt("a.go", 1, reviewDraft))
 			if name == "partially filed" {
 				if _, err := f.s.filer.File(ctx, 70, 7, note, []issue.Draft{filingtest.LeaseDraft()}); err != nil {
 					t.Fatal(err)
@@ -335,7 +325,7 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 		{15, "p0", []string{issue.LabelTask}},
 		{16, "p3", []string{issue.LabelTask}},
 	} {
-		i := labelled(tc.number, tc.labels...)
+		i := githubtest.Labelled(tc.number, tc.labels...)
 		if tc.option != "" {
 			i.FieldValues = githubtest.PriorityValue(tc.option)
 		}
@@ -363,9 +353,9 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 // request. The fake also records every GitHub mutation.
 func TestResyncReportsStalledSelection(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(25, issue.LabelTask))
-	f.add(labelled(30, issue.LabelTask))
-	f.add(labelled(13, issue.LabelTask, "kindling/skip"))
+	f.add(githubtest.Labelled(25, issue.LabelTask))
+	f.add(githubtest.Labelled(30, issue.LabelTask))
+	f.add(githubtest.Labelled(13, issue.LabelTask, "kindling/skip"))
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13}, 25: {13}, 30: {13}} })
 
 	ctx := context.Background()
@@ -415,7 +405,7 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 // state or queueing recovery for an unrelated closed issue.
 func TestResyncIgnoresForeignWorkBranches(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(13, issue.LabelTask, "kindling/skip"))
+	f.add(githubtest.Labelled(13, issue.LabelTask, "kindling/skip"))
 	f.add(github.Issue{Number: 25, State: "closed", Labels: []github.Label{{Name: issue.LabelTask}}})
 	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{7: {13}}
@@ -441,7 +431,7 @@ func TestResyncIgnoresForeignWorkBranches(t *testing.T) {
 // Reject replacing the last complete report with an incomplete resync.
 func TestResyncKeepsReportWhenLineageUnreadable(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(13, "kindling/skip"))
+	f.add(githubtest.Labelled(13, "kindling/skip"))
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13}} })
 	ctx := context.Background()
 	f.s.resync(ctx)
@@ -464,8 +454,8 @@ func TestResyncKeepsReportWhenLineageUnreadable(t *testing.T) {
 // Reject reporting the cycle without spelling out its dependency edges.
 func TestResyncSpellsOutDependencyCycle(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(3, issue.LabelTask))
-	f.add(labelled(5, issue.LabelTask))
+	f.add(githubtest.Labelled(3, issue.LabelTask))
+	f.add(githubtest.Labelled(5, issue.LabelTask))
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{3: {5}, 5: {7}, 7: {3}} })
 
 	f.s.resync(context.Background())

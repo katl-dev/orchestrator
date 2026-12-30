@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -101,7 +102,7 @@ func TestRequirementReplay(t *testing.T) {
 		mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: splitRequirement(ledger.RequirementLocal)}),
 		requirementResult(t, ledger.RequirementDecide),
 		replanDelivery,
-		reviewResultJSON(ledger.OutcomeApprove),
+		jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 	}, "", "", "printf '%s\n' revised > split.txt")
 	head := f.approvedPR(write(t, "original-split.txt"))
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Summary: "Finding 4: App edit withdraws admission.", Profile: "two/d/low"})

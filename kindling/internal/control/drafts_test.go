@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -152,13 +153,13 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	cfg := f.s.config()
 	f.s.setSlots(1)
 	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
-	finding := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
+	finding := jobstest.BlockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	finding.Body = "Draft deliver-leases should be marked as changing Kindling."
-	rejected := reviewResultJSON(ledger.OutcomeChanges, finding)
-	fresh := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
+	rejected := jobstest.ReviewResultJSON(ledger.OutcomeChanges, finding)
+	fresh := jobstest.BlockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	fresh.Body = "Draft deliver-leases omits expiry without renewal."
-	later := reviewResultJSON(ledger.OutcomeChanges, fresh)
-	reviewer := &scriptedReviewer{results: []string{rejected, confirmReview(rejected), later, confirmReview(later)}}
+	later := jobstest.ReviewResultJSON(ledger.OutcomeChanges, fresh)
+	reviewer := &scriptedReviewer{results: []string{rejected, jobstest.ConfirmReview(rejected), later, jobstest.ConfirmReview(later)}}
 	f.harnesses["one"] = reviewer
 
 	step := func(want decide.ActionKind) {
@@ -424,29 +425,6 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 			}
 		})
 	}
-}
-
-// mergedDesign makes issue 7 a design under epic 40 whose pull request merged,
-// after the given designer attempts.
-func mergedDesign(f *fixture, attempts ...ledger.Attempt) {
-	f.t.Helper()
-	f.addEpic(40)
-	f.edit(func(st *githubtest.State) {
-		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
-		st.PR, st.Parent = pr, 40
-	})
-	f.record(attempts...)
-}
-
-func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
-	f.t.Helper()
-	value := issue.AttemptDrafts{Started: started, Drafts: drafts}
-	shown := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindDrafts, ledger.TimeKey(started)), Body: issue.RenderDrafts(config.RoleDesigner, value)}
-	f.edit(func(st *githubtest.State) { shown.SetAddress(st.AddComment(7, "me", shown.Text())) })
-	f.seed(func(d *issue.Document) {
-		d.Drafts = append(d.Drafts, issue.DisplayRecord[issue.AttemptDrafts]{Value: value, Display: shown})
-	})
 }
 
 // fourDrafts is a design to settle and three tasks, the first two waiting on it.
