@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -385,8 +386,6 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 	return nil
 }
 
-const spikeFollowupReportInstruction = "Update the report's Follow-ups section to reflect every revised follow-up, including changes to which issues it blocks."
-
 func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
@@ -397,7 +396,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 	n := o.Issue.Number
 	if fix == nil {
 		fmt.Fprintf(&b, "\n# Task\n\nInvestigate the question this spike asks. /work is a clean checkout of the default branch. Write the report as exactly one file `docs/spikes/%d-<slug>.md`.\n", n)
-		paths, err := s.ws.GitRaw(ctx, s.ws.IssueWorktree(n), nil, "ls-files", "-z", "--", spikeReportPattern(n))
+		paths, err := s.ws.GitRaw(ctx, s.ws.IssueWorktree(n), nil, "ls-files", "-z", "--", author.SpikeReportPattern(n))
 		if err != nil {
 			return "", nil, err
 		}
@@ -446,7 +445,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 		b.WriteString("A follow-up may be a task, a design issue or a spike.\n")
 	}
 	if fix != nil {
-		fmt.Fprintln(&b, spikeFollowupReportInstruction)
+		fmt.Fprintln(&b, author.SpikeFollowupInstruction)
 		if prior := o.Ledger.Author(o.PR.Head.SHA, config.RoleInvestigator); prior != nil {
 			followups, err := json.MarshalIndent(prior.Followups, "", "  ")
 			if err != nil {
@@ -1010,9 +1009,9 @@ build on the way. Decide whether the review still holds for the new head.
 	return b.String(), nil
 }
 
-// checkFixBrief asks the fixer to make a change that fails the checks pass
+// CheckFixBrief asks the fixer to make a change that fails the checks pass
 // them, without changing what it says.
-func (s *Kindling) checkFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error) {
+func (s *Kindling) CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -21,7 +22,7 @@ import (
 type nitsJob struct {
 	cfg      func() *config.Config
 	base     func() string
-	mechanic *mechanic
+	mechanic *author.Mechanic
 	git      interface {
 		Sync(ctx context.Context) error
 		BranchChanges(ctx context.Context, base, head string, paths []string) ([]string, error)
@@ -96,9 +97,9 @@ func (j *nitsJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (is
 	var edit issue.Attempt
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
-		edit, _, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
-			role: config.RoleImplementer, from: from, brief: brief.String(), nit: true,
-			check: func() (bool, string, error) { return work.Check(ctx, nil, true) },
+		edit, _, err = j.mechanic.Attempt(ctx, slot, o, work, author.Task{
+			Role: config.RoleImplementer, From: from, Brief: brief.String(), Nit: true,
+			Check: func() (bool, string, error) { return work.Check(ctx, nil, true) },
 		})
 		return err
 	})

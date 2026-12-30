@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -866,28 +867,28 @@ func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
 func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
 	const original, chosen = "two/c/low", "one/a/low"
 	var turns int
-	r := rounds{
-		max:       2,
-		canResume: func(profile string) bool { return profile == chosen },
-		attempt: func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
+	r := author.Rounds{
+		Max:       2,
+		CanResume: func(profile string) bool { return profile == chosen },
+		Attempt: func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 			turns++
 			if turns == 1 {
 				rec.Profile = original // adopt the suspended attempt
-			} else if rec.Profile != original || turn.resume != "" || !strings.HasPrefix(turn.text, "brief") || !strings.Contains(turn.text, "failed check") {
+			} else if rec.Profile != original || turn.Session != "" || !strings.HasPrefix(turn.Text, "brief") || !strings.Contains(turn.Text, "failed check") {
 				t.Fatalf("next turn did not use the adopted profile with a fresh brief: %+v, profile %s", turn, rec.Profile)
 			}
-			return agentRun{session: "s1", result: []byte(`{"status":"done"}`)}, nil
+			return jobs.Reply{Session: "s1", Result: []byte(`{"status":"done"}`)}, nil
 		},
-		check: func() (bool, string, error) {
+		Check: func() (bool, string, error) {
 			if turns == 1 {
 				return false, "failed check", nil
 			}
 			return true, "", nil
 		},
 	}
-	res, err := r.run(attemptRow("", withProfile(chosen)), "brief", "")
-	if err != nil || turns != 2 || res.record.Outcome != issue.OutcomeDone {
-		t.Fatalf("rounds made %d turns and ended with %+v, err %v", turns, res.record, err)
+	res, err := r.Run(attemptRow("", withProfile(chosen)), "brief", "")
+	if err != nil || turns != 2 || res.Record.Outcome != issue.OutcomeDone {
+		t.Fatalf("rounds made %d turns and ended with %+v, err %v", turns, res.Record, err)
 	}
 }
 
@@ -917,7 +918,7 @@ func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
 
 // Replaying the second turn must compare its check to the first failure.
 func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
-	stopped := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+	stopped := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})
@@ -937,14 +938,14 @@ func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
 	f.replanStep(actImplement)
 	got := f.document().Ledger.Last()
 	if got == nil || got.Outcome != issue.OutcomeNoProgress || got.Rounds != 2 ||
-		len(h.specs) != 3 || h.specs[2].Brief != handoverBrief {
+		len(h.specs) != 3 || h.specs[2].Brief != author.HandoverBrief {
 		t.Fatalf("repeated failure did not stop round two: %+v, launches %d", got, len(h.specs))
 	}
 }
 
 // Reloads already spent by this attempt cannot be spent again after a switch.
 func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
-	environment := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
+	environment := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
 	f, h := switchAuthorFixture(t, []string{environment, replanDelivery, environment}, "", holdChild)
 	h.reported = []int{1}
 	f.s.config().Limits.Reloads = 1
@@ -969,8 +970,8 @@ func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
 // Losing the interrupted launch's checkpoint resets the round progress on
 // restart. Replaying that checkpoint instead of relaunching loses the result.
 func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
-	environment := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
-	stopped := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+	environment := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
+	stopped := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})

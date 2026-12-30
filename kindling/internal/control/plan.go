@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/field"
@@ -24,7 +26,7 @@ import (
 type planJob struct {
 	cfg  func() *config.Config
 	base func() string
-	met  *metChecker
+	met  *author.MetChecker
 	git  interface {
 		Head(ctx context.Context, work string) (string, error)
 	}
@@ -65,13 +67,13 @@ func (j *planJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (is
 		case err != nil:
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		case result.Status == issue.OutcomeStopped:
-			problems := validateNeed(rec.Role, result.Need)
+			problems := answers.ValidateNeed(rec.Role, result.Need)
 			if len(problems) == 0 {
 				rec.Stop(result.Need)
 			}
 			return problems, nil
 		case result.Status == issue.OutcomeMet:
-			return nil, j.met.check(ctx, work.Dir(), result.Met, &rec)
+			return nil, j.met.Check(ctx, work.Dir(), result.Met, &rec)
 		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "returned no plan"
 		case ceilingRemainder && !issues.SameOutcome(result.ExcludedOutcome, o.Replan.Triage.MovedOutcome):

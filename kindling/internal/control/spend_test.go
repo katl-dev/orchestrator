@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -352,7 +353,7 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 // Reject settling the author's running checkpoint with just the last
 // handover launch, losing the interrupted launch's reported usage.
 func TestIssueSpendInterruptedHandover(t *testing.T) {
-	stopped := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+	stopped := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})

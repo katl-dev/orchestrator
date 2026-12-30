@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -30,7 +31,7 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 			review.Refuted = append(review.Refuted, issue.RefutedFinding{Location: f.At, Body: body, Reason: check.Reason})
 			continue
 		}
-		carries, _ := strconv.Atoi(deref(f.Carries)) // validated as null or an earlier finding number
+		carries, _ := strconv.Atoi(answers.Deref(f.Carries)) // validated as null or an earlier finding number
 		where := reviewpolicy.OnAddedLine
 		if earlier != nil {
 			switch {
@@ -146,7 +147,7 @@ type draftFinding struct {
 // and sets priority and defect. Join if Kindling needs to split groups or a
 // third caller renders grouped findings.
 //
-// Deliberate duplication: translateFollowUps in kindling/internal/control/template.go
+// Deliberate duplication: TranslateFollowUps in kindling/internal/control/answers/answers.go
 // preserves author-supplied draft text and metadata. This path builds the body
 // from verified findings. Revisit if both sources need the same body layout
 // or a third role produces drafts.
@@ -158,7 +159,7 @@ func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEviden
 		// Filing copies only the Done-when when a draft matches an open issue.
 		sites := append([]issue.Location{member.finding.At}, member.elsewhere...)
 		fmt.Fprintf(&criteria, "\n- %s (Sites: %s)", strings.TrimSpace(member.finding.DoneWhen), locations(sites))
-		kindlingChange = kindlingChange || mentionsKindling(member.finding.Effect, member.finding.Evidence)
+		kindlingChange = kindlingChange || answers.MentionsKindling(member.finding.Effect, member.finding.Evidence)
 	}
 	required := issue.Neutralise(criteria.String())
 	var body strings.Builder
@@ -181,7 +182,7 @@ func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEviden
 	body.WriteString(required)
 	first := members[0]
 	d := issue.Draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: draftTask}
-	d.KindlingChange = kindlingChange || mentionsKindling(d.Title, required)
+	d.KindlingChange = kindlingChange || answers.MentionsKindling(d.Title, required)
 	evidence := issue.ReviewDraftEvidence{Members: len(members)}
 	switch {
 	case missing:

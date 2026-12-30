@@ -1,4 +1,4 @@
-package control
+package author
 
 import (
 	"bytes"
@@ -37,15 +37,15 @@ func commitMessage(ctx context.Context, subject, body string, n int) (string, er
 		}
 		b.WriteString(strings.TrimSpace(string(wrapped)) + "\n\n")
 	}
-	b.WriteString(issueTrailer(n) + "\n")
+	b.WriteString(IssueTrailer(n) + "\n")
 	return b.String(), nil
 }
 
-// issueTrailer names the issue that a kindling commit or pull request works on.
+// IssueTrailer names the issue that a kindling commit or pull request works on.
 // "Kindling-Refs" names the source without a GitHub closing keyword. Kindling
 // closes the issue after filing the drafts. Changes made by hand use their own
 // issue references.
-func issueTrailer(n int) string {
+func IssueTrailer(n int) string {
 	return fmt.Sprintf("Kindling-Refs: #%d", n)
 }
 
@@ -54,21 +54,21 @@ func splitCommitMessage(message string) (subject, body string) {
 	return subject, strings.TrimSpace(body)
 }
 
-// deliveryPRTitle is the pull request title for a head with this commit message.
+// PRTitle is the pull request title for a head with this commit message.
 // GitHub refuses a title over 256 characters, and not every author's subject is
 // length-checked, so a longer one is cut.
-func deliveryPRTitle(message string) string {
+func PRTitle(message string) string {
 	subject, _ := splitCommitMessage(message)
 	return issue.OneLine(subject, 256)
 }
 
-// squashMessage turns the head commit's message into the title and message of
+// SquashMessage turns the head commit's message into the title and message of
 // the squash commit that merges pull request pr, ending in the issue's trailer.
 // A head may end in a plain "Refs #N" line instead, as kindling once wrote, and
 // the trailer replaces that line too.
-func squashMessage(head string, number, pr int) (title, message string) {
+func SquashMessage(head string, number, pr int) (title, message string) {
 	subject, body := splitCommitMessage(head)
-	ref := issueTrailer(number)
+	ref := IssueTrailer(number)
 	body = strings.TrimSpace(strings.TrimSuffix(body, ref))
 	body = strings.TrimSpace(strings.TrimSuffix(body, fmt.Sprintf("Refs #%d", number)))
 	if body == "" {

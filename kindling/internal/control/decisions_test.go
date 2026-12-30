@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -22,7 +23,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 			{Path: "lease_test.go", Line: 1},
 		},
 	}}
-	result := implementerResult{Status: issue.OutcomeDone, Summary: "Support the new lease.", CommitSubject: "Support the new lease", CommitBody: "The lease is needed.", Decisions: account}
+	result := author.ImplementerResult{Status: issue.OutcomeDone, Summary: "Support the new lease.", CommitSubject: "Support the new lease", CommitBody: "The lease is needed.", Decisions: account}
 	valid := templated(t, result)
 	repeated := strings.Replace(valid, `"path":"validate.go","line":1`, `"path":"dispatch.go","line":1`, 1)
 	result.Decisions = nil
@@ -110,7 +111,7 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 	}{
 		{"bad site", strings.Replace(good, `"decisions":[]`, `"decisions":[{"decision":"Repeat choice","sites":[{"path":"../a.go","line":1},{"path":"b.go","line":2},{"path":"c.go","line":3}]}]`, 1), "decisions[0].sites[0]"},
 		{"null on done", strings.Replace(good, `"decisions":[]`, `"decisions":null`, 1), "decisions"},
-		{"non-null on met", strings.Replace(templated(t, implementerResult{Status: issue.OutcomeMet, Met: metClaim{Account: "Already met.", Refs: []string{"a.go"}}}), `"decisions":null`, `"decisions":[]`, 1), "decisions"},
+		{"non-null on met", strings.Replace(templated(t, author.ImplementerResult{Status: issue.OutcomeMet, Met: author.MetClaim{Account: "Already met.", Refs: []string{"a.go"}}}), `"decisions":null`, `"decisions":[]`, 1), "decisions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := newImplementer(t, tc.raw, good)
@@ -131,7 +132,7 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 // adopts the decoded result must reuse the text captured before that change.
 func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 	sites := []roles.DecisionSite{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "c.go", Line: 1}}
-	result := implementerResult{
+	result := author.ImplementerResult{
 		Status: issue.OutcomeDone, Summary: "Register a role.", CommitSubject: "Register a role",
 		CommitBody: "Extend the role lists.", Decisions: []roles.DecisionGroup{{Decision: "Extend role registration", Sites: sites}},
 	}

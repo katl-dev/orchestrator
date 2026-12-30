@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 
@@ -33,8 +34,8 @@ type rebaseJob struct {
 	base      func() string
 	canResume func(profile string) bool
 	log       *slog.Logger
-	mechanic  *mechanic
-	author    *author
+	mechanic  *author.Mechanic
+	author    *author.Author
 	git       interface {
 		Rebase(ctx context.Context, dir, onto string) (bool, error)
 		Diff(ctx context.Context, dir, base string) (string, error)
@@ -180,18 +181,18 @@ func (r *rebasing) replay(ctx context.Context) (err error) {
 // escalate has the author resolve the conflict the resolver could not.
 func (r *rebasing) escalate(ctx context.Context) (issue.Update, error) {
 	o, from := r.o, r.o.PR.Head.SHA
-	profile, _ := chooseAuthor(o.Ledger, o.AuthorRole(), r.cfg().Roles[o.AuthorRole()].Profiles, r.canResume)
-	d := delivery{work: r.work, expected: from, profile: profile, brief: r.st.Brief, conflicted: r.st.Conflicted, files: r.st.Files}
-	if _, resumed := resumedDelivery(r.c); o.Spike() && !resumed {
+	profile, _ := author.Choose(o.Ledger, o.AuthorRole(), r.cfg().Roles[o.AuthorRole()].Profiles, r.canResume)
+	d := author.Delivery{Work: r.work, Expected: from, Profile: profile, Brief: r.st.Brief, Conflicted: r.st.Conflicted, Files: r.st.Files}
+	if o.Spike() && !author.Resuming(r.c) {
 		var err error
-		d.brief, d.dependants, err = r.text.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: r.st.Conflicted}, profile)
+		d.Brief, d.Dependants, err = r.text.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: r.st.Conflicted}, profile)
 		if err != nil {
 			return nil, err
 		}
 	}
 	var update issue.Update
 	err := r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
-		update, err = r.author.deliver(ctx, r.c, slot, o, d)
+		update, err = r.author.Deliver(ctx, r.c, slot, o, d)
 		return err
 	})
 	return update, err
@@ -221,9 +222,9 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	}
 	var rec issue.Attempt
 	err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
-		rec, _, err = r.mechanic.attempt(ctx, slot, r.o, work, mechanicalTask{
-			role: config.RoleResolver, from: from, brief: r.st.Brief, files: r.st.Files,
-			check: func() (bool, string, error) {
+		rec, _, err = r.mechanic.Attempt(ctx, slot, r.o, work, author.Task{
+			Role: config.RoleResolver, From: from, Brief: r.st.Brief, Files: r.st.Files,
+			Check: func() (bool, string, error) {
 				markers, err := gitws.ConflictMarkers(work.Dir(), conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
@@ -305,9 +306,9 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 		var rec issue.Attempt
 		var fixerChanged bool
 		err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
-			rec, followUps, err = r.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
-				role: config.RoleFixer, from: r.rebased, brief: st.FixerBrief, purpose: st.purpose(o),
-				check: func() (bool, string, error) {
+			rec, followUps, err = r.mechanic.Attempt(ctx, slot, o, work, author.Task{
+				Role: config.RoleFixer, From: r.rebased, Brief: st.FixerBrief, Purpose: st.purpose(o),
+				Check: func() (bool, string, error) {
 					// Only changes between the model's start and end count as
 					// its work. Either check can also change the worktree.
 					after, err := r.git.WorktreeTree(ctx, work.Dir())

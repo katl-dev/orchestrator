@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -336,8 +336,8 @@ func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...stri
 	if len(body) > maxDraftBody || titleErr != nil || bodyErr != nil || !ok || sectionPrefix != prefix {
 		return issue.Draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
 	}
-	kindlingChange := mentionsKindling(title, body) || slices.ContainsFunc(paths, func(path string) bool {
-		return mentionsKindling("", path)
+	kindlingChange := answers.MentionsKindling(title, body) || slices.ContainsFunc(paths, func(path string) bool {
+		return answers.MentionsKindling("", path)
 	})
 	return issue.Draft{
 		Key: key, Title: title, Body: body, Kind: c.Kind,
@@ -686,34 +686,6 @@ func (e spreadFilingEvidence) decisionSites(revision string, judged []spread.Sit
 		add(site.Path)
 	}
 	return sites
-}
-
-// Read the author's location before running the configured fix commands.
-// Only ordinary files inside the worktree contribute evidence.
-func captureDecisionAccount(work string, groups []roles.DecisionGroup) spread.DecisionAccount {
-	root, err := os.OpenRoot(work)
-	if err == nil {
-		defer func() { _ = root.Close() }()
-	}
-	files := map[string][]string{}
-	return spread.CaptureAuthorAccount(groups, func(site roles.DecisionSite) string {
-		if root == nil {
-			return ""
-		}
-		lines, seen := files[site.Path]
-		if !seen {
-			if stat, err := root.Lstat(site.Path); err == nil && stat.Mode().IsRegular() {
-				if data, err := root.ReadFile(site.Path); err == nil {
-					lines = strings.Split(string(data), "\n")
-				}
-			}
-			files[site.Path] = lines
-		}
-		if site.Line < 1 || site.Line > len(lines) {
-			return ""
-		}
-		return lines[site.Line-1]
-	})
 }
 
 // spreadMeasurement keeps one measurement per revision during a judgment

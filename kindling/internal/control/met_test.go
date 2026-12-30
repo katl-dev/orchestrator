@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -37,12 +38,12 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			f.s.config().Roles[tc.role] = config.RoleSpec{Profiles: []string{profile}}
 
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "main")
-			claim := metClaim{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{head, "a.txt"}}
+			claim := author.MetClaim{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{head, "a.txt"}}
 			h := &scriptedReviewer{}
 			if tc.role == config.RolePlanner {
 				h.results = []string{mustJSON(plannerResult{Status: "met", Met: claim})}
 			} else {
-				h.results = []string{templated(t, implementerResult{Status: issue.OutcomeMet, Met: claim})}
+				h.results = []string{templated(t, author.ImplementerResult{Status: issue.OutcomeMet, Met: claim})}
 
 				h.scripts = []string{"printf 'local change\\n' > a.txt"}
 			}
@@ -128,13 +129,13 @@ func TestMetClosesWithEvidence(t *testing.T) {
 // triage with the full history, without granting another author attempt.
 func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	const oldGuidance = "Use the old lease format while changing the queue."
-	claim := metClaim{Account: "The default branch now meets the requirements."}
+	claim := author.MetClaim{Account: "The default branch now meets the requirements."}
 	f, h := replanFixture(t, nil)
 	ancestor := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 	f.repo.Commit("main", map[string]string{"later.txt": "later change\n"}, "advance main")
 	claim.Refs = []string{ancestor}
 	h.results = []string{
-		mustTemplated(implementerResult{Status: issue.OutcomeMet, Met: claim}),
+		mustTemplated(author.ImplementerResult{Status: issue.OutcomeMet, Met: claim}),
 		planResult(t),
 		mustJSON(issue.Triage{Action: issue.TriageMaintainer, Summary: "Review the remaining work"}),
 	}
@@ -213,9 +214,9 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 		{name: "option", refs: []string{"--upload-pack=x"}, reason: "invalid reference"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			claim := metClaim{Account: "The code covers the criterion.", Refs: tc.refs}
+			claim := author.MetClaim{Account: "The code covers the criterion.", Refs: tc.refs}
 			rec := attemptRow(config.RolePlanner)
-			if err := f.s.met.check(ctx, work, claim, &rec); err != nil {
+			if err := f.s.met.Check(ctx, work, claim, &rec); err != nil {
 				t.Fatal(err)
 			}
 			if rec.Outcome != issue.OutcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {

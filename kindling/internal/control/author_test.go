@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
@@ -76,7 +77,7 @@ func TestDeliveryNotYetBegunStartsFromItsInputs(t *testing.T) {
 	j := jobOf(o)
 	j.Adopt(&issue.SuspendedJob{Work: work, State: map[string]json.RawMessage{rebaseKey: []byte(`{"escalated":true}`)}})
 
-	err = runDelivery(f.s, t.Context(), j, o, work, delivery{profile: "two/c/low", brief: "resolve the conflict"})
+	err = runDelivery(f.s, t.Context(), j, o, work, author.Delivery{Profile: "two/c/low", Brief: "resolve the conflict"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestDeliveryNotYetBegunStartsFromItsInputs(t *testing.T) {
 // Reject giving the handover turn the attempt's time, which lets a session that
 // has already failed hold its slot far longer than a handover may take.
 func TestHandoverTurnHasItsOwnTimeLimit(t *testing.T) {
-	late := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+	late := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})

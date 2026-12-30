@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -38,19 +39,19 @@ type Kindling struct {
 	recheck     *recheckJob
 	archReview  *archReviewJob
 	plan        *planJob
-	met         *metChecker
+	met         *author.MetChecker
 	triage      *triageJob
 	requirement *requirementJob
 	grouping    *epicSplitJob
 	closure     *closureJob
 	scout       *scoutJob
 	risk        *riskJob
-	mechanic    *mechanic
+	mechanic    *author.Mechanic
 	fix         *fixJob
 	nits        *nitsJob
 	// restoreNits asks no agent and runs without a slot.
 	restoreNits *restoreNitsJob
-	author      *author
+	author      *author.Author
 	implement   *implementJob
 	rebase      *rebaseJob
 	diagnose    *diagnoseJob
@@ -220,7 +221,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.buildUpdate = s.build
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges{cfg: s.config}
-	s.met = &metChecker{base: s.defaultRef, git: s.ws}
+	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
 	s.review = &reviewJob{cfg: s.config, base: s.defaultRef, log: s.log, judges: s.judges, git: s.ws, text: s, filing: s}
 	s.recheck = &recheckJob{base: s.defaultRef, judges: s.judges, git: s.ws, text: s}
 	s.archReview = &archReviewJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, text: s, spread: s}
@@ -240,11 +241,11 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		CA:         func() string { return s.CA },
 		DefaultRef: s.defaultRef,
 	}
-	s.mechanic = &mechanic{cfg: s.config, canResume: s.attempts.CanResume, halt: s.switchHalt, text: s}
+	s.mechanic = &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Text: s}
 	s.fix = &fixJob{mechanic: s.mechanic, git: s.ws, text: s}
 	s.nits = &nitsJob{cfg: s.config, base: s.defaultRef, mechanic: s.mechanic, git: s.ws}
 	s.restoreNits = &restoreNitsJob{git: s.ws}
-	s.author = &author{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, halt: s.switchHalt, log: s.log, mechanic: s.mechanic, met: s.met, git: s.ws, text: s}
+	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, ValidateFollowups: validateFollowups, Git: s.ws, Text: s}
 	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, author: s.author, git: s.ws, text: s}
 	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
 	s.risk = &riskJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}

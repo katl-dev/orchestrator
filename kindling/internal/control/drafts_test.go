@@ -455,7 +455,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 		long := leaseDraft()
 		long.Body = formBody(strings.Repeat("x", 70000), "it fits.")
 
-		report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{long}, 20, nil)
+		report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{long}, 20, nil)
 		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
 			t.Errorf("report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
 		}
@@ -473,12 +473,12 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 			}
 			drafts = append(drafts, d)
 		}
-		report, err = f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, drafts, 20, nil)
+		report, err = f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, drafts, 20, nil)
 		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
 			t.Errorf("workflow report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
 		}
 
-		if report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{leaseDraft()}, 20, nil); report != "" || err != nil {
+		if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{leaseDraft()}, 20, nil); report != "" || err != nil {
 			t.Errorf("fileable drafts: report %q, err %v", report, err)
 		}
 	})

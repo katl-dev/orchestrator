@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -107,12 +108,12 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 		{name: "conflict", conflict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			results := []string{replanDelivery, mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: need})}
+			results := []string{replanDelivery, mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: need})}
 			scripts := []string{"printf 'unfinished answer\n' > partial.txt", ""}
 			files := map[string]string{"fixture.txt": "available\n"}
 			answer := "test -f fixture.txt; test -f old-pr.txt; touch answer.txt"
 			if tc.conflict {
-				results = append(results, marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+				results = append(results, marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 					Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 				}}))
 				scripts = append(scripts, "")
@@ -266,7 +267,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	scripts := []string{"", ""}
 	switch variant {
 	case "failed fixer":
-		results = append(results, marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+		results = append(results, marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 			Kind: issue.NeedDesign, Summary: "Needs judgment", What: "The combined change fails checks.", Why: "The fixer cannot settle it.",
 		}}))
 		scripts = append(scripts, "")
@@ -275,7 +276,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 		scripts = append(scripts, "test -f design.md")
 	case "architecture":
 		results = append(results,
-			marshal(t, implementerResult{Status: issue.OutcomeDone}),
+			marshal(t, author.ImplementerResult{Status: issue.OutcomeDone}),
 			marshal(t, scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{duplicateCandidate()}}),
 			marshal(t, archResult{Status: "judged", Summary: "The names serve different callers.", Instances: []issue.Instance{}}))
 		scripts = append(scripts, "printf 'resolved\\n' > a.txt", "test -f design.md", "test -f design.md")
@@ -358,7 +359,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 func TestPrerequisiteRebaseCIFailureKeepsFindings(t *testing.T) {
 	f, h, head := rejectedPrerequisite(t, []string{
 		designDeferralResult(t),
-		marshal(t, implementerResult{Status: issue.OutcomeDone}),
+		marshal(t, author.ImplementerResult{Status: issue.OutcomeDone}),
 		replanDelivery,
 	}, "", "printf 'resolved\\n' > a.txt", "test -f design.md; test -f old-pr.txt; touch answer.txt")
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
@@ -511,7 +512,7 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 func TestPrerequisiteRebaseConflictKeepsFindings(t *testing.T) {
 	f, h, head := rejectedPrerequisite(t, []string{
 		designDeferralResult(t),
-		marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+		marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 			Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 		}}),
 		replanDelivery,
@@ -554,9 +555,9 @@ func prerequisiteResult(t *testing.T, role string, need issue.Need) string {
 	case config.RolePlanner:
 		return marshal(t, plannerResult{Status: issue.OutcomeStopped, Need: need})
 	case config.RoleImplementer:
-		return mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: need})
+		return mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: need})
 	default:
-		return marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: need})
+		return marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: need})
 	}
 }
 

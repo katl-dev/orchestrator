@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -164,7 +165,7 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
-	blocked := `printf '%s\n' '` + mustTemplated(implementerResult{Status: "stopped", Need: issue.Need{Kind: issue.NeedPrerequisite, Summary: "Waiting for maintainer input", What: "Waiting for maintainer input", Why: "This attempt cannot provide it."}}) + `'`
+	blocked := `printf '%s\n' '` + mustTemplated(author.ImplementerResult{Status: "stopped", Need: issue.Need{Kind: issue.NeedPrerequisite, Summary: "Waiting for maintainer input", What: "Waiting for maintainer input", Why: "This attempt cannot provide it."}}) + `'`
 	var firstP0Launches atomic.Int32
 	h := priorityHarness{prepare: func(n int, spec agent.Spec) (string, error) {
 		switch n {
@@ -176,7 +177,7 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 				return `test "$(cat retained.txt)" = 'unique interrupted edit'
 printf 'session completed\nusage 7\n'
 cat retained.txt > result.txt
-printf '%s\n' '` + mustTemplated(implementerResult{Status: "done", Summary: "Kept the edit.", CommitSubject: "Preserve the edit"}) + `'`, nil
+printf '%s\n' '` + mustTemplated(author.ImplementerResult{Status: "done", Summary: "Kept the edit.", CommitSubject: "Preserve the edit"}) + `'`, nil
 
 			}
 			return fmt.Sprintf(`printf 'unique interrupted edit\n' > retained.txt

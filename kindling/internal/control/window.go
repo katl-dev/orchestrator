@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
@@ -506,7 +507,7 @@ In cost include migration, new dependencies and what would cross the boundary.
 A correction gives title, kind ("task" or "design"), change (scope and behaviour to preserve), acceptance (observable criterion), planning ("plan" or "direct" for a task, empty for design) and planning_reason (one line for direct, otherwise empty).
 Use design for a changed requirement or mechanism, and direct only for work already at the plan's standard or needing no plan.
 For a move or split request a design and give before and after examples in acceptance. The design decides ownership and the narrower interface. Its implementation separates the behaviour-preserving rearrangement from feature changes and names affected callers, observable contracts and regression cases.
-If the correction touches ` + kindlingPathMention + `, name that path in its title or change so it receives Kindling's ordinary priority.
+If the correction touches ` + answers.KindlingPath + `, name that path in its title or change so it receives Kindling's ordinary priority.
 Keep the rendered draft within 4000 characters including evidence. There is no scout or consolidation decision.`
 
 const windowSchema = `{"type":"object","additionalProperties":false,"required":["status","spread_answers","need"],"properties":{"status":{"type":"string","enum":["done","stopped"]},"spread_answers":` + roles.SpreadAnswersSchema + `,"need":` + needSchema + `}}`
@@ -603,7 +604,7 @@ func validateWindow(p *windowReview, raw json.RawMessage) (windowResult, []issue
 		return result, nil, []string{err.Error()}
 	}
 	if result.Status == "stopped" {
-		problems := validateNeed(config.RoleArchitecture, result.Need)
+		problems := answers.ValidateNeed(config.RoleArchitecture, result.Need)
 		if len(result.SpreadAnswers) != 0 {
 			problems = append(problems, "stopped must have empty spread_answers")
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
@@ -115,7 +116,7 @@ func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
 // Reject using the subject only on creation and leaving the old title after a fix.
 func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
 	const subject = "queue: Correct lease expiry"
-	fix := templated(t, implementerResult{Status: issue.OutcomeDone, Summary: "Corrected expiry.", CommitSubject: subject})
+	fix := templated(t, author.ImplementerResult{Status: issue.OutcomeDone, Summary: "Corrected expiry.", CommitSubject: subject})
 	review := reviewResultJSON(issue.OutcomeChanges, blockingAt("lease.txt", 1, issue.GroundDoneWhen, 0))
 	f, _ := replanFixture(t, []string{doneResult(t), review, confirmReview(review), fix},
 		"printf 'initial\n' > lease.txt", "", "", "printf 'fixed\n' > lease.txt")
@@ -470,11 +471,11 @@ func TestFixerMayNotReuseAKeyInForce(t *testing.T) {
 	f := newFiling(t)
 	kept := []issue.Draft{leaseDraft()}
 
-	report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{named(tableDraft(), "lease-parser", "Render")}, 3, kept)
+	report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{named(tableDraft(), "lease-parser", "Render")}, 3, kept)
 	if err != nil || !strings.Contains(report, "lease-parser") {
 		t.Errorf("reused key: report %q, err %v; want one naming the key", report, err)
 	}
-	if report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{tableDraft()}, 3, kept); report != "" || err != nil {
+	if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{tableDraft()}, 3, kept); report != "" || err != nil {
 		t.Errorf("fresh key: report %q, err %v", report, err)
 	}
 }
@@ -709,16 +710,16 @@ func TestFixerMayNotTakeTheSetInForceOverTheCap(t *testing.T) {
 	kept := []issue.Draft{leaseDraft(), named(tableDraft(), "second", "Second"), named(tableDraft(), "third", "Third")}
 	extra := named(tableDraft(), "fourth", "Fourth")
 
-	report, err := f.s.checkResultDrafts(ctx, 7, config.RoleFixer, []issue.Draft{extra}, 3, kept)
+	report, err := f.s.CheckResultDrafts(ctx, 7, config.RoleFixer, []issue.Draft{extra}, 3, kept)
 	if err != nil || !strings.Contains(report, "the limit is 3") {
 		t.Errorf("fixer over the cap: report %q, err %v; want a refusal naming the limit", report, err)
 	}
-	if report, err := f.s.checkResultDrafts(ctx, 7, config.RoleFixer, []issue.Draft{extra}, 3, kept[:2]); report != "" || err != nil {
+	if report, err := f.s.CheckResultDrafts(ctx, 7, config.RoleFixer, []issue.Draft{extra}, 3, kept[:2]); report != "" || err != nil {
 		t.Errorf("fixer reaching the cap: report %q, err %v; want it accepted", report, err)
 	}
 	// An implementer returns the whole set in force, which the fixer's cap keeps within the limit.
 	whole := append(slices.Clone(kept[:2]), extra)
-	if report, err := f.s.checkResultDrafts(ctx, 7, config.RoleImplementer, whole, 3, nil); report != "" || err != nil {
+	if report, err := f.s.CheckResultDrafts(ctx, 7, config.RoleImplementer, whole, 3, nil); report != "" || err != nil {
 		t.Errorf("implementer returning the set in force: report %q, err %v; want it accepted", report, err)
 	}
 }

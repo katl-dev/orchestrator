@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -22,12 +23,12 @@ func runRebase(s *Kindling, ctx context.Context, j *attempt.Job, o observed, _ a
 }
 
 // runDelivery runs the author on the checkout at dir with d's inputs.
-func runDelivery(s *Kindling, ctx context.Context, j *attempt.Job, o observed, dir string, d delivery) error {
-	d.work = s.attempts.Tree(j, dir)
+func runDelivery(s *Kindling, ctx context.Context, j *attempt.Job, o observed, dir string, d author.Delivery) error {
+	d.Work = s.attempts.Tree(j, dir)
 	j.Slotted = true // deliver runs inside the slot its caller took
 	m := jobFunc(func(ctx context.Context, c jobs.Context, o issue.Snapshot) (update issue.Update, err error) {
 		slotErr := c.WithSlot(ctx, func(slot jobs.Slot) error {
-			update, err = s.author.deliver(ctx, c, slot, o, d)
+			update, err = s.author.Deliver(ctx, c, slot, o, d)
 			return err
 		})
 		return update, slotErr

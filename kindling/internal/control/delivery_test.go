@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
@@ -217,7 +218,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 				Kind: issue.NeedPrerequisite, Summary: "A dependency must land",
 				What: "The upstream API is missing", Why: "It belongs to another change",
 			}
-			stop := mustTemplated(implementerResult{Status: "stopped", Need: n})
+			stop := mustTemplated(author.ImplementerResult{Status: "stopped", Need: n})
 			h := &scriptedReviewer{results: []string{stop, stop}}
 			f.fakeDelivery(h)
 
@@ -246,7 +247,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, work, delivery{profile: "two/c/low"}); err != nil {
+				if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, work, author.Delivery{Profile: "two/c/low"}); err != nil {
 					t.Fatal(err)
 				}
 				if len(h.specs) != i+1 {
@@ -273,7 +274,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	})
 	n := environmentNeed()
 	h := &scriptedReviewer{
-		results: []string{mustTemplated(implementerResult{Status: "stopped", Need: n}), replanDelivery},
+		results: []string{mustTemplated(author.ImplementerResult{Status: "stopped", Need: n}), replanDelivery},
 		scripts: []string{
 			"printf unfinished > delivery.txt",
 			fmt.Sprintf("test -f delivery.txt && test ! -e checked && test \"$(git rev-parse HEAD)\" = %s && "+
@@ -292,7 +293,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runDelivery(f.s, ctx, jobOf(o), o, work, delivery{profile: "two/c/low", expected: base, resume: "s1"}); err != nil {
+	if err := runDelivery(f.s, ctx, jobOf(o), o, work, author.Delivery{Profile: "two/c/low", Expected: base, Resume: "s1"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 2 || h.specs[1].Resume != "s1" ||
@@ -323,7 +324,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",
 	}
 	h := &scriptedReviewer{
-		results: []string{mustTemplated(implementerResult{Status: "stopped", Need: n}), replanDelivery},
+		results: []string{mustTemplated(author.ImplementerResult{Status: "stopped", Need: n}), replanDelivery},
 		scripts: []string{
 			"printf unfinished > partial.txt && touch updated-shell",
 			fmt.Sprintf(`[[ "$SHELL_SETTING" == new && "$(cat partial.txt)" == unfinished &&
@@ -348,7 +349,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runDelivery(f.s, ctx, jobOf(o), o, work, delivery{expected: base, profile: "two/c/low", brief: brief}); err != nil {
+		if err := runDelivery(f.s, ctx, jobOf(o), o, work, author.Delivery{Expected: base, Profile: "two/c/low", Brief: brief}); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {

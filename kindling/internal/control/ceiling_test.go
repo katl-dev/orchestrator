@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -344,7 +345,7 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 	// An invalid author result earns a schema repair within the same
 	// attempt. Use a valid handover to end the replacement in one turn.
-	handover := templated(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+	handover := templated(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 		Kind: issue.NeedHandover, Summary: "The attempt failed", What: "Tried to implement the plan",
 		Why: "The work still fails", State: "The change is incomplete", Suggest: "retry",
 	}})
@@ -743,7 +744,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 // Reject replacing an unrelated fixer, buying a second author grant after a
 // failed replacement, or bypassing checks and review after a successful one.
 func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
-	handover := templated(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+	handover := templated(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 		Kind: issue.NeedHandover, Summary: "The attempt failed", What: "Tried to repair the change",
 		Why: "The work still fails", State: "The change is incomplete", Suggest: "retry",
 	}})
@@ -1001,7 +1002,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			results := []string{replanDelivery}
 			scripts := []string{"printf finished > replacement.txt\n" + holdChild}
 			if tc.kind == actRebase {
-				unresolved := marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+				unresolved := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 					Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 				}})
 				results = append([]string{unresolved}, results...)
@@ -1091,7 +1092,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 // the original CI evidence into the reload turn that the second switch interrupts.
 func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 	const logLine = "integration mismatch in the original CI run"
-	environment := marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
+	environment := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
 	for _, tc := range []struct {
 		name  string
 		group bool
@@ -1338,7 +1339,7 @@ func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
 func TestCeilingRecoveryRebaseHandsOffToAuthor(t *testing.T) {
 	for _, role := range []string{config.RoleImplementer, config.RoleReviewer} {
 		t.Run(role, func(t *testing.T) {
-			unresolved := marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+			unresolved := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 				Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 			}})
 			f, h, _, _ := ceilingRebaseFixture(t, role, "legacy", []string{unresolved, replanDelivery},
@@ -1385,7 +1386,7 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const role = config.RoleImplementer
 			const done = `{"status":"done","drafts":[]}`
-			unresolved := marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+			unresolved := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 				Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 			}})
 			fixerScript, authorScript := "touch repaired", "touch replacement"
@@ -1490,7 +1491,7 @@ func TestCeilingRecoveryResolverMaintainerHold(t *testing.T) {
 		Why:     "Only the maintainer can grant access to the record.",
 		Do:      "Grant the resolver read access to the migration record.",
 	}
-	stopped := marshal(t, implementerResult{Status: issue.OutcomeStopped, Need: need})
+	stopped := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: need})
 	f, h, _, _ := ceilingRebaseFixture(t, config.RoleImplementer, "legacy", []string{stopped})
 	conflictCeilingBase(f)
 	f.replanStep(actRebase)
@@ -2554,7 +2555,7 @@ func TestCeilingRemainderBounds(t *testing.T) {
 			if mode == "prerequisite" {
 				stop = issue.Need{Kind: issue.NeedPrerequisite, Summary: "Need another issue", What: "The queue needs a new interface.", Why: "The interface is absent.", Issue: 42}
 			}
-			f, h := ceilingSplitFixture(t, false, marshal(t, result), mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: stop}), mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: stop}))
+			f, h := ceilingSplitFixture(t, false, marshal(t, result), mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: stop}), mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: stop}))
 			f.add(github.Issue{Number: 42, Title: "Another interface"})
 			f.replanStep(actUnblock)
 			part := f.created()[0].Number
@@ -2693,7 +2694,7 @@ func TestCeilingRemainderPlannerResult(t *testing.T) {
 			var result plannerResult
 			want := tc.want
 			if tc.ref != "" {
-				result = plannerResult{Status: issue.OutcomeMet, Met: metClaim{Account: account, Refs: []string{tc.ref}}}
+				result = plannerResult{Status: issue.OutcomeMet, Met: author.MetClaim{Account: account, Refs: []string{tc.ref}}}
 				want = append(want, account, tc.ref)
 			} else {
 				need := tc.need

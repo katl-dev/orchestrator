@@ -1,4 +1,11 @@
-package control
+// Package author is how a role that changes code works: its turns, the checks
+// between them, the commit and what it says of the result. It is a library of
+// the jobs that change code. Which of them runs, and what is filed or pushed
+// from what it returns, are not its decisions.
+//
+// It imports no job, nothing of the loop and never control: only control/jobs
+// and packages that import no part of the loop.
+package author
 
 import (
 	"context"
@@ -11,25 +18,25 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-	"github.com/katl-dev/orchestrator/kindling/internal/proc"
-
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
-// author runs the issue's authoring role on a prepared worktree, with
+// Author runs the issue's authoring role on a prepared worktree, with
 // check-and-fix rounds, and turns a checked result into a delivery.
-type author struct {
-	cfg       func() *config.Config
-	base      func() string
-	canResume func(profile string) bool
-	halt      func() error
-	log       *slog.Logger
-	mechanic  *mechanic // the fixer of a design that fails its checks
-	met       *metChecker
-	git       interface {
+type Author struct {
+	Config    func() *config.Config
+	Base      func() string
+	CanResume func(profile string) bool
+	Halt      func() error
+	Log       *slog.Logger
+	Mechanic  *Mechanic // the fixer of a design that fails its checks
+	Met       *MetChecker
+	Git       interface {
 		Restore(ctx context.Context, dir string, n int) (applied bool, patch string, err error)
 		WorktreeTree(ctx context.Context, work string) (string, error)
 		Head(ctx context.Context, work string) (string, error)
@@ -41,27 +48,29 @@ type author struct {
 		CommitMessage(ctx context.Context, work, head string) (string, error)
 		ChangedFrom(ctx context.Context, work, base, pattern string) ([]string, error)
 	}
-	text interface {
-		outsidePaths(ctx context.Context, work, role string) (string, error)
-		checkFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
-		checkResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
-		writeLastReport(n int, report string)
+	// ValidateFollowups lists what stops a spike's follow-ups from being filed.
+	ValidateFollowups func(spawned bool, dependants []int, followups []issue.Followup) []string
+	Text              interface {
+		OutsidePaths(ctx context.Context, work, role string) (string, error)
+		CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
+		CheckResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
+		WriteLastReport(n int, report string)
 	}
 }
 
-// delivery is one author attempt on a prepared worktree. A resumed attempt
+// Delivery is one author attempt on a prepared worktree. A resumed attempt
 // takes all but the profile and session from what its predecessor saved.
-type delivery struct {
-	dependants []int
-	work       jobs.Work // already at the attempt's starting point
-	expected   string    // the branch's commit the push must replace; "" when it must not exist
-	profile    string
-	resume     string
-	brief      string
-	// conflicted lists files that held conflict markers when the attempt
+type Delivery struct {
+	Dependants []int
+	Work       jobs.Work // already at the attempt's starting point
+	Expected   string    // the branch's commit the push must replace; "" when it must not exist
+	Profile    string
+	Resume     string
+	Brief      string
+	// Conflicted lists files that held conflict markers when the attempt
 	// started; a marker left in one fails the checks.
-	conflicted []string
-	files      map[string]string // extra files for the launch folder
+	Conflicted []string
+	Files      map[string]string // extra files for the launch folder
 }
 
 const deliveryKey = "delivery"
@@ -76,6 +85,12 @@ type deliveryState struct {
 	Dependants   []int               `json:"dependants,omitempty"`
 	StartingTree string              `json:"starting_tree,omitempty"`
 	DesignFix    *suspendedDesignFix `json:"design_fix,omitempty"`
+}
+
+// Resuming reports whether the run continues a suspended delivery.
+func Resuming(c jobs.Context) bool {
+	_, resuming := resumedDelivery(c)
+	return resuming
 }
 
 // resumedDelivery returns what a suspended delivery left. A job can be resumed
@@ -94,39 +109,39 @@ type suspendedDesignFix struct {
 
 // authorship is one delivery in progress.
 type authorship struct {
-	*author
+	*Author
 	c        jobs.Context
 	o        issue.Snapshot
-	d        delivery
+	d        Delivery
 	state    *deliveryState
 	resuming bool
 
-	res           roundsResult
-	investigation investigatorResult
+	res           RoundsResult
+	investigation InvestigatorResult
 	reportPath    string          // a spike's report
 	embedded      []issue.Attempt // the finished attempts of the design's fixer
 }
 
-// deliver runs the issue's author and, if the checks pass, commits and returns
+// Deliver runs the issue's author and, if the checks pass, commits and returns
 // the delivery for the loop to push and open or update the pull request with.
 // Work that is not delivered is kept for the next attempt.
-func (a *author) deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o issue.Snapshot, d delivery) (issue.Update, error) {
+func (a *Author) Deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o issue.Snapshot, d Delivery) (issue.Update, error) {
 	n := o.Issue.Number
 	started := time.Now()
-	r := &authorship{author: a, c: c, o: o, d: d}
+	r := &authorship{Author: a, c: c, o: o, d: d}
 	r.state, r.resuming = resumedDelivery(c)
 	applied := false
 	if !r.resuming {
 		*r.state = deliveryState{
-			Expected: d.expected, Brief: d.brief, Conflicted: d.conflicted, Files: d.files, Dependants: d.dependants,
+			Expected: d.Expected, Brief: d.Brief, Conflicted: d.Conflicted, Files: d.Files, Dependants: d.Dependants,
 		}
 		applied = r.startFromKeptWork(ctx)
 	}
 
 	// A resumed worktree can already hold edits when cancellation arrives.
-	startingCommit, err := a.git.Head(context.WithoutCancel(ctx), d.work.Dir())
+	startingCommit, err := a.Git.Head(context.WithoutCancel(ctx), d.Work.Dir())
 	if err != nil {
-		a.log.Warn("record starting commit for kept work", "issue", n, "err", err)
+		a.Log.Warn("record starting commit for kept work", "issue", n, "err", err)
 		startingCommit = "HEAD"
 	}
 	// A checked commit is kept before its push, and settlement then owns the
@@ -135,7 +150,7 @@ func (a *author) deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o 
 	// only, which leaves any prior snapshot intact.
 	settled := false
 	defer func() {
-		if !settled && r.res.record.Outcome != issue.OutcomeMet {
+		if !settled && r.res.Record.Outcome != issue.OutcomeMet {
 			r.keepWork(ctx, startingCommit)
 		}
 	}()
@@ -145,7 +160,7 @@ func (a *author) deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o 
 	}
 	c.Save(deliveryKey, r.state)
 	if err := r.runRounds(ctx, slot, started); err != nil {
-		return r.record(ctx, r.res.record, err)
+		return r.record(ctx, r.res.Record, err)
 	}
 	update, committed, err := r.result(ctx)
 	settled = committed
@@ -155,10 +170,10 @@ func (a *author) deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o 
 // startFromKeptWork gives the attempt what an unfinished predecessor left, and
 // reports whether that was applied to the worktree.
 func (r *authorship) startFromKeptWork(ctx context.Context) bool {
-	n, dir := r.o.Issue.Number, r.d.work.Dir()
-	applied, patch, err := r.git.Restore(ctx, dir, n)
+	n, dir := r.o.Issue.Number, r.d.Work.Dir()
+	applied, patch, err := r.Git.Restore(ctx, dir, n)
 	if err != nil {
-		r.log.Warn("restore kept work", "issue", n, "err", err)
+		r.Log.Warn("restore kept work", "issue", n, "err", err)
 	}
 	if applied {
 		r.state.Brief += "\n\nThe previous attempt's work is applied to /work, uncommitted; keep or revert any of it, guided by the handovers above."
@@ -169,40 +184,40 @@ func (r *authorship) startFromKeptWork(ctx context.Context) bool {
 		}
 		r.state.Files["kept.patch"] = patch
 		r.state.Brief += "\n\nThe previous attempt's work did not apply to this starting point; it is in /launch/kept.patch."
-		r.state.StartingTree, err = r.git.WorktreeTree(ctx, dir)
+		r.state.StartingTree, err = r.Git.WorktreeTree(ctx, dir)
 		if err != nil {
-			r.log.Warn("record starting tree for kept work", "issue", n, "err", err)
+			r.Log.Warn("record starting tree for kept work", "issue", n, "err", err)
 		}
 	}
 	return applied
 }
 
 func (r *authorship) keepWork(ctx context.Context, startingCommit string) {
-	n, dir, startingTree := r.o.Issue.Number, r.d.work.Dir(), r.state.StartingTree
+	n, dir, startingTree := r.o.Issue.Number, r.d.Work.Dir(), r.state.StartingTree
 	// Give large snapshots time to finish even after the attempt is cancelled.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	var err error
 	if startingTree == "" {
-		err = r.git.Keep(ctx, dir, n, startingCommit)
+		err = r.Git.Keep(ctx, dir, n, startingCommit)
 	} else {
 		var tree string
-		tree, err = r.git.WorktreeTree(ctx, dir)
+		tree, err = r.Git.WorktreeTree(ctx, dir)
 		// When the prior work was available only as a patch, an unchanged
 		// checkout has nothing to replace that snapshot with.
 		if err == nil && tree != startingTree {
-			err = r.git.KeepTree(ctx, dir, n, tree, startingCommit)
+			err = r.Git.KeepTree(ctx, dir, n, tree, startingCommit)
 		}
 	}
 	if err != nil {
-		r.log.Warn("keep work", "issue", n, "err", err)
+		r.Log.Warn("keep work", "issue", n, "err", err)
 	}
 }
 
 // prepare loads the shell and, for a fresh attempt, runs the prepare command.
 // An update says that the attempt ended here.
 func (r *authorship) prepare(ctx context.Context, started time.Time, applied bool) (issue.Update, error) {
-	n, work, conflicted := r.o.Issue.Number, r.d.work, r.state.Conflicted
+	n, work, conflicted := r.o.Issue.Number, r.d.Work, r.state.Conflicted
 	unloadable, err := work.Shell(ctx, r.resuming || applied || len(conflicted) != 0)
 	if err != nil || r.resuming {
 		return nil, err
@@ -213,7 +228,7 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 		if len(conflicted) == 0 {
 			r.state.Brief += "\n\n" + unloadable + "\n\nYour tools come from the default branch's shell until the declarations load."
 		} else {
-			r.log.Info("conflicted tree does not load; starting in the base's environment", "issue", n)
+			r.Log.Info("conflicted tree does not load; starting in the base's environment", "issue", n)
 		}
 		return nil, nil
 	}
@@ -224,12 +239,12 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 	// Conflict markers can break the prepare command; the implementer is there
 	// to remove them, and the refresh command fetches afterwards.
 	if len(conflicted) != 0 {
-		r.log.Info("prepare failed on the conflicted tree", "issue", n, "report", proc.LastLines(failure, 3))
+		r.Log.Info("prepare failed on the conflicted tree", "issue", n, "report", proc.LastLines(failure, 3))
 		return nil, nil
 	}
 	rec := issue.Attempt{
-		Role: r.o.AuthorRole(), Profile: r.d.profile, Outcome: issue.OutcomeFailed,
-		Detail: issue.PrepareFailedPrefix + proc.LastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.resume != "",
+		Role: r.o.AuthorRole(), Profile: r.d.Profile, Outcome: issue.OutcomeFailed,
+		Detail: issue.PrepareFailedPrefix + proc.LastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.Resume != "",
 	}
 	r.c.Stamp(&rec)
 	return issue.Completed{rec}, nil
@@ -237,7 +252,7 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 
 // runRounds has the author work until its checks pass or the attempt ends.
 func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time.Time) error {
-	cfg, o, d, st, work := r.cfg(), r.o, r.d, r.state, r.d.work
+	cfg, o, d, st, work := r.Config(), r.o, r.d, r.state, r.d.Work
 	n := o.Issue.Number
 
 	var fixerFailure string
@@ -246,24 +261,21 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 		priorInvestigation = o.Ledger.Author(o.PR.Head.SHA, config.RoleInvestigator)
 	}
 	// What a resumed session had already used when this attempt took it over.
-	baseline := o.Ledger.SessionBaseline(d.resume)
+	baseline := o.Ledger.SessionBaseline(d.Resume)
 
-	rs := rounds{
-		max:     cfg.Limits.Rounds,
-		role:    o.AuthorRole(),
-		reloads: cfg.Limits.Reloads,
-		reload: func(tools []string) (string, error) {
+	rs := Rounds{
+		Max:     cfg.Limits.Rounds,
+		Role:    o.AuthorRole(),
+		Reloads: cfg.Limits.Reloads,
+		Reload: func(tools []string) (string, error) {
 			return reloadEnvironment(ctx, work, tools)
 		},
-		attempt: func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
-			reply, err := slot.Ask(ctx, work, rec, jobs.Turn{
-				Text: turn.text, Session: turn.resume, Fresh: turn.freshBrief, Files: st.Files,
-				Progress: turn.progress, Baseline: baseline,
-			})
-			return runOf(reply), err
+		Attempt: func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+			turn.Files, turn.Baseline = st.Files, baseline
+			return slot.Ask(ctx, work, rec, turn)
 		},
-		halt: r.halt,
-		check: func() (bool, string, error) {
+		Halt: r.Halt,
+		Check: func() (bool, string, error) {
 			if st.DesignFix != nil {
 				return r.fixDesign(ctx, slot, &fixerFailure)
 			}
@@ -275,7 +287,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 			}
 			// A change outside the role's paths is a judgment error, so it goes
 			// back to the author like any other failed round.
-			if report, err := r.text.outsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
+			if report, err := r.Text.OutsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
 				return false, report, err
 			}
 			if o.Spike() {
@@ -289,12 +301,12 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 						slices.Equal(a.Blocks, b.Blocks) && slices.Equal(a.After, b.After)
 				}) {
 					// Review is keyed to the commit. A revised filing must be visible in the report diff.
-					changed, err := r.git.ChangedFrom(ctx, work.Dir(), "HEAD", ":(literal)"+r.reportPath)
+					changed, err := r.Git.ChangedFrom(ctx, work.Dir(), "HEAD", ":(literal)"+r.reportPath)
 					if err != nil {
 						return false, "", err
 					}
 					if len(changed) == 0 {
-						return false, spikeFollowupReportInstruction, nil
+						return false, SpikeFollowupInstruction, nil
 					}
 				}
 			}
@@ -304,43 +316,43 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 			}
 			// A design's failed check is mechanical, such as a broken link, so
 			// the fixer gets it once; the designer never does.
-			brief, err := r.text.checkFixBrief(ctx, o, report)
+			brief, err := r.Text.CheckFixBrief(ctx, o, report)
 			if err != nil {
 				return false, "", err
 			}
 			st.DesignFix = &suspendedDesignFix{Brief: brief, Report: report}
 			return r.fixDesign(ctx, slot, &fixerFailure)
 		},
-		giveUp:    func() string { return fixerFailure },
-		canResume: r.canResume,
+		GiveUp:    func() string { return fixerFailure },
+		CanResume: r.CanResume,
 	}
 	limit := cfg.Limits.AuthorFollowUps
 	if o.Design() {
 		limit = cfg.Limits.FiledDrafts
 	}
-	rs.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
-		return r.text.checkResultDrafts(ctx, n, o.AuthorRole(), res.Drafts, limit, nil)
+	rs.Validate = func(res ImplementerResult, _ json.RawMessage) (string, error) {
+		return r.Text.CheckResultDrafts(ctx, n, o.AuthorRole(), res.Drafts, limit, nil)
 	}
 	if o.Spike() {
-		rs.refusalRound = true
-		rs.validate = func(_ implementerResult, raw json.RawMessage) (string, error) {
+		rs.RefusalRound = true
+		rs.Validate = func(_ ImplementerResult, raw json.RawMessage) (string, error) {
 			return r.validateInvestigation(ctx, raw)
 		}
 	}
 	if o.AuthorRole() == config.RoleImplementer {
-		rs.decisionWork = work.Dir()
+		rs.DecisionWork = work.Dir()
 		template := cfg.Templates[config.RoleImplementer]
 		// A result that breaks the template goes back for one repair, as one
 		// that breaks the drafts rules does.
-		rs.decode = func(raw json.RawMessage) (implementerResult, []string) {
-			return decodeImplementer(template, raw, o.AuthorDrafts())
+		rs.Decode = func(raw json.RawMessage) (ImplementerResult, []string) {
+			return DecodeImplementer(template, raw, o.AuthorDrafts())
 		}
-		rs.refusalRound = true
-		rs.handover = func(rec *issue.Attempt) (issue.Need, bool, error) {
+		rs.RefusalRound = true
+		rs.Handover = func(rec *issue.Attempt) (issue.Need, bool, error) {
 			// Checkpoint directly into the attempt that will be completed,
 			// including usage from any interrupted handover launch.
 			reply, err := slot.Ask(ctx, work, rec, jobs.Turn{
-				Text: handoverBrief, Session: rec.Session, Files: st.Files, Baseline: baseline,
+				Text: HandoverBrief, Session: rec.Session, Files: st.Files, Baseline: baseline,
 				Timeout: cfg.Limits.HandoverTimeout.Duration, Schema: template.Schema(),
 			})
 			if errors.Is(err, jobs.ErrSuspended) {
@@ -349,30 +361,30 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 			if err != nil || reply.Outcome != "" {
 				return issue.Need{}, false, nil
 			}
-			result, problems := decodeImplementer(template, reply.Result, nil)
+			result, problems := DecodeImplementer(template, reply.Result, nil)
 			if len(problems) > 0 {
 				return issue.Need{}, false, nil
 			}
 			return result.Need, result.Status == issue.OutcomeStopped && result.Need.Kind == issue.NeedHandover &&
-				len(validateNeed(rs.role, result.Need)) == 0, nil
+				len(answers.ValidateNeed(rs.Role, result.Need)) == 0, nil
 		}
 	}
 	var err error
-	r.res, err = rs.run(issue.Attempt{
-		Role: o.AuthorRole(), Profile: d.profile, EnvID: work.EnvID(), Started: started, PlanStarted: o.PlanScope(), Resumed: d.resume != "",
+	r.res, err = rs.Run(issue.Attempt{
+		Role: o.AuthorRole(), Profile: d.Profile, EnvID: work.EnvID(), Started: started, PlanStarted: o.PlanScope(), Resumed: d.Resume != "",
 		ContinuesCodeHead: o.PR != nil && !o.Spike() && !o.DesignReview(),
-	}, st.Brief, d.resume)
+	}, st.Brief, d.Resume)
 	return err
 }
 
 // fixDesign runs the fixer on the failure the state holds. Its finished attempt
 // is recorded with the designer's; an unfinished one is left to the loop.
 func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *string) (bool, string, error) {
-	o, work, phase := r.o, r.d.work, r.state.DesignFix
-	rec, _, err := r.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
-		role: config.RoleFixer, brief: phase.Brief,
-		check: func() (bool, string, error) {
-			if report, err := r.text.outsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
+	o, work, phase := r.o, r.d.Work, r.state.DesignFix
+	rec, _, err := r.Mechanic.Attempt(ctx, slot, o, work, Task{
+		Role: config.RoleFixer, Brief: phase.Brief,
+		Check: func() (bool, string, error) {
+			if report, err := r.Text.OutsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
 				return false, report, err
 			}
 			return work.Check(ctx, r.state.Conflicted, true)
@@ -391,12 +403,12 @@ func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *str
 }
 
 func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMessage) (string, error) {
-	r.investigation = investigatorResult{}
+	r.investigation = InvestigatorResult{}
 	if err := json.Unmarshal(raw, &r.investigation); err != nil {
 		return fmt.Sprintf("Your result's follow-ups cannot be filed: %s. Correct them and end your turn with the result again.", err), nil
 	}
 	found := r.investigation
-	problems := validateFollowups(r.o.Spawned, r.state.Dependants, found.Followups)
+	problems := r.ValidateFollowups(r.o.Spawned, r.state.Dependants, found.Followups)
 	if field.HasClosingReference(found.CommitSubject) || field.HasClosingReference(found.CommitBody) {
 		problems = append(problems, "the commit message must refer to issues without closing them")
 	}
@@ -408,9 +420,9 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 	}
 	drafts := make([]issue.Draft, len(found.Followups))
 	for i, f := range found.Followups {
-		drafts[i] = followupDraft(f, nil, f.Blocks)
+		drafts[i] = issue.FollowupDraft(f, nil, f.Blocks)
 	}
-	report, err := r.text.checkResultDrafts(ctx, r.o.Issue.Number, r.o.AuthorRole(), drafts, 5, nil)
+	report, err := r.Text.CheckResultDrafts(ctx, r.o.Issue.Number, r.o.AuthorRole(), drafts, 5, nil)
 	return strings.ReplaceAll(report, "drafts", "follow-ups"), err
 }
 
@@ -420,29 +432,29 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 func (r *authorship) record(ctx context.Context, rec issue.Attempt, err error) (issue.Update, error) {
 	n := r.o.Issue.Number
 	if jobs.Stopping(ctx, err) {
-		if errors.Is(err, jobs.ErrSuspended) && r.res.report != "" {
-			r.text.writeLastReport(n, r.res.report)
+		if errors.Is(err, jobs.ErrSuspended) && r.res.Report != "" {
+			r.Text.WriteLastReport(n, r.res.Report)
 		}
 		return nil, err
 	}
 	if err != nil {
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 	}
-	r.text.writeLastReport(n, r.res.report)
+	r.Text.WriteLastReport(n, r.res.Report)
 	return issue.Completed(append(r.embedded, rec)), err
 }
 
 // result commits a finished result and returns its delivery. committed says
 // that nothing is left for the worktree to keep.
 func (r *authorship) result(ctx context.Context) (update issue.Update, committed bool, err error) {
-	o, st, work, res := r.o, r.state, r.d.work.Dir(), r.res
-	n, rec := o.Issue.Number, res.record
+	o, st, work, res := r.o, r.state, r.d.Work.Dir(), r.res
+	n, rec := o.Issue.Number, res.Record
 	end := func(err error) (issue.Update, bool, error) {
 		update, err := r.record(ctx, rec, err)
 		return update, false, err
 	}
 	if rec.Outcome == issue.OutcomeMet {
-		if err := r.met.check(ctx, work, res.result.Met, &rec); err != nil {
+		if err := r.Met.Check(ctx, work, res.Result.Met, &rec); err != nil {
 			return end(err)
 		}
 		return end(nil)
@@ -451,23 +463,23 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 		return end(nil)
 	}
 
-	msg, err := commitMessage(ctx, res.result.CommitSubject, res.result.CommitBody, n)
+	msg, err := commitMessage(ctx, res.Result.CommitSubject, res.Result.CommitBody, n)
 	if err != nil {
 		return end(err)
 	}
-	unpublished, err := r.git.Commit(ctx, work, msg)
-	drafts := res.result.Drafts
+	unpublished, err := r.Git.Commit(ctx, work, msg)
+	drafts := res.Result.Drafts
 	if err == nil && unpublished == "" && o.Design() && o.PR != nil &&
 		issue.RenderDrafts(rec.Role, issue.AttemptDrafts{Drafts: drafts}) != issue.RenderDrafts(rec.Role, issue.AttemptDrafts{Drafts: o.AuthorDrafts()}) {
-		unpublished, err = r.git.CommitEmpty(ctx, work, msg)
+		unpublished, err = r.Git.CommitEmpty(ctx, work, msg)
 	}
 	if err != nil {
 		return end(err)
 	}
 	if unpublished != "" {
 		// Settlement drops kept work only when the ref names the pushed commit.
-		if err := r.git.SetKept(context.WithoutCancel(ctx), n, unpublished); err != nil {
-			r.log.Warn("keep work", "issue", n, "err", err)
+		if err := r.Git.SetKept(context.WithoutCancel(ctx), n, unpublished); err != nil {
+			r.Log.Warn("keep work", "issue", n, "err", err)
 		}
 	}
 	// failed ends an attempt whose commit is already kept.
@@ -478,13 +490,13 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 	head := unpublished
 	kept := o.ApplyingPlan() && o.PR != nil
 	if head == "" {
-		if !kept || res.result.Status != "done" {
+		if !kept || res.Result.Status != "done" {
 			rec.Outcome, rec.Detail = issue.OutcomeNoChanges, "reported done without changing any file"
 			return failed(nil)
 		}
 		head, rec.Unchanged = st.Expected, true
 	}
-	message, err := r.git.CommitMessage(ctx, work, head)
+	message, err := r.Git.CommitMessage(ctx, work, head)
 	if err != nil {
 		return failed(err)
 	}
@@ -493,18 +505,18 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 	// again.
 	rec.Head = head
 	if rec.Role == config.RoleImplementer {
-		rec.Decisions = res.result.Decisions
-		rec.Consolidated = res.result.Consolidated
+		rec.Decisions = res.Result.Decisions
+		rec.Consolidated = res.Result.Consolidated
 	}
 	if o.Spike() {
 		rec.Answer, rec.Followups = r.investigation.Answer, r.investigation.Followups
 		rec.Dependants, rec.Report = st.Dependants, r.reportPath
-		rec.Detail = res.result.Summary
+		rec.Detail = res.Result.Summary
 		drafts = nil
 	}
 	staged := issue.Delivery{
 		Batch: append(r.embedded, rec), Final: len(r.embedded), Expected: st.Expected, Drafts: drafts,
-		Open: &issue.PullRequestText{Title: deliveryPRTitle(message), Summary: res.result.Summary},
+		Open: &issue.PullRequestText{Title: PRTitle(message), Summary: res.Result.Summary},
 	}
 	if kept {
 		staged.KeptPR = o.PR.Number
@@ -512,12 +524,12 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 	return staged, true, nil
 }
 
-func spikeReportPattern(n int) string {
+func SpikeReportPattern(n int) string {
 	return fmt.Sprintf(":(glob)docs/spikes/%d-*.md", n)
 }
 
-func (a *author) spikeReport(ctx context.Context, work string, n int) (path, report string, err error) {
-	paths, err := a.git.ChangedFrom(ctx, work, a.base(), spikeReportPattern(n))
+func (a *Author) spikeReport(ctx context.Context, work string, n int) (path, report string, err error) {
+	paths, err := a.Git.ChangedFrom(ctx, work, a.Base(), SpikeReportPattern(n))
 	if err != nil {
 		return "", "", err
 	}
@@ -526,3 +538,5 @@ func (a *author) spikeReport(ctx context.Context, work string, n int) (path, rep
 	}
 	return paths[0], "", nil
 }
+
+const SpikeFollowupInstruction = "Update the report's Follow-ups section to reflect every revised follow-up, including changes to which issues it blocks."

@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/roles"
@@ -451,7 +452,7 @@ func architectureDraft(key, head string, in issue.Instance) issue.Draft {
 		evidence(what), in.Relation, in.Risk, evidence(in.Divergence), evidence(in.Cost), evidence(in.Reason), criterion)
 	return issue.Draft{
 		Key: fmt.Sprintf("architecture-%x", sum[:6]), Title: title, Body: body, Kind: draftTask,
-		KindlingChange: mentionsKindling(title, body),
+		KindlingChange: answers.MentionsKindling(title, body),
 		Areas:          []string{}, After: []int{}, BlockedBy: []int{}, Blocks: []int{},
 	}
 }

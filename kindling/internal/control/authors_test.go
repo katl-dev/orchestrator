@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -79,7 +80,7 @@ func nitsUnderTest() (*nitsJob, observed) {
 	get := func() *config.Config { return cfg }
 	j := &nitsJob{
 		cfg: get, base: func() string { return "origin/main" }, git: nitsGit{},
-		mechanic: &mechanic{cfg: get, canResume: func(string) bool { return true }, halt: func() error { return nil }},
+		mechanic: &author.Mechanic{Config: get, CanResume: func(string) bool { return true }, Halt: func() error { return nil }},
 	}
 	o := observed{
 		Snapshot: issue.Snapshot{
@@ -146,14 +147,14 @@ func TestStoppedNitsStoreNothing(t *testing.T) {
 // process started with, which lacks the tools the agent was told it has.
 func TestReplayedReloadRestoresTheShell(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleResolver: {Profiles: []string{"two/c/low"}}}}
-	m := &mechanic{cfg: func() *config.Config { return cfg }, canResume: func(string) bool { return true }, halt: func() error { return nil }}
+	m := &author.Mechanic{Config: func() *config.Config { return cfg }, CanResume: func(string) bool { return true }, Halt: func() error { return nil }}
 	c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
 		return jobs.Reply{Result: json.RawMessage(`{"status":"done"}`), Progress: &issue.RoundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
 	}}
 	tree := &fakeTree{}
 
-	rec, _, err := m.attempt(t.Context(), fakeSlot{c}, issue.Snapshot{Issue: openIssue()}, tree, mechanicalTask{
-		role: config.RoleResolver, check: func() (bool, string, error) { return true, "", nil },
+	rec, _, err := m.Attempt(t.Context(), fakeSlot{c}, issue.Snapshot{Issue: openIssue()}, tree, author.Task{
+		Role: config.RoleResolver, Check: func() (bool, string, error) { return true, "", nil },
 	})
 
 	if err != nil || rec.Outcome != issue.OutcomeDone {

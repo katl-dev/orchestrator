@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -70,7 +71,7 @@ func planResult(t *testing.T) string {
 	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText})
 }
 
-var replanDelivery = mustTemplated(implementerResult{Status: issue.OutcomeDone, Summary: "The replacement scope is delivered.", CommitSubject: "Extend the queue"})
+var replanDelivery = mustTemplated(author.ImplementerResult{Status: issue.OutcomeDone, Summary: "The replacement scope is delivered.", CommitSubject: "Extend the queue"})
 
 func (f *fixture) seedReplan(priorVerdict string, stop issue.Attempt) string {
 	f.t.Helper()
@@ -221,7 +222,7 @@ func TestReplacementPlannerOmitsSupersededTriageGuidance(t *testing.T) {
 	}
 	f, h := replanFixture(t, []string{
 		marshal(t, retry),
-		mustTemplated(implementerResult{Status: "stopped", Need: need}),
+		mustTemplated(author.ImplementerResult{Status: "stopped", Need: need}),
 		triageResult(t, issue.TriageRedo, ""),
 		planResult(t),
 	})
@@ -971,7 +972,7 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 // Replanning at the limit buys a planner and author call while retaining
 // spend and the triage count. A missing plan cannot revive the old one.
 func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
-	blocked := mustTemplated(implementerResult{Status: "stopped", Need: issue.Need{Kind: issue.NeedPrerequisite, Summary: "The change still needs a requirement.", What: "The change still needs a requirement.", Why: "This attempt cannot provide it."}})
+	blocked := mustTemplated(author.ImplementerResult{Status: "stopped", Need: issue.Need{Kind: issue.NeedPrerequisite, Summary: "The change still needs a requirement.", What: "The change still needs a requirement.", Why: "This attempt cannot provide it."}})
 
 	f, h := replanFixture(t, []string{
 		triageResult(t, issue.TriageRedo, ""), planResult(t), blocked,

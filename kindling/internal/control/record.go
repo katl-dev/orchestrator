@@ -100,8 +100,6 @@ func ownsPath(cause string) bool {
 	}
 }
 
-var statementCategories = []string{"access", "spend", issue.CategoryRequirement, "outside", issue.CategoryInstallation}
-
 const (
 	defectNone       = "none"        // the issue is not a fix for a defect in merged code
 	defectMerged     = "merged"      // the issue fixes a defect in merged code

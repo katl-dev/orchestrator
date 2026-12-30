@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -18,15 +19,15 @@ import (
 // the branch moved and fails the lease; the ledger then lacks the fixer's
 // attempt, which only costs the attempt limit one spare.
 type fixJob struct {
-	mechanic *mechanic
+	mechanic *author.Mechanic
 	git      interface {
 		Amend(ctx context.Context, dir string) (string, error)
 	}
 	text interface {
-		checkFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
+		CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
 		ciExcerpt(ctx context.Context, id int64) string
 		writeInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job, limit int)
-		outsidePaths(ctx context.Context, work, role string) (string, error)
+		OutsidePaths(ctx context.Context, work, role string) (string, error)
 	}
 }
 
@@ -64,10 +65,10 @@ func (j fixWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	var drafts []issue.Draft
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
-		rec, drafts, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
-			role: config.RoleFixer, from: head, brief: brief,
-			check: func() (bool, string, error) {
-				if report, err := j.text.outsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
+		rec, drafts, err = j.mechanic.Attempt(ctx, slot, o, work, author.Task{
+			Role: config.RoleFixer, From: head, Brief: brief,
+			Check: func() (bool, string, error) {
+				if report, err := j.text.OutsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
 					return false, report, err
 				}
 				return work.Check(ctx, nil, true)
@@ -109,5 +110,5 @@ func (j fixWork) brief(ctx context.Context, o issue.Snapshot, unloadable string)
 	if unloadable != "" {
 		failures.WriteString(unloadable + "\n\n")
 	}
-	return j.text.checkFixBrief(ctx, o, failures.String())
+	return j.text.CheckFixBrief(ctx, o, failures.String())
 }

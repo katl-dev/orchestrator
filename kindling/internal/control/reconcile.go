@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -349,7 +350,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err != nil {
 			return err
 		}
-		title, body := squashMessage(msg, n, o.PR.Number)
+		title, body := author.SquashMessage(msg, n, o.PR.Number)
 		err = s.gh.Merge(ctx, o.PR.Number, o.PR.Head.SHA, title, body)
 		s.merges.Add(1)
 		if err != nil {
@@ -397,7 +398,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			if err != nil {
 				return err
 			}
-			title = deliveryPRTitle(msg)
+			title = author.PRTitle(msg)
 		}
 		return s.ensurePR(ctx, nil, n, title, summary, kept)
 	case actGroom:

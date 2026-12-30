@@ -1,0 +1,110 @@
+package author
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+)
+
+// Mechanic makes one agent attempt at a mechanical change and checks it. A
+// need that kindling can act on sends ordinary work to the implementer and
+// drops a nit edit.
+type Mechanic struct {
+	Config    func() *config.Config
+	CanResume func(profile string) bool
+	Halt      func() error
+	Text      interface {
+		CheckResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
+	}
+}
+
+type Task struct {
+	Role  string
+	From  string // the head the attempt rewrites
+	Brief string
+	Nit   bool
+	Files map[string]string
+	Check func() (bool, string, error)
+	// Purpose overrides the grant Purpose the loop would give the attempt.
+	Purpose string
+}
+
+// Attempt returns the Attempt's ledger entry, with outcome done only when the
+// task's check passed, and the follow-ups it drafted.
+func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot, w jobs.Work, t Task) (issue.Attempt, []issue.Draft, error) {
+	cfg := m.Config()
+	n, role, nit := o.Issue.Number, t.Role, t.Nit
+	profiles := cfg.Roles[role].Profiles
+	profile := profiles[0]
+	if !nit {
+		profile = jobs.Escalate(o.Ledger, role, profiles, 0)
+	}
+	rec := issue.Attempt{Role: role, Profile: profile, From: t.From, EnvID: w.EnvID(), Started: time.Now(), Nit: nit, Purpose: t.Purpose}
+	if nit {
+		rec.PlanStarted = o.PlanScope()
+		rec.PR = o.PR.Number
+	}
+	r := Rounds{
+		Max:       1,
+		Role:      role,
+		CanResume: m.CanResume,
+		Reloads:   cfg.Limits.Reloads,
+		Reload: func(tools []string) (string, error) {
+			return reloadEnvironment(ctx, w, tools)
+		},
+		Attempt: func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+			turn.Files = t.Files
+			run, err := slot.Ask(ctx, w, rec, turn)
+			if err == nil && run.Progress != nil && run.Progress.ReloadedResult != nil {
+				// The replay returns the saved report. Restore the shell the
+				// next turn will use, since this process started from HEAD.
+				if _, loadErr := w.Shell(ctx, true); loadErr != nil {
+					return run, loadErr
+				}
+			}
+			return run, err
+		},
+		Check: t.Check,
+		Halt:  m.Halt,
+	}
+	if nit {
+		r.Reloads = 0
+	}
+	if role == config.RoleImplementer {
+		template := cfg.Templates[role]
+		r.Decode = func(raw json.RawMessage) (ImplementerResult, []string) {
+			return DecodeImplementer(template, raw, nil)
+		}
+		r.RefusalRound = true
+	}
+	// Only the fixer for an ordinary issue can add follow-ups. They
+	// join those in force, so a key in force may not be reused.
+	keeps := !nit && role == config.RoleFixer && !o.Design() && !o.Spike()
+	if keeps {
+		r.RefusalRound = true
+		r.Validate = func(res ImplementerResult, _ json.RawMessage) (string, error) {
+			return m.Text.CheckResultDrafts(ctx, n, role, res.Drafts, cfg.Limits.AuthorFollowUps, o.FollowUps)
+		}
+	}
+	res, err := r.Run(rec, t.Brief, "")
+	rec = res.Record
+	if (rec.Outcome == issue.OutcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != issue.NeedMaintainer)) ||
+		(nit && rec.Outcome == issue.OutcomeMet) {
+		rec.Outcome = issue.OutcomeNotMechanical
+	}
+	if err != nil && !jobs.Stopping(ctx, err) {
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
+	}
+	if role == config.RoleImplementer && rec.Outcome == issue.OutcomeDone {
+		rec.Decisions = res.Result.Decisions
+	}
+	var drafts []issue.Draft
+	if keeps && rec.Outcome == issue.OutcomeDone {
+		drafts = res.Result.Drafts
+	}
+	return rec, drafts, err
+}

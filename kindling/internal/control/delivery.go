@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -113,7 +114,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 // Kindling closes the issue after filing the drafts. phase.go compares an
 // observed body with this text, so both must use it.
 func deliveryPRBody(n int, summary string) string {
-	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling finishes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", issue.Neutralise(summary), issueTrailer(n))
+	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling finishes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", issue.Neutralise(summary), author.IssueTrailer(n))
 }
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
@@ -145,9 +146,9 @@ func (s *Kindling) ensurePR(ctx context.Context, j *attempt.Job, n int, title, s
 
 const lastCheckName = "last-check.md"
 
-// writeLastReport replaces the previous report so triage sees the latest
+// WriteLastReport replaces the previous report so triage sees the latest
 // check failure, if any.
-func (s *Kindling) writeLastReport(n int, report string) {
+func (s *Kindling) WriteLastReport(n int, report string) {
 	if err := os.WriteFile(filepath.Join(s.ws.IssueDir(n), lastCheckName), []byte(report), 0o644); err != nil {
 		s.log.Warn("write last check report", "issue", n, "err", err)
 	}
@@ -183,10 +184,10 @@ func openPRByIssue(prs []github.PR, repo string) map[int]*github.PR {
 	return byIssue
 }
 
-// outsidePaths fails a change that touches a path outside the patterns of
+// OutsidePaths fails a change that touches a path outside the patterns of
 // role's configuration, with a report naming the paths. It runs where the
 // commit is made, before the checks, so the agent cannot skip it.
-func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string, error) {
+func (s *Kindling) OutsidePaths(ctx context.Context, work, role string) (string, error) {
 	paths, err := s.ws.Outside(ctx, work, s.config().Roles[role].Paths)
 	if err != nil || len(paths) == 0 {
 		return "", err

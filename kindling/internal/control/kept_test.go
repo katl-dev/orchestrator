@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
@@ -40,7 +41,7 @@ func (f *fixture) keepUnfinished(rev string) string {
 }
 
 func stoppedResult() string {
-	return mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+	return mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
 		Kind: issue.NeedPrerequisite, Summary: "A dependency must land",
 		What: "The upstream API is missing", Why: "It belongs to another change",
 	}})

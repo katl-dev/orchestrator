@@ -12,8 +12,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 )
 
 // A deferral that resets spending would let the author run twelve attempts
@@ -231,14 +234,14 @@ func TestRounds(t *testing.T) {
 
 	// script returns an attempt func that records its calls and a check func
 	// that returns the given reports in order ("" means passed).
-	script := func(reports ...string) (*[]call, func(*issue.Attempt, agentTurn) (agentRun, error), func() (bool, string, error)) {
+	script := func(reports ...string) (*[]call, func(*issue.Attempt, jobs.Turn) (jobs.Reply, error), func() (bool, string, error)) {
 		var calls []call
 		var cumulative int64 = 10
 		session := "existing"
-		turnOf := func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
-			calls = append(calls, call{turn.text, turn.resume})
+		turnOf := func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+			calls = append(calls, call{turn.Text, turn.Session})
 			delta := int64(len(calls))
-			if turn.resume == "" {
+			if turn.Session == "" {
 				cumulative = 0
 				session = fmt.Sprintf("fresh-%d", len(calls))
 			}
@@ -249,7 +252,7 @@ func TestRounds(t *testing.T) {
 				Usage:        []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: delta}, Price: agent.Price{Input: 1e6}}},
 			}
 			attempt.AddRun(rec, observed)
-			return agentRun{session: session, result: done}, nil
+			return jobs.Reply{Session: session, Result: done}, nil
 		}
 		i := 0
 		check := func() (bool, string, error) {
@@ -262,16 +265,16 @@ func TestRounds(t *testing.T) {
 
 	t.Run("fix rounds resume the session with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "fail B", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(attemptRow(""), "brief", "existing")
-		if err != nil || res.record.Outcome != issue.OutcomeDone || res.record.Rounds != 3 || res.record.Cost != 6 {
+		res, err := author.Rounds{Max: 3, Attempt: attempt, Check: check, CanResume: func(string) bool { return true }}.Run(attemptRow(""), "brief", "existing")
+		if err != nil || res.Record.Outcome != issue.OutcomeDone || res.Record.Rounds != 3 || res.Record.Cost != 6 {
 			t.Fatalf("res = %+v, err = %v", res, err)
 		}
-		if res.record.FixRounds == nil || *res.record.FixRounds != 2 {
-			t.Fatalf("fix rounds = %v, want two", res.record.FixRounds)
+		if res.Record.FixRounds == nil || *res.Record.FixRounds != 2 {
+			t.Fatalf("fix rounds = %v, want two", res.Record.FixRounds)
 		}
-		if !slices.Equal(res.record.Usage, []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 6}, Price: agent.Price{Input: 1e6}}}) ||
-			!slices.Equal(res.record.SessionUsage, []agent.Usage{{Model: "m", Input: 16}}) {
-			t.Errorf("resumed rounds ledger row = %+v", res.record)
+		if !slices.Equal(res.Record.Usage, []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 6}, Price: agent.Price{Input: 1e6}}}) ||
+			!slices.Equal(res.Record.SessionUsage, []agent.Usage{{Model: "m", Input: 16}}) {
+			t.Errorf("resumed rounds ledger row = %+v", res.Record)
 		}
 		if (*calls)[0] != (call{"brief", "existing"}) {
 			t.Errorf("first call = %+v", (*calls)[0])
@@ -283,50 +286,50 @@ func TestRounds(t *testing.T) {
 
 	t.Run("the same failure twice stops early", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail A", "")
-		res, _ := rounds{max: 5, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(attemptRow(""), "brief", "")
-		if res.record.Outcome != issue.OutcomeNoProgress || res.record.Rounds != 2 {
+		res, _ := author.Rounds{Max: 5, Attempt: attempt, Check: check, CanResume: func(string) bool { return true }}.Run(attemptRow(""), "brief", "")
+		if res.Record.Outcome != issue.OutcomeNoProgress || res.Record.Rounds != 2 {
 			t.Errorf("res = %+v", res)
 		}
 	})
 
 	t.Run("round limit", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail B", "fail C")
-		res, _ := rounds{max: 2, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(attemptRow(""), "brief", "")
-		if res.record.Outcome != issue.OutcomeChecksFailed || res.record.Rounds != 2 || res.report != "fail B" {
+		res, _ := author.Rounds{Max: 2, Attempt: attempt, Check: check, CanResume: func(string) bool { return true }}.Run(attemptRow(""), "brief", "")
+		if res.Record.Outcome != issue.OutcomeChecksFailed || res.Record.Rounds != 2 || res.Report != "fail B" {
 			t.Errorf("res = %+v", res)
 		}
 	})
 
 	t.Run("without resume the brief is repeated with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check}.run(attemptRow(""), "brief", "")
+		res, err := author.Rounds{Max: 3, Attempt: attempt, Check: check}.Run(attemptRow(""), "brief", "")
 		if c := (*calls)[1]; c.resume != "" || !strings.HasPrefix(c.brief, "brief") || !strings.Contains(c.brief, "fail A") {
 			t.Errorf("second call = %+v", c)
 		}
-		if err != nil || res.record.Cost != 3 || res.record.Session != "fresh-2" ||
-			!slices.Equal(res.record.Usage, []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 1e6}}}) ||
-			!slices.Equal(res.record.SessionUsage, []agent.Usage{{Model: "m", Input: 2}}) {
-			t.Errorf("fresh rounds ledger row = %+v, err = %v", res.record, err)
+		if err != nil || res.Record.Cost != 3 || res.Record.Session != "fresh-2" ||
+			!slices.Equal(res.Record.Usage, []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 1e6}}}) ||
+			!slices.Equal(res.Record.SessionUsage, []agent.Usage{{Model: "m", Input: 2}}) {
+			t.Errorf("fresh rounds ledger row = %+v, err = %v", res.Record, err)
 		}
 	})
 
 	t.Run("a prerequisite stops before the checks", func(t *testing.T) {
-		attempt := func(*issue.Attempt, agentTurn) (agentRun, error) {
-			return agentRun{result: json.RawMessage(`{"status":"stopped","need":{"kind":"prerequisite","summary":"A or B?","what":"A or B?","why":"This attempt cannot provide it."}}`)}, nil
+		attempt := func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
+			return jobs.Reply{Result: json.RawMessage(`{"status":"stopped","need":{"kind":"prerequisite","summary":"A or B?","what":"A or B?","why":"This attempt cannot provide it."}}`)}, nil
 		}
 		check := func() (bool, string, error) { return false, "", errors.New("checks ran") }
-		res, err := rounds{max: 3, attempt: attempt, check: check}.run(attemptRow(""), "brief", "")
-		if err != nil || res.record.Outcome != issue.OutcomeStopped || res.record.Detail != "A or B?" {
+		res, err := author.Rounds{Max: 3, Attempt: attempt, Check: check}.Run(attemptRow(""), "brief", "")
+		if err != nil || res.Record.Outcome != issue.OutcomeStopped || res.Record.Detail != "A or B?" {
 			t.Errorf("res = %+v, err = %v", res, err)
 		}
 	})
 
 	t.Run("a failed run is reported as is", func(t *testing.T) {
-		attempt := func(*issue.Attempt, agentTurn) (agentRun, error) {
-			return agentRun{outcome: issue.OutcomeTimeout, detail: "runtime limit"}, nil
+		attempt := func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
+			return jobs.Reply{Outcome: issue.OutcomeTimeout, Detail: "runtime limit"}, nil
 		}
-		res, _ := rounds{max: 3, attempt: attempt}.run(attemptRow(""), "brief", "")
-		if !reflect.DeepEqual([]string{res.record.Outcome, res.record.Detail}, []string{issue.OutcomeTimeout, "runtime limit"}) {
+		res, _ := author.Rounds{Max: 3, Attempt: attempt}.Run(attemptRow(""), "brief", "")
+		if !reflect.DeepEqual([]string{res.Record.Outcome, res.Record.Detail}, []string{issue.OutcomeTimeout, "runtime limit"}) {
 			t.Errorf("res = %+v", res)
 		}
 	})
@@ -371,37 +374,37 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var turns, reloads, checks, validations int
 			need := environmentNeed()
-			r := rounds{
-				max: 1, role: config.RoleImplementer, reloads: 2, canResume: func(string) bool { return true },
-				attempt: func(_ *issue.Attempt, turn agentTurn) (agentRun, error) {
+			r := author.Rounds{
+				Max: 1, Role: config.RoleImplementer, Reloads: 2, CanResume: func(string) bool { return true },
+				Attempt: func(_ *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 					turns++
-					if turns > 1 && (turn.resume != "s1" || !strings.Contains(turn.text, report)) {
+					if turns > 1 && (turn.Session != "s1" || !strings.Contains(turn.Text, report)) {
 						t.Fatalf("turn %d did not resume with the reload report: %+v", turns, turn)
 					}
 					if turns > 3 {
 						t.Fatal("continued after using both reloads")
 					}
-					result := implementerResult{Status: issue.OutcomeStopped, Need: need}
+					result := author.ImplementerResult{Status: issue.OutcomeStopped, Need: need}
 					if turns == 2 && !exhaust {
-						result = implementerResult{Status: issue.OutcomeDone}
+						result = author.ImplementerResult{Status: issue.OutcomeDone}
 					}
-					return agentRun{session: "s1", result: json.RawMessage(mustJSON(result))}, nil
+					return jobs.Reply{Session: "s1", Result: json.RawMessage(mustJSON(result))}, nil
 				},
-				reload: func(tools []string) (string, error) {
+				Reload: func(tools []string) (string, error) {
 					reloads++
 					if !slices.Equal(tools, need.Tools) || turns != reloads {
 						t.Fatalf("reload %d at turn %d for %v", reloads, turns, tools)
 					}
 					return report, nil
 				},
-				validate: func(implementerResult, json.RawMessage) (string, error) {
+				Validate: func(author.ImplementerResult, json.RawMessage) (string, error) {
 					validations++
 					if exhaust || turns != 2 {
 						t.Fatal("validated drafts after an environment stop")
 					}
 					return "", nil
 				},
-				check: func() (bool, string, error) {
+				Check: func() (bool, string, error) {
 					checks++
 					if exhaust || turns != 2 {
 						t.Fatal("checked after an environment stop")
@@ -409,19 +412,19 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 					return true, "", nil
 				},
 			}
-			res, err := r.run(attemptRow(""), "brief", "")
-			if err != nil || res.record.Rounds != 1 {
-				t.Fatalf("attempt = %+v, err = %v", res.record, err)
+			res, err := r.Run(attemptRow(""), "brief", "")
+			if err != nil || res.Record.Rounds != 1 {
+				t.Fatalf("attempt = %+v, err = %v", res.Record, err)
 			}
 			if exhaust {
-				n := res.record.Need
+				n := res.Record.Need
 				if reloads != 2 || checks != 0 || validations != 0 || turns != 3 ||
-					res.record.Outcome != issue.OutcomeStopped || n == nil || n.Kind != issue.NeedPrerequisite ||
+					res.Record.Outcome != issue.OutcomeStopped || n == nil || n.Kind != issue.NeedPrerequisite ||
 					!strings.Contains(n.What, "bash, kindling-test-tool") || !strings.Contains(n.What, report) {
-					t.Errorf("exhaustion result = %+v, need = %+v, turns = %d, reloads = %d", res.record, n, turns, reloads)
+					t.Errorf("exhaustion result = %+v, need = %+v, turns = %d, reloads = %d", res.Record, n, turns, reloads)
 				}
-			} else if res.record.Outcome != issue.OutcomeDone || checks != 1 || validations != 1 || reloads != 1 {
-				t.Errorf("attempt = %+v, checks = %d, validations = %d, reloads = %d", res.record, checks, validations, reloads)
+			} else if res.Record.Outcome != issue.OutcomeDone || checks != 1 || validations != 1 || reloads != 1 {
+				t.Errorf("attempt = %+v, checks = %d, validations = %d, reloads = %d", res.Record, checks, validations, reloads)
 			}
 		})
 	}
@@ -430,25 +433,25 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 // The model gets one chance to correct a need, with the refusal and context.
 func TestInvalidNeedGetsOneRepair(t *testing.T) {
 	turns := 0
-	r := rounds{
-		max: 1, role: config.RoleImplementer, canResume: func(string) bool { return true },
-		attempt: func(_ *issue.Attempt, turn agentTurn) (agentRun, error) {
+	r := author.Rounds{
+		Max: 1, Role: config.RoleImplementer, CanResume: func(string) bool { return true },
+		Attempt: func(_ *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 			turns++
 			if turns > 2 {
 				t.Fatal("a second invalid need got another repair")
 			}
-			if turns == 2 && (turn.resume != "s1" || !strings.Contains(turn.text, "at least one tool")) {
+			if turns == 2 && (turn.Session != "s1" || !strings.Contains(turn.Text, "at least one tool")) {
 				t.Fatalf("repair turn = %+v", turn)
 			}
 			n := environmentNeed()
 			n.Tools = nil
-			return agentRun{session: "s1", result: json.RawMessage(mustJSON(implementerResult{Status: issue.OutcomeStopped, Need: n}))}, nil
+			return jobs.Reply{Session: "s1", Result: json.RawMessage(mustJSON(author.ImplementerResult{Status: issue.OutcomeStopped, Need: n}))}, nil
 		},
 	}
-	res, err := r.run(attemptRow(""), "brief", "")
-	if err != nil || turns != 2 || res.record.Rounds != 1 || res.record.Outcome != issue.OutcomeFailed ||
-		!strings.Contains(res.record.Detail, "need refused") {
-		t.Errorf("attempt = %+v, err = %v, turns = %d", res.record, err, turns)
+	res, err := r.Run(attemptRow(""), "brief", "")
+	if err != nil || turns != 2 || res.Record.Rounds != 1 || res.Record.Outcome != issue.OutcomeFailed ||
+		!strings.Contains(res.Record.Detail, "need refused") {
+		t.Errorf("attempt = %+v, err = %v, turns = %d", res.Record, err, turns)
 	}
 }
 
@@ -459,14 +462,14 @@ func TestChecksFailedCarriesHandover(t *testing.T) {
 		t.Run("session="+session, func(t *testing.T) {
 			n := issue.Need{Kind: issue.NeedHandover, Summary: "checks failed", What: "Tried a fix", Why: "The failure remained", State: "check fails", Suggest: "retry"}
 			calls := 0
-			r := rounds{
-				max: 1, canResume: func(string) bool { return true },
-				attempt: func(rec *issue.Attempt, _ agentTurn) (agentRun, error) {
+			r := author.Rounds{
+				Max: 1, CanResume: func(string) bool { return true },
+				Attempt: func(rec *issue.Attempt, _ jobs.Turn) (jobs.Reply, error) {
 					rec.Session = session
-					return agentRun{session: session, result: json.RawMessage(mustJSON(implementerResult{Status: issue.OutcomeDone}))}, nil
+					return jobs.Reply{Session: session, Result: json.RawMessage(mustJSON(author.ImplementerResult{Status: issue.OutcomeDone}))}, nil
 				},
-				check: func() (bool, string, error) { return false, "last failure", nil },
-				handover: func(a *issue.Attempt) (issue.Need, bool, error) {
+				Check: func() (bool, string, error) { return false, "last failure", nil },
+				Handover: func(a *issue.Attempt) (issue.Need, bool, error) {
 					calls++
 					if session == "" || a.Session != session {
 						t.Fatalf("handover resumed %q, want %q", a.Session, session)
@@ -474,11 +477,11 @@ func TestChecksFailedCarriesHandover(t *testing.T) {
 					return n, true, nil
 				},
 			}
-			res, err := r.run(attemptRow(""), "brief", "")
-			if err != nil || res.record.Outcome != issue.OutcomeChecksFailed || res.record.Need == nil {
-				t.Fatalf("attempt = %+v, err = %v", res.record, err)
+			res, err := r.Run(attemptRow(""), "brief", "")
+			if err != nil || res.Record.Outcome != issue.OutcomeChecksFailed || res.Record.Need == nil {
+				t.Fatalf("attempt = %+v, err = %v", res.Record, err)
 			}
-			got := res.record.Need
+			got := res.Record.Need
 			if session == "" {
 				if calls != 0 || !got.Built || got.Kind != issue.NeedHandover || got.State != "last failure" || got.Suggest != "retry" {
 					t.Errorf("built handover = %+v, turns = %d", got, calls)
@@ -515,14 +518,14 @@ func TestNeedValidation(t *testing.T) {
 	}
 	valid := environmentNeed()
 	valid.Summary = strings.Repeat("é", 120)
-	if problems := validateNeed(config.RoleImplementer, valid); len(problems) != 0 {
+	if problems := answers.ValidateNeed(config.RoleImplementer, valid); len(problems) != 0 {
 		t.Fatalf("valid environment need refused: %v", problems)
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			n := environmentNeed()
 			tc.change(&n)
-			if problems := validateNeed(tc.role, n); len(problems) == 0 {
+			if problems := answers.ValidateNeed(tc.role, n); len(problems) == 0 {
 				t.Errorf("accepted an invalid need: %+v", n)
 			}
 		})
@@ -531,7 +534,7 @@ func TestNeedValidation(t *testing.T) {
 
 func TestValidatePlannerSplitNeed(t *testing.T) {
 	valid := plannerSplitNeed()
-	if problems := validateNeed(config.RolePlanner, valid); len(problems) != 0 {
+	if problems := answers.ValidateNeed(config.RolePlanner, valid); len(problems) != 0 {
 		t.Fatalf("valid planner split refused: %v", problems)
 	}
 	for _, tc := range []struct {
@@ -545,7 +548,7 @@ func TestValidatePlannerSplitNeed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := valid
 			tc.change(&n)
-			if problems := validateNeed(tc.role, n); len(problems) == 0 {
+			if problems := answers.ValidateNeed(tc.role, n); len(problems) == 0 {
 				t.Errorf("accepted an invalid split from %s: %+v", tc.role, n)
 			}
 		})

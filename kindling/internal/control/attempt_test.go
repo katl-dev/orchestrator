@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -112,17 +114,17 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 	s := f.s
 	startJob(f.t, s, ctx, n, func(ctx context.Context, j *attempt.Job) error {
 		var baseline []agent.Usage
-		r := rounds{
-			max:       2,
-			canResume: func(string) bool { return true },
-			attempt: func(a *issue.Attempt, turn agentTurn) (agentRun, error) {
+		r := author.Rounds{
+			Max:       2,
+			CanResume: func(string) bool { return true },
+			Attempt: func(a *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 				run, err := s.attempts.RunAgent(ctx, j, a, env, work, jobs.Turn{
-					Text: turn.text, Session: turn.resume, Fresh: turn.freshBrief, Progress: turn.progress, Baseline: baseline,
+					Text: turn.Text, Session: turn.Session, Fresh: turn.Fresh, Progress: turn.Progress, Baseline: baseline,
 				})
 				baseline = run.SessionUsage
-				return agentRun{outcome: run.Outcome, detail: run.Detail, session: run.Session, resume: run.Resume, result: run.Result, progress: run.Progress}, err
+				return jobs.Reply{Outcome: run.Outcome, Detail: run.Detail, Session: cmp.Or(run.Session, run.Resume), Result: run.Result, Progress: run.Progress}, err
 			},
-			check: func() (bool, string, error) {
+			Check: func() (bool, string, error) {
 				if failFirstCheck {
 					failFirstCheck = false
 					return false, "first check failed", nil
@@ -130,11 +132,11 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 				return true, "", nil
 			},
 		}
-		res, err := r.run(attemptRow(config.RoleDesigner, withProfile(interruptedProfile), withStarted(time.Now())), "brief", "")
+		res, err := r.Run(attemptRow(config.RoleDesigner, withProfile(interruptedProfile), withStarted(time.Now())), "brief", "")
 		if err != nil {
 			return err
 		}
-		return s.appendAttempt(ctx, j, n, res.record)
+		return s.appendAttempt(ctx, j, n, res.Record)
 	})
 
 	ready := filepath.Join(work, "ready")

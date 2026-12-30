@@ -48,7 +48,7 @@ var diagnoserSchema = json.RawMessage(strings.ReplaceAll(`{
     "do": {"type": "string"},
     "category": {"type": "string", "enum": [STATEMENT_CATEGORIES]}
   }
-}`, "STATEMENT_CATEGORIES", `"", "`+strings.Join(statementCategories, `", "`)+`"`))
+}`, "STATEMENT_CATEGORIES", `"", "`+strings.Join(issue.StatementCategories, `", "`)+`"`))
 
 const (
 	diagnosisStreams   = 4
