@@ -1156,7 +1156,7 @@ func designerDraftProblems(doc document, c Context) []Problem {
 }
 
 func draftCapProblems(drafts []any, c Context) []Problem {
-	// Deliberate duplication: checkResultDrafts in kindling/internal/control/drafts.go
+	// Deliberate duplication: CheckResultDrafts in kindling/internal/control/filing/result.go
 	// also enforces a configured draft cap. Share the check when both paths use
 	// the same rules for counting drafts already in force against the cap.
 	if c.DraftCap > 0 && len(drafts) > c.DraftCap {

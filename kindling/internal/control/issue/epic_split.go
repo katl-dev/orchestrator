@@ -51,3 +51,9 @@ func (p *EpicSplit) GroupKey(group string) string {
 func (p *EpicSplit) BelongsTo(source int, batch string) bool {
 	return p != nil && p.Source == source && p.Batch == batch
 }
+
+// RefusedAgain reports whether filing has refused the split that source asked
+// for more than once, which leaves no further retry.
+func (p *EpicSplit) RefusedAgain(source int) bool {
+	return p != nil && p.Source == source && p.Refusals >= 2
+}

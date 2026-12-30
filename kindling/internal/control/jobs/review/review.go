@@ -35,6 +35,7 @@ type Job struct {
 	text     issueText
 	previews previewer
 	filing   filing
+	blocked  blocked
 }
 
 // tree is the Git that the review reads.
@@ -52,10 +53,14 @@ type tree interface {
 type issueText interface {
 	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
 	PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
-	OpenDependants(ctx context.Context, n int) ([]github.Issue, error)
 	// Render is what a model may read of text by login, if admitted.
 	Render(login, text string) (string, bool)
 	WriteOpenBlockerChains(b *brief.Brief, drafts []issue.Draft)
+}
+
+// blocked lists the issues that wait on one.
+type blocked interface {
+	OpenDependants(ctx context.Context, n int) ([]github.Issue, error)
 }
 
 // previewer renders what the architecture review would file.
@@ -72,9 +77,9 @@ type filing interface {
 
 // New returns the review. base names the ref a change is compared against.
 func New(
-	cfg func() *config.Config, base func() string, log *slog.Logger, judges judges.Chooser, git tree, text issueText, previews previewer, filing filing,
+	cfg func() *config.Config, base func() string, log *slog.Logger, judges judges.Chooser, git tree, text issueText, previews previewer, filing filing, blocked blocked,
 ) *Job {
-	return &Job{cfg: cfg, base: base, log: log, judges: judges, git: git, text: text, previews: previews, filing: filing}
+	return &Job{cfg: cfg, base: base, log: log, judges: judges, git: git, text: text, previews: previews, filing: filing, blocked: blocked}
 }
 
 // reviewing is one run of a reviewJob.

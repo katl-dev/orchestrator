@@ -809,7 +809,7 @@ func (r *Runner) stableCommandDiagnostic(diagnostic string) string {
 	return diagnostic
 }
 
-// Deliberate duplication: logTail in kindling/internal/control/mainci.go also
+// Deliberate duplication: LogTail in kindling/internal/control/issue/ci.go also
 // bounds failure logs. Share the tailing code if both callers can use the same
 // streaming input and size limits while rendering for their own audiences.
 func commandLogTail(path string) string {

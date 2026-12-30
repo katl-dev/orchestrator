@@ -271,7 +271,7 @@ func TestMetResultSchemas(t *testing.T) {
 	}{
 		{name: "planner", schema: plan.Schema, refs: "refs", want: true},
 		{name: "implementer", schema: implementerTemplate(t).Schema(), refs: "references", want: true},
-		{name: "designer and fixer", schema: draftingSchema},
+		{name: "designer and fixer", schema: author.DraftingSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var schema struct {

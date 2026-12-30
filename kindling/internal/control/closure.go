@@ -31,7 +31,7 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 		if err != nil {
 			return err
 		}
-		if p := doc.EpicSplit; p != nil && p.Source == o.Issue.Number && p.Refusals >= 2 {
+		if doc.EpicSplit.RefusedAgain(o.Issue.Number) {
 			return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
 				Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
 			})

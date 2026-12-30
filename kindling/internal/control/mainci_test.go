@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -120,19 +119,5 @@ func TestDefaultBranchThatIsNotRedFilesNothing(t *testing.T) {
 				t.Fatalf("filed %v", got)
 			}
 		})
-	}
-}
-
-func TestLogTailKeepsTheEndWithinTheLimits(t *testing.T) {
-	var lines []string
-	for i := range 500 {
-		lines = append(lines, fmt.Sprintf("line %d %s", i, strings.Repeat("x", 100)))
-	}
-	got := logTail(strings.Join(lines, "\n"))
-	if len(got) > logBytes || !strings.HasSuffix(got, "line 499 "+strings.Repeat("x", 100)) {
-		t.Fatalf("tail is %d bytes and ends %q", len(got), got[max(0, len(got)-20):])
-	}
-	if strings.HasPrefix(got, "line 4") && !strings.HasPrefix(got, "line 4") || strings.Contains(got, "\x00") {
-		t.Fatal("bad tail")
 	}
 }

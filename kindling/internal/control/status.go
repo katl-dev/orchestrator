@@ -372,7 +372,7 @@ func (s *Kindling) spreadStatus() *SpreadStatus {
 		}
 		status.Reviews++
 		status.ReviewSpend += a.Cost
-		if _, inexact := spendCoverage(*a); inexact {
+		if _, inexact := a.SpendCoverage(); inexact {
 			status.InexactReviews++
 		}
 	}

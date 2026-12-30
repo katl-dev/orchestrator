@@ -32,7 +32,7 @@ type Draft struct {
 	Distinct   bool `json:"-"` // a split or closure draft requires its own issue
 	// NoPlan files a task with labelNoPlan. Set when code files a task whose plan is already settled or unnecessary.
 	NoPlan bool `json:"-"`
-	// Only reviewFollowUps attaches the stored finding to a filing draft.
+	// Only ReviewFollowUps attaches the stored finding to a filing draft.
 	ReviewOrigin *ReviewFollowUpOrigin `json:"-"`
 }
 

@@ -221,3 +221,14 @@ func (a *Attempt) unreleasedBlockers() []int {
 		return slices.Contains(a.ReleasedBlockers, n)
 	})
 }
+
+// SpendCoverage reports whether the attempt's cost is unknown, and whether its
+// recorded figure is inexact, which an unknown one also is.
+func (a Attempt) SpendCoverage() (unknown, inexact bool) {
+	unknown = a.Outcome == OutcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
+	inexact = unknown || a.CostUnverified
+	for _, usage := range a.Usage {
+		inexact = inexact || usage.FallbackModel != ""
+	}
+	return unknown, inexact
+}

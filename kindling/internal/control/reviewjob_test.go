@@ -18,7 +18,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
@@ -121,7 +120,7 @@ func storedReview(t *testing.T, findings []templateFinding, checks []templateChe
 	run := &scriptedRun{replies: []string{mustJSON(templateReview{Summary: "s", Findings: findings}), checkResultJSON(checks...)}}
 	// A design takes no follow-ups, so this is an ordinary issue's review, and
 	// it needs nothing of the loop beyond these.
-	job := reviewjob.New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), run, loopless{}, loopless{}, loopless{})
+	job := reviewjob.New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), run, loopless{}, loopless{}, loopless{}, nil)
 	o := issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("merged-head", true), Review: earlier}
 	update, err := job.Run(t.Context(), run, o)
 	if err != nil {
@@ -152,7 +151,7 @@ func briefs(t *testing.T, f *fixture, text reviewText, o issue.Snapshot) (finder
 	get := func() *config.Config { return &cfg }
 	found := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRegression, 0))
 	run := &scriptedRun{replies: []string{found, confirmReview(found)}}
-	job := reviewjob.New(get, f.s.defaultRef, f.s.log, judges.New(get), run, text, f.s, f.s.filer)
+	job := reviewjob.New(get, f.s.defaultRef, f.s.log, judges.New(get), run, text, f.s, f.s.filer, f.s.gh)
 	if _, err := job.Run(t.Context(), run, o); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +168,6 @@ func briefs(t *testing.T, f *fixture, text reviewText, o issue.Snapshot) (finder
 type reviewText interface {
 	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
 	PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
-	OpenDependants(ctx context.Context, n int) ([]github.Issue, error)
 	Render(login, text string) (string, bool)
 	WriteOpenBlockerChains(b *brief.Brief, drafts []issue.Draft)
 }

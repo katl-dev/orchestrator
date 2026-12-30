@@ -409,7 +409,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	if err != nil {
 		return o, err
 	}
-	o.CI, o.CIFailed = summariseCI(runs)
+	o.CI, o.CIFailed = issue.SummariseCI(runs)
 	if pr.State == "open" {
 		mq, err := s.gh.MergeQueue(ctx, s.defaultBranch, pr.Number)
 		if err != nil {
@@ -631,36 +631,12 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 }
 
 func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string, error) {
-	prs, err := s.closingPRs(ctx, blocker)
+	prs, err := s.gh.MergedClosingPRs(ctx, blocker)
 	var merges []string
 	for _, pr := range prs {
 		merges = append(merges, pr.MergeCommitSHA)
 	}
 	return merges, err
-}
-
-func (s *Kindling) closingPRs(ctx context.Context, blocker int) ([]github.PR, error) {
-	refs, err := s.gh.ClosingPullRequests(ctx, blocker)
-	if err != nil {
-		return nil, err
-	}
-	var prs []github.PR
-	for _, ref := range refs {
-		if !strings.EqualFold(ref.Repo, s.gh.Repo) || ref.Number <= 0 {
-			continue
-		}
-		pr, err := s.gh.PR(ctx, ref.Number)
-		if github.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if pr.Merged && pr.MergeCommitSHA != "" {
-			prs = append(prs, *pr)
-		}
-	}
-	return prs, nil
 }
 
 // mergedBlockerCommit identifies a closed prerequisite's merge through its
@@ -927,31 +903,6 @@ func (s *Kindling) observeReady(o *observed, requests []issue.DisplayRecord[issu
 			o.asked = true
 		}
 	}
-}
-
-// summariseCI reduces a head's Actions jobs to one state. A cancelled or skipped
-// job counts as neither passing nor failing.
-func summariseCI(runs []github.Job) (issue.CIState, []github.Job) {
-	if len(runs) == 0 {
-		return issue.CINone, nil
-	}
-	var failed []github.Job
-	pending := false
-	for _, r := range runs {
-		switch {
-		case r.Status != "completed":
-			pending = true
-		case r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "action_required":
-			failed = append(failed, r)
-		}
-	}
-	switch {
-	case len(failed) > 0:
-		return issue.CIFailure, failed
-	case pending:
-		return issue.CIPending, nil
-	}
-	return issue.CISuccess, nil
 }
 
 func prNumber(pr *github.PR) int {

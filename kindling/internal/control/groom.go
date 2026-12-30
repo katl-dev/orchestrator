@@ -11,7 +11,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 func grooming(o observed) action {
@@ -23,19 +22,9 @@ func grooming(o observed) action {
 	return action{kind: actGroom, reason: fmt.Sprintf("spike report merged in #%d: filing %d follow-ups", o.PR.Number, len(inv.Followups))}
 }
 
-func (s *Kindling) OpenDependants(ctx context.Context, n int) ([]github.Issue, error) {
-	all, err := s.gh.Blocking(ctx, n)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(all, func(i github.Issue) bool {
-		return i.State != "open" || i.PullRequest != nil || !strings.EqualFold(s.gh.RepositoryOf(i), s.config().Repo)
-	}), nil
-}
-
 func (s *Kindling) groom(ctx context.Context, o observed, hold func(ledger.Statement) error) error {
 	inv, n := o.investigation, o.Issue.Number
-	dependants, err := s.OpenDependants(ctx, n)
+	dependants, err := s.gh.OpenDependants(ctx, n)
 	if err != nil {
 		return err
 	}

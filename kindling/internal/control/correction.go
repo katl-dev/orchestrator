@@ -112,7 +112,7 @@ func (scan *correctionScan) mergedWork(ctx context.Context, n int) ([]github.PR,
 	if prs, ok := scan.merges[n]; ok {
 		return prs, nil
 	}
-	linked, err := scan.s.closingPRs(ctx, n)
+	linked, err := scan.s.gh.MergedClosingPRs(ctx, n)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func (scan *correctionScan) mergedWork(ctx context.Context, n int) ([]github.PR,
 		return nil, err
 	}
 	for _, pr := range merged {
-		if number, ok := prIssue(pr, scan.s.gh.Repo); ok && number == n {
+		if number, ok := issue.PRIssue(pr, scan.s.gh.Repo); ok && number == n {
 			if pr.MergeCommitSHA == "" {
 				detail, err := scan.s.gh.PR(ctx, pr.Number)
 				if github.IsNotFound(err) {
@@ -224,7 +224,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 	for _, m := range merges {
 		pr := m.pr
 		merged, _, _ := doc.MergedAuthorDrafts(pr.Head.SHA, config.RoleDesigner)
-		branch, managed := prIssue(pr, scan.s.gh.Repo)
+		branch, managed := issue.PRIssue(pr, scan.s.gh.Repo)
 		if merged == nil && (!managed || branch != n) {
 			continue
 		}

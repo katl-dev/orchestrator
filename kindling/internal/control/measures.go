@@ -93,15 +93,6 @@ type mergeBoundary struct {
 	issue int
 }
 
-func spendCoverage(a ledger.Attempt) (unknown, inexact bool) {
-	unknown = a.Outcome == ledger.OutcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
-	inexact = unknown || a.CostUnverified
-	for _, usage := range a.Usage {
-		inexact = inexact || usage.FallbackModel != ""
-	}
-	return unknown, inexact
-}
-
 func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo string, st *store.Store) error {
 	byCommit := map[string]mergeBoundary{}
 	var mergedPRs []measures.MergedPR
@@ -113,7 +104,7 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo str
 		if err != nil {
 			return fmt.Errorf("PR %d merge time: %w", pr.Number, err)
 		}
-		number, _ := prIssue(pr, repo)
+		number, _ := issue.PRIssue(pr, repo)
 		m := mergeBoundary{pr: pr, issue: number}
 		if pr.Base.Ref == branch && pr.MergeCommitSHA != "" {
 			byCommit[pr.MergeCommitSHA] = m
@@ -175,7 +166,7 @@ func mergeCost(history ledger.Ledger, assigned func(started time.Time) bool) spr
 		seen[a.Started.UTC()] = true
 		attempts++
 		result.RecordedDollars += a.Cost
-		unknown, inexact := spendCoverage(a)
+		unknown, inexact := a.SpendCoverage()
 		if inexact {
 			result.InexactAttempts++
 		}

@@ -48,13 +48,13 @@ type Author struct {
 		CommitEmpty(ctx context.Context, work, message string) (string, error)
 		CommitMessage(ctx context.Context, work, head string) (string, error)
 		ChangedFrom(ctx context.Context, work, base, pattern string) ([]string, error)
+		Outside(ctx context.Context, dir string, patterns []string) ([]string, error)
 	}
-	// ValidateFollowups lists what stops a spike's follow-ups from being filed.
-	ValidateFollowups func(spawned bool, dependants []int, followups []ledger.Followup) []string
-	Text              interface {
-		OutsidePaths(ctx context.Context, work, role string) (string, error)
-		CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
+	Drafts interface {
 		CheckResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
+	}
+	Text interface {
+		CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
 		WriteLastReport(n int, report string)
 	}
 }
@@ -288,7 +288,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 			}
 			// A change outside the role's paths is a judgment error, so it goes
 			// back to the author like any other failed round.
-			if report, err := r.Text.OutsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
+			if report, err := OutsidePaths(ctx, r.Git, r.Config(), work.Dir(), o.AuthorRole()); err != nil || report != "" {
 				return false, report, err
 			}
 			if o.Spike() {
@@ -332,7 +332,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 		limit = cfg.Limits.FiledDrafts
 	}
 	rs.Validate = func(res ImplementerResult, _ json.RawMessage) (string, error) {
-		return r.Text.CheckResultDrafts(ctx, n, o.AuthorRole(), res.Drafts, limit, nil)
+		return r.Drafts.CheckResultDrafts(ctx, n, o.AuthorRole(), res.Drafts, limit, nil)
 	}
 	if o.Spike() {
 		rs.RefusalRound = true
@@ -385,7 +385,7 @@ func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *str
 	rec, _, err := r.Mechanic.Attempt(ctx, slot, o, work, Task{
 		Role: config.RoleFixer, Brief: phase.Brief,
 		Check: func() (bool, string, error) {
-			if report, err := r.Text.OutsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
+			if report, err := OutsidePaths(ctx, r.Git, r.Config(), work.Dir(), o.AuthorRole()); err != nil || report != "" {
 				return false, report, err
 			}
 			return work.Check(ctx, r.state.Conflicted, true)
@@ -409,7 +409,7 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 		return fmt.Sprintf("Your result's follow-ups cannot be filed: %s. Correct them and end your turn with the result again.", err), nil
 	}
 	found := r.investigation
-	problems := r.ValidateFollowups(r.o.Spawned, r.state.Dependants, found.Followups)
+	problems := validateFollowups(r.o.Spawned, r.state.Dependants, found.Followups)
 	if field.HasClosingReference(found.CommitSubject) || field.HasClosingReference(found.CommitBody) {
 		problems = append(problems, "the commit message must refer to issues without closing them")
 	}
@@ -423,7 +423,7 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 	for i, f := range found.Followups {
 		drafts[i] = issue.FollowupDraft(f, nil, f.Blocks)
 	}
-	report, err := r.Text.CheckResultDrafts(ctx, r.o.Issue.Number, r.o.AuthorRole(), drafts, 5, nil)
+	report, err := r.Drafts.CheckResultDrafts(ctx, r.o.Issue.Number, r.o.AuthorRole(), drafts, 5, nil)
 	return strings.ReplaceAll(report, "drafts", "follow-ups"), err
 }
 

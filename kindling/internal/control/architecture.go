@@ -263,7 +263,7 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snaps
 	if o.PR.Merged {
 		// Existing author and review drafts have their usual allocation. A
 		// spread correction that cannot fit is reported without blocking closure.
-		remaining := max(0, s.config().Limits.FiledDrafts-len(o.FollowUps)-len(reviewFollowUps(*o))-len(duplicates))
+		remaining := max(0, s.config().Limits.FiledDrafts-len(o.FollowUps)-len(o.ReviewFollowUps())-len(duplicates))
 		if remaining < len(spreadDrafts) {
 			for _, d := range spreadDrafts[remaining:] {
 				found.spreadUnfiled = append(found.spreadUnfiled, d.Key+": filing limit")

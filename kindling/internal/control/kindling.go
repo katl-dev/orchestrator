@@ -248,7 +248,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
-	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s, s.filer)
+	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s, s.filer, s.gh)
 	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)
 	s.archReview = architecture.New(s.config, s.defaultRef, s.judges, s.ws, s, s)
 	s.triage = triage.New(s.config, s.defaultRef, s, s.store)
@@ -267,11 +267,11 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		CA:         func() string { return s.CA },
 		DefaultRef: s.defaultRef,
 	}
-	s.mechanic = &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Text: s}
+	s.mechanic = &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
 	s.fix = fix.New(s.mechanic, s.ws, s)
 	s.nits = nits.New(s.config, s.defaultRef, s.mechanic, s.ws)
 	s.restoreNits = nits.NewRestore(s.ws)
-	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, ValidateFollowups: validateFollowups, Git: s.ws, Text: s}
+	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, Git: s.ws, Drafts: s.filer, Text: s}
 	s.implement = implement.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.author, s.ws, s)
 	s.rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, s)
 	s.risk = risk.New(s.config, s.defaultRef, s.ws, s)
