@@ -161,7 +161,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				var epic int
 				s.placementMu.Lock()
 				changed, err := s.store.Update(home, func(d *issue.Document) bool {
-					if p := d.EpicSplit; splitBelongsTo(p, registration) {
+					if p := d.EpicSplit; p.BelongsTo(registration.Source, registration.Key) {
 						epic = p.Epic
 						p.Refused = true
 						p.Refusals++
@@ -198,7 +198,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 		reviewFilings = doc.ReviewFilings[source]
 		savedStanding = doc.Filed[source]
-		if splitBelongsTo(doc.EpicSplit, registration) {
+		if doc.EpicSplit.BelongsTo(registration.Source, registration.Key) {
 			saved = doc.EpicSplit
 		} else {
 			previous = doc.EpicSplit
@@ -900,7 +900,7 @@ func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch store.Batc
 	}
 	p := doc.EpicSplit
 	switch {
-	case p == nil || splitBelongsTo(p, batch):
+	case p == nil || p.BelongsTo(batch.Source, batch.Key):
 		return nil
 	case !p.Refused:
 		return refusal("An interrupted epic split belongs to another filing.")
@@ -930,7 +930,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch store.Batch, draft
 		return err
 	}
 	active := splits[batch.Home]
-	if active != nil && !splitBelongsTo(active, batch) {
+	if active != nil && !active.BelongsTo(batch.Source, batch.Key) {
 		return errEpicSplitPending
 	}
 

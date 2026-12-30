@@ -3,26 +3,12 @@ package control
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
-
-// boundedTurn is the timeout of a turn whose own limit is below the attempt's,
-// and zero for the attempt's.
-//
-// Deliberate duplication: control/jobs/requirement's boundedTurn bounds the
-// judge's turn the same way. Join them in a shared package once more jobs bound
-// a turn.
-func boundedTurn(limit, attempt time.Duration) time.Duration {
-	if limit > 0 && (attempt <= 0 || limit < attempt) {
-		return limit
-	}
-	return 0
-}
 
 const updatingGitHub = "updating GitHub"
 

@@ -2,34 +2,24 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-
 	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/roles"
 )
 
 var errEpicSplitPending = errors.New("waiting for epic split placement")
 
-func splitBelongsTo(p *issue.EpicSplit, batch store.Batch) bool {
-	return p != nil && p.Source == batch.Source && p.Batch == batch.Key
-}
-
 func completedEpicSplit(d *issue.Document, batch store.Batch, epic int, key string) bool {
 	for i := range d.CompletedEpicSplits {
 		p := &d.CompletedEpicSplits[i]
-		if splitBelongsTo(p, batch) && !p.Refused && p.Epic == epic && p.Key == key {
+		if p.BelongsTo(batch.Source, batch.Key) && !p.Refused && p.Epic == epic && p.Key == key {
 			return true
 		}
 	}
@@ -180,102 +170,6 @@ func (s *Kindling) requestEpicSplit(ctx context.Context, batch store.Batch, draf
 	return errEpicSplitPending
 }
 
-// epicSplitJob groups the children of a full epic for the request that filing
-// staged. Filing moves them.
-type epicSplitJob struct {
-	cfg  func() *config.Config
-	base func() string
-}
-
-func (j *epicSplitJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
-	p := o.EpicSplit
-	if p == nil || p.Groups != nil || p.Failure != "" {
-		return nil, nil
-	}
-	template, err := roles.Load("designer-split")
-	if err != nil {
-		return nil, err
-	}
-	work, err := c.Open(ctx, j.base())
-	if err != nil {
-		return nil, err
-	}
-	cfg := j.cfg()
-	role := config.RoleDesigner
-	rec := issue.Attempt{Role: role, Profile: jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.EnvID(), Purpose: issue.PurposeEpicSplit}
-	var groups []issues.SplitGroup
-	var plan issues.SplitPlan
-	read := func(run jobs.Reply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.Outcome, run.Detail
-		if run.Outcome != "" {
-			return nil, nil
-		}
-		if err := template.Validate(run.Result, roles.Context{DraftCap: p.Snapshot.BatchCap}); err != nil {
-			return answers.Problems(err), nil
-		}
-		var result struct {
-			Status string
-			Groups []issues.SplitGroup
-			Need   *answers.Need
-		}
-		if err := json.Unmarshal(run.Result, &result); err != nil {
-			return []string{err.Error()}, nil
-		}
-		if result.Status == "stopped" {
-			rec.Stop(answers.TranslateNeed(*result.Need))
-			return nil, nil
-		}
-		checked, err := issues.ValidateEpicSplit(p.Snapshot, result.Groups)
-		if err != nil {
-			return []string{err.Error()}, nil
-		}
-		groups, plan = result.Groups, checked
-		rec.Outcome, rec.Detail = issue.OutcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
-		return nil, nil
-	}
-	turn := jobs.Turn{
-		Text: p.Brief, Schema: template.Schema(),
-		Instructions: &jobs.Instructions{Text: template.CommonBody + "\n\n" + template.Body, Web: template.Web},
-		Timeout:      boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
-	}
-	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
-		return jobs.AskChecked(ctx, slot, work, &rec, turn, read)
-	})
-	if err != nil {
-		if jobs.Stopping(ctx, err) {
-			return nil, err
-		}
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
-	}
-	rec.Detail = issue.OneLine(rec.Detail, 800)
-	return groupedEpic{request: *p, rec: rec, groups: groups, plan: plan}, nil
-}
-
-// groupedEpic stores a grouping, or why there is none, on the request it
-// answers if that is still the active one.
-type groupedEpic struct {
-	request issue.EpicSplit
-	rec     issue.Attempt
-	groups  []issues.SplitGroup
-	plan    issues.SplitPlan
-}
-
-func (r groupedEpic) Apply(n int, d *issue.Document) error {
-	d.CompleteAttempt(n, r.rec)
-	// The home may have closed and resync archived the request while the
-	// Designer ran.
-	active := d.EpicSplit
-	if !splitBelongsTo(active, store.Batch{Source: r.request.Source, Key: r.request.Batch}) || active.Key != r.request.Key {
-		return nil
-	}
-	if r.rec.Outcome == issue.OutcomeDone && len(r.groups) > 0 {
-		active.Groups, active.Plan = r.groups, r.plan
-	} else {
-		active.Failure = "Epic grouping refused: " + r.rec.Detail
-	}
-	return nil
-}
-
 // finishAbandonedSplit verifies the saved hierarchy without placing the old
 // batch's pending child. The caller holds placementMu.
 func (s *Kindling) finishAbandonedSplit(ctx context.Context, home int, p *issue.EpicSplit) error {
@@ -301,7 +195,7 @@ func (s *Kindling) finishAbandonedSplit(ctx context.Context, home int, p *issue.
 	}
 	// A repeat finds no active split for this batch after archival.
 	_, err := s.store.Update(home, func(d *issue.Document) bool {
-		if !splitBelongsTo(d.EpicSplit, batch) {
+		if !d.EpicSplit.BelongsTo(batch.Source, batch.Key) {
 			return false
 		}
 		d.ArchiveEpicSplit(false)

@@ -47,3 +47,9 @@ func (d *Document) ArchiveEpicSplit(refused bool) {
 func (p *EpicSplit) GroupKey(group string) string {
 	return fmt.Sprintf("epic-split:%d:%s:%s", p.Epic, p.Key, group)
 }
+
+// BelongsTo reports whether there is a request and it was staged for the named
+// filing batch.
+func (p *EpicSplit) BelongsTo(source int, batch string) bool {
+	return p != nil && p.Source == source && p.Batch == batch
+}

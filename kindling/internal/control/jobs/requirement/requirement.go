@@ -167,8 +167,8 @@ func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, r
 // boundedTurn is the timeout of a turn whose own limit is below the attempt's,
 // and zero for the attempt's.
 //
-// Deliberate duplication: control's boundedTurn bounds the epic split's turn the
-// same way. Join them in a shared package once more jobs bound a turn.
+// Deliberate duplication: control/jobs/epicsplit's boundedTurn bounds the split
+// designer's turn the same way. Join them in a shared package once more jobs bound a turn.
 func boundedTurn(limit, attempt time.Duration) time.Duration {
 	if limit > 0 && (attempt <= 0 || limit < attempt) {
 		return limit
