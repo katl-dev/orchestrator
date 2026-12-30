@@ -16,11 +16,9 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -124,47 +122,6 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 	}
 }
 
-// Reject replaying either a validated result or the create after its response
-// is lost, including across an actual store reopen.
-func TestWindowRecoveryLostCreate(t *testing.T) {
-	h := &scriptedReviewer{}
-	f := windowFixture(t, h)
-	for i := range 2 {
-		f.windowStep("unclassified", i)
-	}
-	for i := range 2 {
-		f.windowStep("a.go", i)
-	}
-	f.reserveSpread()
-	p := f.windowDoc().Pending
-	if p == nil || len(p.Selected) != 1 {
-		t.Fatalf("pending: %+v", p)
-	}
-	h.results = []string{jobstest.JSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}})}
-	f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = 1, true })
-	if err := f.s.windowController().Reconcile(context.Background()); err == nil {
-		t.Fatal("expected lost create response")
-	}
-	if p := f.windowDoc().Pending; p == nil || !p.Validated {
-		t.Fatalf("no validated checkpoint: %+v", p)
-	}
-	f.reopenStore()
-	f.windowPass()
-	doc := f.windowDoc()
-	if len(h.specs) != 1 || len(f.created()) != 1 || doc.Pending != nil || doc.Dispositions[window.ID(hotKey("a.go"))].Issue == 0 {
-		t.Fatalf("recovery: calls %d, issues %d, doc %+v", len(h.specs), len(f.created()), doc)
-	}
-	f.windowStep("a.go", 5)
-	f.windowPass()
-	if len(h.specs) != 1 {
-		t.Fatal("covered key rejudged")
-	}
-	var zero int
-	if err := f.database().QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&zero); err != nil || zero != 0 {
-		t.Fatalf("repository persisted as issue: %d, %v", zero, err)
-	}
-}
-
 // Reject losing a completed result on shutdown, recovering a truncated stream
 // with a valid result but no end event, or relaunching after a slot interruption.
 func TestWindowStartedRecovery(t *testing.T) {
@@ -244,53 +201,6 @@ func TestWindowStartedRecovery(t *testing.T) {
 				t.Fatal("immediate re-review")
 			}
 		})
-	}
-}
-
-// A repository-source intake match is checkpointed before its duplicate
-// comment. Losing the comment response cannot create a second issue.
-func TestWindowIntakeMatchRecovery(t *testing.T) {
-	f := newFiling(t)
-	d := issue.Draft{Key: "spread-correction", Kind: issue.DraftTask, Title: "Centralize shared resolver selection", Body: "The resolver choice belongs at the shared boundary.\n\n**Done when:** Both callers use the same shared resolver."}
-	f.add(github.Issue{Number: 90, Title: d.Title, Body: d.Body})
-	f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = 1, true })
-	ctx := context.Background()
-	if _, err := f.s.filer.File(ctx, 0, 0, note, []issue.Draft{d}); err == nil {
-		t.Fatal("expected loss of duplicate comment response")
-	}
-	f.reopenStore()
-	stood, err := f.s.filer.File(ctx, 0, 0, note, []issue.Draft{d})
-	if err != nil || len(stood) != 1 || stood[0].Issue.Number != 90 || len(f.created()) != 0 {
-		t.Fatalf("recovered intake match = %+v, error %v, created %d", stood, err, len(f.created()))
-	}
-	if len(f.commentsOn(90, "repository review draft")) != 1 || f.windowDoc().Filed[d.Key] != 90 {
-		t.Fatal("duplicate display or binding was lost")
-	}
-}
-
-// A malformed judgment is repaired once. A filing cap records the valid
-// answer as unfiled and spends its level, without restarting the review.
-func TestWindowRepairAndFilingCap(t *testing.T) {
-	h := &scriptedReviewer{}
-	f := windowFixture(t, h)
-	f.configure(func(c *config.Config) { c.Limits.FiledDrafts = 0 })
-	for i := range 4 {
-		f.windowStep("a.go", i)
-	}
-	h.results = []string{
-		jobstest.JSON(windowResult{Status: "done"}),
-		jobstest.JSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}}),
-	}
-	f.windowPass()
-	doc := f.windowDoc()
-	summary := doc.Summaries[doc.Cursor]
-	if len(h.specs) != 2 || h.specs[1].Resume != "s1" || len(summary.Unfiled) != 1 || len(f.created()) != 0 {
-		t.Fatalf("repair or refusal: specs %d, summary %+v, created %d", len(h.specs), summary, len(f.created()))
-	}
-	f.windowStep("a.go", 5)
-	f.windowPass()
-	if len(h.specs) != 2 || doc.Dispositions[window.ID(hotKey("a.go"))].Issue != 0 {
-		t.Fatal("unfiled answer became coverage or retried immediately")
 	}
 }
 

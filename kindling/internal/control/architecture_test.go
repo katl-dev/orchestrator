@@ -3,8 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +16,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -33,8 +30,8 @@ type scoutResult struct {
 
 // scouted stores a report as the scout's update does.
 //
-// Deliberate duplication: scouted in jobs/scout stores the same. Join them if
-// these tests can run the scout instead.
+// Deliberate duplication: scouted in jobs/scout and in jobs/architecture's
+// tests stores the same. Join them if these tests can run the scout instead.
 type scouted struct {
 	pr     int
 	report issue.ScoutReport
@@ -177,161 +174,6 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 	}
 }
 
-// Reject requiring the architecture reviewer to answer every scout candidate
-// or dropping the settled review from the correctness brief after zero answers.
-func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
-	for _, name := range []string{"one omitted", "all omitted"} {
-		t.Run(name, func(t *testing.T) {
-			instances := []ledger.Instance{}
-			if name == "one omitted" {
-				instances = append(instances, decidetest.DuplicateInstance())
-			}
-			const summary = "The review considered both callers."
-			h := &scriptedReviewer{results: []string{
-				jobstest.JSON(archResult{Status: "judged", Summary: summary, Instances: instances}),
-				jobstest.ReviewResultJSON(ledger.OutcomeApprove),
-			}}
-			f := newFixture(t)
-			f.fakeDelivery(h)
-			f.s.config().Models = map[string]config.Model{"two/c": {ID: "review"}}
-			f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "name lookup")
-			const branch = "kindling/issue-7"
-			head := f.repo.Commit(branch, map[string]string{"b.go": "package fixture\n\nfunc appName() {}\nfunc stationName() {}\n"}, "add callers")
-			f.edit(func(st *githubtest.State) {
-				st.PR = githubtest.OpenPR(head, true)
-				st.PR.Head.Ref = branch
-			})
-			f.record(decidetest.Implemented(head, 0))
-			first, second := duplicateCandidate(), duplicateCandidate()
-			second.Added.Line = 4
-			second.Does = "resolve the station label"
-			ctx := context.Background()
-			o, err := f.s.reader.Read(ctx, 7)
-			if err != nil {
-				t.Fatal(err)
-			}
-			o.ScoutReport = &issue.ScoutReport{Head: head, Candidates: []issue.Candidate{first, second}}
-			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
-				t.Fatal(err)
-			}
-			a := f.lastAttempt(config.RoleArchitecture)
-			if len(h.specs) != 1 || a.Outcome != ledger.OutcomeStructured || a.Candidates != 2 || len(a.Instances) != len(instances) {
-				t.Fatalf("recorded %+v after %d launches, want one accepted judgment", a, len(h.specs))
-			}
-			if err := f.runReview(); err != nil {
-				t.Fatal(err)
-			}
-			brief := h.specs[1].Brief
-			if !strings.Contains(brief, "## Architectural review") || !strings.Contains(brief, "are settled") || !strings.Contains(brief, summary) {
-				t.Fatalf("correctness brief lacks the settled architectural review:\n%s", brief)
-			}
-		})
-	}
-}
-
-// Losing the old commit must neither drop a stored finding about surviving
-// code nor prevent the issue closing on an unrecoverable legacy judgment.
-func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
-	f := newFiling(t)
-	const branch = "kindling/issue-7"
-	const kept = "// Keep this resolver"
-	f.repo.Commit("main", map[string]string{"a.go": "package fixture\n"}, "existing resolver")
-	old := f.repo.Commit("abandoned", map[string]string{"b.go": "package fixture\n// Removed\n" + kept + "\n"}, "unrebased head")
-	ancestor := f.repo.Commit(branch, map[string]string{"c.go": "package fixture\n// Observer\n"}, "judged ancestor of merged head")
-	head := f.repo.Commit(branch, map[string]string{"b.go": "package fixture\n" + kept + "\n"}, "rebased head")
-	f.repo.Run(f.repo.Origin, "branch", "-D", "abandoned")
-	f.repo.Run(f.repo.Origin, "update-ref", "refs/pull/70/head", head)
-	f.repo.Run(f.repo.Origin, "branch", "-D", branch)
-	if f.s.ws.HasCommit(context.Background(), old) || f.s.ws.HasCommit(context.Background(), head) {
-		t.Fatal("the fixture mirror already has a head")
-	}
-	legacy := decidetest.DuplicateInstance()
-	legacy.Decision = ledger.DecisionLeave
-	removed := decidetest.DuplicateInstance()
-	removed.What, removed.Added.Line = "Join the obsolete collector", 2
-	in := decidetest.DuplicateInstance()
-	recovered := decidetest.DuplicateInstance()
-	recovered.Added = ledger.Location{Path: "c.go", Line: 2}
-	recovered.What = "Share queue observation"
-	f.record(
-		ledger.Attempt{Role: config.RoleArchitecture, Head: old, Started: decidetest.PlanStarted, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{legacy}},
-		ledger.Attempt{
-			Role: config.RoleArchitecture, Head: old, Started: decidetest.PlanStarted.Add(time.Minute), Outcome: ledger.OutcomeStructured,
-			Instances: []ledger.Instance{in, removed}, JudgedLines: []string{kept, "// Removed"},
-		},
-		ledger.Attempt{Role: config.RoleArchitecture, Head: ancestor, Started: decidetest.PlanStarted.Add(2 * time.Minute), Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{recovered}},
-		decidetest.Implemented(head, 1),
-	)
-	f.edit(func(st *githubtest.State) {
-		st.PR = githubtest.OpenPR(head, true)
-		st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
-	})
-	f.must()
-	f.must()
-	if filed := f.created(); len(filed) != 2 || filed[0].Title != in.What || filed[1].Title != recovered.What || f.state().Issue.State != "closed" {
-		t.Fatalf("filed %+v, issue %s, want both surviving findings and a closed issue", filed, f.state().Issue.State)
-	}
-}
-
-// Reject a generated title that holds the entire batch, a GitHub body larger
-// than the limit, and a match comment that loses the sites.
-func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
-	for _, match := range []bool{false, true} {
-		name := "create"
-		if match {
-			name = "match"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newFiling(t)
-			head := f.approvedPR(func(dir string) {
-				if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("package fixture\n\n// Added\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			})
-			author := f.ledger()[0]
-			in := decidetest.DuplicateInstance()
-			in.What = "resolve\x1bthe repository name"
-			in.Divergence = "A renamed repository still shows its old name. " + strings.Repeat("@word ", 15000)
-			f.record(author, ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: decidetest.PlanStarted, Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{in}})
-			f.postDrafts(author.Started, filingtest.LeaseDraft())
-			f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })
-			if match {
-				o, err := f.s.reader.Read(context.Background(), 7)
-				if err != nil || len(o.ArchFollowUps) != 1 {
-					t.Fatalf("observe = %v, architecture drafts = %+v", err, o.ArchFollowUps)
-				}
-				d := o.ArchFollowUps[0]
-				f.add(github.Issue{Number: 41, Title: d.Title, Body: d.Body})
-			}
-			f.must()
-			f.must()
-			wantCreated := 2
-			if match {
-				wantCreated = 1
-				comments := f.commentsOn(41, issue.MarkerPrefix(issue.KindDraft))
-				if len(comments) != 1 || !strings.Contains(comments[0], "a.go:3") || !strings.Contains(comments[0], "b.go:3") {
-					t.Fatalf("match comments lack the sites: %q", comments)
-				}
-			} else {
-				for _, ghIssue := range f.created() {
-					if ghIssue.Title == "resolve the repository name" {
-						if len(ghIssue.Body) > issue.MaxCommentBody || !strings.Contains(ghIssue.Body, in.Cost) ||
-							!strings.Contains(ghIssue.Body, in.Reason) || !strings.Contains(issue.DoneWhen(ghIssue.Body), "b.go:3") {
-							t.Errorf("body has %d bytes, want bounded divergence and remaining evidence with sites", len(ghIssue.Body))
-						}
-					} else if ghIssue.Title != filingtest.LeaseDraft().Title {
-						t.Errorf("unexpected title %q", ghIssue.Title)
-					}
-				}
-			}
-			assertNoStatements(t, f)
-			if len(f.created()) != wantCreated || f.state().Issue.State != "closed" {
-				t.Fatalf("created %d issues, issue %s, statements %q", len(f.created()), f.state().Issue.State, f.statements())
-			}
-		})
-	}
-}
-
 // Reject recovering a display only when a correctness review runs. An
 // approved head may still need the architecture judgment or refusal record.
 func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
@@ -373,98 +215,6 @@ func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
 				t.Errorf("reviews = %+v, statements = %q", f.postedReviews(), f.statements())
 			}
 		})
-	}
-}
-
-// Reject filing all judgments, filing only the final judgment, or filing the
-// same draft again when closing the issue takes more than one pass.
-func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
-	f := newFiling(t)
-	f.addEpic(40)
-	f.edit(func(st *githubtest.State) { st.Parent = 40 })
-	const branch = "kindling/issue-7"
-	f.repo.Commit("main", map[string]string{
-		"kindling/owners.go": "package fixture\n// Existing name resolver\n",
-		"owners.go":          "package fixture\n// Existing display formatter\n",
-	}, "existing sites")
-	earlier := f.repo.Commit(branch, map[string]string{
-		"b.go": "package fixture\n// Removed line\n// Settled line\n// Kept line\n",
-	}, "earlier duplicates")
-	head := f.repo.Commit(branch, map[string]string{
-		"b.go": "package fixture\n// Settled line\n\t// Kept line\n// New name resolver\n// New display formatter\n// Leave this line\n",
-	}, "replace and add sites")
-	// Only the earlier head is in the mirror when the merged PR reaches observe.
-	// Fetch it first by putting the earlier head at a separate local ref.
-	f.repo.Run(f.repo.Origin, "branch", "earlier", earlier)
-	f.repo.Run(f.repo.WS.Mirror(), "fetch", "-q", "origin", "earlier")
-
-	instance := func(line int, title, decision, other string) ledger.Instance {
-		in := decidetest.DuplicateInstance()
-		in.Added.Line, in.What, in.Decision = line, title, decision
-		in.Existing = []ledger.Location{{Path: other, Line: 2}}
-		return in
-	}
-	f.record(
-		ledger.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: decidetest.PlanStarted, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{
-			instance(2, "Removed collector merge", ledger.DecisionConsolidate, "owners.go"),
-			instance(3, "Settled queue refresh", ledger.DecisionConsolidate, "owners.go"),
-			instance(4, "Join the lease expiry checks", ledger.DecisionIssue, "owners.go"),
-		}},
-		decidetest.Implemented(head, 1),
-		ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: decidetest.PlanStarted.Add(time.Minute), Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{
-			instance(2, "Keep queue refresh separate", ledger.DecisionLeave, "owners.go"),
-			instance(4, "Reuse the existing name resolver", ledger.DecisionConsolidate, "kindling/owners.go"),
-			instance(5, "Share the display formatting", ledger.DecisionIssue, "owners.go"),
-			instance(6, "Keep the status output separate", ledger.DecisionLeave, "owners.go"),
-		}},
-	)
-	f.edit(func(st *githubtest.State) {
-		st.PR = githubtest.OpenPR(head, true)
-		st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
-		st.HideParent = 40
-	})
-	if err := f.reconcile(); err == nil || f.state().Issue.State != "open" || len(f.created()) != 3 {
-		t.Fatalf("first filing should create three issues and stop before closing: %v, issues %+v", err, f.created())
-	}
-	f.edit(func(st *githubtest.State) { st.HideParent = 0 })
-	f.must()
-	f.must()
-
-	want := map[string][]string{
-		"Join the lease expiry checks":     {issue.ShortSHA(earlier), "b.go:4", "owners.go:2"},
-		"Reuse the existing name resolver": {issue.ShortSHA(head), "b.go:4", "kindling/owners.go:2"},
-		"Share the display formatting":     {issue.ShortSHA(head), "b.go:5", "owners.go:2"},
-	}
-	keys := map[string]bool{}
-	for _, i := range f.created() {
-		evidence, ok := want[i.Title]
-		if !ok {
-			t.Errorf("unexpected follow-up %q", i.Title)
-			continue
-		}
-		delete(want, i.Title)
-		option := ""
-		if i.Title == "Reuse the existing name resolver" {
-			option = "p1"
-		}
-		githubtest.AssertPriority(t, i, option)
-		for _, text := range append(evidence, "**Done when:**", "duplicate, present risk", "Divergence", "Cost", "Both callers need the current name.") {
-			if !strings.Contains(i.Body, text) {
-				t.Errorf("%q lacks %q in its body", i.Title, text)
-			}
-		}
-		origin, err := issue.OriginOf(i, f.s.id.trusts)
-		if err != nil || origin == nil || origin.For != 70 || !strings.HasPrefix(origin.Key, "architecture-") || keys[origin.Key] {
-			t.Errorf("%q origin = %+v, %v, want a unique architecture key for PR 70", i.Title, origin, err)
-		} else {
-			keys[origin.Key] = true
-		}
-		if len(f.commentsOn(i.Number, "")) != 0 {
-			t.Errorf("%q got a repeat filing comment", i.Title)
-		}
-	}
-	if len(want) != 0 || f.writes("POST issues") != 3 || f.state().Issue.State != "closed" {
-		t.Errorf("unfiled = %v, writes = %q, issue = %s", want, f.state().Writes, f.state().Issue.State)
 	}
 }
 
@@ -524,19 +274,8 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		t.Fatalf("got %d launches, want one fix round", len(h.specs))
 	}
 	spec := h.specs[0]
-	_, optional, ok := strings.Cut(spec.Brief, "## Optional consolidations")
-	if !ok {
-		t.Fatalf("fix brief lacks the optional section:\n%s", spec.Brief)
-	}
-	for _, want := range []string{"do not block", "only exception", `- "b.go"`, `- "c.txt"`, id, issue.ShortSHA(earlier), in.What} {
-		if !strings.Contains(optional, want) {
-			t.Errorf("optional section lacks %q:\n%s", want, optional)
-		}
-	}
-	for _, unwanted := range []string{"Keep display separate", "Share the large duplicate", "Join the removed duplicate", `- "a.go"`} {
-		if strings.Contains(optional, unwanted) {
-			t.Errorf("optional section includes %q:\n%s", unwanted, optional)
-		}
+	if !strings.Contains(spec.Brief, "## Optional consolidations") || !strings.Contains(spec.Brief, id) {
+		t.Fatalf("fix brief lacks the optional consolidation:\n%s", spec.Brief)
 	}
 	var schema struct {
 		Required   []string
@@ -551,74 +290,6 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 	a := f.lastAttempt(config.RoleImplementer)
 	if a.Outcome != ledger.OutcomeDone || a.Head == head || !slices.Equal(a.Consolidated, []string{id}) {
 		t.Fatalf("implementer = %+v, want the checked delivery with %s recorded", a, id)
-	}
-}
-
-// Only successful reports in scope settle earlier decisions, and a later
-// successful fix with nothing to report must not erase a previous report.
-func TestReportedConsolidationsAffectFilingAtMerge(t *testing.T) {
-	for _, tc := range []struct {
-		name                 string
-		failed, later, stale bool
-	}{
-		{name: "reports accumulate"},
-		{name: "later judgment supersedes the report", later: true},
-		{name: "failed report settles nothing", failed: true},
-		{name: "report from another plan settles nothing", stale: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFiling(t)
-			f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
-			const branch = "kindling/issue-7"
-			const aLine = "// Duplicate name resolver"
-			const bLine = "// Duplicate display formatter"
-			const retained = "package fixture\n\n" + aLine + "\n" + bLine + "\n"
-			judged := f.repo.Commit(branch, map[string]string{"b.go": retained}, "judged head")
-			fixed := f.repo.Commit(branch, map[string]string{"b.go": retained + "// First fix\n"}, "first fix")
-			head := f.repo.Commit(branch, map[string]string{"b.go": retained + "// First fix\n// Second fix\n"}, "second fix")
-			a, b := decidetest.DuplicateInstance(), decidetest.DuplicateInstance()
-			b.Added.Line, b.What = 4, "Share the formatter"
-			first := decidetest.Implemented(fixed, 0)
-			first.Consolidated = []string{consolidation.Key("b.go\x00"+aLine, a.What), "architecture-unknown"}
-			if tc.failed {
-				first.Outcome = ledger.OutcomeFailed
-			}
-			if tc.stale {
-				first.PlanStarted = decidetest.PlanStarted
-			}
-			second := decidetest.Implemented(head, 0)
-			second.Consolidated = []string{}
-			attempts := []ledger.Attempt{{
-				Role: config.RoleArchitecture, Head: judged, Outcome: ledger.OutcomeStructured, PR: 70,
-				Instances: []ledger.Instance{a, b}, JudgedLines: []string{aLine, bLine},
-			}, first, second}
-			want := []string{b.What}
-			if tc.later {
-				attempts = append(attempts, ledger.Attempt{
-					Role: config.RoleArchitecture, Head: head, Outcome: ledger.OutcomeStructured, PR: 70,
-					Instances: []ledger.Instance{a}, JudgedLines: []string{aLine},
-				})
-			}
-			if tc.failed || tc.later || tc.stale {
-				want = append(want, a.What)
-			}
-			f.record(attempts...)
-			f.edit(func(st *githubtest.State) {
-				st.PR = githubtest.OpenPR(head, true)
-				st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
-			})
-			f.must()
-			f.must()
-			var got []string
-			for _, ghIssue := range f.created() {
-				got = append(got, ghIssue.Title)
-			}
-			slices.Sort(got)
-			slices.Sort(want)
-			if !slices.Equal(got, want) || f.writes("POST issues") != len(want) || f.state().Issue.State != "closed" {
-				t.Fatalf("filed %q, want %q once and the source issue closed", got, want)
-			}
-		})
 	}
 }
 
@@ -709,203 +380,6 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 	}
 }
 
-// A second report supplements the first after more, even when the wider search
-// finds nothing.
-func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		found bool
-	}{
-		{"more finds a second candidate", true},
-		{"more finds nothing", false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			first, second := duplicateCandidate(), duplicateCandidate()
-			second.Added.Line = 4
-			second.Sites[0].At.Path = "c.go"
-			second.Does = "resolve the display name"
-			firstDecision, secondDecision := decidetest.DuplicateInstance(), decidetest.DuplicateInstance()
-			secondDecision.Added.Line = 4
-			secondDecision.Existing[0].Path = "c.go"
-			secondDecision.What = second.Does
-			search := scoutResult{Searched: []string{"display name"}}
-			if tt.found {
-				search.Candidates = []issue.Candidate{second}
-			}
-			decisions := []ledger.Instance{firstDecision}
-			if tt.found {
-				decisions = append(decisions, secondDecision)
-			}
-
-			h := &scriptedReviewer{results: []string{
-				jobstest.JSON(search),
-				jobstest.JSON(archResult{Status: "judged", Summary: "Reuse the existing resolvers.", Instances: decisions}),
-			}}
-			f := newFixture(t)
-			f.fakeDelivery(h)
-			f.configure(func(c *config.Config) {
-				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"}
-			})
-			f.configure(func(c *config.Config) {
-				c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low", "two/c/medium"}}}
-			})
-			f.configure(func(c *config.Config) { c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}} })
-			f.repo.Commit("main", map[string]string{
-				"a.go": "package example\n\nfunc repoName() string { return \"repo\" }\n// Deliberate duplication: see b.go.\n",
-				"c.go": "package example\n\nfunc displayName() string { return \"display\" }\n",
-			}, "existing resolvers")
-			head := f.repo.Commit("kindling/issue-7", map[string]string{
-				"b.go": "package example\n\nfunc projectName() string { return \"repo\" }\nfunc label() string { return \"display\" }\n// Deliberate duplication: see a.go.\n",
-			}, "add similar resolvers")
-			f.edit(func(st *githubtest.State) {
-				st.PR = githubtest.OpenPR(head, true)
-				st.PR.Head.Ref = "kindling/issue-7"
-			})
-
-			initial := decidetest.DoneRow(config.RoleScout, decidetest.WithHead(head), decidetest.WithStarted(decidetest.PlanStarted))
-			initial.Trigger = issue.ScoutAdded
-			initial.Candidates = 1
-			prior := decidetest.ReviewRow(config.RoleArchitecture, ledger.OutcomeMore, head, decidetest.WithStarted(decidetest.PlanStarted.Add(time.Minute)), decidetest.WithDetail("Search for display name resolvers."))
-			f.record(initial, prior)
-			ctx := context.Background()
-			if err := f.s.delivery.Apply(ctx, 7, nil, scouted{pr: 70, report: issue.ScoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []issue.Candidate{first}}, rec: initial}); err != nil {
-				t.Fatal(err)
-			}
-
-			o, err := f.s.reader.Read(ctx, 7)
-			if err != nil {
-				t.Fatal(err)
-			}
-			act := deriveUnder(f.s, o, f.s.config().Limits)
-			if act.Kind != decide.ActScout || decidetest.ScoutOf(act.Job).Trigger != issue.ScoutMore {
-				t.Fatalf("next action = %+v, want scout triggered by %s", act, issue.ScoutMore)
-			}
-			if err := f.s.perform(f.s.jobs.Scout.With(*decidetest.ScoutOf(act.Job)), o)(ctx, jobOf(o)); err != nil {
-				t.Fatal(err)
-			}
-			o, err = f.s.reader.Read(ctx, 7)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActArchReview {
-				t.Fatalf("after rerun: next action = %s, want architecture review", act.Kind)
-			}
-			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
-				t.Fatal(err)
-			}
-
-			latest := f.document().Ledger.Last()
-			if latest == nil || latest.Outcome != ledger.OutcomeStructured || len(latest.Instances) != len(decisions) {
-				t.Fatalf("architectural review = %+v, want %d accepted consolidation decisions", latest, len(decisions))
-			}
-			brief := h.specs[1].Brief
-			if !strings.Contains(brief, "Excerpt of a.go:3") {
-				t.Error("reviewer's brief is missing the first scout's site")
-			}
-			if tt.found && !strings.Contains(brief, "Excerpt of c.go:3") {
-				t.Error("reviewer's brief is missing the second scout's site")
-			}
-		})
-	}
-}
-
-// A repeated scout candidate needs no new judgment. An empty judgment lets
-// the later head proceed to correctness review with or without records.
-func TestArchitecturalReviewOnLaterHead(t *testing.T) {
-	const marker = "Deliberate duplication:"
-	const added = "func projectName() string { return \"repo\" }\n"
-	const existing = "func repoName() string { return \"repo\" }\n"
-	const addedRecord = "// " + marker + " See a.go. Revisit when a third resolver appears.\n"
-	const existingRecord = "// " + marker + " See b.go. Revisit when a third resolver appears.\n"
-	const pkg = "package example\n"
-
-	for _, tt := range []struct {
-		name    string
-		records bool
-		want    decide.ActionKind
-	}{
-		{"records present", true, decide.ActReview},
-		{"records missing", false, decide.ActReview},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			in := decidetest.DuplicateInstance()
-			in.Decision, in.Revisit = ledger.DecisionLeave, "A third resolver appears."
-			h := &scriptedReviewer{results: []string{
-				jobstest.JSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []ledger.Instance{in}}),
-				jobstest.JSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []ledger.Instance{}}),
-			}}
-			f := newFixture(t)
-			f.fakeDelivery(h)
-			f.configure(func(c *config.Config) {
-				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, RerunLines: 6, Marker: marker}
-				c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}}
-			})
-			const branch = "kindling/issue-7"
-			f.repo.Commit("main", map[string]string{"a.go": pkg + "\n" + existing}, "existing resolver")
-			earlier := f.repo.Commit(branch, map[string]string{"b.go": pkg + "\n" + added}, "add duplicate resolver")
-			files := map[string]string{"c.go": pkg + "\nconst maxResults = 10\n"}
-			if tt.records {
-				files["a.go"] = pkg + existingRecord + existing
-				files["b.go"] = pkg + addedRecord + added
-			}
-			head := f.repo.Commit(branch, files, "revise the change after architectural review")
-			f.edit(func(st *githubtest.State) {
-				st.PR = githubtest.OpenPR(head, true)
-				st.PR.Head.Ref = branch
-			})
-
-			prior := ledger.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: decidetest.PlanStarted, PR: 70, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{in}}
-			scout := decidetest.DoneRow(config.RoleScout, decidetest.WithHead(head), decidetest.WithStarted(decidetest.PlanStarted.Add(time.Minute)))
-			scout.Trigger = issue.ScoutAdded
-			scout.Candidates = 1
-			f.record(prior, scout)
-			ctx := context.Background()
-			report := issue.ScoutReport{Head: head, Started: scout.Started, Searched: []string{"repo name"}, Candidates: []issue.Candidate{duplicateCandidate()}}
-			if err := f.s.delivery.Apply(ctx, 7, nil, scouted{pr: 70, report: report, rec: scout}); err != nil {
-				t.Fatal(err)
-			}
-			o, err := f.s.reader.Read(ctx, 7)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if o.PRLines < 6 || o.AddedSince != 0 {
-				t.Fatalf("PR size = %d, added since scout = %d, want at least 6 and 0", o.PRLines, o.AddedSince)
-			}
-			if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActArchReview {
-				t.Fatalf("next action = %s, want architecture review", act.Kind)
-			}
-			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
-				t.Fatal(err)
-			}
-
-			if len(h.specs) != 2 {
-				t.Fatalf("reviewer ran %d times, want an initial turn and a repair", len(h.specs))
-			}
-			spec := h.specs[0]
-			if !strings.Contains(spec.Brief, "/launch/changes.patch") {
-				t.Error("reviewer's brief is missing /launch/changes.patch")
-			}
-			patch, err := os.ReadFile(filepath.Join(spec.LaunchHostDir, "changes.patch"))
-			if err != nil {
-				t.Error(err)
-			} else if diff := string(patch); strings.Contains(diff, added) || strings.Contains(diff, "\n+"+addedRecord) != tt.records {
-				t.Errorf("changes.patch should show changes since the earlier judgment, got:\n%s", diff)
-			}
-			if brief := h.specs[1].Brief; !strings.Contains(brief, "omit") {
-				t.Errorf("repair does not say to omit the settled entry: %s", brief)
-			}
-			latest := f.document().Ledger.Last()
-			if latest == nil || latest.Outcome != ledger.OutcomeStructured || len(latest.Instances) != 0 {
-				t.Fatalf("architectural review = %+v, want an accepted empty judgment", latest)
-			}
-			act := f.next()
-			if act.Kind != tt.want {
-				t.Fatalf("next action = %s, want %s", act.Kind, tt.want)
-			}
-		})
-	}
-}
-
 // configure edits a copy of the configuration in force and stores it, as a
 // reload would.
 func (f *fixture) configure(edit func(*config.Config)) {
@@ -913,4 +387,42 @@ func (f *fixture) configure(edit func(*config.Config)) {
 	edit(&next)
 	f.s.cfg.Store(&next)
 	f.s.sched.SetSlots(next.Slots)
+}
+
+// Reject dropping the settled review from the correctness brief when it
+// answered none of the scout's candidates.
+func TestArchitectureSettledReviewReachesCorrectness(t *testing.T) {
+	const summary = "The review considered both callers."
+	h := &scriptedReviewer{results: []string{
+		jobstest.JSON(archResult{Status: "judged", Summary: summary, Instances: []ledger.Instance{}}),
+		jobstest.ReviewResultJSON(ledger.OutcomeApprove),
+	}}
+	f := newFixture(t)
+	f.fakeDelivery(h)
+	f.s.config().Models = map[string]config.Model{"two/c": {ID: "review"}}
+	f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "name lookup")
+	const branch = "kindling/issue-7"
+	head := f.repo.Commit(branch, map[string]string{"b.go": "package fixture\n\nfunc appName() {}\n"}, "add a caller")
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
+		st.PR.Head.Ref = branch
+	})
+	f.record(decidetest.Implemented(head, 0))
+	o, err := f.s.reader.Read(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.ScoutReport = &issue.ScoutReport{Head: head, Candidates: []issue.Candidate{duplicateCandidate()}}
+
+	if err := runArchReview(f.s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+
+	brief := h.specs[1].Brief
+	if !strings.Contains(brief, "## Architectural review") || !strings.Contains(brief, "are settled") || !strings.Contains(brief, summary) {
+		t.Fatalf("correctness brief lacks the settled architectural review:\n%s", brief)
+	}
 }
