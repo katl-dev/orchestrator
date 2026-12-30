@@ -165,10 +165,10 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	}
 	repo.Token = gh.Token
 	f.s = f.construct(cfg)
-	if _, _, err := f.s.store.create("o/r"); err != nil {
+	if _, _, err := f.s.store.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = f.s.store.close() })
+	t.Cleanup(func() { _ = f.s.store.Close() })
 	f.s.self, f.s.defaultBranch = "me", "main"
 	f.s.trusted = cfg.GitHub.Trusted
 	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
@@ -199,7 +199,7 @@ func (f *fixture) construct(cfg *config.Config) *Kindling {
 func (f *fixture) restart() {
 	f.t.Helper()
 	old := f.s
-	if err := old.store.close(); err != nil {
+	if err := old.store.Close(); err != nil {
 		f.t.Fatal(err)
 	}
 	f.s = f.construct(old.config())
@@ -291,14 +291,14 @@ func (f *fixture) next() action {
 
 func (f *fixture) seed(edit func(*issue.Document)) {
 	f.t.Helper()
-	if err := f.s.store.edit(7, edit); err != nil {
+	if err := f.s.store.Edit(7, edit); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
 func (f *fixture) document() issue.Document {
 	f.t.Helper()
-	d, err := f.s.store.load(7)
+	d, err := f.s.store.Load(7)
 	if err != nil {
 		f.t.Fatal(err)
 	}

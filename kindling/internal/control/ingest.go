@@ -51,7 +51,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 		if i.State != "open" && !i.HasLabel(labelDuplicate) {
 			continue
 		}
-		doc, err := s.store.load(i.Number)
+		doc, err := s.store.Load(i.Number)
 		if err != nil {
 			s.log.Error("read intake", "issue", i.Number, "err", err)
 			continue
@@ -128,7 +128,7 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue
 		if ok && matched.State == "open" {
 			state.Matched = matched.Number
 		}
-		if err := s.store.edit(n, func(doc *issue.Document) {
+		if err := s.store.Edit(n, func(doc *issue.Document) {
 			doc.Ingest = state
 		}); err != nil {
 			return err
@@ -161,7 +161,7 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue
 }
 
 func (s *Kindling) finishIngest(n int) error {
-	return s.store.edit(n, func(doc *issue.Document) { doc.Ingest.Done = true })
+	return s.store.Edit(n, func(doc *issue.Document) { doc.Ingest.Done = true })
 }
 
 func (s *Kindling) ingestDuplicate(ctx context.Context, i github.Issue, matched int) error {

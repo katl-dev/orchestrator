@@ -42,11 +42,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
-	membership, err := s.store.membership()
+	membership, err := s.store.Membership()
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	// Retire joined epics once closure is observed, including a manual
 	// close or a close response lost before the claim was released.
-	claimed, joined := membership.joined[n]
+	claimed, joined := membership.Joined[n]
 	if joined && v.Issue.State == "closed" {
 		return s.finishEpicClose(v.Issue)
 	}
@@ -65,13 +65,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			// may describe membership that changed since an interrupted write.
 			return s.closeParent(ctx, observed{issue: v.Issue})
 		}
-		if err := s.store.releaseEpic(n, false); err != nil {
+		if err := s.store.ReleaseEpic(n, false); err != nil {
 			return err
 		}
 	}
 
 	if selected != nil && !selected[n] {
-		return s.reconcileUnselected(ctx, v, doc, membership.refusedHomes[n])
+		return s.reconcileUnselected(ctx, v, doc, membership.RefusedHomes[n])
 	}
 	if head, pending := doc.PendingHead(); pending {
 		// The recorded head on the branch or PR means the push landed. The
@@ -93,7 +93,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err := s.settlePush(ctx, n, landed); err != nil {
 			return err
 		}
-		doc, err = s.store.load(n)
+		doc, err = s.store.Load(n)
 		if err != nil {
 			return err
 		}
@@ -102,7 +102,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return err
 	}
 	if v.Issue.State != "open" && doc.Suspended != nil {
-		if _, err := s.store.takeSuspended(n, false); err != nil {
+		if _, err := takeSuspended(s.store, n, false); err != nil {
 			return err
 		}
 	}
@@ -117,7 +117,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err := s.publishPending(ctx, n); err != nil {
 		return err
 	}
-	doc, err = s.store.load(n)
+	doc, err = s.store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// even on the same head. Settle that identity before admission.
 		if act.restricted && len(o.suspended.Attempts) > 0 &&
 			o.suspended.Attempts[0].Attempt.Purpose != issue.PurposeCeilingTriage {
-			if _, err := s.store.takeSuspended(n, false); err != nil {
+			if _, err := takeSuspended(s.store, n, false); err != nil {
 				return err
 			}
 			s.sched.Add(n)
@@ -209,10 +209,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			if act.statement.Cause != issue.CauseSpend && act.statement.Cause != issue.CauseCeiling {
 				break
 			}
-			if _, err := s.store.takeSuspended(n, false); err != nil {
+			if _, err := takeSuspended(s.store, n, false); err != nil {
 				return err
 			}
-			doc, err := s.store.load(n)
+			doc, err := s.store.Load(n)
 			if err != nil {
 				return err
 			}
@@ -224,10 +224,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			}
 			fallthrough
 		case actMerge, actQueue, actCloseMet, actCloseParent, actApplyClosure:
-			if _, err := s.store.takeSuspended(n, false); err != nil {
+			if _, err := takeSuspended(s.store, n, false); err != nil {
 				return err
 			}
-			doc, err := s.store.load(n)
+			doc, err := s.store.Load(n)
 			if err != nil {
 				return err
 			}
@@ -500,7 +500,9 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 				detail = switchStopDetail
 			}
 			if settle {
-				if _, settleErr := s.store.settleRunning(n, attempts, outcome, detail); settleErr != nil {
+				if _, settleErr := s.store.Update(n, func(d *issue.Document) bool {
+					return d.Settle(n, attempts, outcome, detail)
+				}); settleErr != nil {
 					s.log.Error("settle running attempts", "issue", n, "job", kind, "err", settleErr)
 					err = errors.Join(err, settleErr)
 				}
@@ -528,7 +530,12 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	claimed, err := s.store.claimEpic(n, mark)
+	var source int
+	var key string
+	if mark != nil {
+		source, key = mark.For, mark.key()
+	}
+	claimed, err := s.store.ClaimEpic(n, source, key)
 	if err != nil || !claimed {
 		return err
 	}
@@ -541,13 +548,13 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 	}
 	o.issue, o.pr = v.Issue, v.PR
 	if !isParent(o.issue) || !s.selects(o.issue) || o.held() {
-		return s.store.releaseEpic(n, false)
+		return s.store.ReleaseEpic(n, false)
 	}
 	if err := s.observeSubIssues(ctx, &o); err != nil {
 		return err
 	}
 	if parent(o).kind != actCloseParent {
-		return s.store.releaseEpic(n, false)
+		return s.store.ReleaseEpic(n, false)
 	}
 	var b strings.Builder
 	b.WriteString("Every direct sub-issue is closed, so kindling closes this issue:\n\n")
@@ -576,7 +583,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 }
 
 func (s *Kindling) finishEpicClose(i github.Issue) error {
-	if err := s.store.releaseEpic(i.Number, true); err != nil {
+	if err := s.store.ReleaseEpic(i.Number, true); err != nil {
 		return err
 	}
 	if n := s.gh.ParentOf(i); n != 0 {
@@ -660,7 +667,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 			continue
 		}
 		if !slices.Contains(o.labelCopies, label) {
-			if err := s.store.edit(o.issue.Number, func(d *issue.Document) {
+			if err := s.store.Edit(o.issue.Number, func(d *issue.Document) {
 				d.EditPR(o.pr.Number, func(p *issue.PullRequestRecords) { p.Labels = append(p.Labels, label) })
 			}); err != nil {
 				return err
@@ -696,7 +703,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 				}
 			}
 		}
-		if err := s.store.edit(o.issue.Number, func(d *issue.Document) {
+		if err := s.store.Edit(o.issue.Number, func(d *issue.Document) {
 			d.EditPR(o.pr.Number, func(p *issue.PullRequestRecords) {
 				p.Labels = slices.DeleteFunc(p.Labels, func(l string) bool { return l == label })
 			})
@@ -774,7 +781,9 @@ To merge it yourself instead, squash-merge it:
 // first, so it never overwrites an entry written since the job observed it.
 // A reconcile pass has no job and passes nil for j.
 func (s *Kindling) appendAttempt(ctx context.Context, j *job, n int, a issue.Attempt) error {
-	added, err := s.store.completeAttempt(n, a)
+	added, err := s.store.Update(n, func(d *issue.Document) bool {
+		return d.CompleteAttempt(n, a)
+	})
 	if err != nil {
 		return err
 	}

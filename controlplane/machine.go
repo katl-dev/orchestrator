@@ -19,7 +19,7 @@ type MachineReport struct {
 // RecordMachine stores a valid record and reports whether its digest can be
 // acknowledged. The original bytes preserve fields added by newer runners.
 //
-// Deliberate duplication: recordMachine in kindling/internal/control/evidence.go
+// Deliberate duplication: RecordMachine in kindling/internal/control/store
 // also keeps immutable records by digest. Share the storage when both consumers
 // use the same record format and evidence store.
 func (s *Store) RecordMachine(ctx context.Context, runner, digest string, record []byte) (bool, error) {

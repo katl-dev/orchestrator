@@ -58,10 +58,6 @@ var closureSchema = json.RawMessage(strings.ReplaceAll(`{
   }
 }`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
 
-func closureDraftKey(started time.Time, key string) string {
-	return (origin{Started: started}).key() + "-closure-" + key
-}
-
 func closureScope(i github.Issue) string {
 	return tracker.BodyRevision(fmt.Sprintf("%d\n%d\n%s\n%s", i.Parent, i.SubIssues.Total, i.Title, stripMarkers(i.Body)))
 }
@@ -291,7 +287,7 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 	var rejected refusal
 	err := s.transferClosure(ctx, o, decision, assessment)
 	if errors.As(err, &rejected) {
-		doc, err := s.store.load(o.issue.Number)
+		doc, err := s.store.Load(o.issue.Number)
 		if err != nil {
 			return err
 		}
@@ -324,7 +320,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 	if target == nil || closureScope(o.issue) != target.SourceScope {
 		return sourceChanged
 	}
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -382,7 +378,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 	for k := range drafts {
 		drafts[k].Distinct = true
 		drafts[k].Generation = o.generation + 1
-		drafts[k].OriginKey = closureDraftKey(decision.Started, drafts[k].Key)
+		drafts[k].OriginKey = issue.ClosureDraftKey(decision.Started, drafts[k].Key)
 	}
 	var verified []github.Issue
 	verify := func(filed []standing) error {
@@ -563,7 +559,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *issue.Att
 	if current.State != "closed" || current.StateReason != "not_planned" {
 		return fmt.Errorf("issue #%d is not yet closed as not planned", n)
 	}
-	return s.store.settleCompletion(n, true, nil)
+	return s.settleCompletion(n, true, nil)
 }
 
 func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *issue.TriageTarget) (bool, error) {

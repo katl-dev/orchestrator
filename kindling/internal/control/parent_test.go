@@ -213,7 +213,7 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: tc.label})
 				}
 			})
-			if claimed, err := f.s.store.claimEpic(7, nil); err != nil || !claimed {
+			if claimed, err := f.s.store.ClaimEpic(7, 0, ""); err != nil || !claimed {
 				t.Fatalf("initial claim = %t, %v", claimed, err)
 			}
 			f.reopenStore()
@@ -225,9 +225,9 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 			if closed := f.state().Issue.State == "closed"; closed != tc.closes {
 				t.Fatalf("closed = %t, want %t", closed, tc.closes)
 			}
-			m, err := f.s.store.membership()
-			if err != nil || m.joined[7] {
-				t.Fatalf("claim survived reconciliation: %v, %v", m.joined, err)
+			m, err := f.s.store.Membership()
+			if err != nil || m.Joined[7] {
+				t.Fatalf("claim survived reconciliation: %v, %v", m.Joined, err)
 			}
 		})
 	}
@@ -248,9 +248,9 @@ func TestParentRefreshesMembershipUnderRecoveredClaim(t *testing.T) {
 	if f.state().Issue.State != "open" {
 		t.Fatal("closed with a newly open member")
 	}
-	m, err := f.s.store.membership()
-	if err != nil || m.joined[7] {
-		t.Fatalf("claim after discovering open child: %v, %v", m.joined, err)
+	m, err := f.s.store.Membership()
+	if err != nil || m.Joined[7] {
+		t.Fatalf("claim after discovering open child: %v, %v", m.Joined, err)
 	}
 }
 
@@ -272,9 +272,9 @@ func TestParentRecoversLostCloseResponse(t *testing.T) {
 		t.Fatal("resync lost the unfinished close claim")
 	}
 	f.must()
-	m, err := f.s.store.membership()
-	if _, joined := m.joined[7]; err != nil || joined {
-		t.Fatalf("joined state after confirmed closure = %v, %v", m.joined, err)
+	m, err := f.s.store.Membership()
+	if _, joined := m.Joined[7]; err != nil || joined {
+		t.Fatalf("joined state after confirmed closure = %v, %v", m.Joined, err)
 	}
 	if f.writes("PATCH issues/7") != 1 || len(f.closings()) != 1 {
 		t.Fatalf("closure repeated: %v", f.state().Writes)

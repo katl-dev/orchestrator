@@ -618,7 +618,7 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 		t.Fatalf("next queued issue after merge = #%d, want #8", n)
 	}
 	f.s.jobs.Wait()
-	doc, err := f.s.store.load(8)
+	doc, err := f.s.store.Load(8)
 	if err != nil {
 		t.Fatal(err)
 	}

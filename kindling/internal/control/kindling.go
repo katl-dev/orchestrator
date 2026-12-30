@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -54,7 +55,7 @@ type Kindling struct {
 	diagnose    *diagnoseJob
 	cfg         *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh          *github.Client
-	store       *issueStore
+	store       *store.Store
 	ws          *gitws.Workspace
 	harnesses   map[string]agent.Harness
 	log         *slog.Logger
@@ -200,7 +201,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s := &Kindling{
 		cfg:           holding(cfg),
 		gh:            gh,
-		store:         newIssueStore(cfg.StateDir),
+		store:         store.New(cfg.StateDir),
 		ws:            h.ws,
 		tracker:       h.tracker,
 		CA:            h.CA,
@@ -413,24 +414,24 @@ func (s *Kindling) Drain() {
 
 // openStore holds the process lock from recovery until the caller closes it.
 func (s *Kindling) openStore() (*os.File, []int, error) {
-	lock, err := lockState(s.config().StateDir)
+	lock, err := store.LockState(s.config().StateDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	created, imported, err := s.store.create(s.config().Repo)
+	created, imported, err := s.store.Create(s.config().Repo)
 	if err != nil {
-		_ = s.store.close()
+		_ = s.store.Close()
 		_ = lock.Close()
 		return nil, nil, err
 	}
 	if imported != 0 {
-		s.log.Info("imported the JSON store", "path", s.store.path, "documents", imported, "moved", s.store.legacy+legacyArchiveSuffix)
+		s.log.Info("imported the JSON store", "path", s.store.Path(), "documents", imported, "moved", s.store.LegacyArchive())
 	} else if created {
-		s.log.Info("created an empty store", "path", s.store.path)
+		s.log.Info("created an empty store", "path", s.store.Path())
 	}
-	pending, err := s.store.open(s.config().Repo)
+	pending, err := s.store.Open(s.config().Repo)
 	if err != nil {
-		_ = s.store.close()
+		_ = s.store.Close()
 		_ = lock.Close()
 		return nil, nil, err
 	}
@@ -459,7 +460,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
-	defer func() { _ = s.store.close() }()
+	defer func() { _ = s.store.Close() }()
 	// With the state lock held, all roots from previous daemon runs are stale.
 	if err := os.RemoveAll(s.profilesDir()); err != nil {
 		return err

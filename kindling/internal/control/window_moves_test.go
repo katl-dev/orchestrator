@@ -337,7 +337,7 @@ func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
 			cfg := f.s.config()
 			stale := spread.Disposition{Issue: 91, Reason: "old path", Next: spread.Level{Count: 4, Denominator: 4}}
 			live := spread.Disposition{Issue: 92, Reason: "live path"}
-			if err := f.s.store.editSpread(func(d *spreadDocument) {
+			if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 				d.Cursor, d.Sequence = cursor, 4
 				d.Settings, d.Paths = cfg.Spread, windowPaths(cfg.Architecture)
 				d.Dispositions = map[string]windowDisposition{windowKey(hotKey("a.go")): {Key: hotKey("a.go"), Disposition: stale}}
@@ -347,7 +347,7 @@ func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.s.store.db.Exec("PRAGMA user_version = 8"); err != nil {
+			if _, err := f.database().Exec("PRAGMA user_version = 8"); err != nil {
 				t.Fatal(err)
 			}
 			f.reopenStore()
@@ -469,7 +469,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 				if tc.incompatible {
 					paths.Code = []string{"other/**"}
 				}
-				if err := f.s.store.editSpread(func(d *spreadDocument) {
+				if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 					d.Cursor = "window-end"
 					d.Summaries = map[string]windowSummary{"window-end": {Paths: paths, Units: []spread.Signal{{Key: key, Count: 90, Denominator: 300, Threshold: 25}}}}
 					d.Dispositions = map[string]windowDisposition{windowKey(key): {Key: key, Disposition: spread.Disposition{Issue: 41}}}
@@ -524,7 +524,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 			f.record(implemented(head, 0))
 			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}
-			if err := f.s.store.editSpread(func(d *spreadDocument) {
+			if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 				d.Cursor = "window-end"
 				d.Summaries = map[string]windowSummary{d.Cursor: {
 					Paths: windowPaths(f.s.config().Architecture),

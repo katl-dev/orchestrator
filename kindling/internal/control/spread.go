@@ -245,7 +245,7 @@ func (s *Kindling) unitContext(o observed, rendered int) string {
 	if len(o.spreadHead.Structure.Creations) == 0 {
 		return ""
 	}
-	doc, err := s.store.loadSpread()
+	doc, err := s.spreadRow().Load()
 	if err != nil {
 		s.log.Warn("read unit context", "pr", o.pr.Number, "err", err)
 		return ""

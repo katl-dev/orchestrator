@@ -225,7 +225,8 @@ func TestStoredSuccessReadsAsDone(t *testing.T) {
 		config.RolePlanner: "planned", config.RoleTriager: "triaged",
 		config.RoleDiagnoser: "diagnosed", config.RoleScout: "scouted",
 	} {
-		doc, err := decodeDocument(fmt.Appendf(nil, `{"ledger": {"attempts": [{"role": %q, "outcome": %q}]}}`, role, outcome))
+		var doc issue.Document
+		err := json.Unmarshal(fmt.Appendf(nil, `{"ledger": {"attempts": [{"role": %q, "outcome": %q}]}}`, role, outcome), &doc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,14 +239,15 @@ func TestStoredSuccessReadsAsDone(t *testing.T) {
 // Validating stored severities against the current template could refuse the
 // issue document or drop the finding from the rendered review.
 func TestStoredStructureFindingRenders(t *testing.T) {
-	doc, err := decodeDocument([]byte(`{
+	var doc issue.Document
+	err := json.Unmarshal([]byte(`{
 		"ledger": {"attempts": [{"role": "scout", "outcome": "scouted", "trigger": "structure"}]},
 		"pull_requests": {"70": {"reviews": [{"value": {
 			"head": "h1",
 			"verdict": "approve",
 			"findings": [{"path": "a.go", "line": 3, "severity": "structure", "body": "A second name resolver."}]
 		}}]}}
-	}`))
+	}`), &doc)
 	if err != nil {
 		t.Fatal(err)
 	}

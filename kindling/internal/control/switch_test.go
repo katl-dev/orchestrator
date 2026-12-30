@@ -662,7 +662,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 func TestSwitchRanksSuspendedJobAheadOfFreshWork(t *testing.T) {
 	f := priorityFixture(t, labelTask)
 	f.add(labelled(8, labelTask))
-	if err := f.s.store.edit(8, func(d *issue.Document) {
+	if err := f.s.store.Edit(8, func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "implement"}
 	}); err != nil {
 		t.Fatal(err)

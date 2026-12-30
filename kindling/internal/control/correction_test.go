@@ -119,7 +119,7 @@ func TestWindowUnmatchedCorrection(t *testing.T) {
 		pr.Base.Ref = "release"
 		st.OtherPRs = append(st.OtherPRs, pr)
 	})
-	if err := f.s.store.editSpread(func(d *spreadDocument) {
+	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 		d.Pending = nil
 		k := d.Dispositions[id]
 		k.Judge(d.Summaries[end].Selected[0].Level(), d.Settings, "filed")
@@ -152,7 +152,7 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	f.add(github.Issue{Number: 90, State: "closed"})
 	f.add(github.Issue{Number: 91, State: "closed"})
 	f.add(github.Issue{Number: 92, State: "open"})
-	if err := f.s.store.edit(90, func(d *issue.Document) {
+	if err := f.s.store.Edit(90, func(d *issue.Document) {
 		d.Ledger.Attempts = []issue.Attempt{{Role: config.RoleDesigner, Head: "checked-head", Outcome: issue.OutcomeDone, Started: now}}
 		d.AddAttemptDrafts(90, d.Ledger.Attempts[0], []issue.Draft{{Key: "first", Kind: draftTask}, {Key: "second", Kind: draftTask}})
 		d.Filed = map[int]map[string]int{90: {"first": 91, "second": 92}}
@@ -204,7 +204,7 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			const firstTask, matchedTask = 91, 92
 			f.add(github.Issue{Number: firstTask, State: "open"})
 			f.add(github.Issue{Number: matchedTask, State: "open"})
-			if err := f.s.store.edit(design, func(d *issue.Document) {
+			if err := f.s.store.Edit(design, func(d *issue.Document) {
 				a := issue.Attempt{Role: config.RoleDesigner, Head: "checked-head", Outcome: issue.OutcomeDone, Started: time.Unix(1, 0).UTC()}
 				d.Ledger.Attempts = append(d.Ledger.Attempts, a)
 				d.AddAttemptDrafts(design, a, []issue.Draft{{Key: "first", Kind: draftTask}, {Key: "matched", Kind: draftTask}})
@@ -285,7 +285,7 @@ func TestWindowTracksHeadCorrection(t *testing.T) {
 	}
 	original := f.windowStep("source.go", 1)
 	key := (spread.Key{}).WithMembers([]spread.Name{{Path: "source.go"}})
-	if err := f.s.store.edit(90, func(d *issue.Document) {
+	if err := f.s.store.Edit(90, func(d *issue.Document) {
 		d.Filed = map[int]map[string]int{91: {"spread-original": 92}}
 		d.SpreadMerges = map[int]issue.SpreadMerge{91: {
 			Revision: original,
@@ -382,7 +382,7 @@ func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
 	revision := f.windowStep("unclassified", 1)
 	last := f.windowStep("a.go", 11)
 	laterID := windowCorrectionID(revision, windowKey(hotKey("a.go")))
-	if err := f.s.store.editSpread(func(d *spreadDocument) {
+	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 		later := d.Corrections[id]
 		later.Finding.Revision = revision
 		d.Corrections[laterID] = later
@@ -434,7 +434,7 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 	if c := doc.Corrections[id]; c.State != correctionAwaitingHistory || c.Result != nil {
 		t.Fatalf("stale snapshot settled the correction: %+v", c)
 	}
-	if err := f.s.store.editSpread(func(d *spreadDocument) { d.Corrections = doc.Corrections }); err != nil {
+	if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Corrections = doc.Corrections }); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()

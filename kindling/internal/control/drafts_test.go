@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -868,7 +869,7 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 	task.After = []int{2, 3, 4}
 
 	// Seed the version-6 representation itself, bypassing the current decoder.
-	doc, err := f.s.store.load(7)
+	doc, err := f.s.store.Load(7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +888,7 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 			"drafts":  []any{epic, oldDraft, nested, design, task},
 		},
 	}}
-	if _, err := f.s.store.db.Exec("UPDATE issues SET document = ? WHERE number = 7", marshal(t, raw)); err != nil {
+	if _, err := f.database().Exec("UPDATE issues SET document = ? WHERE number = 7", marshal(t, raw)); err != nil {
 		t.Fatal(err)
 	}
 	marker, err := encodeMarker(issue.KindOrigin, origin{For: 7, Key: epic.Key})
@@ -895,13 +896,13 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.add(github.Issue{Number: 60, Title: epic.Title, Body: epic.Body + "\n" + marker, Type: typed(typeEpic)})
-	old := filingBatch{source: 7, home: 7, key: "format,lease-parser,retry-budget,scheduler,storage"}
-	if err := f.s.store.registerFiling(old, []filingEndpoint{
-		{number: 20, epic: true}, {key: epic.Key, number: 60, epic: true}, {key: retired.Key},
+	old := store.Batch{Source: 7, Home: 7, Key: "format,lease-parser,retry-budget,scheduler,storage"}
+	if err := f.s.store.RegisterFiling(old, []store.Endpoint{
+		{Number: 20, Epic: true}, {Key: epic.Key, Number: 60, Epic: true}, {Key: retired.Key},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.store.db.Exec("PRAGMA user_version = 6"); err != nil {
+	if _, err := f.database().Exec("PRAGMA user_version = 6"); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()
@@ -909,11 +910,11 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 
 	// Inspect the surviving binding before filing, which must survive even
 	// when the tracker has yet to list the issue.
-	current := filingBatch{source: 7, home: 7, key: "format,retry-budget,scheduler,storage"}
-	if bindings, err := f.s.store.filingBindings(current); err != nil || bindings[epic.Key] != 60 {
+	current := store.Batch{Source: 7, Home: 7, Key: "format,retry-budget,scheduler,storage"}
+	if bindings, err := f.s.store.FilingBindings(current); err != nil || bindings[epic.Key] != 60 {
 		t.Fatalf("surviving bindings = %v, %v", bindings, err)
 	}
-	doc, err = f.s.store.load(7)
+	doc, err = f.s.store.Load(7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -934,7 +935,7 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 		t.Errorf("unexpected dependency links: %v", st.Edges)
 	}
 	for _, n := range []int{7, 20, 60, 100, 101, 102} {
-		if pending, err := f.s.store.pendingFiling(n); err != nil || pending {
+		if pending, err := f.s.store.PendingFiling(n); err != nil || pending {
 			t.Errorf("#%d still reserved after filing: %t, %v", n, pending, err)
 		}
 	}

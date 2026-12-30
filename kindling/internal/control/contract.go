@@ -196,7 +196,7 @@ func (s *Kindling) perform(m modelJob, o observed) func(context.Context, *job) e
 // each published display by its marker.
 func (s *Kindling) storeUpdate(ctx context.Context, j *job, update issue.Update) error {
 	var refused error
-	if _, err := s.store.update(j.issue, func(d *issue.Document) bool {
+	if _, err := s.store.Update(j.issue, func(d *issue.Document) bool {
 		refused = update.Apply(j.issue, d)
 		return refused == nil
 	}); err != nil {

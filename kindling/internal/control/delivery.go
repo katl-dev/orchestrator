@@ -29,7 +29,7 @@ var _ pullRequestUpdate = issue.Delivery{}
 // fresh observation instead of repeating. The push is made from the mirror,
 // which holds the commits of every worktree and outlives them.
 func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,7 @@ func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
 	if err != nil {
 		if ctx.Err() == nil {
 			// Repeating this write only overwrites the pending push's error field.
-			if storeErr := s.store.edit(n, func(d *issue.Document) {
+			if storeErr := s.store.Edit(n, func(d *issue.Document) {
 				if d.Push != nil {
 					d.Push.Error = issue.TruncateBytes(err.Error(), 2000)
 				}
@@ -61,7 +61,7 @@ func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
 // the next pass repeats the settlement. A repeat finds no ref.
 func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 	if landed {
-		doc, err := s.store.load(n)
+		doc, err := s.store.Load(n)
 		if err != nil {
 			return err
 		}
@@ -73,7 +73,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 			}
 		}
 	}
-	return s.store.edit(n, func(d *issue.Document) {
+	return s.store.Edit(n, func(d *issue.Document) {
 		p := d.Push
 		if p == nil {
 			return

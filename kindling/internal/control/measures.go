@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -140,7 +141,7 @@ func spendCoverage(a issue.Attempt) (unknown, inexact bool) {
 	return unknown, inexact
 }
 
-func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo string, store *issueStore) error {
+func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo string, st *store.Store) error {
 	byCommit := map[string]mergeBoundary{}
 	var mergedPRs []measures.MergedPR
 	for _, pr := range prs {
@@ -178,7 +179,7 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo str
 		}
 		attribution, ok := byIssue[m.issue]
 		if !ok {
-			doc, err := store.load(m.issue)
+			doc, err := st.Load(m.issue)
 			if err != nil {
 				return err
 			}

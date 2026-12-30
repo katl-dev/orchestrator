@@ -107,7 +107,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					st.OtherPRs = []github.PR{*peer}
 				})
 				if !tc.unreviewed {
-					if err := f.s.store.edit(6, func(d *issue.Document) {
+					if err := f.s.store.Edit(6, func(d *issue.Document) {
 						d.EditPR(peer.Number, func(p *issue.PullRequestRecords) {
 							p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: head, Verdict: issue.OutcomeApprove}})
 						})
@@ -169,7 +169,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						st.Others[5] = otherIssue{Issue: blocker}
 						st.Edges = map[int][]int{6: {5}}
 					})
-					if err := f.s.store.edit(6, func(d *issue.Document) {
+					if err := f.s.store.Edit(6, func(d *issue.Document) {
 						linked := kindlingRow(issue.OutcomeLinked)
 						linked.Blockers = []int{5}
 						d.Ledger.Attempts = []issue.Attempt{linked}

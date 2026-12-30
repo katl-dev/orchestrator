@@ -368,7 +368,7 @@ func (s *Kindling) spreadStatus() *SpreadStatus {
 	if s.store == nil {
 		return nil
 	}
-	doc, err := s.store.loadSpread()
+	doc, err := s.spreadRow().Load()
 	if err != nil {
 		return &SpreadStatus{Detail: "spread record unavailable"}
 	}

@@ -486,7 +486,7 @@ func newMergedReviewFiling(t *testing.T, r issue.Review) *fixture {
 
 func (f *fixture) filedReviewFollowUp(number int) issue.FiledReviewFollowUp {
 	f.t.Helper()
-	doc, err := f.s.store.load(number)
+	doc, err := f.s.store.Load(number)
 	if err != nil || len(doc.FiledReviewFollowUps) != 1 {
 		f.t.Fatalf("issue %d has review follow-ups %+v, want exactly one: %v", number, doc.FiledReviewFollowUps, err)
 	}
@@ -534,7 +534,7 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 					if err != nil || mark == nil {
 						t.Fatalf("expected the created issue to survive: %v, writes %v", err, f.state().Writes)
 					}
-					if claimed, err := f.s.store.claimEpic(number, mark); err != nil || claimed {
+					if claimed, err := f.s.store.ClaimEpic(number, mark.For, mark.key()); err != nil || claimed {
 						t.Fatalf("created issue was released before filing completed: claim %t, %v", claimed, err)
 					}
 				}
@@ -613,7 +613,7 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 			} else {
 				stale := origin
 				stale.Head = "earlier-head"
-				if err := f.s.store.rememberReviewFiling(7, 70, key, issue.ReviewFiling{
+				if err := f.s.rememberReviewFiling(7, 70, key, issue.ReviewFiling{
 					Origin: stale, Matched: tc.matched, Revision: reviewIssueRevision("Earlier title", "Earlier body"),
 				}); err != nil {
 					t.Fatal(err)
@@ -1214,7 +1214,7 @@ func TestTriageFilingResumesThroughResync(t *testing.T) {
 	if !selected[100] || len(f.created()) != 1 {
 		t.Fatalf("replay did not schedule the verified blocker: %v", selected)
 	}
-	if pending, err := f.s.store.pendingFiling(30); err != nil || pending {
+	if pending, err := f.s.store.PendingFiling(30); err != nil || pending {
 		t.Fatalf("destination reservation after replay = %t, %v", pending, err)
 	}
 }
@@ -1248,13 +1248,13 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	// Reject releasing an abandoned home before its state has been read.
 	f.edit(func(st *ghState) { st.FailOn = "GET issues/7" })
 	f.s.resync(ctx)
-	if pending, err := f.s.store.pendingFiling(30); err != nil || !pending || f.state().FailOn != "" {
+	if pending, err := f.s.store.PendingFiling(30); err != nil || !pending || f.state().FailOn != "" {
 		t.Fatalf("reservation after failed home read = %t, %v, failure remaining %q", pending, err, f.state().FailOn)
 	}
 	// A failed recent PR page read must not prevent release of this home.
 	f.edit(func(st *ghState) { st.FailOn = "GET pulls?state=closed&sort=updated&direction=desc&per_page=100" })
 	f.s.resync(ctx)
-	if pending, err := f.s.store.pendingFiling(30); err != nil || pending || f.state().FailOn != "" {
+	if pending, err := f.s.store.PendingFiling(30); err != nil || pending || f.state().FailOn != "" {
 		t.Fatalf("reservation after failed closed PR read = %t, %v, failure remaining %q", pending, err, f.state().FailOn)
 	}
 	f.s.resync(ctx)
@@ -1330,7 +1330,7 @@ func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 	for range 3 {
 		f.s.resetScheduler()
 		f.s.resync(ctx)
-		pending, err := f.s.store.pendingFiling(40)
+		pending, err := f.s.store.PendingFiling(40)
 		selected := f.selection()
 		if err != nil || !pending || selected[100] || f.state().FailOn != "" {
 			t.Fatalf("recovery reservation = %t, %v, selection %v, failure remaining %q", pending, err, selected, f.state().FailOn)
@@ -1341,7 +1341,7 @@ func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 	}
 	f.must()
 	f.s.resync(ctx)
-	pending, err := f.s.store.pendingFiling(40)
+	pending, err := f.s.store.PendingFiling(40)
 	selected := f.selection()
 	if err != nil || pending || !selected[100] {
 		t.Fatalf("completed recovery reservation = %t, %v, selection %v", pending, err, selected)
@@ -1379,10 +1379,10 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 		t.Fatalf("expected unfinished grooming reservation: %v, %v", parent(o), err)
 	}
 	f.s.resync(ctx)
-	if membership, err := f.s.store.membership(); err != nil || membership.homes[7] {
-		t.Fatalf("closed spike filing still active: %v, %v", membership.homes, err)
+	if membership, err := f.s.store.Membership(); err != nil || membership.Homes[7] {
+		t.Fatalf("closed spike filing still active: %v, %v", membership.Homes, err)
 	}
-	if pending, err := f.s.store.pendingFiling(30); err != nil || pending {
+	if pending, err := f.s.store.PendingFiling(30); err != nil || pending {
 		t.Fatalf("closed spike reservation = %t, %v", pending, err)
 	}
 	o, err = f.s.observe(ctx, 30)
@@ -1464,7 +1464,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	if selected[100] || selected[101] {
 		t.Fatalf("refused drafts were selected during the hold: %v", selected)
 	}
-	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || claimed {
+	if claimed, err := f.s.store.ClaimEpic(100, 0, ""); err != nil || claimed {
 		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
 	}
 	f.drain()
@@ -1516,7 +1516,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	if !selected[101] || !selected[100] {
 		t.Fatalf("refused drafts remained excluded after release: %v", selected)
 	}
-	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || !claimed {
+	if claimed, err := f.s.store.ClaimEpic(100, 0, ""); err != nil || !claimed {
 		t.Fatalf("refused epic claim after hold = %t, %v", claimed, err)
 	}
 }
@@ -1551,11 +1551,11 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 			f.removeLabel(labelActionNeeded)
 		}
 		f.s.resync(ctx)
-		m, err := f.s.store.membership()
+		m, err := f.s.store.Membership()
 		selected := f.selection()
-		if err != nil || !m.refusedHomes[7] || !m.pending[100] || selected[100] {
+		if err != nil || !m.RefusedHomes[7] || !m.Pending[100] || selected[100] {
 			t.Fatalf("refused draft before release (label removed = %t): retained=%t, selected=%t, err=%v",
-				labelRemoved, m.pending[100], selected[100], err)
+				labelRemoved, m.Pending[100], selected[100], err)
 		}
 	}
 	if !f.s.queued(7) {
@@ -1566,10 +1566,10 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 		t.Fatalf("expected recorded release: %s", f.outcomes())
 	}
 	f.s.resync(ctx)
-	m, err := f.s.store.membership()
+	m, err := f.s.store.Membership()
 	selected := f.selection()
-	if err != nil || m.refusedHomes[7] || m.pending[100] || !selected[100] {
-		t.Fatalf("refused draft after release: retained=%t, selected=%t, err=%v", m.pending[100], selected[100], err)
+	if err != nil || m.RefusedHomes[7] || m.Pending[100] || !selected[100] {
+		t.Fatalf("refused draft after release: retained=%t, selected=%t, err=%v", m.Pending[100], selected[100], err)
 	}
 }
 
@@ -1608,7 +1608,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 	if selected[100] || selected[101] {
 		t.Fatalf("refused drafts were selected during the hold: %v", selected)
 	}
-	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || claimed {
+	if claimed, err := f.s.store.ClaimEpic(100, 0, ""); err != nil || claimed {
 		t.Fatalf("refused epic claim during hold = %t, %v", claimed, err)
 	}
 	f.edit(func(st *ghState) { st.Issue.State = "closed" })
@@ -1617,7 +1617,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 	if !selected[100] || !selected[101] {
 		t.Fatalf("refused drafts remained excluded after home closed: %v", selected)
 	}
-	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || !claimed {
+	if claimed, err := f.s.store.ClaimEpic(100, 0, ""); err != nil || !claimed {
 		t.Fatalf("refused epic claim after home closed = %t, %v", claimed, err)
 	}
 	if !f.document().Ledger.Escalated() || slices.ContainsFunc(f.ledger(), func(a issue.Attempt) bool { return a.Outcome == issue.OutcomeReleased }) {
@@ -1657,7 +1657,7 @@ func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
 		t.Fatalf("expected marker size refusal, got %+v", last)
 	}
 	f.reopenStore()
-	if claimed, err := f.s.store.claimEpic(30, nil); err != nil || !claimed {
+	if claimed, err := f.s.store.ClaimEpic(30, 0, ""); err != nil || !claimed {
 		t.Fatalf("refused split still reserves the parent: %t, %v", claimed, err)
 	}
 	if f.writes("POST issues") != 0 || f.writes("PATCH issues/7") != 0 {
@@ -2149,7 +2149,7 @@ func TestFilingCannotAttachToClaimedEpic(t *testing.T) {
 	f.addEpic(20)
 	f.edit(func(st *ghState) { st.SubIssues = map[int][]github.Issue{20: {subIssue(21, "closed", "completed")}} })
 	ctx := context.Background()
-	if claimed, err := f.s.store.claimEpic(20, nil); err != nil || !claimed {
+	if claimed, err := f.s.store.ClaimEpic(20, 0, ""); err != nil || !claimed {
 		t.Fatalf("claim = %t, %v", claimed, err)
 	}
 	f.reopenStore()
@@ -2190,14 +2190,14 @@ func TestFilingKeepsRegistrationUntilReadBack(t *testing.T) {
 			}
 			f.reopenStore()
 			for _, n := range []int{7, 20, 100} {
-				if claimed, err := f.s.store.claimEpic(n, nil); err != nil || claimed {
+				if claimed, err := f.s.store.ClaimEpic(n, 0, ""); err != nil || claimed {
 					t.Fatalf("claim #%d during filing = %t, %v", n, claimed, err)
 				}
 			}
 			f.edit(func(st *ghState) { st.HideParent, st.HideEdges = 0, 0 })
 			f.mustFile(d)
 			for _, n := range []int{7, 20, 100} {
-				if pending, err := f.s.store.pendingFiling(n); err != nil || pending {
+				if pending, err := f.s.store.PendingFiling(n); err != nil || pending {
 					t.Fatalf("pending filing at #%d = %t, %v", n, pending, err)
 				}
 			}
@@ -2228,10 +2228,10 @@ func TestFilingReleasesRegistrationAfterRefusedTransfer(t *testing.T) {
 		t.Fatalf("partial transfer = %v, want refusal", err)
 	}
 	f.reopenStore()
-	if claimed, err := f.s.store.claimEpic(20, nil); err != nil || !claimed {
+	if claimed, err := f.s.store.ClaimEpic(20, 0, ""); err != nil || !claimed {
 		t.Fatalf("claim after partial transfer refusal = %t, %v", claimed, err)
 	}
-	if err := f.s.store.releaseEpic(20, false); err != nil {
+	if err := f.s.store.ReleaseEpic(20, false); err != nil {
 		t.Fatal(err)
 	}
 	hook.before = nil
@@ -2239,17 +2239,17 @@ func TestFilingReleasesRegistrationAfterRefusedTransfer(t *testing.T) {
 	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); !isRefusal(err) {
 		t.Fatalf("unverified transfer = %v, want refusal", err)
 	}
-	if claimed, err := f.s.store.claimEpic(20, nil); err != nil || !claimed {
+	if claimed, err := f.s.store.ClaimEpic(20, 0, ""); err != nil || !claimed {
 		t.Fatalf("claim after unverified transfer refusal = %t, %v", claimed, err)
 	}
-	if err := f.s.store.releaseEpic(20, false); err != nil {
+	if err := f.s.store.ReleaseEpic(20, false); err != nil {
 		t.Fatal(err)
 	}
 	hook.verify = nil
 	if _, err := f.s.fileDrafts(ctx, 7, 7, note, nil, hook); err != nil {
 		t.Fatal(err)
 	}
-	if pending, err := f.s.store.pendingFiling(20); err != nil || pending {
+	if pending, err := f.s.store.PendingFiling(20); err != nil || pending {
 		t.Fatalf("pending transfer after verification = %t, %v", pending, err)
 	}
 }
@@ -2274,7 +2274,7 @@ func TestFilingReleasesRegistrationOnRefusedRetry(t *testing.T) {
 	}
 	f.reopenStore()
 	for _, n := range []int{7, 20, 30} {
-		if claimed, err := f.s.store.claimEpic(n, nil); err != nil || claimed {
+		if claimed, err := f.s.store.ClaimEpic(n, 0, ""); err != nil || claimed {
 			t.Fatalf("claim #%d during filing = %t, %v", n, claimed, err)
 		}
 	}
@@ -2285,12 +2285,12 @@ func TestFilingReleasesRegistrationOnRefusedRetry(t *testing.T) {
 		t.Fatalf("expected closed-draft refusal, got %v", err)
 	}
 	f.reopenStore()
-	m, err := f.s.store.membership()
-	if err != nil || m.homes[7] || !m.pending[100] || !m.pending[101] {
+	m, err := f.s.store.Membership()
+	if err != nil || m.Homes[7] || !m.Pending[100] || !m.Pending[101] {
 		t.Fatalf("membership after refusal = %+v, %v", m, err)
 	}
 	for _, n := range []int{7, 20, 30} {
-		if claimed, err := f.s.store.claimEpic(n, nil); err != nil || !claimed {
+		if claimed, err := f.s.store.ClaimEpic(n, 0, ""); err != nil || !claimed {
 			t.Fatalf("claim #%d after refusal = %t, %v", n, claimed, err)
 		}
 	}

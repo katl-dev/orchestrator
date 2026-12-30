@@ -161,7 +161,7 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, order triageOrde
 		for _, a := range o.ledger.SinceRelease() {
 			fmt.Fprintf(&b, "- %s %s: $%.4f\n", a.Role, a.Started.Format(time.RFC3339Nano), a.Cost)
 		}
-		doc, err := s.store.load(o.issue.Number)
+		doc, err := s.store.Load(o.issue.Number)
 		if err != nil {
 			return "", err
 		}
@@ -559,7 +559,7 @@ func (s *Kindling) releasable(ctx context.Context, source github.Issue, named []
 // its link.
 func (s *Kindling) releaseDependants(ctx context.Context, source github.Issue, dependants []github.Issue) error {
 	for _, d := range dependants {
-		doc, err := s.store.load(d.Number)
+		doc, err := s.store.Load(d.Number)
 		if err != nil {
 			return err
 		}
@@ -567,7 +567,7 @@ func (s *Kindling) releaseDependants(ctx context.Context, source github.Issue, d
 			return a != nil && slices.Contains(a.RecordedBlockers(), source.Number) && !slices.Contains(a.ReleasedBlockers, source.Number)
 		}
 		if waits(doc.Ledger.LastGrant()) {
-			if err := s.store.edit(d.Number, func(doc *issue.Document) {
+			if err := s.store.Edit(d.Number, func(doc *issue.Document) {
 				if grant := doc.Ledger.LastGrant(); waits(grant) {
 					grant.ReleasedBlockers = append(grant.ReleasedBlockers, source.Number)
 				}

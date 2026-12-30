@@ -22,7 +22,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if err != nil {
 		return observed{}, err
 	}
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return observed{}, err
 	}
@@ -60,7 +60,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			return o, err
 		}
 	}
-	o.spend, err = s.store.observeSpend(o.issue.Number, doc, s.config().Limits, risky)
+	o.spend, err = s.observeSpend(o.issue.Number, doc, s.config().Limits, risky)
 	if err != nil || o.issue.State != "open" || o.held() || o.ledger.Escalated() || o.pr != nil && o.pr.Merged {
 		return o, err
 	}
@@ -68,7 +68,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		if grant, fault := o.legacyCeilingFault(); grant != nil && grant.CeilingDiagnosis == nil {
 			// Promote the old deferral once. The timestamp identifies the
 			// same completed unblock across observation and restart.
-			_, err = s.store.update(o.issue.Number, func(d *issue.Document) bool {
+			_, err = s.store.Update(o.issue.Number, func(d *issue.Document) bool {
 				for i := range d.Ledger.Attempts {
 					a := &d.Ledger.Attempts[i]
 					if a.Started.Equal(grant.Started) && a.CeilingDiagnosis == nil {
@@ -799,7 +799,7 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 	if o.subIssues, err = s.gh.SubIssues(ctx, o.issue.Number); err != nil {
 		return err
 	}
-	o.pendingMembership, err = s.store.pendingFiling(o.issue.Number)
+	o.pendingMembership, err = s.store.PendingFiling(o.issue.Number)
 	return err
 }
 
@@ -821,7 +821,7 @@ func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc
 	// Preserve the legacy filing confirmation under its PR identity so a
 	// later observation does not need the closing comment.
 	var recorded bool
-	_, err = s.store.update(n, func(d *issue.Document) bool {
+	_, err = s.store.Update(n, func(d *issue.Document) bool {
 		if last, _ := d.Ledger.LastCompletion(); last != nil || d.Closing != nil {
 			recorded = d.Ledger.CompletedPR(pr.Number)
 			return false
@@ -839,7 +839,7 @@ func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login 
 		return nil, err
 	}
 	comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
-		_, published := s.store.published.Load(c.ID)
+		published := s.store.Published(c.ID)
 		return published
 	})
 	return findMarker[issue.Closing](comments, trusted, issue.KindClosing)

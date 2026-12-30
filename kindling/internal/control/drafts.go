@@ -14,43 +14,6 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-// retiredDraftKeys reads the old identities for the filing-registration
-// migration. Closure filings qualify their keys with the triage attempt.
-func retiredDraftKeys(data []byte) (map[string]bool, map[string]bool, error) {
-	type storedSet struct {
-		Drafts []issue.StoredDraft `json:"drafts"`
-	}
-	var doc struct {
-		Ledger             issue.Ledger                     `json:"ledger"`
-		Drafts             []issue.DisplayRecord[storedSet] `json:"drafts"`
-		ClosureAssessments []issue.DisplayRecord[storedSet] `json:"closure_assessments"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, nil, err
-	}
-	keys, closureKeys := map[string]bool{}, map[string]bool{}
-	for _, rec := range doc.Drafts {
-		for _, d := range rec.Value.Drafts {
-			if d.Retired {
-				keys[d.Key] = true
-			}
-		}
-	}
-	for _, rec := range doc.ClosureAssessments {
-		for _, a := range doc.Ledger.Attempts {
-			if rec.Display.Marker != issue.KeyMarker(issue.KindClosure, issue.TimeKey(a.Started)) {
-				continue
-			}
-			for _, d := range rec.Value.Drafts {
-				if d.Retired {
-					closureKeys[closureDraftKey(a.Started, d.Key)] = true
-				}
-			}
-		}
-	}
-	return keys, closureKeys, nil
-}
-
 // checkResultDrafts returns what an author must correct before its turn ends: a
 // report when the drafts are more than limit, cannot be filed, reuse the key of
 // a draft in kept or are too long for the comment that keeps them, and "" when
@@ -127,7 +90,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 	// Assignment by PR and correction key makes the recording safe to repeat.
 	var spreadCoverage []string
 	if o.spreadMerged != nil {
-		if err := s.store.edit(n, func(doc *issue.Document) {
+		if err := s.store.Edit(n, func(doc *issue.Document) {
 			if doc.SpreadMerges == nil {
 				doc.SpreadMerges = map[int]issue.SpreadMerge{}
 			}
@@ -331,7 +294,7 @@ func reviewFollowUpExclusion(r issue.Review, f issue.Finding) string {
 // The filing verify hook runs while new issues are still reserved. Replaying
 // the same source and key leaves the original revision and exclusion in place.
 func (s *Kindling) recordFiledReviewFollowUps(home, source int, drafts []issue.Draft, stood []standing) error {
-	doc, err := s.store.load(home)
+	doc, err := s.store.Load(home)
 	if err != nil {
 		return err
 	}
@@ -360,9 +323,22 @@ func (s *Kindling) recordFiledReviewFollowUps(home, source int, drafts []issue.D
 			r.Revision = filing.Revision
 			r.Exclusion = "changed-revision"
 		}
-		if err := s.store.recordReviewFollowUp(st.Issue.Number, r); err != nil {
+		if err := s.recordReviewFollowUp(st.Issue.Number, r); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *Kindling) recordReviewFollowUp(number int, record issue.FiledReviewFollowUp) error {
+	_, err := s.store.Update(number, func(d *issue.Document) bool {
+		for _, r := range d.FiledReviewFollowUps {
+			if r.SourcePR == record.SourcePR && r.Key == record.Key {
+				return false
+			}
+		}
+		d.FiledReviewFollowUps = append(d.FiledReviewFollowUps, record)
+		return true
+	})
+	return err
 }

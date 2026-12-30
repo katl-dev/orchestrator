@@ -87,7 +87,7 @@ func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 // Read directly from disk, including before a second process opens the store.
 func (f *fixture) readAttemptDocument(n int) issue.Document {
 	f.t.Helper()
-	return readDocumentAt(f.t, f.s.store.path, n)
+	return readDocumentAt(f.t, f.s.store.Path(), n)
 }
 
 func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck bool) string {
@@ -160,7 +160,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		d.Ledger.Attempts = []issue.Attempt{endedRow(config.RoleDesigner, issue.OutcomeTimeout, withStarted(start.Add(-time.Minute)), withCost(1))}
 		d.Running = []issue.Attempt{running}
 	})
-	if err := f.s.store.edit(8, func(d *issue.Document) { d.Running = []issue.Attempt{running} }); err != nil {
+	if err := f.s.store.Edit(8, func(d *issue.Document) { d.Running = []issue.Attempt{running} }); err != nil {
 		t.Fatal(err)
 	}
 

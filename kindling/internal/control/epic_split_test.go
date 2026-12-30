@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -55,7 +56,7 @@ func (f *fixture) fillEpic(epic int) {
 
 func (f *fixture) splitPlan() *issue.EpicSplit {
 	f.t.Helper()
-	doc, err := f.s.store.load(7)
+	doc, err := f.s.store.Load(7)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -103,9 +104,9 @@ func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
 				if len(h.specs) != 1 || len(f.state().Writes) != before {
 					t.Fatal("repeat launched a grouping or wrote again")
 				}
-				if joined, err := f.s.store.membership(); err != nil {
+				if joined, err := f.s.store.Membership(); err != nil {
 					t.Fatal(err)
-				} else if _, ok := joined.joined[101]; !ok {
+				} else if _, ok := joined.Joined[101]; !ok {
 					t.Fatal("group with closed children not registered for closure")
 				}
 				if !f.s.queued(101) {
@@ -213,7 +214,7 @@ func TestFullEpicSplitPreservesThirdParent(t *testing.T) {
 	if _, err := f.fileDrafts(d); !isRefusal(err) || f.state().parentOf(1000) != 40 {
 		t.Fatalf("conflicting move was overwritten: %v", err)
 	}
-	if pending, err := f.s.store.pendingFiling(30); err != nil || !pending {
+	if pending, err := f.s.store.PendingFiling(30); err != nil || !pending {
 		t.Fatalf("affected epic was left eligible to close: %v, %v", pending, err)
 	}
 }
@@ -362,7 +363,7 @@ func TestFullEpicSplitRechecksPendingChildRepository(t *testing.T) {
 
 			// RepositoryOf normalizes the listed child's repository to lowercase.
 			f.s.gh.Repo = "O/R"
-			err := f.s.applyEpicSplit(context.Background(), filingBatch{source: p.Source, home: 7, key: p.Batch}, p)
+			err := f.s.applyEpicSplit(context.Background(), store.Batch{Source: p.Source, Home: 7, Key: p.Batch}, p)
 			f.s.gh.Repo = "o/r"
 			if tt.wantSplit {
 				if !errors.Is(err, errEpicSplitPending) || f.splitPlan() == nil {
@@ -509,7 +510,7 @@ func TestFullEpicSplitHomeCloses(t *testing.T) {
 			f.s.resync(ctx)
 			doc := f.document()
 			if applying {
-				parents, err := f.s.store.splitParents()
+				parents, err := splitParents(f.s.store)
 				if p := doc.EpicSplit; err != nil || p == nil || !p.Refused || !p.Applying ||
 					!strings.Contains(p.LastRefusal, "home #7 closed") || parents[101] != 30 {
 					t.Fatalf("closed home lost its interrupted split: %+v, parents %v, err %v", p, parents, err)
@@ -548,7 +549,7 @@ func TestFullEpicSplitHomeReopensDuringResync(t *testing.T) {
 			if doc.EpicSplit.Refused {
 				t.Fatalf("resync refused the reopened home's split: %s", doc.EpicSplit.LastRefusal)
 			}
-			if pending, err := f.s.store.pendingFiling(30); err != nil || !pending {
+			if pending, err := f.s.store.PendingFiling(30); err != nil || !pending {
 				t.Fatalf("reopened home reservation = %t, %v", pending, err)
 			}
 			if !f.s.queued(7) {
@@ -587,7 +588,7 @@ func TestFullEpicSplitFinishesAbandonedPlan(t *testing.T) {
 			verify := func([]standing) error {
 				// Re-registering the old batch after the replacement can
 				// remove the replacement's reservation before verification.
-				pending, err := f.s.store.pendingFiling(30)
+				pending, err := f.s.store.PendingFiling(30)
 				if err != nil {
 					return err
 				}
@@ -665,7 +666,7 @@ func TestFullEpicSplitCanAdvanceToAnotherChild(t *testing.T) {
 	}
 	f.restartReplan()
 	f.replanStep(actAssessEpicSplit)
-	if err := f.s.store.edit(7, func(doc *issue.Document) {
+	if err := f.s.store.Edit(7, func(doc *issue.Document) {
 		doc.CompletedEpicSplits = append(doc.CompletedEpicSplits, issue.EpicSplit{
 			Source: doc.EpicSplit.Source, Batch: doc.EpicSplit.Batch, Epic: 40, Key: second.FilingKey(),
 		})
@@ -766,13 +767,13 @@ func TestFullEpicSplitRecoveredGroupsReturnToReconciliation(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.s.resync(ctx)
-			membership, err := f.s.store.membership()
+			membership, err := f.s.store.Membership()
 			if err != nil {
 				t.Fatal(err)
 			}
 			st := f.state()
-			if st.Issue.State != "open" || membership.homes[7] || membership.pending[100] || membership.pending[101] || !f.s.selected[101] {
-				t.Fatalf("terminal home or its drafts still reserved after recovery: homes %v, pending %v, selected %v", membership.homes, membership.pending, f.s.selected)
+			if st.Issue.State != "open" || membership.Homes[7] || membership.Pending[100] || membership.Pending[101] || !f.s.selected[101] {
+				t.Fatalf("terminal home or its drafts still reserved after recovery: homes %v, pending %v, selected %v", membership.Homes, membership.Pending, f.s.selected)
 			}
 			if err := f.s.reconcile(ctx, 101); err != nil {
 				t.Fatal(err)
@@ -806,7 +807,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	}
 	st := f.state()
 	waiting, _ = st.find(8)
-	doc, err := f.s.store.load(8)
+	doc, err := f.s.store.Load(8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,8 +820,8 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 		st.parentOf(1000) != 50 || st.parentOf(102) != 0 {
 		t.Fatalf("conflict changed the abandoned filing: %+v, parents %v", after, st.Parents)
 	}
-	if membership, err := f.s.store.membership(); err != nil || membership.homes[7] {
-		t.Fatalf("conflicted takeover reactivated the abandoned home: homes %v, err %v", membership.homes, err)
+	if membership, err := f.s.store.Membership(); err != nil || membership.Homes[7] {
+		t.Fatalf("conflicted takeover reactivated the abandoned home: homes %v, err %v", membership.Homes, err)
 	}
 }
 

@@ -241,7 +241,8 @@ func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
 
 // Plans stored before the judge carry marks, which must decode and mark nothing.
 func TestStoredPlanMarksAreIgnored(t *testing.T) {
-	doc, err := decodeDocument([]byte(`{"plans":[{"value":{"text":"Do it.","risk":[{"category":"boot","reason":"r"}]}}]}`))
+	var doc issue.Document
+	err := json.Unmarshal([]byte(`{"plans":[{"value":{"text":"Do it.","risk":[{"category":"boot","reason":"r"}]}}]}`), &doc)
 	if err != nil {
 		t.Fatal(err)
 	}

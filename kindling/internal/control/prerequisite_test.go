@@ -800,7 +800,7 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 				if tc.released {
 					wait.ReleasedBlockers = []int{7}
 				}
-				if err := f.s.store.edit(31, func(d *issue.Document) {
+				if err := f.s.store.Edit(31, func(d *issue.Document) {
 					d.Ledger.Attempts = []issue.Attempt{wait}
 				}); err != nil {
 					t.Fatal(err)
@@ -978,7 +978,7 @@ func TestPrerequisiteAndTriageDependencyCapacity(t *testing.T) {
 			f.add(github.Issue{Number: 30})
 			f.add(github.Issue{Number: 8})
 			f.edit(func(st *ghState) { st.Edges[8] = []int{7} })
-			if err := f.s.store.edit(8, func(d *issue.Document) {
+			if err := f.s.store.Edit(8, func(d *issue.Document) {
 				d.Ledger.Attempts = []issue.Attempt{{Role: issue.RoleKindling, Outcome: issue.OutcomeLinked, Blockers: []int{7}, Started: time.Now()}}
 			}); err != nil {
 				t.Fatal(err)
@@ -997,7 +997,7 @@ func TestPrerequisiteAndTriageDependencyCapacity(t *testing.T) {
 				!strings.Contains(last.Detail, detail) {
 				t.Fatalf("refusal = %+v, writes %v", last, f.state().Writes)
 			}
-			dependant, err := f.s.store.load(8)
+			dependant, err := f.s.store.Load(8)
 			if err != nil {
 				t.Fatal(err)
 			}

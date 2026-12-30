@@ -62,14 +62,14 @@ func bindCeiling(d *issue.Document, limits config.Limits, risky bool) bool {
 // An existing unbound ledger gets its ceiling on the first observation. An
 // empty allowance is bound only when the first grant is checkpointed.
 // The first risk mark is persisted before deriving the next action.
-func (s *issueStore) observeSpend(n int, doc issue.Document, limits config.Limits, risky bool) (issueSpend, error) {
+func (s *Kindling) observeSpend(n int, doc issue.Document, limits config.Limits, risky bool) (issueSpend, error) {
 	ceiling := doc.Ledger.Ceiling
 	legacy := ceiling == nil && (len(doc.Running) > 0 || doc.Suspended != nil ||
 		slices.ContainsFunc(doc.Ledger.SinceRelease(), func(a issue.Attempt) bool {
 			return a.Role != issue.RoleKindling && !a.FailedPreparation()
 		}))
 	if legacy || (ceiling != nil && risky && !ceiling.Risky) {
-		_, err := s.update(n, func(d *issue.Document) bool {
+		_, err := s.store.Update(n, func(d *issue.Document) bool {
 			changed := bindCeiling(d, limits, risky)
 			doc = *d
 			return changed
@@ -79,40 +79,6 @@ func (s *issueStore) observeSpend(n int, doc issue.Document, limits config.Limit
 		}
 	}
 	return documentSpend(doc, limits, risky), nil
-}
-
-// grantRunning binds the first grant and its checkpoint in one store write.
-// Later launches of this identity are part of the existing bounded attempt.
-// A different attempt in the same job must pass admission again.
-func (s *issueStore) grantRunning(n int, a issue.Attempt, limits config.Limits, risky bool) error {
-	var denied error
-	_, err := s.update(n, func(d *issue.Document) bool {
-		if !admitsAttempt(*d, a.Started, limits, risky) {
-			denied = errSpendCap
-			return false
-		}
-		if a.Role == config.RoleRequirementJudge && !d.HasRunning(a.Started) {
-			stop := d.Ledger.Last()
-			if a.Requirement == nil || !localRequirementStop(stop) || !stop.Started.Equal(a.Requirement.Stop) ||
-				d.Ledger.RequirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior issue.Attempt) bool {
-				return prior.Role == config.RoleRequirementJudge
-			}) {
-				denied = errRequirementGrant
-				return false
-			}
-			if documentSpend(*d, limits, risky).outcome == issues.AtCeiling {
-				denied = errRequirementCeiling
-				return false
-			}
-		}
-		bindCeiling(d, limits, risky)
-		d.Checkpoint(a)
-		return true
-	})
-	if denied != nil {
-		return denied
-	}
-	return err
 }
 
 func (sp issueSpend) hold() action {

@@ -25,7 +25,7 @@ func (s *Kindling) publishInterruptedLedgers(ctx context.Context, pending []int)
 }
 
 func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issue.Document)) error {
-	if err := s.store.edit(n, edit); err != nil {
+	if err := s.store.Edit(n, edit); err != nil {
 		return err
 	}
 	return s.publishPending(ctx, n)
@@ -38,8 +38,8 @@ func (s *Kindling) publishPending(ctx context.Context, n int) error {
 // Hold the issue lock through publication and address recording. A write that
 // reached GitHub without recording its address is found by its exact key.
 func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays func(*issue.Document, func(*issue.Display))) error {
-	defer s.store.lock(n)()
-	doc, err := s.store.read(n)
+	defer s.store.Lock(n)()
+	doc, err := s.store.Read(n)
 	if err != nil {
 		return err
 	}
@@ -73,7 +73,7 @@ func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays fu
 			}
 		}
 		if err == nil {
-			err = s.store.save(n, &doc)
+			err = s.store.Save(n, &doc)
 		}
 	})
 	return err
@@ -183,7 +183,7 @@ func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old issue.Disp
 	old.Marker, old.Pending = issue.KeyMarker(issue.KindClosing, c.Key()), true
 	// Save the new key with the old address so publication retries edit the
 	// same comment even across a restart.
-	return s.store.edit(n, func(d *issue.Document) { d.Closing = &old })
+	return s.store.Edit(n, func(d *issue.Document) { d.Closing = &old })
 }
 
 func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *issue.Closing, c *issue.Completion) error {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -43,7 +44,7 @@ func (o origin) key() string {
 	if o.Key != "" {
 		return o.Key
 	}
-	return fmt.Sprintf("triage-%d", o.Started.UnixNano())
+	return issue.TriageDraftKey(o.Started)
 }
 
 const (
@@ -161,14 +162,14 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		keys[k] = d.FilingKey()
 	}
 	slices.Sort(keys)
-	registration := filingBatch{source: source, home: home, key: strings.Join(keys, ",")}
+	registration := store.Batch{Source: source, Home: home, Key: strings.Join(keys, ",")}
 	defer func() {
 		var rejected refusal
 		if errors.As(resultErr, &rejected) {
 			if home > 0 {
 				var epic int
 				s.placementMu.Lock()
-				changed, err := s.store.update(home, func(d *issue.Document) bool {
+				changed, err := s.store.Update(home, func(d *issue.Document) bool {
 					if p := d.EpicSplit; splitBelongsTo(p, registration) {
 						epic = p.Epic
 						p.Refused = true
@@ -187,7 +188,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 					return
 				}
 			}
-			if err := s.store.refuseFiling(registration); err != nil {
+			if err := s.store.RefuseFiling(registration); err != nil {
 				resultErr = err
 			}
 		}
@@ -200,7 +201,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	var reviewFilings map[string]issue.ReviewFiling
 	var savedStanding map[string]int
 	if home > 0 {
-		doc, err := s.store.load(home)
+		doc, err := s.store.Load(home)
 		if err != nil {
 			return nil, err
 		}
@@ -212,7 +213,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			previous = doc.EpicSplit
 			for i := len(doc.CompletedEpicSplits) - 1; i >= 0; i-- {
 				p := &doc.CompletedEpicSplits[i]
-				if p.Source == source && p.Batch == registration.key && !p.Refused {
+				if p.Source == source && p.Batch == registration.Key && !p.Refused {
 					saved = p
 					break
 				}
@@ -238,7 +239,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 	}
 	filedFor := s.filedFor(source, known)
-	bindings, err := s.store.filingBindings(registration)
+	bindings, err := s.store.FilingBindings(registration)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +254,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	}
 
 	if home == 0 {
-		doc, err := s.store.loadSpread()
+		doc, err := s.spreadRow().Load()
 		if err != nil {
 			return nil, err
 		}
@@ -299,12 +300,12 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	resolved := make([]*github.Issue, len(drafts))
 	now := time.Now()
 	notes := make([]string, len(drafts))
-	var endpoints []filingEndpoint
+	var endpoints []store.Endpoint
 	destinations := map[int]bool{} // true for required destinations, false for a default parent
 	for _, i := range hook.destinations {
 		if isEpic(i) {
 			destinations[i.Number] = true
-			endpoints = append(endpoints, filingEndpoint{number: i.Number, epic: true})
+			endpoints = append(endpoints, store.Endpoint{Number: i.Number, Epic: true})
 		}
 	}
 	// Resolve matches before writing anything. A new parent's temporary
@@ -354,10 +355,10 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			}
 			stood[k] = standing{Issue: i, Matched: placement.Matched}
 			if !placement.Matched {
-				endpoints = append(endpoints, filingEndpoint{key: d.FilingKey(), number: i.Number, epic: d.Kind == draftEpic})
+				endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == draftEpic})
 			}
 			if resolved[k] != nil {
-				endpoints = append(endpoints, filingEndpoint{number: placement.Parent, epic: isEpic(*resolved[k])})
+				endpoints = append(endpoints, store.Endpoint{Number: placement.Parent, Epic: isEpic(*resolved[k])})
 				destinations[placement.Parent] = true
 			}
 			continue
@@ -370,7 +371,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if parent > 0 {
 			if isEpic(*resolved[k]) {
 				destinations[parent] = destinations[parent] || d.Parent != 0 || d.ParentDraft != 0
-				endpoints = append(endpoints, filingEndpoint{number: parent, epic: true})
+				endpoints = append(endpoints, store.Endpoint{Number: parent, Epic: true})
 			}
 		}
 		key := d.FilingKey()
@@ -410,10 +411,10 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if filed && matchedNumber == 0 {
 			stood[k] = standing{Issue: i, Matched: home == 0 && !s.ownedByBatch(i, source, batch)}
 			if !stood[k].Matched {
-				endpoints = append(endpoints, filingEndpoint{key: d.FilingKey(), number: i.Number, epic: d.Kind == draftEpic})
+				endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == draftEpic})
 			} else if isEpic(i) && i.State == "open" {
 				destinations[i.Number] = true
-				endpoints = append(endpoints, filingEndpoint{number: i.Number, epic: true})
+				endpoints = append(endpoints, store.Endpoint{Number: i.Number, Epic: true})
 			}
 			parents[i.Number] = parent
 			continue
@@ -440,7 +441,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if matched.Number != 0 {
 			if isEpic(matched) && matched.State == "open" {
 				destinations[matched.Number] = true
-				endpoints = append(endpoints, filingEndpoint{number: matched.Number, epic: true})
+				endpoints = append(endpoints, store.Endpoint{Number: matched.Number, Epic: true})
 			}
 			stood[k] = standing{Issue: matched, Matched: true}
 			continue
@@ -448,22 +449,22 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 		notes[k] = draftNote
 		stood[k].Issue.Number = -k - 1
-		endpoints = append(endpoints, filingEndpoint{key: d.FilingKey(), epic: d.Kind == draftEpic})
+		endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Epic: d.Kind == draftEpic})
 	}
 
 	if saved != nil {
 		// Restore closure registrations even if a hold released the original
 		// batch's endpoints. Completed groups are recovered by their bindings.
-		doc, err := s.store.load(home)
+		doc, err := s.store.Load(home)
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range doc.CompletedEpicSplits {
-			if p.Source != source || p.Batch != registration.key || p.Refused {
+			if p.Source != source || p.Batch != registration.Key || p.Refused {
 				continue
 			}
 			for key, n := range p.Numbers {
-				endpoints = append(endpoints, filingEndpoint{key: p.GroupKey(key), number: n, epic: true})
+				endpoints = append(endpoints, store.Endpoint{Key: p.GroupKey(key), Number: n, Epic: true})
 			}
 		}
 	}
@@ -475,7 +476,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			return nil, err
 		}
 	}
-	if err := s.store.registerFiling(registration, endpoints); err != nil {
+	if err := s.store.RegisterFiling(registration, endpoints); err != nil {
 		return nil, err
 	}
 
@@ -507,7 +508,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if stood[k].Matched {
 			matched := stood[k].Issue
 			if d.ReviewOrigin != nil {
-				if err := s.store.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
+				if err := s.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
 					Origin: *d.ReviewOrigin, Matched: matched.Number, Revision: reviewIssueRevision(matched.Title, matched.Body),
 				}); err != nil {
 					return nil, err
@@ -515,7 +516,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			}
 			if home == 0 {
 				// Persist the match before publishing its display.
-				if err := s.store.editSpread(func(doc *spreadDocument) {
+				if err := s.spreadRow().Edit(func(doc *spreadDocument) {
 					doc.bind(d.FilingKey(), matched.Number)
 				}); err != nil {
 					return nil, err
@@ -534,7 +535,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			return nil, err
 		}
 		if d.ReviewOrigin != nil {
-			if err := s.store.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
+			if err := s.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
 				Origin: *d.ReviewOrigin, Revision: reviewIssueRevision(title, body),
 			}); err != nil {
 				return nil, err
@@ -544,7 +545,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if err != nil {
 			return nil, err
 		}
-		if err := s.store.registerFiling(registration, []filingEndpoint{{key: d.FilingKey(), number: i.Number, epic: d.Kind == draftEpic}}); err != nil {
+		if err := s.store.RegisterFiling(registration, []store.Endpoint{{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == draftEpic}}); err != nil {
 			return nil, err
 		}
 		stood[k] = standing{Issue: i}
@@ -553,14 +554,14 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	if len(stood) == 0 {
 		// A transfer-only closure has no standing issues to bind.
 	} else if home == 0 {
-		if err := s.store.editSpread(func(doc *spreadDocument) {
+		if err := s.spreadRow().Edit(func(doc *spreadDocument) {
 			for i, result := range stood {
 				doc.bind(drafts[i].FilingKey(), result.Issue.Number)
 			}
 		}); err != nil {
 			return nil, err
 		}
-	} else if err := s.store.edit(home, func(d *issue.Document) {
+	} else if err := s.store.Edit(home, func(d *issue.Document) {
 		if d.Filed == nil {
 			d.Filed = make(map[int]map[string]int)
 		}
@@ -589,7 +590,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	for k, st := range stood {
 		verified[k] = st.Issue.Number
 	}
-	epics, err := s.store.finishFiling(registration, verified...)
+	epics, err := s.store.FinishFiling(registration, verified...)
 	if err != nil {
 		return nil, err
 	}
@@ -899,10 +900,10 @@ func (s *Kindling) draftPriority(d issue.Draft) priority {
 	return p1
 }
 
-func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch filingBatch) error {
+func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch store.Batch) error {
 	s.placementMu.Lock()
 	defer s.placementMu.Unlock()
-	doc, err := s.store.load(batch.home)
+	doc, err := s.store.Load(batch.Home)
 	if err != nil {
 		return err
 	}
@@ -913,12 +914,12 @@ func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch filingBatc
 	case !p.Refused:
 		return refusal("An interrupted epic split belongs to another filing.")
 	case p.Applying:
-		if err := s.finishAbandonedSplit(ctx, batch.home, p); err != nil {
+		if err := s.finishAbandonedSplit(ctx, batch.Home, p); err != nil {
 			return err
 		}
 	default:
 		// A repeat finds the unapplied reservation already cleared.
-		if err := s.store.edit(batch.home, func(d *issue.Document) { d.ArchiveEpicSplit(true) }); err != nil {
+		if err := s.store.Edit(batch.Home, func(d *issue.Document) { d.ArchiveEpicSplit(true) }); err != nil {
 			return err
 		}
 	}
@@ -930,14 +931,14 @@ func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch filingBatc
 // the draft resolved to, and reads each one it added back. An issue that
 // already has a parent keeps it, since someone placed it there, and a matched
 // issue is not changed.
-func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, drafts []issue.Draft, stood []standing, resolved []*github.Issue) error {
+func (s *Kindling) putUnderParents(ctx context.Context, batch store.Batch, drafts []issue.Draft, stood []standing, resolved []*github.Issue) error {
 	s.placementMu.Lock()
 	defer s.placementMu.Unlock()
-	splits, err := s.store.epicSplits()
+	splits, err := s.store.EpicSplits()
 	if err != nil {
 		return err
 	}
-	active := splits[batch.home]
+	active := splits[batch.Home]
 	if active != nil && !splitBelongsTo(active, batch) {
 		return errEpicSplitPending
 	}
@@ -986,7 +987,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		unattached := s.gh.ParentOf(child) == 0 && child.ParentURL == ""
 		if unattached || pending && active.Applying {
 			for home, split := range splits {
-				if split.Epic != parent.Number || home == batch.home {
+				if split.Epic != parent.Number || home == batch.Home {
 					continue
 				}
 				if !split.Refused {
@@ -996,7 +997,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 					if s.splitWaiters[parent.Number] == nil {
 						s.splitWaiters[parent.Number] = map[int]bool{}
 					}
-					s.splitWaiters[parent.Number][batch.home] = true
+					s.splitWaiters[parent.Number][batch.Home] = true
 					return errEpicSplitPending
 				}
 				if split.Applying {
@@ -1028,8 +1029,8 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 				if pending {
 					return stillFull
 				}
-				if batch.home != 0 {
-					doc, err := s.store.load(batch.home)
+				if batch.Home != 0 {
+					doc, err := s.store.Load(batch.Home)
 					if err != nil {
 						return err
 					}
@@ -1043,11 +1044,11 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		}
 		if pending {
 			// A repeat finds the completed placement and no active reservation.
-			if err := s.store.edit(batch.home, func(d *issue.Document) { d.ArchiveEpicSplit(false) }); err != nil {
+			if err := s.store.Edit(batch.Home, func(d *issue.Document) { d.ArchiveEpicSplit(false) }); err != nil {
 				return err
 			}
 			s.wakeSplitWaiters(active.Epic)
-			delete(splits, batch.home)
+			delete(splits, batch.Home)
 			active = nil
 		}
 	}
@@ -1331,7 +1332,7 @@ func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior
 		// GitHub's read can omit a wait kindling recorded, so the recorded
 		// waits still held count too. A recorded blocker that is not open is
 		// dropped, as GitHub's read would have dropped it.
-		doc, err := s.store.load(i.Number)
+		doc, err := s.store.Load(i.Number)
 		if err != nil {
 			return nil, err
 		}
@@ -1358,4 +1359,24 @@ func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior
 		}
 		return ids, nil
 	})
+}
+
+func (s *Kindling) rememberReviewFiling(home, source int, key string, filing issue.ReviewFiling) error {
+	_, err := s.store.Update(home, func(d *issue.Document) bool {
+		// A create intent describes the create about to be sent, so it is
+		// replaced. A pin stays only while the same match is filed again for
+		// the same origin; a closed or changed match is replaced.
+		if previous := d.ReviewFilings[source][key]; previous.Matched != 0 && previous.Matched == filing.Matched && previous.Origin.Equal(filing.Origin) {
+			return false
+		}
+		if d.ReviewFilings == nil {
+			d.ReviewFilings = map[int]map[string]issue.ReviewFiling{}
+		}
+		if d.ReviewFilings[source] == nil {
+			d.ReviewFilings[source] = map[string]issue.ReviewFiling{}
+		}
+		d.ReviewFilings[source][key] = filing
+		return true
+	})
+	return err
 }

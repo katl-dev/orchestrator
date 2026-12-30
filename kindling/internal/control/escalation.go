@@ -21,7 +21,7 @@ import (
 func (s *Kindling) handOver(ctx context.Context, o observed, st issue.Statement) error {
 	n := o.issue.Number
 	var updateRecovered bool
-	if err := s.store.edit(n, func(d *issue.Document) {
+	if err := s.store.Edit(n, func(d *issue.Document) {
 		if d.Ledger.Escalated() || d.Ledger.Raised() {
 			return
 		}
@@ -64,7 +64,7 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st issue.Statement)
 // finishHold resumes the writes for the recorded hold.
 func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *github.PR) error {
 	n := ghIssue.Number
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil || !doc.Ledger.Raised() {
 		return err
 	}
@@ -85,7 +85,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 		}
 	}
 	// Publication stored the GitHub addresses of the statement and pointer.
-	if doc, err = s.store.load(n); err != nil {
+	if doc, err = s.store.Load(n); err != nil {
 		return err
 	}
 	// The observation settles a repeat for each label it shows. An absent one
@@ -114,7 +114,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	}
 	// The updated outcome skips this transition on a later pass. The ledger
 	// display keeps its key if publication of that transition is interrupted.
-	if err := s.store.edit(n, func(d *issue.Document) {
+	if err := s.store.Edit(n, func(d *issue.Document) {
 		hold := d.Ledger.Last()
 		hold.Outcome = issue.OutcomeEscalated
 		hold.Statement = d.Statement(hold.Statement.Raised)
@@ -176,7 +176,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 	if o.openPRHeld() {
 		pr = o.pr.Number
 	}
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 		if pr == 0 {
 			return nil
 		}
-		_, err := s.store.update(n, func(d *issue.Document) bool {
+		_, err := s.store.Update(n, func(d *issue.Document) bool {
 			if !d.Ledger.Escalated() {
 				return false
 			}
@@ -234,7 +234,7 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l i
 // A repeat finds the ledger no longer ending with the hold.
 func (s *Kindling) release(ctx context.Context, o observed) error {
 	n := o.issue.Number
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil || !doc.Ledger.Escalated() {
 		return err
 	}

@@ -224,7 +224,7 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 
 func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) error {
 	n, pr := o.issue.Number, o.pr.Number
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -241,7 +241,7 @@ func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) erro
 	if err != nil {
 		return err
 	}
-	if err := s.store.edit(n, func(d *issue.Document) {
+	if err := s.store.Edit(n, func(d *issue.Document) {
 		d.EditPR(pr, func(p *issue.PullRequestRecords) {
 			p.Interruptions = append(p.Interruptions, issue.MergeInterruption{Head: head, Added: added, Group: o.interruptedGroup, Cause: cause})
 		})

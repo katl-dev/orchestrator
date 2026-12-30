@@ -119,7 +119,7 @@ func (s *Kindling) render(login, text string) (string, bool) {
 // admitted reports whether a comment is text a person with a say wrote, not one
 // of kindling's own.
 func (s *Kindling) admitted(c github.Comment) bool {
-	_, published := s.store.published.Load(c.ID)
+	published := s.store.Published(c.ID)
 	return !published && s.trusts(c.User.Login) && !strings.Contains(c.Body, "<!-- kindling:")
 }
 
@@ -952,7 +952,7 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 		return b.String(), nil
 	}
 
-	doc, err := s.store.load(o.issue.Number)
+	doc, err := s.store.Load(o.issue.Number)
 	if err != nil {
 		return "", err
 	}
@@ -1052,7 +1052,7 @@ func (s *Kindling) stopPlanBrief(ctx context.Context, o observed, b *strings.Bui
 	fmt.Fprintf(b, "\n## Why it stopped\n\n%s\n", issue.Neutralise(target.Stop))
 	writeHandovers(b, o.ledger, o.authorRole())
 	if target.PR != 0 {
-		doc, err := s.store.load(o.issue.Number)
+		doc, err := s.store.Load(o.issue.Number)
 		if err != nil {
 			return "", err
 		}

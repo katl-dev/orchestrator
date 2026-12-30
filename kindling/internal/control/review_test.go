@@ -1020,7 +1020,7 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 	for crash := range 2 {
 		started := time.Now()
 		for i, role := range []string{config.RoleReviewer, config.RoleChecker} {
-			if err := f.s.store.saveRunning(7, attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second)))); err != nil {
+			if err := (issueLaunches{store: f.s.store, n: 7}).save(attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second))), nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1136,7 +1136,7 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	if err != nil || origin == nil || origin.Key != "review-finding-1-2" {
 		t.Errorf("want a distinct generated origin key, got %+v, %v", origin, err)
 	}
-	author, err := f.s.store.load(filed[0].Number)
+	author, err := f.s.store.Load(filed[0].Number)
 	if err != nil || len(author.FiledReviewFollowUps) != 0 {
 		t.Fatalf("the author's review-like key got review provenance: %+v, %v", author.FiledReviewFollowUps, err)
 	}
