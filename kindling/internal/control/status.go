@@ -17,6 +17,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -26,12 +27,12 @@ import (
 
 // idle reports whether the issue's last pass found no step to take.
 func idle(is status.IssueState) bool {
-	return is.Action == ActNone.String() || is.Waiting()
+	return is.Action == decide.ActNone.String() || is.Waiting()
 }
 
 // setStatus records an issue's next step and reports whether it differs from
 // the last one recorded, which is when it is worth logging.
-func (s *Kindling) setStatus(o Observation, act Action) bool {
+func (s *Kindling) setStatus(o Observation, act decide.Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if o.PR != nil && o.PR.Merged {
@@ -79,7 +80,7 @@ func (s *Kindling) logIfIdle() {
 	for _, n := range slices.Sorted(maps.Keys(s.status)) {
 		st := s.status[n]
 		switch {
-		case st.Action == ActNone.String() && st.Reason != ReasonActionNeeded:
+		case st.Action == decide.ActNone.String() && st.Reason != decide.ReasonActionNeeded:
 		case st.Waiting() && strings.HasPrefix(st.Reason, "blocked by"):
 			blocked++
 		default:

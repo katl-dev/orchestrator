@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
@@ -50,7 +51,7 @@ func TestEpicIsNeverWorked(t *testing.T) {
 	act := f.next()
 	f.must()
 
-	if act.Kind != ActNone {
+	if act.Kind != decide.ActNone {
 		t.Errorf("next = %v (%s), want none", act.Kind, act.Reason)
 	}
 	if w := f.state().Writes; len(w) != 0 {
@@ -61,7 +62,7 @@ func TestEpicIsNeverWorked(t *testing.T) {
 		f := newFixture(t, "kind/task", issue.LabelEpic)
 		f.edit(func(st *githubtest.State) { st.Issue.Type = typed("Task") })
 
-		if act := f.next(); act.Kind == ActNone {
+		if act := f.next(); act.Kind == decide.ActNone {
 			t.Errorf("next = none (%s), want work", act.Reason)
 		}
 	})

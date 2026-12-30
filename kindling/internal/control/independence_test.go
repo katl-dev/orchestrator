@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -114,7 +116,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if tc.writer == "" {
 				f.record()
 			} else {
-				f.record(doneRow(config.RoleImplementer, withProfile(tc.writer), withHead(from)))
+				f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile(tc.writer), decidetest.WithHead(from)))
 			}
 			f.repo.Commit("main", map[string]string{"base.txt": "main\n"}, "move base")
 
@@ -123,7 +125,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
@@ -180,7 +182,7 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 			}
 			head := f.approvedPR(write(t, path))
 			f.clearReviews()
-			f.record(doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head)))
+			f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("two/c/low"), decidetest.WithHead(head)))
 			if tc.approval != "" {
 				f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Risky: tc.approval == "risky"})
 			}
@@ -193,7 +195,7 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 				}
 			})
 			if tc.approval == "risky" {
-				requireNext(t, f, ActMerge)
+				requireNext(t, f, decide.ActMerge)
 			} else if job, profile := judged(f); job != tc.job || profile != tc.profile {
 				t.Errorf("started %s on %s, want %s on %s", job, profile, tc.job, tc.profile)
 			}
@@ -261,9 +263,9 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 					f.approve("h1")
 				}
 				f.record(
-					doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead("h1")),
-					doneRow(writer, withProfile("two/c/low"), withFrom("h1"), withHead(head)),
-					endedRow(config.RoleFixer, ledger.OutcomeChecksFailed, withProfile("two/d/low"), withFrom(head), withHead(head)),
+					decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("two/d/low"), decidetest.WithHead("h1")),
+					decidetest.DoneRow(writer, decidetest.WithProfile("two/c/low"), decidetest.WithFrom("h1"), decidetest.WithHead(head)),
+					decidetest.EndedRow(config.RoleFixer, ledger.OutcomeChecksFailed, decidetest.WithProfile("two/d/low"), decidetest.WithFrom(head), decidetest.WithHead(head)),
 				)
 				if job, profile := judged(f); job != judge || profile != "one/b/low" {
 					t.Errorf("started %s on %s, want %s on one/b/low", job, profile, judge)
@@ -360,7 +362,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 				t.Fatal(err)
 			}
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
@@ -442,7 +444,7 @@ func TestRemovedAuthorAliasUsesTheFirstProfile(t *testing.T) {
 	head := f.approvedPR(write(t, "file.txt"))
 	// Leave the head unreviewed, written by a profile no longer configured.
 	f.clearReviews()
-	f.record(doneRow(config.RoleImplementer, withProfile("gone/e/low"), withHead(head)))
+	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("gone/e/low"), decidetest.WithHead(head)))
 
 	if job, profile := judged(f); job != "review" || profile != "one/a/low" {
 		t.Errorf("started %s on %s, want review on one/a/low", job, profile)

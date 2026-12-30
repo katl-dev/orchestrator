@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -11,7 +12,7 @@ import (
 // observation, ending the reason for a failed-update installation hold.
 func (s *Kindling) handOver(ctx context.Context, o Observation, st ledger.Statement) error {
 	dropped, err := s.holds.Raise(ctx, o.Snapshot, st, func() bool {
-		return st.Category == ledger.CategoryInstallation && errors.Is(o.RecoveryProblem, ErrRecoveryUpdateFailed) && !s.updates.Failing()
+		return st.Category == ledger.CategoryInstallation && errors.Is(o.RecoveryProblem, decide.ErrRecoveryUpdateFailed) && !s.updates.Failing()
 	})
 	if dropped {
 		s.log.Info("skipping installation hold after a successful kindling update", "issue", o.Issue.Number)

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -125,7 +127,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f.reviewedBy("b", "CHANGES_REQUESTED", head, 2)
 		// The author started before the request, as it did.
 		got := f.next()
-		if got.Kind != ActImplement || !fixOf(got).Asked {
+		if got.Kind != decide.ActImplement || !decidetest.FixOf(got.Job).Asked {
 			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
 		}
 		f.must()
@@ -146,7 +148,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
 		f.seed(func(d *issue.Document) { d.EditPR(70, func(p *issue.PullRequestRecords) { p.Reviews = nil }) })
-		if got := f.next(); got.Kind != ActReview {
+		if got := f.next(); got.Kind != decide.ActReview {
 			t.Errorf("next = %v (%s), want the reviewer", got.Kind, got.Reason)
 		}
 	})
@@ -174,7 +176,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		if rebased == head {
 			t.Fatal("the head did not move")
 		}
-		f.record(implemented(head, 1), rebasedRow(head, rebased))
+		f.record(decidetest.Implemented(head, 1), decidetest.RebasedRow(head, rebased))
 		f.approve(rebased)
 		f.must()
 		if st := f.state(); !githubtest.MergeRequested(st) || f.mergedHead() != rebased || len(f.requests()) != 1 {
@@ -185,7 +187,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
 		changed := rewrite(f, write(t, "kindling/other.go"))
-		f.record(implemented(head, 1), rebasedRow(head, changed))
+		f.record(decidetest.Implemented(head, 1), decidetest.RebasedRow(head, changed))
 		f.approve(changed)
 		f.must()
 		f.must()
@@ -222,7 +224,7 @@ func (f *fixture) push(edit func(dir string)) string {
 // attemptAt is an attempt that wrote head from from, started minutes after the
 // reviews' clock.
 func attemptAt(role, from, head string, minutes int) ledger.Attempt {
-	return doneRow(role, withProfile("claude/sonnet/medium"), withFrom(from), withHead(head), withStarted(reviewClock.Add(time.Duration(minutes)*time.Minute)))
+	return decidetest.DoneRow(role, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithFrom(from), decidetest.WithHead(head), decidetest.WithStarted(reviewClock.Add(time.Duration(minutes)*time.Minute)))
 }
 
 // A request for changes stands until an author attempt that began after it
@@ -250,11 +252,11 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := deriveUnder(f.s, o, f.s.config().Limits)
-	if got.Kind != ActImplement || fixOf(got) == nil || !fixOf(got).Asked {
+	if got.Kind != decide.ActImplement || decidetest.FixOf(got.Job) == nil || !decidetest.FixOf(got.Job).Asked {
 		t.Fatalf("after the resolver: %v (%s), want the author with the request", got.Kind, got.Reason)
 	}
 	// Render the author's brief from the fix input that carries the observed review.
-	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, fixOf(got))
+	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, decidetest.FixOf(got.Job))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +269,7 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	answer := f.push(write(t, "kindling/answer.go"))
 	f.record(authorRow, attemptAt("resolver", head, resolved, 30), attemptAt("implementer", resolved, answer, 60))
 	f.approve(answer)
-	if got := f.next(); got.Kind != ActAskMerge {
+	if got := f.next(); got.Kind != decide.ActAskMerge {
 		t.Fatalf("after the author: %v (%s), want the maintainer asked", got.Kind, got.Reason)
 	}
 	f.must()
@@ -296,7 +298,7 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 			})
 		})
 		f.edit(func(st *githubtest.State) { st.AddComment(70, "a", "please rename it") })
-		if got := f.next(); got.Kind != ActImplement || fixOf(got) == nil || !fixOf(got).Asked {
+		if got := f.next(); got.Kind != decide.ActImplement || decidetest.FixOf(got.Job) == nil || !decidetest.FixOf(got.Job).Asked {
 			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
 		}
 	})
@@ -307,7 +309,7 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 		resolved := f.push(write(t, "kindling/resolved.go"))
 		f.record(append(f.ledger(), attemptAt("resolver", head, resolved, 30))...)
 		f.approve(resolved)
-		if got := f.next(); got.Kind != ActImplement || fixOf(got) == nil || !fixOf(got).Asked {
+		if got := f.next(); got.Kind != decide.ActImplement || decidetest.FixOf(got.Job) == nil || !decidetest.FixOf(got.Job).Asked {
 			t.Fatalf("next = %v (%s), want the author", got.Kind, got.Reason)
 		}
 	})

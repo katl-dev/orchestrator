@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -16,7 +17,7 @@ import (
 // The ledger write is the only effect, and CompleteAttempt makes a repeat after
 // a crash append nothing more: the entry names its own start as the decision it
 // completes, and planFirst finds no second entry eligible once one exists.
-func (s *Kindling) planStop(ctx context.Context, o Observation, act Action) error {
+func (s *Kindling) planStop(ctx context.Context, o Observation, act decide.Action) error {
 	started := time.Now()
 	t := ledger.Triage{Action: ledger.TriageRedo, Reason: act.Reason}
 	target := &ledger.TriageTarget{Stop: act.Reason}

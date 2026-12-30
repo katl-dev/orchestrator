@@ -7,6 +7,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -26,7 +28,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Behind, st.CIConclusion = 1, "failure"
 	})
-	f.replanStep(ActRebase)
+	f.replanStep(decide.ActRebase)
 
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 	fixer := f.lastAttempt(config.RoleFixer)
@@ -45,13 +47,13 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 		st.MainSHA, st.MainLog = head, "integration mismatch"
 		st.MainJobs = []github.Job{{ID: 42, Name: "Integration", Status: "completed", Conclusion: "failure"}}
 	})
-	if next := f.next(); next.Kind != ActImplement || fixOf(next).Head != head || len(fixOf(next).CI) != 1 {
+	if next := f.next(); next.Kind != decide.ActImplement || decidetest.FixOf(next.Job).Head != head || len(decidetest.FixOf(next.Job).CI) != 1 {
 		t.Fatalf("next = %+v, want CI repair on delivered head", next)
 	}
 	f.repo.Commit("main", map[string]string{"another.txt": "main again\n"}, "move base again")
 	f.edit(func(st *githubtest.State) { st.Behind = 1 })
 	f.restartReplan()
-	f.replanStep(ActImplement)
+	f.replanStep(decide.ActImplement)
 	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeDone {
 		t.Fatalf("calls %d, ledger %q, want one fixer and one successful author", len(h.specs), f.outcomes())
 	}
@@ -70,7 +72,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	f.approvedPR(write(t, "change.txt"))
 	f.repo.Commit("main", map[string]string{"base.txt": "first base\n"}, "move base")
 	f.edit(func(st *githubtest.State) { st.Behind, st.CIConclusion = 1, "failure" })
-	f.replanStep(ActRebase)
+	f.replanStep(decide.ActRebase)
 	delivery := f.lastAttempt(ledger.RoleKindling)
 	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.IsZero() {
 		t.Fatalf("clean delivery = %+v, want explicit absence of a failed repair", delivery)
@@ -94,7 +96,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 		t.Fatalf("branch moved to %s, want %s", head, delivery.Head)
 	}
 	f.restartReplan()
-	requireNext(t, f, ActRebase)
+	requireNext(t, f, decide.ActRebase)
 }
 
 // A head whose own change breaks its development shell is the author's or
@@ -122,7 +124,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 				t.Fatalf("rebase failed instead of handing the shell to the fixer: %v", err)
 			}
 

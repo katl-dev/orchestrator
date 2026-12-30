@@ -3,6 +3,7 @@ package control
 import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -28,13 +29,13 @@ func (s *Kindling) diagnosable(o Observation, cause string) bool {
 	}
 	// No model overrules an attempt's maintainer need or another cause that
 	// has its own path.
-	if OwnsPath(cause) {
+	if decide.OwnsPath(cause) {
 		return false
 	}
 	// A deferral would abandon a closure that is part way through.
 	if closure, _ := o.PendingClosure(); closure != nil {
 		return false
 	}
-	return o.Issue.State == "open" && o.Generation < MaxTriageGeneration &&
+	return o.Issue.State == "open" && o.Generation < decide.MaxTriageGeneration &&
 		o.Ledger.RunsSinceRelease(config.RoleDiagnoser) == 0
 }

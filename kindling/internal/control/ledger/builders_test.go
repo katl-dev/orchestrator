@@ -6,7 +6,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
-// Deliberate duplication: kindling/internal/control/builders_test.go and
+// Deliberate duplication: decide/decidetest and
 // author/builders_test.go build these same ledger rows. A test support package is worth it if a third package
 // needs them.
 

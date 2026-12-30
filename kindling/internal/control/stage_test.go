@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -16,16 +18,16 @@ func TestPRStage(t *testing.T) {
 		want string
 		o    Observation
 	}{
-		{"Running CI", Observation{Facts: Facts{Snapshot: issue.Snapshot{CI: issue.CIPending}, BlockedBy: []int{9}}}},
-		{"Blocked", Observation{Facts: Facts{Snapshot: issue.Snapshot{CI: issue.CIPending, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{kindlingRow(ledger.OutcomeDeferred)}}}, BlockedBy: []int{9}}}},
-		{"Resolving conflicts", Observation{Facts: Facts{Conflict: true}}},
-		{"Review", Observation{Facts: Facts{Snapshot: issue.Snapshot{CI: issue.CISuccess}}}},
-		{"Fixing findings", rejected(inForce, reviewed(ledger.OutcomeChanges))},
+		{"Running CI", Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CIPending}, BlockedBy: []int{9}}}},
+		{"Blocked", Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CIPending, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.KindlingRow(ledger.OutcomeDeferred)}}}, BlockedBy: []int{9}}}},
+		{"Resolving conflicts", Observation{Facts: decide.Facts{Conflict: true}}},
+		{"Review", Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CISuccess}}}},
+		{"Fixing findings", rejected(decidetest.InForce, decidetest.Reviewed(ledger.OutcomeChanges))},
 	} {
 		o := tt.o
-		o.Issue = openIssue()
+		o.Issue = decidetest.OpenIssue()
 		o.PR = githubtest.OpenPR("h1", true)
-		a := derive(o, testLimits)
+		a := derive(o, decidetest.Limits)
 		if got := prStage(o, a); got != tt.want {
 			t.Errorf("%s: got %q, want %q", a.Reason, got, tt.want)
 		}

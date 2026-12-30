@@ -13,6 +13,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -114,21 +116,21 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
-				rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
+				rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, decidetest.WithStarted(time.Now()))
 				return s.storeUpdate(ctx, j, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
-				rec := reviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", withStarted(time.Now()))
+				rec := decidetest.ReviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", decidetest.WithStarted(time.Now()))
 				return s.storeUpdate(ctx, j, carried{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{
 			name: "record scout", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
-				rec := doneRow(config.RoleScout, withHead(o.PR.Head.SHA), withStarted(time.Now()))
+				rec := decidetest.DoneRow(config.RoleScout, decidetest.WithHead(o.PR.Head.SHA), decidetest.WithStarted(time.Now()))
 				return s.storeUpdate(ctx, j, scouted{pr: o.PR.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
@@ -155,7 +157,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			f := newFixture(t)
 			s, ctx := f.s, t.Context()
 			s.setSlots(1)
-			o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue()}}}
+			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}
 			n := o.Issue.Number
 			if !tc.createPR {
 				o.PR = githubtest.OpenPR("original", true)
@@ -166,7 +168,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			request := tc.request
 			if tc.seedReview {
 				o.Review.Nits.Status = issue.NitPending
-				rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
+				rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, decidetest.WithStarted(time.Now()))
 				if err := s.storeUpdate(ctx, &attempt.Job{Issue: n}, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
@@ -255,7 +257,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue()}}}, work, author.Delivery{Profile: "two/c/low"}); err != nil {
+				if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}, work, author.Delivery{Profile: "two/c/low"}); err != nil {
 					t.Fatal(err)
 				}
 				if len(h.specs) != i+1 {

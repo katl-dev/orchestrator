@@ -9,6 +9,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -24,7 +26,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 	// given the failed check again, and nothing is pushed.
 	t.Run("a fixer that leaves the link broken ends the attempt", func(t *testing.T) {
 		f, launched := designFixture(t, false)
-		if next := f.next(); next.Kind != ActImplement {
+		if next := f.next(); next.Kind != decide.ActImplement {
 			t.Fatalf("next = %s (%s), want implement", next.Kind, next.Reason)
 		}
 		f.must()
@@ -56,7 +58,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 		f.useHarnesses(map[string]agent.Harness{"two": &straysHarness{h}})
 		f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 2
 
-		if next := f.next(); next.Kind != ActImplement {
+		if next := f.next(); next.Kind != decide.ActImplement {
 			t.Fatalf("next = %s (%s), want implement", next.Kind, next.Reason)
 		}
 		f.must()
@@ -72,7 +74,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 		briefHas(t, h.readBrief(t, 2), []string{"docs/design.md"}, nil)
 
 		next := f.next()
-		if next.Kind != ActTriage || !triageOf(next).Final || !strings.Contains(next.Reason, "designer attempt") {
+		if next.Kind != decide.ActTriage || !decidetest.TriageOf(next.Job).Final || !strings.Contains(next.Reason, "designer attempt") {
 			t.Errorf("after the limit: next = %s (%s), want a final triage naming designer attempts", next.Kind, next.Reason)
 		}
 	})
@@ -199,7 +201,7 @@ func designMergesGreen(t *testing.T) {
 	f, launched := designFixture(t, true)
 	f.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(ledger.OutcomeApprove), specs: launched}
 	head := func() string { return f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) }
-	step := func(want ActionKind) {
+	step := func(want decide.ActionKind) {
 		t.Helper()
 		if next := f.next(); next.Kind != want {
 			t.Fatalf("next = %s (%s), want %s; ledger %q", next.Kind, next.Reason, want, f.outcomes())
@@ -209,7 +211,7 @@ func designMergesGreen(t *testing.T) {
 	}
 
 	// The designer writes a broken link, so the failed check goes to the fixer.
-	step(ActImplement)
+	step(decide.ActImplement)
 	if got := len(launches(*launched, designerText)); got != 1 {
 		t.Fatalf("the designer ran %d times, want once: the failed check goes to the fixer", got)
 	}
@@ -245,7 +247,7 @@ func designMergesGreen(t *testing.T) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
 	})
 	approved := head()
-	step(ActReview)
+	step(decide.ActReview)
 	reviewers := launches(*launched, reviewerText)
 	if len(reviewers) != 1 || reviewers[0].Profile.String() != "one/b/low" || reviewers[0].Web {
 		t.Fatalf("reviewer launches = %+v, want independent reviewer with web disabled", reviewers)
@@ -257,7 +259,7 @@ func designMergesGreen(t *testing.T) {
 
 	// An approved design that fails CI goes to the fixer and then to recheck.
 	f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
-	step(ActFix)
+	step(decide.ActFix)
 	last := f.lastAttempt(config.RoleFixer)
 	green := head()
 	if len(launches(*launched, fixerText)) != 2 || len(launches(*launched, designerText)) != 1 || last.From != approved ||
@@ -267,11 +269,11 @@ func designMergesGreen(t *testing.T) {
 	}
 	f.edit(func(st *githubtest.State) { st.CIConclusion = "success" })
 	f.harnesses["one"] = roleHarness{name: "one", result: `{"verdict":"holds","summary":"The link repair keeps the design."}`, specs: launched}
-	step(ActRecheck)
+	step(decide.ActRecheck)
 	if last := f.lastAttempt(config.RoleRechecker); last.Head != green || last.Outcome != ledger.OutcomeHolds {
 		t.Fatalf("recheck attempt = %+v, want approval carried to %s", last, green)
 	}
-	step(ActMerge)
+	step(decide.ActMerge)
 	if st := f.state(); !githubtest.MergeRequested(st) || st.MergedSHA != green {
 		t.Errorf("design pull request was not merged at its head %s: merged sha %q, writes %q", green, st.MergedSHA, st.Writes)
 	}

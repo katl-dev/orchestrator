@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -23,7 +24,7 @@ func (s *Kindling) mergedFilingRefusal(ctx context.Context, o Observation, r fil
 			Started: time.Now(), Detail: r.Error(),
 		})
 	}
-	return hold(FixedStatement(ledger.CauseDrafts, r.Error()))
+	return hold(decide.FixedStatement(ledger.CauseDrafts, r.Error()))
 }
 
 // fileMerged files the drafts of a merged pull request, then closes its issue,
@@ -79,7 +80,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o Observation, hold func(ledg
 		for _, d := range o.UnassignedDrafts {
 			fmt.Fprintf(&facts, "\n- %s (key %s)", d.Title, d.Key)
 		}
-		return hold(FixedStatement(ledger.CauseUnassignedDrafts, facts.String()))
+		return hold(decide.FixedStatement(ledger.CauseUnassignedDrafts, facts.String()))
 	}
 
 	var b strings.Builder

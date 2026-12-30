@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -37,23 +39,23 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 			}
 			f, h := replanFixture(t, []string{marshal(t, decision)}, tc.script)
 			f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 1, 1
-			f.seedReplan("", endedRow(config.RoleImplementer, ledger.OutcomeNoProgress))
+			f.seedReplan("", decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoProgress))
 			if tc.spawned {
-				marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 9, Key: "lease-format", Generation: MaxTriageGeneration})
+				marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 9, Key: "lease-format", Generation: decide.MaxTriageGeneration})
 				if err != nil {
 					t.Fatal(err)
 				}
 				f.edit(func(st *githubtest.State) { st.Issue.Body += "\n\n" + marker })
 			} else {
 				f.seed(func(d *issue.Document) {
-					d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleTriager),
-						kindlingRow(ledger.OutcomeRefused, withDetail("the named blocker closed")))
+					d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.DoneRow(config.RoleTriager),
+						decidetest.KindlingRow(ledger.OutcomeRefused, decidetest.WithDetail("the named blocker closed")))
 				})
 			}
 
-			f.replanStep(ActTriage)
-			f.replanStep(ActEscalate)
-			f.replanStep(ActNone)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActEscalate)
+			f.replanStep(decide.ActNone)
 			l := f.document().Ledger
 			assertHeld(t, f)
 			if len(h.specs) != 1 || l.SpentAttempts(config.RoleImplementer) != 1 ||
@@ -116,20 +118,20 @@ func TestTriageBriefKeepsOriginalNeed(t *testing.T) {
 			if tc.refusal != "" && !tc.decision {
 				need.Issue = 9
 			}
-			f.seedReplan("", stoppedRow(config.RoleImplementer, need, withDetail("")))
+			f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, need, decidetest.WithDetail("")))
 			if tc.refusal != "" {
 				f.seed(func(d *issue.Document) {
 					if tc.decision {
-						d.Ledger.Attempts = append(d.Ledger.Attempts, triageRow(ledger.Triage{Action: ledger.TriageExisting, Issue: 9}))
+						d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.TriageRow(ledger.Triage{Action: ledger.TriageExisting, Issue: 9}))
 					} else {
 						// An earlier retry spent one triage before the current stop.
-						d.Ledger.Attempts = slices.Insert(d.Ledger.Attempts, 0, triageRow(ledger.Triage{Action: ledger.TriageRetry}))
+						d.Ledger.Attempts = slices.Insert(d.Ledger.Attempts, 0, decidetest.TriageRow(ledger.Triage{Action: ledger.TriageRetry}))
 					}
-					d.Ledger.Attempts = append(d.Ledger.Attempts, kindlingRow(ledger.OutcomeRefused, withDetail(tc.refusal)))
+					d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.KindlingRow(ledger.OutcomeRefused, decidetest.WithDetail(tc.refusal)))
 				})
 			}
 
-			f.replanStep(ActTriage)
+			f.replanStep(decide.ActTriage)
 			if len(h.specs) != 1 {
 				t.Fatalf("launched %d attempts, want one triage", len(h.specs))
 			}
@@ -161,7 +163,7 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 	start := time.Date(2026, 12, 8, 10, 30, 0, 0, time.UTC)
 	// The history limit must leave a valid line when trimming Unicode text.
 	padding := strings.Repeat("x", 159-len("lease is missing its expiry "))
-	f.seedReplan(ledger.OutcomeDesign, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing.", What: "The lease has no expiry."}, withDetail("lease is missing\nits expiry "+padding+"é!"), withStarted(start), withProfile("two/c/low")))
+	f.seedReplan(ledger.OutcomeDesign, decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing.", What: "The lease has no expiry."}, decidetest.WithDetail("lease is missing\nits expiry "+padding+"é!"), decidetest.WithStarted(start), decidetest.WithProfile("two/c/low")))
 	const plannerProfile = "two/d/low"
 	f.seed(func(d *issue.Document) {
 		for i := range d.Ledger.Attempts {
@@ -170,8 +172,8 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 			}
 		}
 		d.Ledger.Attempts = append([]ledger.Attempt{
-			endedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, withDetail("obsolete diagnostic")),
-			kindlingRow(ledger.OutcomeReleased),
+			decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, decidetest.WithDetail("obsolete diagnostic")),
+			decidetest.KindlingRow(ledger.OutcomeReleased),
 		}, d.Ledger.Attempts...)
 	})
 	f.add(github.Issue{Number: 9, Title: "Lease expiry follow-up"})
@@ -182,7 +184,7 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "last-check.md"), []byte("Check failed: lease expiry is absent.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.replanStep(ActTriage)
+	f.replanStep(decide.ActTriage)
 	brief := h.specs[0].Brief
 	previous := -1
 	for _, section := range []string{
@@ -205,10 +207,10 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
 	decision := ledger.Triage{Action: ledger.TriageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
 	f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
-	f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing."}))
-	f.replanStep(ActTriage)
-	f.replanStep(ActUnblock)
-	f.replanStep(ActImplement)
+	f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing."}))
+	f.replanStep(decide.ActTriage)
+	f.replanStep(decide.ActUnblock)
+	f.replanStep(decide.ActImplement)
 	brief := h.specs[1].Brief
 	guidance := "## Triage guidance\n\n" + decision.Reason + "\n\n" + decision.Guidance
 	if i, j := strings.Index(brief, guidance), strings.Index(brief, priorPlanText); i < 0 || j <= i {
@@ -232,20 +234,20 @@ func TestRetryGuidanceReachesAuthorResolvingConflict(t *testing.T) {
 	f, h := replanFixture(t, []string{marshal(t, decision), `{"status":"stopped","need":{"kind":"design","summary":"Choose how to combine the changes","what":"Both sides changed the lease format.","why":"The formats cannot both apply."}}`, replanDelivery},
 		"", "", "printf 'merged lease\n' > old-pr.txt")
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.seedReplan(ledger.OutcomeApprove, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing."}))
+	f.seedReplan(ledger.OutcomeApprove, decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing."}))
 	f.repo.Commit("main", map[string]string{"old-pr.txt": "default branch\n"}, "change the same file")
 	f.edit(func(st *githubtest.State) {
 		st.PR.Mergeable = new(bool)
 		st.PR.MergeableState = "dirty"
 	})
 
-	f.replanStep(ActTriage)
-	f.replanStep(ActUnblock)
-	f.replanStep(ActRebase)
-	if next := f.next(); next.Kind != ActRebase || !next.Escalated {
+	f.replanStep(decide.ActTriage)
+	f.replanStep(decide.ActUnblock)
+	f.replanStep(decide.ActRebase)
+	if next := f.next(); next.Kind != decide.ActRebase || !next.Escalated {
 		t.Fatalf("resolver did not hand the conflict to the author: %+v", next)
 	}
-	f.replanStep(ActRebase)
+	f.replanStep(decide.ActRebase)
 	if len(h.specs) < 3 {
 		t.Fatalf("author did not receive a brief: %s", f.outcomes())
 	}
@@ -273,10 +275,10 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			f, h := replanFixture(t, []string{
 				triageResult(t, ledger.TriageRedo, tc.disposition), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
 			}, "", "", tc.authorScript)
-			f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
+			f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
 
-			f.replanStep(ActTriage)
-			f.replanStep(ActUnblock)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActUnblock)
 			if tc.disposition == ledger.PrClose {
 				// The tracker holds only the latest PR once delivery opens a new one.
 				st := f.state()
@@ -285,10 +287,10 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 					t.Fatalf("redo did not close PR #70 once with its reason and delete its branch: PR %+v, writes %v", st.PR, st.Writes)
 				}
 			}
-			f.replanStep(ActPlan)
-			f.replanStep(ActImplement)
-			f.replanStep(ActReview)
-			if next := f.next(); next.Kind != ActMerge {
+			f.replanStep(decide.ActPlan)
+			f.replanStep(decide.ActImplement)
+			f.replanStep(decide.ActReview)
+			if next := f.next(); next.Kind != decide.ActMerge {
 				t.Errorf("approved replacement leads to %s (%s), want merge", next.Kind, next.Reason)
 			}
 
@@ -343,8 +345,8 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 				st.Edges = map[int][]int{7: {8}, 40: {7}}
 			})
 
-			f.replanStep(ActTriage)
-			f.replanStep(ActAssessClosure)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActAssessClosure)
 			before := f.state()
 			if before.Issue.State != "open" || slices.ContainsFunc(before.Writes, func(write string) bool {
 				return write == "PATCH issues/30" || write == "POST issues" || strings.HasSuffix(write, "/dependencies/blocked_by")
@@ -354,11 +356,11 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			runs := 2
 			if tc.evidence == "" {
 				// A drop with no decision is no usable answer: repaired, then asked again.
-				f.replanStep(ActAssessClosure)
-				f.replanStep(ActEscalate)
+				f.replanStep(decide.ActAssessClosure)
+				f.replanStep(decide.ActEscalate)
 				runs = 5
 			} else {
-				f.replanStep(ActApplyClosure)
+				f.replanStep(decide.ActApplyClosure)
 			}
 
 			if len(h.specs) != runs {

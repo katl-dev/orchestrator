@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -68,12 +69,12 @@ func TestReconcileRespectsMergeBarriers(t *testing.T) {
 		behind     int
 		conflict   bool
 		held       bool
-		want       ActionKind
+		want       decide.ActionKind
 	}{
-		{name: "behind with queue off", path: "a.txt", behind: 1, want: ActRebase},
-		{name: "conflicting", path: "a.txt", queue: true, conflict: true, want: ActRebase},
-		{name: "maintainer merges", path: "kindling/README.md", queue: true, want: ActAskMerge},
-		{name: "action needed", path: "a.txt", queue: true, held: true, want: ActRecordHold},
+		{name: "behind with queue off", path: "a.txt", behind: 1, want: decide.ActRebase},
+		{name: "conflicting", path: "a.txt", queue: true, conflict: true, want: decide.ActRebase},
+		{name: "maintainer merges", path: "kindling/README.md", queue: true, want: decide.ActAskMerge},
+		{name: "action needed", path: "a.txt", queue: true, held: true, want: decide.ActRecordHold},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -113,12 +114,12 @@ func TestReconcileRequiresMatchingMergeQueueConfiguration(t *testing.T) {
 		name        string
 		configured  bool
 		branchQueue bool
-		want        ActionKind
+		want        decide.ActionKind
 		reason      string
 	}{
-		{name: "both off", want: ActMerge},
-		{name: "rule on", branchQueue: true, want: ActWait, reason: "main merges only through its merge queue, but merge.queue is off: set merge.queue = true"},
-		{name: "key on", configured: true, want: ActWait, reason: "main has no merge queue: turn it on in the branch rules for main"},
+		{name: "both off", want: decide.ActMerge},
+		{name: "rule on", branchQueue: true, want: decide.ActWait, reason: "main merges only through its merge queue, but merge.queue is off: set merge.queue = true"},
+		{name: "key on", configured: true, want: decide.ActWait, reason: "main has no merge queue: turn it on in the branch rules for main"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -128,7 +129,7 @@ func TestReconcileRequiresMatchingMergeQueueConfiguration(t *testing.T) {
 
 			f.must()
 
-			if st := f.state(); githubtest.MergeRequested(st) != (tt.want == ActMerge) || st.Enqueued != 0 {
+			if st := f.state(); githubtest.MergeRequested(st) != (tt.want == decide.ActMerge) || st.Enqueued != 0 {
 				t.Errorf("writes = %q, want %s", st.Writes, tt.want)
 			}
 			if got := f.s.status[7]; got.Action != tt.want.String() || !strings.Contains(got.Reason, tt.reason) {
@@ -232,7 +233,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	if st := f.state(); st.Enqueued != 1 || st.MergeGroupReads != 2 || len(st.Others) != 1 || len(st.Edges[7]) != 0 {
 		t.Fatalf("waiting read %d groups and made these writes: %q", st.MergeGroupReads, st.Writes)
 	}
-	causeWork := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: ghIssue}}}
+	causeWork := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: ghIssue}}}
 	f.s.noteLane(&causeWork)
 	if causeWork.Place.OpenPRs != 0 || f.entry(7).InLane {
 		t.Error("the waiting pull request still counts against the merge lane or the open-PR limit")
@@ -242,7 +243,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting.Asked = true
-	if got := deriveUnder(f.s, waiting, f.s.config().Limits); got.Kind != ActImplement {
+	if got := deriveUnder(f.s, waiting, f.s.config().Limits); got.Kind != decide.ActImplement {
 		t.Errorf("next step with a maintainer change request = %+v, want an implementer fix", got)
 	}
 
@@ -347,7 +348,7 @@ func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T
 	}
 	f.edit(func(st *githubtest.State) { st.Update(cause, func(i *github.Issue) { i.State = "closed" }) })
 	f.must()
-	requireNext(t, f, ActAskMerge)
+	requireNext(t, f, decide.ActAskMerge)
 	records := f.document().PullRequests[70].Interruptions
 	if st := f.state(); st.Enqueued != 0 || len(st.Others) != 1 || len(records) != 1 || records[0].Cause != cause {
 		t.Errorf("retry of filing = %+v, writes = %q", records, st.Writes)
@@ -446,7 +447,7 @@ func TestReconcileRetriesMergeGroupWorkflowRead(t *testing.T) {
 		t.Fatal("transient workflow read failure should retry the pass")
 	}
 	f.must()
-	requireNext(t, f, ActQueue)
+	requireNext(t, f, decide.ActQueue)
 }
 
 // A needs path and a summary command cannot excuse steps that also run their

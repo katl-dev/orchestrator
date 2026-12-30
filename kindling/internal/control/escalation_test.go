@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -110,7 +112,7 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	t.Run("it is still rebased when behind", func(t *testing.T) {
 		f, _ := waiting(t)
 		f.edit(func(st *githubtest.State) { st.Behind = 1 })
-		if got := f.next(); got.Kind != ActRebase {
+		if got := f.next(); got.Kind != decide.ActRebase {
 			t.Errorf("next = %v (%s)", got.Kind, got.Reason)
 		}
 	})
@@ -122,15 +124,15 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 		rebased := r.Run(r.Origin, "rev-parse", "HEAD")
 		r.Run(r.Origin, "checkout", "-q", "main")
 		f.edit(func(st *githubtest.State) { st.PR.Head.SHA = rebased; st.Comments[7] = nil })
-		f.record(implemented(head, 1), rebasedRow(head, rebased))
+		f.record(decidetest.Implemented(head, 1), decidetest.RebasedRow(head, rebased))
 		f.approve(rebased)
 		f.must()
-		if got := f.next(); got.Kind != ActWait || len(f.requests()) != 1 {
+		if got := f.next(); got.Kind != decide.ActWait || len(f.requests()) != 1 {
 			t.Errorf("next = %v, %d requests", got.Kind, len(f.requests()))
 		}
 
 		// A head the author changed is a new thing to read.
-		again := implemented(rebased, 1)
+		again := decidetest.Implemented(rebased, 1)
 		again.Started = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
 		f.edit(func(st *githubtest.State) { st.Comments[7] = nil })
 		f.record(again)
@@ -142,11 +144,11 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	for name, tt := range map[string]struct {
 		author string
 		old    bool
-		want   ActionKind
+		want   decide.ActionKind
 	}{
-		"a comment since the request is a change request": {"me", false, ActImplement},
-		"an outsider's comment is not":                    {"someone", false, ActWait},
-		"an earlier comment is not":                       {"me", true, ActWait},
+		"a comment since the request is a change request": {"me", false, decide.ActImplement},
+		"an outsider's comment is not":                    {"someone", false, decide.ActWait},
+		"an earlier comment is not":                       {"me", true, decide.ActWait},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := waiting(t)
@@ -205,7 +207,7 @@ func TestHandOverRepeats(t *testing.T) {
 				f := newFixture(t)
 				f.initStore()
 				f.addOpenPR()
-				f.record(failedImpl("", 1), failedImpl("", 1))
+				f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
 				f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = at, lost })
 				if err := f.reconcile(); err == nil {
 					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
@@ -258,7 +260,7 @@ func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 		t.Run("issue first="+strconv.FormatBool(issueFirst), func(t *testing.T) {
 			f := newFixture(t)
 			f.addOpenPR()
-			f.record(failedImpl("", 1), failedImpl("", 1))
+			f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
 			f.must()
 
 			removeIssue := func() { f.removeLabel(issue.LabelActionNeeded) }
@@ -270,7 +272,7 @@ func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 			first()
 			f.must()
 			assertOutcomes(t, f, "failed failed escalated")
-			if f.next().Kind != ActNone {
+			if f.next().Kind != decide.ActNone {
 				t.Fatalf("removing one label changed the hold: %q", f.outcomes())
 			}
 			second()
@@ -298,7 +300,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 	byKindling := func(t *testing.T) *fixture {
 		f := newFixture(t)
 		f.addOpenPR()
-		f.record(failedImpl("", 1), failedImpl("", 1))
+		f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
 		f.must()
 		f.removeLabel(issue.LabelActionNeeded)
 		return f
@@ -378,7 +380,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 			f.must()
 			f.must()
 			assertOutcomes(t, f, before)
-			if act := f.next(); act.Kind != ActNone {
+			if act := f.next(); act.Kind != decide.ActNone {
 				t.Fatalf("next = %v (%s), want none while the pull request carries the label", act.Kind, act.Reason)
 			}
 
@@ -411,7 +413,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.addOpenPR()
-			f.record(failedImpl("", 1), failedImpl("", 1))
+			f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
 			f.edit(func(st *githubtest.State) {
 				st.FailOn, st.Lost = tt.failOn, tt.lost
 				if tt.lost {
@@ -445,7 +447,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 	t.Run("only one of two labels removed", func(t *testing.T) {
 		f := newFixture(t)
 		f.addOpenPR()
-		f.record(failedImpl("", 1), failedImpl("", 1))
+		f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
 		f.edit(func(st *githubtest.State) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
 		f.must()
 		// Both labels landed and the write that records the hold did not.
@@ -466,7 +468,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 func TestLaterHoldAddsItsLabels(t *testing.T) {
 	f := newFixture(t)
 	f.addOpenPR()
-	f.record(failedImpl("", 1), failedImpl("", 1))
+	f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
 	f.edit(func(st *githubtest.State) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
 	f.must()
 	f.removeLabel(issue.LabelActionNeeded)
@@ -476,7 +478,7 @@ func TestLaterHoldAddsItsLabels(t *testing.T) {
 
 	f.seed(func(d *issue.Document) {
 		for range 2 {
-			a := failedImpl("", 1)
+			a := decidetest.FailedImpl("", 1)
 			a.Started = time.Now()
 			d.Ledger.Attempts = append(d.Ledger.Attempts, a)
 		}
@@ -498,7 +500,7 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 			f.edit(func(st *githubtest.State) { st.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}} })
 			if closed {
 				f.closePR()
-				if act := f.next(); act.Kind != ActPlan {
+				if act := f.next(); act.Kind != decide.ActPlan {
 					t.Fatalf("closed PR yielded %v, want plan", act.Kind)
 				}
 				f.must()
@@ -506,7 +508,7 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 			} else {
 				f.must()
 				assertOutcomes(t, f, "escalated")
-				if f.ledger()[0].Statement.Cause != ledger.CauseManual || f.next().Kind != ActNone {
+				if f.ledger()[0].Statement.Cause != ledger.CauseManual || f.next().Kind != decide.ActNone {
 					t.Errorf("open PR did not record a manual hold: ledger %q", f.outcomes())
 				}
 			}
@@ -531,7 +533,7 @@ func TestHandAppliedHold(t *testing.T) {
 	f.removeLabel(issue.LabelActionNeeded)
 	f.must()
 	assertOutcomes(t, f, "escalated released")
-	if f.next().Kind != ActPlan {
+	if f.next().Kind != decide.ActPlan {
 		t.Errorf("ledger %q, next %v", f.outcomes(), f.next().Kind)
 	}
 }
@@ -560,8 +562,8 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{9: {8}, 8: {7}} })
 			}
 			f.record(
-				stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "cannot finish linking leases"}),
-				triageRow(ledger.Triage{Action: ledger.TriageExisting, Issue: 9, Reason: "another issue settles it"}),
+				decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "cannot finish linking leases"}),
+				decidetest.TriageRow(ledger.Triage{Action: ledger.TriageExisting, Issue: 9, Reason: "another issue settles it"}),
 			)
 			f.must()
 
@@ -571,7 +573,7 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				t.Fatalf("ledger %q, labels %q, statements %q, edges %v", f.outcomes(), f.labels(), f.statements(), f.state().Edges)
 			}
 			next := f.next()
-			if next.Kind != ActTriage || triageOf(next).Final != (tc.limit == 1) ||
+			if next.Kind != decide.ActTriage || decidetest.TriageOf(next.Job).Final != (tc.limit == 1) ||
 				!strings.Contains(next.Reason, "cannot finish linking leases") ||
 				!strings.Contains(next.Reason, "Kindling could not carry out the previous decision (existing):") ||
 				!strings.Contains(next.Reason, tc.problem) {

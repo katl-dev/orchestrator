@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -56,7 +57,7 @@ func (f *fixture) checkBuild() {
 func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	f, merged, _ := updateFixture(t, nil)
 	grant := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32}}
-	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{grant}}}}}
+	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{grant}}}}}
 	ctx := context.Background()
 	need, err := f.s.observeRebuild(ctx, o)
 	if need != nil || err != nil {

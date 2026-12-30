@@ -1,4 +1,4 @@
-package control
+package decide
 
 import (
 	"fmt"
@@ -60,11 +60,11 @@ const (
 	ActJudgeRisk // decide which reviewer the PR head needs
 	ActJudgeRequirement
 	ActApplyRequirement
-	actCount
+	ActCount
 )
 
 func (k ActionKind) String() string {
-	return [actCount]string{
+	return [ActCount]string{
 		ActNone:             "none",
 		ActWait:             status.ActionWait,
 		ActAskMerge:         "ask-merge",
@@ -800,7 +800,7 @@ func needsPlan(o Facts) bool {
 func (c Cascade) planFirst(o Facts, limits config.Limits, stop Action) Action {
 	planner := config.RolePlanner
 	if stop.Kind != ActEscalate || o.AuthorRole() != config.RoleImplementer || o.Replan != nil || o.Plan != nil || o.Ledger.LastPlanned() != nil ||
-		o.Ledger.SpentAttempts(planner) >= attemptAllowance(o.Ledger, planner, limits.Attempts, o.BlockedBy) {
+		o.Ledger.SpentAttempts(planner) >= AttemptAllowance(o.Ledger, planner, limits.Attempts, o.BlockedBy) {
 		return stop
 	}
 	return Action{Kind: ActPlanStop, Reason: stop.Reason}
@@ -824,7 +824,7 @@ func (o Facts) PendingKeptUpdate() *ledger.Attempt {
 }
 
 func (c Cascade) plan(o Facts, limits config.Limits) Action {
-	if n := o.Ledger.SpentAttempts(config.RolePlanner); n >= attemptAllowance(o.Ledger, config.RolePlanner, limits.Attempts, o.BlockedBy) && !o.ReplacesRole(config.RolePlanner) {
+	if n := o.Ledger.SpentAttempts(config.RolePlanner); n >= AttemptAllowance(o.Ledger, config.RolePlanner, limits.Attempts, o.BlockedBy) && !o.ReplacesRole(config.RolePlanner) {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(ledger.CauseBudget, reason, reason)
 	}
@@ -887,7 +887,7 @@ func (c Cascade) rebase(o Facts, limits config.Limits, reason string) Action {
 		return c.rebaseStep(reason, false)
 	}
 	reason += "; the resolver could not resolve it"
-	if n := o.Ledger.SpentAttempts(o.AuthorRole()); n >= attemptAllowance(o.Ledger, o.AuthorRole(), limits.Attempts, o.BlockedBy) && !o.ReplacesRole(o.AuthorRole()) {
+	if n := o.Ledger.SpentAttempts(o.AuthorRole()); n >= AttemptAllowance(o.Ledger, o.AuthorRole(), limits.Attempts, o.BlockedBy) && !o.ReplacesRole(o.AuthorRole()) {
 		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.AuthorRole())
 		return c.authorExhausted(o, limits, reason)
 	}
@@ -895,7 +895,7 @@ func (c Cascade) rebase(o Facts, limits config.Limits, reason string) Action {
 }
 
 func (c Cascade) implement(o Facts, limits config.Limits, fix *issue.Fix, reason string) Action {
-	if n := o.Ledger.SpentAttempts(o.AuthorRole()); n >= attemptAllowance(o.Ledger, o.AuthorRole(), limits.Attempts, o.BlockedBy) && !o.ReplacesRole(o.AuthorRole()) {
+	if n := o.Ledger.SpentAttempts(o.AuthorRole()); n >= AttemptAllowance(o.Ledger, o.AuthorRole(), limits.Attempts, o.BlockedBy) && !o.ReplacesRole(o.AuthorRole()) {
 		reason = fmt.Sprintf("%d %s attempts", n, o.AuthorRole())
 		if last := ledger.LastAuthorIn(o.Ledger.SinceRelease(), o.AuthorRole()); last != nil {
 			reason += "; the last ended " + last.Outcome
@@ -1069,7 +1069,7 @@ func OwnsPath(cause string) bool {
 	}
 }
 
-func attemptAllowance(l ledger.Ledger, role string, base int, openBlockers []int) int {
+func AttemptAllowance(l ledger.Ledger, role string, base int, openBlockers []int) int {
 	if l.CeilingRemainder() != nil {
 		if role == config.RolePlanner {
 			return 1

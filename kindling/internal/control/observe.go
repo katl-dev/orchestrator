@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
@@ -87,7 +88,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		_, finished, failed := issue.RecoveryResult(grants)
 		if !finished && !failed {
 			o.NeedsBuild, err = s.observeRebuild(ctx, o)
-			if errors.Is(err, ErrUnverifiedFix) {
+			if errors.Is(err, decide.ErrUnverifiedFix) {
 				o.RecoveryProblem = err
 				err = nil
 			}
@@ -135,7 +136,7 @@ func (s *Kindling) issueAuthor(i github.Issue) string {
 
 func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
 	o := Observation{
-		Facts: Facts{
+		Facts: decide.Facts{
 			Snapshot: issue.Snapshot{
 				Issue:      v.Issue,
 				BranchHead: v.BranchHead,
@@ -206,13 +207,13 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 		o.RemainderPart = part
 	}
-	if o.Issue.State == "open" && !o.Held() && o.Generation < MaxTriageGeneration && o.Ledger.Triages() >= s.config().Limits.Triages {
+	if o.Issue.State == "open" && !o.Held() && o.Generation < decide.MaxTriageGeneration && o.Ledger.Triages() >= s.config().Limits.Triages {
 		for _, n := range o.Ledger.SplitParts() {
 			part, err := readRecordedIssue(n)
 			if err != nil {
 				return o, fmt.Errorf("observe split part #%d: %w", n, err)
 			}
-			if SplitPartDelivered(part) {
+			if decide.SplitPartDelivered(part) {
 				o.LandedSplits++
 			}
 		}
@@ -504,7 +505,7 @@ func (o *Observation) selectReview() {
 	}
 }
 
-func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*RebuildNeed, error) {
+func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.RebuildNeed, error) {
 	grant := o.Ledger.LastGrant()
 	fault, grants := o.Ledger.CeilingFault()
 	_, finished, failed := issue.RecoveryResult(grants)
@@ -518,7 +519,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*RebuildN
 	self := s.config().Self
 	if len(self.Sources) == 0 || grant == nil {
 		if strict {
-			return nil, ErrRecoveryInstallation
+			return nil, decide.ErrRecoveryInstallation
 		}
 		return nil, nil
 	}
@@ -527,14 +528,14 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*RebuildN
 	})
 	if len(blockers) == 0 {
 		if strict {
-			return nil, ErrUnverifiedFix
+			return nil, decide.ErrUnverifiedFix
 		}
 		return nil, nil
 	}
 	built, err := s.updates.SyncBuild(ctx)
 	if err != nil || built == "" {
 		if err == nil && strict {
-			return nil, ErrRecoveryInstallation
+			return nil, decide.ErrRecoveryInstallation
 		}
 		return nil, err
 	}
@@ -542,7 +543,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*RebuildN
 		v, err := s.gh.Observe(ctx, blocker, issue.BranchName(blocker))
 		if github.IsNotFound(err) {
 			if strict {
-				return nil, fmt.Errorf("%w: missing blocker #%d", ErrUnverifiedFix, blocker)
+				return nil, fmt.Errorf("%w: missing blocker #%d", decide.ErrUnverifiedFix, blocker)
 			}
 			continue
 		}
@@ -551,7 +552,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*RebuildN
 		}
 		if v.Issue.State != "closed" || strict && v.Issue.StateReason != "completed" {
 			if strict {
-				return nil, fmt.Errorf("%w: no completed merge for #%d", ErrUnverifiedFix, blocker)
+				return nil, fmt.Errorf("%w: no completed merge for #%d", decide.ErrUnverifiedFix, blocker)
 			}
 			continue
 		}
@@ -568,7 +569,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*RebuildN
 			}
 		}
 		if strict && len(merges) == 0 {
-			return nil, fmt.Errorf("%w: no completed merge for #%d", ErrUnverifiedFix, blocker)
+			return nil, fmt.Errorf("%w: no completed merge for #%d", decide.ErrUnverifiedFix, blocker)
 		}
 		changed := false
 		for _, merged := range merges {
@@ -593,24 +594,24 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*RebuildN
 							return nil, err
 						}
 						if !onDefault {
-							return nil, fmt.Errorf("%w for #%d", ErrRecoveryOffDefault, blocker)
+							return nil, fmt.Errorf("%w for #%d", decide.ErrRecoveryOffDefault, blocker)
 						}
 						message, err := s.updates.FailureSince(ctx, merged)
 						if err != nil {
 							return nil, err
 						}
 						if message != "" {
-							return nil, fmt.Errorf("%w:\n\n%s", ErrRecoveryUpdateFailed, field.CodeBlock(message))
+							return nil, fmt.Errorf("%w:\n\n%s", decide.ErrRecoveryUpdateFailed, field.CodeBlock(message))
 						}
 					case len(self.Rebuild) == 0:
-						return nil, ErrRecoveryInstallation
+						return nil, decide.ErrRecoveryInstallation
 					}
 				}
-				return &RebuildNeed{Blocker: blocker, Merged: merged, Built: built}, nil
+				return &decide.RebuildNeed{Blocker: blocker, Merged: merged, Built: built}, nil
 			}
 		}
 		if strict && !changed {
-			return nil, fmt.Errorf("%w: #%d did not change Kindling sources", ErrUnverifiedFix, blocker)
+			return nil, fmt.Errorf("%w: #%d did not change Kindling sources", decide.ErrUnverifiedFix, blocker)
 		}
 	}
 	return nil, nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
@@ -83,8 +84,8 @@ func (s *Kindling) requeueAfterMerge(merged int) {
 // preferReadyOverlap finds peers in the lane or the last resync listing. Only
 // a fresh observation of an older ready overlap can defer a write. Resync
 // revisits waiting PRs, and direct merges requeue them.
-func (s *Kindling) preferReadyOverlap(ctx context.Context, o Observation, act Action) Action {
-	if !MergeReady(act) {
+func (s *Kindling) preferReadyOverlap(ctx context.Context, o Observation, act decide.Action) decide.Action {
+	if !decide.MergeReady(act) {
 		return act
 	}
 	subject := o.Overlap
@@ -109,13 +110,13 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o Observation, act Ac
 		if peer.BranchHead != fresh.Head || !s.Selects(peer.Issue) || !peer.Owned() || peer.Ledger.Raised() {
 			continue
 		}
-		fresh.Ready = MergeReady(s.cascade().Derive(peer.Facts))
+		fresh.Ready = decide.MergeReady(s.cascade().Derive(peer.Facts))
 		peers = append(peers, fresh)
 		issuesByPR[fresh.PR] = n
 	}
 	if ahead := spread.OlderReadyOverlap(subject, peers, !s.config().Merge.Queue); ahead != 0 {
 		s.sched.Add(issuesByPR[ahead])
-		return Action{Kind: ActWait, WaitStage: stage.WaitingToMerge, Reason: fmt.Sprintf("PR #%d moves or splits code; waiting for older ready overlapping PR #%d", subject.PR, ahead)}
+		return decide.Action{Kind: decide.ActWait, WaitStage: stage.WaitingToMerge, Reason: fmt.Sprintf("PR #%d moves or splits code; waiting for older ready overlapping PR #%d", subject.PR, ahead)}
 	}
 	return act
 }

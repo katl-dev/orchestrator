@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -350,7 +351,7 @@ func (s *Kindling) resync(ctx context.Context) {
 				capCandidates[n] = pr.Number
 			} else if err == nil {
 				last := doc.Ledger.LastAuthor(s.issueAuthor(i))
-				if ContinuesImplementation(doc.Suspended) || doc.Push != nil || (last != nil && last.Outcome == ledger.OutcomeDone && last.Head != "") {
+				if decide.ContinuesImplementation(doc.Suspended) || doc.Push != nil || (last != nil && last.Outcome == ledger.OutcomeDone && last.Head != "") {
 					capCandidates[n] = 0
 				}
 			}
@@ -362,7 +363,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
-			o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, BlockedBy: blockedBy[n]}}
+			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, BlockedBy: blockedBy[n]}}
 			if stop := o.ReleasedPrerequisite(); stop != nil {
 				for _, b := range stop.Need.NamedIssues(n) {
 					if _, open := localByNumber[b]; open {
@@ -378,7 +379,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			if s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.Reasons) {
 				// This wait takes no reconcile pass. Use the same stage as
 				// a blocked reconcile for its board display.
-				s.display.ShowIssue(ctx, n, prStage(o, Action{Kind: ActWait}), false)
+				s.display.ShowIssue(ctx, n, prStage(o, decide.Action{Kind: decide.ActWait}), false)
 			} else if s.config().IssueStatus.Enabled() {
 				// The job is still running; let reconcile repair its display.
 				ready[n] = true
@@ -616,8 +617,8 @@ func (s *Kindling) finishUnselected(selected map[int]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for n, st := range s.status {
-		if !selected[n] && s.running[n] == nil && (st.Action != ActNone.String() || st.Reason == ReasonActionNeeded) {
-			st.Action, st.Reason, st.Updated = ActNone.String(), "no longer open and selected", time.Now()
+		if !selected[n] && s.running[n] == nil && (st.Action != decide.ActNone.String() || st.Reason == decide.ReasonActionNeeded) {
+			st.Action, st.Reason, st.Updated = decide.ActNone.String(), "no longer open and selected", time.Now()
 			st.Started, st.PR, st.BlockedBy = false, 0, nil
 			s.status[n] = st
 		}
@@ -639,7 +640,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 		blockedBy[j] = blocker.Number
 	}
 	s.status[i.Number] = status.IssueState{
-		Number: i.Number, Title: i.Title, Action: ActWait.String(),
+		Number: i.Number, Title: i.Title, Action: decide.ActWait.String(),
 		Started: s.status[i.Number].Started, PR: s.status[i.Number].PR,
 		Reason: reason, BlockedBy: blockedBy,
 		Spend: s.status[i.Number].Spend, Updated: time.Now(),

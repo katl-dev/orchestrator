@@ -1,4 +1,4 @@
-package control
+package decide
 
 import (
 	"fmt"
@@ -31,7 +31,7 @@ func (c Cascade) requirementRoute(o Facts, limits config.Limits, stop *ledger.At
 		st.Blocks += "\n\nThe Requirement judge grant between maintainer releases is spent."
 	case o.Spend.Outcome == issues.AtCeiling || o.Spend.Outcome == issues.AtCap:
 		st.Blocks += fmt.Sprintf("\n\nThe Requirement judge needs spend below the issue ceiling. Recorded spend is $%.2f, ceiling $%.2f, cap $%.2f.", o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap)
-	case o.Ledger.SpentAttempts(role) >= attemptAllowance(o.Ledger, role, limits.Attempts, o.BlockedBy):
+	case o.Ledger.SpentAttempts(role) >= AttemptAllowance(o.Ledger, role, limits.Attempts, o.BlockedBy):
 		st.Blocks += "\n\nThere is no ordinary attempt left for the interrupted job."
 	default:
 		return Action{Kind: ActJudgeRequirement, Reason: st.Summary, Statement: &st, Job: c.Jobs.Requirement}

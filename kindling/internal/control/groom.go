@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -45,7 +46,7 @@ func (s *Kindling) groom(ctx context.Context, o Observation, hold func(ledger.St
 	stood, err := s.filer.File(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
 	var r filing.Refusal
 	if errors.As(err, &r) {
-		return hold(FixedStatement(ledger.CauseSpike, r.Error()))
+		return hold(decide.FixedStatement(ledger.CauseSpike, r.Error()))
 	}
 	if err != nil {
 		return err

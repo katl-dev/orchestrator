@@ -12,6 +12,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -24,19 +26,12 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func spendLimits() config.Limits {
-	limits := withTriage
-	policy := issues.DefaultIssueLimits()
-	limits.RescopeAt, limits.SpendCap = policy.RescopeAt, policy.SpendCap
-	return limits
-}
-
 // Reject a fresh allowance on suspension, a double charge on adoption or
 // completion, repricing existing usage, and dropping an abandoned checkpoint.
 func TestIssueSpendCheckpoints(t *testing.T) {
 	f := newFixture(t)
 	s := f.s.store
-	limits := spendLimits()
+	limits := decidetest.SpendLimits()
 	start := time.Now()
 	a := ledger.Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
 	if err := spend.For(s, 7).Grant(a, limits, false); err != nil {
@@ -93,9 +88,9 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 // selects the cap enforced at the grant boundary.
 func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	f := newFixture(t)
-	f.s.config().Limits = spendLimits()
+	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Risk.Label = "risk"
-	f.record(doneRow(config.RolePlanner, withCost(3)), doneRow(config.RoleReviewer, withCost(18)))
+	f.record(decidetest.DoneRow(config.RolePlanner, decidetest.WithCost(3)), decidetest.DoneRow(config.RoleReviewer, decidetest.WithCost(18)))
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
 		t.Fatalf("legacy spend = %+v, %v", o.Spend, err)
@@ -103,7 +98,7 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	f.s.config().Limits.RescopeAt.Ordinary = 100
 	f.s.config().Limits.RescopeAt.Risky = 200
 	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(config.RoleTriager, ledger.OutcomeDeferred), endedRow(ledger.RoleKindling, ledger.OutcomeReplanned))
+		d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.EndedRow(config.RoleTriager, ledger.OutcomeDeferred), decidetest.EndedRow(ledger.RoleKindling, ledger.OutcomeReplanned))
 	})
 	f.reopenStore()
 	o, err = f.s.observe(context.Background(), 7)
@@ -150,7 +145,7 @@ func TestIssueSpendHeadRiskMark(t *testing.T) {
 	f, _ := reviewFixture(t, &scriptedReviewer{}, false, "")
 	f.s.config().Limits.RescopeAt = issues.DefaultIssueLimits().RescopeAt
 	f.s.config().Limits.SpendCap = issues.DefaultIssueLimits().SpendCap
-	f.record(doneRow(config.RoleImplementer, withCost(7)))
+	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithCost(7)))
 	o, err := f.s.observe(t.Context(), 7)
 	if err != nil || o.Spend.Outcome != issues.AtCeiling || o.Spend.Ceiling != 5 {
 		t.Fatalf("ordinary head spend = %+v, %v", o.Spend, err)
@@ -170,7 +165,7 @@ func TestIssueSpendHeadRiskMark(t *testing.T) {
 func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	f, h := replanFixture(t, []string{planResult(t)})
 	cfg := f.s.config()
-	cfg.Limits = spendLimits()
+	cfg.Limits = decidetest.SpendLimits()
 	cfg.Limits.AttemptTimeout.Duration = time.Minute
 	cfg.Risk.Label = "risk"
 	cfg.Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
@@ -200,7 +195,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 10 {
 		t.Fatalf("ceiling after restart before grant = %+v", ceiling)
 	}
-	f.replanStep(ActPlan)
+	f.replanStep(decide.ActPlan)
 	if len(h.specs) != 1 {
 		t.Fatalf("ordinary grants after risk mark = %d, want 1", len(h.specs))
 	}
@@ -212,7 +207,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	check(10, 10, true, issues.AtCeiling)
 	f.removeLabel("risk")
 	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(ledger.RoleKindling, ledger.OutcomeReplanned))
+		d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.EndedRow(ledger.RoleKindling, ledger.OutcomeReplanned))
 	})
 	markRisk()
 	check(10, 10, true, issues.AtCeiling)
@@ -227,8 +222,8 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 	for _, mark := range []string{"paths", "judge", "review"} {
 		t.Run(mark, func(t *testing.T) {
 			f, head := reviewFixture(t, &scriptedReviewer{}, false, "")
-			f.s.config().Limits = spendLimits()
-			f.record(doneRow(config.RoleImplementer, withHead(head), withCost(21)))
+			f.s.config().Limits = decidetest.SpendLimits()
+			f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithCost(21)))
 			switch mark {
 			case "paths":
 				f.s.config().Risk.Paths = []string{"a.go"}
@@ -260,7 +255,7 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 			if err != nil || !o.SpendRisky || o.Spend.Cap != 40 || o.Spend.Total != 21 {
 				t.Fatalf("merged head spend = %+v, %v", o.Spend, err)
 			}
-			if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != ActFileDrafts {
+			if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActFileDrafts {
 				t.Fatalf("merged head action = %+v, want filing", act)
 			}
 		})
@@ -272,13 +267,13 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 	f, h := replanFixture(t, []string{planResult(t)})
 	f.s.config().Risk.Label = "risk"
-	f.s.config().Limits = spendLimits()
+	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Commands.Prepare = []string{"bash", "-ec", "exit 1"}
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
 	})
-	f.replanStep(ActImplement)
+	f.replanStep(decide.ActImplement)
 	d := f.document()
 	if len(h.specs) != 0 || len(d.Ledger.Attempts) != 1 || !d.Ledger.Attempts[0].FailedPreparation() {
 		t.Fatalf("expected pre-launch failure, ledger = %+v", d.Ledger)
@@ -297,7 +292,7 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"})
 	})
 	f.s.config().Commands.Prepare = nil
-	f.replanStep(ActPlan)
+	f.replanStep(decide.ActPlan)
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 12 {
 		t.Fatalf("first grant ceiling = %+v", ceiling)
 	}
@@ -307,9 +302,9 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 // force until its issue rewrite and PR disposition have both settled.
 func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 	f, h := replanFixture(t, []string{triageResult(t, ledger.TriageSplit, ledger.PrClose)})
-	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
+	f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 21 })
-	f.replanStep(ActTriage)
+	f.replanStep(decide.ActTriage)
 	f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
 	if err := f.reconcile(); err == nil || len(f.created()) != 1 ||
 		!strings.Contains(f.state().Issue.Body, "queue expires leases") || !branchPushed(f) {
@@ -318,7 +313,7 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 	part := f.created()[0].Number
 	f.s.config().Limits.SpendCap.Ordinary = 20
 	f.restartReplan()
-	f.replanStep(ActUnblock)
+	f.replanStep(decide.ActUnblock)
 	d := f.document()
 	decision, _ := d.Ledger.Replan()
 	if decision == nil || d.Ledger.Last().Replan == nil || d.Ledger.Last().Replan.SplitPart != part ||
@@ -326,12 +321,12 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 		strings.Contains(f.state().Issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
 		t.Fatalf("split did not settle exactly once: %+v", d.Ledger)
 	}
-	f.replanStep(ActEscalate)
+	f.replanStep(decide.ActEscalate)
 	assertHeld(t, f)
 	f.removeLabel(issue.LabelActionNeeded)
-	f.replanStep(ActRelease)
+	f.replanStep(decide.ActRelease)
 	closeSplitPart(f, part, "completed")
-	requireNext(t, f, ActPlan)
+	requireNext(t, f, decide.ActPlan)
 	if len(h.specs) != 1 {
 		t.Fatalf("model launches = %d, want only the original triage", len(h.specs))
 	}
@@ -385,7 +380,7 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 		len(got.Turns) != 3 || got.Cost != 12 || d.RecordedSpend() != 12 || len(d.Running) != 0 {
 		t.Fatalf("handover lost spend: %+v, launches %d", d, len(h.specs))
 	}
-	f.replanStep(ActEscalate)
+	f.replanStep(decide.ActEscalate)
 	assertHeld(t, f)
 }
 
@@ -396,14 +391,14 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Issues.DesignLabel = "kind/design"
 	f.s.config().Risk.Label = "risk"
-	f.s.config().Limits = spendLimits()
+	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.setSlots(1)
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
 	})
-	f.record(doneRow(config.RoleDesigner, withHead(head), withCost(21)))
+	f.record(decidetest.DoneRow(config.RoleDesigner, decidetest.WithHead(head), decidetest.WithCost(21)))
 	o, err := f.s.observe(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
@@ -415,11 +410,13 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || ceiling.Dollars != 10 || !ceiling.Risky {
 		t.Fatalf("design ceiling = %+v", ceiling)
 	}
-	if act := deriveNext(o, f.s.config().Limits); act.Kind != ActReview {
+	below := o
+	below.Spend = issue.Spend{}
+	if act := derive(below, f.s.config().Limits); act.Kind != decide.ActReview {
 		t.Fatalf("green design action before the spend gate = %+v, want review", act)
 	}
 	// Exercise the review job directly to inspect its spend class at admission.
-	if err := f.s.start(t.Context(), o, Action{Kind: ActReview}, "review", func(ctx context.Context, j *attempt.Job) error {
+	if err := f.s.start(t.Context(), o, decide.Action{Kind: decide.ActReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 		return runReviewJob(f.s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
@@ -436,7 +433,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 // both lines, and carrying the old allowance across a maintainer release.
 func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 	f, h := replanFixture(t, []string{planResult(t)})
-	f.s.config().Limits = spendLimits()
+	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Risk.Label = "risk"
 	f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
@@ -444,7 +441,7 @@ func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 	f.s.config().Limits.SpendCap.Risky = 3
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c", Price: agent.Price{Input: 1e6}}}
 	f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.replanStep(ActPlan)
+	f.replanStep(decide.ActPlan)
 	if d := f.document(); d.RecordedSpend() != 3 || d.Ledger.Ceiling == nil || d.Ledger.Ceiling.Dollars != 2 || !d.Ledger.Ceiling.Risky {
 		t.Fatalf("plan spend = %+v", d.Ledger)
 	}
@@ -479,7 +476,7 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.start(t.Context(), o, Action{Kind: ActReview}, "review", func(ctx context.Context, j *attempt.Job) error {
+	if err := f.s.start(t.Context(), o, decide.Action{Kind: decide.ActReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 		return runReviewJob(f.s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
@@ -500,7 +497,7 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 // Releasing that hold must not adopt the suspended grant into the new window.
 func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 	f := newFixture(t)
-	f.s.config().Limits = spendLimits()
+	f.s.config().Limits = decidetest.SpendLimits()
 	started := time.Now()
 	a := ledger.Attempt{Started: started, Role: config.RolePlanner, Purpose: "ordinary", Cost: 21}
 	if err := spend.For(f.s.store, 7).Grant(a, f.s.config().Limits, false); err != nil {
@@ -527,8 +524,8 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 // A lost record cannot be recovered by inspecting a GitHub ledger display.
 func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 	f := newFixture(t, issue.LabelActionNeeded)
-	f.s.config().Limits = spendLimits()
-	f.record(doneRow(config.RoleReviewer, withCost(4)))
+	f.s.config().Limits = decidetest.SpendLimits()
+	f.record(decidetest.DoneRow(config.RoleReviewer, decidetest.WithCost(4)))
 	if _, err := f.s.observe(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +540,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 	}
 	f.reopenStore()
 	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleChecker, withCost(30)))
+		d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.DoneRow(config.RoleChecker, decidetest.WithCost(30)))
 	})
 	if err := f.s.store.Close(); err != nil {
 		t.Fatal(err)
@@ -562,7 +559,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.reopenStore()
-	requireNext(t, f, ActRecordHold)
+	requireNext(t, f, decide.ActRecordHold)
 	f.must()
 	if d := f.document(); d.RecordedSpend() != 0 || d.Ledger.Ceiling != nil || !d.Ledger.Escalated() {
 		t.Fatalf("missing store allowance = %+v", d.Ledger)

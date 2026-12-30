@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -93,7 +95,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				if tc.advanceHead {
 					head = f.repo.Commit(issue.BranchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
 				}
-				ghIssue := openIssue(issue.LabelTask)
+				ghIssue := decidetest.OpenIssue(issue.LabelTask)
 				ghIssue.Number, ghIssue.User.Login = 6, "a"
 				if tc.initialEdit {
 					tc.edit(peer, &ghIssue)
@@ -166,14 +168,14 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					})
 				}
 				if tc.blocked {
-					blocker := openIssue()
+					blocker := decidetest.OpenIssue()
 					blocker.Number = 5
 					f.edit(func(st *githubtest.State) {
 						st.Others[5] = githubtest.OtherIssue{Issue: blocker}
 						st.Edges = map[int][]int{6: {5}}
 					})
 					if err := f.s.store.Edit(6, func(d *issue.Document) {
-						linked := kindlingRow(ledger.OutcomeLinked)
+						linked := decidetest.KindlingRow(ledger.OutcomeLinked)
 						linked.Blockers = []int{5}
 						d.Ledger.Attempts = []ledger.Attempt{linked}
 					}); err != nil {
@@ -231,8 +233,8 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						t.Fatal(err)
 					}
 					f.s.noteLane(&o)
-					act := f.s.preferReadyOverlap(ctx, o, deriveUnder(f.s, o, testLimits))
-					if !MergeReady(act) {
+					act := f.s.preferReadyOverlap(ctx, o, deriveUnder(f.s, o, decidetest.Limits))
+					if !decide.MergeReady(act) {
 						t.Fatalf("older move is blocked by newer move: %+v", act)
 					}
 				}

@@ -5,6 +5,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/implement"
 
@@ -13,13 +15,13 @@ import (
 )
 
 // runImplement runs the author as the loop would for act, without admission.
-func runImplement(s *Kindling, ctx context.Context, j *attempt.Job, o Observation, act Action) error {
-	return s.perform(s.jobs.Implement.With(implement.Order{Fix: fixOf(act), FreshAuthor: freshAuthorOf(act)}), o)(ctx, j)
+func runImplement(s *Kindling, ctx context.Context, j *attempt.Job, o Observation, act decide.Action) error {
+	return s.perform(s.jobs.Implement.With(implement.Order{Fix: decidetest.FixOf(act.Job), FreshAuthor: freshAuthorOf(act)}), o)(ctx, j)
 }
 
 // runRebase runs the rebase as the loop would, without admission. It reads
 // what act says from the ledger.
-func runRebase(s *Kindling, ctx context.Context, j *attempt.Job, o Observation, _ Action) error {
+func runRebase(s *Kindling, ctx context.Context, j *attempt.Job, o Observation, _ decide.Action) error {
 	return s.perform(s.jobs.Rebase, o)(ctx, j)
 }
 

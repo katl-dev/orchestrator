@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -30,7 +32,7 @@ func splitPlanResult(t *testing.T) string {
 
 func splitTriageStep(f *fixture, final bool) {
 	f.t.Helper()
-	f.replanStep(ActTriage)
+	f.replanStep(decide.ActTriage)
 	l := f.document().Ledger
 	if got := l.Last(); got.Role != config.RoleTriager || got.Final != final {
 		f.t.Fatalf("triage entry = %+v, want final = %v", got, final)
@@ -39,10 +41,10 @@ func splitTriageStep(f *fixture, final bool) {
 
 func applySplit(f *fixture) int {
 	f.t.Helper()
-	f.replanStep(ActPlan)
+	f.replanStep(decide.ActPlan)
 	splitTriageStep(f, false)
 	count := len(f.created())
-	f.replanStep(ActUnblock)
+	f.replanStep(decide.ActUnblock)
 	parts := f.created()
 	if len(parts) != count+1 {
 		f.t.Fatalf("filed %d issues, want %d", len(parts), count+1)
@@ -63,14 +65,14 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			f, h := replanFixture(t, splitResults(t, 3))
 			if scenario == "first part closes before completion" {
-				f.replanStep(ActPlan)
+				f.replanStep(decide.ActPlan)
 				splitTriageStep(f, false)
 				f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "POST issues" })
 				if err := f.reconcile(); err == nil || len(f.created()) != 1 {
 					t.Fatalf("expected an interrupted split with a filed part, got %v and %v", err, f.created())
 				}
 				closeSplitPart(f, f.created()[0].Number, "completed")
-				f.replanStep(ActUnblock)
+				f.replanStep(decide.ActUnblock)
 				l := f.document().Ledger
 				if blockers := l.Last().RecordedBlockers(); len(blockers) != 0 {
 					t.Fatalf("already closed part recorded as a blocker: %v", blockers)
@@ -98,7 +100,7 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 				})
 			}
 
-			f.replanStep(ActPlan)
+			f.replanStep(decide.ActPlan)
 			if scenario == "restart before triage" {
 				f.restartReplan()
 			}
@@ -110,8 +112,8 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 				}
 				f.restartReplan()
 			}
-			f.replanStep(ActUnblock)
-			f.replanStep(ActWait)
+			f.replanStep(decide.ActUnblock)
+			f.replanStep(decide.ActWait)
 			st, parts := f.state(), f.created()
 			if len(h.specs) != 6 || f.writes("POST issues") != 3 || len(parts) != 3 || !slices.Contains(st.Edges[7], parts[2].Number) {
 				t.Fatalf("calls %d, filed %v, blockers %v, writes %v", len(h.specs), parts, st.Edges[7], st.Writes)
@@ -138,7 +140,7 @@ func finalSplitTriage(t *testing.T) string {
 func expectSplitHold(f *fixture) {
 	f.t.Helper()
 	splitTriageStep(f, true)
-	f.replanStep(ActEscalate)
+	f.replanStep(decide.ActEscalate)
 	assertHeld(f.t, f)
 }
 
@@ -150,7 +152,7 @@ func TestSplitCreditUsesCurrentPartState(t *testing.T) {
 			results := append(splitResults(t, 1), splitPlanResult(t), refusedSplitTriage(t), finalSplitTriage(t))
 			f, _ := replanFixture(t, results)
 			part := applySplit(f)
-			f.replanStep(ActWait)
+			f.replanStep(decide.ActWait)
 			reason := state
 			switch state {
 			case "open":
@@ -159,14 +161,14 @@ func TestSplitCreditUsesCurrentPartState(t *testing.T) {
 				reason = "completed"
 			}
 			closeSplitPart(f, part, reason)
-			f.replanStep(ActPlan)
+			f.replanStep(decide.ActPlan)
 			splitTriageStep(f, false)
-			f.replanStep(ActUnblock)
+			f.replanStep(decide.ActUnblock)
 			switch state {
 			case "missing":
 				f.edit(func(st *githubtest.State) { delete(st.Others, part) })
 			case "open", "reopened":
-				if next := f.next(); state == "reopened" && (next.Kind != ActTriage || triageOf(next).Final) {
+				if next := f.next(); state == "reopened" && (next.Kind != decide.ActTriage || decidetest.TriageOf(next.Job).Final) {
 					t.Fatalf("with the part completed, next = %+v, want ordinary triage", next)
 				}
 				f.edit(func(st *githubtest.State) {
@@ -189,7 +191,7 @@ func TestDeletedLastSplitPartDoesNotBlock(t *testing.T) {
 			}
 			part := applySplit(f)
 			f.edit(func(st *githubtest.State) { delete(st.Others, part) })
-			if next := f.next(); next.Kind != ActPlan {
+			if next := f.next(); next.Kind != decide.ActPlan {
 				t.Fatalf("next = %s (%s), want to resume planning", next.Kind, next.Reason)
 			}
 		})
@@ -220,11 +222,11 @@ func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
 				if restart {
 					f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, *d.Ledger.Last()) })
 				}
-				f.replanStep(ActPlan)
+				f.replanStep(decide.ActPlan)
 				splitTriageStep(f, false)
-				f.replanStep(ActUnblock) // refused
+				f.replanStep(decide.ActUnblock) // refused
 				splitTriageStep(f, false)
-				f.replanStep(ActUnblock) // applies the non-split decision
+				f.replanStep(decide.ActUnblock) // applies the non-split decision
 				blocker := existing
 				if action != ledger.TriageExisting {
 					parts := f.created()
@@ -233,9 +235,9 @@ func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
 					}
 					blocker = parts[1].Number
 				}
-				f.replanStep(ActWait)
+				f.replanStep(decide.ActWait)
 				closeSplitPart(f, blocker, "completed")
-				f.replanStep(ActPlan)
+				f.replanStep(decide.ActPlan)
 				if restart {
 					f.restartReplan()
 				}
@@ -255,22 +257,22 @@ func TestLandedSplitCreditCapAndRelease(t *testing.T) {
 	for range 6 {
 		closeSplitPart(f, applySplit(f), "completed")
 	}
-	f.replanStep(ActPlan)
+	f.replanStep(decide.ActPlan)
 	expectSplitHold(f)
 	if got := len(f.created()); got != 6 {
 		t.Fatalf("filed %d parts, want six", got)
 	}
 	f.removeLabel(issue.LabelActionNeeded)
-	f.replanStep(ActRelease)
-	f.replanStep(ActPlan)
+	f.replanStep(decide.ActRelease)
+	f.replanStep(decide.ActPlan)
 	splitTriageStep(f, false)
-	f.replanStep(ActUnblock) // refused
+	f.replanStep(decide.ActUnblock) // refused
 	splitTriageStep(f, false)
-	f.replanStep(ActUnblock) // split
+	f.replanStep(decide.ActUnblock) // split
 	closeSplitPart(f, f.created()[6].Number, "completed")
-	f.replanStep(ActPlan)
+	f.replanStep(decide.ActPlan)
 	splitTriageStep(f, false)
-	f.replanStep(ActUnblock) // refused again
+	f.replanStep(decide.ActUnblock) // refused again
 	expectSplitHold(f)
 }
 
@@ -289,11 +291,11 @@ func TestLandedSplitObservation(t *testing.T) {
 			first := applySplit(f)
 			closeSplitPart(f, first, "completed")
 			closeSplitPart(f, applySplit(f), "completed")
-			f.replanStep(ActPlan)
+			f.replanStep(decide.ActPlan)
 			failedRead := fmt.Sprintf("GET issues/%d", first)
 			f.edit(func(st *githubtest.State) { st.FailOn = failedRead })
 			if scenario == "generation bound" {
-				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: MaxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: decide.MaxTriageGeneration})
 				expectSplitHold(f)
 				if f.state().FailOn != failedRead {
 					t.Fatal("read the earlier part at the generation bound")
@@ -310,8 +312,8 @@ func TestLandedSplitObservation(t *testing.T) {
 				t.Fatalf("a failed observation started work or raised a hold: calls %d, ledger %s", len(h.specs), f.outcomes())
 			}
 			splitTriageStep(f, false)
-			f.replanStep(ActUnblock)
-			f.replanStep(ActWait)
+			f.replanStep(decide.ActUnblock)
+			f.replanStep(decide.ActWait)
 		})
 	}
 }

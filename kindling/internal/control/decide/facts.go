@@ -1,4 +1,4 @@
-package control
+package decide
 
 import (
 	"errors"

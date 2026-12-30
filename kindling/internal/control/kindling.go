@@ -1,5 +1,6 @@
 // Package control is kindling's control loop: it observes each selected issue
-// through GitHub and the store, derives one next step, takes it and requeues.
+// through GitHub and the store, has package decide choose one next step, takes
+// it and requeues.
 // Models are called only inside jobs.
 package control
 
@@ -25,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief/facts"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
@@ -66,7 +68,7 @@ type Kindling struct {
 	judges        judges.Chooser
 	consolidation *consolidation.Heads
 	met           *author.MetChecker
-	jobs          Jobs // the values a decided step's model job is built from
+	jobs          decide.Jobs // the values a decided step's model job is built from
 	mechanic      *author.Mechanic
 	author        *author.Author
 	cfg           *atomic.Pointer[config.Config] // replaced by Reload; read through config

@@ -9,6 +9,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
@@ -37,7 +39,7 @@ func TestOlderSuspendedAuthorJobIsSettled(t *testing.T) {
 			if err := json.Unmarshal([]byte(record), &old); err != nil {
 				t.Fatal(err)
 			}
-			old.Attempts = []issue.SuspendedAttempt{{Attempt: attemptRow(config.RoleImplementer, withStarted(time.Now()), withCost(3))}}
+			old.Attempts = []issue.SuspendedAttempt{{Attempt: decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(time.Now()), decidetest.WithCost(3))}}
 			f.seed(func(d *issue.Document) { d.Suspended = &old })
 			j := &attempt.Job{Issue: 7, Kind: old.Kind, Suspension: issue.SuspendedJob{Kind: old.Kind, Expected: head}}
 
@@ -100,7 +102,7 @@ func TestHandoverTurnHasItsOwnTimeLimit(t *testing.T) {
 	f.s.config().Limits.HandoverTimeout.Duration = 200 * time.Millisecond
 	f.s.config().Commands.Check = []string{"bash", "-ec", "exit 1"}
 
-	f.replanStep(ActImplement)
+	f.replanStep(decide.ActImplement)
 
 	got := f.document().Ledger.Last()
 	if len(h.specs) != 2 || got == nil || got.Need == nil || !got.Need.Built {

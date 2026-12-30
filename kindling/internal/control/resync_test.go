@@ -14,6 +14,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -62,7 +64,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			ctx := context.Background()
 			f := newFiling(t)
 			started := time.Now()
-			mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
+			mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 			f.postDrafts(started, filingtest.LeaseDraft())
 			reviewDraft := filingtest.TableDraft()
 			f.postReview("h1", followUpAt("a.go", 1, reviewDraft))
@@ -107,7 +109,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 func TestResyncPublishesPendingClosingAccount(t *testing.T) {
 	f := newFiling(t)
 	started := time.Now()
-	mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
+	mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.postDrafts(started, filingtest.LeaseDraft())
 	f.closeBeforeFiling()
 	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/7/comments" })
@@ -241,7 +243,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			f.logs.capture(&logs, slog.LevelInfo)
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
-			f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry is missing."}))
+			f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry is missing."}))
 			f.add(github.Issue{Number: 9, Title: "Fix expiry"})
 			built := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			absent := strings.Repeat("a", len(built))
@@ -258,9 +260,9 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 				f.s.setBuildCommit("")
 			}
 
-			f.replanStep(ActTriage)
-			f.replanStep(ActUnblock)
-			f.replanStep(ActWait)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActUnblock)
+			f.replanStep(decide.ActWait)
 			prHead := f.repo.Commit(issue.BranchName(9), map[string]string{tc.path: "blocker's change\n"}, "deliver blocker")
 			f.repo.Commit("main", map[string]string{"kindling/unrelated.go": "package main\n"}, "update kindling independently")
 			f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-q", "-m", "merge blocker", issue.BranchName(9))
@@ -279,7 +281,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			if tc.wantWait {
 				before := f.outcomes()
 				for range 2 {
-					f.replanStep(ActWait)
+					f.replanStep(decide.ActWait)
 					assertNoStatements(t, f)
 					assertNotHeld(t, f)
 					assertOutcomes(t, f, before)
@@ -290,7 +292,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 				}
 				f.s.setBuildCommit(merged)
 			}
-			f.replanStep(ActImplement)
+			f.replanStep(decide.ActImplement)
 			assertNotHeld(t, f)
 			if len(h.specs) != 2 || f.state().PR == nil {
 				t.Errorf("author did not deliver after the blocker closed: ledger %q, labels %q, model calls %d", f.outcomes(), f.labels(), len(h.specs))
@@ -678,7 +680,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	allowFailure := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(allowFailure) })
 	t.Cleanup(finish)
-	if err := f.s.startFree(ctx, Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}}, Action{Kind: ActRebase}, "rebase", func(context.Context, *attempt.Job) error {
+	if err := f.s.startFree(ctx, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}}, decide.Action{Kind: decide.ActRebase}, "rebase", func(context.Context, *attempt.Job) error {
 		<-allowFailure
 		return errors.New("rebase failed")
 	}); err != nil {

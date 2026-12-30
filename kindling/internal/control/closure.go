@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -45,9 +46,9 @@ func (s *Kindling) applyClosure(ctx context.Context, o Observation) error {
 			return nil
 		}
 		if assessment.Purpose == ledger.PurposeCeilingClosure || decision.Purpose == ledger.PurposeCeilingTriage {
-			return s.handOver(ctx, o, *CeilingHold(o.Facts, rejected.Error()).Statement)
+			return s.handOver(ctx, o, *decide.CeilingHold(o.Facts, rejected.Error()).Statement)
 		}
-		return s.handOver(ctx, o, FixedStatement(ledger.CauseTriage, rejected.Error()))
+		return s.handOver(ctx, o, decide.FixedStatement(ledger.CauseTriage, rejected.Error()))
 	}
 	return err
 }

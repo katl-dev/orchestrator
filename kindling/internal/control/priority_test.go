@@ -19,6 +19,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -62,7 +64,7 @@ func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0)
-	f.record(failedRow(config.RoleImplementer, "", withStarted(time.Now())))
+	f.record(decidetest.FailedRow(config.RoleImplementer, "", decidetest.WithStarted(time.Now())))
 	f.must() // reconcile observes issue 7's ledger
 	f.add(githubtest.Prioritised(labelled(11, issue.LabelTask), "p2"))
 	f.add(githubtest.Prioritised(labelled(12, issue.LabelTask), "p1"))
@@ -410,7 +412,7 @@ func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
 	}
 	for _, item := range f.s.snapshot().Issues {
 		if item.Number == n {
-			if item.Action != ActWait.String() || !strings.Contains(item.Reason, "#10") {
+			if item.Action != decide.ActWait.String() || !strings.Contains(item.Reason, "#10") {
 				t.Errorf("design status %+v, want wait for issue 10", item)
 			}
 			return

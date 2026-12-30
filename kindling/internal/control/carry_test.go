@@ -10,6 +10,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -40,7 +42,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	}
 	marker, log := f.stallPush(false)
 	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {
-		return runRebase(f.s, ctx, jobOf(o), o, Action{})
+		return runRebase(f.s, ctx, jobOf(o), o, decide.Action{})
 	})
 	doc := f.document()
 	head, pending := doc.PendingHead()
@@ -99,7 +101,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
+		if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 			t.Fatal(err)
 		}
 		head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
@@ -151,7 +153,7 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 		t.Fatal("seeded review has no comment URL")
 	}
 
-	rec := reviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", withStarted(time.Now()))
+	rec := decidetest.ReviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", decidetest.WithStarted(time.Now()))
 	if err := f.s.storeUpdate(context.Background(), &attempt.Job{Issue: 7}, carried{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
 		t.Fatal(err)
 	}

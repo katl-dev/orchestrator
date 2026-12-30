@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -55,7 +56,7 @@ func prepareMergePair(f *fixture) (firstHead, peerHead string) {
 	peerHead = f.repo.Commit(issue.BranchName(6), map[string]string{"other/second.go": "package other\n"}, "second change")
 	peer := githubtest.OpenPR(peerHead, false)
 	peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", issue.BranchName(6)
-	ghIssue := openIssue()
+	ghIssue := decidetest.OpenIssue()
 	ghIssue.Number, ghIssue.User.Login = 6, "a"
 	f.edit(func(st *githubtest.State) {
 		st.PR.Base.Ref = "main"
@@ -150,9 +151,9 @@ func newDependencyObservationFixture(t *testing.T, task, blocked int, method, pa
 	t.Helper()
 	f := newFiling(t, "kind/design")
 	s := f.s
-	a := designDone("h1")
+	a := decidetest.DesignDone("h1")
 	mergedDesign(f, a)
-	ready := openIssue("kindling", issue.LabelTask)
+	ready := decidetest.OpenIssue("kindling", issue.LabelTask)
 	ready.Number, ready.Title = task, "Waiting issue"
 	f.add(ready)
 	if blocked != task {

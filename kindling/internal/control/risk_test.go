@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -14,28 +16,7 @@ import (
 )
 
 func verdict(outcome, head string) ledger.Attempt {
-	return reviewRow(config.RoleRiskJudge, outcome, head)
-}
-
-// A judge's failures must reach the risky-change reviewer instead of stopping
-// the issue, alone or beside one failure of another role.
-func TestJudgeFailuresDoNotStopTheIssue(t *testing.T) {
-	failed := failedRow(config.RoleRiskJudge, "", withHead("h1"))
-	reviewer := failedRow(config.RoleRiskyReviewer, "", withHead("h1"))
-	for name, history := range map[string][]ledger.Attempt{
-		"judge only":              {failed, failed},
-		"judge then one reviewer": {failed, failed, reviewer},
-	} {
-		o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: history}}}}
-		o.Risk.Judged, o.RiskUnjudged = o.Ledger.JudgedRisk("h1", o.PlanScope())
-		if got := derive(o, testLimits); got.Kind != ActReview || o.ReviewRole() != config.RoleRiskyReviewer {
-			t.Errorf("%s: %v (%s) by %s, want a risky-change review", name, got.Kind, got.Reason, o.ReviewRole())
-		}
-	}
-	o := Observation{Facts: Facts{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{reviewer, failed, reviewer}}}}}
-	if got := derive(o, testLimits); got.Kind != ActEscalate {
-		t.Errorf("two reviewer failures around a judge's: %v, want escalate", got.Kind)
-	}
+	return decidetest.ReviewRow(config.RoleRiskJudge, outcome, head)
 }
 
 func riskFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) {
@@ -57,7 +38,7 @@ func riskFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) 
 
 func (f *fixture) judgeRisk() {
 	f.t.Helper()
-	requireNext(f.t, f, ActJudgeRisk)
+	requireNext(f.t, f, decide.ActJudgeRisk)
 	o, err := f.s.observe(context.Background(), 7)
 	if err == nil {
 		err = f.s.perform(f.s.jobs.Risk, o)(context.Background(), jobOf(o))
@@ -94,7 +75,7 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 		reviewResultJSON(ledger.OutcomeApprove),
 	)
 	f.judgeRisk()
-	requireNext(t, f, ActReview)
+	requireNext(t, f, decide.ActReview)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +96,7 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 		t.Errorf("risky brief does not give the judge's reason and the hand-back:\n%s", brief)
 	}
 
-	requireNext(t, f, ActReview)
+	requireNext(t, f, decide.ActReview)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -126,13 +107,13 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 	if strings.Contains(string(h.specs[3].ResultSchema), `"low_risk"`) {
 		t.Error("the ordinary reviewer was offered low_risk")
 	}
-	requireNext(t, f, ActMerge)
+	requireNext(t, f, decide.ActMerge)
 }
 
 func TestOrdinaryVerdictGetsTheOrdinaryReviewer(t *testing.T) {
 	f, h := riskFixture(t, ordinaryVerdict)
 	f.judgeRisk()
-	requireNext(t, f, ActReview)
+	requireNext(t, f, decide.ActReview)
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +135,9 @@ func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
 		role  string
 	}{
 		{"label", func(f *fixture) {
-			f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, openIssue("risk").Labels...) })
+			f.edit(func(st *githubtest.State) {
+				st.Issue.Labels = append(st.Issue.Labels, decidetest.OpenIssue("risk").Labels...)
+			})
 		}, config.RoleRiskyReviewer},
 		{"path", func(f *fixture) { f.s.config().Risk.Paths = []string{"file.txt"} }, config.RoleRiskyReviewer},
 		{"no judge configured", func(f *fixture) { delete(f.s.config().Roles, config.RoleRiskJudge) }, config.RoleReviewer},
@@ -167,7 +150,7 @@ func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
 			f, _ := riskFixture(t)
 			tt.setup(f)
 
-			requireNext(t, f, ActReview)
+			requireNext(t, f, decide.ActReview)
 			o, err := f.s.observe(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)

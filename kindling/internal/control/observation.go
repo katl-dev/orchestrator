@@ -2,6 +2,7 @@ package control
 
 import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -11,7 +12,7 @@ import (
 // and the issue store on each reconcile: the Facts the rule decides from, and
 // what only carrying out a step and ordering merges read.
 type Observation struct {
-	Facts
+	decide.Facts
 
 	LabelCopies []string // labels kindling recorded as its copies on pr
 	// Overlap holds current movement and complete changed-directory facts.

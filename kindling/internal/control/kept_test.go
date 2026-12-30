@@ -14,6 +14,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -70,7 +72,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			}
 			f, h := setupReplanFixture(newSerialFiling(t), []string{replanDelivery, stoppedResult()},
 				"printf 'delivered\\n' > delivery.txt", nextScript)
-			f.seedReplan("", attemptRow(""))
+			f.seedReplan("", decidetest.AttemptRow(""))
 			if tc.olderPatch {
 				f.keepUnfinished("origin/main")
 				f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base before delivery")
@@ -90,7 +92,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			}()
 			go func() {
 				defer close(finished)
-				deliveryErr = runImplement(f.s, interrupted, jobOf(o), o, Action{Kind: ActImplement})
+				deliveryErr = runImplement(f.s, interrupted, jobOf(o), o, decide.Action{Kind: decide.ActImplement})
 			}()
 			waitSwitchMarker(t, gate, "ready")
 			cancel()
@@ -227,7 +229,7 @@ const keptStallCeiling = 20 * time.Second
 func TestStalledKeptWriteStillDelivers(t *testing.T) {
 	f, _ := setupReplanFixture(newSerialFiling(t), []string{replanDelivery},
 		"printf 'delivered\\n' > delivery.txt")
-	f.seedReplan("", attemptRow(""))
+	f.seedReplan("", decidetest.AttemptRow(""))
 	marker := f.stallKeptUpdate("write")
 	started := time.Now()
 	if err := f.runAuthor(); err != nil {
@@ -252,7 +254,7 @@ func TestStalledKeptWriteStillDelivers(t *testing.T) {
 func TestStalledKeptDropRetriesSettlement(t *testing.T) {
 	f, _ := setupReplanFixture(newSerialFiling(t), []string{replanDelivery},
 		"printf 'delivered\\n' > delivery.txt")
-	f.seedReplan("", attemptRow(""))
+	f.seedReplan("", decidetest.AttemptRow(""))
 	marker := f.stallKeptUpdate("delete")
 	started := time.Now()
 	err := f.runAuthor()
@@ -287,9 +289,9 @@ func TestStalledKeptDropRetriesSettlement(t *testing.T) {
 func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), []string{replanDelivery, stoppedResult()},
 		"printf 'delivered\\n' > delivery.txt")
-	f.seedReplan("", attemptRow(""))
+	f.seedReplan("", decidetest.AttemptRow(""))
 	f.interruptPush(true)
-	f.replanStep(ActImplement)
+	f.replanStep(decide.ActImplement)
 	head := f.lastAttempt(config.RoleImplementer).Head
 	if got := f.keptCommit(); head == "" || got != head {
 		t.Fatalf("kept work before settlement = %q, want the attempted head %q", got, head)
@@ -329,9 +331,9 @@ func TestLandedPushUsesLinkedAttempt(t *testing.T) {
 	const linked = 1
 	f.seed(func(d *issue.Document) {
 		d.Ledger.Attempts = []ledger.Attempt{
-			implemented(previous, 1),
-			kindlingRow(ledger.OutcomePushing, withHead(head), withFrom(previous)),
-			failedRow(config.RoleFixer, "repair failed", withHead("failed-fixer-head")),
+			decidetest.Implemented(previous, 1),
+			decidetest.KindlingRow(ledger.OutcomePushing, decidetest.WithHead(head), decidetest.WithFrom(previous)),
+			decidetest.FailedRow(config.RoleFixer, "repair failed", decidetest.WithHead("failed-fixer-head")),
 		}
 		d.Push = donePush(1, 3, linked)
 		d.Push.Outcome = ledger.OutcomeRebased
@@ -361,9 +363,9 @@ func TestMissedPushKeepsWork(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), []string{replanDelivery, stoppedResult()},
 		"printf 'delivered\\n' > delivery.txt",
 		"test \"$(cat delivery.txt)\" = delivered\ngit rev-parse "+gitws.KeptRef(7)+" > '"+seen+"'")
-	f.seedReplan("", attemptRow(""))
+	f.seedReplan("", decidetest.AttemptRow(""))
 	f.interruptPush(false)
-	f.replanStep(ActImplement)
+	f.replanStep(decide.ActImplement)
 	missed := f.lastAttempt(config.RoleImplementer)
 
 	f.must() // settle the push and run the next author
@@ -383,7 +385,7 @@ func TestMissedPushKeepsWork(t *testing.T) {
 // succeeds and a later GitHub write fails.
 func TestFailedPublicationAfterPushDropsKeptWork(t *testing.T) {
 	f, _ := replanFixture(t, []string{replanDelivery}, "printf 'delivered\\n' > delivery.txt")
-	f.seedReplan("", attemptRow(""))
+	f.seedReplan("", decidetest.AttemptRow(""))
 	f.edit(func(st *githubtest.State) { st.FailAt = len(st.Writes) + 1 })
 	if err := f.runAuthor(); err == nil {
 		t.Fatal("the failed publication was not reported")
@@ -412,7 +414,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runRebase(f.s, ctx, jobOf(o), o, Action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 		t.Fatal(err)
 	}
 	if after := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); after == before || f.document().Push != nil {
@@ -443,10 +445,10 @@ func TestReplanDropsKeptWork(t *testing.T) {
 			if tc.disposition != "" {
 				verdict = ledger.OutcomeDesign
 			}
-			f.seedReplan(verdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
+			f.seedReplan(verdict, decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
 			kept := f.keepUnfinished("origin/main")
-			f.replanStep(ActTriage)
-			f.replanStep(ActUnblock)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActUnblock)
 			if last := f.ledger()[len(f.ledger())-1]; last.Outcome != ledger.OutcomeReplanned {
 				t.Fatalf("the decision was not carried out: %q", f.outcomes())
 			}
