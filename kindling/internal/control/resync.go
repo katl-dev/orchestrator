@@ -76,7 +76,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		return
 	}
 
-	s.ingest(ctx)
+	s.intake.Ingest(ctx)
 	// Pair the graph with the saved split ancestry. Otherwise a group can
 	// attach and clear its checkpoint between the graph read and the store read.
 	var issues []github.Issue
@@ -390,9 +390,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			if s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.Reasons) {
 				// This wait takes no reconcile pass. Use the same stage as
 				// a blocked reconcile for its board display.
-				if st, ok := boardStatus(prStage(o, action{kind: actWait})); ok {
-					s.showIssueStatus(ctx, n, st)
-				}
+				s.display.ShowIssue(ctx, n, prStage(o, action{kind: actWait}), false)
 			} else if s.config().IssueStatus.Enabled() {
 				// The job is still running; let reconcile repair its display.
 				ready[n] = true
@@ -688,7 +686,7 @@ func (s *Kindling) selectsIndependently(i github.Issue) bool {
 	}
 	// Even a target without a selection label waits for intake to admit a
 	// hand-opened issue by giving it a kind.
-	if len(cfg.Labels) == 0 && s.handOpened(i) && !s.hasIngestKind(i) {
+	if len(cfg.Labels) == 0 && s.intake.AwaitsKind(i) {
 		return false
 	}
 	return !slices.ContainsFunc(cfg.Labels, func(l string) bool { return !i.HasLabel(l) })

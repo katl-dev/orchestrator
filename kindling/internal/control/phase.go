@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
@@ -415,7 +417,7 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 		// A trusted login approved this change: merge it as any other.
 		return act
 	case merging && len(o.own) > 0 && o.ready:
-		return action{kind: actWait, waitStage: "Needs approval", reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer's approving review", o.PR.Number)}
+		return action{kind: actWait, waitStage: stage.NeedsApproval, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer's approving review", o.PR.Number)}
 	case merging && len(o.own) > 0:
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.PR.Number)}
 	}
@@ -437,7 +439,7 @@ func (o observed) closureRefused() bool {
 // awaitBuild waits instead of raising Action needed, whose label only the
 // maintainer can remove: a build that contains the commit ends the wait.
 func awaitBuild(need rebuildNeed) action {
-	return action{kind: actWait, waitStage: "Waiting for build", reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
+	return action{kind: actWait, waitStage: stage.WaitingForBuild, reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
 		issue.ShortSHA(need.merged), need.blocker, issue.ShortSHA(need.built))}
 }
 
@@ -774,9 +776,9 @@ func (c cascade) step(o observed, limits config.Limits) action {
 	case len(o.groupInterrupted) > 0:
 		return action{kind: actRecordInterruption, reason: "the merge group of " + issue.ShortSHA(head) + " was interrupted"}
 	case o.CI == issue.CIPending:
-		return action{kind: actWait, waitStage: "Running CI", reason: "CI running on " + issue.ShortSHA(head)}
+		return action{kind: actWait, waitStage: stage.RunningCI, reason: "CI running on " + issue.ShortSHA(head)}
 	case o.mergeQueue.Queued:
-		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
+		return action{kind: actWait, waitStage: stage.Queued, reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
 	case o.asked:
 		reason := "the maintainer asked for changes"
 		fix := &issue.Fix{Head: head, Asked: true, Requested: o.requested}
@@ -809,17 +811,17 @@ func (c cascade) step(o observed, limits config.Limits) action {
 	case o.CI != issue.CISuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
 		// registered the head's runs.
-		return action{kind: actWait, waitStage: "Waiting for CI", reason: "approved; waiting for CI to report on " + issue.ShortSHA(head)}
+		return action{kind: actWait, waitStage: stage.WaitingForCI, reason: "approved; waiting for CI to report on " + issue.ShortSHA(head)}
 	case o.behind && !o.queueConfigured:
 		// Failed heads that are behind rebase above. For a green head,
 		// rebasing lets CI check exactly what the merge will produce. Only
 		// the lane's head rebases, or every merge sends all the others to CI
 		// at once.
 		if o.laneUnsettled {
-			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.PR.Number)}
+			return action{kind: actWait, waitStage: stage.WaitingToMerge, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.PR.Number)}
 		}
 		if o.laneAhead != 0 {
-			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.PR.Number, o.laneAhead)}
+			return action{kind: actWait, waitStage: stage.WaitingToMerge, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.PR.Number, o.laneAhead)}
 		}
 		return c.rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.PR.Number))
 	case reviewed && o.Review.Nits.Status == issue.NitPending:

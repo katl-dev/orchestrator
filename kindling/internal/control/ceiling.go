@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -105,7 +107,7 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 		return act
 	}
 	if o.PR != nil && o.mergeQueue.Queued && act.kind != actRelease && act.kind != actRecordHold {
-		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
+		return action{kind: actWait, waitStage: stage.Queued, reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
 	}
 	switch act.kind {
 	case actRelease, actRecordHold, actNone, actOpenPR, actAssessEpicSplit, actApplyRequirement:

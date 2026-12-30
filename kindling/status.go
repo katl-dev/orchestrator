@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -136,7 +137,7 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			section(heading, slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool { return is.Epic != e.Number }))
 		}
 		loose := slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool {
-			return slices.ContainsFunc(st.Epics, func(e control.EpicState) bool { return e.Number == is.Epic })
+			return slices.ContainsFunc(st.Epics, func(e intake.EpicState) bool { return e.Number == is.Epic })
 		})
 		if len(loose) > 0 {
 			section("no epic", loose)
