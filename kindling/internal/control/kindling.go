@@ -47,6 +47,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -280,7 +281,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.scout = scout.New(s.config, s.defaultRef, s.ws, s.facts)
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
-		Launches:     func(n int) attempt.Ledger { return issueLaunches{store: s.store, n: n} },
+		Launches:     func(n int) attempt.Ledger { return spend.For(s.store, n) },
 		ResultSchema: resultSchema,
 		Tracker: func() *agent.MCPServer {
 			return &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()}

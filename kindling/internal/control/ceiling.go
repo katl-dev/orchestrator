@@ -414,3 +414,8 @@ func (c cascade) remainderAction(o observed, act action, completion *ledger.Atte
 	}
 	return act
 }
+
+func spendHold(sp issue.Spend) action {
+	reason := fmt.Sprintf("recorded issue spend $%.2f has reached the $%.2f cap (fixed ceiling $%.2f)", sp.Total, sp.Cap, sp.Ceiling)
+	return escalation(ledger.CauseSpend, reason, reason)
+}

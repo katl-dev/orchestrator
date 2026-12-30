@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -606,7 +607,7 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 	for crash := range 2 {
 		started := time.Now()
 		for i, role := range []string{config.RoleReviewer, config.RoleChecker} {
-			if err := (issueLaunches{store: f.s.store, n: 7}).Save(attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second))), nil); err != nil {
+			if err := spend.For(f.s.store, 7).Save(attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second))), nil); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -17,19 +17,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func localRequirementStop(a *ledger.Attempt) bool {
-	if !ledger.RequirementStop(a) || !a.Class().Active(ledger.KindAuthor) || a.Need.Scope != ledger.RequirementLocal ||
-		a.Purpose == ledger.PurposeCeilingRecovery || a.Purpose == ledger.PurposeCeilingRemainder {
-		return false
-	}
-	switch a.Role {
-	case config.RolePlanner, ledger.RoleArchitect, config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator:
-		return len(answers.ValidateNeed(a.Role, *a.Need)) == 0
-	default:
-		return false
-	}
-}
-
 func maintainerNeedStatement(n ledger.Need) ledger.Statement {
 	return ledger.Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: ledger.CauseNeed}
 }
@@ -37,7 +24,7 @@ func maintainerNeedStatement(n ledger.Need) ledger.Statement {
 func (c cascade) requirementRoute(o observed, limits config.Limits, stop *ledger.Attempt) action {
 	st := maintainerNeedStatement(*stop.Need)
 	hold := action{kind: actEscalate, reason: st.Summary, statement: &st}
-	if !localRequirementStop(stop) || o.Ledger.CeilingRemainder() != nil || o.Ledger.CeilingTriage() != nil ||
+	if !answers.LocalRequirementStop(stop) || o.Ledger.CeilingRemainder() != nil || o.Ledger.CeilingTriage() != nil ||
 		o.recoveryProblem != nil || o.needsBuild != nil || o.Suspended != nil || o.mergeQueue.Queued {
 		return hold
 	}
@@ -101,7 +88,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	switch {
 	case !s.Selects(v.Issue):
 		why = "The issue is no longer admitted."
-	case !localRequirementStop(stop):
+	case !answers.LocalRequirementStop(stop):
 		why = "The original stop no longer grants local authority."
 	case j.Answer == nil || last.Outcome != ledger.OutcomeDone:
 		why = "The Requirement judge did not produce a usable answer. " + last.Detail

@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -291,7 +292,7 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	if err := (issueLaunches{store: s, n: 7}).Save(attemptRow(config.RoleImplementer, withStarted(start), withCost(3)), nil); err != nil {
+	if err := spend.For(s, 7).Save(attemptRow(config.RoleImplementer, withStarted(start), withCost(3)), nil); err != nil {
 		t.Fatal(err)
 	}
 	runs := map[time.Time]*issue.StoredRun{start: {Result: json.RawMessage(replanDelivery)}}
