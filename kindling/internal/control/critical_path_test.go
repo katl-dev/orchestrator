@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func askCriticalPath(s *Kindling, number string) *httptest.ResponseRecorder {
@@ -56,15 +57,15 @@ func TestCriticalPathThroughEpic(t *testing.T) {
 	for _, n := range []int{9, 11, 12, 13, 14} {
 		f.add(labelled(n, issue.LabelTask))
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{20: {9}, 12: {13}, 13: {14}}
 		st.Parents = map[int]int{11: 20, 12: 20}
-		st.SubIssues = map[int][]github.Issue{20: {st.view(11), st.view(12)}}
+		st.SubIssues = map[int][]github.Issue{20: {st.View(11), st.View(12)}}
 	})
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 20, 14, 13, 12, 20)
 
-	f.edit(func(st *ghState) { st.update(12, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(12, func(i *github.Issue) { i.State = "closed" }) })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 20, 9, 11, 20)
 }
@@ -73,11 +74,11 @@ func TestCriticalPathThroughEpic(t *testing.T) {
 func TestCriticalPathDropsClosedBlockerOnResync(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.add(labelled(11, issue.LabelTask))
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {11}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {11}} })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 11, 7)
 
-	f.edit(func(st *ghState) { st.update(11, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(11, func(i *github.Issue) { i.State = "closed" }) })
 	requireCriticalPath(t, f.s, 7, 11, 7)
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 7)
@@ -87,11 +88,11 @@ func TestCriticalPathDropsClosedBlockerOnResync(t *testing.T) {
 func TestCriticalPathKeepsLastCompleteGraph(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.add(labelled(11, issue.LabelTask))
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {11}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {11}} })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 11, 7)
 
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = nil
 		st.Parent = 99
 	})
@@ -104,7 +105,7 @@ func TestCriticalPathTiesUseIssueNumber(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.add(github.Issue{Number: 11, ID: 15000})
 	f.add(github.Issue{Number: 13, ID: 10000})
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13, 11}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13, 11}} })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 11, 7)
 }
@@ -115,10 +116,10 @@ func TestCriticalPathReportsIssueStatus(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.add(labelled(11))
 	f.add(labelled(13, issue.LabelTask))
-	f.edit(func(st *ghState) {
-		unselected := openPR("unselected", false)
+	f.edit(func(st *githubtest.State) {
+		unselected := githubtest.OpenPR("unselected", false)
 		unselected.Head.Ref = issue.BranchName(11)
-		onHold := openPR("held", false)
+		onHold := githubtest.OpenPR("held", false)
 		onHold.Number = 71
 		onHold.Head.Ref = issue.BranchName(13)
 		onHold.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
@@ -143,7 +144,7 @@ func TestCriticalPathReportsIssueStatus(t *testing.T) {
 // Reject using the local status for an external blocker with the same number.
 func TestCriticalPathExternalBlocker(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.ForeignBlockers = map[int][]github.Issue{7: {{
 			Number: 7, ID: 9999, Title: "Foreign issue", State: "open", RepositoryURL: "https://api.github.com/repos/other/repo",
 		}}}
@@ -165,10 +166,10 @@ func TestCriticalPathCycleThroughEpic(t *testing.T) {
 	f.addEpic(20)
 	f.add(labelled(11, issue.LabelTask))
 	f.add(labelled(13, issue.LabelTask))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{11: {13}, 13: {20}}
 		st.Parents = map[int]int{11: 20}
-		st.SubIssues = map[int][]github.Issue{20: {st.view(11)}}
+		st.SubIssues = map[int][]github.Issue{20: {st.View(11)}}
 	})
 	f.s.resync(context.Background())
 	result := readCriticalPath(t, f.s, 20)
@@ -181,7 +182,7 @@ func TestCriticalPathCycleThroughEpic(t *testing.T) {
 	}
 
 	// A sub-issue can inherit a blocker that is itself.
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{20: {11}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{20: {11}} })
 	f.s.resync(context.Background())
 	result = readCriticalPath(t, f.s, 20)
 	if len(result.Path) != 0 || len(result.Cycles) != 1 || result.Cycles[0].Text != "#11 waits for #11" {
@@ -201,7 +202,7 @@ func TestCriticalPathTargetDiagnostics(t *testing.T) {
 	f.add(github.Issue{Number: 12, State: "closed", PullRequest: &github.IssuePR{}})
 	f.add(labelled(13, issue.LabelTask))
 	f.add(labelled(14, issue.LabelTask))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Unlisted = map[int]bool{13: true, 14: true}
 		st.FailOn = "GET issues/14"
 	})

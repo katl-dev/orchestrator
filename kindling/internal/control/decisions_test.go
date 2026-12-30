@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -43,7 +44,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 		},
 	}
 	f.fakeDelivery(h)
-	f.edit(func(st *ghState) { st.TrackPR = true })
+	f.edit(func(st *githubtest.State) { st.TrackPR = true })
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h := switchAuthorFixture(t, []string{templated(t, result)},
 				"printf 'registerRole()\n' > a.go\nprintf 'validateRole()\n' > b.go\nprintf 'dispatchRole()\n' > c.go")
-			f.edit(func(st *ghState) { st.TrackPR = true })
+			f.edit(func(st *githubtest.State) { st.TrackPR = true })
 			f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 100}
 			f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "printf 'otherRegistration()\n' > a.go"}}
 			if name == "adopted check" {

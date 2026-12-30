@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Several reconciles of the same head must not add it twice, rewrite it or
@@ -33,7 +34,7 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 			if tt.design {
 				f.s.config().Issues.DesignLabel = "kind/design"
 			}
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.MergeQueueOn, st.Behind = true, tt.behind
 				st.PR.NodeID = "PR_70"
 				if tt.design {
@@ -45,7 +46,7 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 			f.must()
 
 			st := f.state()
-			if st.Enqueued != 1 || !st.Queued || st.PR.Draft || merged(st) {
+			if st.Enqueued != 1 || !st.Queued || st.PR.Draft || githubtest.MergeRequested(st) {
 				t.Fatalf("queue entries = %d, queued = %t, PR = %+v, writes = %q", st.Enqueued, st.Queued, st.PR, st.Writes)
 			}
 			if got := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); got != head {
@@ -78,7 +79,7 @@ func TestReconcileRespectsMergeBarriers(t *testing.T) {
 			f := newFixture(t)
 			f.s.config().Merge.Queue = tt.queue
 			f.approvedPR(write(t, tt.path))
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.MergeQueueOn, st.Behind = tt.queue, tt.behind
 				if tt.held {
 					st.Issue.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
@@ -96,7 +97,7 @@ func TestReconcileRespectsMergeBarriers(t *testing.T) {
 			cancel()
 			f.s.jobs.Wait()
 
-			if st := f.state(); st.Enqueued != 0 || merged(st) {
+			if st := f.state(); st.Enqueued != 0 || githubtest.MergeRequested(st) {
 				t.Errorf("writes = %q, want no merge or enqueue", st.Writes)
 			}
 			if got := f.s.status[7]; got.Action != tt.want.String() {
@@ -123,11 +124,11 @@ func TestReconcileRequiresMatchingMergeQueueConfiguration(t *testing.T) {
 			f := newFixture(t)
 			f.approvedPR(write(t, "change.md"))
 			f.s.config().Merge.Queue = tt.configured
-			f.edit(func(st *ghState) { st.MergeQueueOn = tt.branchQueue })
+			f.edit(func(st *githubtest.State) { st.MergeQueueOn = tt.branchQueue })
 
 			f.must()
 
-			if st := f.state(); merged(st) != (tt.want == actMerge) || st.Enqueued != 0 {
+			if st := f.state(); githubtest.MergeRequested(st) != (tt.want == actMerge) || st.Enqueued != 0 {
 				t.Errorf("writes = %q, want %s", st.Writes, tt.want)
 			}
 			if got := f.s.status[7]; got.Action != tt.want.String() || !strings.Contains(got.Reason, tt.reason) {
@@ -155,7 +156,7 @@ func TestReconcileRequeuesWithoutCurrentMergeGroupFailure(t *testing.T) {
 			f := newFixture(t)
 			f.approvedPR(write(t, "change.md"))
 			f.s.config().Merge.Queue = true
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				removedWithMergeGroup(st, tt.conclusion)
 				switch {
 				case tt.entryBeforeHead:
@@ -170,7 +171,7 @@ func TestReconcileRequeuesWithoutCurrentMergeGroupFailure(t *testing.T) {
 			f.must()
 
 			st := f.state()
-			if !st.Queued || st.Enqueued != 1 || merged(st) {
+			if !st.Queued || st.Enqueued != 1 || githubtest.MergeRequested(st) {
 				t.Errorf("writes = %q, want another enqueue", st.Writes)
 			}
 			if tt.entryBeforeHead && st.MergeGroupReads != 0 {
@@ -187,7 +188,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
 	head := f.state().PR.Head.SHA
 	attempts := len(f.ledger())
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		interruptedWithSummary(st, "cancelled", dependentSummary)
 	})
 	group := f.state().MergeGroupRuns[0].HeadSHA
@@ -198,7 +199,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 		t.Fatalf("first interruption = %+v, writes = %q", records, st.Writes)
 	}
 	cause := records[0].Cause
-	ghIssue, ok := f.state().find(cause)
+	ghIssue, ok := f.state().Find(cause)
 	if !ok || !ghIssue.HasLabel(issue.LabelBug) {
 		t.Fatalf("cause issue = %+v, want a bug", ghIssue)
 	}
@@ -222,7 +223,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 		records[1].Added.Equal(records[0].Added) {
 		t.Fatalf("second interruption = %+v, want a fresh entry for the same head, group and cause", records)
 	}
-	f.edit(func(st *ghState) { st.BehindHeads = map[string]int{group: 1} })
+	f.edit(func(st *githubtest.State) { st.BehindHeads = map[string]int{group: 1} })
 	f.reopenStore()
 	f.must()
 	if got := f.s.status[7]; got.Action != "wait" || !strings.Contains(got.Reason, fmt.Sprintf("#%d", cause)) {
@@ -245,7 +246,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 		t.Errorf("next step with a maintainer change request = %+v, want an implementer fix", got)
 	}
 
-	f.edit(func(st *ghState) { st.update(cause, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(cause, func(i *github.Issue) { i.State = "closed" }) })
 	f.must()
 	f.must()
 	f.s.jobs.Wait()
@@ -264,7 +265,7 @@ func TestReconcileRetriesMergeGroupWithOversizedAnnotations(t *testing.T) {
 	f.s.config().Merge.Queue = true
 	head := f.approvedPR(write(t, "change.md"))
 	jobs := make([]github.Job, 9)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		removedWithMergeGroup(st, "cancelled")
 		st.Annotations = make(map[int64][]string)
 		for i := range jobs {
@@ -325,7 +326,7 @@ func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T
 	f := newFixture(t)
 	f.s.config().Merge.Queue = true
 	f.approvedPR(write(t, "kindling/README.md"))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		removedWithMergeGroup(st, "timed_out")
 		st.FailOn, st.Lost = "POST issues", true
 		st.Annotations = map[int64][]string{42: {"The job has exceeded the maximum execution time"}}
@@ -344,7 +345,7 @@ func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T
 			t.Errorf("cause lacks the annotation:\n%s", item.Issue.Body)
 		}
 	}
-	f.edit(func(st *ghState) { st.update(cause, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(cause, func(i *github.Issue) { i.State = "closed" }) })
 	f.must()
 	requireNext(t, f, actAskMerge)
 	records := f.document().PullRequests[70].Interruptions
@@ -359,7 +360,7 @@ func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		interruptedWithSummary(st, "cancelled", dependentSummary)
 		st.Issue.User.Login = "me"
 		st.Issue.Body += "\n\n" + marker
@@ -370,7 +371,7 @@ func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 	if st := f.state(); st.Enqueued != 1 || len(records) != 1 || records[0].Cause != st.Issue.Number {
 		t.Fatalf("writes = %q, records = %+v, want one retry of the cause's own PR", st.Writes, records)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		secondInterruption(st)
 		st.MergeGroupRuns[1].Jobs = st.MergeGroupRuns[1].Jobs[:1]
 	})
@@ -399,7 +400,7 @@ func TestReconcileFixesRecordedRepeatInterruptionOfOwnIssue(t *testing.T) {
 	}
 	const otherCause = 8
 	f.add(github.Issue{Number: otherCause, Body: otherMarker})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		interruptedWithSummary(st, "cancelled", dependentSummary)
 		st.Issue.User.Login = "me"
 		st.Issue.Body += "\n\n" + ownMarker
@@ -411,7 +412,7 @@ func TestReconcileFixesRecordedRepeatInterruptionOfOwnIssue(t *testing.T) {
 		t.Fatalf("writes = %q, records = %+v, want one retry after recording cause #%d", st.Writes, records, otherCause)
 	}
 
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		secondInterruption(st)
 		st.MergeGroupRuns[1].Jobs = st.MergeGroupRuns[1].Jobs[:1]
 	})
@@ -421,7 +422,7 @@ func TestReconcileFixesRecordedRepeatInterruptionOfOwnIssue(t *testing.T) {
 		t.Fatalf("records = %+v, want a repeat with cause #7", records)
 	}
 
-	f.edit(func(st *ghState) { st.BehindHeads = map[string]int{records[1].Group: 1} })
+	f.edit(func(st *githubtest.State) { st.BehindHeads = map[string]int{records[1].Group: 1} })
 	f.reopenStore()
 	f.must()
 	f.s.jobs.Wait()
@@ -437,7 +438,7 @@ func TestReconcileRetriesMergeGroupWorkflowRead(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Merge.Queue = true
 	f.approvedPR(write(t, "change.md"))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		interruptedWithSummary(st, "cancelled", dependentSummary)
 		st.FailOn = "GET contents/.github/workflows/ci.yml"
 	})
@@ -493,7 +494,7 @@ func TestReconcileFixesUnknownMergeGroupFailures(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, h := mergeGroupFixFixture(t, config.RoleImplementer)
-			f.edit(func(st *ghState) { interruptedWithSummary(st, "cancelled", tt.workflow) })
+			f.edit(func(st *githubtest.State) { interruptedWithSummary(st, "cancelled", tt.workflow) })
 			f.must()
 			f.s.jobs.Wait()
 
@@ -518,7 +519,7 @@ func TestReconcileRecordsInterruptionWithRepositoryCISummary(t *testing.T) {
 	}
 	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
 	attempts := len(f.ledger())
-	f.edit(func(st *ghState) { interruptedWithSummary(st, "cancelled", string(workflow)) })
+	f.edit(func(st *githubtest.State) { interruptedWithSummary(st, "cancelled", string(workflow)) })
 	f.must()
 	f.s.jobs.Wait()
 
@@ -550,7 +551,7 @@ const dependentSummary = `jobs:
     runs-on: ubuntu-24.04
 ` + summaryStep
 
-func interruptedWithSummary(st *ghState, conclusion, workflow string) {
+func interruptedWithSummary(st *githubtest.State, conclusion, workflow string) {
 	removedWithMergeGroup(st, conclusion)
 	run := &st.MergeGroupRuns[0]
 	const path = ".github/workflows/ci.yml"
@@ -563,7 +564,7 @@ func interruptedWithSummary(st *ghState, conclusion, workflow string) {
 	}
 }
 
-func secondInterruption(st *ghState) {
+func secondInterruption(st *githubtest.State) {
 	st.Queued = false
 	run := st.MergeGroupRuns[0]
 	run.ID++
@@ -581,7 +582,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 	for _, role := range []string{config.RoleImplementer, config.RoleFixer} {
 		t.Run(role, func(t *testing.T) {
 			f, h := mergeGroupFixFixture(t, role)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				interruptedWithSummary(st, "timed_out", dependentSummary+"  integration:\n    name: Group integration\n")
 				for i := range 100 {
 					st.MergeGroupRuns[0].Jobs = append(st.MergeGroupRuns[0].Jobs, github.Job{
@@ -599,7 +600,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 			f.must()
 			f.s.jobs.Wait()
 
-			if st := f.state(); st.Enqueued != 0 || merged(st) {
+			if st := f.state(); st.Enqueued != 0 || githubtest.MergeRequested(st) {
 				t.Errorf("writes = %q, want a fix attempt", st.Writes)
 			}
 			if h.calls != 1 {
@@ -627,7 +628,7 @@ func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 	for _, role := range []string{config.RoleImplementer, config.RoleFixer} {
 		t.Run(role, func(t *testing.T) {
 			f, h := mergeGroupFixFixture(t, role)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				removedWithMergeGroup(st, "failure")
 				st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 1}
 			})
@@ -645,7 +646,7 @@ func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 				t.Fatalf("harness calls = %d, ledger = %+v, want no new attempt", h.calls, f.ledger())
 			}
 
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Queued = false
 				run := st.MergeGroupRuns[0]
 				run.ID++
@@ -691,11 +692,11 @@ func mergeGroupFixFixture(t *testing.T, role string) (*fixture, *designerHarness
 	return f, h
 }
 
-func removedWithMergeGroup(st *ghState, conclusion string) {
+func removedWithMergeGroup(st *githubtest.State, conclusion string) {
 	st.MergeQueueOn = true
 	st.HeadDate = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	st.QueueAdded = st.HeadDate.Add(time.Minute)
-	st.MergeGroupRuns = []fakeMergeGroupRun{{
+	st.MergeGroupRuns = []githubtest.MergeGroupRun{{
 		ID: 78, WorkflowID: 8, HeadBranch: "gh-readonly-queue/main/pr-70-0123abcd",
 		HeadSHA:   "abcdef012345abcdef012345abcdef012345abcd",
 		CreatedAt: st.QueueAdded.Add(time.Minute), Conclusion: conclusion,

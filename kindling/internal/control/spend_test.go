@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -107,7 +108,7 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
 		t.Fatalf("legacy spend after settings change and replan = %+v, %v", o.Spend, err)
 	}
-	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
+	f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
 	o, err = f.s.observe(context.Background(), 7)
 	if err != nil || o.Spend.Outcome != issues.BelowLimits || o.Spend.Cap != 40 || o.Spend.Ceiling != 200 || o.Spend.Total != 21 {
 		t.Fatalf("changed risk spend = %+v, %v", o.Spend, err)
@@ -188,7 +189,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 		}
 	}
 	markRisk := func() {
-		f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
+		f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
 	}
 	check(7, 5, false, issues.AtCeiling)
 	markRisk()
@@ -266,7 +267,7 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 			f.repo.Run(f.repo.Origin, "merge", "--squash", issue.BranchName(7))
 			f.repo.Run(f.repo.Origin, "commit", "-m", "squash")
 			merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
 			})
 			f.reopenStore()
@@ -289,7 +290,7 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Commands.Prepare = []string{"bash", "-ec", "exit 1"}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
 	})
 	f.replanStep(actImplement)
@@ -307,7 +308,7 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 		t.Fatalf("preparation bound a ceiling: %+v", ceiling)
 	}
 	f.s.config().Limits.RescopeAt.Risky = 12
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"})
 	})
 	f.s.config().Commands.Prepare = nil
@@ -324,7 +325,7 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 21 })
 	f.replanStep(actTriage)
-	f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
+	f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
 	if err := f.reconcile(); err == nil || len(f.created()) != 1 ||
 		!strings.Contains(f.state().Issue.Body, "queue expires leases") || !branchPushed(f) {
 		t.Fatalf("expected interruption during PR disposition: %v", err)
@@ -413,7 +414,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.setSlots(1)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
 	})
@@ -453,7 +454,7 @@ func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Risk.Label = "risk"
-	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
+	f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
 	f.s.config().Limits.RescopeAt.Risky = 2
 	f.s.config().Limits.SpendCap.Risky = 3
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c", Price: agent.Price{Input: 1e6}}}

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // A failed mechanical repair is pushed, and another advance of main must
@@ -25,7 +26,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
 	old := f.approvedPR(write(t, "a.txt"))
 	f.repo.Commit("main", map[string]string{"other.txt": "main\n"}, "move base")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Behind, st.CIConclusion = 1, "failure"
 	})
 	f.replanStep(actRebase)
@@ -42,7 +43,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	if got := f.repo.Run(f.repo.Origin, "ls-tree", "--name-only", head); strings.Contains(got, "partial-repair") {
 		t.Fatalf("pushed discarded edits: %s", got)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Behind = 0
 		st.MainSHA, st.MainLog = head, "integration mismatch"
 		st.MainJobs = []github.Job{{ID: 42, Name: "Integration", Status: "completed", Conclusion: "failure"}}
@@ -51,7 +52,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 		t.Fatalf("next = %+v, want CI repair on delivered head", next)
 	}
 	f.repo.Commit("main", map[string]string{"another.txt": "main again\n"}, "move base again")
-	f.edit(func(st *ghState) { st.Behind = 1 })
+	f.edit(func(st *githubtest.State) { st.Behind = 1 })
 	f.restartReplan()
 	f.replanStep(actImplement)
 	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeDone {
@@ -71,7 +72,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 	f.approvedPR(write(t, "change.txt"))
 	f.repo.Commit("main", map[string]string{"base.txt": "first base\n"}, "move base")
-	f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 1, "failure" })
+	f.edit(func(st *githubtest.State) { st.Behind, st.CIConclusion = 1, "failure" })
 	f.replanStep(actRebase)
 	delivery := f.lastAttempt(ledger.RoleKindling)
 	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.IsZero() {

@@ -9,6 +9,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author/authortest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -69,7 +71,7 @@ func listed(drafts []issue.Draft) []issue.Draft {
 // declares it; the nulls are the template's.
 func followUpJSON(key, kind string, extra map[string]any) map[string]any {
 	f := map[string]any{
-		"key": key, "title": "Do " + key + " in the scheduler", "body": formBody("Work on "+key+" for the scheduler.", key+" is done."),
+		"key": key, "title": "Do " + key + " in the scheduler", "body": filingtest.FormBody("Work on "+key+" for the scheduler.", key+" is done."),
 		"kind": kind, "areas": []string{}, "parent": nil, "parent_draft": nil,
 		"after": []string{}, "blocked_by": []int{}, "blocks": []int{}, "workflow": nil,
 	}
@@ -89,7 +91,7 @@ func doneJSON(t *testing.T, followUps ...map[string]any) string {
 // name no parent, or extra links from membership.
 func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	result := doneJSON(t,
-		followUpJSON("scheduler", issue.DraftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
+		followUpJSON("scheduler", issue.DraftEpic, map[string]any{"body": filingtest.FormBody("Rewrite the scheduler.", "every slot is accounted for.")}),
 		followUpJSON("first-part", issue.DraftTask, map[string]any{"parent_draft": "scheduler"}),
 		followUpJSON("second-part", issue.DraftTask, map[string]any{"parent_draft": "scheduler", "after": []string{"first-part"}}),
 		followUpJSON("third-part", issue.DraftTask, map[string]any{"parent_draft": "scheduler", "title": "Show the scheduler rewrite in kindling/ runs"}),
@@ -126,7 +128,7 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	filed := f.mustFile(drafts...)
 
 	epic, first, second, third := filed[0].Issue.Number, filed[1].Issue.Number, filed[2].Issue.Number, filed[3].Issue.Number
-	if view := f.state().view(epic); view.Type == nil || view.Type.Name != issue.TypeEpic {
+	if view := f.state().View(epic); view.Type == nil || view.Type.Name != issue.TypeEpic {
 		t.Errorf("the epic filed as %+v", view)
 	}
 	for _, n := range []int{first, second, third} {
@@ -142,8 +144,8 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 		t.Errorf("unexpected dependency links: %v", edges)
 	}
 	// Only the follow-up that names kindling/ gets a priority.
-	assertFiledPriority(t, f.state().view(first), "")
-	assertFiledPriority(t, f.state().view(third), "p1")
+	githubtest.AssertPriority(t, f.state().View(first), "")
+	githubtest.AssertPriority(t, f.state().View(third), "p1")
 }
 
 // A key that names no earlier follow-up goes back in the turn with its path,
@@ -156,7 +158,7 @@ func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 		followUpJSON("second", issue.DraftTask, nil),
 	)
 	unknown := doneJSON(t,
-		followUpJSON("scheduler", issue.DraftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
+		followUpJSON("scheduler", issue.DraftEpic, map[string]any{"body": filingtest.FormBody("Rewrite the scheduler.", "every slot is accounted for.")}),
 		followUpJSON("first", issue.DraftTask, map[string]any{"parent_draft": "schedular"}),
 	)
 	fixed := doneJSON(t, followUpJSON("first", issue.DraftTask, nil), followUpJSON("second", issue.DraftTask, map[string]any{"after": []string{"first"}}))

@@ -9,9 +9,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func diagnosisFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) {
@@ -37,7 +39,7 @@ func refusedScouts() []ledger.Attempt {
 func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	f, h := diagnosisFixture(t, marshal(t, ledger.Triage{
 		Action: ledger.TriageTask, Reason: "The range rule refuses a function edited in part.",
-		Title: "Accept a partly edited range", Body: formBody("The rule is too strict.", "a mixed range is accepted."),
+		Title: "Accept a partly edited range", Body: filingtest.FormBody("The rule is too strict.", "a mixed range is accepted."),
 		Defect: issue.DefectMerged, KindlingChange: true, Guidance: "Cite the whole function.",
 	}))
 	f.record(refusedScouts()...)
@@ -68,13 +70,13 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	if len(filed) != 1 || filed[0].Title != "Accept a partly edited range" {
 		t.Fatalf("filed %+v, want the fix", filed)
 	}
-	assertFiledPriority(t, filed[0], "p0")
+	githubtest.AssertPriority(t, filed[0], "p0")
 	if next := f.next(); next.kind != actWait {
 		t.Errorf("next = %s (%s), want to wait for the fix", next.kind, next.reason)
 	}
 
-	f.edit(func(st *ghState) {
-		st.update(filed[0].Number, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(filed[0].Number, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 	})
 	if next := f.next(); next.kind != actPlan {
 		t.Errorf("after the fix next = %s (%s), want the issue's own work", next.kind, next.reason)
@@ -139,10 +141,10 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 	f.add(github.Issue{Number: 41, Title: "Fix the filing", Body: "Needed."})
 	f.add(github.Issue{Number: 42, Title: "Dropped", State: "closed", StateReason: "not_planned"})
 	started := time.Now().Add(-time.Hour)
-	d := leaseDraft()
+	d := filingtest.LeaseDraft()
 	d.BlockedBy = []int{42}
 	mergedDesign(f, doneRow(config.RoleDesigner, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.DesignLabel})
 	})
 	f.postDrafts(started, d)
@@ -159,8 +161,8 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 	if len(h.specs) != 1 {
 		t.Errorf("%d model calls, statements %q", len(h.specs), f.statements())
 	}
-	f.edit(func(st *ghState) {
-		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 	})
 	if next := f.next(); next.kind != actFileDrafts {
 		t.Errorf("after the fix next = %s (%s), want to file again", next.kind, next.reason)
@@ -244,7 +246,7 @@ func TestDiagnosable(t *testing.T) {
 // The running build still refuses the filing until it contains the fix. Reject
 // filing again on the old build.
 func TestMergedIssueWaitsForTheRebuild(t *testing.T) {
-	merged := openPR("h1", false)
+	merged := githubtest.OpenPR("h1", false)
 	merged.State, merged.Merged = "closed", true
 	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: merged}, needsBuild: &rebuildNeed{blocker: 41, merged: "new", built: "old"}}
 	if act := derive(o, testLimits); act.kind != actWait || act.statement != nil {

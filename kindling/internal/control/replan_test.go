@@ -12,9 +12,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 const (
@@ -40,7 +42,7 @@ func setupReplanFixture(f *fixture, results []string, scripts ...string) (*fixtu
 	f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/d/low", "two/c/low"}}
 	h := &scriptedReviewer{results: results, scripts: scripts}
 	f.fakeDelivery(h)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = labelsNamed("kindling", "area/queue")
 		st.Issue.Title, st.Issue.Body = "Change issue scope", "Original scope"
 		st.Issue.User.Login = "me"
@@ -58,11 +60,11 @@ func triageResult(t *testing.T, action, disposition string) string {
 func replanDecision(action, disposition string) ledger.Triage {
 	decision := ledger.Triage{
 		Action: action, Reason: replanReason, Guidance: scopeChange, PRDisposition: disposition,
-		ReplacementBody: formBody("The issue now covers the queue.", "the queue expires leases."),
+		ReplacementBody: filingtest.FormBody("The issue now covers the queue.", "the queue expires leases."),
 		Defect:          issue.DefectNone,
 	}
 	if action == ledger.TriageSplit {
-		decision.Title, decision.Body = "Extract the lease parser", formBody("Read lease files.", "malformed leases are rejected.")
+		decision.Title, decision.Body = "Extract the lease parser", filingtest.FormBody("Read lease files.", "malformed leases are rejected.")
 	}
 	return decision
 }
@@ -118,10 +120,10 @@ func (f *fixture) restartReplan() {
 }
 
 func (f *fixture) resyncReplanScheduled() bool {
-	f.edit(func(st *ghState) { st.ListIssues = true })
+	f.edit(func(st *githubtest.State) { st.ListIssues = true })
 	f.s.resync(context.Background())
 	scheduled := f.s.queued(7)
-	f.edit(func(st *ghState) { st.ListIssues = false })
+	f.edit(func(st *githubtest.State) { st.ListIssues = false })
 	f.s.resetScheduler()
 	return scheduled
 }
@@ -144,7 +146,7 @@ func plannerSplitNeed() ledger.Need {
 	return ledger.Need{
 		Kind:    ledger.NeedSplit,
 		Summary: "Extract the lease parser",
-		What:    formBody("Read lease files.", "malformed leases are rejected."),
+		What:    filingtest.FormBody("Read lease files.", "malformed leases are rejected."),
 		State:   "Use the parser in the queue and expire leases.",
 		Why:     "The parser can be tested and merged before the queue calls it.",
 		Tools:   []string{},
@@ -182,7 +184,7 @@ func TestPlannerSplitWaitsForPartAndFreshPlan(t *testing.T) {
 		t.Fatalf("a role ran while the part was open, got %d calls", len(h.specs))
 	}
 
-	f.edit(func(st *ghState) { st.update(filed[0].Number, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(filed[0].Number, func(i *github.Issue) { i.State = "closed" }) })
 	f.replanStep(actPlan)
 	briefHas(t, h.specs[2].Brief, []string{"the queue expires leases.", scopeChange}, nil)
 	if next := f.next(); next.kind != actImplement {
@@ -309,7 +311,7 @@ func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
 	f.replanStep(actUnblock)
 	f.replanStep(actPlan)
 	f.replanStep(actTriage)
-	f.edit(func(st *ghState) { st.HideEdges = 7 })
+	f.edit(func(st *githubtest.State) { st.HideEdges = 7 })
 	f.replanStep(actUnblock)
 
 	if st := f.state(); !slices.Equal(st.Hidden[7], blockers) || len(st.Edges[7]) != 0 {
@@ -336,11 +338,11 @@ func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
 	f.restartReplan()
 	wait("blocked by #32, #39, #43")
 
-	f.edit(func(st *ghState) { st.update(32, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(32, func(i *github.Issue) { i.State = "closed" }) })
 	wait("blocked by #39, #43")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		for _, n := range []int{39, 43} {
-			st.update(n, func(i *github.Issue) { i.State = "closed" })
+			st.Update(n, func(i *github.Issue) { i.State = "closed" })
 		}
 	})
 	if next := f.next(); next.kind != actPlan {
@@ -387,7 +389,7 @@ func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
 		{"open", actWait, 0},
 		{"closed", actPlan, 2},
 	} {
-		f.edit(func(st *ghState) { st.update(32, func(i *github.Issue) { i.State = tc.state }) })
+		f.edit(func(st *githubtest.State) { st.Update(32, func(i *github.Issue) { i.State = tc.state }) })
 		o, err := f.s.observe(context.Background(), 7)
 		if err != nil {
 			t.Fatal(err)
@@ -407,7 +409,7 @@ func TestDeletedDeferralBlockerDoesNotBlock(t *testing.T) {
 	f.add(github.Issue{Number: 32})
 	f.add(github.Issue{Number: 39})
 	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32, 39}})
-	f.edit(func(st *ghState) { delete(st.Others, 32) })
+	f.edit(func(st *githubtest.State) { delete(st.Others, 32) })
 
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
@@ -420,7 +422,7 @@ func TestDeletedDeferralBlockerDoesNotBlock(t *testing.T) {
 		t.Fatalf("next = %s (%s), want to wait", next.kind, next.reason)
 	}
 
-	f.edit(func(st *ghState) { st.update(39, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(39, func(i *github.Issue) { i.State = "closed" }) })
 	if next := f.next(); next.kind != actPlan {
 		t.Fatalf("next = %s (%s), want to resume planning", next.kind, next.reason)
 	}
@@ -431,7 +433,7 @@ func TestRecordedBlockerReadFailure(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 32})
 	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blocker: 32})
-	f.edit(func(st *ghState) { st.FailOn = "GET issues/32" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/32" })
 
 	_, err := f.s.observe(context.Background(), 7)
 	if err == nil || !strings.Contains(err.Error(), "observe recorded blocker #32") {
@@ -445,7 +447,7 @@ func TestTriageFilesTaskWithDependency(t *testing.T) {
 			f, _ := replanFixture(t, []string{marshal(t, ledger.Triage{
 				Action: ledger.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
 				Reason:    "The source needs a lease parser that accepts typed needs.",
-				Body:      formBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
+				Body:      filingtest.FormBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
 				BlockedBy: []int{30},
 			})})
 			f.add(github.Issue{Number: 30, State: state, Title: "Add the typed Need"})
@@ -518,7 +520,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			if verdict == ledger.OutcomeDesign {
 				wantTitle = "Extend the queue"
 			}
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.PRTitle = priorTitle
 				if verdict == ledger.OutcomeDesign {
 					st.PRBody = deliveryPRBody(7, "The replacement scope is delivered.")
@@ -727,7 +729,7 @@ func TestReplanCloseRecoversLostResponse(t *testing.T) {
 		"", "", "test ! -e old-pr.txt\nprintf replacement > replacement.txt")
 	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
-	f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
+	f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
 	if err := f.reconcile(); err == nil || f.state().PR.State != "closed" || !branchPushed(f) {
 		t.Fatalf("lost response did not leave a closed PR and the original branch: %v", err)
 	}
@@ -737,7 +739,7 @@ func TestReplanCloseRecoversLostResponse(t *testing.T) {
 	if f.writes("PATCH pulls/70") != 1 || len(f.commentsOn(70, replanReason)) != 1 || branchPushed(f) {
 		t.Fatalf("close did not settle exactly once: writes %q, branch present %v", f.state().Writes, branchPushed(f))
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		delete(st.Comments, 7)
 		delete(st.Comments, 70)
 	})
@@ -788,7 +790,7 @@ func TestReplanChecksGitHubBodyLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decision := replanDecision(ledger.TriageRedo, ledger.PrClose)
-			decision.ReplacementBody = formBody(strings.Repeat("x", tc.decision), "the queue expires leases.")
+			decision.ReplacementBody = filingtest.FormBody(strings.Repeat("x", tc.decision), "the queue expires leases.")
 			f, h := replanFixture(t, []string{marshal(t, decision)})
 			f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 			if tc.prior != 0 {
@@ -841,7 +843,7 @@ func TestReplanRejectsMissingScopeBeforeWrites(t *testing.T) {
 			f, _ := replanFixture(t, []string{marshal(t, decision)})
 			f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 			f.addEpic(20)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Issue.Body, st.Parent = original, 20
 			})
 
@@ -879,24 +881,24 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 			f, h := replanFixture(t, []string{triageResult(t, ledger.TriageSplit, disposition), planResult(t), replanDelivery},
 				"", "test ! -e old-pr.txt", authorScript+"\nprintf replacement > replacement.txt")
 			f.seedReplan(verdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "split the work", What: "split the work"}))
-			f.add(github.Issue{Number: 30, Title: "Extract the lease parser", Body: formBody("Read lease files.", "malformed leases are rejected.")})
+			f.add(github.Issue{Number: 30, Title: "Extract the lease parser", Body: filingtest.FormBody("Read lease files.", "malformed leases are rejected.")})
 			if tc.epic {
 				f.addEpic(20)
 				sibling := github.Issue{ID: 21000, Number: 21, State: "open", Body: "**Accepts:** #20"}
 				f.add(sibling)
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					st.Parent, st.Parents = 20, map[int]int{21: 20}
 					st.SubIssues = map[int][]github.Issue{20: {st.Issue, sibling}}
 				})
 			}
 			f.replanStep(actTriage)
-			f.edit(func(st *ghState) { st.Lost, st.FailOn = true, tc.failure })
+			f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, tc.failure })
 			if err := f.reconcile(); err == nil || len(f.created()) != 1 {
 				t.Fatalf("failure did not persist the first filing: %v, writes %q", err, f.state().Writes)
 			}
 			part := f.created()[0].Number
 			if tc.closed {
-				f.edit(func(st *ghState) { st.update(part, func(i *github.Issue) { i.State = "closed" }) })
+				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "closed" }) })
 			}
 
 			f.restartReplan()
@@ -924,7 +926,7 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 				if len(h.specs) != 1 {
 					t.Fatal("a role ran while the first part was open")
 				}
-				f.edit(func(st *ghState) { st.update(part, func(i *github.Issue) { i.State = "closed" }) })
+				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "closed" }) })
 			}
 
 			f.replanStep(actPlan)
@@ -982,7 +984,7 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 		f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
 		f.replanStep(actTriage)
 		f.replanStep(actUnblock)
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.FailOn = "POST issues/7/comments"
 		})
 		f.replanStep(actPlan)
@@ -996,22 +998,6 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 		}
 		briefHas(t, h.specs[2].Brief, []string{newPlanText}, []string{priorPlanText})
 	})
-}
-
-// Rewriting the scope must keep the origin key while rendering model-written
-// mentions and marker syntax inert.
-func TestReplanBodyRetainsControllerMetadata(t *testing.T) {
-	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 20, Key: "queue-scope"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ghIssue := github.Issue{Parent: 20, Body: "Earlier scope\n\n**Accepts:** #20\n\n" + marker}
-	body := issue.ReplacementBody(ghIssue, "Check the queue with @maintainer.\n\n**Done when:** Queue checked.\n\n<!-- injected -->")
-	if strings.Contains(body, "**Accepts:**") || !issue.HasDoneWhen(body) ||
-		!strings.HasSuffix(body, marker) || strings.Contains(body, "Earlier scope") ||
-		strings.Contains(body, "@maintainer") || strings.Contains(body, "<!-- injected") {
-		t.Errorf("unexpected replacement body %q", body)
-	}
 }
 
 func TestReplanCompletionCreditsOnceAcrossReplay(t *testing.T) {
@@ -1039,7 +1025,7 @@ func TestExistingReleasesStaleDependants(t *testing.T) {
 	for _, n := range []int{8, 43, 51} {
 		f.add(github.Issue{Number: n})
 	}
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{43: {51}, 51: {7}, 8: {7}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{43: {51}, 51: {7}, 8: {7}} })
 	f.record(triageRow(ledger.Triage{
 		Action: ledger.TriageExisting, Reason: "The remainder needs the record.", BlockedBy: []int{43}, ReleaseDependants: []int{51},
 	}))
@@ -1074,7 +1060,7 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 			f.add(github.Issue{Number: 8})
 			f.add(github.Issue{Number: 9})
 			f.add(github.Issue{Number: 21, Body: "**Accepts:** #20"})
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Parent, st.Parents = 20, map[int]int{21: 20}
 				st.Edges = map[int][]int{8: {7}, 9: {7}, 21: {7}}
 			})
@@ -1086,7 +1072,7 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 
 			f.replanStep(actTriage)
 			if failure != "" {
-				f.edit(func(st *ghState) { st.Lost, st.FailOn = true, failure })
+				f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, failure })
 				if err := f.reconcile(); err == nil {
 					t.Fatal("the lost response was not reported")
 				}
@@ -1115,7 +1101,7 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 				if !slices.Equal(o.blockedBy, want) {
 					t.Errorf("#8 waits on %v, want %v", o.blockedBy, want)
 				}
-				f.edit(func(st *ghState) { st.update(part, func(i *github.Issue) { i.State = "closed" }) })
+				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "closed" }) })
 			}
 		})
 	}

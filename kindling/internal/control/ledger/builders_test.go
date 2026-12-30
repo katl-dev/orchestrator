@@ -92,3 +92,24 @@ func rewrittenRejectionLedger() Ledger {
 		reviewRow(config.RoleReviewer, OutcomeChanges, "h3"),
 	}}
 }
+
+var blockedNeed = &Need{
+	Kind: NeedPrerequisite, Summary: "Blocked by #30, #31: both change the queue",
+	What: "The queue needs the typed Need.", Why: "The planner cannot change two issues' code.",
+}
+
+// stoppedBy is the ledger after role stopped with need, was held and released.
+func stoppedBy(role string, need *Need) []Attempt {
+	stop := Attempt{Role: role}
+	stop.Stop(*need)
+	return []Attempt{
+		stop,
+		triageRow(Triage{Action: TriageMaintainer}),
+		kindlingRow(OutcomeEscalated),
+		kindlingRow(OutcomeReleased),
+	}
+}
+
+func verdict(outcome, head string) Attempt {
+	return reviewRow(config.RoleRiskJudge, outcome, head)
+}

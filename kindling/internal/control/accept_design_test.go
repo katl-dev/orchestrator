@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // The fake harness checks the designer's linked work and path limits, and
@@ -180,7 +181,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 	f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
 	f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
 	f.add(github.Issue{Number: 11, Title: "Open dependant"})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.TrackPR = true
 		st.Edges = map[int][]int{9: {7}, 11: {7}}
 		st.RenderedWork = map[string]any{
@@ -240,7 +241,7 @@ func designMergesGreen(t *testing.T) {
 
 	// Even a green design with a risk mark uses the independent design reviewer.
 	f.s.config().Risk.Label = "risk"
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
 	})
 	approved := head()
@@ -255,7 +256,7 @@ func designMergesGreen(t *testing.T) {
 	briefHas(t, reviewers[0].Brief, []string{"The designer has no drafts in force"}, []string{"## Risk"})
 
 	// An approved design that fails CI goes to the fixer and then to recheck.
-	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+	f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
 	step(actFix)
 	last := f.lastAttempt(config.RoleFixer)
 	green := head()
@@ -264,14 +265,14 @@ func designMergesGreen(t *testing.T) {
 		t.Fatalf("fixer launches %d, designer launches %d, fixer %+v on head %s; want one fixer attempt that pushed a new head",
 			len(launches(*launched, fixerText)), len(launches(*launched, designerText)), last, approved)
 	}
-	f.edit(func(st *ghState) { st.CIConclusion = "success" })
+	f.edit(func(st *githubtest.State) { st.CIConclusion = "success" })
 	f.harnesses["one"] = roleHarness{name: "one", result: `{"verdict":"holds","summary":"The link repair keeps the design."}`, specs: launched}
 	step(actRecheck)
 	if last := f.lastAttempt(config.RoleRechecker); last.Head != green || last.Outcome != ledger.OutcomeHolds {
 		t.Fatalf("recheck attempt = %+v, want approval carried to %s", last, green)
 	}
 	step(actMerge)
-	if st := f.state(); !merged(st) || st.MergedSHA != green {
+	if st := f.state(); !githubtest.MergeRequested(st) || st.MergedSHA != green {
 		t.Errorf("design pull request was not merged at its head %s: merged sha %q, writes %q", green, st.MergedSHA, st.Writes)
 	}
 

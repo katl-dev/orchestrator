@@ -12,27 +12,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 type mergeObservationGitHub struct {
-	fakeGitHub
+	githubtest.GitHub
 	onRequest func(*http.Request)
 }
 
 func (g mergeObservationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	// The hook may block or run another pass before the fake locks its state.
 	g.onRequest(r)
-	return g.fakeGitHub.RoundTrip(r)
+	return g.GitHub.RoundTrip(r)
 }
 
 func setMergeObservationHook(f *fixture, hook func(*http.Request)) {
 	f.t.Helper()
 	transport := mergeObservationGitHub{
-		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
-		onRequest:  hook,
+		GitHub:    githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
+		onRequest: hook,
 	}
 	f.transport.use(transport)
 }
@@ -50,13 +52,13 @@ func prepareMergePair(f *fixture) (firstHead, peerHead string) {
 		}
 	})
 	peerHead = f.repo.Commit(issue.BranchName(6), map[string]string{"other/second.go": "package other\n"}, "second change")
-	peer := openPR(peerHead, false)
+	peer := githubtest.OpenPR(peerHead, false)
 	peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", issue.BranchName(6)
 	ghIssue := openIssue()
 	ghIssue.Number, ghIssue.User.Login = 6, "a"
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Base.Ref = "main"
-		st.Others = map[int]otherIssue{6: {Issue: ghIssue}}
+		st.Others = map[int]githubtest.OtherIssue{6: {Issue: ghIssue}}
 		st.OtherPRs = []github.PR{*peer}
 	})
 	if err := f.s.store.Edit(6, func(d *issue.Document) {
@@ -84,7 +86,7 @@ func TestReconcileReobservesAfterInterveningMerge(t *testing.T) {
 			s := f.s
 			mergedHead, staleHead := prepareMergePair(f)
 			if tc.lost {
-				f.edit(func(st *ghState) { st.FailOn, st.Lost = firstMerge, true })
+				f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = firstMerge, true })
 			}
 			ctx := t.Context()
 			merge := sync.OnceFunc(func() {
@@ -116,7 +118,7 @@ func TestReconcileReobservesAfterInterveningMerge(t *testing.T) {
 				t.Fatalf("stale pass did not wait and requeue, status %+v", s.status[6])
 			}
 
-			f.edit(func(st *ghState) { st.BehindHeads = map[string]int{staleHead: 1} })
+			f.edit(func(st *githubtest.State) { st.BehindHeads = map[string]int{staleHead: 1} })
 			if err := s.reconcile(ctx, 6); err != nil {
 				t.Fatal(err)
 			}
@@ -128,13 +130,13 @@ func TestReconcileReobservesAfterInterveningMerge(t *testing.T) {
 }
 
 type dependencyObservationGitHub struct {
-	fakeGitHub
+	githubtest.GitHub
 	method, path    string
 	afterDependency func()
 }
 
 func (g *dependencyObservationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := g.fakeGitHub.RoundTrip(r)
+	resp, err := g.GitHub.RoundTrip(r)
 	if g.afterDependency != nil && r.Method == g.method && r.URL.Path == g.path {
 		after := g.afterDependency
 		g.afterDependency = nil // Filing can read the same routes.
@@ -155,19 +157,19 @@ func newDependencyObservationFixture(t *testing.T, task, blocked int, method, pa
 	if blocked != task {
 		f.addEpic(blocked)
 	}
-	d := leaseDraft()
+	d := filingtest.LeaseDraft()
 	d.Blocks = []int{blocked}
 	f.postDrafts(a.Started, d)
 	if lost {
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.FailOn, st.Lost = fmt.Sprintf("POST issues/%d/dependencies/blocked_by", blocked), true
 		})
 	}
 
 	transport := &dependencyObservationGitHub{
-		fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
-		method:     method,
-		path:       path,
+		GitHub: githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
+		method: method,
+		path:   path,
 		afterDependency: func() {
 			err := s.reconcile(t.Context(), 7)
 			if lost {
@@ -205,7 +207,7 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 			s.sched.Start(task, false)
 			s.sched.End(task, true) // a job has just ended, so the task contends for a slot
 			if tc.blocked != task {
-				f.edit(func(st *ghState) { st.Parents = map[int]int{task: tc.blocked} })
+				f.edit(func(st *githubtest.State) { st.Parents = map[int]int{task: tc.blocked} })
 			}
 			ctx := t.Context()
 			if err := s.reconcile(ctx, task); err != nil {

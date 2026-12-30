@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // lanePR is issue n's approved, green pull request, behind the default branch,
@@ -170,8 +171,8 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "priority/p0")
 			f.addOpenPR()
-			f.edit(func(st *ghState) {
-				st.Issue.FieldValues = fakePriorityValue("p1")
+			f.edit(func(st *githubtest.State) {
+				st.Issue.FieldValues = githubtest.PriorityValue("p1")
 				st.StripFieldNames = true
 				st.FailFieldLookup = tc.failLookup
 			})
@@ -379,7 +380,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 		}
 	})
 	t.Run("a p0 is exempt", func(t *testing.T) {
-		urgent := observed{Snapshot: issue.Snapshot{Issue: prioritised(openIssue(), "p0"), Plan: inForce}}
+		urgent := observed{Snapshot: issue.Snapshot{Issue: githubtest.Prioritised(openIssue(), "p0"), Plan: inForce}}
 		if act := decide(withOpen(two...), urgent); act.kind != actImplement {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
@@ -408,9 +409,9 @@ func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 	issues := []github.Issue{
 		inherited,
 		labelled(11, issue.LabelTask, issue.LabelNoPlan),
-		prioritised(labelled(12, issue.LabelTask, issue.LabelNoPlan), "p2"),
-		prioritised(labelled(13), "p2"),
-		prioritised(labelled(14), "p1"),
+		githubtest.Prioritised(labelled(12, issue.LabelTask, issue.LabelNoPlan), "p2"),
+		githubtest.Prioritised(labelled(13), "p2"),
+		githubtest.Prioritised(labelled(14), "p1"),
 	}
 	s := &Kindling{
 		lane:                 map[int]laneEntry{10: {owned: true}},
@@ -422,10 +423,10 @@ func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 		issue github.Issue
 		want  actionKind
 	}{
-		{"p0", prioritised(labelled(8), "p0"), actPlan},
-		{"p1", prioritised(labelled(8), "p1"), actPlan},
-		{"p2", prioritised(labelled(8), "p2"), actWait},
-		{"p3", prioritised(labelled(8), "p3"), actWait},
+		{"p0", githubtest.Prioritised(labelled(8), "p0"), actPlan},
+		{"p1", githubtest.Prioritised(labelled(8), "p1"), actPlan},
+		{"p2", githubtest.Prioritised(labelled(8), "p2"), actWait},
+		{"p3", githubtest.Prioritised(labelled(8), "p3"), actWait},
 		{"inherited p1", inherited, actPlan},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -452,7 +453,7 @@ func TestPlannedAheadExemptions(t *testing.T) {
 	}{
 		{"ordinary first plan", func(*observed, *config.Limits) {}, actWait},
 		{"replan with PR", func(o *observed, _ *config.Limits) {
-			o.PR = openPR("head", true)
+			o.PR = githubtest.OpenPR("head", true)
 			o.Replan = &ledger.Attempt{Triage: &ledger.Triage{Action: ledger.TriageRedo}}
 		}, actPlan},
 		{"replan without PR", func(o *observed, _ *config.Limits) {
@@ -491,7 +492,7 @@ func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixt
 	cfg.Models, cfg.Roles = independenceConfig()
 	cfg.Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.fakeDelivery(h)
-	f.edit(func(st *ghState) { st.TrackPR, st.CIStatus = true, "in_progress" })
+	f.edit(func(st *githubtest.State) { st.TrackPR, st.CIStatus = true, "in_progress" })
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(func() {
 		cancel()
@@ -504,9 +505,9 @@ func (f *fixture) listCapPR(n int) {
 	f.t.Helper()
 	f.add(labelled(n, issue.LabelTask))
 	head := f.repo.Commit(issue.BranchName(n), map[string]string{"change.txt": "change\n"}, "change")
-	pr := openPR(head, true)
+	pr := githubtest.OpenPR(head, true)
 	pr.Number, pr.Base.Ref, pr.Head.Ref = 70+n, "main", issue.BranchName(n)
-	f.edit(func(st *ghState) { st.OtherPRs = append(st.OtherPRs, *pr) })
+	f.edit(func(st *githubtest.State) { st.OtherPRs = append(st.OtherPRs, *pr) })
 }
 
 func (f *fixture) requireCapWait(n, count int) {
@@ -576,7 +577,7 @@ func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
 	f.syncPlanningQueue(ctx)
 	f.requirePlanWait(9, 2)
 
-	f.edit(func(st *ghState) { st.OtherPRs[0].State = "closed" })
+	f.edit(func(st *githubtest.State) { st.OtherPRs[0].State = "closed" })
 	f.s.requeueAfterMerge(11)
 	for f.s.queueLen() > 0 {
 		f.stepCapQueue(ctx)
@@ -610,9 +611,9 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	}
 	f.requirePlanWait(8, 1)
 
-	f.edit(func(st *ghState) { st.CIStatus = "completed" })
+	f.edit(func(st *githubtest.State) { st.CIStatus = "completed" })
 	f.must()
-	if !merged(f.state()) {
+	if !githubtest.MergeRequested(f.state()) {
 		t.Fatalf("pull request did not merge: %+v", f.s.status[7])
 	}
 	if !f.s.queued(8) {
@@ -652,15 +653,15 @@ func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
 			f.requirePlanWait(8, 1)
 			switch change {
 			case "hold":
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 				})
 				f.must()
 			case "closure":
-				f.edit(func(st *ghState) { st.setIssueState(7, "closed", "not_planned") })
+				f.edit(func(st *githubtest.State) { st.SetIssueState(7, "closed", "not_planned") })
 				f.must()
 			case "blocker":
-				f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {10}} })
+				f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {10}} })
 				f.s.resync(ctx)
 			}
 			if !f.s.queued(8) {
@@ -685,7 +686,7 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 	f.s.setSlots(1)
 	cfg.Limits.PlannedAhead = 1
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(issue.LabelTask) })
+	f.edit(func(st *githubtest.State) { st.Issue.Labels = labelsNamed(issue.LabelTask) })
 	f.add(labelled(8, issue.LabelTask, issue.LabelActionNeeded))
 	f.s.resync(ctx)
 
@@ -788,7 +789,7 @@ func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 	h := &scriptedReviewer{results: []string{replanDelivery}, scripts: []string{"printf finished > result.txt"}}
 	f, ctx := implementationCapFixture(t, 1, h)
 	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
-	f.edit(func(st *ghState) { st.FailOn = "POST pulls" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST pulls" })
 	f.s.resync(ctx)
 	if n, ok := f.s.sched.Next(ctx); !ok || n != 7 {
 		t.Fatalf("first issue = #%d, want #7", n)
@@ -820,13 +821,13 @@ func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 }
 
 type capPRGate struct {
-	fakeGitHub
+	githubtest.GitHub
 	created chan struct{}
 	release chan struct{}
 }
 
 func (g capPRGate) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := g.fakeGitHub.RoundTrip(r)
+	resp, err := g.GitHub.RoundTrip(r)
 	if r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/pulls" && err == nil && resp.StatusCode < 300 {
 		close(g.created)
 		select {
@@ -842,7 +843,7 @@ func (g capPRGate) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestImplementationCapCountsPRAndRunningJobOnce(t *testing.T) {
 	h := &scriptedReviewer{results: []string{replanDelivery, capMetResult()}, scripts: []string{"printf finished > result.txt", holdChild}}
 	f, ctx := implementationCapFixture(t, 2, h)
-	tracker := capPRGate{fakeGitHub{file: f.file, origin: f.repo.Origin}, make(chan struct{}), make(chan struct{})}
+	tracker := capPRGate{githubtest.GitHub{File: f.file, Origin: f.repo.Origin}, make(chan struct{}), make(chan struct{})}
 	f.transport.use(tracker)
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
@@ -889,7 +890,7 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 		f.stepCapQueue(ctx)
 	}
 	f.requireCapWait(7, 1)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.OtherPRs[0].State = "closed"
 		st.Edges = map[int][]int{11: {12}}
 	})
@@ -913,7 +914,9 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 	}, "", holdChild, holdChild)
 	f.s.setSlots(4)
 	f.s.config().Limits.OpenPRs = 1
-	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelTask}) })
+	f.edit(func(st *githubtest.State) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelTask})
+	})
 	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
@@ -1017,7 +1020,7 @@ func TestImplementationCapLetsP0StartAndCountsIt(t *testing.T) {
 	f, ctx := implementationCapFixture(t, 1, h)
 	f.listCapPR(11)
 	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
-	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p0") })
+	f.edit(func(st *githubtest.State) { st.Issue.FieldValues = githubtest.PriorityValue("p0") })
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
@@ -1039,12 +1042,12 @@ func TestImplementationCapSkipsHeldOrBlockedSuspension(t *testing.T) {
 			f.seed(func(d *issue.Document) { d.Suspended = &issue.SuspendedJob{Kind: actImplement.String()} })
 			f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 			if name == "held" {
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 				})
 			} else {
 				f.add(labelled(11))
-				f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {11}} })
+				f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {11}} })
 			}
 			f.restartReplan()
 			f.s.resync(ctx)
@@ -1070,19 +1073,19 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f.s.setSlots(0)
 		f.add(labelled(12, issue.LabelTask, issue.LabelNoPlan))
 		head := f.repo.Commit(issue.BranchName(12), map[string]string{path: "change\n"}, "change")
-		pr := openPR(head, true)
+		pr := githubtest.OpenPR(head, true)
 		pr.Number, pr.Base.Ref, pr.Head.Ref = 82, "main", issue.BranchName(12)
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.OtherPRs = []github.PR{*pr}
 			st.CIStatus = "in_progress"
 		})
 		return f
 	}
-	holdPR := func(st *ghState) {
+	holdPR := func(st *githubtest.State) {
 		st.OtherPRs[0].Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 	}
 	skipPRIssue := func(f *fixture, skip bool) {
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			other := st.Others[12]
 			if skip {
 				other.Issue.Labels = append(other.Issue.Labels, github.Label{Name: "kindling/skip"})
@@ -1110,7 +1113,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 	})
 	t.Run("pull request issue joins a later resync", func(t *testing.T) {
 		f := setup(t, ordinaryPath)
-		f.edit(func(st *ghState) { st.Unlisted = map[int]bool{12: true} })
+		f.edit(func(st *githubtest.State) { st.Unlisted = map[int]bool{12: true} })
 		f.s.resync(t.Context())
 		if f.s.selected[12] {
 			t.Fatal("the unlisted issue was selected on the first resync")
@@ -1119,7 +1122,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		if !f.s.snapshot().Synced {
 			t.Fatal("first sync is still pending")
 		}
-		f.edit(func(st *ghState) { delete(st.Unlisted, 12) })
+		f.edit(func(st *githubtest.State) { delete(st.Unlisted, 12) })
 		f.s.resync(t.Context())
 		f.must()
 		checkTask(t, f, true)
@@ -1127,7 +1130,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 	t.Run("pull request read fails", func(t *testing.T) {
 		f := setup(t, ordinaryPath)
 		f.s.resync(t.Context())
-		f.edit(func(st *ghState) { st.FailOn = "GET pulls/82" })
+		f.edit(func(st *githubtest.State) { st.FailOn = "GET pulls/82" })
 		if err := f.s.reconcile(t.Context(), 12); err == nil || f.state().FailOn != "" {
 			t.Fatalf("pull request pass error = %v, want injected failure", err)
 		}
@@ -1285,7 +1288,7 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 
 	f.must()
 
-	if !merged(f.state()) {
+	if !githubtest.MergeRequested(f.state()) {
 		t.Fatalf("writes = %q", f.state().Writes)
 	}
 	var queued []int

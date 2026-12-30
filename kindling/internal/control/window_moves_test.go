@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -354,7 +355,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 				f.repo.Run(f.repo.Origin, "branch", "-f", branch, "main")
 				head = f.repo.Commit(branch, map[string]string{"unit/new.go": "package unit\n"}, "add a file")
 			}
-			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 			f.record(implemented(head, 0))
 			before := f.next()
 
@@ -416,7 +417,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 			h := &scriptedReviewer{}
 			f, _, _ := spreadFixture(t, h, false, 100)
 			head := f.repo.Commit("kindling/issue-7", map[string]string{"unit/new.go": "package unit\n"}, "add a file")
-			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 			f.record(implemented(head, 0))
 			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}
 			if err := f.s.spreadRow().Edit(func(d *window.Document) {

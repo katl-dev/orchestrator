@@ -20,10 +20,12 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -209,8 +211,8 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 	if earlier {
 		head = r.Commit("kindling/issue-7", map[string]string{"a.go": lines("line five")}, "second")
 	}
-	f.edit(func(st *ghState) {
-		pr := openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		pr := githubtest.OpenPR(head, true)
 		pr.Head.Ref = "kindling/issue-7"
 		st.PR = pr
 		st.Message = "Change it\n\nKindling-Refs: #7\n"
@@ -479,7 +481,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	}
 	lines := f.repo.Run(f.repo.Origin, "show", rebased+":a.go") + "\n"
 	head = f.repo.Commit(branch, map[string]string{"a.go": strings.Replace(lines, "\nline five\n", "\nline FIVE\n", 1)}, "another change")
-	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +516,7 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 	lines := r.Run(r.Origin, "show", reviewed+":a.go") + "\n"
 	fixed := strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)
 	head := r.Commit(branch, map[string]string{"a.go": fixed}, "fix")
-	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 	f.seedReview(issue.Review{
 		Head: reviewed, Verdict: ledger.OutcomeChanges, Profile: "one/a/high",
 		Findings: []issue.Finding{blockingAt("a.go", 2, issue.GroundRule, 0)},
@@ -621,7 +623,7 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 // An unchanged plan's draft cannot suppress a finding, and a collision with
 // the writer's key is resolved by Kindling without a finder repair.
 func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, filingtest.TableDraft()))
 	checks := reviewChecks(raw)
 	planOnly := "plan-only"
 	checks[0].Duplicate = &planOnly
@@ -633,8 +635,8 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 		doneRow(config.RoleImplementer, withHead(head), withStarted(started)),
 		doneRow(config.RoleImplementer, withHead(head), withStarted(unchanged), func(a *ledger.Attempt) { a.Unchanged = true }),
 	)
-	f.postDrafts(started, named(leaseDraft(), "review-finding-1", leaseDraft().Title))
-	f.postDrafts(unchanged, named(budgetDraft(), planOnly, budgetDraft().Title))
+	f.postDrafts(started, named(filingtest.LeaseDraft(), "review-finding-1", filingtest.LeaseDraft().Title))
+	f.postDrafts(unchanged, named(filingtest.BudgetDraft(), planOnly, filingtest.BudgetDraft().Title))
 
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
@@ -644,10 +646,10 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 		!strings.Contains(h.specs[2].Brief, "checks[0].duplicate") {
 		t.Fatal("only the checker should repair the citation, using the writer's filing drafts")
 	}
-	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })
 	f.must()
 	filed := f.created()
-	if len(filed) != 2 || filed[0].Title != leaseDraft().Title || filed[1].Title != tableDraft().Title {
+	if len(filed) != 2 || filed[0].Title != filingtest.LeaseDraft().Title || filed[1].Title != filingtest.TableDraft().Title {
 		t.Fatalf("want the writer's draft and the verified finding, got %+v", filed)
 	}
 	origin, err := issue.OriginOf(filed[1], f.s.trusts)
@@ -892,7 +894,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 		reviews[0].Findings[0].Disposition != reviewpolicy.ArchitectureFollowUp || len(f.created()) != 0 || reviews[0].FilingWarning != "" {
 		t.Fatalf("want approval with six verified findings and deferred filing, got %+v", reviews)
 	}
-	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })
 	f.must()
 	created := f.created()
 	if len(created) != 4 {
@@ -904,7 +906,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 		if ghIssue.Title != reported[0].Title {
 			continue
 		}
-		assertFiledPriority(t, ghIssue, "p1")
+		githubtest.AssertPriority(t, ghIssue, "p1")
 		origin, err := issue.OriginOf(ghIssue, f.s.trusts)
 		if err != nil || origin == nil || origin.Key != "review-finding-1" {
 			t.Errorf("grouped draft origin = %+v, %v", origin, err)
@@ -920,7 +922,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 // its approval and all draft work. A limit checked only at filing hides the
 // refusal until after merge, and a limit used for the verdict blocks the PR.
 func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, filingtest.TableDraft()))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits.FiledDrafts = 2
@@ -938,7 +940,7 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 			JudgedLines: []string{"line 3", "line that no longer exists"},
 		},
 	)
-	f.postDrafts(started, leaseDraft())
+	f.postDrafts(started, filingtest.LeaseDraft())
 
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
@@ -954,7 +956,7 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 		t.Fatalf("review warning changed merge readiness to %s (%s)", got.kind, got.reason)
 	}
 
-	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })
 	f.must()
 	assertHeld(t, f)
 	if len(f.created()) != 0 {

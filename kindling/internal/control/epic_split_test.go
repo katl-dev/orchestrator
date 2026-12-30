@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -30,7 +32,7 @@ func fullEpicFixture(t *testing.T, results ...string) (*fixture, *scriptedReview
 	t.Helper()
 	f, h := replanFixture(t, results, "test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind", "test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind")
 	f.fillEpic(30)
-	d := leaseDraft()
+	d := filingtest.LeaseDraft()
 	d.Parent = 30
 	d.Distinct = true
 	return f, h, d
@@ -55,7 +57,7 @@ func (f *fixture) fillEpic(epic int) {
 		f.add(i)
 		children = append(children, i)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.ChildLimit = epicLimit
 		st.SubIssues = map[int][]github.Issue{epic: children}
 		st.Parents = map[int]int{}
@@ -99,16 +101,16 @@ func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
 				}
 				f.restartReplan()
 				if failAt != 0 {
-					f.edit(func(st *ghState) { st.FailAt, st.Lost = len(st.Writes)+failAt, lost })
+					f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = len(st.Writes)+failAt, lost })
 					// A lost move response may be settled in the same pass.
 					_, _ = f.fileDrafts(d)
 					f.restartReplan()
 				}
 				got := f.mustFile(d)
 				st := f.state()
-				_, duplicate := st.find(102)
-				if len(st.SubIssues[30]) != epicLimit || len(st.SubIssues[101]) != 2 || st.parentOf(101) != 30 || st.parentOf(got[0].Issue.Number) != 30 ||
-					st.parentOf(1000) != 101 || st.parentOf(1001) != 101 || duplicate {
+				_, duplicate := st.Find(102)
+				if len(st.SubIssues[30]) != epicLimit || len(st.SubIssues[101]) != 2 || st.ParentOf(101) != 30 || st.ParentOf(got[0].Issue.Number) != 30 ||
+					st.ParentOf(1000) != 101 || st.ParentOf(1001) != 101 || duplicate {
 					t.Fatalf("wrong converged hierarchy: parent=%v group=%v writes=%v", st.Parents, st.SubIssues[101], st.Writes)
 				}
 				before := len(st.Writes)
@@ -132,7 +134,7 @@ func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
 // Reject dropping or miskeying PR holds, or treating every delivery PR as held.
 func TestFullEpicSplitHonorsDeliveryPRHold(t *testing.T) {
 	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		unheld := &github.PR{Number: 71, State: "open"}
 		unheld.Head.Ref = issue.BranchName(1000)
 		held := &github.PR{Number: 72, State: "open", Labels: []github.Label{{Name: issue.LabelActionNeeded}}}
@@ -155,15 +157,15 @@ func TestFullEpicSplitHonorsDeliveryPRHold(t *testing.T) {
 	f.replanStep(actAssessEpicSplit)
 	f.mustFile(d)
 	st := f.state()
-	if st.parentOf(1000) != 101 || st.parentOf(1002) != 30 {
-		t.Fatalf("unheld child parent = #%d, held child parent = #%d", st.parentOf(1000), st.parentOf(1002))
+	if st.ParentOf(1000) != 101 || st.ParentOf(1002) != 30 {
+		t.Fatalf("unheld child parent = #%d, held child parent = #%d", st.ParentOf(1000), st.ParentOf(1002))
 	}
 }
 
 // Reject using the snapshot's eligibility instead of checking holds on resume.
 func TestFullEpicSplitHonorsDeliveryPRHoldOnResume(t *testing.T) {
 	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		pr := github.PR{Number: 71, State: "open"}
 		pr.Head.Ref = issue.BranchName(1000)
 		st.OtherPRs = []github.PR{pr}
@@ -172,21 +174,21 @@ func TestFullEpicSplitHonorsDeliveryPRHoldOnResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/101/sub_issues" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/101/sub_issues" })
 	if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
 		t.Fatalf("expected an interrupted move, got %v", err)
 	}
 	if p := f.splitPlan(); p == nil || !p.Applying {
 		t.Fatal("split did not reach application")
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.OtherPRs[0].Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 	})
 	f.restartReplan()
 	if _, err := f.fileDrafts(d); !isRefusal(err) || !strings.Contains(err.Error(), "Split child #1000 is no longer eligible to move.") {
 		t.Fatalf("expected a refusal for the held child, got %v", err)
 	}
-	if got := f.state().parentOf(1000); got != 30 {
+	if got := f.state().ParentOf(1000); got != 30 {
 		t.Fatalf("held child parent = #%d, want #30", got)
 	}
 }
@@ -213,17 +215,17 @@ func TestFullEpicSplitPreservesThirdParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/101/sub_issues" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/101/sub_issues" })
 	if _, err := f.fileDrafts(d); err == nil {
 		t.Fatal("expected interrupted move")
 	}
 	f.addEpic(40)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Parents[1000] = 40
 		st.SubIssues[30] = slices.DeleteFunc(st.SubIssues[30], func(i github.Issue) bool { return i.Number == 1000 })
 	})
 	f.restartReplan()
-	if _, err := f.fileDrafts(d); !isRefusal(err) || f.state().parentOf(1000) != 40 {
+	if _, err := f.fileDrafts(d); !isRefusal(err) || f.state().ParentOf(1000) != 40 {
 		t.Fatalf("conflicting move was overwritten: %v", err)
 	}
 	if pending, err := f.s.store.PendingFiling(30); err != nil || !pending {
@@ -236,9 +238,9 @@ func TestFullEpicSplitPreservesThirdParent(t *testing.T) {
 func TestFullEpicSplitInheritsBlockersDuringInterruptedMove(t *testing.T) {
 	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	f.add(github.Issue{Number: 40, Title: "Open blocker"})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{30: {40}}
-		st.update(1000, func(i *github.Issue) {
+		st.Update(1000, func(i *github.Issue) {
 			i.State = "open"
 			i.Labels = []github.Label{{Name: "kindling"}}
 		})
@@ -247,7 +249,7 @@ func TestFullEpicSplitInheritsBlockersDuringInterruptedMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/30/sub_issues" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/30/sub_issues" })
 	if _, err := f.fileDrafts(d); err == nil {
 		t.Fatal("expected interrupted attachment")
 	}
@@ -267,7 +269,7 @@ func TestFullEpicSplitInheritsBlockersDuringInterruptedMove(t *testing.T) {
 
 func TestFullEpicSplitAfterRacedRefusal(t *testing.T) {
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.SubIssues[30] = st.SubIssues[30][:epicLimit-1]
 		delete(st.Parents, lastTask)
 		st.RefuseParent, st.ChildOnParentRefusal = 30, lastTask
@@ -289,7 +291,7 @@ func TestFullEpicSplitPermanentMoveRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.RefuseParent = 101 })
+	f.edit(func(st *githubtest.State) { st.RefuseParent = 101 })
 	if _, err := f.fileDrafts(d); !isRefusal(err) {
 		t.Fatalf("permanent refusal was retried as a transient error: %v", err)
 	}
@@ -305,7 +307,7 @@ func TestFullEpicSplitPermanentMoveRefusal(t *testing.T) {
 func TestFullEpicSplitFinishesMergedFiling(t *testing.T) {
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	started := time.Now().Add(-time.Hour)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.TrackPR = false
 	})
@@ -328,7 +330,7 @@ func TestFullEpicSplitFinishesMergedFiling(t *testing.T) {
 
 func TestFullEpicSplitLastPlaceFits(t *testing.T) {
 	f, h, d := fullEpicFixture(t)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.SubIssues[30] = st.SubIssues[30][:epicLimit-1]
 		delete(st.Parents, lastTask)
 	})
@@ -361,8 +363,8 @@ func TestFullEpicSplitRechecksPendingChildRepository(t *testing.T) {
 			}
 			p.Snapshot.PendingChild.Repository = tt.storedRepo
 			number := p.Snapshot.PendingChild.Number
-			f.edit(func(st *ghState) {
-				child, _ := st.find(number)
+			f.edit(func(st *githubtest.State) {
+				child, _ := st.Find(number)
 				child.RepositoryURL = "https://api.github.com/repos/" + tt.memberRepo
 				members := st.SubIssues[30]
 				last := len(members) - 1
@@ -392,7 +394,7 @@ func TestFullEpicSplitRechecksPendingChildRepository(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "its parent is not yet visible") {
 				t.Fatalf("rechecking the already attached child: %v", err)
 			}
-			f.edit(func(st *ghState) { st.Parents[number] = 30 })
+			f.edit(func(st *githubtest.State) { st.Parents[number] = 30 })
 			f.mustFile(d)
 			if len(h.specs) != 0 || len(f.state().SubIssues[30]) != epicLimit || f.splitPlan() != nil {
 				t.Fatal("the already attached child triggered a split")
@@ -422,7 +424,7 @@ func TestFullEpicSplitReservesFreedPlacesForOriginalBatch(t *testing.T) {
 func (f *fixture) waitForSplitReservation() issue.Draft {
 	f.t.Helper()
 	f.add(github.Issue{Number: 8, Title: "Another home"})
-	other := tableDraft()
+	other := filingtest.TableDraft()
 	other.Parent, other.Distinct = 30, true
 	if _, err := f.s.filer.File(context.Background(), 8, 8, note, []issue.Draft{other}); !errors.Is(err, filing.ErrSplitPending) {
 		f.t.Fatalf("second filing: %v", err)
@@ -445,10 +447,10 @@ func TestFullEpicSplitMergedRefusalSettles(t *testing.T) {
 // Reject continuing a saved split with a closed match for an author draft.
 func TestFullEpicSplitHoldsWhenMatchCloses(t *testing.T) {
 	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
-	matched := tableDraft()
+	matched := filingtest.TableDraft()
 	f.add(github.Issue{Number: 50, Title: matched.Title, Body: matched.Body})
 	started := time.Now().Add(-time.Hour)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.TrackPR = false
 	})
@@ -458,7 +460,7 @@ func TestFullEpicSplitHoldsWhenMatchCloses(t *testing.T) {
 		t.Fatalf("expected a pending split: %v", err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.setIssueState(50, "closed", "not_planned") })
+	f.edit(func(st *githubtest.State) { st.SetIssueState(50, "closed", "not_planned") })
 	f.must()
 	assertHeld(t, f)
 	if statements := f.statements(); f.state().Issue.State != "open" || f.writes("POST issues") != 1 ||
@@ -466,7 +468,7 @@ func TestFullEpicSplitHoldsWhenMatchCloses(t *testing.T) {
 		t.Fatalf("expected a hold naming draft %q and #50, got %v, writes %v", matched.Key, statements, f.state().Writes)
 	}
 
-	f.edit(func(st *ghState) { st.setIssueState(50, "open", "") })
+	f.edit(func(st *githubtest.State) { st.SetIssueState(50, "open", "") })
 	f.removeLabel(issue.LabelActionNeeded)
 	f.must() // record the release
 	f.must() // retry the filing
@@ -479,7 +481,7 @@ func terminalEpicSplit(t *testing.T, role string) *fixture {
 	t.Helper()
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	started := time.Now().Add(-time.Hour)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		if role == config.RoleDesigner {
 			st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		}
@@ -491,7 +493,7 @@ func terminalEpicSplit(t *testing.T, role string) *fixture {
 		t.Fatal(err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.RefuseParent = 101 })
+	f.edit(func(st *githubtest.State) { st.RefuseParent = 101 })
 	f.must()
 	assertHeld(t, f)
 	f.removeLabel(issue.LabelActionNeeded)
@@ -516,12 +518,12 @@ func TestFullEpicSplitHomeCloses(t *testing.T) {
 			if !applying {
 				// A manual move opens a place that the abandoned reservation
 				// would otherwise keep unavailable.
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					st.SubIssues[30] = st.SubIssues[30][:epicLimit-1]
 					delete(st.Parents, lastTask)
 				})
 			}
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.ListGraph, st.TrackPR = true, false
 				st.Issue.State = "closed"
 			})
@@ -551,7 +553,7 @@ func TestFullEpicSplitHomeReopensDuringResync(t *testing.T) {
 	for _, applying := range []bool{false, true} {
 		t.Run(fmt.Sprintf("applying-%t", applying), func(t *testing.T) {
 			f, _ := unfinishedEpicSplit(t, applying)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.ListGraph, st.TrackPR = true, false
 				st.Unlisted = map[int]bool{7: true}
 			})
@@ -585,7 +587,7 @@ func unfinishedEpicSplit(t *testing.T, applying bool) (*fixture, issue.Draft) {
 	}
 	if applying {
 		f.replanStep(actAssessEpicSplit)
-		f.edit(func(st *ghState) { st.FailOn = "POST issues/30/sub_issues" })
+		f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/30/sub_issues" })
 		if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
 			t.Fatalf("expected interrupted attachment, got %v", err)
 		}
@@ -599,9 +601,9 @@ func TestFullEpicSplitFinishesAbandonedPlan(t *testing.T) {
 	for _, home := range []int{7, 8} {
 		t.Run(fmt.Sprintf("replacement-home-%d", home), func(t *testing.T) {
 			f := terminalEpicSplit(t, config.RoleDesigner)
-			f.edit(func(st *ghState) { st.RefuseParent = 0 })
+			f.edit(func(st *githubtest.State) { st.RefuseParent = 0 })
 			f.add(github.Issue{Number: 8, Title: "Another home"})
-			d := tableDraft()
+			d := filingtest.TableDraft()
 			d.Parent, d.Distinct = 30, true
 			verify := func([]filing.Standing) error {
 				// Re-registering the old batch after the replacement can
@@ -620,8 +622,8 @@ func TestFullEpicSplitFinishesAbandonedPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			st := f.state()
-			if st.parentOf(1000) != 101 || st.parentOf(1001) != 101 || st.parentOf(101) != 30 ||
-				st.parentOf(got[0].Issue.Number) != 30 || st.parentOf(100) != 0 {
+			if st.ParentOf(1000) != 101 || st.ParentOf(1001) != 101 || st.ParentOf(101) != 30 ||
+				st.ParentOf(got[0].Issue.Number) != 30 || st.ParentOf(100) != 0 {
 				t.Fatalf("wrong completed hierarchy: %v", st.Parents)
 			}
 			doc := f.document()
@@ -644,11 +646,11 @@ func TestFullEpicSplitRetryAfterTakeover(t *testing.T) {
 	f.replanStep(actAssessEpicSplit)
 	// The two filings have created their pending children before the group.
 	const group = 102
-	f.edit(func(st *ghState) { st.RefuseParent = group })
+	f.edit(func(st *githubtest.State) { st.RefuseParent = group })
 	if _, err := f.fileDrafts(d); !isRefusal(err) {
 		t.Fatalf("expected a move refusal, got %v", err)
 	}
-	f.edit(func(st *ghState) { st.RefuseParent = 0 })
+	f.edit(func(st *githubtest.State) { st.RefuseParent = 0 })
 	if _, err := f.s.filer.File(context.Background(), 8, 8, note, []issue.Draft{other}); err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +658,7 @@ func TestFullEpicSplitRetryAfterTakeover(t *testing.T) {
 	doc := f.document()
 	before := f.state()
 	if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || doc.CompletedEpicSplits[0].Refused ||
-		len(before.SubIssues[30]) != epicLimit || before.parentOf(100) != 0 || len(before.SubIssues[group]) != 2 {
+		len(before.SubIssues[30]) != epicLimit || before.ParentOf(100) != 0 || len(before.SubIssues[group]) != 2 {
 		t.Fatalf("takeover did not complete the split and fill the epic: splits %v, parents %v", doc.CompletedEpicSplits, before.Parents)
 	}
 	specs, creates := len(h.specs), f.writes("POST issues")
@@ -677,7 +679,7 @@ func TestFullEpicSplitRetryAfterTakeover(t *testing.T) {
 // the pending child's split at this epic.
 func TestFullEpicSplitCanAdvanceToAnotherChild(t *testing.T) {
 	f, _, first := fullEpicFixture(t, splitResult(t, 1000, 1001))
-	second := tableDraft()
+	second := filingtest.TableDraft()
 	second.Parent, second.Distinct = 30, true
 	if _, err := f.fileDrafts(first, second); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatal(err)
@@ -717,7 +719,7 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 		t.Fatalf("first closure filing: %v", err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.RefuseParent = 101 })
+	f.edit(func(st *githubtest.State) { st.RefuseParent = 101 })
 	f.replanStep(actApplyClosure)
 	assertHeld(t, f)
 	f.removeLabel(issue.LabelActionNeeded)
@@ -732,9 +734,9 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 		t.Fatalf("second refusal did not stop closure: %+v", next)
 	}
 
-	f.edit(func(st *ghState) { st.RefuseParent = 0 })
+	f.edit(func(st *githubtest.State) { st.RefuseParent = 0 })
 	f.add(github.Issue{Number: 8, Title: "Another home"})
-	d := tableDraft()
+	d := filingtest.TableDraft()
 	d.Parent, d.Distinct = epic, true
 	if _, err := f.s.filer.File(context.Background(), 8, 8, note, []issue.Draft{d}); err != nil {
 		t.Fatal(err)
@@ -756,7 +758,7 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 	if next := f.next(); next.kind != actNone || !strings.Contains(next.reason, "filing refused") {
 		t.Fatalf("closure refusal depended on archived splits: %+v", next)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.replanStep(actRecordHold)
@@ -776,9 +778,9 @@ func TestFullEpicSplitRecoveredGroupsReturnToReconciliation(t *testing.T) {
 			if split := f.splitPlan(); split == nil || split.Source != 70 {
 				t.Fatalf("expected a split from the merged PR: %+v", split)
 			}
-			f.edit(func(st *ghState) { st.RefuseParent, st.ListGraph = 0, true })
+			f.edit(func(st *githubtest.State) { st.RefuseParent, st.ListGraph = 0, true })
 			f.add(github.Issue{Number: 8, Title: "Another home"})
-			d := tableDraft()
+			d := filingtest.TableDraft()
 			d.Parent, d.Distinct = 30, true
 			ctx := context.Background()
 			if _, err := f.s.filer.File(ctx, home, home, note, []issue.Draft{d}); err != nil {
@@ -796,7 +798,7 @@ func TestFullEpicSplitRecoveredGroupsReturnToReconciliation(t *testing.T) {
 			if err := f.s.reconcile(ctx, 101); err != nil {
 				t.Fatal(err)
 			}
-			if group, _ := f.state().find(101); group.State != "closed" {
+			if group, _ := f.state().Find(101); group.State != "closed" {
 				t.Fatal("recovered group with completed members did not close")
 			}
 		})
@@ -809,14 +811,14 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	f := terminalEpicSplit(t, config.RoleDesigner)
 	before := f.splitPlan()
 	f.addEpic(50)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.RefuseParent = 0
 		st.Parents[1000] = 50
 		st.SubIssues[30] = slices.DeleteFunc(st.SubIssues[30], func(i github.Issue) bool { return i.Number == 1000 })
 	})
 	f.add(github.Issue{Number: 8, Title: "Waiting home"})
-	waiting, _ := f.state().find(8)
-	d := tableDraft()
+	waiting, _ := f.state().Find(8)
+	d := filingtest.TableDraft()
 	d.Parent, d.Distinct = 30, true
 	o := observed{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}
 	ctx := context.Background()
@@ -824,7 +826,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := f.state()
-	waiting, _ = st.find(8)
+	waiting, _ = st.Find(8)
 	doc, err := f.s.store.Load(8)
 	if err != nil {
 		t.Fatal(err)
@@ -835,7 +837,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 		t.Fatalf("waiting source did not get the conflict statement: %+v, labels %v", hold, waiting.Labels)
 	}
 	if after := f.splitPlan(); after == nil || after.Refusals != before.Refusals || after.LastRefusal != before.LastRefusal ||
-		st.parentOf(1000) != 50 || st.parentOf(102) != 0 {
+		st.ParentOf(1000) != 50 || st.ParentOf(102) != 0 {
 		t.Fatalf("conflict changed the abandoned filing: %+v, parents %v", after, st.Parents)
 	}
 	if membership, err := f.s.store.Membership(); err != nil || membership.Homes[7] {
@@ -850,12 +852,12 @@ func TestFullEpicSplitLiveApplicationKeepsReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.replanStep(actAssessEpicSplit)
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/30/sub_issues" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/30/sub_issues" })
 	if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
 		t.Fatalf("expected interrupted attachment, got %v", err)
 	}
 	f.add(github.Issue{Number: 8, Title: "Another home"})
-	other := tableDraft()
+	other := filingtest.TableDraft()
 	other.Parent, other.Distinct = 30, true
 	if _, err := f.s.filer.File(context.Background(), 8, 8, note, []issue.Draft{other}); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatalf("live application did not keep its reservation: %v", err)

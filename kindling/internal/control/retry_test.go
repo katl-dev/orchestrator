@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // retryFixture scripts one model run per result and fails the named runs.
@@ -36,7 +37,7 @@ func (f *fixture) assertRows(want string) {
 }
 
 func (f *fixture) editSource(body string) {
-	f.edit(func(st *ghState) { st.Issue.Body = body })
+	f.edit(func(st *githubtest.State) { st.Issue.Body = body })
 }
 
 func (f *fixture) assertClosed() {

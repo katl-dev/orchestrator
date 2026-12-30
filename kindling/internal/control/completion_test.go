@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // A report link supplied by a model cannot be promoted to a completion.
@@ -48,9 +50,9 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				body = fmt.Sprintf("**Investigation answered.** %s\n\n[Report](https://github.com/o/r/blob/main/%s) merged in #70.\n", a.Detail, a.Report)
 			}
 			account := issue.Display{Destination: 7, Marker: marker, Body: body}
-			f.edit(func(st *ghState) {
-				st.setIssueState(7, "closed", "completed")
-				account.SetAddress(st.comment(7, "me", account.Text()))
+			f.edit(func(st *githubtest.State) {
+				st.SetIssueState(7, "closed", "completed")
+				account.SetAddress(st.AddComment(7, "me", account.Text()))
 			})
 			f.seed(func(d *issue.Document) { d.Closing = &account })
 			f.s.setSlots(0)
@@ -95,8 +97,8 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 				}
 				account := issue.Display{Destination: 7, Marker: marker, Body: body}
 				var id int64
-				f.edit(func(st *ghState) {
-					posted := st.comment(7, "me", account.Text())
+				f.edit(func(st *githubtest.State) {
+					posted := st.AddComment(7, "me", account.Text())
 					id = posted.ID
 					if address == "saved address" {
 						account.SetAddress(posted)
@@ -203,7 +205,7 @@ func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
 			f := newFiling(t, "kindling")
 			a := metAttempt()
 			f.record(a)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Issue.User.Login, st.ListGraph = "me", true
 				st.FailOn, st.Lost = "close issues/7", name != "failed close"
 			})
@@ -249,16 +251,16 @@ func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
 func TestIssueCompletionRequiresReopenEvents(t *testing.T) {
 	f := newFiling(t)
 	f.record(metAttempt())
-	f.edit(func(st *ghState) { st.FailOn = "GET issues/7/events" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/7/events" })
 	if err := f.reconcile(); err == nil || f.document().Completing != nil || len(f.closings()) != 0 {
 		t.Fatal("staged a close without reading the reopen count")
 	}
-	f.edit(func(st *ghState) { st.FailOn, st.Lost = "close issues/7", true })
+	f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "close issues/7", true })
 	if err := f.reconcile(); err == nil || f.state().Issue.State != "closed" {
 		t.Fatal("close did not land with a lost response")
 	}
 	f.reopenIssue()
-	f.edit(func(st *ghState) { st.FailOn = "GET issues/7/events" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/7/events" })
 	if err := f.reconcile(); err == nil || f.document().Completing == nil || f.writes("PATCH issues/7") != 1 {
 		t.Fatal("recovery advanced without reading the reopen count")
 	}
@@ -282,18 +284,18 @@ func TestIssueCompletionFilesMergeAfterEarlierClose(t *testing.T) {
 			f.must()
 			f.reopenIssue()
 			a := doneRow(config.RoleImplementer, withHead("h1"), withStarted(time.Now()))
-			pr := openPR(a.Head, false)
+			pr := githubtest.OpenPR(a.Head, false)
 			pr.State, pr.Merged, pr.Head.Ref = "closed", true, issue.BranchName(7)
-			f.edit(func(st *ghState) { st.PR = pr })
+			f.edit(func(st *githubtest.State) { st.PR = pr })
 			f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, a) })
-			f.postDrafts(a.Started, leaseDraft())
+			f.postDrafts(a.Started, filingtest.LeaseDraft())
 			if closed {
 				f.closeBeforeFiling()
 				if err := f.reconcileRecovery(); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				f.edit(func(st *ghState) { st.FailOn = "close issues/7" })
+				f.edit(func(st *githubtest.State) { st.FailOn = "close issues/7" })
 				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" {
 					t.Fatalf("wanted failed close with no effect, got %v and state %s", err, f.state().Issue.State)
 				}
@@ -323,11 +325,11 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 		ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{TriageStarted: d.Started}},
 		doneRow(config.RolePlanner, withStarted(started)),
 		doneRow(config.RoleImplementer, withHead(head), withStarted(started.Add(time.Second))))
-	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 	f.seed(func(d *issue.Document) {
 		issue.AddRecord(&d.Plans, pl, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(started)), renderPlan(pl))
 	})
-	f.postDrafts(started.Add(time.Second), leaseDraft())
+	f.postDrafts(started.Add(time.Second), filingtest.LeaseDraft())
 	f.must()
 	f.reopenIssue()
 	o, err := f.s.observe(context.Background(), 7)
@@ -339,7 +341,7 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	}
 	requireNext(t, f, actImplement)
 	f.add(github.Issue{Number: 9, Title: "New dependency"})
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {9}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {9}} })
 	requireNext(t, f, actWait)
 }
 
@@ -440,9 +442,9 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 				c.PR = 70
 			}
 			account := issue.Display{Destination: 7, Marker: marker, Body: body}
-			f.edit(func(st *ghState) {
-				st.setIssueState(7, "closed", reason)
-				account.SetAddress(st.comment(7, "me", account.Text()))
+			f.edit(func(st *githubtest.State) {
+				st.SetIssueState(7, "closed", reason)
+				account.SetAddress(st.AddComment(7, "me", account.Text()))
 			})
 			f.seed(func(d *issue.Document) { d.Closing = &account })
 			f.reopenIssue()
@@ -466,9 +468,9 @@ func TestLegacyClosedMetAccountDoesNotCompleteLaterDecision(t *testing.T) {
 	prior.Met.Closed = true
 	f.record(prior)
 	account := issue.Display{Destination: 7, Marker: legacyMarker(issue.KindClosing, "{}"), Body: metClosingBody(&prior)}
-	f.edit(func(st *ghState) {
-		st.setIssueState(7, "closed", "completed")
-		account.SetAddress(st.comment(7, "me", account.Text()))
+	f.edit(func(st *githubtest.State) {
+		st.SetIssueState(7, "closed", "completed")
+		account.SetAddress(st.AddComment(7, "me", account.Text()))
 	})
 	f.seed(func(d *issue.Document) { d.Closing = &account })
 	f.reopenIssue()

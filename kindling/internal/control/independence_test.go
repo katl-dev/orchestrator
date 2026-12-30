@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -109,7 +110,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			f.fakeDelivery(deliveryHarness{})
 			from := f.approvedPR(write(t, "file.txt"))
 			subject := f.repo.Run(f.repo.Origin, "log", "-1", "--format=%s", from)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Issue.Title, st.PRTitle, st.TrackPR = "File is missing", subject, true
 			})
 			f.clearReviews()
@@ -150,7 +151,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 				t.Errorf("ledger display is missing %q", row)
 			}
 
-			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 			if job, profile := judged(f); job != "review" || profile != tc.reviewer {
 				t.Errorf("started %s on %s, want review on %s", job, profile, tc.reviewer)
 			}
@@ -186,7 +187,7 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 			if tc.approval != "" {
 				f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Risky: tc.approval == "risky"})
 			}
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				if tc.issueLabel {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"})
 				}
@@ -299,9 +300,9 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 
 	interrupted := errors.New("delivery interrupted after the push")
 	var exposed string
-	restore := f.transport.use(fakeGitHub{
-		file: f.file, origin: f.repo.Origin,
-		beforeRequest: func() error {
+	restore := f.transport.use(githubtest.GitHub{
+		File: f.file, Origin: f.repo.Origin,
+		BeforeRequest: func() error {
 			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 			if head == old {
 				return nil
@@ -326,7 +327,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	}
 
 	restore()
-	f.edit(func(st *ghState) { st.PR.Head.SHA = exposed })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = exposed })
 	if job, profile := judged(f); job != "review" || profile != "one/b/low" {
 		t.Errorf("started %s on %s, want review on one/b/low", job, profile)
 	}
@@ -376,7 +377,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if actual := l.Writer(head); actual == nil || *actual != tc.writer {
 				t.Errorf("ledger = %+v, want writer %s for %s", l, tc.writer, head)
 			}
-			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 			if job, profile := judged(f); job != "recheck" || profile != tc.rechecker {
 				t.Errorf("started %s on %s, want recheck on %s", job, profile, tc.rechecker)
 			}
@@ -591,7 +592,7 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 func TestRecheckAndArchitectureChooseAProfileFirst(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Roles = nil
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("head", true), Review: &issue.Review{Head: "reviewed"}}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("head", true), Review: &issue.Review{Head: "reviewed"}}}
 
 	for name, m := range map[string]jobs.Job{"recheck": f.s.recheck, "architecture": f.s.archReview} {
 		update, err := m.Run(t.Context(), nil, o.Snapshot)

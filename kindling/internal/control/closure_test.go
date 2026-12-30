@@ -7,10 +7,12 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 const (
@@ -34,7 +36,7 @@ func moveQueueRequirements() issue.ClosureResult {
 			{Quote: "Reports retries.", Disposition: "draft", Draft: "report-retries"},
 		},
 		Replacements: []issue.ClosureReplacement{{Issue: 30, Revision: tracker.BodyRevision(closureDestination), Body: closureIntegrated}},
-		Drafts:       []issue.Draft{{Key: "report-retries", Kind: issue.DraftTask, Title: "Report retries", Body: formBody("Add a retry count.", "Reports retries.")}},
+		Drafts:       []issue.Draft{{Key: "report-retries", Kind: issue.DraftTask, Title: "Report retries", Body: filingtest.FormBody("Add a retry count.", "Reports retries.")}},
 	}
 }
 
@@ -48,7 +50,7 @@ func closureFixture(t *testing.T, result issue.ClosureResult, withPR bool, conti
 		priorVerdict = ledger.OutcomeDesign
 	}
 	f.seedReplan(priorVerdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
-	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
+	f.edit(func(st *githubtest.State) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	return f, h
 }
@@ -61,7 +63,7 @@ func TestTriageBriefShowsCurrentLinkedWork(t *testing.T) {
 	f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
 	f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
 	f.add(github.Issue{Number: 11, State: "closed", Title: "Landed replacement", PullRequest: &github.IssuePR{MergedAt: new("2026-12-05")}})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{7: {8}, 9: {7}}
 		st.RenderedWork = map[string]any{
 			"author":   map[string]string{"login": "me"},
@@ -121,15 +123,15 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
 			f.add(github.Issue{Number: 40, Title: "Waits on reports"})
 			f.addEpic(20)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Parent = 20
-				st.update(20, func(i *github.Issue) { i.Labels = []github.Label{{Name: issue.LabelEpic}} })
+				st.Update(20, func(i *github.Issue) { i.Labels = []github.Label{{Name: issue.LabelEpic}} })
 				st.Edges = map[int][]int{7: {8}, 40: {7}}
 				st.SubIssues = map[int][]github.Issue{20: {st.Issue}}
 			})
 			f.replanStep(actTriage)
 			f.replanStep(actAssessClosure)
-			f.edit(func(st *ghState) { st.FailOn, st.Lost = failure, true })
+			f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = failure, true })
 			if err := f.reconcile(); err == nil {
 				t.Fatal("the reconcile did not observe the lost response")
 			}
@@ -138,7 +140,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			}
 
 			f.restartReplan()
-			f.edit(func(st *ghState) { st.ListIssues = true })
+			f.edit(func(st *githubtest.State) { st.ListIssues = true })
 			f.s.resync(context.Background())
 			scheduled := f.s.queued(7)
 			if !scheduled {
@@ -151,7 +153,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			if len(h.specs) != 2 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosure))) != 1 || len(f.created()) != 1 {
 				t.Fatalf("closure reran the designer or refiled a draft: %s, writes %v", f.outcomes(), st.Writes)
 			}
-			if i, _ := st.find(30); i.Body != closureIntegrated || f.writes("PATCH issues/30") != 1 {
+			if i, _ := st.Find(30); i.Body != closureIntegrated || f.writes("PATCH issues/30") != 1 {
 				t.Fatalf("destination did not contain one integrated body: %s", i.Body)
 			}
 			if !slices.Equal(st.Edges[30], []int{8}) || !slices.Equal(st.Edges[100], []int{8}) ||
@@ -167,15 +169,15 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 
 			// Once the sibling draft closes, all direct members are closed.
 			// The independent destination does not hold the parent.
-			f.edit(func(st *ghState) {
-				st.update(100, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
-				closedDraft, _ := st.find(100)
+			f.edit(func(st *githubtest.State) {
+				st.Update(100, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+				closedDraft, _ := st.Find(100)
 				st.SubIssues[20] = []github.Issue{st.Issue, closedDraft}
 				st.Comments[7] = slices.DeleteFunc(st.Comments[7], func(c github.Comment) bool {
 					return strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing))
 				})
 			})
-			parentObservation := observed{Snapshot: issue.Snapshot{Issue: st.view(20)}}
+			parentObservation := observed{Snapshot: issue.Snapshot{Issue: st.View(20)}}
 			if err := f.s.observeSubIssues(context.Background(), &parentObservation); err != nil {
 				t.Fatal(err)
 			}
@@ -213,12 +215,12 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			switch name {
 			case "edited body":
 				expected += "\nKeep the history visible."
-				f.edit(func(st *ghState) { st.update(30, func(i *github.Issue) { i.Body = expected }) })
+				f.edit(func(st *githubtest.State) { st.Update(30, func(i *github.Issue) { i.Body = expected }) })
 			case "changed head":
 				f.repo.Commit(issue.BranchName(7), map[string]string{"unrelated.txt": "new head"}, "Change head")
 				f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 			case "stacked PR":
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					p := github.PR{Number: 71, State: "open"}
 					p.Base.Ref = issue.BranchName(7)
 					st.OtherPRs = []github.PR{p}
@@ -235,7 +237,7 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			}
 			st := f.state()
 			assertHeld(t, f)
-			if i, _ := st.find(30); i.Body != expected ||
+			if i, _ := st.Find(30); i.Body != expected ||
 				st.Issue.State != "open" || st.PR.State != "open" || !branchPushed(f) ||
 				len(f.created()) != 0 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
 				t.Errorf("refusal did not preserve the issue, destination and PR: %v", st.Writes)
@@ -251,7 +253,7 @@ func TestClosureVerifiesDependencyTransfer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, _ := closureFixture(t, moveQueueRequirements(), false)
 			f.add(github.Issue{Number: 40, Title: "Downstream"})
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Edges = map[int][]int{40: {7}}
 				switch name {
 				case "self edge":
@@ -289,7 +291,7 @@ func TestClosureVerifiesDependencyTransfer(t *testing.T) {
 func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	f, h := closureFixture(t, moveQueueRequirements(), true)
 	f.replanStep(actTriage)
-	f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/7/comments", true })
+	f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues/7/comments", true })
 	f.replanStep(actAssessClosure)
 	f.restartReplan()
 	f.replanStep(actApplyClosure)

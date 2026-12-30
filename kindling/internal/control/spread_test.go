@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -40,8 +41,8 @@ func spreadFixture(t *testing.T, h *scriptedReviewer, tests bool, minAdded int) 
 	f.repo.Commit("main", old, "old callers")
 	const branch = "kindling/issue-7"
 	head := f.repo.Commit(branch, changed, "rename callers")
-	f.edit(func(st *ghState) {
-		st.PR = openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
 		st.PR.Head.Ref = branch
 		st.PR.Base.Ref = "main"
 	})
@@ -129,7 +130,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			f.repo.Run(f.repo.Origin, "rebase", "main")
 			rebased := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 			f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
-			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = rebased })
 			f.record(append(f.ledger(), rebasedRow(head, rebased))...)
 			o = spreadObserve(t, f)
 			if len(o.SpreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
@@ -263,40 +264,6 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 	}
 }
 
-// Reject a failed review comment and refusal streak that disagree about mixed
-// attempts, or a duplicate-only failure counted as a spread-only refusal.
-func TestMixedArchReviewAgreement(t *testing.T) {
-	for _, tt := range []struct {
-		name             string
-		spreadCandidates []spread.Candidate
-		candidates       int
-		onlyArchRefusals bool
-	}{
-		{"spread-only", []spread.Candidate{{ID: "repeated"}}, 0, true},
-		{"mixed", []spread.Candidate{{ID: "repeated"}}, 1, false},
-		{"duplicate-only", nil, 1, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			a := ledger.Attempt{
-				Role: config.RoleArchitecture, Outcome: ledger.OutcomeTimeout,
-				Candidates: tt.candidates, SpreadCandidates: tt.spreadCandidates,
-			}
-			l := ledger.Ledger{Attempts: []ledger.Attempt{a}}
-			n, onlyArchRefusals := l.TrailingHarnessFailures()
-			if n != 1 || onlyArchRefusals != tt.onlyArchRefusals {
-				t.Errorf("trailingHarnessFailures() = (%d, %t), want (1, %t)", n, onlyArchRefusals, tt.onlyArchRefusals)
-			}
-			if len(a.SpreadCandidates) > 0 {
-				comment := issue.RenderArchitecture(a)
-				retainsPolicy := strings.Contains(comment, "retain their normal review policy")
-				if retainsPolicy != !tt.onlyArchRefusals || retainsPolicy == onlyArchRefusals {
-					t.Errorf("comment %q disagrees with expected refusal streak %t or actual streak %t", comment, tt.onlyArchRefusals, onlyArchRefusals)
-				}
-			}
-		})
-	}
-}
-
 // Reject filing judgments eagerly, filing a removed edit, losing the standing
 // issue on an intake match, or filing a second issue after a repeated merge.
 func TestSpreadFilesAtMerge(t *testing.T) {
@@ -364,7 +331,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				f.repo.Run(f.repo.Origin, "commit", "-m", "squash")
 			}
 			merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.PR.Head.SHA = head
 				st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
 			})
@@ -409,7 +376,7 @@ func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
 	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 4 })
 	f.repo.Run(f.repo.Origin, "branch", "stack-parent", head)
 	child := f.repo.Commit("kindling/issue-7", map[string]string{"unrelated.txt": "child change\n"}, "child")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Head.SHA = child
 		st.PR.Base.Ref = "stack-parent"
 	})

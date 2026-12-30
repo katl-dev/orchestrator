@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Labels alone decide whether an implementer issue is planned. Each case rejects
@@ -30,7 +32,7 @@ func TestNoPlanLabelDecidesPlanning(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFiling(t)
 			f.s.config().Risk.Label = tt.risk
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				for _, l := range tt.labels {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: l})
 				}
@@ -50,19 +52,19 @@ func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
 	started := designDone("h1")
 	started.Started = time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	mergedDesign(f, started)
-	spike := budgetDraft()
+	spike := filingtest.BudgetDraft()
 	spike.Kind = issue.DraftSpike
-	design := named(tableDraft(), "decide", "Decide the table")
+	design := named(filingtest.TableDraft(), "decide", "Decide the table")
 	design.Kind = issue.DraftDesign
-	existing := leaseDraft()
+	existing := filingtest.LeaseDraft()
 	f.add(github.Issue{Number: 50, Title: existing.Title, Body: existing.Body})
-	f.postDrafts(started.Started, existing, named(tableDraft(), "task", "Render the table"), design, spike)
+	f.postDrafts(started.Started, existing, named(filingtest.TableDraft(), "task", "Render the table"), design, spike)
 
 	f.must()
 
 	labelled := map[string]bool{}
 	for _, i := range f.created() {
-		labelled[i.Title] = f.state().view(i.Number).HasLabel(issue.LabelNoPlan)
+		labelled[i.Title] = f.state().View(i.Number).HasLabel(issue.LabelNoPlan)
 	}
 	want := map[string]bool{"Render the table": true, "Decide the table": false, spike.Title: false}
 	if len(labelled) != len(want) {
@@ -73,7 +75,7 @@ func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
 			t.Errorf("%q labelled %v, want %v", title, labelled[title], no)
 		}
 	}
-	if f.state().view(50).HasLabel(issue.LabelNoPlan) {
+	if f.state().View(50).HasLabel(issue.LabelNoPlan) {
 		t.Error("an existing issue that stands for a draft was relabelled")
 	}
 }
@@ -84,7 +86,7 @@ func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
 	t.Run("follow-up of a merged task", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
 		f.must()
-		if len(f.created()) != 1 || f.state().view(f.created()[0].Number).HasLabel(issue.LabelNoPlan) {
+		if len(f.created()) != 1 || f.state().View(f.created()[0].Number).HasLabel(issue.LabelNoPlan) {
 			t.Errorf("filed %+v, want one task without %s", f.created(), issue.LabelNoPlan)
 		}
 	})
@@ -214,7 +216,9 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				}
 				f, h := replanFixture(t, []string{planResult(t), replanDelivery}, "", script)
 				// An issue with no pull request reaches the implementer unplanned only by its label.
-				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan}) })
+				f.edit(func(st *githubtest.State) {
+					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
+				})
 				if stop.limits != nil {
 					stop.limits(&f.s.config().Limits)
 				}

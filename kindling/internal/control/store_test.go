@@ -20,10 +20,12 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func legacyMarker(kind, payload string) string {
@@ -81,9 +83,9 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actImplement)
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.Comments[7] = nil
-			st.comment(7, "me", legacyMarker("plan", `{"text":"Replacement."}`))
+			st.AddComment(7, "me", legacyMarker("plan", `{"text":"Replacement."}`))
 		})
 		f.reopenStore()
 
@@ -106,7 +108,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		a := designDone("h1")
 		a.Started = planStarted
 		mergedDesign(f, a)
-		d := leaseDraft()
+		d := filingtest.LeaseDraft()
 		if err := f.s.recordDisplay(ctx, 7, func(doc *issue.Document) { doc.AddAttemptDrafts(7, a, []issue.Draft{d}) }); err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +116,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 			t.Fatalf("draft display does not contain the filing text: %q", got)
 		}
 		requireNext(t, f, actFileDrafts)
-		f.edit(func(st *ghState) { st.Comments[7] = nil })
+		f.edit(func(st *githubtest.State) { st.Comments[7] = nil })
 		f.reopenStore()
 		requireNext(t, f, actFileDrafts)
 		f.must()
@@ -134,7 +136,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actWait)
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.Comments[70] = slices.DeleteFunc(st.Comments[70], func(c github.Comment) bool {
 				return strings.Contains(c.Body, "<!-- kindling:ready ")
 			})
@@ -142,7 +144,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		})
 		f.reopenStore()
 		requireNext(t, f, actWait)
-		f.edit(func(st *ghState) { st.comment(70, "me", "Please rename it.") })
+		f.edit(func(st *githubtest.State) { st.AddComment(70, "me", "Please rename it.") })
 		requireNext(t, f, actImplement)
 		o, err := f.s.observe(ctx, 7)
 		if err != nil {
@@ -160,10 +162,10 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 func TestInitIgnoresLegacyDecisions(t *testing.T) {
 	t.Run("latest ledger is a key", func(t *testing.T) {
 		f := newFixture(t)
-		f.edit(func(st *ghState) {
-			st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"architect","outcome":"planned"}]}`))
-			st.comment(7, "me", legacyMarker("plan", `{"text":"Do not import this."}`))
-			st.comment(7, "me", "<!-- kindling:ledger key:ledger -->")
+		f.edit(func(st *githubtest.State) {
+			st.AddComment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"architect","outcome":"planned"}]}`))
+			st.AddComment(7, "me", legacyMarker("plan", `{"text":"Do not import this."}`))
+			st.AddComment(7, "me", "<!-- kindling:ledger key:ledger -->")
 		})
 		f.initStore()
 		requireNext(t, f, actPlan)
@@ -458,7 +460,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	f.s.config().Limits.RescopeAt.Ordinary = 1500
 	f.s.config().Limits.SpendCap.Ordinary = 2000
 	f.initStore()
-	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
+	f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = 1, true })
 	attempts := make([]ledger.Attempt, 1200)
 	for i := range attempts {
 		attempts[i] = doneRow(config.RoleImplementer, withCost(1))
@@ -500,8 +502,8 @@ func TestStoredStatementCompletesHold(t *testing.T) {
 	f.initStore()
 	st := ledger.Statement{Cause: ledger.CauseStopped, Raised: planStarted, Summary: "An answer."}
 	var posted github.Comment
-	f.edit(func(state *ghState) {
-		posted = state.comment(7, "me", legacyMarker("statement", `{"cause":"need","raised":"2026-12-03T20:00:00Z","summary":"An answer."}`))
+	f.edit(func(state *githubtest.State) {
+		posted = state.AddComment(7, "me", legacyMarker("statement", `{"cause":"need","raised":"2026-12-03T20:00:00Z","summary":"An answer."}`))
 	})
 	d := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindStatement, ledger.TimeKey(st.Raised)), Body: st.Summary}
 	d.SetAddress(posted)
