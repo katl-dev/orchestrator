@@ -55,7 +55,7 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 			if len(h.specs) != 1 || len(filed) != 1 || strings.Contains(h.specs[0].Brief, "Only `maintainer` may be returned") {
 				t.Fatalf("calls %d, filed %d, want one ordinary triage that filed one issue", len(h.specs), len(filed))
 			}
-			got, err := issue.OriginOf(filed[0], f.s.trusts)
+			got, err := issue.OriginOf(filed[0], f.s.id.trusts)
 			if err != nil || got == nil || got.Generation != tc.want {
 				t.Errorf("origin of the filed issue = %+v (%v), want generation %d", got, err, tc.want)
 			}

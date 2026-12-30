@@ -23,14 +23,14 @@ func (s *Kindling) criticalPathLocked(g *backlog.Graph, target int64) status.Cri
 		row := status.IssueState{Number: i.Number, Action: decide.ActNone.String(), Reason: "not looked at yet"}
 		onHold := false
 		if listed {
-			if observed, ok := s.status[i.Number]; ok {
+			if observed, ok := s.statuses.of(i.Number); ok {
 				result.Path = append(result.Path, observed)
 				continue
 			}
 			row.Title = i.Title
 			onHold = issue.Held(i, s.board.Listed(i.Number))
 		}
-		if why, out := s.classify(i, listed, listed && s.selected[i.Number], false, onHold); out {
+		if why, out := s.classify(i, listed, listed && s.poll.selected[i.Number], false, onHold); out {
 			row.Reason = "not worked: " + why.Reason()
 		}
 		result.Path = append(result.Path, row)
@@ -45,7 +45,7 @@ func (s *Kindling) serveCriticalPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	g := s.waitGraph
+	g := s.poll.waitGraph
 	if g == nil {
 		s.mu.Unlock()
 		http.Error(w, "no complete issue graph yet", http.StatusServiceUnavailable)
@@ -83,5 +83,5 @@ func (s *Kindling) serveCriticalPath(w http.ResponseWriter, r *http.Request) {
 func (s *Kindling) publishedWaits() *backlog.Graph {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.waitGraph
+	return s.poll.waitGraph
 }

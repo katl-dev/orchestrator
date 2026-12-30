@@ -4,20 +4,16 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
@@ -35,74 +31,14 @@ func idle(is status.IssueState) bool {
 func (s *Kindling) setStatus(o observe.Observation, act decide.Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if o.PR != nil && o.PR.Merged {
-		if s.merged == nil {
-			s.merged = make(map[int]ledger.Ledger)
-		}
-		ledger := o.Ledger
-		ledger.Attempts = slices.Clone(ledger.Attempts)
-		s.merged[o.Issue.Number] = ledger
-	}
-	prev, seen := s.status[o.Issue.Number]
-	var last string
-	var lastAt time.Time
-	if rows := o.Ledger.Attempts; len(rows) > 0 {
-		a := rows[len(rows)-1]
-		last, lastAt = a.Role+" "+a.Outcome, a.Started
-		if d, _, _ := strings.Cut(strings.TrimSpace(a.Detail), "\n"); d != "" {
-			last += ": " + d
-		}
-	}
-	changed := !seen || prev.Action != act.Kind.String() || prev.Reason != act.Reason
-	var blockedBy []int
-	if act.WaitOnBlockers {
-		blockedBy = slices.Clone(o.BlockedBy)
-	}
-	s.status[o.Issue.Number] = status.IssueState{
-		Number: o.Issue.Number, Title: o.Issue.Title, Action: act.Kind.String(), Reason: act.Reason,
-		Started: o.PR != nil || len(o.Ledger.Attempts) > 0, PR: prNumber(o.PR), BlockedBy: blockedBy,
-		Architecture: o.ArchitectureStats, Spend: o.Ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
-	}
-	return changed
+	return s.statuses.record(o, act)
 }
 
-// logIfIdle logs, once per change, that no job runs and every issue waits on
-// something outside kindling, and what each waits on.
+// logIfIdle logs, once per change, what an idle kindling waits on.
 func (s *Kindling) logIfIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.running) > 0 {
-		s.idle = ""
-		return
-	}
-	blocked := 0
-	var waiting []string
-	for _, n := range slices.Sorted(maps.Keys(s.status)) {
-		st := s.status[n]
-		switch {
-		case st.Action == decide.ActNone.String() && st.Reason != decide.ReasonActionNeeded:
-		case st.Waiting() && strings.HasPrefix(st.Reason, "blocked by"):
-			blocked++
-		default:
-			waiting = append(waiting, fmt.Sprintf("#%d %s: %s", n, st.Action, st.Reason))
-		}
-	}
-	summary := fmt.Sprintf("%d blocked; %s", blocked, strings.Join(waiting, "; "))
-	if summary == s.idle {
-		return
-	}
-	s.idle = summary
-	msg := "idle: nothing to progress until GitHub changes"
-	switch {
-	case len(waiting) == 0 && blocked == 0:
-		msg = "idle: no open issue is selected"
-	case len(waiting) == 0:
-		msg = "idle: every selected issue is blocked"
-	}
-	s.log.Info(msg, "blocked", blocked, "waiting", len(waiting))
-	if len(waiting) > 0 {
-		s.log.Debug("waiting on", "issues", strings.Join(waiting, "; "))
-	}
+	s.statuses.logIdle(s.log, len(s.running))
 }
 
 func describeActivity(a attempt.Activity, st sched.Slot) string {
@@ -128,7 +64,7 @@ func (s *Kindling) jobStateLocked(n int, j *attempt.Job, st sched.Slot) status.J
 	}
 	row := status.JobState{Activity: describeActivity(a, st)}
 	if n != windowJob {
-		is := s.status[n]
+		is, _ := s.statuses.of(n)
 		row.Number, row.Spend, row.Last, row.LastAt = n, is.Spend, is.Last, is.LastAt
 	}
 	if j != nil {
@@ -160,7 +96,7 @@ func (s *Kindling) snapshot() status.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.draining, Synced: s.synced, Spread: spread}
+	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.life.draining, Synced: s.synced, Spread: spread}
 	identity, behind := s.updates.Status()
 	st.Behind = behind
 	if len(cfg.Self.Sources) != 0 {
@@ -193,35 +129,8 @@ func (s *Kindling) snapshot() status.Status {
 			st.SlotlessJobs = append(st.SlotlessJobs, s.jobStateLocked(n, j, slot))
 		}
 	}
-	st.Measures = status.Measure(s.merged)
-	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
-	st.Stalled = s.stalls.Stalled(len(s.running))
-	st.DeadEnds = slices.Clone(s.stalls.DeadEnds)
-	for i := range st.DeadEnds {
-		st.DeadEnds[i].Holds = slices.Clone(st.DeadEnds[i].Holds)
-	}
-	st.Cycles = slices.Clone(s.stalls.Cycles)
-	for i := range st.Cycles {
-		st.Cycles[i].Members = slices.Clone(st.Cycles[i].Members)
-	}
-	for _, is := range s.status {
-		is.Epic = s.epicOf[is.Number]
-		is.BlockedBy = slices.Clone(is.BlockedBy)
-		st.Issues = append(st.Issues, is)
-		st.Architecture.ScoutRuns += is.Architecture.ScoutRuns
-		st.Architecture.EmptyScoutRuns += is.Architecture.EmptyScoutRuns
-		st.Architecture.ScoutedPRs += is.Architecture.ScoutedPRs
-		st.Architecture.More += is.Architecture.More
-	}
-	// Issues with a step to take come first, in the order they take slots; the
-	// rest follow by number.
-	sort.Slice(st.Issues, func(i, j int) bool {
-		a, b := st.Issues[i], st.Issues[j]
-		if idle(a) || idle(b) {
-			return !idle(a) || (idle(b) && a.Number < b.Number)
-		}
-		return s.ranks.Before(a.Number, b.Number)
-	})
+	st.Epics, st.Reports = slices.Clone(s.poll.epics), slices.Clone(s.poll.reports)
+	s.statuses.report(&st, s.poll.epicOf, len(s.running), s.ranks.Before)
 	return st
 }
 

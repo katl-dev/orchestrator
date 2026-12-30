@@ -1,6 +1,15 @@
-// Package control is kindling's control loop: it has package observe read each
-// selected issue, has package decide choose one next step, takes it and
-// requeues.
+// Package control runs kindling's loop and wires its parts together. It owns
+// when an issue is looked at and when its step may run: the resync poll, the
+// queue's passes, admission of jobs, their suspension and settlement, delivery
+// in merge order, the drain and switch to a newer build, and the status API
+// over what the loop holds. Its state is what only the running loop knows.
+//
+// It does not own what a step is, how an issue is read or what a step does. A
+// new fact about an issue belongs in observe, a new rule for the next step in
+// decide, a model job under jobs, and a rule over one subject in the package of
+// that subject, such as lane, spend, publish, hold, backlog or filing, or a
+// package of its own below this one when none covers it. Code belongs here only
+// if it must hold the loop's lock or order calls between those packages.
 // Models are called only inside jobs.
 package control
 
@@ -58,7 +67,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/triagepr"
@@ -68,19 +76,14 @@ import (
 )
 
 type Kindling struct {
-	publisher     *publish.Publisher
-	holds         *hold.Holder
-	judgments     *judgment.Judgments
-	unblocker     *unblock.Unblocker
-	closer        *obsolete.Closer
-	judges        judges.Chooser
-	consolidation *consolidation.Heads
-	reader        *observe.Reader
-	met           *author.MetChecker
-	jobs          decide.Jobs // the values a decided step's model job is built from
-	mechanic      *author.Mechanic
-	author        *author.Author
-	cfg           *atomic.Pointer[config.Config] // replaced by Reload; read through config
+	publisher *publish.Publisher
+	holds     *hold.Holder
+	judgments *judgment.Judgments
+	unblocker *unblock.Unblocker
+	closer    *obsolete.Closer
+	reader    *observe.Reader
+	jobs      decide.Jobs                    // the values a decided step's model job is built from
+	cfg       *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	// childLimit is how many sub-issues an epic holds, or zero for GitHub's
 	// issues.RelationLimit. Tests lower it.
 	childLimit int
@@ -93,11 +96,8 @@ type Kindling struct {
 	attempts   *attempt.Runner
 	filer      *filing.Filer
 
-	self          string   // the gh user kindling acts as
-	trusted       []string // configured trusted logins
-	authors       []string // self and trusted logins, for admission and own markers
-	defaultBranch string
-	main          *mainci.Watcher // used by the resync loop only
+	id   identity
+	main *mainci.Watcher // used by the resync loop only
 	// failures counts each issue's consecutive failed reconciles, guarded by mu.
 	failures   map[int]int
 	windowBusy bool // repository review job in flight, guarded by mu
@@ -109,30 +109,18 @@ type Kindling struct {
 	merges           atomic.Uint64 // direct merge calls completed, including errors
 	dependencyWrites atomic.Uint64 // dependency link calls completed, including errors
 
-	inflight  sync.WaitGroup // jobs in flight, awaited before Run returns
-	drainOnce sync.Once
-	drained   chan struct{} // closed by Drain
-	stop      chan struct{} // closed by Stop
+	inflight sync.WaitGroup // jobs in flight, awaited before Run returns
 
-	mu        sync.Mutex
-	draining  bool                      // set by Drain
-	switching bool                      // set only by a switch drain, never by Stop
-	running   map[int]*attempt.Job      // runtime state: jobs in flight, lost on restart
-	window    *attempt.Job              // the window review, which is not an issue job
-	status    map[int]status.IssueState // the last decision per issue, for the API
-	merged    map[int]ledger.Ledger     // issues observed merged during this process
-	selected  map[int]bool              // the last successful resync
-	idle      string                    // the idle summary last logged, or "" while there is work
+	mu       sync.Mutex
+	life     lifecycle
+	running  map[int]*attempt.Job // runtime state: jobs in flight, lost on restart
+	window   *attempt.Job         // the window review, which is not an issue job
+	statuses statusBoard
+	poll     pollResults
 
 	updates *selfupdate.Updater // takes its own locks after mu
 	intake  *intake.Intake
 	display *stage.Display // takes its own lock
-
-	// The switch to a newer build, guarded by mu.
-	awaitingBuild map[int]bool // issues whose next step needs a newer build
-	next          string       // the binary to run after the drain
-	nextCommit    string       // the commit that produced next
-	stopped       bool         // the operator asked kindling to exit
 
 	// listed is each ready issue's fingerprint as the last resync read it, and
 	// seen its fingerprint when it was last reconciled without error. swept is
@@ -149,26 +137,11 @@ type Kindling struct {
 	awaiting map[int]bool
 	synced   bool
 
-	// epicOf, epics and reports are what the last resync found about epics.
-	// mu guards them and epicsRead.
-	epicOf  map[int]int // an issue to its nearest open epic ancestor
-	epics   []intake.EpicState
-	reports []intake.Report
-	// epicsRead is true once keepEpics has read the open epics since startup.
-	// Before then, empty epics means unknown.
-	epicsRead bool
-
-	stalls        backlog.Stalls    // the last complete dependency report
-	loggedStalls  map[string]string // rendered warnings by issue or cycle identity
-	stalledLogged bool
-	waitGraph     *backlog.Graph // the last complete wait graph, guarded by mu
-
 	resyncMu sync.Mutex // serializes graph reads through publication
 
 	ranks *backlog.Ranking // the order issues take slots in, as last resynced
 
-	facts  *facts.Facts
-	briefs *author.Briefs
+	facts *facts.Facts
 }
 
 // requirementComments is the comments a triager reads beside a judgment.
@@ -218,37 +191,34 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		h.ws = gitws.New(cfg.StateDir, cfg.Repo, gh.Token)
 	}
 	s := &Kindling{
-		cfg:           holding(cfg),
-		gh:            gh,
-		store:         store.New(cfg.StateDir),
-		ws:            h.ws,
-		tracker:       h.tracker,
-		CA:            h.CA,
-		harnesses:     harnesses,
-		log:           log,
-		drained:       make(chan struct{}),
-		stop:          make(chan struct{}),
-		running:       map[int]*attempt.Job{},
-		status:        map[int]status.IssueState{},
-		seen:          map[int]string{},
-		loggedStalls:  map[string]string{},
-		awaitingBuild: map[int]bool{},
-		ranks:         &backlog.Ranking{},
+		cfg:       holding(cfg),
+		gh:        gh,
+		store:     store.New(cfg.StateDir),
+		ws:        h.ws,
+		tracker:   h.tracker,
+		CA:        h.CA,
+		harnesses: harnesses,
+		log:       log,
+		life:      newLifecycle(),
+		running:   map[int]*attempt.Job{},
+		statuses:  newStatusBoard(),
+		seen:      map[int]string{},
+		ranks:     &backlog.Ranking{},
 	}
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
-	s.judges = judges.New(s.config)
-	s.updates = selfupdate.New(s.config, s.log, s.ws, s.defaultRef)
+	chooser := judges.New(s.config)
+	s.updates = selfupdate.New(s.config, s.log, s.ws, s.id.defaultRef)
 	s.facts = &facts.Facts{
 		Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Published: s.store.Published,
-		Trusts: s.trusts, DefaultRef: s.defaultRef, Git: s.ws, Waits: s.publishedWaits,
+		Trusts: s.id.trusts, DefaultRef: s.id.defaultRef, Git: s.ws, Waits: s.publishedWaits,
 	}
 	s.publisher = &publish.Publisher{
-		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.trusts,
-		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.defaultBranch },
+		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.id.trusts,
+		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
 	}
 	s.judgments = &judgment.Judgments{
 		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.Selects, Wake: s.sched.Add,
-		Self: func() string { return s.self }, Trusted: func() []string { return s.trusted },
+		Self: func() string { return s.id.self }, Trusted: func() []string { return s.id.trusted },
 	}
 	told := loopText{s, s.facts, s.judgments}
 	s.holds = &hold.Holder{
@@ -258,7 +228,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
-		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.facts.Render,
+		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.Selects, Render: s.facts.Render,
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
@@ -272,30 +242,30 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher,
 		Repo: func() string { return s.gh.Repo }, Render: s.facts.Render,
 	}
-	s.main = mainci.New(s.gh, s.filer, func() string { return s.defaultBranch })
+	s.main = mainci.New(s.gh, s.filer, func() string { return s.id.defaultBranch })
 	s.intake = intake.New(intake.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
-		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects,
+		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.Selects,
 		Record: s.publisher.Record, Publish: s.publisher.Pending,
 	})
 	s.display = stage.New(s.config, s.log, s.gh)
-	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
-	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
+	heads := consolidation.New(s.config, s.id.defaultRef, s.log, s.ws, s.gh, s.filer, s.id.trusts)
+	met := &author.MetChecker{Base: s.id.defaultRef, Git: s.ws}
 	s.reader = &observe.Reader{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Git: s.ws, Filer: s.filer, Publisher: s.publisher,
-		Consolidation: s.consolidation, Updates: s.updates, Facts: s.facts, Recorded: s.RecordedIssue, Trusts: s.trusts,
-		TrustedLogins: func() []string { return s.trusted }, Self: func() string { return s.self },
-		DefaultBranch: func() string { return s.defaultBranch }, DefaultRef: s.defaultRef,
+		Consolidation: heads, Updates: s.updates, Facts: s.facts, Recorded: s.RecordedIssue, Trusts: s.id.trusts,
+		TrustedLogins: func() []string { return s.id.trusted }, Self: func() string { return s.id.self },
+		DefaultBranch: func() string { return s.id.defaultBranch }, DefaultRef: s.id.defaultRef,
 	}
-	s.jobs.Review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.consolidation, s.filer, s.gh)
-	s.jobs.Recheck = recheck.New(s.defaultRef, s.judges, s.ws, s.facts)
-	s.jobs.ArchReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.gh, s.trusts, s.unitRows)
-	s.jobs.Triage = triage.New(s.config, s.defaultRef, told, s.store)
-	s.jobs.Requirement = requirement.New(s.config, s.defaultRef, s.judges, s.ws, s.gh, told)
-	s.jobs.Grouping = epicsplit.New(s.config, s.defaultRef)
-	s.jobs.Closure = closure.New(s.config, s.defaultRef, told)
-	s.jobs.Plan = plan.New(s.config, s.defaultRef, s.met, s.ws, s.facts, s.store)
-	s.jobs.Scout = scout.New(s.config, s.defaultRef, s.ws, s.facts)
+	s.jobs.Review = reviewjob.New(s.config, s.id.defaultRef, s.log, chooser, s.ws, s.facts, heads, s.filer, s.gh)
+	s.jobs.Recheck = recheck.New(s.id.defaultRef, chooser, s.ws, s.facts)
+	s.jobs.ArchReview = architecture.New(s.config, s.id.defaultRef, s.log, chooser, s.ws, s.facts, s.gh, s.id.trusts, s.unitRows)
+	s.jobs.Triage = triage.New(s.config, s.id.defaultRef, told, s.store)
+	s.jobs.Requirement = requirement.New(s.config, s.id.defaultRef, chooser, s.ws, s.gh, told)
+	s.jobs.Grouping = epicsplit.New(s.config, s.id.defaultRef)
+	s.jobs.Closure = closure.New(s.config, s.id.defaultRef, told)
+	s.jobs.Plan = plan.New(s.config, s.id.defaultRef, met, s.ws, s.facts, s.store)
+	s.jobs.Scout = scout.New(s.config, s.id.defaultRef, s.ws, s.facts)
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
 		Launches:     func(n int) attempt.Ledger { return spend.For(s.store, n) },
@@ -304,24 +274,37 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 			return &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()}
 		},
 		CA:         func() string { return s.CA },
-		DefaultRef: s.defaultRef,
+		DefaultRef: s.id.defaultRef,
 	}
-	asked := authorText{s.facts, &author.Briefs{
-		Config: s.config, Log: s.log, Facts: s.facts, GitHub: s.gh, Git: s.ws,
-		Epics: s.openEpics, Sandbox: s.attempts, Consolidation: s.consolidation,
-	}}
-	s.briefs = asked.Briefs
-	s.mechanic = &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
-	s.jobs.Fix = fix.New(s.mechanic, s.ws, asked)
-	s.jobs.Nits = nits.New(s.config, s.defaultRef, s.mechanic, s.ws)
+	asked := authorText{s.facts, briefsFor(s)}
+	mechanic := mechanicFor(s)
+	s.jobs.Fix = fix.New(mechanic, s.ws, asked)
+	s.jobs.Nits = nits.New(s.config, s.id.defaultRef, mechanic, s.ws)
 	s.jobs.RestoreNits = nits.NewRestore(s.ws)
-	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, Git: s.ws, Drafts: s.filer, Text: asked}
-	s.jobs.Implement = implement.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.author, s.ws, asked)
-	s.jobs.Rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, asked)
-	s.jobs.Risk = risk.New(s.config, s.defaultRef, s.ws, s.facts)
-	s.jobs.Diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s.updates, s.facts)
+	writer := authorFor(s, mechanic, met, asked)
+	s.jobs.Implement = implement.New(s.config, s.id.defaultRef, s.attempts.CanResume, s.log, writer, s.ws, asked)
+	s.jobs.Rebase = rebase.New(s.config, s.id.defaultRef, s.attempts.CanResume, s.log, mechanic, writer, s.ws, asked)
+	s.jobs.Risk = risk.New(s.config, s.id.defaultRef, s.ws, s.facts)
+	s.jobs.Diagnose = diagnose.New(s.config, s.id.defaultRef, chooser.Family, s.ws, s.updates, s.facts)
 	s.warnConfig(cfg)
 	return s
+}
+
+// briefsFor, mechanicFor and authorFor wire what the jobs that change code are
+// built from. s.attempts and s.reader must be set.
+func briefsFor(s *Kindling) *author.Briefs {
+	return &author.Briefs{
+		Config: s.config, Log: s.log, Facts: s.facts, GitHub: s.gh, Git: s.ws,
+		Epics: s.openEpics, Sandbox: s.attempts, Consolidation: s.reader.Consolidation,
+	}
+}
+
+func mechanicFor(s *Kindling) *author.Mechanic {
+	return &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
+}
+
+func authorFor(s *Kindling, mechanic *author.Mechanic, met *author.MetChecker, text authorText) *author.Author {
+	return &author.Author{Config: s.config, Base: s.id.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: mechanic, Met: met, Git: s.ws, Drafts: s.filer, Text: text}
 }
 
 func holding(cfg *config.Config) *atomic.Pointer[config.Config] {
@@ -388,18 +371,12 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 	return nil
 }
 
-// defaultRef returns the remote-tracking ref for the configured default branch.
-// Its prefix must change together with the fetch refspec configured by gitws.Workspace.Sync.
-func (s *Kindling) defaultRef() string {
-	return "origin/" + s.defaultBranch
-}
-
 // Drain stops dequeueing, admission and resync. Admitted jobs can still take
 // slots to finish, and Run returns once they have. Repeating Drain does nothing.
 func (s *Kindling) Drain() {
-	s.drainOnce.Do(func() {
+	s.life.drain(func() {
 		s.mu.Lock()
-		s.draining = true
+		s.life.closeAdmission()
 		s.sched.Drain()
 		jobs := make([]string, 0, len(s.running))
 		for n, j := range s.running {
@@ -409,7 +386,6 @@ func (s *Kindling) Drain() {
 		sort.Strings(jobs)
 		s.log.Info("kindling draining; running jobs finish first, interrupt again to exit now",
 			"jobs", strings.Join(jobs, ", "))
-		close(s.drained)
 	})
 }
 
@@ -439,20 +415,6 @@ func (s *Kindling) openStore() (*os.File, []int, error) {
 	return lock, pending, nil
 }
 
-// trusts reports whether text by login may reach a model.
-func (s *Kindling) trusts(login string) bool { return slices.Contains(s.authors, login) }
-
-func admittedAuthors(self string, trusted []string) []string {
-	authors := make([]string, 1, 1+len(trusted))
-	authors[0] = self
-	for _, login := range trusted {
-		if !slices.Contains(authors, login) {
-			authors = append(authors, login)
-		}
-	}
-	return authors
-}
-
 // Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
 // stop: cancelling it cancels in-flight jobs and passes. Drain lets them
 // finish. One kindling per state directory: the
@@ -475,18 +437,16 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 	s.ws.SetIdentity(account)
-	s.self = account.Login
 	cfg := s.config()
-	s.trusted = cfg.GitHub.Trusted
-	s.authors = admittedAuthors(s.self, s.trusted)
+	s.id.signIn(account.Login, cfg.GitHub.Trusted)
 	s.publisher.Interrupted(ctx, pending)
-	if s.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
+	if s.id.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
 		return err
 	}
 	if err := s.ws.Sync(ctx); err != nil {
 		return err
 	}
-	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.self, "account_id", account.ID, "labels", s.config().Issues.Labels, "slots", s.config().Slots)
+	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.id.self, "account_id", account.ID, "labels", s.config().Issues.Labels, "slots", s.config().Slots)
 
 	srv, err := s.serve()
 	if err != nil {
@@ -507,7 +467,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	defer stopLoop()
 	go func() {
 		select {
-		case <-s.drained:
+		case <-s.life.drained:
 			stopLoop()
 		case <-loop.Done():
 		}
@@ -519,7 +479,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	// Close admission under the same lock as the repository job's
 	// WaitGroup.Add, including when a hard stop bypasses Drain.
 	s.mu.Lock()
-	s.draining = true
+	s.life.closeAdmission()
 	s.sched.Drain()
 	s.mu.Unlock()
 	err = s.finish(ctx)

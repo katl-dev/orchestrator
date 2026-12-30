@@ -428,7 +428,7 @@ func TestParentSelectionSurvivesLastSelectedChild(t *testing.T) {
 	})
 	ctx := context.Background()
 	f.s.resync(ctx)
-	if !f.s.selected[20] {
+	if !f.s.poll.selected[20] {
 		t.Fatal("epic did not join via its child")
 	}
 	f.edit(func(st *githubtest.State) {
@@ -437,7 +437,7 @@ func TestParentSelectionSurvivesLastSelectedChild(t *testing.T) {
 	})
 	f.reopenStore()
 	f.s.resync(ctx)
-	if !f.s.selected[20] {
+	if !f.s.poll.selected[20] {
 		t.Fatal("epic disappeared with its last selected child")
 	}
 	if err := f.s.reconcile(ctx, 20); err != nil {

@@ -15,7 +15,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -409,11 +408,9 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	s.mu.Lock()
 	s.ranks = s.ranks.Next(keys)
-	s.selected = selected
-	s.epicOf = epicOf
+	s.poll.publish(selected, epicOf, graph)
 	if graph != nil {
-		s.recordStalls(report)
-		s.waitGraph = graph
+		s.statuses.recordStalls(s.log, report, len(s.running))
 	}
 	// Publish the graph before reporting first sync, and record what to
 	// await before queuing any of it.
@@ -425,7 +422,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		Running: func(n int) bool { return s.running[n] != nil },
 		Seen:    func(n int) bool { _, seen := s.seen[n]; return seen },
 	})
-	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
+	s.life.forgetUnselected(selected)
 	sweep := time.Since(s.swept) >= sweepInterval
 	if sweep {
 		s.swept = time.Now()
@@ -617,13 +614,7 @@ func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issu
 func (s *Kindling) finishUnselected(selected map[int]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for n, st := range s.status {
-		if !selected[n] && s.running[n] == nil && (st.Action != decide.ActNone.String() || st.Reason == decide.ReasonActionNeeded) {
-			st.Action, st.Reason, st.Updated = decide.ActNone.String(), "no longer open and selected", time.Now()
-			st.Started, st.PR, st.BlockedBy = false, 0, nil
-			s.status[n] = st
-		}
-	}
+	s.statuses.finish(func(n int) bool { return selected[n] || s.running[n] != nil })
 }
 
 func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) bool {
@@ -633,19 +624,11 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 		return false
 	}
 	reason := backlog.BlockedReason(i, blockers, unworked, reasons)
-	if prev := s.status[i.Number]; prev.Reason != reason {
-		s.log.Debug("blocked", "issue", i.Number, "reason", reason)
-	}
 	blockedBy := make([]int, len(blockers))
 	for j, blocker := range blockers {
 		blockedBy[j] = blocker.Number
 	}
-	s.status[i.Number] = status.IssueState{
-		Number: i.Number, Title: i.Title, Action: decide.ActWait.String(),
-		Started: s.status[i.Number].Started, PR: s.status[i.Number].PR,
-		Reason: reason, BlockedBy: blockedBy,
-		Spend: s.status[i.Number].Spend, Updated: time.Now(),
-	}
+	s.statuses.block(s.log, i, blockedBy, reason)
 	return true
 }
 
@@ -678,6 +661,6 @@ func (s *Kindling) unverifiedDraft(i github.Issue, m store.Membership) bool {
 	if m.Pending[i.Number] {
 		return true
 	}
-	o, err := issue.OriginOf(i, s.trusts)
+	o, err := issue.OriginOf(i, s.id.trusts)
 	return err == nil && o != nil && m.Origins[o.For][o.DraftKey()]
 }

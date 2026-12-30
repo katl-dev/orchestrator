@@ -176,9 +176,8 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.s.store.Close() })
-	f.s.self, f.s.defaultBranch = "me", "main"
-	f.s.trusted = cfg.GitHub.Trusted
-	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
+	f.s.id.defaultBranch = "main"
+	f.s.id.signIn("me", cfg.GitHub.Trusted)
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
 
 	// Whatever a test does, kindling never removes the maintainer's label.
@@ -214,7 +213,7 @@ func (f *fixture) restart() {
 		f.t.Fatal(err)
 	}
 	f.s = f.construct(old.config())
-	f.s.self, f.s.authors, f.s.defaultBranch, f.s.trusted = old.self, old.authors, old.defaultBranch, old.trusted
+	f.s.id = old.id
 }
 
 // useHarnesses makes these the only harnesses there are.
@@ -262,7 +261,7 @@ func (f *fixture) state() *githubtest.State { return githubtest.LoadState(f.file
 func (f *fixture) selection() map[int]bool {
 	f.s.mu.Lock()
 	defer f.s.mu.Unlock()
-	return maps.Clone(f.s.selected)
+	return maps.Clone(f.s.poll.selected)
 }
 
 func (f *fixture) edit(change func(*githubtest.State)) {

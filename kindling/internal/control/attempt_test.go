@@ -49,7 +49,7 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 	if err := f.s.ws.Sync(ctx); err != nil {
 		f.t.Fatal(err)
 	}
-	work, err := f.s.ws.Checkout(ctx, n, "origin/"+f.s.defaultBranch)
+	work, err := f.s.ws.Checkout(ctx, n, "origin/"+f.s.id.defaultBranch)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		_ = lock.Close()
 		t.Fatal(err)
 	}
-	f.s.self = self.Login
+	f.s.id.self = self.Login
 	f.s.publisher.Interrupted(ctx, pending)
 	releaseFixtureStoreLock(t, lock)
 	if d := f.readAttemptDocument(8); d.LedgerDisplay == nil || !d.LedgerDisplay.Pending {

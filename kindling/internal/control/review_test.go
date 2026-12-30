@@ -647,7 +647,7 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	if len(filed) != 2 || filed[0].Title != filingtest.LeaseDraft().Title || filed[1].Title != filingtest.TableDraft().Title {
 		t.Fatalf("want the writer's draft and the verified finding, got %+v", filed)
 	}
-	origin, err := issue.OriginOf(filed[1], f.s.trusts)
+	origin, err := issue.OriginOf(filed[1], f.s.id.trusts)
 	if err != nil || origin == nil || origin.Key != "review-finding-1-2" {
 		t.Errorf("want a distinct generated origin key, got %+v, %v", origin, err)
 	}
@@ -902,7 +902,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 			continue
 		}
 		githubtest.AssertPriority(t, ghIssue, "p1")
-		origin, err := issue.OriginOf(ghIssue, f.s.trusts)
+		origin, err := issue.OriginOf(ghIssue, f.s.id.trusts)
 		if err != nil || origin == nil || origin.Key != "review-finding-1" {
 			t.Errorf("grouped draft origin = %+v, %v", origin, err)
 		}

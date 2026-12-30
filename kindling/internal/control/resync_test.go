@@ -150,12 +150,10 @@ func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
 // or requeueing the filing after observing completion.
 func TestResyncRemembersLegacyFilingAccount(t *testing.T) {
 	f := newFiling(t, "kind/design")
-	f.s.self = "kindling-bot"
-	f.s.trusted = []string{"me"}
-	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
+	f.s.id.signIn("kindling-bot", []string{"me"})
 	mergedDesign(f)
 	f.closeBeforeFiling()
-	f.closingComment(7, f.s.self)
+	f.closingComment(7, f.s.id.self)
 
 	if err := f.reconcileRecovery(); err != nil {
 		t.Fatal(err)
@@ -286,7 +284,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 					assertNoStatements(t, f)
 					assertNotHeld(t, f)
 					assertOutcomes(t, f, before)
-					if len(h.specs) != 1 || !f.s.awaitingBuild[7] {
+					if len(h.specs) != 1 || !f.s.life.awaitingBuild[7] {
 						t.Fatalf("waiting for a build: ledger %q, want %q; statements %q, labels %q, model calls %d",
 							f.outcomes(), before, f.statements(), f.labels(), len(h.specs))
 					}

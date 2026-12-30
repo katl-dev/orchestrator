@@ -37,7 +37,7 @@ func laneEntry(o observe.Observation) (lane.Entry, bool) {
 func (s *Kindling) viewLocked() lane.View {
 	return lane.View{
 		Ranks:    s.ranks,
-		Selected: s.selected,
+		Selected: s.poll.selected,
 		// Until the first resync's issues have each reconciled, a better-ranked
 		// pull request or a ready implementation may be missing.
 		Unsettled: s.awaiting != nil && !s.synced,
@@ -95,7 +95,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observe.Observation
 	subject.Top = o.Place.P0
 	s.mu.Lock()
 	candidates := s.board.Overlapping(subject, func(n int) bool {
-		return (s.selected == nil || s.selected[n]) && s.running[n] == nil
+		return s.poll.admits(n) && s.running[n] == nil
 	})
 	s.mu.Unlock()
 

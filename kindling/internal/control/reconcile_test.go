@@ -116,8 +116,8 @@ func TestReconcileReobservesAfterInterveningMerge(t *testing.T) {
 				t.Fatalf("wanted only the intervening merge to land, got merged head %q and writes %v", st.MergedSHA, st.Writes)
 			}
 			if !s.queued(6) ||
-				!strings.Contains(s.status[6].Reason, "default branch moved") {
-				t.Fatalf("stale pass did not wait and requeue, status %+v", s.status[6])
+				!strings.Contains(s.statuses.issues[6].Reason, "default branch moved") {
+				t.Fatalf("stale pass did not wait and requeue, status %+v", s.statuses.issues[6])
 			}
 
 			f.edit(func(st *githubtest.State) { st.BehindHeads = map[string]int{staleHead: 1} })
@@ -227,7 +227,7 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 			if !queued || s.waitsForSlot(task) || s.running[task] != nil || len(doc.Ledger.Attempts) != 0 {
 				t.Fatalf("stale pass left queued=%t, slot wait=%t, job=%v, attempts=%d", queued, s.waitsForSlot(task), s.running[task], len(doc.Ledger.Attempts))
 			}
-			if status, shown := s.status[task]; shown {
+			if status, shown := s.statuses.issues[task]; shown {
 				t.Fatalf("stale pass published status %+v", status)
 			}
 
@@ -235,7 +235,7 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := fmt.Sprintf("blocked by #%d", made[0].Number)
-			if status := s.status[task]; status.Reason != want || s.waitsForSlot(task) {
+			if status := s.statuses.issues[task]; status.Reason != want || s.waitsForSlot(task) {
 				t.Fatalf("fresh pass has status %+v, waiting=%t, want %q and no claim", status, s.waitsForSlot(task), want)
 			}
 			finish := make(chan struct{})
@@ -280,7 +280,7 @@ func TestReconcileKeepsSlotClaimAfterInterveningDependencyLink(t *testing.T) {
 			if queued, running := s.queued(task), s.jobRunning(task); !queued || running {
 				t.Fatalf("stale pass left task queued=%t, job running=%t", queued, running)
 			}
-			if status, shown := s.status[task]; shown {
+			if status, shown := s.statuses.issues[task]; shown {
 				t.Fatalf("stale pass published status %+v", status)
 			}
 
@@ -380,8 +380,8 @@ func TestReconcileSerializesDirectMergeDecisions(t *testing.T) {
 	if st.MergedSHA != mergedHead {
 		t.Fatalf("merged head %q, want %q for PR 70", st.MergedSHA, mergedHead)
 	}
-	if !strings.Contains(s.status[6].Reason, "default branch moved") ||
+	if !strings.Contains(s.statuses.issues[6].Reason, "default branch moved") ||
 		!s.queued(6) {
-		t.Fatalf("issue 6 did not wait and requeue, status %+v", s.status[6])
+		t.Fatalf("issue 6 did not wait and requeue, status %+v", s.statuses.issues[6])
 	}
 }

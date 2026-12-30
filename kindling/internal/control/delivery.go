@@ -130,7 +130,7 @@ func (s *Kindling) ensurePR(ctx context.Context, j *attempt.Job, n int, title, s
 	if pr != nil && pr.State == "open" {
 		return s.gh.EditPR(ctx, pr.Number, title, body)
 	}
-	_, err = s.gh.CreatePR(ctx, issue.BranchName(n), s.defaultBranch, title, body, true)
+	_, err = s.gh.CreatePR(ctx, issue.BranchName(n), s.id.defaultBranch, title, body, true)
 	return err
 }
 

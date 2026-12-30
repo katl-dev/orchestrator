@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -130,7 +131,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act = deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActArchReview {
 				t.Fatalf("second action = %v, want architecture review", act)
 			}
-			profile, err := f.s.judges.Profile(o.Snapshot, config.RoleArchitecture, "")
+			profile, err := judges.New(f.s.config).Profile(o.Snapshot, config.RoleArchitecture, "")
 			if err != nil || profile != "two/c/low" {
 				t.Fatalf("architecture profile = %q, %v", profile, err)
 			}
@@ -538,7 +539,7 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 				t.Errorf("%q lacks %q in its body", i.Title, text)
 			}
 		}
-		origin, err := issue.OriginOf(i, f.s.trusts)
+		origin, err := issue.OriginOf(i, f.s.id.trusts)
 		if err != nil || origin == nil || origin.For != 70 || !strings.HasPrefix(origin.Key, "architecture-") || keys[origin.Key] {
 			t.Errorf("%q origin = %+v, %v, want a unique architecture key for PR 70", i.Title, origin, err)
 		} else {

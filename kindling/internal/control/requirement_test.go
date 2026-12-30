@@ -316,7 +316,7 @@ func TestReleasedRequirementRetries(t *testing.T) {
 			if act.Kind != decide.ActImplement || !freshAuthorOf(act) {
 				t.Fatalf("want a fresh implementer after release, got %+v", act)
 			}
-			brief, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, decidetest.FixOf(act.Job))
+			brief, err := briefsFor(f.s).ImplementBrief(t.Context(), o.Snapshot, decidetest.FixOf(act.Job))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -561,7 +561,7 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			brief, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, nil)
+			brief, err := briefsFor(f.s).ImplementBrief(t.Context(), o.Snapshot, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

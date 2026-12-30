@@ -125,7 +125,7 @@ func TestCriticalPathReportsIssueStatus(t *testing.T) {
 	if got := rows[1]; got.Action != "none" || got.Reason != "not worked: is Action needed" {
 		t.Errorf("held row = %+v", got)
 	}
-	want := f.s.status[7]
+	want := f.s.statuses.issues[7]
 	if got := rows[2]; want.Action != "wait" || got.Action != want.Action || got.Title != want.Title ||
 		got.Reason != want.Reason || !got.Updated.Equal(want.Updated) {
 		t.Errorf("listed row = %+v, want status %+v", got, want)

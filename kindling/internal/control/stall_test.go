@@ -34,7 +34,7 @@ func (s *Kindling) findStalls(chosen []github.Issue, local map[int]github.Issue,
 // only way to recognise a design.
 func TestStallsClassifiesDeadEnds(t *testing.T) {
 	s := &Kindling{
-		authors: []string{"me"},
+		id: identity{authors: []string{"me"}},
 		cfg: holding(&config.Config{Issues: config.Issues{
 			Exclude: []string{"kindling/skip"}, Labels: []string{issue.LabelTask},
 			DesignKind: "kind/design", DesignLabel: "kindling/design", SpikeLabel: "kind/spike",
@@ -73,8 +73,8 @@ func TestStallsClassifiesDeadEnds(t *testing.T) {
 // label ahead of a running job, or treating an idle parent as ready.
 func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	s := &Kindling{
-		authors: []string{"me"},
-		cfg:     holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}),
+		id:  identity{authors: []string{"me"}},
+		cfg: holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}),
 	}
 	root, prIssue, jobIssue := stallIssue(30, issue.LabelTask), stallIssue(25, issue.LabelTask), stallIssue(20, "kindling/skip")
 	b := stallIssue(13, "kindling/skip")
@@ -128,14 +128,14 @@ func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
 	f.s.resync(context.Background())
 	ends := f.s.snapshot().DeadEnds
 	if len(ends) != 1 || ends[0].Number != 13 || ends[0].Reason != "is Action needed" ||
-		!slices.Equal(ends[0].Holds, []int{7}) || !f.s.stalls.Stalled(0) {
-		t.Errorf("resync reported %+v, want a stall on #13 holding #7", f.s.stalls)
+		!slices.Equal(ends[0].Holds, []int{7}) || !f.s.statuses.stalls.Stalled(0) {
+		t.Errorf("resync reported %+v, want a stall on #13 holding #7", f.s.statuses.stalls)
 	}
 }
 
 // Reject scoping identity to the issue number or dropping external blockers.
 func TestStallsReportsExternalBlockerWithLocalNumber(t *testing.T) {
-	s := &Kindling{authors: []string{"me"}, cfg: holding(&config.Config{})}
+	s := &Kindling{id: identity{authors: []string{"me"}}, cfg: holding(&config.Config{})}
 	local := stallIssue(25)
 	external := local
 	external.ID = 999
@@ -181,7 +181,7 @@ func TestRecordStallsLogsChanges(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for range 3 {
-		s.recordStalls(r)
+		s.statuses.recordStalls(s.log, r, len(s.running))
 	}
 	count("dead end", 1)
 	count("dependency cycle", 1)
@@ -189,11 +189,11 @@ func TestRecordStallsLogsChanges(t *testing.T) {
 
 	r.DeadEnds = slices.Clone(r.DeadEnds)
 	r.DeadEnds[0].Holds = []int{25, 30}
-	s.recordStalls(r)
+	s.statuses.recordStalls(s.log, r, len(s.running))
 	r.Ready = true
-	s.recordStalls(r)
+	s.statuses.recordStalls(s.log, r, len(s.running))
 	r.Ready = false
-	s.recordStalls(r)
+	s.statuses.recordStalls(s.log, r, len(s.running))
 	count("dead end", 2)
 	count("dependency cycle", 1)
 	count("selection stalled", 2)
@@ -209,7 +209,7 @@ func TestResyncSelectsSpikeBehindDesign(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13}, 13: {14}, 14: {15}} })
 
 	f.s.resync(context.Background())
-	if !f.s.selected[14] || !f.s.selected[15] || len(f.s.snapshot().DeadEnds) != 0 {
-		t.Errorf("selection = %v, dead ends = %+v", f.s.selected, f.s.snapshot().DeadEnds)
+	if !f.s.poll.selected[14] || !f.s.poll.selected[15] || len(f.s.snapshot().DeadEnds) != 0 {
+		t.Errorf("selection = %v, dead ends = %+v", f.s.poll.selected, f.s.snapshot().DeadEnds)
 	}
 }

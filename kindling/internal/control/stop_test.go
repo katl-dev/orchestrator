@@ -186,7 +186,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("KINDLING_TEST_GIT", git)
-	t.Setenv("KINDLING_TEST_REVIEWED_DIFF", s.defaultRef()+"..."+reviewed)
+	t.Setenv("KINDLING_TEST_REVIEWED_DIFF", s.id.defaultRef()+"..."+reviewed)
 	t.Setenv("KINDLING_TEST_DIFF_MARKER", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	gitwstest.CancelAt(t, marker, nil, func(ctx context.Context) error {

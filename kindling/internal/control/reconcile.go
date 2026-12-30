@@ -37,7 +37,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	defer func() { s.sched.Settle(n, need) }()
 
 	s.mu.Lock()
-	selected := s.selected
+	selected := s.poll.selected
 	if j := s.running[n]; j != nil {
 		s.mu.Unlock()
 		if selected == nil || selected[n] {
@@ -236,11 +236,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		OpensPR: act.Kind == decide.ActOpenPR, Blocked: len(o.BlockedBy) > 0,
 		P0: o.Place.P0, Explicit: backlog.ExplicitPriority(o.Issue),
 	}))
-	if o.NeedsBuild != nil {
-		s.awaitingBuild[n] = true
-	} else {
-		delete(s.awaitingBuild, n)
-	}
+	s.life.noteBuild(n, o.NeedsBuild != nil)
 	s.mu.Unlock()
 	shown := prStage(o, act)
 	if act.Kind == decide.ActEscalate && s.diagnosable(o, act.Statement.Cause) {
@@ -409,7 +405,7 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 	// job, so that no other issue takes the same place under the cap, and nobody
 	// sees a started job without its slot.
 	s.mu.Lock()
-	if s.draining || s.switching || ctx.Err() != nil || (s.selected != nil && !s.selected[n]) {
+	if !s.life.admits() || ctx.Err() != nil || !s.poll.admits(n) {
 		s.mu.Unlock()
 		return nil
 	}
@@ -507,7 +503,7 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 // publishing the keyed comment or closing the issue.
 func (s *Kindling) closeParent(ctx context.Context, o observe.Observation) error {
 	n := o.Issue.Number
-	mark, err := issue.OriginOf(o.Issue, s.trusts)
+	mark, err := issue.OriginOf(o.Issue, s.id.trusts)
 	if err != nil {
 		return err
 	}
@@ -678,7 +674,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observe.Observation) erro
 					}
 				}
 			}
-			if s.self != "" && latestLabelActors[label] == s.self {
+			if s.id.self != "" && latestLabelActors[label] == s.id.self {
 				if err := s.gh.RemoveLabel(ctx, o.PR.Number, label); err != nil {
 					return err
 				}

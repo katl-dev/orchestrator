@@ -153,7 +153,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, decidetest.FixOf(f.next().Job))
+		brief, err := briefsFor(f.s).ImplementBrief(ctx, o.Snapshot, decidetest.FixOf(f.next().Job))
 		if err != nil || !strings.Contains(brief, "Please rename it.") || strings.Contains(brief, "edited display") {
 			t.Errorf("brief = %q, err = %v", brief, err)
 		}
@@ -480,8 +480,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	}
 	posted := st.Comments[7][0]
 	// Recover an existing display written by the second trusted login.
-	f.s.self, f.s.trusted = "kindling-bot", []string{"a", posted.User.Login}
-	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
+	f.s.id.signIn("kindling-bot", []string{"a", posted.User.Login})
 	f.reopenStore()
 	f.must()
 	f.reopenStore()

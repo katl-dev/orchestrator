@@ -100,8 +100,8 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 			pass := func(selected bool) {
 				t.Helper()
 				f.s.resync(ctx)
-				if f.s.selected[7] != selected {
-					t.Fatalf("selected = %t, want %t", f.s.selected[7], selected)
+				if f.s.poll.selected[7] != selected {
+					t.Fatalf("selected = %t, want %t", f.s.poll.selected[7], selected)
 				}
 				reconcile()
 			}
@@ -151,8 +151,8 @@ func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
 	f.drain()
 	ctx := context.Background()
 	f.s.resync(ctx)
-	if f.s.selected[7] || !f.s.queued(7) {
-		t.Fatalf("expected a label-only pass for the unselected issue: %v", f.s.selected)
+	if f.s.poll.selected[7] || !f.s.queued(7) {
+		t.Fatalf("expected a label-only pass for the unselected issue: %v", f.s.poll.selected)
 	}
 	before := len(f.state().Writes)
 	if err := f.reconcileQueued(ctx, 7); err != nil {

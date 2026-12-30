@@ -218,7 +218,7 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			claim := author.MetClaim{Account: "The code covers the criterion.", Refs: tc.refs}
 			rec := decidetest.AttemptRow(config.RolePlanner)
-			if err := f.s.met.Check(ctx, work, claim, &rec); err != nil {
+			if err := (&author.MetChecker{Base: f.s.id.defaultRef, Git: f.s.ws}).Check(ctx, work, claim, &rec); err != nil {
 				t.Fatal(err)
 			}
 			if rec.Outcome != ledger.OutcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {

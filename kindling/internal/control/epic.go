@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"slices"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 )
@@ -17,13 +16,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, r := range reports {
-		if !slices.Contains(s.reports, r) {
-			s.log.Warn("epic problem", "issue", r.Issue, "problem", r.Problem)
-		}
-	}
-	s.epics, s.reports = epics, reports
-	s.epicsRead = true
+	s.poll.keepEpics(s.log, epics, reports)
 	return nil
 }
 
@@ -31,5 +24,5 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 func (s *Kindling) openEpics() ([]intake.EpicState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.epics), s.epicsRead
+	return s.poll.openEpics()
 }

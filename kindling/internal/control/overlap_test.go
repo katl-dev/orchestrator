@@ -122,8 +122,8 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				}
 				if tc.listed {
 					f.s.resync(ctx)
-					if !f.s.selected[6] || !f.s.selected[7] {
-						t.Fatalf("resync selected %v, want issues 6 and 7", f.s.selected)
+					if !f.s.poll.selected[6] || !f.s.poll.selected[7] {
+						t.Fatalf("resync selected %v, want issues 6 and 7", f.s.poll.selected)
 					}
 					// Resync can count the peer toward the cap before its pass.
 					if pr := f.entry(6).Overlap.PR; pr != 0 {
@@ -194,8 +194,8 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				f.must()
 				st := f.state()
 				if tc.wait {
-					if githubtest.MergeRequested(st) || st.Enqueued != 0 || !strings.Contains(f.s.status[7].Reason, "older ready overlapping PR #60") {
-						t.Fatalf("move did not yield: %+v, writes %v", f.s.status[7], st.Writes)
+					if githubtest.MergeRequested(st) || st.Enqueued != 0 || !strings.Contains(f.s.statuses.issues[7].Reason, "older ready overlapping PR #60") {
+						t.Fatalf("move did not yield: %+v, writes %v", f.s.statuses.issues[7], st.Writes)
 					}
 					if !f.s.queued(6) {
 						t.Fatal("older overlap was not requeued")
@@ -213,7 +213,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						f.must()
 						st = f.state()
 						if queued && st.Enqueued != 1 || !queued && !githubtest.MergeRequested(st) {
-							t.Fatalf("move kept waiting after peer delivered: %+v", f.s.status[7])
+							t.Fatalf("move kept waiting after peer delivered: %+v", f.s.statuses.issues[7])
 						}
 						if tc.listed && !queued {
 							if err := f.s.reconcile(ctx, 6); err != nil {
@@ -225,7 +225,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						}
 					}
 				} else if queued && st.Enqueued != 1 || !queued && !githubtest.MergeRequested(st) {
-					t.Fatalf("move did not deliver: %+v, writes %v", f.s.status[7], st.Writes)
+					t.Fatalf("move did not deliver: %+v, writes %v", f.s.statuses.issues[7], st.Writes)
 				}
 				if tc.twoMoves {
 					o, err := f.s.reader.Read(ctx, 6)
