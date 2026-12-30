@@ -419,7 +419,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 					t.Fatal("the recovery wait did not make the update due")
 				}
 				f.s.running[8] = &attempt.Job{Kind: "implement"}
-				f.s.buildUpdate = func(_ context.Context, commit string) (string, error) {
+				f.s.updates.Builder = func(_ context.Context, commit string) (string, error) {
 					return updateBinary(commit), nil
 				}
 				f.checkBuild()
@@ -570,22 +570,25 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				// Self-update governs the hold even when manual steps are configured.
 				f.s.config().Self.Rebuild = []string{"rebuild"}
 			}
-			builds := 0
-			f.s.buildUpdate = func(context.Context, string) (string, error) {
+			builds, building, now := 0, "", time.Now()
+			var at time.Time // when the build in hand is recorded as failing
+			f.s.updates.Builder = func(_ context.Context, commit string) (string, error) {
 				builds++
+				building = commit
+				f.s.updates.Now = func() time.Time { return at }
 				return "", fmt.Errorf("start-up check %d: unknown settings%s", builds, output)
 			}
-			now := time.Now()
 			fail := func(age time.Duration) {
 				t.Helper()
-				before := len(f.s.updateFailures)
+				before := builds
+				at = now.Add(-age)
+				// The retry delay has passed since any earlier failure.
+				f.s.updates.Now = func() time.Time { return now.Add(30 * time.Minute) }
 				f.checkBuild()
 				f.s.jobs.Wait()
-				if len(f.s.updateFailures) != before+1 {
+				if builds != before+1 || !f.s.updates.Failing() {
 					t.Fatal("checkBuild did not record the failed update")
 				}
-				f.s.updateFailures[before].at = now.Add(-age)
-				f.s.updateFailed = time.Now().Add(-updateRetry)
 			}
 			if len(tc.before) > 0 {
 				f.repo.Commit("main", map[string]string{"kindling/before.go": "package main\n"}, "change kindling before the fix")
@@ -602,9 +605,8 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				}
 				fail(age)
 				if tc.advanceHead {
-					failures := f.s.updateFailures
-					if got := failures[len(failures)-1].commit; got != head {
-						t.Fatalf("failed update %d recorded commit %s, want %s", i+1, got, head)
+					if building != head {
+						t.Fatalf("failed update %d built commit %s, want %s", i+1, building, head)
 					}
 				}
 			}
@@ -629,7 +631,7 @@ func TestCeilingDiagnosedUpdateFailures(t *testing.T) {
 				"Correct the cause of the update error", "Then release the issue.",
 			}, []string{"no running build or rebuild procedure can be identified"})
 
-			wantDiagnostic := fmt.Sprintf("the update to %s failed and is retried after %s: start-up check 3: unknown settings%s\n", issue.ShortSHA(head), updateRetry, output)
+			wantDiagnostic := fmt.Sprintf("the update to %s failed and is retried after %s: start-up check 3: unknown settings%s\n", issue.ShortSHA(head), 30*time.Minute, output)
 			var block strings.Builder
 			var prose []string
 			foundDiagnostic := false
@@ -672,18 +674,22 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := diagnosedBuildFixture(t)
 			merged := mergeCeilingFix(f, "legacy")
-			f.s.buildUpdate = func(context.Context, string) (string, error) {
+			builds, now := 0, time.Now()
+			var at time.Time // when the build in hand is recorded as failing
+			f.s.updates.Builder = func(context.Context, string) (string, error) {
+				builds++
+				f.s.updates.Now = func() time.Time { return at }
 				return "", errors.New("start-up check: unknown settings")
 			}
-			now := time.Now()
-			for i, age := range []time.Duration{updateHoldAfter, 0} {
+			for i, age := range []time.Duration{4 * time.Hour, 0} {
+				at = now.Add(-age)
+				// The retry delay has passed since any earlier failure.
+				f.s.updates.Now = func() time.Time { return now.Add(30 * time.Minute) }
 				f.checkBuild()
 				f.s.jobs.Wait()
-				if len(f.s.updateFailures) != i+1 {
+				if builds != i+1 || !f.s.updates.Failing() {
 					t.Fatal("checkBuild did not record the failed update")
 				}
-				f.s.updateFailures[i].at = now.Add(-age)
-				f.s.updateFailed = time.Now().Add(-updateRetry)
 			}
 
 			ctx := context.Background()
@@ -695,8 +701,9 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 			if act.kind != actEscalate || !errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) || act.statement.Category != ledger.CategoryInstallation {
 				t.Fatalf("next = %+v, recovery problem = %v, want an installation hold for failed updates", act, o.recoveryProblem)
 			}
+			f.s.updates.Now = func() time.Time { return now.Add(30 * time.Minute) }
 
-			f.s.buildUpdate = func(_ context.Context, commit string) (string, error) {
+			f.s.updates.Builder = func(_ context.Context, commit string) (string, error) {
 				if tc.deferSwitch {
 					f.s.mu.Lock()
 					f.s.running[8] = &attempt.Job{Kind: "implement"}

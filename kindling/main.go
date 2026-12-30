@@ -39,6 +39,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
@@ -213,7 +214,7 @@ func pin(configPath string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	path, err := control.Pin(ctx, cfg.StateDir, self)
+	path, err := selfupdate.Pin(ctx, cfg.StateDir, self)
 	if err != nil {
 		return err
 	}

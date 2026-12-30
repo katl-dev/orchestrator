@@ -545,7 +545,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 		}
 		return nil, nil
 	}
-	built, err := s.SyncBuild(ctx)
+	built, err := s.updates.SyncBuild(ctx)
 	if err != nil || built == "" {
 		if err == nil && strict {
 			return nil, errRecoveryInstallation
@@ -609,7 +609,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 						if !onDefault {
 							return nil, fmt.Errorf("%w for #%d", errRecoveryOffDefault, blocker)
 						}
-						message, err := s.recoveryUpdateError(ctx, merged)
+						message, err := s.updates.FailureSince(ctx, merged)
 						if err != nil {
 							return nil, err
 						}

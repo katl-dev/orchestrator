@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 )
 
 // adapter stands in for a running harness that Reload only looks up.
@@ -61,6 +63,7 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 		cfg: holding(cfg), harnesses: harnesses, ws: r.WS, log: slog.New(logHandler),
 		sched: sched.New(sched.Options{Slots: cfg.Slots, Order: &ranking{}}),
 	}
+	s.updates = selfupdate.New(s.config, s.log, s.ws, s.defaultRef)
 
 	write("kindling.toml", withSlots("5"))
 	write("roles/planner.md", "Plan it anew.\n")
@@ -145,9 +148,11 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 			if got := s.snapshot().Behind; (got != "") != tc.behind {
 				t.Fatalf("behind = %q, want warning = %v", got, tc.behind)
 			}
-			if s.behindSince.IsZero() == tc.behind {
-				t.Errorf("update clock started = %v, want %v", !s.behindSince.IsZero(), tc.behind)
+			s.updates.Now = func() time.Time { return time.Now().Add(30 * time.Minute) }
+			if got := s.updates.Due(false); got != tc.behind {
+				t.Errorf("update clock started = %v, want %v", got, tc.behind)
 			}
+			s.updates.Now = time.Now
 		}
 		if got := strings.Count(logs.String(), "holds changes under self.sources"); got != 1 {
 			t.Errorf("warned %d times for one head, want 1", got)

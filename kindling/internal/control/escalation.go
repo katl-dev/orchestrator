@@ -26,7 +26,7 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st ledger.Statement
 		if d.Ledger.Escalated() || d.Ledger.Raised() {
 			return
 		}
-		if st.Category == ledger.CategoryInstallation && errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) && s.updateFailureRunEnded() {
+		if st.Category == ledger.CategoryInstallation && errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) && !s.updates.Failing() {
 			updateRecovered = true
 			return
 		}

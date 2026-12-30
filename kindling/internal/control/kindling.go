@@ -28,7 +28,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
@@ -47,6 +46,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
@@ -127,24 +127,13 @@ type Kindling struct {
 	selected  map[int]bool          // the last successful resync
 	idle      string                // the idle summary last logged, or "" while there is work
 
-	buildMu      sync.Mutex // serializes resolution without blocking status reads
-	built        string     // build commit, guarded by buildMu
-	builtTree    string     // packaged source tree, fixed at startup
-	buildWarning string     // identity problem shown in status, guarded by mu
-	behind       string     // warning for the current default-branch head
-	behindLogged string     // default-branch head last warned about
+	updates *selfupdate.Updater // takes its own locks after mu
 
 	// The switch to a newer build, guarded by mu.
-	behindSince    time.Time    // first observation of source changes this build lacks
-	awaitingBuild  map[int]bool // issues whose next step needs a newer build
-	updating       bool         // a build is in progress
-	updateFailed   time.Time
-	updateError    string
-	updateFailures []updateFailure // failed builds since the last success
-	next           string          // the binary to run after the drain
-	nextCommit     string          // the commit that produced next
-	stopped        bool            // the operator asked kindling to exit
-	buildUpdate    func(ctx context.Context, commit string) (string, error)
+	awaitingBuild map[int]bool // issues whose next step needs a newer build
+	next          string       // the binary to run after the drain
+	nextCommit    string       // the commit that produced next
+	stopped       bool         // the operator asked kindling to exit
 
 	// listed is each ready issue's fingerprint as the last resync read it, and
 	// seen its fingerprint when it was last reconciled without error. swept is
@@ -239,9 +228,9 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		awaitingBuild: map[int]bool{},
 		ranks:         &ranking{},
 	}
-	s.buildUpdate = s.build
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges.New(s.config)
+	s.updates = selfupdate.New(s.config, s.log, s.ws, s.defaultRef)
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.Render,
@@ -276,12 +265,8 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.implement = implement.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.author, s.ws, s)
 	s.rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, s)
 	s.risk = risk.New(s.config, s.defaultRef, s.ws, s)
-	s.diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s)
+	s.diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s.updates, s)
 	s.warnConfig(cfg)
-	s.built, s.builtTree = readBuildIdentity()
-	if s.built == "" && s.builtTree == "" {
-		s.setBuildWarning(noBuildIdentity)
-	}
 	return s
 }
 
@@ -321,15 +306,7 @@ func (s *Kindling) Reload() error {
 	}
 
 	s.mu.Lock()
-	active := s.config().Self
-	sourcesChanged := !slices.Equal(active.Sources, next.Self.Sources)
-	if sourcesChanged {
-		s.behindSince = time.Time{}
-	}
-	if sourcesChanged || !slices.Equal(active.Rebuild, next.Self.Rebuild) || active.Update != next.Self.Update {
-		s.behind = ""
-	}
-	s.cfg.Store(next)
+	s.updates.Reconfigure(func() { s.cfg.Store(next) })
 	// Labels, limits and roles may have changed what is selected and what
 	// each ready issue's next step is, so the next resync looks at all of them.
 	s.swept = time.Time{}
@@ -346,24 +323,14 @@ func (s *Kindling) warnConfig(cfg *config.Config) {
 	}
 }
 
-// checkBuild runs in resync order so a head is compared and reported once per
-// observation even when several refreshes arrive together.
+// checkBuild runs in resync order, which keeps the updater's checks from
+// overlapping.
 func (s *Kindling) checkBuild(ctx context.Context) error {
-	cfg := s.config()
-	if len(cfg.Self.Sources) == 0 {
-		return nil
-	}
-	built, err := s.SyncBuild(ctx)
-	if err != nil || built == "" {
+	head, err := s.updates.Check(ctx)
+	if err != nil || head == "" {
 		return err
 	}
-	head, differs, err := s.newerSources(ctx, built, cfg.Self.Sources)
-	if err != nil {
-		return err
-	}
-	if s.noteBuild(cfg, differs, built, head) {
-		s.considerUpdate(ctx, head)
-	}
+	s.considerUpdate(ctx, head)
 	return nil
 }
 
@@ -371,50 +338,6 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 // Its prefix must change together with the fetch refspec configured by gitws.Workspace.Sync.
 func (s *Kindling) defaultRef() string {
 	return "origin/" + s.defaultBranch
-}
-
-// newerSources compares a build commit with the default branch in the mirror.
-func (s *Kindling) newerSources(ctx context.Context, built string, sources []string) (string, bool, error) {
-	head, err := s.ws.Git(ctx, s.ws.Mirror(), nil, "rev-parse", s.defaultRef())
-	if err != nil {
-		return "", false, err
-	}
-	differs, err := s.ws.Differs(ctx, built, head, sources)
-	return head, differs, err
-}
-
-// noteBuild publishes the comparison of the running build with the default
-// branch and reports whether the build is behind.
-func (s *Kindling) noteBuild(cfg *config.Config, differs bool, built, head string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// Reload clears stale status. Publish the comparison only if its
-	// configuration is still active.
-	if s.config() != cfg {
-		return false
-	}
-	if !differs {
-		s.behind = ""
-		s.behindSince = time.Time{}
-		return false
-	}
-	if s.behindSince.IsZero() {
-		s.behindSince = time.Now()
-	}
-	s.behind = fmt.Sprintf("default branch %s holds changes under self.sources that this build (%s) lacks; ", issue.ShortSHA(head), issue.ShortSHA(built))
-	if cfg.Self.Update {
-		s.behind += "kindling updates itself"
-		if s.updateError != "" {
-			s.behind += ", but " + s.updateError
-		}
-	} else {
-		s.behind += "to run them:" + issue.IndentedRebuild(strings.Join(cfg.Self.Rebuild, "\n"))
-	}
-	if head != s.behindLogged {
-		s.log.Warn(s.behind)
-		s.behindLogged = head
-	}
-	return true
 }
 
 // SocketPath returns where kindling for stateDir serves its API. A Unix socket
