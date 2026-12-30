@@ -283,6 +283,6 @@ func (s *Kindling) planStop(ctx context.Context, o observed, act action) error {
 	if err != nil {
 		return err
 	}
-	s.queue.add(o.issue.Number)
+	s.sched.Add(o.issue.Number)
 	return nil
 }

@@ -347,8 +347,8 @@ while :; do sleep 0.05; done`, repairStarted)},
 	}
 	f, _ := reviewFixture(t, h, false, "")
 	s := f.s
-	s.config().Slots = 1
-	s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
+	s.setSlots(1)
+	s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(func() { cancel(); s.jobs.Wait() })
 	o, err := s.observe(ctx, 7)
@@ -390,7 +390,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
 		t.Fatal(err)
 	}
-	s.queue.done(8)
+	s.sched.Done(8)
 	close(releaseP0)
 	s.jobs.Wait()
 

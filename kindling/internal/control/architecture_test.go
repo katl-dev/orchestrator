@@ -990,7 +990,7 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 
 			// The pass shows the incomplete judgment before it can start the
 			// review, which with no slot it does not.
-			f.s.config().Slots = 0
+			f.s.setSlots(0)
 			f.must()
 			if comments := f.commentsOn(70, "did not complete"); len(comments) != 1 {
 				t.Fatalf("incomplete architecture comments after the pass = %q", comments)
@@ -1432,6 +1432,7 @@ func (f *fixture) configure(edit func(*config.Config)) {
 	next := *f.s.config()
 	edit(&next)
 	f.s.cfg.Store(&next)
+	f.s.sched.SetSlots(next.Slots)
 }
 
 // An excerpt must preserve whitespace, even at the ends of a file.

@@ -1,4 +1,4 @@
-package control
+package sched
 
 import (
 	"context"
@@ -7,6 +7,21 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+func queued(q *queue, n int) bool {
+	items, _ := q.list()
+	return slices.Contains(items, n)
+}
+
+func idle(q *queue) bool {
+	items, current := q.list()
+	return len(items) == 0 && len(current) == 0
+}
+
+func queueLen(q *queue) int {
+	items, _ := q.list()
+	return len(items)
+}
 
 func TestQueueKeepsItemsOnCancellation(t *testing.T) {
 	q := newQueue(func(a, b int) bool { return a < b })
@@ -19,7 +34,7 @@ func TestQueueKeepsItemsOnCancellation(t *testing.T) {
 	if n, ok := q.get(ctx); n != 0 || ok {
 		t.Errorf("cancelled get handed out (%d, %v)", n, ok)
 	}
-	if got := q.len(); got != 3 {
+	if got := queueLen(q); got != 3 {
 		t.Errorf("queued issues = %d, want 3", got)
 	}
 }
@@ -69,7 +84,7 @@ func TestQueueRequeuesAfterCurrentPass(t *testing.T) {
 			t.Fatalf("handed out #%d while #1 was current, want #2", n)
 		}
 		match := func(n int) bool { return n == 1 }
-		if !q.any(match, true) || q.any(match, false) || q.idle() {
+		if !q.any(match) || queued(q, 1) || idle(q) {
 			t.Fatal("queue lost the first current pass when it handed out the second")
 		}
 		q.done(2)
@@ -92,14 +107,14 @@ func TestQueueRequeuesAfterCurrentPass(t *testing.T) {
 		synctest.Wait()
 		select {
 		case n := <-result:
-			if n != 1 || q.idle() || q.any(match, false) {
+			if n != 1 || idle(q) || queued(q, 1) {
 				t.Fatalf("handed out #%d after done, want #1 current and nothing queued", n)
 			}
 		default:
 			t.Fatal("the blocked get did not wake up")
 		}
 		q.done(1)
-		if !q.idle() {
+		if !idle(q) {
 			t.Fatal("queue stayed busy after its last pass finished")
 		}
 	})
@@ -158,7 +173,7 @@ func TestPreferredIssuesGoFirstOnceAndByRank(t *testing.T) {
 	q.prefer(8)
 
 	var order []int
-	for q.len() > 0 {
+	for queueLen(q) > 0 {
 		n, _ := q.get(context.Background())
 		order = append(order, n)
 		q.done(n)

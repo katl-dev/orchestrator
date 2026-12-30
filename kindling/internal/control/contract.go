@@ -309,7 +309,7 @@ func (r jobRun) withSlot(ctx context.Context, fn func(jobSlot) error) error {
 	if r.j.slotted {
 		return held()
 	}
-	return r.s.withSlot(ctx, r.j.issue, held)
+	return r.s.sched.WithSlot(ctx, r.j.issue, held)
 }
 
 var errSlotReleased = errors.New("the job no longer holds the slot it asks an agent with")

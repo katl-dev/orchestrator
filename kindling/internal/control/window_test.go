@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -468,18 +469,12 @@ func TestWindowStartedRecovery(t *testing.T) {
 				<-done
 			}()
 			waitSwitchMarker(t, f.s.ws.IssueWorktree(windowJob), "ready")
-			wantErr, wantOutcome, wantRaw := errSlotInterrupted, outcomeFailed, "null"
+			wantErr, wantOutcome, wantRaw := sched.ErrSlotInterrupted, outcomeFailed, "null"
 			if tc.completed {
 				cancel()
 				wantErr, wantOutcome, wantRaw = context.Canceled, outcomeStructured, result
 			} else {
-				f.s.mu.Lock()
-				interrupt := f.s.holders[windowJob].cancel
-				f.s.mu.Unlock()
-				if interrupt == nil {
-					t.Fatal("window child has no slot interruption callback")
-				}
-				interrupt(errSlotInterrupted)
+				interruptForP0(t, f.s, 8)
 			}
 			<-done
 			if !errors.Is(turnErr, wantErr) {

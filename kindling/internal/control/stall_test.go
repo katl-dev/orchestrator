@@ -104,7 +104,7 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 // Reject treating a blocker with a held PR as able to progress.
 func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
 	f := priorityFixture(t, labelTask)
-	f.s.config().Slots = 0
+	f.s.setSlots(0)
 	f.add(labelled(13, labelTask))
 	f.edit(func(st *ghState) {
 		pr := openPR("head", false)
@@ -191,7 +191,7 @@ func TestRecordStallsLogsChanges(t *testing.T) {
 // Reject stopping selection at a design or marking its spike a dead end.
 func TestResyncSelectsSpikeBehindDesign(t *testing.T) {
 	f := priorityFixture(t, labelTask)
-	f.s.config().Slots = 0
+	f.s.setSlots(0)
 	f.add(labelled(13, "kind/design"))
 	f.add(labelled(14, "kind/spike"))
 	f.add(labelled(15, "kind/spike"))

@@ -49,7 +49,7 @@ func judged(f *fixture) (kind, profile string) {
 	}
 	f.useHarnesses(map[string]agent.Harness{"one": h, "two": h})
 	defer f.useHarnesses(harnesses)
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.must()
 	f.s.jobs.Wait()
 	select {
@@ -346,7 +346,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 				"c": "printf 'resolved\n' > a.txt",
 				"d": tc.fix,
 			})
-			f.s.config().Slots = 1
+			f.s.setSlots(1)
 			f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "printf 'generated\n' > b.txt"}}
 			f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 			f.approvedPR(write(t, "a.txt"))
@@ -574,7 +574,7 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 			}
 			f.record(doneRow(config.RoleImplementer, withProfile(tc.writer), withHead(head)))
 
-			f.s.config().Slots = 1
+			f.s.setSlots(1)
 			f.must()
 			f.s.jobs.Wait()
 			if got := f.lastAttempt(config.RoleChecker).Profile; got != tc.checker {
@@ -618,7 +618,7 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 			onlyProfile(f.s, config.RoleReviewer, "two/c/low")
 			onlyProfile(f.s, config.RoleChecker, "two/c/low")
 			delete(f.s.config().Roles, role)
-			f.s.config().Slots = 1
+			f.s.setSlots(1)
 			var logs strings.Builder
 			f.logs.capture(&logs, slog.LevelError)
 			before := f.outcomes()

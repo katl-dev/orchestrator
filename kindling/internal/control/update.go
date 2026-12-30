@@ -139,7 +139,7 @@ func (s *Kindling) drainForSwitch() {
 	s.mu.Lock()
 	if !s.stopped {
 		s.switching = true
-		s.interruptForSwitchLocked()
+		s.sched.Switch(errSwitching)
 	}
 	s.mu.Unlock()
 	s.Drain()

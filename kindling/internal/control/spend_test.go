@@ -365,12 +365,12 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitSwitchMarker(t, s.ws.IssueWorktree(7), "ready")
-	s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
+	s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
 	held, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
 	startSlotless(t, ctx, s, 8, func(ctx context.Context, j *job) error {
-		return s.withSlot(ctx, 8, func() error {
+		return s.sched.WithSlot(ctx, 8, func() error {
 			close(held)
 			<-release
 			return nil
@@ -406,7 +406,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	f.s.config().Risk.Label = "risk"
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.edit(func(st *ghState) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
@@ -482,7 +482,7 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 	f, _ := reviewFixture(t, h, false, "")
 	f.s.config().Limits.RescopeAt.Ordinary = 2
 	f.s.config().Limits.SpendCap.Ordinary = 3
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	o, err := f.s.observe(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)

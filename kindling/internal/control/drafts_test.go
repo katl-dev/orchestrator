@@ -173,7 +173,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent, st.TrackPR = 40, true })
 	cfg := f.s.config()
-	cfg.Slots = 1
+	f.s.setSlots(1)
 	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
 	finding := blockingAt("docs/design.md", 1, groundDoneWhen, 0)
 	finding.Body = "Draft deliver-leases should be marked as changing Kindling."

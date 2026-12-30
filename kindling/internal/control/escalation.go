@@ -54,7 +54,7 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error
 	}
 	if updateRecovered {
 		s.log.Info("skipping installation hold after a successful kindling update", "issue", n)
-		s.queue.add(n)
+		s.sched.Add(n)
 		return nil
 	}
 	return s.finishHold(ctx, o.issue, o.pr)
@@ -124,7 +124,7 @@ func (s *Kindling) finishHold(ctx context.Context, issue github.Issue, pr *githu
 	if removed {
 		// The removal came before this record, so no later change on GitHub
 		// would bring the pass that releases the hold.
-		s.queue.add(n)
+		s.sched.Add(n)
 	}
 	st := hold.Statement
 	s.log.Warn("action needed", "issue", n, "cause", st.Cause, "summary", st.Summary)
@@ -251,7 +251,7 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 		return err
 	}
 	s.log.Info("released", "issue", n)
-	s.queue.add(n)
+	s.sched.Add(n)
 	return nil
 }
 

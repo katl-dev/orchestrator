@@ -109,7 +109,7 @@ func TestReconcileReobservesAfterInterveningMerge(t *testing.T) {
 			if st.MergedSHA != mergedHead || slices.Contains(st.Writes, staleMerge) {
 				t.Fatalf("wanted only the intervening merge to land, got merged head %q and writes %v", st.MergedSHA, st.Writes)
 			}
-			if !s.queue.any(func(n int) bool { return n == 6 }, false) ||
+			if !s.queued(6) ||
 				!strings.Contains(s.status[6].Reason, "default branch moved") {
 				t.Fatalf("stale pass did not wait and requeue, status %+v", s.status[6])
 			}
@@ -199,7 +199,9 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDependencyObservationFixture(t, task, tc.blocked, tc.method, tc.path, tc.lost)
 			s := f.s
-			s.returning[task] = true
+			s.setSlots(1)
+			s.sched.Start(task, false)
+			s.sched.End(task, true) // a job has just ended, so the task contends for a slot
 			if tc.blocked != task {
 				f.edit(func(st *ghState) { st.Parents = map[int]int{task: tc.blocked} })
 			}
@@ -216,8 +218,8 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 				t.Fatal(err)
 			}
 			queued := s.queued(task)
-			if !queued || s.waiting[task] || s.running[task] != nil || len(doc.Ledger.Attempts) != 0 {
-				t.Fatalf("stale pass left queued=%t, slot wait=%t, job=%v, attempts=%d", queued, s.waiting[task], s.running[task], len(doc.Ledger.Attempts))
+			if !queued || s.waitsForSlot(task) || s.running[task] != nil || len(doc.Ledger.Attempts) != 0 {
+				t.Fatalf("stale pass left queued=%t, slot wait=%t, job=%v, attempts=%d", queued, s.waitsForSlot(task), s.running[task], len(doc.Ledger.Attempts))
 			}
 			if status, shown := s.status[task]; shown {
 				t.Fatalf("stale pass published status %+v", status)
@@ -227,8 +229,13 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := fmt.Sprintf("blocked by #%d", made[0].Number)
-			if status := s.status[task]; status.Reason != want || s.waiting[task] || s.returning[task] {
-				t.Fatalf("fresh pass has status %+v, waiting=%t, returning=%t, want %q and no claim", status, s.waiting[task], s.returning[task], want)
+			if status := s.status[task]; status.Reason != want || s.waitsForSlot(task) {
+				t.Fatalf("fresh pass has status %+v, waiting=%t, want %q and no claim", status, s.waitsForSlot(task), want)
+			}
+			finish := make(chan struct{})
+			defer close(finish)
+			if !ask(t, s, task+1, finish) {
+				t.Error("the slot is still kept for the blocked task")
 			}
 		})
 	}
@@ -249,15 +256,17 @@ func TestReconcileKeepsSlotClaimAfterInterveningDependencyLink(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDependencyObservationFixture(t, task, unrelated, http.MethodGet, "/repos/o/r/issues/50", false)
 			s := f.s
-			s.config().Slots = 1
-			s.setRanksLocked(map[int]rankKey{task: {number: task}, waiter: {number: waiter}})
-			s.waiting[waiter] = true
+			s.rankBy(map[int]rankKey{task: {number: task}, waiter: {number: waiter}})
+			s.setSlots(0)
+			s.sched.Start(waiter, true)
 			if tc.returning {
-				s.returning[task] = true
+				s.sched.Start(task, false)
+				s.sched.End(task, true)
 			}
 			if tc.waiting {
-				s.waiting[task] = true
+				s.sched.Start(task, true)
 			}
+			s.setSlots(1)
 
 			if err := s.reconcile(t.Context(), task); err != nil {
 				t.Fatal(err)
@@ -366,7 +375,7 @@ func TestReconcileSerializesDirectMergeDecisions(t *testing.T) {
 		t.Fatalf("merged head %q, want %q for PR 70", st.MergedSHA, mergedHead)
 	}
 	if !strings.Contains(s.status[6].Reason, "default branch moved") ||
-		!s.queue.any(func(n int) bool { return n == 6 }, false) {
+		!s.queued(6) {
 		t.Fatalf("issue 6 did not wait and requeue, status %+v", s.status[6])
 	}
 }

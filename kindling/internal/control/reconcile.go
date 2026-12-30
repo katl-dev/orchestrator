@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -20,8 +21,8 @@ const repeatPushTimeout = time.Minute
 // reconcile takes at most one step for an issue. It never waits on a job: a
 // job runs in its own goroutine and requeues the issue when it ends.
 func (s *Kindling) reconcile(ctx context.Context, n int) error {
-	var requestedSlot, keepClaim bool
-	defer func() { s.endPass(n, requestedSlot, keepClaim) }()
+	need := sched.NoSlot
+	defer func() { s.sched.Settle(n, need) }()
 
 	s.mu.Lock()
 	selected := s.selected
@@ -84,8 +85,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 				return err
 			}
 			// Observe the new head before publishing or taking another step.
-			s.queue.add(n)
-			keepClaim = true
+			s.sched.Add(n)
+			need = sched.Undecided
 			return nil
 		}
 		if err := s.settlePush(ctx, n, landed); err != nil {
@@ -179,15 +180,15 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 	}
 	if act.kind == actMerge && s.merges.Load() != merges {
-		s.queue.add(n)
+		s.sched.Add(n)
 		act = action{kind: actWait, waitStage: prStage(o, act), reason: "the default branch moved during this pass"}
 	}
 	// An action needs an observation begun after the last dependency link write,
 	// since the link may block the issue directly or through an ancestor.
 	if act.kind != actNone && act.kind != actWait && s.dependencyWrites.Load() != dependencyWrites {
 		s.log.Debug("requeue after dependency link write", "issue", n)
-		s.queue.add(n)
-		keepClaim = true
+		s.sched.Add(n)
+		need = sched.Undecided
 		return nil
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
@@ -199,7 +200,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			if _, err := s.store.takeSuspended(n, false); err != nil {
 				return err
 			}
-			s.queue.add(n)
+			s.sched.Add(n)
 			return nil
 		}
 		switch act.kind {
@@ -269,9 +270,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if o.held() {
 			return
 		}
-		s.mu.Lock()
-		waiting := requestedSlot && s.waiting[n] || s.hasSlotClaimLocked(n)
-		s.mu.Unlock()
+		slot := s.sched.Snapshot().Slots[n]
+		waiting := need == sched.JobSlot && slot.Waits || slot.Claims
 		switch o.issue.State {
 		case "closed":
 			s.showIssueStatus(ctx, n, statusDone)
@@ -295,7 +295,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 
 	start := func(kind string, run func(context.Context, *job) error) error {
-		requestedSlot = true
+		need = sched.JobSlot
 		return s.start(ctx, o, act, kind, run)
 	}
 	hold := func(st Statement) error {
@@ -303,7 +303,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			stage = "Action needed"
 			return s.handOver(ctx, o, st)
 		}
-		requestedSlot = true
+		need = sched.JobSlot
 		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason, job: s.diagnose.with(diagnoseOrder{stop: st})}
 		stage = prStage(o, diagnose)
 		return s.start(ctx, o, diagnose, jobName(o, diagnose.kind), s.perform(diagnose.job, o))
@@ -406,22 +406,6 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	return fmt.Errorf("unhandled action %v", act.kind)
 }
 
-// endPass updates which issues contend for slots. A finished job and a pass
-// that asked for no slot stop contending. A pass that queues a repeat before
-// it knows the issue's next step leaves any existing claim as it found it.
-// The dispatcher keeps the issue current until it has settled the pass result.
-func (s *Kindling) endPass(n int, requestedSlot, keepClaim bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !keepClaim {
-		if !requestedSlot {
-			delete(s.waiting, n)
-		}
-		delete(s.returning, n)
-	}
-	s.grantLocked()
-}
-
 // start runs a job once it can take a slot. Until then the issue waits: when
 // a free slot is meant for it the queue hands it out next, and it is observed
 // again before admission.
@@ -430,7 +414,7 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 }
 
 // startFree runs a job that holds no slot; it takes one only around the agent
-// attempts it makes, through withSlot.
+// attempts it makes, through WithSlot.
 func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind string, run func(context.Context, *job) error) error {
 	return s.launch(ctx, o, act, kind, false, run)
 }
@@ -438,9 +422,9 @@ func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind s
 func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context, *job) error) error {
 	n := o.issue.Number
 
-	// The slot is tried under mu, which a finishing job also holds while it frees
-	// its slot and offers it, so an issue cannot record itself as waiting after
-	// the offer that would have queued it.
+	// mu is held from the check of the cap until the lane and running record the
+	// job, so that no other issue takes the same place under the cap, and nobody
+	// sees a started job without its slot.
 	s.mu.Lock()
 	if s.draining || s.switching || ctx.Err() != nil || (s.selected != nil && !s.selected[n]) {
 		s.mu.Unlock()
@@ -451,27 +435,19 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		o.openPRs = s.countLaneLocked(n)
 		if wait, capped := atCap(o, s.config().Limits); capped {
 			s.markCappedLocked(n)
-			delete(s.waiting, n)
+			s.sched.Settle(n, sched.NoSlot)
 			s.mu.Unlock()
 			s.setStatus(o, wait)
 			return nil
 		}
 	}
-	if slot {
-		// A free slot is left to the contenders that rank ahead of n. The queue
-		// hands them out next, and n is offered the slot if they leave it.
-		if !s.mayTakeSlotLocked(n, s.contendersLocked()) {
-			already := s.waiting[n]
-			s.waiting[n] = true
-			s.grantLocked()
-			s.mu.Unlock()
-			if !already {
-				s.log.Debug("no free slot", "issue", n, "job", kind)
-			}
-			return nil
+	already := s.sched.Snapshot().Slots[n].Waits
+	if !s.sched.Start(n, slot) {
+		s.mu.Unlock()
+		if !already {
+			s.log.Debug("no free slot", "issue", n, "job", kind)
 		}
-		delete(s.waiting, n)
-		s.holdLocked(n)
+		return nil
 	}
 	if firstImplementation {
 		s.setLaneLocked(n, laneEntry{owned: true})
@@ -537,19 +513,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		delete(s.running, n)
 		// A draining kindling takes no further step, so nothing is requeued;
 		// the next run reads the issue's state from GitHub and the store.
-		requeue := !s.draining && (err == nil || errors.Is(err, errSpendCap) || errors.Is(err, errCeilingReobserve))
-		if requeue {
-			// Until its next step is known the issue contends for a free slot, the
-			// one it frees included, so that started work goes on to its next
-			// job unless a better-ranked issue waits.
-			s.returning[n] = true
-		}
-		if slot {
-			s.releaseLocked(n)
-		}
-		if requeue {
-			s.queue.prefer(n)
-		}
+		s.sched.End(n, err == nil || errors.Is(err, errSpendCap) || errors.Is(err, errCeilingReobserve))
 	}()
 	return nil
 }
@@ -615,7 +579,7 @@ func (s *Kindling) finishEpicClose(i github.Issue) error {
 		return err
 	}
 	if n := s.gh.ParentOf(i); n != 0 {
-		s.queue.add(n)
+		s.sched.Add(n)
 	}
 	return nil
 }

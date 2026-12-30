@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -38,12 +39,12 @@ func (f *fixture) reconcileRecovery() error {
 	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
 	defer cancel()
 	f.s.resync(ctx)
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		n := nextPriorityIssue(f.t, ctx, f.s)
 		if n == 7 {
 			return f.reconcileQueued(ctx, n)
 		}
-		f.s.queue.done(n)
+		f.s.sched.Done(n)
 	}
 	f.t.Fatal("resync did not queue recovery of #7")
 	return nil
@@ -90,7 +91,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 
 			before := len(f.state().Writes)
 			f.s.resync(ctx)
-			if f.s.queue.any(func(n int) bool { return n == 7 }, false) || len(f.state().Writes) != before {
+			if f.s.queued(7) || len(f.state().Writes) != before {
 				t.Fatalf("resync repeated completed filing: %q", f.state().Writes[before:])
 			}
 		})
@@ -131,7 +132,7 @@ func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
 				f.edit(func(st *ghState) { st.PR.Merged = false })
 			}
 			f.s.resync(context.Background())
-			if f.s.queue.len() != 0 || len(f.state().Writes) != 0 || len(f.created()) != 0 {
+			if f.s.queueLen() != 0 || len(f.state().Writes) != 0 || len(f.created()) != 0 {
 				t.Fatalf("unexpected recovery work: writes %q", f.state().Writes)
 			}
 		})
@@ -158,7 +159,7 @@ func TestResyncRemembersLegacyFilingAccount(t *testing.T) {
 
 	f.reopenStore()
 	f.s.resync(context.Background())
-	if f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if f.s.queued(7) {
 		t.Fatal("resync queued a legacy filing account it had already observed")
 	}
 	if writes := f.state().Writes; len(writes) != 0 {
@@ -343,9 +344,9 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 	f.s.resync(ctx)
 	want := []int{15, 13, 12, 11, 10, 8, 9, 14}
 	var got []int
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		n := nextPriorityIssue(t, ctx, f.s)
-		f.s.queue.done(n)
+		f.s.sched.Done(n)
 		got = append(got, n)
 	}
 	if !slices.Equal(got, want) {
@@ -428,7 +429,7 @@ func TestResyncIgnoresForeignWorkBranches(t *testing.T) {
 	if st := f.s.snapshot(); !st.Stalled || len(st.DeadEnds) != 1 || st.DeadEnds[0].Number != 13 {
 		t.Errorf("foreign PR cleared the stall: %+v", st.DeadEnds)
 	}
-	if f.s.queue.len() != 0 {
+	if f.s.queueLen() != 0 {
 		t.Error("foreign PR queued delivery or recovery work")
 	}
 }
@@ -477,7 +478,7 @@ func TestResyncSpellsOutDependencyCycle(t *testing.T) {
 // and reviews do not move the issue, and every issue at the sweep.
 func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	f := priorityFixture(t, labelTask)
-	f.s.config().Slots = 0 // reconcile only asks for a slot
+	f.s.setSlots(0) // reconcile only asks for a slot
 	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
 	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base })
 	f.add(github.Issue{Number: 11, Labels: []github.Label{{Name: labelTask}}, UpdatedAt: base})
@@ -488,12 +489,12 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 		t.Helper()
 		f.s.resync(ctx)
 		var got []int
-		for f.s.queue.len() > 0 {
+		for f.s.queueLen() > 0 {
 			n := nextPriorityIssue(t, ctx, f.s)
 			if err := f.s.reconcileListed(ctx, n); err != nil {
 				t.Fatalf("reconcile #%d: %v", n, err)
 			}
-			f.s.queue.done(n)
+			f.s.sched.Done(n)
 			got = append(got, n)
 		}
 		slices.Sort(got)
@@ -512,9 +513,9 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	// Queued only: reconciling the pull request would take steps on it.
 	f.s.resync(ctx)
 	var withPR []int
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		n := nextPriorityIssue(t, ctx, f.s)
-		f.s.queue.done(n)
+		f.s.sched.Done(n)
 		withPR = append(withPR, n)
 	}
 	f.s.swept = time.Now().Add(-sweepInterval)
@@ -541,7 +542,7 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 // changes, a pull request disappears, or a sweep fails.
 func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	f := priorityFixture(t, labelTask, labelActionNeeded)
-	f.s.config().Slots = 0
+	f.s.setSlots(0)
 	f.addOpenPR()
 	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
 	f.add(github.Issue{Number: 12, Labels: labelsNamed(labelTask), UpdatedAt: base})
@@ -558,9 +559,9 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 		t.Helper()
 		f.s.resync(ctx)
 		var queued []int
-		for f.s.queue.len() > 0 {
+		for f.s.queueLen() > 0 {
 			n := nextPriorityIssue(t, ctx, f.s)
-			f.s.queue.done(n)
+			f.s.sched.Done(n)
 			queued = append(queued, n)
 		}
 		slices.Sort(queued)
@@ -573,9 +574,9 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 		}
 		err := f.s.reconcileListed(ctx, 7)
 		// A release queues its own follow-up. Isolate the next poll from it.
-		if f.s.queue.len() > 0 {
+		if f.s.queueLen() > 0 {
 			n := nextPriorityIssue(t, ctx, f.s)
-			f.s.queue.done(n)
+			f.s.sched.Done(n)
 			if n != 7 {
 				t.Fatalf("%s: reconcile unexpectedly queued #%d", step, n)
 			}
@@ -652,7 +653,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	poll := func(step string) int {
 		t.Helper()
 		f.s.resync(ctx)
-		if got := f.s.queue.len(); got != 1 {
+		if got := f.s.queueLen(); got != 1 {
 			t.Fatalf("%s: resync queued %d issues, want 1", step, got)
 		}
 		n := nextPriorityIssue(t, ctx, f.s)
@@ -669,7 +670,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	}
 
 	// Run the initial sweep, then drain without taking steps on the unheld PR.
-	f.s.queue.done(poll("initial sweep"))
+	f.s.sched.Done(poll("initial sweep"))
 	st := f.state()
 	allowFailure := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(allowFailure) })
@@ -690,7 +691,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 
 	finish()
 	f.s.jobs.Wait()
-	if got := f.s.queue.len(); got != 0 {
+	if got := f.s.queueLen(); got != 0 {
 		t.Fatalf("failed job queued %d issues, want none", got)
 	}
 	reconcile("first poll after job fails")
@@ -722,7 +723,7 @@ func TestFirstSyncEndsWhileBetterRankedIssuesKeepReturning(t *testing.T) {
 	pass := func() int {
 		n := nextPriorityIssue(t, ctx, f.s)
 		f.s.resync(ctx)
-		f.s.queue.done(n)
+		f.s.sched.Done(n)
 		f.s.reconciled(n)
 		return n
 	}
@@ -753,10 +754,11 @@ func (f *fixture) drain() {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
 	defer cancel()
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		n := nextPriorityIssue(f.t, ctx, f.s)
 		f.s.seen[n] = f.s.listed[n]
-		f.s.queue.done(n)
+		f.s.sched.Settle(n, sched.NoSlot)
+		f.s.sched.Done(n)
 	}
 }
 
@@ -768,7 +770,7 @@ func TestResyncQueuesAnOpenIssueWhosePullRequestMerged(t *testing.T) {
 		f.s.resync(context.Background())
 		f.drain()
 		f.s.resync(context.Background())
-		return f.s.queue.any(func(n int) bool { return n == 7 }, false)
+		return f.s.queued(7)
 	}
 	// TrackPR keeps the merged pull request out of the open list.
 	listed := func(st *ghState) { st.Issue.User.Login, st.ListGraph, st.TrackPR = "me", true, true }
@@ -784,7 +786,7 @@ func TestResyncQueuesAnOpenIssueWhosePullRequestMerged(t *testing.T) {
 	f = newSerialFiling(t, "kindling")
 	f.edit(listed)
 	f.s.resync(context.Background())
-	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if !f.s.queued(7) {
 		t.Fatal("the issue is not selected, so the fixture shows nothing")
 	}
 	if queued(f) {
@@ -821,7 +823,7 @@ func TestFailedReconcileIsRetriedSoonAFewTimes(t *testing.T) {
 	retried := func(n int, err error) bool {
 		f.s.retrySoon(n, err)
 		time.Sleep(50 * time.Millisecond)
-		queued := f.s.queue.any(func(q int) bool { return q == n }, false)
+		queued := f.s.queued(n)
 		f.drain()
 		return queued
 	}

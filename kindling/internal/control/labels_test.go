@@ -21,11 +21,11 @@ func TestMirrorLabels(t *testing.T) {
 		st.Issue.FieldValues = fakePriorityValue("p1")
 		st.PR.Labels = labelsNamed("area/y", "priority/p0", "priority/custom")
 	})
-	f.s.setRanksLocked(rankKeys(
+	f.s.rankBy(rankKeys(
 		[]github.Issue{f.state().Issue, prioritised(labelled(8, labelTask), "p0")},
 		map[int]bool{7: true, 8: true}, nil, map[int][]int{8: {7}},
 	))
-	if f.s.rank(7).priority != p0 {
+	if !f.s.ranks.Urgent(7) {
 		t.Fatal("fixture did not inherit p0")
 	}
 	checkLabels := func(want ...string) {
@@ -123,7 +123,7 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 			})
 			reconcile()
 			f.s.resync(ctx)
-			if f.s.queue.len() != 0 || !f.state().PR.HasLabel("area/x") || len(f.state().Writes) != before+1 {
+			if f.s.queueLen() != 0 || !f.state().PR.HasLabel("area/x") || len(f.state().Writes) != before+1 {
 				t.Fatalf("excluded issue was worked: %v", f.state().Writes[before:])
 			}
 		})
@@ -146,7 +146,7 @@ func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
 	f.drain()
 	ctx := context.Background()
 	f.s.resync(ctx)
-	if f.s.selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if f.s.selected[7] || !f.s.queued(7) {
 		t.Fatalf("expected a label-only pass for the unselected issue: %v", f.s.selected)
 	}
 	before := len(f.state().Writes)

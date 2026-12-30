@@ -23,6 +23,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
@@ -74,7 +75,7 @@ type Kindling struct {
 	windowBusy bool // repository review job in flight, guarded by mu
 	tracker    *tracker.Server
 
-	queue *queue
+	sched *sched.Scheduler // takes its own lock after mu
 
 	stepMu           sync.Mutex    // serializes reconcile steps, acquired before placementMu or mu
 	merges           atomic.Uint64 // direct merge calls completed, including errors
@@ -98,13 +99,8 @@ type Kindling struct {
 	window    *job               // the window review, which is not an issue job
 	status    map[int]IssueState // the last decision per issue, for the API
 	merged    map[int]Ledger     // issues observed merged during this process
-	waiting   map[int]bool       // fresh jobs that requested a slot and are waiting
-	returning map[int]bool       // issues whose job has ended, until a pass settles their next step
 	selected  map[int]bool       // the last successful resync
-	holders   map[int]*slotHolder
-	held      int      // slots held by jobs, including those yielding after a reload
-	claims    []*claim // running jobs waiting for a slot
-	idle      string   // the idle summary last logged, or "" while there is work
+	idle      string             // the idle summary last logged, or "" while there is work
 
 	buildMu      sync.Mutex // serializes resolution without blocking status reads
 	built        string     // build commit, guarded by buildMu
@@ -171,9 +167,7 @@ type Kindling struct {
 
 	resyncMu sync.Mutex // serializes graph reads through publication
 
-	// rankMu guards ranks alone, so the queue can rank while mu is held.
-	rankMu sync.Mutex
-	ranks  map[int]rankKey // the order issues take slots in, as last resynced
+	ranks *ranking // the order issues take slots in, as last resynced
 }
 
 // hardStopGrace bounds how long Run waits for jobs after the hard stop.
@@ -215,15 +209,13 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		stop:          make(chan struct{}),
 		running:       map[int]*job{},
 		status:        map[int]IssueState{},
-		waiting:       map[int]bool{},
-		returning:     map[int]bool{},
-		holders:       map[int]*slotHolder{},
 		seen:          map[int]string{},
 		loggedStalls:  map[string]string{},
 		awaitingBuild: map[int]bool{},
+		ranks:         &ranking{},
 	}
 	s.buildUpdate = s.build
-	s.queue = newQueue(s.before)
+	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges{cfg: s.config}
 	s.met = &metChecker{base: s.defaultRef, git: s.ws}
 	s.review = &reviewJob{cfg: s.config, base: s.defaultRef, log: s.log, judges: s.judges, git: s.ws, text: s, filing: s}
@@ -300,7 +292,7 @@ func (s *Kindling) Reload() error {
 	// Labels, limits and roles may have changed what is selected and what
 	// each ready issue's next step is, so the next resync looks at all of them.
 	s.swept = time.Time{}
-	s.grantLocked() // slots may have grown
+	s.sched.SetSlots(next.Slots)
 	s.mu.Unlock()
 	s.log.Info("configuration reloaded", "file", cur.Path)
 	s.warnConfig(next)
@@ -405,8 +397,7 @@ func (s *Kindling) Drain() {
 	s.drainOnce.Do(func() {
 		s.mu.Lock()
 		s.draining = true
-		s.queue.close()
-		s.grantLocked()
+		s.sched.Drain()
 		jobs := make([]string, 0, len(s.running))
 		for n, j := range s.running {
 			jobs = append(jobs, fmt.Sprintf("#%d %s", n, j.Kind))
@@ -523,6 +514,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	// WaitGroup.Add, including when a hard stop bypasses Drain.
 	s.mu.Lock()
 	s.draining = true
+	s.sched.Drain()
 	s.mu.Unlock()
 	err = s.finish(ctx)
 	if err == nil && ctx.Err() == nil {
@@ -543,7 +535,7 @@ func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
 		case <-loop.Done():
 			return
 		}
-		n, ok := s.queue.get(loop)
+		n, ok := s.sched.Next(loop)
 		if !ok {
 			return
 		}
@@ -556,11 +548,8 @@ func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
 			s.settleReconcile(n, reconcileErr)
 			s.reconciled(n)
 			// Keep n in flight until its fingerprint and retry state are settled.
-			s.mu.Lock()
-			s.queue.done(n)
-			s.grantLocked()
-			s.mu.Unlock()
-			if s.queue.idle() {
+			s.sched.Done(n)
+			if s.sched.Snapshot().Idle() {
 				s.logIfIdle()
 			}
 		})
@@ -604,7 +593,7 @@ func (s *Kindling) retrySoon(n int, err error) {
 	}
 	s.failures[n]++
 	d := retryDelays[failed]
-	time.AfterFunc(d+rand.N(d/2), func() { s.queue.add(n) })
+	time.AfterFunc(d+rand.N(d/2), func() { s.sched.Add(n) })
 }
 
 // finish waits for the jobs in flight. A drain lets them complete. A hard stop

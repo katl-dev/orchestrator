@@ -51,7 +51,7 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				account.setAddress(st.comment(7, "me", account.text()))
 			})
 			f.seed(func(d *issueDocument) { d.Closing = &account })
-			f.s.config().Slots = 0
+			f.s.setSlots(0)
 			f.reopenIssue()
 			f.must()
 			l := f.document().Ledger
@@ -152,7 +152,7 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 				}
 				decision, _ := o.pendingClosure()
 				c.Decision = decision.Started
-				f.s.config().Slots = 0
+				f.s.setSlots(0)
 				requireNext(t, f, actApplyClosure)
 			case "met":
 				f = newFiling(t)
@@ -424,7 +424,7 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 				doc := f.document()
 				decision, _ := (observed{ledger: doc.Ledger}).pendingClosure()
 				c.Decision = decision.Started
-				f.s.config().Slots = 0
+				f.s.setSlots(0)
 				f.seed(func(d *issueDocument) { d.MovedRequirements = &Closing{Moved: []int{30}} })
 				marker, body, reason = keyMarker(kindClosing, "obsolete"), "**Closing as not planned.**", "not_planned"
 			case "met":

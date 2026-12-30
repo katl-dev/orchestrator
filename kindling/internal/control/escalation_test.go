@@ -427,7 +427,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 			f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/70/labels", false })
 			f.must()
 			assertOutcomes(t, f, "failed failed escalated")
-			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+			if !f.s.queued(7) {
 				t.Error("the recorded hold did not queue the pass that releases it")
 			}
 			if issue, pr := f.writes("POST issues/7/labels"), f.writes("POST issues/70/labels"); issue != 1 || pr != tt.posts {
@@ -574,7 +574,7 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				!strings.Contains(next.reason, tc.problem) {
 				t.Errorf("next = %+v, want triage with the refusal, final = %v", next, tc.limit == 1)
 			}
-			if f.s.queue.len() != 1 {
+			if f.s.queueLen() != 1 {
 				t.Error("refusal did not queue the issue for triage")
 			}
 		})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -325,7 +326,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	}
 }
 
-// Checking only when beginTurn enters lets a claim granted during the drain
+// Checking only when BeginTurn enters lets a claim granted during the drain
 // start a child. The already admitted waiter must return the switch error.
 func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 	f, h := switchAuthorFixture(t, []string{replanDelivery})
@@ -355,10 +356,12 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 		result <- err
 		return err
 	})
-	// The admitted job has yielded its slot and will claim it for its next turn.
-	s.mu.Lock()
-	s.freeSlotLocked(s.holders[7])
-	s.mu.Unlock()
+	// The admitted job yields its slot to a p0 and will claim it for its next turn.
+	s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
+	if s.sched.Start(8, true) {
+		t.Fatal("the p0 found a free slot")
+	}
+	s.sched.EndTurn(7)
 	release := sync.OnceFunc(holdSlot(t, s, 8))
 	defer release()
 	close(next)
@@ -377,6 +380,40 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 	if len(h.specs) != 0 || s.heldSlots() != 0 {
 		t.Errorf("after switch: %d harness launches and %d slots held", len(h.specs), s.heldSlots())
 	}
+}
+
+// Reject relaunching a turn that is asked once when a switch interrupts it.
+// It would end in the switch error, which saves it to be asked again.
+func TestTurnAskedOnceIsNotRelaunched(t *testing.T) {
+	f, h := switchAuthorFixture(t, []string{replanDelivery}, holdChild)
+	h.unfinished = []int{0}
+	s := f.s
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	f.repo.Fetch()
+	work, err := s.ws.Checkout(ctx, 7, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, report, err := s.loadEnv(ctx, &job{issue: 7}, work, false)
+	if err != nil || report != "" {
+		t.Fatalf("load test shell: %s, %v", report, err)
+	}
+	result := make(chan error, 1)
+	startJob(t, s, ctx, 7, func(ctx context.Context, j *job) error {
+		a := attemptRow(config.RoleImplementer, withProfile(interruptedProfile), withStarted(time.Now()))
+		_, err := s.runAgent(ctx, j, &a, env, work, agentTurn{text: "brief", once: true}, nil, nil)
+		result <- err
+		return err
+	})
+	waitSwitchMarker(t, work, "ready")
+
+	s.drainForSwitch()
+
+	if err := <-result; !errors.Is(err, sched.ErrSwitchInterrupted) || len(h.specs) != 1 {
+		t.Errorf("turn returned %v after %d launches, want %v after 1", err, len(h.specs), sched.ErrSwitchInterrupted)
+	}
+	s.jobs.Wait()
 }
 
 func switchAuthorFixture(t *testing.T, results []string, scripts ...string) (*fixture, *scriptedReviewer) {
@@ -466,7 +503,7 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 		config.RoleChecker:  {Profiles: []string{original, reordered}},
 	}
 	f.record(doneRow(config.RoleImplementer, withProfile(original), withHead(head)))
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	start := func(profile string) {
 		t.Helper()
 		s := f.s
@@ -972,12 +1009,12 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 			waitSwitchMarker(t, s.ws.IssueWorktree(7), "ready")
 
 			// A p0 claimant interrupts the child and holds the freed slot.
-			s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
+			s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
 			held, release := make(chan struct{}), make(chan struct{})
 			finish := sync.OnceFunc(func() { close(release) })
 			defer finish()
 			startSlotless(t, ctx, s, 8, func(ctx context.Context, j *job) error {
-				return s.withSlot(ctx, 8, func() error {
+				return s.sched.WithSlot(ctx, 8, func() error {
 					close(held)
 					<-release
 					return nil
@@ -1074,7 +1111,7 @@ func TestSwitchResumesEmbeddedDesignFixer(t *testing.T) {
 		},
 	}
 	f.fakeDelivery(h)
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Commands.Check = []string{"bash", "-ec", "test \"$(cat docs/design.md)\" = fixed"}
 	gate := filepath.Join(f.s.ws.IssueWorktree(7), "docs", "gate")

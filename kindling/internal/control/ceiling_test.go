@@ -185,7 +185,7 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Self.Sources = []string{"kindling/"}
 	f.s.config().Self.Rebuild = []string{"rebuild"}
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
@@ -707,8 +707,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 				t.Fatalf("next binary = %q, draining = %t, want %q and %t", next, draining, wantNext, !tc.deferSwitch)
 			}
 
-			matchesIssue := func(n int) bool { return n == 7 }
-			if f.s.queue.any(matchesIssue, false) {
+			if f.s.queued(7) {
 				t.Fatal("issue was already queued before the hold")
 			}
 			rows := len(f.ledger())
@@ -720,7 +719,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 			if got := len(f.ledger()); got != rows {
 				t.Fatalf("ledger rows = %d, want %d", got, rows)
 			}
-			if !f.s.queue.any(matchesIssue, false) {
+			if !f.s.queued(7) {
 				t.Fatal("issue was not queued for another pass")
 			}
 			if tc.deferSwitch {

@@ -633,7 +633,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		return nil, err
 	}
 	for _, n := range epics {
-		s.queue.add(n)
+		s.sched.Add(n)
 	}
 	return stood, nil
 }
@@ -1110,7 +1110,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 // reservation registers again.
 func (s *Kindling) wakeSplitWaiters(epic int) {
 	for home := range s.splitWaiters[epic] {
-		s.queue.add(home)
+		s.sched.Add(home)
 	}
 	delete(s.splitWaiters, epic)
 }

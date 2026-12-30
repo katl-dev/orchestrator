@@ -16,7 +16,7 @@ import (
 func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	f := newSerialFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	h := &scriptedReviewer{}
 	f.fakeDelivery(h)
 	from := f.approvedPR(write(t, "file.txt"))

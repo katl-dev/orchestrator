@@ -220,7 +220,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 		},
 	}
 	f.fakeDelivery(active)
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.harnesses["one"] = mountHarness{
 		name: "one", mount: agent.Mount{Host: root + "/one", Sandbox: "/sign-in/one", Write: true},
 		store: secondary,
@@ -239,7 +239,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	if !strings.Contains(brief, secondary+"/bin/harness") {
 		t.Fatal("investigator brief omits the secondary executable")
 	}
-	if err := f.s.withSlot(ctx, 7, func() error {
+	if err := f.s.sched.WithSlot(ctx, 7, func() error {
 		for _, role := range []string{config.RoleInvestigator, config.RoleImplementer} {
 			env, _, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
 			if err != nil {

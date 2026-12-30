@@ -24,8 +24,8 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	s.status[7] = IssueState{Number: 7, Spend: 1.50}
 	s.status[9] = IssueState{Number: 9}
 	s.status[12] = IssueState{Number: 12}
-	s.holdLocked(7)
-	s.holdLocked(windowJob)
+	takeSlot(t, s, 7)
+	takeSlot(t, s, windowJob)
 
 	w := httptest.NewRecorder()
 	s.serveStatus(w, httptest.NewRequest(http.MethodGet, "/status", nil))

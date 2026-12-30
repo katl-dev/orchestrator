@@ -1200,11 +1200,11 @@ func TestTriageFilingResumesThroughResync(t *testing.T) {
 		t.Fatalf("expected a lost dependency write: %v, edges %v", err, f.state().Edges)
 	}
 	f.reopenStore()
-	f.s.queue = newQueue(f.s.before)
+	f.s.resetScheduler()
 	ctx := context.Background()
 	f.s.resync(ctx)
 	selected := f.selection()
-	if selected[100] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if selected[100] || !f.s.queued(7) {
 		t.Fatalf("unverified blocker selected or home idle: %v", selected)
 	}
 	f.must()
@@ -1327,14 +1327,14 @@ func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 		f.edit(func(st *ghState) { st.FailOn = "GET pulls?state=closed&sort=updated&direction=desc&per_page=100" })
 	}
 	for range 3 {
-		f.s.queue = newQueue(f.s.before)
+		f.s.resetScheduler()
 		f.s.resync(ctx)
 		pending, err := f.s.store.pendingFiling(40)
 		selected := f.selection()
 		if err != nil || !pending || selected[100] || f.state().FailOn != "" {
 			t.Fatalf("recovery reservation = %t, %v, selection %v, failure remaining %q", pending, err, selected, f.state().FailOn)
 		}
-		if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		if !f.s.queued(7) {
 			t.Fatal("resync did not queue the closed home")
 		}
 	}
@@ -1474,7 +1474,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	if selected[100] || selected[101] {
 		t.Fatalf("refused drafts were selected before the ledger recorded release: %v", selected)
 	}
-	if selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if selected[7] || !f.s.queued(7) {
 		t.Fatalf("expected release-only reconciliation for the unselected home: %v", selected)
 	}
 	// The fresh reconcile must respect a hold that reappears after listing.
@@ -1493,7 +1493,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f.drain()
 	f.s.resync(ctx)
 	selected = f.selection()
-	if selected[7] || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if selected[7] || !f.s.queued(7) {
 		t.Fatalf("expected the unselected home to be queued to record the PR hold: %v", selected)
 	}
 	f.must()
@@ -1557,7 +1557,7 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 				labelRemoved, m.pending[100], selected[100], err)
 		}
 	}
-	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if !f.s.queued(7) {
 		t.Fatal("resync did not queue the closed home for release")
 	}
 	f.must()

@@ -48,7 +48,7 @@ func TestIngestSelectsHandIssue(t *testing.T) {
 	if !got.HasLabel(labelTask) || !got.HasLabel("area/runner") || !got.HasLabel(labelActionNeeded) || !f.selectedForIngest(20) {
 		t.Fatalf("held issue labels = %+v", got.Labels)
 	}
-	if !f.s.queue.any(func(n int) bool { return n == 21 }, false) || !f.state().view(21).HasLabel(labelTask) {
+	if !f.s.queued(21) || !f.state().view(21).HasLabel(labelTask) {
 		t.Fatalf("hand issue not queued: writes %q", f.state().Writes)
 	}
 	before := len(f.state().Writes)

@@ -82,10 +82,8 @@ func TestFailedJobStoresWhatFinished(t *testing.T) {
 func TestJobAsksOnlyWithASlot(t *testing.T) {
 	f := newFixture(t)
 	s := f.s
-	s.config().Slots = 1
-	s.mu.Lock()
-	s.holdLocked(7)
-	s.mu.Unlock()
+	s.setSlots(1)
+	takeSlot(t, s, 7)
 	brief, cancelBrief := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancelBrief()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

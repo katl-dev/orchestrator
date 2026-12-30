@@ -31,7 +31,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 	f := newFiling(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	h := &scriptedReviewer{
 		results: []string{repeated, valid, empty},
 		scripts: []string{

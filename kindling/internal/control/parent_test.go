@@ -126,7 +126,7 @@ func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
 			if err := f.s.reconcile(ctx, 8); err != nil {
 				t.Fatal(err)
 			}
-			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+			if !f.s.queued(7) {
 				t.Fatal("closing the inner epic did not queue its parent")
 			}
 			f.must()
@@ -217,7 +217,7 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 			}
 			f.reopenStore()
 			f.s.resync(context.Background())
-			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+			if !f.s.queued(7) {
 				t.Fatal("resync lost the open epic's close claim")
 			}
 			f.must()
@@ -267,7 +267,7 @@ func TestParentRecoversLostCloseResponse(t *testing.T) {
 	}
 	f.reopenStore()
 	f.s.resync(context.Background())
-	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if !f.s.queued(7) {
 		t.Fatal("resync lost the unfinished close claim")
 	}
 	f.must()
