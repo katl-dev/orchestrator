@@ -33,6 +33,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
@@ -61,9 +62,9 @@ type Kindling struct {
 	risk        *risk.Job
 	mechanic    *author.Mechanic
 	fix         *fix.Job
-	nits        *nitsJob
+	nits        *nits.Job
 	// restoreNits asks no agent and runs without a slot.
-	restoreNits *restoreNitsJob
+	restoreNits *nits.RestoreJob
 	author      *author.Author
 	implement   *implementJob
 	rebase      *rebaseJob
@@ -256,8 +257,8 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	}
 	s.mechanic = &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Text: s}
 	s.fix = fix.New(s.mechanic, s.ws, s)
-	s.nits = &nitsJob{cfg: s.config, base: s.defaultRef, mechanic: s.mechanic, git: s.ws}
-	s.restoreNits = &restoreNitsJob{git: s.ws}
+	s.nits = nits.New(s.config, s.defaultRef, s.mechanic, s.ws)
+	s.restoreNits = nits.NewRestore(s.ws)
 	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, ValidateFollowups: validateFollowups, Git: s.ws, Text: s}
 	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, author: s.author, git: s.ws, text: s}
 	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}

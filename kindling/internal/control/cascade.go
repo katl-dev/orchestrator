@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
@@ -26,8 +27,8 @@ type jobSet struct {
 	implement   *implementJob
 	fix         *fix.Job
 	rebase      *rebaseJob
-	nits        *nitsJob
-	restoreNits *restoreNitsJob
+	nits        *nits.Job
+	restoreNits *nits.RestoreJob
 	plan        *plan.Job
 	scout       *scout.Job
 	archReview  *architecture.Job

@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -63,9 +64,14 @@ func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {
 // a head would carry is no longer recorded.
 func TestRestoreNitsWithoutItsReviewStagesNothing(t *testing.T) {
 	f := newFixture(t)
-	update := &restoredNits{pr: 70, rec: issue.Attempt{Role: issue.RoleKindling, From: "edited", Head: "approved", Started: time.Now()}}
+	o := issue.Snapshot{Issue: openIssue(), PR: openPR("edited", true)}
+	o.Ledger.Attempts = []issue.Attempt{{Nit: true, From: "approved", Head: "edited", Outcome: issue.OutcomeDone}}
+	update, err := f.s.restoreNits.Run(t.Context(), nil, o)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, update)
+	err = f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, update)
 
 	if err == nil || !strings.Contains(err.Error(), "no carried nit review") {
 		t.Fatalf("error = %v, want the missing review", err)
@@ -75,13 +81,10 @@ func TestRestoreNitsWithoutItsReviewStagesNothing(t *testing.T) {
 	}
 }
 
-func nitsUnderTest() (*nitsJob, observed) {
+func nitsUnderTest() (*nits.Job, observed) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleImplementer: {Profiles: []string{"two/c/low"}}}}
 	get := func() *config.Config { return cfg }
-	j := &nitsJob{
-		cfg: get, base: func() string { return "origin/main" }, git: nitsGit{},
-		mechanic: &author.Mechanic{Config: get, CanResume: func(string) bool { return true }, Halt: func() error { return nil }},
-	}
+	j := nits.New(get, func() string { return "origin/main" }, &author.Mechanic{Config: get, CanResume: func(string) bool { return true }, Halt: func() error { return nil }}, nitsGit{})
 	o := observed{
 		Snapshot: issue.Snapshot{
 			Issue: openIssue(),
@@ -120,7 +123,7 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 		if resuming && (len(c.turns) != 1 || update != nil || !errors.Is(err, jobs.ErrSuspended)) {
 			t.Errorf("resumed: %d turns, update %+v, err %v; want the agent asked again", len(c.turns), update, err)
 		}
-		if _, dropped := update.(droppedNits); !resuming && (len(c.turns) != 0 || !dropped) {
+		if !resuming && (len(c.turns) != 0 || update == nil || err != nil) {
 			t.Errorf("fresh: %d turns, update %+v; want the nits dropped", len(c.turns), update)
 		}
 	}

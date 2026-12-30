@@ -1,4 +1,10 @@
-package control
+// Package nits makes the cosmetic edits an approving review asked for, and
+// restores the approved head when required CI fails on them. When either runs
+// and how its delivery is pushed are not its decisions.
+//
+// It imports no other job, nothing of the loop and never control: only
+// control/jobs, control/author and packages that import no part of the loop.
+package nits
 
 import (
 	"context"
@@ -6,41 +12,48 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
-// nitsJob makes one cosmetic edit attempt on the green head the approval holds
+// Job makes one cosmetic edit attempt on the green head the approval holds
 // for. The pushed commit and its approval settle together.
-type nitsJob struct {
+type Job struct {
 	cfg      func() *config.Config
 	base     func() string
 	mechanic *author.Mechanic
-	git      interface {
-		Sync(ctx context.Context) error
-		BranchChanges(ctx context.Context, base, head string, paths []string) ([]string, error)
-		Amend(ctx context.Context, dir string) (string, error)
-		Changes(ctx context.Context, from, to string, paths []string) ([]string, error)
-	}
+	git      tree
+}
+
+// tree is the Git that the nit edit reads and writes.
+type tree interface {
+	Sync(ctx context.Context) error
+	BranchChanges(ctx context.Context, base, head string, paths []string) ([]string, error)
+	Amend(ctx context.Context, dir string) (string, error)
+	Changes(ctx context.Context, from, to string, paths []string) ([]string, error)
+}
+
+// New returns the nit edit. base names the ref a change is compared against.
+func New(cfg func() *config.Config, base func() string, mechanic *author.Mechanic, git tree) *Job {
+	return &Job{cfg: cfg, base: base, mechanic: mechanic, git: git}
 }
 
 // drop gives up the nits, recording the attempts made at them. A stopped
 // kindling writes nothing, so that the loop settles the launches.
-func (j *nitsJob) drop(ctx context.Context, o issue.Snapshot, reason string, attempts ...issue.Attempt) (issue.Update, error) {
+func (j *Job) drop(ctx context.Context, o issue.Snapshot, reason string, attempts ...issue.Attempt) (issue.Update, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return droppedNits{pr: o.PR.Number, source: *o.Review, reason: reason, attempts: attempts}, nil
 }
 
-func (j *nitsJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
+// Run edits the nits of o's approved head, or drops them.
+func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	from := o.PR.Head.SHA
 	if slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
 		return a.Nit && a.From == from && a.Outcome == issue.OutcomeAbandoned
@@ -143,26 +156,6 @@ func (j *nitsJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (is
 	return issue.Delivery{Batch: []issue.Attempt{edit}, Expected: from, Carry: carry}, nil
 }
 
-func nitFileBound(patterns []string) string {
-	if len(patterns) > 0 {
-		return "the approved change or the implementer's configured paths"
-	}
-	return "the approved change"
-}
-
-func nitList(findings []issue.Finding) string {
-	var b strings.Builder
-	b.WriteString("## Listed nits\n\nLine numbers refer to the reviewed head.\n")
-	for _, finding := range findings {
-		if finding.Disposition != reviewpolicy.Nit {
-			continue
-		}
-		fmt.Fprintf(&b, "\n### %s:%d\n\n%s\n", finding.Path, finding.Line, finding.Body)
-		issue.WriteNitEdits(&b, finding.Edits)
-	}
-	return b.String()
-}
-
 // droppedNits settles the original review and its attempts together.
 // Publication recovers by the review's existing comment key.
 type droppedNits struct {
@@ -185,63 +178,4 @@ func (r droppedNits) Apply(n int, d *issue.Document) error {
 		d.ShowLedger(n)
 	}
 	return nil
-}
-
-// restoreNitsJob rolls back only the nit commit, asking no agent. The leased
-// push and its carried review recover together through issue.PendingPush if the
-// result is interrupted.
-type restoreNitsJob struct {
-	git interface {
-		Sync(ctx context.Context) error
-	}
-}
-
-func (j *restoreNitsJob) Run(ctx context.Context, _ jobs.Context, o issue.Snapshot) (issue.Update, error) {
-	head := o.PR.Head.SHA
-	nit := o.Ledger.NitDelivery(head)
-	// The push is made from the mirror, which must hold the approved head.
-	if err := j.git.Sync(ctx); err != nil {
-		return nil, err
-	}
-	var jobs []string
-	for _, job := range o.CIFailed {
-		jobs = append(jobs, job.Name)
-	}
-	reason := "Required CI failed on the nit edit."
-	if len(jobs) > 0 {
-		reason = "Required CI failed on the nit edit in " + strings.Join(jobs, ", ") + "."
-	}
-	return restoredNits{
-		pr: o.PR.Number, planStarted: nit.PlanStarted, reason: reason,
-		rec: issue.Attempt{Role: issue.RoleKindling, From: head, Head: nit.From, Outcome: issue.OutcomeRestored, Started: time.Now()},
-	}, nil
-}
-
-// restoredNits stages the approved head for the push that replaces the nit
-// edit, carrying the review that approved it.
-type restoredNits struct {
-	pr          int
-	planStarted time.Time
-	reason      string
-	rec         issue.Attempt
-}
-
-func (r restoredNits) Apply(n int, d *issue.Document) error {
-	head := r.rec.From
-	records := d.PullRequests[r.pr]
-	for _, record := range slices.Backward(records.Reviews) {
-		source := record.Value
-		if source.Head != head || !source.PlanStarted.Equal(r.planStarted) || source.Nits.Status != issue.NitMade {
-			continue
-		}
-		start := source
-		start.Head = r.rec.Head
-		if original := records.FindReview(start); original != nil {
-			source.Family, source.Author = original.Value.Family, original.Value.Author
-		}
-		source.Nits = issue.ReviewNits{Status: issue.NitDropped, Reason: r.reason}
-		carry := &issue.PushReview{PR: r.pr, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
-		return issue.Delivery{Batch: []issue.Attempt{r.rec}, Expected: head, Carry: carry}.Apply(n, d)
-	}
-	return fmt.Errorf("no carried nit review recorded for %s", issue.ShortSHA(head))
 }
