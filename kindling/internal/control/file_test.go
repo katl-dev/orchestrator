@@ -171,7 +171,7 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 				}
 				if mode != "edited match" {
 					i := f.state().View(number)
-					mark, err := issue.OriginOf(i, f.s.trusts)
+					mark, err := issue.OriginOf(i, f.s.id.trusts)
 					if err != nil || mark == nil {
 						t.Fatalf("expected the created issue to survive: %v, writes %v", err, f.state().Writes)
 					}
@@ -488,7 +488,7 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	if len(made) != 1 {
 		t.Fatalf("%d issues filed", len(made))
 	}
-	o, err := issue.OriginOf(made[0], f.s.trusts)
+	o, err := issue.OriginOf(made[0], f.s.id.trusts)
 	if err != nil || o == nil || o.For != 7 || o.DraftKey() != fmt.Sprintf("triage-%d", triageStart.UnixNano()) {
 		t.Errorf("origin %+v, %v", o, err)
 	}

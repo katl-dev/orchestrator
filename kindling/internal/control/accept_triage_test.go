@@ -221,7 +221,7 @@ func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, nil)
+	later, err := briefsFor(f.s).ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

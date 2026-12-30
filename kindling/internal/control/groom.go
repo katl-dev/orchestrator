@@ -54,7 +54,7 @@ func (s *Kindling) groom(ctx context.Context, o observe.Observation, hold func(l
 	}
 
 	var body strings.Builder
-	body.WriteString(publish.GroomClosingHeader(inv, o.PR.Number, s.config().Repo, s.defaultBranch))
+	body.WriteString(publish.GroomClosingHeader(inv, o.PR.Number, s.config().Repo, s.id.defaultBranch))
 	var filed []int
 	if len(stood) > 0 {
 		body.WriteString("\nFollow-ups\n\n")

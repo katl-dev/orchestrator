@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
@@ -279,8 +280,8 @@ func TestIssueStatusRunningReview(t *testing.T) {
 	f.clearReviews()
 	started, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	f.s.jobs.Review = reviewjob.New(f.s.config, f.s.defaultRef, f.s.log, f.s.judges, f.s.ws,
-		blockedBrief{Facts: f.s.facts, started: started, release: release}, f.s.consolidation, f.s.filer, f.s.gh)
+	f.s.jobs.Review = reviewjob.New(f.s.config, f.s.id.defaultRef, f.s.log, judges.New(f.s.config), f.s.ws,
+		blockedBrief{Facts: f.s.facts, started: started, release: release}, f.s.reader.Consolidation, f.s.filer, f.s.gh)
 	requireNext(t, f, decide.ActReview)
 	f.must()
 	select {

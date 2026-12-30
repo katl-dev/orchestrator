@@ -116,7 +116,7 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 		// The review reads the history itself, so its baseline is a text that
 		// has none.
 		all := func(text reviewText, o observe.Observation) []string {
-			implement, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, nil)
+			implement, err := briefsFor(f.s).ImplementBrief(t.Context(), o.Snapshot, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

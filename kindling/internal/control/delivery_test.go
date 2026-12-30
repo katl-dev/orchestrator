@@ -31,7 +31,7 @@ func TestDeliveryCheckReportsAndRestoresActivity(t *testing.T) {
 	s.config().Commands.Check = []string{"bash", "-ec", holdChild}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	checkout, err := s.attempts.Context(&attempt.Job{Issue: n}).Checkout(ctx, s.defaultRef(), false)
+	checkout, err := s.attempts.Context(&attempt.Job{Issue: n}).Checkout(ctx, s.id.defaultRef(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, &issue.Fix{Head: base})
+		brief, err := briefsFor(f.s).ImplementBrief(ctx, o.Snapshot, &issue.Fix{Head: base})
 		if err != nil {
 			t.Fatal(err)
 		}

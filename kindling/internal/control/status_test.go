@@ -24,9 +24,9 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	s.running[7] = &attempt.Job{Kind: "implement", Role: "implementer", Profile: "one/a/low", Started: start}
 	s.running[9] = &attempt.Job{Kind: "rebase", Started: start}
 	s.window = &attempt.Job{Kind: "window-review", Started: start}
-	s.status[7] = status.IssueState{Number: 7, Spend: 1.50}
-	s.status[9] = status.IssueState{Number: 9}
-	s.status[12] = status.IssueState{Number: 12}
+	s.statuses.issues[7] = status.IssueState{Number: 7, Spend: 1.50}
+	s.statuses.issues[9] = status.IssueState{Number: 9}
+	s.statuses.issues[12] = status.IssueState{Number: 12}
 	takeSlot(t, s, 7)
 	takeSlot(t, s, windowJob)
 

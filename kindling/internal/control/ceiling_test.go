@@ -417,7 +417,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 				f.replanStep(decide.ActWait)
 				assertNotHeld(t, f)
 				assertNoStatements(t, f)
-				if !f.s.awaitingBuild[7] {
+				if !f.s.life.awaitingBuild[7] {
 					t.Fatal("the recovery wait did not make the update due")
 				}
 				f.s.running[8] = &attempt.Job{Kind: "implement"}
@@ -740,7 +740,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 			}
 			if tc.deferSwitch {
 				f.replanStep(decide.ActWait)
-				if !f.s.awaitingBuild[7] {
+				if !f.s.life.awaitingBuild[7] {
 					t.Fatal("the recovery wait did not make the update due")
 				}
 			}
@@ -2438,7 +2438,7 @@ func TestCeilingQueuedPRWithFailedCI(t *testing.T) {
 
 			f.must()
 			f.s.inflight.Wait()
-			if status := f.s.status[7]; status.Action != "wait" || status.Reason != "PR #70 is in the merge queue" {
+			if status := f.s.statuses.issues[7]; status.Action != "wait" || status.Reason != "PR #70 is in the merge queue" {
 				t.Errorf("status = %+v, want a wait in the merge queue", status)
 			}
 			if len(h.specs) != 0 || len(f.ledger()) != attempts {

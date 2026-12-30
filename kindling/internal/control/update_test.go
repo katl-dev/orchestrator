@@ -54,7 +54,7 @@ func (f *fixture) checkBuild() {
 // during the build.
 func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 	idle := func(s *Kindling) { delete(s.running, 8) }
-	waiting := func(s *Kindling) { s.awaitingBuild[9] = true }
+	waiting := func(s *Kindling) { s.life.awaitingBuild[9] = true }
 	admit := func(s *Kindling) { s.running[8] = &attempt.Job{Kind: "implement"} }
 	admitWhileWaiting := func(s *Kindling) { admit(s); waiting(s) }
 	recentlyBehind := func(s *Kindling) { behindFor(t, s, 15*time.Minute) }
@@ -319,7 +319,7 @@ func TestStopAbandonsUpdate(t *testing.T) {
 	})
 }
 
-// Reject an initial update that watches s.stop in place of s.drained.
+// Reject an initial update that watches s.stop in place of s.life.drained.
 func TestDrainAbandonsInitialUpdate(t *testing.T) {
 	f, _, _ := updateFixture(t, nil)
 	building := make(chan struct{})

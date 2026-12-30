@@ -64,7 +64,7 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 		cfg: holding(cfg), harnesses: harnesses, ws: r.WS, log: slog.New(logHandler),
 		sched: sched.New(sched.Options{Slots: cfg.Slots, Order: &backlog.Ranking{}}),
 	}
-	s.updates = selfupdate.New(s.config, s.log, s.ws, s.defaultRef)
+	s.updates = selfupdate.New(s.config, s.log, s.ws, s.id.defaultRef)
 
 	write("kindling.toml", withSlots("5"))
 	write("roles/planner.md", "Plan it anew.\n")
@@ -128,7 +128,7 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	// An empty source list must neither compare all paths nor discard the
 	// build revision needed when the rule is enabled again.
 	t.Run("rebuild sources", func(t *testing.T) {
-		s.defaultBranch = "main"
+		s.id.defaultBranch = "main"
 		s.setBuildCommit(r.Run(r.Origin, "rev-parse", "main"))
 		r.Commit("main", map[string]string{"kindling/x.go": "package main\n"}, "change kindling")
 		var logs bytes.Buffer

@@ -1,7 +1,6 @@
 package control
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -16,7 +15,7 @@ func (s *Kindling) inadmissible(i github.Issue) (backlog.Unworked, bool) {
 			return backlog.Unworked{Kind: backlog.UnworkedExcluded, Label: label}, true
 		}
 	}
-	if !s.trusts(i.User.Login) {
+	if !s.id.trusts(i.User.Login) {
 		return backlog.Unworked{Kind: backlog.UnworkedUnadmitted, Login: i.User.Login}, true
 	}
 	return backlog.Unworked{}, false
@@ -69,30 +68,4 @@ func (s *Kindling) unworkedBlockers(chosen []github.Issue, local map[int]github.
 		}
 	}
 	return verdicts
-}
-
-// recordStalls publishes a complete report and warns when a rendered entry
-// appears or changes. The caller holds mu.
-func (s *Kindling) recordStalls(r backlog.Stalls) {
-	s.stalls = r
-	lines := make(map[string]string, len(r.DeadEnds)+len(r.Cycles))
-	for _, d := range r.DeadEnds {
-		key, line := fmt.Sprint("dead-end:", d.ID), d.Line()
-		if s.loggedStalls[key] != line {
-			s.log.Warn("dead end", "issue", d.Number, "reason", d.Reason, "holds", d.Holds, "action", d.Action)
-		}
-		lines[key] = line
-	}
-	for _, c := range r.Cycles {
-		if s.loggedStalls[c.Key] != c.Text {
-			s.log.Warn("dependency cycle", "cycle", c.Text)
-		}
-		lines[c.Key] = c.Text
-	}
-	s.loggedStalls = lines
-	stalled := r.Stalled(len(s.running))
-	if stalled && !s.stalledLogged {
-		s.log.Warn("selection stalled", "selected", r.Selected)
-	}
-	s.stalledLogged = stalled
 }

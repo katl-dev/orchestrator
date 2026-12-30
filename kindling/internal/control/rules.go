@@ -14,7 +14,7 @@ func (s *Kindling) rules() decide.Rules {
 	return decide.Rules{
 		Limits:             cfg.Limits,
 		QueueConfigured:    cfg.Merge.Queue,
-		DefaultBranch:      s.defaultBranch,
+		DefaultBranch:      s.id.defaultBranch,
 		MinAdded:           cfg.Architecture.MinAdded,
 		RerunLines:         cfg.Architecture.RerunLines,
 		NoRequirementJudge: len(cfg.Roles[config.RoleRequirementJudge].Profiles) == 0,

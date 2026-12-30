@@ -446,8 +446,8 @@ func TestFullEpicSplitRecoveredGroupsReturnToReconciliation(t *testing.T) {
 				t.Fatal(err)
 			}
 			st := f.state()
-			if st.Issue.State != "open" || membership.Homes[7] || membership.Pending[100] || membership.Pending[101] || !f.s.selected[101] {
-				t.Fatalf("terminal home or its drafts still reserved after recovery: homes %v, pending %v, selected %v", membership.Homes, membership.Pending, f.s.selected)
+			if st.Issue.State != "open" || membership.Homes[7] || membership.Pending[100] || membership.Pending[101] || !f.s.poll.selected[101] {
+				t.Fatalf("terminal home or its drafts still reserved after recovery: homes %v, pending %v, selected %v", membership.Homes, membership.Pending, f.s.poll.selected)
 			}
 			if err := f.s.reconcile(ctx, 101); err != nil {
 				t.Fatal(err)

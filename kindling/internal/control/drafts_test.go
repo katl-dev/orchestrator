@@ -483,7 +483,7 @@ func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 		t.Fatalf("%d issues filed: %+v", len(created), created)
 	}
 	for _, i := range created {
-		o, err := issue.OriginOf(i, f.s.trusts)
+		o, err := issue.OriginOf(i, f.s.id.trusts)
 		if err != nil || o == nil || o.For != 7 {
 			t.Errorf("#%d origin %+v, %v; want one for #7", i.Number, o, err)
 		}
@@ -606,7 +606,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	}
 	fix := &issue.Fix{Head: "h1", Asked: true}
 
-	brief, err := f.s.briefs.ImplementBrief(context.Background(), design.Snapshot, fix)
+	brief, err := briefsFor(f.s).ImplementBrief(context.Background(), design.Snapshot, fix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +617,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	}
 
 	ordinary := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR("h1", false)}}}
-	if brief, err := f.s.briefs.ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
+	if brief, err := briefsFor(f.s).ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
 		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
 }

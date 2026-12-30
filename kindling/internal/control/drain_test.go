@@ -63,7 +63,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 						s.Drain()
 					}
 					select {
-					case <-s.drained:
+					case <-s.life.drained:
 					case <-loop.Done():
 					}
 				},
@@ -82,7 +82,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			for n := 7; n < 7+backlog; n++ {
 				s.sched.Add(n)
 			}
-			s.selected = map[int]bool{}
+			s.poll.selected = map[int]bool{}
 			s.listed = map[int]string{7: "first pass"}
 			if !tc.drainOnRead {
 				s.Drain()
@@ -117,7 +117,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 	f := newFixture(t)
 	s := f.s
-	s.selected = map[int]bool{}
+	s.poll.selected = map[int]bool{}
 	s.listed = map[int]string{7: "first pass"}
 	synctest.Test(t, func(t *testing.T) {
 		s.resetScheduler()
@@ -186,7 +186,7 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 			st.Others[n] = githubtest.OtherIssue{Issue: i}
 		}
 	})
-	s.selected = map[int]bool{}
+	s.poll.selected = map[int]bool{}
 	s.listed = map[int]string{}
 	for n := 7; n < 7+count; n++ {
 		s.listed[n] = strconv.Itoa(n)

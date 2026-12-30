@@ -32,7 +32,8 @@ func runDelivery(s *Kindling, ctx context.Context, j *attempt.Job, o observe.Obs
 	j.Slotted = true // deliver runs inside the slot its caller took
 	m := jobFunc(func(ctx context.Context, c jobs.Context, o issue.Snapshot) (update issue.Update, err error) {
 		slotErr := c.WithSlot(ctx, func(slot jobs.Slot) error {
-			update, err = s.author.Deliver(ctx, c, slot, o, d)
+			met := &author.MetChecker{Base: s.id.defaultRef, Git: s.ws}
+			update, err = authorFor(s, mechanicFor(s), met, authorText{s.facts, briefsFor(s)}).Deliver(ctx, c, slot, o, d)
 			return err
 		})
 		return update, slotErr

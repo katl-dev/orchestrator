@@ -1049,12 +1049,12 @@ func TestSwitchResumedDeliveryPreservesUnappliedPatch(t *testing.T) {
 	h.reported = []int{0}
 	ctx := t.Context()
 	f.repo.Fetch()
-	work, err := f.s.ws.Checkout(ctx, 7, f.s.defaultRef())
+	work, err := f.s.ws.Checkout(ctx, 7, f.s.id.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, "partial.txt")(work)
-	if err := f.s.ws.Keep(ctx, work, 7, f.s.defaultRef()); err != nil {
+	if err := f.s.ws.Keep(ctx, work, 7, f.s.id.defaultRef()); err != nil {
 		t.Fatal(err)
 	}
 	f.repo.Commit("main", map[string]string{"base.txt": "new base"}, "move base")
