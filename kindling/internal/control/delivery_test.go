@@ -139,7 +139,13 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "drop nits", seedReview: true,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
-				return s.storeUpdate(ctx, j, droppedNits{pr: o.PR.Number, source: *o.Review, reason: "The edit did not pass checks."})
+				// An interrupted attempt drops the nits before the job asks for anything.
+				o.Ledger.Attempts = append(o.Ledger.Attempts, issue.Attempt{Nit: true, From: o.PR.Head.SHA, Outcome: issue.OutcomeAbandoned})
+				update, err := s.nits.Run(ctx, nil, o.Snapshot)
+				if err != nil {
+					return err
+				}
+				return s.storeUpdate(ctx, j, update)
 			},
 		},
 	} {

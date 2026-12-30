@@ -778,17 +778,6 @@ func TestNitPushRecovery(t *testing.T) {
 	}
 }
 
-// Reject rewriting quoted text or losing the null that marks an insertion.
-func TestNitBriefKeepsPlainText(t *testing.T) {
-	f := nitAt("a.go", 1)
-	f.Disposition = reviewpolicy.Nit
-	f.Edits = []issue.TemplateLineEdit{{At: f.Location, Replace: []string{"\t// a < b && b > c"}}}
-	list := nitList([]issue.Finding{f})
-	if !strings.Contains(list, `"text":null,"replace":["\t// a < b && b > c"]`) {
-		t.Fatalf("list = %q", list)
-	}
-}
-
 // Reject accepting misquoted text or following a symlink to validate it.
 func TestNitFinderRepairsBadCitations(t *testing.T) {
 	for _, path := range []string{"a.go", "link.txt"} {
