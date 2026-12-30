@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -24,76 +25,7 @@ func hotAnswers(decisions map[string]string) string {
 	for path, decision := range decisions {
 		answers = append(answers, windowAnswer(hotKey(path), decision))
 	}
-	return mustJSON(windowResult{Status: "done", SpreadAnswers: answers})
-}
-
-// Reject following an absent format-8 key through a fresh file or choosing
-// between two records that would translate along the same move chain.
-func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
-	for _, existing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
-			f := windowFixture(t, &scriptedReviewer{})
-			f.configure(func(c *config.Config) { c.Spread.Stride = 3 })
-			f.windowStep("a.go", 1)
-			f.repo.Run(f.repo.Origin, "rm", "a.go")
-			files := map[string]string{"unclassified": "cursor\n"}
-			if existing {
-				files["x.go"] = "still present\n"
-			}
-			cursor := f.repo.Commit("main", files, "remove the old a.go")
-			cfg := f.s.config()
-			stale := spread.Disposition{Issue: 91, Reason: "old path", Next: spread.Level{Count: 4, Denominator: 4}}
-			live := spread.Disposition{Issue: 92, Reason: "live path"}
-			if err := f.s.spreadRow().Edit(func(d *window.Document) {
-				d.Cursor, d.Sequence = cursor, 4
-				d.Settings, d.Paths = cfg.Spread, cfg.Architecture
-				d.Dispositions = map[string]window.Tracked{window.ID(hotKey("a.go")): {Key: hotKey("a.go"), Disposition: stale}}
-				if existing {
-					d.Dispositions[window.ID(hotKey("x.go"))] = window.Tracked{Key: hotKey("x.go"), Disposition: live}
-				}
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.database().Exec("PRAGMA user_version = 8"); err != nil {
-				t.Fatal(err)
-			}
-			f.reopenStore()
-			if !f.windowDoc().CheckLegacyPaths {
-				t.Fatal("upgrade did not mark legacy path keys")
-			}
-			f.add(github.Issue{Number: 91, Title: "Old issue"})
-			f.add(github.Issue{Number: 92, Title: "Live issue"})
-			if existing {
-				f.repo.Run(f.repo.Origin, "mv", "x.go", "a.go")
-				f.repo.Commit("main", nil, "move through vacant a.go")
-			} else {
-				f.windowStep("a.go", 2)
-			}
-			f.repo.Run(f.repo.Origin, "mv", "a.go", "b.go")
-			f.repo.Commit("main", nil, "move onward")
-			end := f.windowStep("b.go", 3)
-			f.reserveSpread()
-			f.reopenStore()
-			doc := f.windowDoc()
-			if doc.Cursor != end || doc.CheckLegacyPaths {
-				t.Fatalf("advance did not settle the migration at %s: %+v", end, doc)
-			}
-			retired := hotKey("a.go")
-			retired.PathHistory = string(spread.Retired) + ":" + cursor
-			if d := doc.Dispositions[window.ID(retired)]; d.Disposition != stale {
-				t.Fatalf("absent key's evidence was lost: %+v", d)
-			}
-			got := doc.Dispositions[window.ID(hotKey("b.go"))]
-			if existing {
-				if got.Disposition != live || doc.Pending != nil {
-					t.Fatalf("live file lost its own disposition: %+v, pending %+v", got, doc.Pending)
-				}
-			} else if got.Issue != 0 || got.Reason != "" || doc.Pending == nil ||
-				len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("b.go") {
-				t.Fatalf("new file did not qualify afresh: %+v, pending %+v", got, doc.Pending)
-			}
-		})
-	}
+	return jobstest.JSON(windowResult{Status: "done", SpreadAnswers: answers})
 }
 
 // Reject starting a review for a qualifying unit, using rows measured under
@@ -138,7 +70,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			document := mustJSON(f.windowDoc())
+			document := jobstest.JSON(f.windowDoc())
 			o := spreadObserve(t, f)
 			act := deriveUnder(f.s, o, f.s.config().Limits)
 			if act.Kind != before.Kind || (act.Kind == decide.ActArchReview) != tc.due {
@@ -147,7 +79,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			if !tc.due {
 				return
 			}
-			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(o.SpreadHead.Candidates[0], "leave")}})}
+			h.results = []string{jobstest.JSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{jobstest.SpreadAnswer(o.SpreadHead.Candidates[0], "leave")}})}
 			if err := runArchReview(f.s, context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
@@ -167,7 +99,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 					t.Fatalf("note = %+v", got)
 				}
 			}
-			if mustJSON(f.windowDoc()) != document {
+			if jobstest.JSON(f.windowDoc()) != document {
 				t.Fatal("the annotation changed the window's record")
 			}
 		})
@@ -207,7 +139,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 			} else {
 				c.Paths = append(c.Paths, strings.Repeat("x", spread.MaxEvidenceBytes-300)+".go")
 			}
-			h.results = []string{mustJSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{answerSpread(*c, "leave")}})}
+			h.results = []string{jobstest.JSON(archResult{Status: "judged", SpreadAnswers: []roles.SpreadAnswer{jobstest.SpreadAnswer(*c, "leave")}})}
 			if err := runArchReview(f.s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}

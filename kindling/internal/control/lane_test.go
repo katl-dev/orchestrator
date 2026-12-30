@@ -56,101 +56,8 @@ func lanePR(n int, edit ...func(*observe.Observation)) observe.Observation {
 	return o
 }
 
-func upToDate(o *observe.Observation)           { o.Behind = false }
-func ciRunning(o *observe.Observation)          { o.CI = issue.CIPending }
-func ciFailing(o *observe.Observation)          { o.CI = issue.CIFailure }
-func conflicting(o *observe.Observation)        { o.Conflict = true }
-func maintainers(o *observe.Observation)        { o.Own = []string{"kindling/main.go"} }
-func maintainerApproves(o *observe.Observation) { o.MaintainerApproved = true }
-
-func holdIssue(o *observe.Observation) {
-	o.Issue.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
-}
-
-func rejectedReview(o *observe.Observation) {
-	o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: ledger.OutcomeChanges}
-}
-func unreviewed(o *observe.Observation) { o.Review = nil }
-
-func rewriteLaneHead(o *observe.Observation) {
-	o.PR.Head.SHA = "h2"
-	o.Ledger = ledger.Ledger{Attempts: []ledger.Attempt{
-		decidetest.Implemented("h", 1),
-		decidetest.DoneRow(config.RoleResolver, decidetest.WithFrom("h"), decidetest.WithHead("h2")),
-	}}
-}
-
-func prerequisiteOutcome(blocker int, row ledger.Attempt) func(*observe.Observation) {
-	return func(o *observe.Observation) {
-		o.BlockedBy = []int{blocker}
-		a := row
-		a.Blockers = []int{blocker}
-		o.Ledger.Attempts = []ledger.Attempt{a}
-	}
-}
-
-var waitsOnPrerequisite = prerequisiteOutcome(5, decidetest.KindlingRow(ledger.OutcomeLinked))
-
 // bareKindling is a loop with no configuration, for what needs only the board.
 func bareKindling() *Kindling { return &Kindling{cfg: holding(&config.Config{})} }
-
-// decideInLane has every pull request reconcile once, as a resync does, then decides
-// the one asked about.
-func decideInLane(s *Kindling, limits config.Limits, subject int, all ...observe.Observation) decide.Action {
-	var decided decide.Action
-	for _, o := range all {
-		s.noteLane(&o)
-	}
-	for _, o := range all {
-		s.noteLane(&o)
-		if o.Issue.Number == subject {
-			decided = derive(o, limits)
-		}
-	}
-	return decided
-}
-
-// Reject rebasing every approved, green pull request behind the default branch
-// at once, which sends each through CI and merges only one of them.
-func TestOnlyTheHeadOfTheLaneRebases(t *testing.T) {
-	for _, subject := range []int{3, 5} {
-		s := bareKindling()
-		act := decideInLane(s, decidetest.Limits, subject, lanePR(5), lanePR(3))
-		switch {
-		case subject == 3 && act.Kind != decide.ActRebase:
-			t.Errorf("the better ranked PR: %v (%s), want rebase", act.Kind, act.Reason)
-		case subject == 5 && (act.Kind != decide.ActWait || !strings.Contains(act.Reason, "PR #73")):
-			t.Errorf("the other PR: %v (%s), want a wait naming PR #73", act.Kind, act.Reason)
-		}
-	}
-}
-
-// Reject keeping a blocked pull request at the head of the lane or counting it
-// against the open pull request cap, which would stop its prerequisite starting.
-func TestBlockedPullRequestLetsItsPrerequisiteRebase(t *testing.T) {
-	s := bareKindling()
-	waiting, prerequisite := lanePR(3, waitsOnPrerequisite), lanePR(5)
-	if act := decideInLane(s, decidetest.Limits, 5, waiting, prerequisite); act.Kind != decide.ActRebase {
-		t.Errorf("prerequisite PR: %v (%s), want rebase", act.Kind, act.Reason)
-	}
-	if act := decideInLane(s, decidetest.Limits, 3, waiting, prerequisite); act.Kind != decide.ActWait || !strings.Contains(act.Reason, "blocked by #5") {
-		t.Errorf("blocked PR: %v (%s), want a wait naming issue #5", act.Kind, act.Reason)
-	}
-	s.noteLane(&prerequisite)
-	if prerequisite.Place.OpenPRs != 0 {
-		t.Errorf("openPRs = %d, want 0: a PR waiting on a prerequisite does not use the cap", prerequisite.Place.OpenPRs)
-	}
-}
-
-// Reject excluding a pull request just because it linked a prerequisite that
-// has since closed.
-func TestPullRequestWithClosedPrerequisiteKeepsItsLanePlace(t *testing.T) {
-	first := lanePR(3, waitsOnPrerequisite)
-	first.BlockedBy = nil
-	if act := decideInLane(bareKindling(), decidetest.Limits, 5, first, lanePR(5)); act.Kind != decide.ActWait || !strings.Contains(act.Reason, "PR #73") {
-		t.Errorf("newer PR: %v (%s), want a wait behind PR #73", act.Kind, act.Reason)
-	}
-}
 
 // Reject classifying an issue by its label when REST omits the field name
 // or failing the observation when the lookup fails.
@@ -218,167 +125,6 @@ func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
 	}
 }
 
-// Reject letting a pull request whose CI is pending after its rebase, or one
-// a recheck still has to carry the review over to, leave the lane, which lets
-// the next one start its own rebase.
-func TestTheLaneHoldsAPullRequestAwaitingCI(t *testing.T) {
-	for name, head := range map[string]observe.Observation{
-		"CI pending":               lanePR(3, upToDate, ciRunning),
-		"review not yet rechecked": lanePR(3, upToDate, ciRunning, rewriteLaneHead),
-	} {
-		t.Run(name, func(t *testing.T) {
-			act := decideInLane(bareKindling(), decidetest.Limits, 5, lanePR(5), head)
-			if act.Kind != decide.ActWait || !strings.Contains(act.Reason, "PR #73") {
-				t.Errorf("%v (%s), want a wait behind PR #73", act.Kind, act.Reason)
-			}
-		})
-	}
-}
-
-// Reject letting a pull request that kindling would not merge, or that cannot
-// merge, block the others, however well it ranks.
-func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
-	for name, edit := range map[string]func(*observe.Observation){
-		"left to the maintainer": maintainers,
-		"held by issue label":    holdIssue,
-		"held by pull request label": func(o *observe.Observation) {
-			o.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
-		},
-		"waiting on a prerequisite": prerequisiteOutcome(5, decidetest.KindlingRow(ledger.OutcomeLinked)),
-		"conflicting":               conflicting,
-		"CI failed":                 ciFailing,
-		"changes requested":         rejectedReview,
-		"not reviewed":              unreviewed,
-		// Recovery owes a full review even when an earlier approval exists.
-		"recovery on reviewed head": func(o *observe.Observation) {
-			o.Rereview = true
-		},
-		"recovery on rebased head": func(o *observe.Observation) {
-			ciRunning(o)
-			rewriteLaneHead(o)
-			o.Rereview = true
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			first := lanePR(3, upToDate, edit)
-			if act := decideInLane(bareKindling(), decidetest.Limits, 5, first, lanePR(5)); act.Kind != decide.ActRebase {
-				t.Errorf("%v (%s), want rebase", act.Kind, act.Reason)
-			}
-		})
-	}
-}
-
-// A pull request outside the lane rebases as before, whatever the lane holds.
-func TestAMaintainerMergedPullRequestIsStillRebased(t *testing.T) {
-	if act := decideInLane(bareKindling(), decidetest.Limits, 5, lanePR(3), lanePR(5, maintainers)); act.Kind != decide.ActRebase {
-		t.Errorf("%v (%s), want the rebase it always had", act.Kind, act.Reason)
-	}
-	o := lanePR(5, maintainers)
-	s := bareKindling()
-	s.noteLane(&o)
-	if o.Place.Ahead != 0 {
-		t.Errorf("laneAhead = %d for a pull request outside the lane", o.Place.Ahead)
-	}
-}
-
-// Reject starting a first implementation at the cap, and capping anything but
-// that: a p0, planning and work on an issue that has a pull request. Pull
-// requests the maintainer merges, and held ones, do not count.
-func TestOpenPullRequestCap(t *testing.T) {
-	limits := decidetest.Limits
-	limits.OpenPRs = 2
-	withOpen := func(prs ...observe.Observation) *Kindling {
-		s := bareKindling()
-		for _, o := range prs {
-			s.noteLane(&o)
-		}
-		return s
-	}
-	under := func(s *Kindling, o observe.Observation) decide.Action {
-		s.noteLane(&o)
-		return derive(o, limits)
-	}
-	fresh := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Plan: decidetest.InForce}}}
-	two := []observe.Observation{lanePR(11), lanePR(12)}
-
-	t.Run("an issue without a pull request starts below the cap", func(t *testing.T) {
-		if act := under(withOpen(two[0]), fresh); act.Kind != decide.ActImplement {
-			t.Errorf("%v (%s), want implement", act.Kind, act.Reason)
-		}
-	})
-	t.Run("and waits at it, saying why", func(t *testing.T) {
-		act := under(withOpen(two...), fresh)
-		if act.Kind != decide.ActWait || !strings.Contains(act.Reason, "limits.open_prs is 2") || !strings.Contains(act.Reason, "2 open") {
-			t.Errorf("%v (%s), want a wait naming the cap and the count", act.Kind, act.Reason)
-		}
-	})
-	t.Run("a pull request the maintainer merges does not count", func(t *testing.T) {
-		if act := under(withOpen(two[0], lanePR(12, maintainers), lanePR(13, maintainers)), fresh); act.Kind != decide.ActImplement {
-			t.Errorf("%v (%s), want implement", act.Kind, act.Reason)
-		}
-	})
-	t.Run("a held pull request does not count", func(t *testing.T) {
-		if act := under(withOpen(two[0], lanePR(12, holdIssue)), fresh); act.Kind != decide.ActImplement {
-			t.Errorf("%v (%s), want implement", act.Kind, act.Reason)
-		}
-	})
-	// Reject capping a prerequisite because its dependants are waiting on it,
-	// or exempting a pull request based on blockers alone.
-	for _, tc := range []struct {
-		name string
-		cap  int
-		row  ledger.Attempt
-		want decide.ActionKind
-	}{
-		{"one linked prerequisite wait", 1, decidetest.KindlingRow(ledger.OutcomeLinked), decide.ActImplement},
-		{"two linked prerequisite waits", 2, decidetest.KindlingRow(ledger.OutcomeLinked), decide.ActImplement},
-		{"a deferred prerequisite wait", 1, decidetest.KindlingRow(ledger.OutcomeDeferred), decide.ActImplement},
-		{"a blocker without a waiting outcome", 1, decidetest.DoneRow(ledger.RoleKindling), decide.ActWait},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			limits := limits
-			limits.OpenPRs = tc.cap
-			var prs []observe.Observation
-			for i := range tc.cap {
-				prs = append(prs, lanePR(11+i, prerequisiteOutcome(fresh.Issue.Number, tc.row)))
-			}
-			s := withOpen(prs...)
-			o := fresh
-			s.noteLane(&o)
-			act := derive(o, limits)
-			if act.Kind != tc.want || tc.want == decide.ActWait && !strings.Contains(act.Reason, "limits.open_prs is 1") {
-				t.Errorf("%v (%s), want %v", act.Kind, act.Reason, tc.want)
-			}
-		})
-	}
-	t.Run("an issue with a pull request is worked at the cap", func(t *testing.T) {
-		failing := lanePR(7, ciFailing)
-		failing.Plan = decidetest.InForce
-		if act := under(withOpen(two...), failing); act.Kind != decide.ActRebase {
-			t.Errorf("%v (%s), want rebase: a failed head that is behind rebases first, and a rebase opens no pull request", act.Kind, act.Reason)
-		}
-	})
-	t.Run("a p0 is exempt", func(t *testing.T) {
-		urgent := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: githubtest.Prioritised(decidetest.OpenIssue(), "p0"), Plan: decidetest.InForce}}}
-		if act := under(withOpen(two...), urgent); act.Kind != decide.ActImplement {
-			t.Errorf("%v (%s), want implement", act.Kind, act.Reason)
-		}
-	})
-	t.Run("planning is not held", func(t *testing.T) {
-		if act := under(withOpen(two...), observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}); act.Kind != decide.ActPlan {
-			t.Errorf("%v (%s), want plan", act.Kind, act.Reason)
-		}
-	})
-	t.Run("zero is no cap", func(t *testing.T) {
-		s := withOpen(two...)
-		o := fresh
-		s.noteLane(&o)
-		if act := derive(o, decidetest.Limits); act.Kind != decide.ActImplement {
-			t.Errorf("%v (%s), want implement", act.Kind, act.Reason)
-		}
-	})
-}
-
 func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixture, context.Context) {
 	t.Helper()
 	f := priorityFixture(t, issue.LabelTask, issue.LabelNoPlan)
@@ -399,7 +145,7 @@ func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixt
 
 func (f *fixture) listCapPR(n int) {
 	f.t.Helper()
-	f.add(labelled(n, issue.LabelTask))
+	f.add(githubtest.Labelled(n, issue.LabelTask))
 	head := f.repo.Commit(issue.BranchName(n), map[string]string{"change.txt": "change\n"}, "change")
 	pr := githubtest.OpenPR(head, true)
 	pr.Number, pr.Base.Ref, pr.Head.Ref = 70+n, "main", issue.BranchName(n)
@@ -468,8 +214,8 @@ func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
 	f.s.setSlots(0)
 	f.s.config().Limits.PlannedAhead = 1
 	f.listCapPR(11)
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
-	f.add(labelled(9, issue.LabelTask))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(9, issue.LabelTask))
 	f.syncPlanningQueue(ctx)
 	f.requirePlanWait(9, 2)
 
@@ -499,8 +245,8 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	cfg.Self = config.Self{}
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.approvedPR(write(t, "docs/merge.md"))
-	f.add(labelled(8, issue.LabelTask))
-	f.add(labelled(9, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask))
+	f.add(githubtest.Labelled(9, issue.LabelTask, issue.LabelNoPlan))
 	f.syncPlanningQueue(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
@@ -543,8 +289,8 @@ func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
 			f.s.setSlots(0)
 			f.s.config().Limits.PlannedAhead = 1
 			f.listCapPR(11)
-			f.add(labelled(8, issue.LabelTask))
-			f.add(labelled(10))
+			f.add(githubtest.Labelled(8, issue.LabelTask))
+			f.add(githubtest.Labelled(10))
 			f.syncPlanningQueue(ctx)
 			f.requirePlanWait(8, 1)
 			switch change {
@@ -583,7 +329,7 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 	cfg.Limits.PlannedAhead = 1
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.edit(func(st *githubtest.State) { st.Issue.Labels = labelsNamed(issue.LabelTask) })
-	f.add(labelled(8, issue.LabelTask, issue.LabelActionNeeded))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelActionNeeded))
 	f.s.resync(ctx)
 
 	if n := f.stepCapQueue(ctx); n != 7 {
@@ -616,7 +362,7 @@ func TestImplementationCapRecountsStaleObservations(t *testing.T) {
 	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 	f, ctx := implementationCapFixture(t, 2, h)
 	f.listCapPR(11)
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	var observations []observe.Observation
 	var actions []decide.Action
@@ -655,8 +401,8 @@ func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
 	}
 	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
-	f.add(labelled(9, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(9, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	for f.s.queueLen() > 0 {
 		f.stepCapQueue(ctx)
@@ -684,7 +430,7 @@ func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
 func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 	h := &scriptedReviewer{results: []string{replanDelivery}, scripts: []string{"printf finished > result.txt"}}
 	f, ctx := implementationCapFixture(t, 1, h)
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.edit(func(st *githubtest.State) { st.FailOn = "POST pulls" })
 	f.s.resync(ctx)
 	if n, ok := f.s.sched.Next(ctx); !ok || n != 7 {
@@ -749,8 +495,8 @@ func TestImplementationCapCountsPRAndRunningJobOnce(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the implementation did not create its PR")
 	}
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
-	f.add(labelled(9, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(9, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
@@ -780,7 +526,7 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 	f, ctx := implementationCapFixture(t, 1, h)
 	f.listCapPR(11)
-	f.add(labelled(12))
+	f.add(githubtest.Labelled(12))
 	f.s.resync(ctx)
 	for f.s.queueLen() > 0 {
 		f.stepCapQueue(ctx)
@@ -832,7 +578,7 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
@@ -862,7 +608,7 @@ func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
 	if d := f.document(); d.Suspended == nil {
 		t.Fatal("the switch did not save the running implementation")
 	}
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.restartReplan()
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
@@ -887,7 +633,7 @@ func TestImplementationCapRestoresDeliveryPlace(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
-			f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+			f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 			head := f.repo.Commit(issue.BranchName(7), map[string]string{"change.txt": "change\n"}, "change")
 			f.seed(func(d *issue.Document) {
 				d.Ledger.Attempts = []ledger.Attempt{decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head))}
@@ -915,7 +661,7 @@ func TestImplementationCapLetsP0StartAndCountsIt(t *testing.T) {
 	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 	f, ctx := implementationCapFixture(t, 1, h)
 	f.listCapPR(11)
-	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.edit(func(st *githubtest.State) { st.Issue.FieldValues = githubtest.PriorityValue("p0") })
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 7); err != nil {
@@ -936,13 +682,13 @@ func TestImplementationCapSkipsHeldOrBlockedSuspension(t *testing.T) {
 			h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 			f, ctx := implementationCapFixture(t, 1, h)
 			f.seed(func(d *issue.Document) { d.Suspended = &issue.SuspendedJob{Kind: decide.ActImplement.String()} })
-			f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+			f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 			if name == "held" {
 				f.edit(func(st *githubtest.State) {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 				})
 			} else {
-				f.add(labelled(11))
+				f.add(githubtest.Labelled(11))
 				f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {11}} })
 			}
 			f.restartReplan()
@@ -967,7 +713,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f := priorityFixture(t, issue.LabelTask, issue.LabelNoPlan)
 		f.s.config().Limits.OpenPRs = 1
 		f.s.setSlots(0)
-		f.add(labelled(12, issue.LabelTask, issue.LabelNoPlan))
+		f.add(githubtest.Labelled(12, issue.LabelTask, issue.LabelNoPlan))
 		head := f.repo.Commit(issue.BranchName(12), map[string]string{path: "change\n"}, "change")
 		pr := githubtest.OpenPR(head, true)
 		pr.Number, pr.Base.Ref, pr.Head.Ref = 82, "main", issue.BranchName(12)
@@ -1180,33 +926,5 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 	}
 	if f.s.board.Listed(7) != nil {
 		t.Error("the merged pull request is still in the listing")
-	}
-}
-
-// A change to kindling that a trusted login approved is one kindling merges, so
-// it takes its place in the lane and counts against the cap. Treating every
-// such pull request as the maintainer's would let it rebase beside the lane's
-// head and let a new implementation start at the cap.
-func TestAnApprovedChangeToKindlingJoinsTheLaneAndTheCap(t *testing.T) {
-	approved := lanePR(3, maintainers, maintainerApproves)
-	if act := decideInLane(bareKindling(), decidetest.Limits, 5, approved, lanePR(5)); act.Kind != decide.ActWait || !strings.Contains(act.Reason, "PR #73") {
-		t.Errorf("the other PR: %v (%s), want a wait behind PR #73", act.Kind, act.Reason)
-	}
-	// While approval is pending it stays outside, as before.
-	pending := lanePR(3, maintainers)
-	if act := decideInLane(bareKindling(), decidetest.Limits, 5, pending, lanePR(5)); act.Kind != decide.ActRebase {
-		t.Errorf("behind a change awaiting approval: %v (%s), want rebase", act.Kind, act.Reason)
-	}
-
-	limits := decidetest.Limits
-	limits.OpenPRs = 2
-	s := bareKindling()
-	for _, o := range []observe.Observation{lanePR(11), lanePR(12, maintainers, maintainerApproves)} {
-		s.noteLane(&o)
-	}
-	fresh := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Plan: decidetest.InForce}}}
-	s.noteLane(&fresh)
-	if act := derive(fresh, limits); act.Kind != decide.ActWait || !strings.Contains(act.Reason, "2 open") {
-		t.Errorf("at the cap with an approved self-change: %v (%s), want a wait", act.Kind, act.Reason)
 	}
 }

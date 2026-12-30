@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -121,8 +122,8 @@ func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
 func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
 	const subject = "queue: Correct lease expiry"
 	fix := templated(t, author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "Corrected expiry.", CommitSubject: subject})
-	review := reviewResultJSON(ledger.OutcomeChanges, blockingAt("lease.txt", 1, issue.GroundDoneWhen, 0))
-	f, _ := replanFixture(t, []string{doneResult(t), review, confirmReview(review), fix},
+	review := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("lease.txt", 1, issue.GroundDoneWhen, 0))
+	f, _ := replanFixture(t, []string{doneResult(t), review, jobstest.ConfirmReview(review), fix},
 		"printf 'initial\n' > lease.txt", "", "", "printf 'fixed\n' > lease.txt")
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
@@ -288,55 +289,6 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 	}
 }
 
-// Wrong implementations: the union of every attempt's drafts, a fixer that
-// replaces the set, and indexes that are not shifted past what precedes them.
-func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
-	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
-	impl := func(h int, head string) ledger.Attempt {
-		return decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithStarted(at(h)))
-	}
-	fix := func(h int, head string) ledger.Attempt {
-		return decidetest.DoneRow(config.RoleFixer, decidetest.WithHead(head), decidetest.WithStarted(at(h)))
-	}
-	a, b, c, d := named(filingtest.LeaseDraft(), "a", "A"), named(filingtest.TableDraft(), "b", "B"), named(filingtest.BudgetDraft(), "c", "C"), named(filingtest.LeaseDraft(), "d", "D")
-	d.After = []int{1}
-	b.After = []int{1}
-
-	tests := []struct {
-		name     string
-		attempts []ledger.Attempt
-		posted   map[int][]issue.Draft // by the hour the attempt started
-		want     []string              // key and after, per draft
-	}{
-		{"a later implementer replaces the set", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
-		{"a later implementer without a comment leaves nothing", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}}, nil},
-		{"an implementer without a head is not in force", []ledger.Attempt{impl(9, "h0"), decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, decidetest.WithStarted(at(10)))}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
-		{"a fixer adds to the set and its indexes are shifted", []ledger.Attempt{impl(9, "h0"), fix(10, "h1")}, map[int][]issue.Draft{9: {a, b}, 10: {c, d}}, []string{"a[]", "b[1]", "c[]", "d[3]"}},
-		{"a fixer without a head is not filed", []ledger.Attempt{impl(9, "h0"), fix(10, "")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
-		{"a fixer before the implementer is dropped with the set it joined", []ledger.Attempt{fix(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFiling(t)
-			for h, drafts := range tt.posted {
-				f.postDrafts(at(h), drafts...)
-			}
-
-			f.record(tt.attempts...)
-			got := f.document().FollowUpsInForce()
-
-			var keys []string
-			for _, d := range got {
-				after, _ := json.Marshal(append([]int{}, d.After...))
-				keys = append(keys, d.Key+string(after))
-			}
-			if !slices.Equal(keys, tt.want) {
-				t.Errorf("follow-ups in force %q, want %q", keys, tt.want)
-			}
-		})
-	}
-}
-
 // The merged head selects one rewrite chain. A newer implementer, a
 // disconnected fixer, or an unchanged plan application cannot replace it.
 func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
@@ -396,8 +348,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 				decidetest.TriageRow(ledger.Triage{Action: ledger.TriageRedo}),
 				ledger.Attempt{Role: "kindling", Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{}},
 			)
-			f.postReview("h1", followUpAt("a.go", 1, filingtest.TableDraft()))
-			f.postReview("later", followUpAt("b.go", 1, filingtest.BudgetDraft()))
+			f.postReview("h1", jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft()))
+			f.postReview("later", jobstest.FollowUpAt("b.go", 1, filingtest.BudgetDraft()))
 			if tc.hasDrafts {
 				f.postDrafts(started, filingtest.LeaseDraft())
 			}
@@ -454,7 +406,7 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 	})
 	rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, "unrecorded", decidetest.WithStarted(time.Now()))
 	if err := f.s.delivery.Apply(t.Context(), 7, nil, publishedReview{pr: 71, rec: rec, review: issue.Review{
-		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, filingtest.TableDraft())},
+		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft())},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -539,22 +491,6 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 	}
 }
 
-// postReview posts a review of head by the fixture's reviewer on the pull request.
-func (f *fixture) postReview(head string, findings ...issue.Finding) {
-	f.t.Helper()
-	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "codex/sol/medium", Findings: findings})
-}
-
-func (f *fixture) seedReview(value issue.Review) {
-	shown := issue.Display{Destination: 70, Marker: issue.KeyMarker(issue.KindReview, fmt.Sprintf("seed-%d", len(f.postedReviews()))), Body: issue.RenderReview(value)}
-	f.edit(func(st *githubtest.State) { shown.SetAddress(st.AddComment(70, "me", shown.Text())) })
-	f.seed(func(d *issue.Document) {
-		d.EditPR(70, func(p *issue.PullRequestRecords) {
-			p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: value, Display: shown})
-		})
-	})
-}
-
 // mergedWithAuthorFollowUp makes issue 7 a task under epic 40 whose pull request
 // merged at head h1 after an implementer attempt with one follow-up.
 func mergedWithAuthorFollowUp(t *testing.T) *fixture {
@@ -577,7 +513,7 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 	t.Run("merged", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", nitAt("a.go", 4), followUpAt("a.go", 3, filingtest.TableDraft()))
+		f.postReview("h1", jobstest.NitAt("a.go", 4), jobstest.FollowUpAt("a.go", 3, filingtest.TableDraft()))
 
 		// The first pass files the issues, then fails reading the parents back, so
 		// the repeats must find what it filed instead of filing again.
@@ -619,7 +555,7 @@ func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 
 	t.Run("closed unmerged", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", followUpAt("a.go", 3, filingtest.TableDraft()))
+		f.postReview("h1", jobstest.FollowUpAt("a.go", 3, filingtest.TableDraft()))
 		f.edit(func(st *githubtest.State) { st.PR.Merged = false })
 
 		f.must()
@@ -637,9 +573,9 @@ func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 
 	t.Run("filed from the comments of a merged pull request", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h0", followUpAt("a.go", 1, x))
-		f.postReview("h1", followUpAt("a.go", 1, y))
-		f.postReview("h1", followUpAt("a.go", 1, z))
+		f.postReview("h0", jobstest.FollowUpAt("a.go", 1, x))
+		f.postReview("h1", jobstest.FollowUpAt("a.go", 1, y))
+		f.postReview("h1", jobstest.FollowUpAt("a.go", 1, z))
 
 		f.must()
 

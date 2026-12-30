@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -204,7 +205,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	head := f.seedReplan(ledger.OutcomeChanges, decidetest.AttemptRow(""))
 	review := issue.Review{
 		Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/d/low",
-		Findings: []issue.Finding{blockingAt("old-pr.txt", 1, issue.GroundRegression, 0)},
+		Findings: []issue.Finding{jobstest.BlockingAt("old-pr.txt", 1, issue.GroundRegression, 0)},
 	}
 	f.seedReview(review)
 	f.s.config().Commands.Check = []string{"bash", "-ec", `test "$(cat partial.txt)" = unfinished && touch checked`}
@@ -502,8 +503,8 @@ func assertSwitchAllowances(t *testing.T, l, before ledger.Ledger, plan time.Tim
 // chooses different profiles.
 func TestSwitchResumesReviewAtChecker(t *testing.T) {
 	const original, reordered = "two/c/low", "two/d/low"
-	result := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
-	h := &scriptedReviewer{results: []string{result, confirmReview(result)}, scripts: []string{holdChild}}
+	result := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("a.go", 3, issue.GroundRegression, 0))
+	h := &scriptedReviewer{results: []string{result, jobstest.ConfirmReview(result)}, scripts: []string{holdChild}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Models["two/d"] = config.Model{ID: "d", Family: "y", Price: agent.Price{Input: 1e6}}
 	f.s.config().Roles = map[string]config.RoleSpec{
@@ -668,7 +669,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 // Reject ranking a suspended first attempt as fresh when it has no PR or ledger.
 func TestSwitchRanksSuspendedJobAheadOfFreshWork(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(8, issue.LabelTask))
+	f.add(githubtest.Labelled(8, issue.LabelTask))
 	if err := f.s.store.Edit(8, func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "implement"}
 	}); err != nil {

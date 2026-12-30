@@ -10,7 +10,7 @@ import (
 // Rejects filing drafts from under the diagnosis that suspended while filing,
 // and restricted triage adopting an ordinary triager's run.
 func TestRetires(t *testing.T) {
-	saved := func(kind string, purpose string) *issue.SuspendedJob {
+	saved := func(kind, purpose string) *issue.SuspendedJob {
 		return &issue.SuspendedJob{Kind: kind, Attempts: []issue.SuspendedAttempt{{Attempt: ledger.Attempt{Purpose: purpose}}}}
 	}
 	spend := FixedStatement(ledger.CauseSpend, "spent")

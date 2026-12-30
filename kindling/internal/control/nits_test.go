@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -78,11 +79,11 @@ func requireDroppedNit(t *testing.T, f *fixture, head, why string) {
 // with the optional implementer's result, or replacing the original author's
 // decision account during a cosmetic rewrite.
 func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, filingtest.LeaseDraft()))
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.NitAt("a.go", 1), jobstest.FollowUpAt("a.go", 2, filingtest.LeaseDraft()))
 	unwanted := filingtest.TableDraft()
 	unwanted.Key, unwanted.Title = "unwanted-nit-draft", "An unrelated nit draft"
 	h := &scriptedReviewer{
-		results: []string{raw, confirmReview(raw), doneResult(t, unwanted)},
+		results: []string{raw, jobstest.ConfirmReview(raw), doneResult(t, unwanted)},
 		scripts: []string{"", "", makeNit + "\necho 'another line in the same file' >> a.go"},
 	}
 	f, start := nitFixture(t, h)
@@ -144,7 +145,7 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 
 func (f *fixture) seedPendingNit(head string) {
 	f.t.Helper()
-	finding := nitAt("a.go", 1)
+	finding := jobstest.NitAt("a.go", 1)
 	finding.Disposition = reviewpolicy.Nit
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low", Findings: []issue.Finding{finding}, Nits: issue.ReviewNits{Status: issue.NitPending}})
 }
@@ -154,70 +155,17 @@ const (
 	firstNitEdit = `"edit":[{"at":{"path":"a.go","line":1},"text":"line 1","replace":["Line 1"]}]`
 )
 
-// Reject repairing valid Edit lines or changing their text in either brief.
-func TestNitFinderPreservesEditLines(t *testing.T) {
-	tabbed := "\tLine 1"
-	long := "Line 2 " + strings.Repeat("word ", 30) + "end"
-	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
-	raw = strings.Replace(raw, `["Line 1"]`, mustJSON([]string{tabbed, long}), 1)
-	script := "{ printf '%s\\n' '" + tabbed + "' '" + long + "'; tail -n +2 a.go; } > edited && mv edited a.go"
-	h := &scriptedReviewer{
-		results: []string{raw, confirmReview(raw), doneResult(t)},
-		scripts: []string{"", "", script},
-	}
-	f, _ := nitFixture(t, h)
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-	requireNext(t, f, decide.ActNits)
-	f.must()
-	f.s.inflight.Wait()
-	if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "" {
-		t.Fatalf("want finder, checker and nit attempt without repair, got %d launches", len(h.specs))
-	}
-	for _, spec := range h.specs[1:] {
-		for _, line := range []string{tabbed, long} {
-			if !strings.Contains(spec.Brief, mustJSON(line)) {
-				t.Errorf("brief missing unchanged replacement %q: %s", line, spec.Brief)
-			}
-		}
-	}
-}
-
-// The nit attempt gets the finding the finder repaired, without its bad edit.
-func TestNitFinderRepairsOptionalEdit(t *testing.T) {
-	nit := nitAt("a.go", 1)
-	nit.Body = editlessNit
-	raw := reviewResultJSON(ledger.OutcomeApprove, nit)
-	editless := strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
-	h := &scriptedReviewer{
-		results: []string{strings.Replace(raw, firstNitEdit, `"edit":{}`, 1), editless, confirmReview(editless), doneResult(t)},
-		scripts: []string{"", "", "", makeNit},
-	}
-	f, _ := nitFixture(t, h)
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-
-	requireNext(t, f, decide.ActNits)
-	f.must()
-	f.s.inflight.Wait()
-	if len(h.specs) != 4 || !strings.Contains(h.specs[3].Brief, nit.Body) || strings.Contains(h.specs[3].Brief, `"replace":["Line 1"]`) {
-		t.Fatalf("want the editless finding in one nit attempt, got %d launches", len(h.specs))
-	}
-}
-
 // Reject accepting a cosmetic finding without edits but leaving it unsettled
 // or filing it, including when the checker supplies the cosmetic consequence.
 // A nit rewrite must also retain the completed scout and risk judgments.
 func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 	for _, corrected := range []bool{false, true} {
 		t.Run(fmt.Sprintf("checker-corrected=%t", corrected), func(t *testing.T) {
-			nit := nitAt("a.go", 1)
+			nit := jobstest.NitAt("a.go", 1)
 			nit.Body = editlessNit
-			raw := reviewResultJSON(ledger.OutcomeApprove, nit)
+			raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove, nit)
 			raw = strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
-			check := confirmReview(raw)
+			check := jobstest.ConfirmReview(raw)
 			if corrected {
 				raw = strings.Replace(raw, `"consequence":"cosmetic"`, `"consequence":"diagnostics"`, 1)
 			}
@@ -272,12 +220,12 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 // Reject scouting a nit head when its source needed no scout. A trailing
 // comment edit counts as an added code line even after a comment-only PR.
 func TestNitEditDoesNotStartFirstScout(t *testing.T) {
-	nit := nitAt("a.go", 3)
+	nit := jobstest.NitAt("a.go", 3)
 	nit.Body = "Capitalize the trailing comment."
-	raw := reviewResultJSON(ledger.OutcomeApprove, nit)
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove, nit)
 	raw = strings.Replace(raw, `"edit":[{"at":{"path":"a.go","line":3},"text":"line 3","replace":["Line 3"]}]`, `"edit":null`, 1)
 	h := &scriptedReviewer{
-		results: []string{raw, confirmReview(raw), doneResult(t)},
+		results: []string{raw, jobstest.ConfirmReview(raw), doneResult(t)},
 		scripts: []string{"", "", "sed -i 's@// answer@// Answer@' a.go"},
 	}
 	f, _ := nitFixture(t, h)
@@ -308,9 +256,9 @@ func TestNitEditDoesNotStartFirstScout(t *testing.T) {
 
 // Reject treating the display severity shared by structure findings as a nit.
 func TestStructureFindingDoesNotStartNitJob(t *testing.T) {
-	raw := strings.Replace(reviewResultJSON(ledger.OutcomeApprove, blockingAt("a.go", 1, issue.GroundRegression, 0)),
+	raw := strings.Replace(jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.BlockingAt("a.go", 1, issue.GroundRegression, 0)),
 		`"question":"defect"`, `"question":"structure"`, 1)
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	h := &scriptedReviewer{results: []string{raw, jobstest.ConfirmReview(raw)}}
 	f, head := nitFixture(t, h)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
@@ -391,9 +339,9 @@ func TestNitEditReportsUneditableFindings(t *testing.T) {
 				implementer.Paths = []string{"**/*.go"}
 				f.s.config().Roles[config.RoleImplementer] = implementer
 			}
-			editable := nitAt("a.go", 1)
+			editable := jobstest.NitAt("a.go", 1)
 			editable.Disposition, editable.Body = reviewpolicy.Nit, "Capitalize the opening word."
-			uneditable := nitAt(tc.path, 1)
+			uneditable := jobstest.NitAt(tc.path, 1)
 			uneditable.Disposition, uneditable.Body = reviewpolicy.Nit, "Reword the first line."
 			f.seedReview(issue.Review{
 				Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
@@ -444,7 +392,7 @@ func TestNitEditReportsUneditableFindings(t *testing.T) {
 func TestNitEditSkipsWhenNoFindingIsEditable(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, head := nitFixture(t, h)
-	finding := nitAt("b.go", 1)
+	finding := jobstest.NitAt("b.go", 1)
 	finding.Disposition = reviewpolicy.Nit
 	f.seedReview(issue.Review{
 		Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
@@ -499,11 +447,11 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 
 // Reject losing the edit-less nit or the quoted edit in a blocking fix round.
 func TestNitFindingsReachBlockingFixRound(t *testing.T) {
-	nit := nitAt("a.go", 1)
+	nit := jobstest.NitAt("a.go", 1)
 	nit.Body = editlessNit
-	raw := reviewResultJSON(ledger.OutcomeChanges, nit, nitAt("a.go", 2), blockingAt("a.go", 3, issue.GroundRegression, 0))
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, nit, jobstest.NitAt("a.go", 2), jobstest.BlockingAt("a.go", 3, issue.GroundRegression, 0))
 	raw = strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
-	h := &scriptedReviewer{results: []string{raw, confirmReview(raw), doneResult(t)}, scripts: []string{"", "", makeNit}}
+	h := &scriptedReviewer{results: []string{raw, jobstest.ConfirmReview(raw), doneResult(t)}, scripts: []string{"", "", makeNit}}
 	f, _ := nitFixture(t, h)
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
@@ -685,9 +633,9 @@ func TestNitPushRecovery(t *testing.T) {
 // quoted text, which only the real checkout can show.
 func TestNitFinderRepairsBadCitations(t *testing.T) {
 	const path = "link.txt"
-	bad := reviewResultJSON(ledger.OutcomeApprove, nitAt(path, 1))
-	good := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
-	h := &scriptedReviewer{results: []string{bad, good, confirmReview(good)}}
+	bad := jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.NitAt(path, 1))
+	good := jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.NitAt("a.go", 1))
+	h := &scriptedReviewer{results: []string{bad, good, jobstest.ConfirmReview(good)}}
 	f, _ := nitFixture(t, h)
 	outside := filepath.Join(t.TempDir(), "outside")
 	if err := os.WriteFile(outside, []byte("line 1\n"), 0o644); err != nil {

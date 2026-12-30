@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
@@ -99,25 +98,6 @@ func TestPendingPushWithoutPRText(t *testing.T) {
 	if st.PR == nil || st.PR.Head.SHA != head || st.PRTitle != "Checked change" || st.PRBody != issue.DeliveryPRBody(7, "") {
 		t.Fatalf("pull request = %+v titled %q with body %q, want one at %s titled from the commit with no summary", st.PR, st.PRTitle, st.PRBody, head)
 	}
-}
-
-// Reject saving the push error when its own deadline expired and its parent is live.
-func TestPendingPushDeadlineLeavesNoError(t *testing.T) {
-	f := newSerialFixture(t)
-	head := f.seedPendingPush("")
-	marker, log := f.stallPush(false)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	if err := f.s.delivery.Push(ctx, 7, nil); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("stalled push returned %v with context error %v, want deadline", err, ctx.Err())
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("push did not reach the stall: %v", err)
-	}
-	if doc := f.document(); doc.Push == nil || doc.Push.Error != "" {
-		t.Fatalf("timed-out push = %+v, want pending with no error", doc.Push)
-	}
-	requirePushes(t, log, head, 1)
 }
 
 // Reject settling with a stale observation or retrying an answered push.

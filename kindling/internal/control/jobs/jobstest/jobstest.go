@@ -4,6 +4,7 @@ package jobstest
 
 import (
 	"context"
+	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -68,3 +69,27 @@ func (*Tree) Provides(string) bool { return false }
 func (*Tree) Install(context.Context) (string, error) { return "", nil }
 
 func (*Tree) Refresh(context.Context) (string, error) { return "", nil }
+
+// Replies is an Answer that gives each turn the next of results, in one
+// session, and fails a turn past the last.
+func Replies(results ...string) func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
+	next := 0
+	return func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
+		if next >= len(results) {
+			return jobs.Reply{Outcome: ledger.OutcomeFailed, Detail: "not scripted"}, nil
+		}
+		next++
+		return jobs.Reply{Result: []byte(results[next-1]), Session: "s"}, nil
+	}
+}
+
+// Head is what a job reads of a head commit from the loop's repository: every
+// file has a hundred lines and nothing changed.
+type Head struct{}
+
+func (Head) Diff(context.Context, string, string) (string, error)         { return "", nil }
+func (Head) ChangesSince(context.Context, string, string) (string, error) { return "", nil }
+
+func (Head) BlobLines(context.Context, string, string) ([]string, bool, error) {
+	return strings.SplitAfter(strings.Repeat("line\n", 100), "\n")[:100], true, nil
+}

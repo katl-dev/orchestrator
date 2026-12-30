@@ -13,8 +13,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -43,7 +43,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			claim := author.MetClaim{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{head, "a.txt"}}
 			h := &scriptedReviewer{}
 			if tc.role == config.RolePlanner {
-				h.results = []string{mustJSON(plannerResult{Status: "met", Met: claim})}
+				h.results = []string{jobstest.JSON(plannerResult{Status: "met", Met: claim})}
 			} else {
 				h.results = []string{templated(t, author.ImplementerResult{Status: ledger.OutcomeMet, Met: claim})}
 
@@ -139,7 +139,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	h.results = []string{
 		mustTemplated(author.ImplementerResult{Status: ledger.OutcomeMet, Met: claim}),
 		planResult(t),
-		mustJSON(ledger.Triage{Action: ledger.TriageMaintainer, Summary: "Review the remaining work"}),
+		jobstest.JSON(ledger.Triage{Action: ledger.TriageMaintainer, Summary: "Review the remaining work"}),
 	}
 	f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 4, 2
 	f.seedReplan("", decidetest.AttemptRow(""))
@@ -189,46 +189,4 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	briefHas(t, history, []string{" met: " + claim.Account}, nil)
 	f.replanStep(decide.ActEscalate)
 	f.replanStep(decide.ActNone)
-}
-
-// Object existence alone must not accept a side-branch commit, and invalid
-// path syntax must be refused before Git looks up the argument.
-func TestUncheckedMetGoesToTriage(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	side := f.repo.Commit("side", map[string]string{"side.txt": "side only\n"}, "side branch")
-	f.repo.Fetch()
-	work, err := f.s.ws.Checkout(ctx, 7, "origin/main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name   string
-		refs   []string
-		reason string
-	}{
-		{name: "side branch commit", refs: []string{side}, reason: "could not verify commit"},
-		{name: "unknown commit", refs: []string{strings.Repeat("0", 40)}, reason: "could not verify commit"},
-		{name: "missing path", refs: []string{"a.txt", "side.txt"}, reason: "could not verify path"},
-		{name: "empty list", reason: "1 to 10 references"},
-		{name: "parent traversal", refs: []string{"../etc/passwd"}, reason: "invalid reference"},
-		{name: "nested parent traversal", refs: []string{"sub/../a.txt"}, reason: "invalid reference"},
-		{name: "option", refs: []string{"--upload-pack=x"}, reason: "invalid reference"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			claim := author.MetClaim{Account: "The code covers the criterion.", Refs: tc.refs}
-			rec := decidetest.AttemptRow(config.RolePlanner)
-			if err := (&author.MetChecker{Base: f.s.id.defaultRef, Git: f.s.ws}).Check(ctx, work, claim, &rec); err != nil {
-				t.Fatal(err)
-			}
-			if rec.Outcome != ledger.OutcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {
-				t.Fatalf("attempt = %+v, evidence = %+v, want unchecked for %q", rec, rec.Met, tc.reason)
-			}
-			o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{rec}}}}}
-			act := derive(o, decidetest.TriageLimits)
-			if act.Kind != decide.ActTriage || !strings.Contains(act.Reason, tc.reason) || !strings.Contains(act.Reason, claim.Account) {
-				t.Errorf("next = %s (%s), want triage with evidence", act.Kind, act.Reason)
-			}
-		})
-	}
 }

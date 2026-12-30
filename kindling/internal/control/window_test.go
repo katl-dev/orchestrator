@@ -2,13 +2,13 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -79,7 +79,7 @@ type windowResult struct {
 }
 
 func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
-	a := answerSpread(spread.Candidate{ID: window.ID(key)}, decision)
+	a := jobstest.SpreadAnswer(spread.Candidate{ID: window.ID(key)}, decision)
 	if decision == "issue" {
 		a.Correction = &roles.SpreadCorrection{Title: "Centralize the resolver", Kind: "task", Change: "Move the resolver selection to its callers' shared boundary.", Acceptance: "Both affected callers use the same resolver.", Planning: "plan"}
 	}
@@ -87,55 +87,6 @@ func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
 }
 
 func hotKey(path string) spread.Key { return spread.Key{Measure: spread.Hot, Path: path} }
-
-// Reject missing settings decoding as zero or replacing the saved settings
-// wholesale with defaults or the current configuration.
-func TestWindowPendingAcrossSettingsUpgrade(t *testing.T) {
-	h := &scriptedReviewer{}
-	f := windowFixture(t, h)
-	f.windowStep("unclassified", 1)
-	f.windowStep("unclassified", 2)
-	for i := range 2 {
-		f.repo.Commit("main", map[string]string{"a.go": fmt.Sprintf("var a = %d\n", i), "b.go": fmt.Sprintf("var b = %d\n", i)}, "both crossing")
-	}
-	f.reserveSpread()
-	doc := f.windowDoc()
-	if doc.Pending == nil || len(doc.Pending.Selected) != 2 {
-		t.Fatalf("expected both hot crossings, got %+v", doc.Pending)
-	}
-	want := doc.Settings
-	want.RevisitPercent = 200
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(marshal(t, doc)), &raw); err != nil {
-		t.Fatal(err)
-	}
-	var settings map[string]json.RawMessage
-	if err := json.Unmarshal(raw["Settings"], &settings); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"DecisionFiles", "GainCount", "UnitPercent", "UnitGrowth", "GroupCount", "GroupOverlapPercent"} {
-		delete(settings, key)
-	}
-	settings["RevisitPercent"] = json.RawMessage(marshal(t, want.RevisitPercent))
-	raw["Settings"] = json.RawMessage(marshal(t, settings))
-	if _, err := f.database().Exec("UPDATE spread_review SET document = ? WHERE id = 1", marshal(t, raw)); err != nil {
-		t.Fatal(err)
-	}
-
-	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave"), windowAnswer(hotKey("b.go"), "leave")}}))
-	f.reopenStore()
-	f.windowPass()
-	if len(h.specs) != 1 {
-		t.Fatalf("window launched %d specs, want 1", len(h.specs))
-	}
-	doc = f.windowDoc()
-	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != ledger.OutcomeStructured {
-		t.Fatalf("upgraded window did not complete: pending %+v, attempt %+v", doc.Pending, summary.Attempt)
-	}
-	if doc.Settings != want {
-		t.Fatalf("upgraded settings = %+v, want %+v", doc.Settings, want)
-	}
-}
 
 // Reject applying issue spend admission to the window job, or treating a
 // zero cap as unlimited or exempting ordinary issue grants from admission.
@@ -153,7 +104,7 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 	if p := f.windowDoc().Pending; p == nil || len(p.Selected) != 2 {
 		t.Fatalf("expected both hot crossings, got %+v", p)
 	}
-	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave"), windowAnswer(hotKey("b.go"), "leave")}}))
+	h.results = append(h.results, jobstest.JSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave"), windowAnswer(hotKey("b.go"), "leave")}}))
 	f.windowPass()
 	if len(h.specs) != 1 {
 		t.Fatalf("window launched %d specs, want 1", len(h.specs))
@@ -189,7 +140,7 @@ func TestWindowRecoveryLostCreate(t *testing.T) {
 	if p == nil || len(p.Selected) != 1 {
 		t.Fatalf("pending: %+v", p)
 	}
-	h.results = []string{mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}})}
+	h.results = []string{jobstest.JSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}})}
 	f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = 1, true })
 	if err := f.s.windowController().Reconcile(context.Background()); err == nil {
 		t.Fatal("expected lost create response")
@@ -225,7 +176,7 @@ func TestWindowStartedRecovery(t *testing.T) {
 		{name: "shutdown after end", completed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave")}})
+			result := jobstest.JSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave")}})
 			h := &scriptedReviewer{results: []string{result}, scripts: []string{holdChild}}
 			if tc.completed {
 				h.reported = []int{0}
@@ -327,8 +278,8 @@ func TestWindowRepairAndFilingCap(t *testing.T) {
 		f.windowStep("a.go", i)
 	}
 	h.results = []string{
-		mustJSON(windowResult{Status: "done"}),
-		mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}}),
+		jobstest.JSON(windowResult{Status: "done"}),
+		jobstest.JSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}}),
 	}
 	f.windowPass()
 	doc := f.windowDoc()

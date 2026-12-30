@@ -66,14 +66,14 @@ func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	f.s.setSlots(0)
 	f.record(decidetest.FailedRow(config.RoleImplementer, "", decidetest.WithStarted(time.Now())))
 	f.must() // reconcile observes issue 7's ledger
-	f.add(githubtest.Prioritised(labelled(11, issue.LabelTask), "p2"))
-	f.add(githubtest.Prioritised(labelled(12, issue.LabelTask), "p1"))
-	f.add(labelled(13, issue.LabelTask))
-	f.add(githubtest.Prioritised(labelled(14), "p0"))
-	f.add(githubtest.Prioritised(labelled(15), "p0"))
-	f.add(labelled(16))
-	f.add(githubtest.Prioritised(labelled(17), "p0"))
-	f.add(labelled(18))
+	f.add(githubtest.Prioritised(githubtest.Labelled(11, issue.LabelTask), "p2"))
+	f.add(githubtest.Prioritised(githubtest.Labelled(12, issue.LabelTask), "p1"))
+	f.add(githubtest.Labelled(13, issue.LabelTask))
+	f.add(githubtest.Prioritised(githubtest.Labelled(14), "p0"))
+	f.add(githubtest.Prioritised(githubtest.Labelled(15), "p0"))
+	f.add(githubtest.Labelled(16))
+	f.add(githubtest.Prioritised(githubtest.Labelled(17), "p0"))
+	f.add(githubtest.Labelled(18))
 	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{14: {13}, 13: {11}, 16: {12}}
 		st.Parents = map[int]int{15: 16, 17: 99, 18: 98}
@@ -234,7 +234,7 @@ touch %q
 	}
 	addP0 := func(n int) {
 		t.Helper()
-		f.add(githubtest.Prioritised(labelled(n, issue.LabelTask), "p0"))
+		f.add(githubtest.Prioritised(githubtest.Labelled(n, issue.LabelTask), "p0"))
 		seedPlan(n)
 		f.s.resync(ctx)
 	}
@@ -328,7 +328,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 		21: {"", []string{issue.LabelTask}},
 		22: {"", []string{"unselected"}},
 	} {
-		ghIssue := labelled(n, tc.labels...)
+		ghIssue := githubtest.Labelled(n, tc.labels...)
 		if tc.option != "" {
 			ghIssue = githubtest.Prioritised(ghIssue, tc.option)
 		}
@@ -337,7 +337,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 		}
 		f.add(ghIssue)
 	}
-	outsider := githubtest.Prioritised(labelled(16, design), "p0")
+	outsider := githubtest.Prioritised(githubtest.Labelled(16, design), "p0")
 	outsider.User.Login = "outsider"
 	f.add(outsider)
 	f.edit(func(st *githubtest.State) {
@@ -391,7 +391,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
 	f := priorityFixture(t, "kind/design")
 	f.approvedPR(write(t, "design.md"))
-	f.add(labelled(10))
+	f.add(githubtest.Labelled(10))
 	f.edit(func(st *githubtest.State) {
 		st.Issue.FieldValues = githubtest.PriorityValue("p0")
 		st.Edges = map[int][]int{7: {10}}

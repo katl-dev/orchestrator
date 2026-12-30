@@ -12,16 +12,6 @@ import (
 
 const redHead = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-// head sets the default branch's head and the jobs its runs have.
-func (f *fixture) head(sha string, jobs ...github.Job) {
-	f.t.Helper()
-	f.edit(func(st *githubtest.State) { st.MainSHA, st.MainJobs = sha, jobs })
-}
-
-func failedJob(name string) github.Job {
-	return github.Job{ID: 9, Name: name, Status: "completed", Conclusion: "failure", URL: "https://example.test/job/" + name}
-}
-
 func (f *fixture) watch() {
 	f.t.Helper()
 	if err := f.s.main.Watch(context.Background()); err != nil {
@@ -32,10 +22,10 @@ func (f *fixture) watch() {
 func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 	f := newFiling(t)
 	f.edit(func(st *githubtest.State) { st.MainLog = "setup\nerror: GOFLAGS overlaps\n```\nclosing fence\n" })
-	f.head(redHead,
+	f.fake().SetMain(redHead,
 		github.Job{Name: "Checks", Status: "completed", Conclusion: "success"},
-		failedJob("Publish control plane image"),
-		failedJob("CI"),
+		githubtest.FailedJob("Publish control plane image"),
+		githubtest.FailedJob("CI"),
 	)
 
 	f.watch()

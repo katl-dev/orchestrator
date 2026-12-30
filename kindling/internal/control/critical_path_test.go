@@ -56,7 +56,7 @@ func TestCriticalPathThroughEpic(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.addEpic(20)
 	for _, n := range []int{9, 11, 12, 13, 14} {
-		f.add(labelled(n, issue.LabelTask))
+		f.add(githubtest.Labelled(n, issue.LabelTask))
 	}
 	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{20: {9}, 12: {13}, 13: {14}}
@@ -74,7 +74,7 @@ func TestCriticalPathThroughEpic(t *testing.T) {
 // Keep reporting the last poll until resync, then exclude the closed blocker.
 func TestCriticalPathDropsClosedBlockerOnResync(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(11, issue.LabelTask))
+	f.add(githubtest.Labelled(11, issue.LabelTask))
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {11}} })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 11, 7)
@@ -88,7 +88,7 @@ func TestCriticalPathDropsClosedBlockerOnResync(t *testing.T) {
 // Reject overwriting the last complete graph when a parent read fails.
 func TestCriticalPathKeepsLastCompleteGraph(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(11, issue.LabelTask))
+	f.add(githubtest.Labelled(11, issue.LabelTask))
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {11}} })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 11, 7)
@@ -105,8 +105,8 @@ func TestCriticalPathKeepsLastCompleteGraph(t *testing.T) {
 // an unheld PR as a reason to hide why an issue was unselected.
 func TestCriticalPathReportsIssueStatus(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(labelled(11))
-	f.add(labelled(13, issue.LabelTask))
+	f.add(githubtest.Labelled(11))
+	f.add(githubtest.Labelled(13, issue.LabelTask))
 	f.edit(func(st *githubtest.State) {
 		unselected := githubtest.OpenPR("unselected", false)
 		unselected.Head.Ref = issue.BranchName(11)
@@ -155,8 +155,8 @@ func TestCriticalPathExternalBlocker(t *testing.T) {
 func TestCriticalPathCycleThroughEpic(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.addEpic(20)
-	f.add(labelled(11, issue.LabelTask))
-	f.add(labelled(13, issue.LabelTask))
+	f.add(githubtest.Labelled(11, issue.LabelTask))
+	f.add(githubtest.Labelled(13, issue.LabelTask))
 	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{11: {13}, 13: {20}}
 		st.Parents = map[int]int{11: 20}
@@ -191,8 +191,8 @@ func TestCriticalPathTargetDiagnostics(t *testing.T) {
 	}
 	f.add(github.Issue{Number: 11, State: "closed"})
 	f.add(github.Issue{Number: 12, State: "closed", PullRequest: &github.IssuePR{}})
-	f.add(labelled(13, issue.LabelTask))
-	f.add(labelled(14, issue.LabelTask))
+	f.add(githubtest.Labelled(13, issue.LabelTask))
+	f.add(githubtest.Labelled(14, issue.LabelTask))
 	f.edit(func(st *githubtest.State) {
 		st.Unlisted = map[int]bool{13: true, 14: true}
 		st.FailOn = "GET issues/14"

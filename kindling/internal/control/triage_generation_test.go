@@ -12,17 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
-
-func (f *fixture) markOrigin(o issue.Origin) {
-	f.t.Helper()
-	marker, err := issue.EncodeMarker(issue.KindOrigin, o)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.edit(func(st *githubtest.State) { st.Issue.Body += "\n\n" + marker })
-}
 
 // A designer's draft gets ordinary triage, and the control loop carries out its
 // decision; the issue it files is one generation further from the root.

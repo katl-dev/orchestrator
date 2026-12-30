@@ -15,24 +15,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
-// designPR is a design issue's open PR head h1, with the given CI state and
-// ledger, and an approving review.
-func designPR(ci issue.CIState, history ...ledger.Attempt) observe.Observation {
-	return observe.Observation{
-		Facts: decide.Facts{
-			Snapshot: issue.Snapshot{
-				Author:   config.RoleDesigner,
-				Issue:    decidetest.OpenIssue(),
-				PR:       githubtest.OpenPR("h1", false),
-				CI:       ci,
-				Review:   &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
-				Ledger:   ledger.Ledger{Attempts: history},
-				CIFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
-			},
-		},
-	}
-}
-
 // Listing only top-level or nonempty epics would hide possible placements.
 func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 	f := newFixture(t)
@@ -132,42 +114,4 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	}
 	briefHas(t, brief, []string{"- #20 Releases: top level, 0 direct children (open and closed)"},
 		[]string{"The open epics are unknown"})
-}
-
-// Reject admitting designs without approval, including designs on own paths.
-func TestDesignReviewGatesMerge(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		verdict string
-		own     bool
-		want    decide.ActionKind
-		inLane  bool
-	}{
-		{name: "unreviewed", want: decide.ActReview},
-		{name: "rejected", verdict: ledger.OutcomeChanges, want: decide.ActImplement},
-		{name: "decision to settle", verdict: ledger.OutcomeDesign, want: decide.ActImplement},
-		{name: "approved", verdict: ledger.OutcomeApprove, want: decide.ActQueue, inLane: true},
-		{name: "unreviewed on own paths", own: true, want: decide.ActReview},
-		{name: "approved on own paths", own: true, verdict: ledger.OutcomeApprove, want: decide.ActAskMerge},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			o := designPR(issue.CISuccess, decidetest.DesignDone("h1"))
-			o.MergeQueue.On = true
-			if tc.own {
-				o.Own = []string{"kindling/README.md"}
-			}
-			if tc.verdict == "" {
-				o.Review = nil
-			} else {
-				o.Review.Verdict = tc.verdict
-				o.Ledger.Attempts = append(o.Ledger.Attempts, decidetest.ReviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
-			}
-			if entry, ok := decide.LaneEntry(o.Facts); !ok || entry.InLane != tc.inLane {
-				t.Errorf("lane = %+v, want in lane %t", entry, tc.inLane)
-			}
-			if act := deriveQueued(o, decidetest.Limits); act.Kind != tc.want {
-				t.Errorf("derive = %v (%s), want %v", act.Kind, act.Reason, tc.want)
-			}
-		})
-	}
 }

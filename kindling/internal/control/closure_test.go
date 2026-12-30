@@ -118,7 +118,6 @@ func TestDesignerDisagreementReturnsToTriage(t *testing.T) {
 // work still gating the dependant and the parent.
 func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 	for _, failure := range []string{
-		"PATCH issues/30", "POST issues", "POST issues/40/dependencies/blocked_by",
 		"PATCH pulls/70", "close issues/7",
 	} {
 		t.Run(failure, func(t *testing.T) {
@@ -193,7 +192,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 
 // Rejects closure based on an incomplete assessment or a stale snapshot.
 func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
-	for _, name := range []string{"unsure", "missing disposition", "drop without decision", "edited body", "changed head", "stacked PR"} {
+	for _, name := range []string{"unsure", "missing disposition", "drop without decision", "edited body"} {
 		t.Run(name, func(t *testing.T) {
 			r := moveQueueRequirements()
 			switch name {
@@ -219,15 +218,6 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			case "edited body":
 				expected += "\nKeep the history visible."
 				f.edit(func(st *githubtest.State) { st.Update(30, func(i *github.Issue) { i.Body = expected }) })
-			case "changed head":
-				f.repo.Commit(issue.BranchName(7), map[string]string{"unrelated.txt": "new head"}, "Change head")
-				f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
-			case "stacked PR":
-				f.edit(func(st *githubtest.State) {
-					p := github.PR{Number: 71, State: "open"}
-					p.Base.Ref = issue.BranchName(7)
-					st.OtherPRs = []github.PR{p}
-				})
 			}
 			if unusable {
 				f.replanStep(decide.ActAssessClosure)
@@ -244,47 +234,6 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 				st.Issue.State != "open" || st.PR.State != "open" || !branchPushed(f) ||
 				len(f.created()) != 0 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
 				t.Errorf("refusal did not preserve the issue, destination and PR: %v", st.Writes)
-			}
-		})
-	}
-}
-
-// A destination may already wait on the source. That endpoint needs no
-// self-edge, but a genuine cycle and an unseen link must keep the source open.
-func TestClosureVerifiesDependencyTransfer(t *testing.T) {
-	for _, name := range []string{"self edge", "cycle", "unseen link"} {
-		t.Run(name, func(t *testing.T) {
-			f, _ := closureFixture(t, moveQueueRequirements(), false)
-			f.add(github.Issue{Number: 40, Title: "Downstream"})
-			f.edit(func(st *githubtest.State) {
-				st.Edges = map[int][]int{40: {7}}
-				switch name {
-				case "self edge":
-					st.Edges[30] = []int{7}
-				case "cycle":
-					st.Edges[30] = []int{40}
-				case "unseen link":
-					st.HideEdges = 40
-				}
-			})
-			f.replanStep(decide.ActTriage)
-			f.replanStep(decide.ActAssessClosure)
-			switch name {
-			case "self edge":
-				f.replanStep(decide.ActApplyClosure)
-				if st := f.state(); st.Issue.State != "closed" || slices.Contains(st.Edges[30], 30) {
-					t.Fatalf("closure did not omit the self-edge: %v", st.Edges)
-				}
-			case "cycle":
-				f.replanStep(decide.ActApplyClosure)
-				assertHeld(t, f)
-				if st := f.state(); st.Issue.State != "open" {
-					t.Fatalf("a dependency cycle did not hold the source: %v", st.Edges)
-				}
-			case "unseen link":
-				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" {
-					t.Fatalf("an acknowledged but unseen dependency released the source: %v", err)
-				}
 			}
 		})
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -152,13 +153,13 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	cfg := f.s.config()
 	f.s.setSlots(1)
 	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
-	finding := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
+	finding := jobstest.BlockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	finding.Body = "Draft deliver-leases should be marked as changing Kindling."
-	rejected := reviewResultJSON(ledger.OutcomeChanges, finding)
-	fresh := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
+	rejected := jobstest.ReviewResultJSON(ledger.OutcomeChanges, finding)
+	fresh := jobstest.BlockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	fresh.Body = "Draft deliver-leases omits expiry without renewal."
-	later := reviewResultJSON(ledger.OutcomeChanges, fresh)
-	reviewer := &scriptedReviewer{results: []string{rejected, confirmReview(rejected), later, confirmReview(later)}}
+	later := jobstest.ReviewResultJSON(ledger.OutcomeChanges, fresh)
+	reviewer := &scriptedReviewer{results: []string{rejected, jobstest.ConfirmReview(rejected), later, jobstest.ConfirmReview(later)}}
 	f.harnesses["one"] = reviewer
 
 	step := func(want decide.ActionKind) {
@@ -426,29 +427,6 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 	}
 }
 
-// mergedDesign makes issue 7 a design under epic 40 whose pull request merged,
-// after the given designer attempts.
-func mergedDesign(f *fixture, attempts ...ledger.Attempt) {
-	f.t.Helper()
-	f.addEpic(40)
-	f.edit(func(st *githubtest.State) {
-		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
-		st.PR, st.Parent = pr, 40
-	})
-	f.record(attempts...)
-}
-
-func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
-	f.t.Helper()
-	value := issue.AttemptDrafts{Started: started, Drafts: drafts}
-	shown := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindDrafts, ledger.TimeKey(started)), Body: issue.RenderDrafts(config.RoleDesigner, value)}
-	f.edit(func(st *githubtest.State) { shown.SetAddress(st.AddComment(7, "me", shown.Text())) })
-	f.seed(func(d *issue.Document) {
-		d.Drafts = append(d.Drafts, issue.DisplayRecord[issue.AttemptDrafts]{Value: value, Display: shown})
-	})
-}
-
 // fourDrafts is a design to settle and three tasks, the first two waiting on it.
 func fourDrafts() []issue.Draft {
 	format := issue.Draft{Key: "decide-format", Title: "Choose the lease format", Kind: issue.DraftDesign, Body: filingtest.FormBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
@@ -587,38 +565,6 @@ func TestMissingDraftsMakeTheDesignActionNeeded(t *testing.T) {
 	}
 	if f.state().Issue.State != "open" || f.writes("POST issues") != 0 {
 		t.Errorf("state %s, writes %q; want the issue open and nothing filed", f.state().Issue.State, f.state().Writes)
-	}
-}
-
-// Wrong implementation: a later designer attempt that is not shown the drafts
-// its result replaces, which drops them, or one that shows them on every issue.
-func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
-	f := newFiling(t)
-	design := observe.Observation{
-		Facts: decide.Facts{
-			Snapshot: issue.Snapshot{
-				Author: config.RoleDesigner,
-				Issue:  decidetest.OpenIssue(),
-				PR:     githubtest.OpenPR("h1", false),
-				Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(filingtest.LeaseDraft(), "lease-parser", "Parse"), named(filingtest.TableDraft(), "status-table", "Render")}},
-			},
-		},
-	}
-	fix := &issue.Fix{Head: "h1", Asked: true}
-
-	brief, err := briefsFor(f.s).ImplementBrief(context.Background(), design.Snapshot, fix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"## Drafts in force", `"key": "lease-parser"`, `"key": "status-table"`, "replace these whole"} {
-		if !strings.Contains(brief, want) {
-			t.Errorf("design brief lacks %q:\n%s", want, brief)
-		}
-	}
-
-	ordinary := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR("h1", false)}}}
-	if brief, err := briefsFor(f.s).ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
-		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
 }
 

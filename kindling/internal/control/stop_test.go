@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -24,7 +25,7 @@ import (
 // Reject separate writes for a completed attempt and its result. The first
 // comment request fails before posting, as it can during an operator stop.
 func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
-	finding := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, filingtest.TableDraft()))
+	finding := jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft()))
 	for _, tc := range []struct {
 		step    decide.ActionKind
 		kind    string
@@ -33,7 +34,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 		results []string
 	}{
 		{decide.ActPlan, issue.KindPlan, config.RolePlanner, ledger.OutcomeDone, []string{planResult(t)}},
-		{decide.ActReview, issue.KindReview, config.RoleReviewer, ledger.OutcomeApprove, []string{finding, confirmReview(finding)}},
+		{decide.ActReview, issue.KindReview, config.RoleReviewer, ledger.OutcomeApprove, []string{finding, jobstest.ConfirmReview(finding)}},
 		{decide.ActScout, issue.KindScout, config.RoleScout, ledger.OutcomeDone, []string{`{"searched":["similar code"],"candidates":[]}`}},
 		{decide.ActRecheck, issue.KindReview, config.RoleRechecker, ledger.OutcomeHolds, []string{`{"verdict":"holds","summary":"The rewrite keeps the change."}`}},
 	} {

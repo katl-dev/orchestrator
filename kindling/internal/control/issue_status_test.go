@@ -1,10 +1,8 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -43,34 +42,10 @@ func statusMutations(writes []string) []string {
 	})
 }
 
-// A stage added to the PR display must also get a board bucket.
-func TestBoardStatusCoversPRStages(t *testing.T) {
-	f := newFixture(t)
-	f.issueStatus()
-	check := func(shown string) {
-		t.Helper()
-		f.edit(func(st *githubtest.State) { st.IssueStatusID = "" })
-		f.s.display.ShowIssue(t.Context(), 7, shown, false)
-		ok := f.state().IssueStatusID != ""
-		if ok != (shown != "" && shown != "Action needed") {
-			t.Errorf("stage %q: mapped = %t", shown, ok)
-		}
-	}
-	for kind := decide.ActionKind(0); kind < decide.ActCount; kind++ {
-		check(decide.ShownStage(decide.Facts{}, decide.Action{Kind: kind}))
-	}
-	for _, stage := range []string{"Needs approval", "Waiting for build", "Running CI", "Queued", "Waiting for CI", "Waiting to merge"} {
-		check(decide.ShownStage(decide.Facts{}, decide.Action{Kind: decide.ActWait, WaitStage: stage}))
-	}
-	check(decide.ShownStage(decide.Facts{Conflict: true}, decide.Action{Kind: decide.ActRebase}))
-	check(decide.ShownStage(decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(issue.LabelActionNeeded)}}, decide.Action{Kind: decide.ActRecordHold}))
-	check("Diagnosis")
-}
-
 // A display that stays at its first value, writes every pass, or uses the
 // current board value to decide what work to do fails these checks.
 func TestIssueStatusLifecycle(t *testing.T) {
-	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove)}, "", "printf change > change.txt")
+	f, h := replanFixture(t, []string{planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove)}, "", "printf change > change.txt")
 	f.issueStatus()
 
 	takeSlot(t, f.s, 8)
@@ -155,23 +130,6 @@ func TestIssueStatusMatchesPRStage(t *testing.T) {
 	})
 }
 
-// A failed update is display-only and does not prevent the planning job.
-func TestIssueStatusWriteFailure(t *testing.T) {
-	f, h := replanFixture(t, []string{planResult(t)})
-	f.issueStatus()
-	var log bytes.Buffer
-	f.logs.capture(&log, slog.LevelInfo)
-	f.edit(func(st *githubtest.State) {
-		st.IssueStatusID = "option-Todo"
-		st.FailOn = "status update"
-	})
-	f.replanStep(decide.ActPlan)
-	if len(h.specs) != 1 || f.document().LatestPlan() == nil || !strings.Contains(log.String(), "level=WARN msg=\"show issue status\"") {
-		t.Fatalf("planning calls %d, log %s", len(h.specs), log.String())
-	}
-	f.board("Todo")
-}
-
 // Even the resync fast path for a blocked issue must show waiting.
 func TestIssueStatusBlocked(t *testing.T) {
 	f := newFiling(t, "kindling")
@@ -198,60 +156,18 @@ func TestIssueStatusBlocked(t *testing.T) {
 	f.board("Todo")
 }
 
-// A hold must keep the display and labels as they are. A disabled mapping
-// must make no status calls at all.
-func TestIssueStatusHeldAndDisabled(t *testing.T) {
-	t.Parallel()
-	for _, configured := range []bool{false, true} {
-		f := newSerialFixture(t, issue.LabelActionNeeded)
-		if configured {
-			f.issueStatus()
-		} else {
-			f.removeLabel(issue.LabelActionNeeded)
-			if err := f.s.CheckIssueStatus(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-		}
-		f.edit(func(st *githubtest.State) {
-			st.IssueStatusID = "option-In Review"
-		})
-		labels := f.labels()
-		f.must()
-		f.board("In Review")
-		if !slices.Equal(labels, f.labels()) || slices.ContainsFunc(f.state().Writes, func(w string) bool { return strings.HasPrefix(w, "status ") }) {
-			t.Fatalf("labels %v, writes %v", f.labels(), f.state().Writes)
-		}
-	}
-}
-
-// A preview schema failure must not stop work or cache missing status IDs.
-func TestIssueStatusPreviewUnavailable(t *testing.T) {
-	f, h := replanFixture(t, []string{planResult(t), replanDelivery}, "", "printf change > change.txt")
+// A hold must keep the board status and labels as they are.
+func TestIssueStatusHeld(t *testing.T) {
+	f := newFixture(t, issue.LabelActionNeeded)
 	f.issueStatus()
-	f.edit(func(st *githubtest.State) { st.StatusSchemaError = true })
-	if err := f.s.CheckIssueStatus(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	f.replanStep(decide.ActPlan)
-	if len(h.specs) != 1 || len(statusMutations(f.state().Writes)) != 0 {
-		t.Fatalf("planning calls %d, writes %v", len(h.specs), f.state().Writes)
-	}
-	f.edit(func(st *githubtest.State) { st.StatusSchemaError = false })
+	f.edit(func(st *githubtest.State) {
+		st.IssueStatusID = "option-In Review"
+	})
+	labels := f.labels()
 	f.must()
-	f.s.inflight.Wait()
-	f.board("In Progress")
-}
-
-func TestIssueStatusPreviewNullConnection(t *testing.T) {
-	f := newFixture(t)
-	f.issueStatus()
-	f.edit(func(st *githubtest.State) { st.StatusUnavailable = true })
-	if err := f.s.CheckIssueStatus(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	f.must()
-	if len(statusMutations(f.state().Writes)) != 0 {
-		t.Fatal("wrote a status without resolved options")
+	f.board("In Review")
+	if !slices.Equal(labels, f.labels()) || slices.ContainsFunc(f.state().Writes, func(w string) bool { return strings.HasPrefix(w, "status ") }) {
+		t.Fatalf("labels %v, writes %v", f.labels(), f.state().Writes)
 	}
 }
 

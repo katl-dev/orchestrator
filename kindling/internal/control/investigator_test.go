@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -28,7 +29,7 @@ func spikeFollowups() []ledger.Followup {
 }
 
 func spikeResult(f []ledger.Followup) string {
-	return mustJSON(author.InvestigatorResult{
+	return jobstest.JSON(author.InvestigatorResult{
 		Status: ledger.OutcomeDone, Answer: "answered", Summary: "The experiment established the limit.",
 		CommitSubject: "Record the experiment", Followups: f,
 	})

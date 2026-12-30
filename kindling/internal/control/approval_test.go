@@ -9,25 +9,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
-
-var reviewClock = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
-
-// review is a review by login, submitted minutes after the clock's start.
-func review(login, state, commit string, minutes int) github.Review {
-	return github.Review{
-		ID: int64(minutes), User: github.User{Login: login}, State: state, CommitID: commit,
-		SubmittedAt: reviewClock.Add(time.Duration(minutes) * time.Minute),
-	}
-}
-
-// reviewed adds a review of the pull request to GitHub's state.
-func (f *fixture) reviewedBy(login, state, commit string, minutes int) {
-	f.t.Helper()
-	f.edit(func(st *githubtest.State) { st.PRReviews = append(st.PRReviews, review(login, state, commit, minutes)) })
-}
 
 func (f *fixture) mergedHead() string { return f.state().MergedSHA }
 
@@ -178,7 +161,7 @@ func (f *fixture) push(edit func(dir string)) string {
 // attemptAt is an attempt that wrote head from from, started minutes after the
 // reviews' clock.
 func attemptAt(role, from, head string, minutes int) ledger.Attempt {
-	return decidetest.DoneRow(role, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithFrom(from), decidetest.WithHead(head), decidetest.WithStarted(reviewClock.Add(time.Duration(minutes)*time.Minute)))
+	return decidetest.DoneRow(role, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithFrom(from), decidetest.WithHead(head), decidetest.WithStarted(githubtest.ReviewClock.Add(time.Duration(minutes)*time.Minute)))
 }
 
 // A request for changes stands until an author attempt that began after it
@@ -190,7 +173,7 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	authorRow := attemptAt("implementer", "", head, -60)
 	f.record(authorRow)
 
-	request := review("a", "CHANGES_REQUESTED", head, 1)
+	request := githubtest.Review("a", "CHANGES_REQUESTED", head, 1)
 	request.Body = "Rename the helper, then document it."
 	f.edit(func(st *githubtest.State) { st.PRReviews = append(st.PRReviews, request) })
 

@@ -2,9 +2,7 @@ package control
 
 import (
 	"context"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -60,112 +58,8 @@ func TestIngestSelectsHandIssue(t *testing.T) {
 	}
 }
 
-// Reject choosing both duplicate tasks or matching to a later candidate.
-func TestIngestDuplicate(t *testing.T) {
-	for _, prelabelled := range []bool{true, false} {
-		name := "two new issues"
-		if prelabelled {
-			name = "existing selected issue"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newIngestion(t)
-			first := handIssue(20)
-			first.Body = "Intro\n\n## Done when\n\n- x"
-			first.UpdatedAt = time.Now().Add(-60 * 24 * time.Hour)
-			if prelabelled {
-				first.Labels = []github.Label{{Name: issue.LabelTask}, {Name: "kindling"}}
-			}
-			f.add(first)
-			second := handIssue(21)
-			second.Body = first.Body
-			f.add(second)
-			f.ingest()
-			got := f.state().View(21)
-			if got.State != "closed" || !got.HasLabel(issue.LabelDuplicate) || got.HasLabel(issue.LabelTask) ||
-				!f.selectedForIngest(20) || f.selectedForIngest(21) {
-				t.Fatalf("duplicate = %+v, original = %+v", got, f.state().View(20))
-			}
-			if len(f.commentsOn(20, "#21 repeats this issue")) != 1 || len(f.commentsOn(21, "#20")) != 1 {
-				t.Fatalf("missing duplicate accounts: %+v", f.state().Comments)
-			}
-			// The heading-form criteria, not the whole issue, belong in the account.
-			comment := f.commentsOn(20, "#21 repeats this issue")[0]
-			if !strings.Contains(comment, "- x") || strings.Contains(comment, "Intro") {
-				t.Fatalf("duplicate account quotes the wrong section: %q", comment)
-			}
-			before := len(f.state().Writes)
-			f.ingest()
-			if len(f.state().Writes) != before {
-				t.Fatalf("repeat wrote %q", f.state().Writes[before:])
-			}
-		})
-	}
-}
-
-// Reject repeating comments or losing a checkpoint after a close failure.
-func TestIngestRecoversDuplicateClose(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		name := "failed close"
-		if lost {
-			name = "lost response"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newIngestion(t)
-			first := handIssue(20)
-			first.Labels = []github.Label{{Name: issue.LabelTask}, {Name: "kindling"}}
-			f.add(first)
-			f.add(handIssue(21))
-			f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "close issues/21", lost })
-			f.ingest()
-			if !f.state().View(21).HasLabel(issue.LabelDuplicate) || f.writes("PATCH issues/21") != 1 {
-				t.Fatalf("first pass writes %q", f.state().Writes)
-			}
-			// Change the corpus: the stored decision must still stand.
-			f.edit(func(st *githubtest.State) {
-				st.Update(20, func(i *github.Issue) { i.Title, i.Body = "New topic", "Completely different." })
-			})
-			f.reopenStore()
-			f.ingest()
-			if f.state().View(21).State != "closed" || f.writes("POST issues/21/labels") != 1 ||
-				f.writes("POST issues/20/comments") != 1 || f.writes("POST issues/21/comments") != 1 {
-				t.Fatalf("recovery writes %q", f.state().Writes)
-			}
-			// A maintainer may reopen the issue after disagreeing with the match.
-			f.edit(func(st *githubtest.State) { st.Update(21, func(i *github.Issue) { i.State = "open" }) })
-			before := len(f.state().Writes)
-			f.ingest()
-			if len(f.state().Writes) != before || f.state().View(21).State != "open" {
-				t.Fatalf("reopened issue was ingested again: %q", f.state().Writes[before:])
-			}
-		})
-	}
-}
-
-// Reject rewriting the issue, selecting before the section is present or
-// asking for the missing section every pass.
-func TestIngestWaitsForDoneWhen(t *testing.T) {
-	f := newIngestion(t)
-	i := handIssue(20)
-	i.Body = "Read leases from disk."
-	f.add(i)
-	f.ingest()
-	f.ingest()
-	if got := f.state().View(20); got.Body != i.Body || len(got.Labels) != 0 || f.selectedForIngest(20) {
-		t.Fatalf("issue without criteria changed: %+v", got)
-	}
-	if len(f.commentsOn(20, "## Done when")) != 1 || len(f.state().Writes) != 1 {
-		t.Fatalf("expected one request comment: %q", f.state().Writes)
-	}
-	f.edit(func(st *githubtest.State) {
-		st.Update(20, func(i *github.Issue) { i.Body += "\n\n## Done when\n\nThe parser rejects truncated leases." })
-	})
-	f.ingest()
-	if !f.selectedForIngest(20) || !f.state().View(20).HasLabel(issue.LabelTask) {
-		t.Fatalf("updated issue not selected: %+v", f.state().View(20))
-	}
-}
-
-// Reject treating an empty selection filter as admission before intake.
+// Reject treating an empty selection filter as admission before intake, which
+// intake and selection only get right when the loop joins them.
 func TestIngestWaitsWithoutSelectionLabels(t *testing.T) {
 	f := newIngestion(t)
 	f.s.config().Issues.Labels = nil

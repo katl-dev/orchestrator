@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -264,7 +265,7 @@ func TestDiagnosedResumeWithMergedPrerequisite(t *testing.T) {
 
 func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	t.Helper()
-	raw := reviewResultJSON(ledger.OutcomeApprove)
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
 	results := []string{designDeferralResult(t), marshal(t, ledger.Triage{
 		Action: ledger.TriageRetry, Reason: "Read the now-merged decision.",
 	})}
@@ -285,7 +286,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 			marshal(t, archResult{Status: "judged", Summary: "The names serve different callers.", Instances: []ledger.Instance{}}))
 		scripts = append(scripts, "printf 'resolved\\n' > a.txt", "test -f design.md", "test -f design.md")
 	}
-	results = append(results, raw, confirmReview(raw))
+	results = append(results, raw, jobstest.ConfirmReview(raw))
 	scripts = append(scripts, "test -f old-pr.txt; test -f design.md")
 	f, h, head := rejectedPrerequisite(t, results, scripts...)
 	rejection := f.postedReviews()[0]
@@ -730,123 +731,6 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 	}
 }
 
-// A bad second name must leave the first one untouched. Triage sees the
-// reason once, and its decision supersedes the refused stop.
-func TestPrerequisiteLinkRefusals(t *testing.T) {
-	epic := github.Issue{Number: 40, Type: &github.IssueType{Name: issue.TypeEpic}, SubIssues: github.SubIssuesSummary{Total: 1}}
-	for _, tc := range []struct {
-		name     string
-		numbers  []int
-		issues   []github.Issue
-		reason   string
-		edges    map[int][]int
-		parents  map[int]int
-		final    bool
-		recorded bool
-		released bool
-	}{
-		{name: "unnamed", reason: "named no prerequisite issue to link"},
-		{name: "closed", numbers: []int{31}, issues: []github.Issue{{Number: 31, State: "closed"}}, reason: "None of the named prerequisites (#31) is open"},
-		{name: "missing", numbers: []int{30, 31}, reason: "#31 does not exist", final: true},
-		{name: "pull request", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31, State: "closed", PullRequest: &github.IssuePR{}}}, reason: "#31 is a pull request"},
-		{
-			name: "direct cycle", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}},
-			edges: map[int][]int{31: {7}},
-		},
-		{
-			name: "cycle through an inherited blocker", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}, epic},
-			edges: map[int][]int{40: {7}}, parents: map[int]int{31: 40},
-		},
-		{
-			name: "sub-issue names its own epic", numbers: []int{30, 40}, issues: []github.Issue{epic},
-			parents: map[int]int{7: 40},
-		},
-		{
-			name: "inherited wait one level down", numbers: []int{30}, issues: []github.Issue{{Number: 32}, epic},
-			edges: map[int][]int{30: {32}, 40: {7}}, parents: map[int]int{32: 40},
-		},
-		{name: "recorded cycle", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}}, reason: "would close a cycle", recorded: true},
-		{name: "released recorded wait", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}}, recorded: true, released: true},
-	} {
-		run := func(t *testing.T, triage bool) {
-			decision := ledger.TriageRetry
-			if tc.final {
-				decision = ledger.TriageMaintainer
-			}
-			f, h := replanFixture(t, []string{marshal(t, ledger.Triage{Action: decision, Reason: "Inspected the prerequisite.", Defect: issue.DefectNone})})
-			if tc.final {
-				f.markOrigin(issue.Origin{For: 9, Key: "triage", Generation: decide.MaxTriageGeneration})
-			}
-			f.add(github.Issue{Number: 30})
-			for _, i := range tc.issues {
-				f.add(i)
-			}
-			f.edit(func(st *githubtest.State) {
-				st.Edges = tc.edges
-				st.Parents = tc.parents
-				if st.Parents[7] == 40 {
-					st.SubIssues = map[int][]github.Issue{40: {st.Issue}}
-				}
-			})
-			if tc.recorded {
-				wait := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeLinked, Blockers: []int{7}, Started: time.Now()}
-				if tc.released {
-					wait.ReleasedBlockers = []int{7}
-				}
-				if err := f.s.store.Edit(31, func(d *issue.Document) {
-					d.Ledger.Attempts = []ledger.Attempt{wait}
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			need := decidetest.PrerequisiteNeed(tc.numbers...)
-			history := []ledger.Attempt{decidetest.StoppedRow(config.RolePlanner, need, decidetest.WithDetail(""))}
-			if triage {
-				history = append(history, decidetest.TriageRow(ledger.Triage{
-					Action: ledger.TriageExisting, BlockedBy: tc.numbers,
-				}))
-			}
-			f.record(history...)
-			if len(tc.numbers) > 0 {
-				f.replanStep(decide.ActUnblock)
-				f.restartReplan()
-			}
-			if tc.released {
-				requireNext(t, f, decide.ActWait)
-				if got := f.writes(postPrerequisite); got != 2 {
-					t.Fatalf("wrote %d links, want both prerequisites linked", got)
-				}
-				return
-			}
-			if next := f.next(); next.Kind != decide.ActTriage || decidetest.TriageOf(next.Job).Final != tc.final {
-				t.Fatalf("next = %+v, want triage with final=%v", next, tc.final)
-			}
-			f.replanStep(decide.ActTriage)
-			if len(h.specs) != 1 {
-				t.Fatalf("calls = %d, want one triage", len(h.specs))
-			}
-			reason := tc.reason
-			if reason == "" {
-				reason = "would close a cycle"
-			}
-			briefHas(t, h.specs[0].Brief, []string{reason}, nil)
-			if !tc.final {
-				f.replanStep(decide.ActUnblock)
-				requireNext(t, f, decide.ActPlan)
-			}
-			if f.writes(postPrerequisite) != 0 {
-				t.Fatalf("wrote links for a refused stop or decision: %v", f.state().Edges[7])
-			}
-		}
-		if tc.reason == "" {
-			t.Run(tc.name+"/planner", func(t *testing.T) { run(t, false) })
-			t.Run(tc.name+"/triage", func(t *testing.T) { run(t, true) })
-		} else {
-			t.Run(tc.name, func(t *testing.T) { run(t, false) })
-		}
-	}
-}
-
 func TestRebaseFixerPrerequisiteLinksAreBounded(t *testing.T) {
 	f, h := replanFixture(t, nil)
 	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
@@ -924,60 +808,6 @@ func TestNitFixerPrerequisiteDoesNotBlockMerge(t *testing.T) {
 	f.replanStep(decide.ActMerge)
 	if f.mergedHead() != head || f.writes(postPrerequisite) != 0 || len(h.specs) != 1 {
 		t.Fatalf("merged %s, wrote %d links and ran %d agents", f.mergedHead(), f.writes(postPrerequisite), len(h.specs))
-	}
-}
-
-// Reject retrying a refused stop or triage decision on each pass, and losing
-// a dependant's explicitly released wait when the new dependency is refused.
-func TestPrerequisiteAndTriageDependencyCapacity(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		triage bool
-		refuse bool
-	}{
-		{"prerequisite capacity", false, false},
-		{"triage capacity", true, false},
-		{"prerequisite 422", false, true},
-		{"triage 422", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFiling(t)
-			open, writes, detail := 17, 0, "#30: 100 blockers, limit 100"
-			if tc.refuse {
-				open, writes, detail = 16, 1, "injected dependency validation refusal"
-				f.edit(func(st *githubtest.State) { st.RefuseLink = postPrerequisite })
-			}
-			f.fillBlockers(7, open)
-			f.add(github.Issue{Number: 30})
-			f.add(github.Issue{Number: 8})
-			f.edit(func(st *githubtest.State) { st.Edges[8] = []int{7} })
-			if err := f.s.store.Edit(8, func(d *issue.Document) {
-				d.Ledger.Attempts = []ledger.Attempt{{Role: ledger.RoleKindling, Outcome: ledger.OutcomeLinked, Blockers: []int{7}, Started: time.Now()}}
-			}); err != nil {
-				t.Fatal(err)
-			}
-			stop := decidetest.StoppedRow(config.RolePlanner, decidetest.PrerequisiteNeed(30))
-			f.record(stop)
-			if tc.triage {
-				f.record(stop, decidetest.TriageRow(ledger.Triage{Action: ledger.TriageExisting, BlockedBy: []int{30}, ReleaseDependants: []int{8}}))
-			}
-			f.must()
-			f.reopenStore()
-			f.must()
-			f.must()
-			last := f.document().Ledger.Last()
-			if last.Outcome != ledger.OutcomeRefused || f.writes(postPrerequisite) != writes || len(f.state().Edges[7]) != 83+open ||
-				!strings.Contains(last.Detail, detail) {
-				t.Fatalf("refusal = %+v, writes %v", last, f.state().Writes)
-			}
-			dependant, err := f.s.store.Load(8)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := len(f.state().Edges[8]); (got == 0) != tc.triage || (len(dependant.Ledger.HeldBlockers()) == 0) != tc.triage {
-				t.Fatalf("dependant links = %d, recorded waits = %v, triage = %t", got, dependant.Ledger.HeldBlockers(), tc.triage)
-			}
-		})
 	}
 }
 

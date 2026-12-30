@@ -15,38 +15,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
-// Labels alone decide whether an implementer issue is planned. Each case rejects
-// an implementation that plans every issue, ignores the risk label, matches
-// every label when the risk label is empty, or reads the pull request's risk.
-func TestNoPlanLabelDecidesPlanning(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		labels []string
-		risk   string
-		want   decide.ActionKind
-	}{
-		{"unlabelled", nil, "risk", decide.ActPlan},
-		{"labelled", []string{issue.LabelNoPlan}, "risk", decide.ActImplement},
-		{"labelled and risky", []string{issue.LabelNoPlan, "risk"}, "risk", decide.ActPlan},
-		{"risk label unset matches nothing", []string{issue.LabelNoPlan, "area/queue"}, "", decide.ActImplement},
-		{"unrelated labels", []string{"area/queue"}, "risk", decide.ActPlan},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFiling(t)
-			f.s.config().Risk.Label = tt.risk
-			f.edit(func(st *githubtest.State) {
-				for _, l := range tt.labels {
-					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: l})
-				}
-			})
-
-			if got := f.next(); got.Kind != tt.want {
-				t.Errorf("next = %s (%s), want %s", got.Kind, got.Reason, tt.want)
-			}
-		})
-	}
-}
-
 // Each case rejects filing every draft of a design the same way: the design,
 // spike and epic drafts must not carry the label, nor an existing issue gain it.
 func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {

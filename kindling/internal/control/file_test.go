@@ -8,23 +8,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review/reviewtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-	"github.com/katl-dev/orchestrator/roles"
 )
 
 const note = "_Opened by a test._"
@@ -48,17 +47,6 @@ func setupFiling(f *fixture) *fixture {
 	return f
 }
 
-// add puts an issue into the tracker, authored by kindling and open unless it
-// says otherwise.
-func (f *fixture) add(i github.Issue) {
-	f.t.Helper()
-	f.edit(func(st *githubtest.State) { st.Add(i) })
-}
-
-func (f *fixture) addEpic(n int) {
-	f.add(github.Issue{Number: n, Title: fmt.Sprintf("Epic %d about unrelated things", n), Body: "Group of work number " + strconv.Itoa(n), Type: &github.IssueType{Name: issue.TypeEpic}})
-}
-
 // fileDrafts files drafts from issue 7.
 func (f *fixture) fileDrafts(drafts ...issue.Draft) ([]filing.Standing, error) {
 	return f.s.filer.File(context.Background(), 7, 7, note, drafts)
@@ -71,38 +59,6 @@ func (f *fixture) mustFile(drafts ...issue.Draft) []filing.Standing {
 		f.t.Fatal(err)
 	}
 	return got
-}
-
-// created returns the issues a test opened, by number.
-func (f *fixture) created() []github.Issue {
-	var found []github.Issue
-	for _, i := range f.state().All() {
-		if i.Number >= 100 {
-			found = append(found, i)
-		}
-	}
-	return found
-}
-
-func (f *fixture) writes(route string) int {
-	n := 0
-	for _, w := range f.state().Writes {
-		if w == route {
-			n++
-		}
-	}
-	return n
-}
-
-// commentsOn returns the comments on issue n that hold text.
-func (f *fixture) commentsOn(n int, text string) []string {
-	var found []string
-	for _, c := range f.state().Comments[n] {
-		if strings.Contains(c.Body, text) {
-			found = append(found, c.Body)
-		}
-	}
-	return found
 }
 
 func isRefusal(err error) bool {
@@ -140,8 +96,8 @@ func (f *fixture) filedReviewFollowUp(number int) issue.FiledReviewFollowUp {
 func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 	for _, mode := range []string{"lost create", "unverified placement", "edited title", "edited body", "edited match", "pre-existing origin"} {
 		t.Run(mode, func(t *testing.T) {
-			finding, check := trialReviewFinding()
-			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
+			finding, check := jobstest.TrialReviewFinding()
+			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -227,8 +183,8 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 		{name: "match from another origin", matched: 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			finding, check := trialReviewFinding()
-			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
+			finding, check := jobstest.TrialReviewFinding()
+			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -292,8 +248,8 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 	for _, mode := range []string{"lost create", "saved standing only", "another match", "deleted match"} {
 		t.Run(mode, func(t *testing.T) {
-			finding, check := trialReviewFinding()
-			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
+			finding, check := jobstest.TrialReviewFinding()
+			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -411,41 +367,18 @@ func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	}
 }
 
-// An accepted write is not a link or a parent, so the batch is not reported as
-// filed, and triage records nothing.
-func TestReportedOnlyAfterReadBack(t *testing.T) {
-	t.Run("links", func(t *testing.T) {
-		f := newFiling(t)
-		f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits"})
-		f.edit(func(st *githubtest.State) { st.HideEdges = 40 })
-		d := filingtest.LeaseDraft()
-		d.Blocks = []int{40}
-		_, err := f.fileDrafts(d)
-		if err == nil || isRefusal(err) || len(f.state().Hidden[40]) != 1 {
-			t.Errorf("err = %v, hidden %v", err, f.state().Hidden)
-		}
-	})
-	t.Run("parents", func(t *testing.T) {
-		f := newFiling(t)
-		f.addEpic(30)
-		f.edit(func(st *githubtest.State) { st.Parent, st.HideParent = 30, 30 })
-		_, err := f.fileDrafts(filingtest.LeaseDraft())
-		if err == nil || isRefusal(err) || f.writes("POST issues/30/sub_issues") != 1 {
-			t.Errorf("err = %v, writes %q", err, f.state().Writes)
-		}
-	})
-	t.Run("triage", func(t *testing.T) {
-		f := newFiling(t)
-		f.edit(func(st *githubtest.State) { st.HideEdges = 7 })
-		d := filingtest.LeaseDraft()
-		f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
-		if err := f.reconcile(); err == nil {
-			t.Fatal("reconcile reported the filing")
-		}
-		if slices.Contains(strings.Fields(f.outcomes()), ledger.OutcomeDeferred) || len(f.state().Edges[7]) != 0 {
-			t.Errorf("ledger %q, edges %v", f.outcomes(), f.state().Edges)
-		}
-	})
+// An accepted write is not a link, so triage records nothing.
+func TestTriageReportsOnlyAfterReadBack(t *testing.T) {
+	f := newFiling(t)
+	f.edit(func(st *githubtest.State) { st.HideEdges = 7 })
+	d := filingtest.LeaseDraft()
+	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
+	if err := f.reconcile(); err == nil {
+		t.Fatal("reconcile reported the filing")
+	}
+	if slices.Contains(strings.Fields(f.outcomes()), ledger.OutcomeDeferred) || len(f.state().Edges[7]) != 0 {
+		t.Errorf("ledger %q, edges %v", f.outcomes(), f.state().Edges)
+	}
 }
 
 // Checking only direct blockers would link 7 to 40 and close the cycle.
@@ -1078,7 +1011,7 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(20)
 	f.edit(func(st *githubtest.State) {
-		st.SubIssues = map[int][]github.Issue{20: {subIssue(21, "closed", "completed")}}
+		st.SubIssues = map[int][]github.Issue{20: {githubtest.SubIssue(21, "closed", "completed")}}
 		st.FailOn, st.Lost = "POST issues", true
 	})
 	ctx := context.Background()
@@ -1124,7 +1057,7 @@ func TestFilingCannotAttachToClaimedEpic(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(20)
 	f.edit(func(st *githubtest.State) {
-		st.SubIssues = map[int][]github.Issue{20: {subIssue(21, "closed", "completed")}}
+		st.SubIssues = map[int][]github.Issue{20: {githubtest.SubIssue(21, "closed", "completed")}}
 	})
 	ctx := context.Background()
 	if claimed, err := f.s.store.ClaimEpic(20, 0, ""); err != nil || !claimed {
@@ -1199,85 +1132,6 @@ func TestMergedDependencyRefusalSettles(t *testing.T) {
 				t.Fatalf("unsettled refusal: %+v, writes %v", last, f.state().Writes)
 			}
 			assertNotHeld(t, f)
-		})
-	}
-}
-
-func TestDuplicateIsNotFiled(t *testing.T) {
-	existing := filingtest.LeaseDraft()
-	existing.Title = "Parse the lease file"
-	t.Run("an open issue", func(t *testing.T) {
-		f := newFiling(t)
-		f.add(github.Issue{Number: 50, Title: existing.Title, Body: existing.Body})
-		f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits for the lease parser"})
-		d := filingtest.LeaseDraft()
-		d.Blocks = []int{40}
-
-		first := f.mustFile(d)
-		written := len(f.state().Writes)
-		second := f.mustFile(d)
-
-		st := f.state()
-		if f.writes("POST issues") != 0 || !first[0].Matched || first[0].Issue.Number != 50 || second[0].Issue.Number != 50 {
-			t.Errorf("standing %+v then %+v, writes %q", first[0], second[0], st.Writes)
-		}
-		if len(st.Writes) != written {
-			t.Errorf("the second pass wrote %q", st.Writes[written:])
-		}
-		comments := f.commentsOn(50, "the lease parser rejects a truncated entry.")
-		if len(comments) != 1 || strings.Contains(comments[0], "**Design:**") {
-			t.Errorf("comments %q", comments)
-		}
-		if !slices.Equal(st.Edges[40], []int{50}) {
-			t.Errorf("#40 blocked by %v", st.Edges[40])
-		}
-	})
-}
-
-// Reject filing that drops the workflow on a match, adds it to the acceptance
-// section of a new issue, or places it inside an unclosed fence in the draft.
-func TestDraftWorkflowIsPublished(t *testing.T) {
-	d := filingtest.LeaseDraft()
-	d.Body = "Read leases from disk.\n\n**Done when:** The command rejects a malformed lease."
-	d.Workflow = &roles.OperatorWorkflow{
-		Start: "A runner with leases on disk", Commands: "seter-runner --check-leases",
-		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
-	}
-	workflow := d.Workflow.Markdown()
-	t.Run("matching open issue", func(t *testing.T) {
-		f := newFiling(t)
-		f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body})
-
-		first := f.mustFile(d)
-		written := len(f.state().Writes)
-		second := f.mustFile(d)
-
-		if !first[0].Matched || first[0].Issue.Number != 50 || second[0].Issue.Number != 50 || f.writes("POST issues") != 0 {
-			t.Fatalf("standing %+v then %+v, writes %q", first[0], second[0], f.state().Writes)
-		}
-		if st := f.state(); st.View(50).Body != d.Body || len(st.Writes) != written {
-			t.Errorf("matched issue changed or repeat wrote again: %q", st.Writes)
-		}
-		comments := f.commentsOn(50, issue.MarkerPrefix(issue.KindDraft))
-		if len(comments) != 1 || !strings.Contains(comments[0], workflow+issue.DoneWhen(d.Body)) {
-			t.Errorf("duplicate comments lack the workflow and acceptance criteria: %q", comments)
-		}
-	})
-	for name, suffix := range map[string]string{"terminal acceptance section": "", "unclosed fence": "\n\n```text\nmalformed lease"} {
-		t.Run(name, func(t *testing.T) {
-			f := newFiling(t)
-			d := d
-			d.Body += suffix
-			got := f.mustFile(d)[0].Issue
-
-			if !strings.HasPrefix(got.Body, workflow+d.Body) {
-				t.Errorf("workflow must precede the submitted body:\n%s", got.Body)
-			}
-			want, _ := issues.Section(d.Body, issue.DoneWhenName)
-			section, ok := issues.Section(got.Body, issue.DoneWhenName)
-			if !ok || !strings.HasPrefix(section, want) || strings.Contains(section, "**Intended operator workflow**") {
-				t.Errorf("filed acceptance section %q, want %q without the workflow", section, want)
-			}
 		})
 	}
 }

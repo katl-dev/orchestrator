@@ -18,7 +18,7 @@ import (
 )
 
 // Deliberate duplication: templateReview, templateFinding and templateCheck in
-// control's reviewjob_test.go write what these read. The roles' templates
+// jobstest/review.go write what these read. The roles' templates
 // validate both. Join them if another package needs to build these results.
 type templateReview struct {
 	Summary      string            `json:"summary"`

@@ -6,14 +6,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -83,7 +81,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		Summary: "The change preserves the issue graph.",
 		Findings: []issue.Finding{
 			{Path: "file.txt", Line: 1, Severity: issue.SeverityNit, Body: "Use a more specific example."},
-			followUpAt("file.txt", 2, filingtest.TableDraft()),
+			jobstest.FollowUpAt("file.txt", 2, filingtest.TableDraft()),
 		},
 	}
 	f.seedReview(source)
@@ -137,30 +135,6 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 	second := rebase("second base change\n")
 	if strings.Contains(second.Body, first.URL) || strings.Count(second.Body, "Carried over") != 1 {
 		t.Errorf("second carried comment = %q, want one carry notice and no link to %s", second.Body, first.URL)
-	}
-}
-
-func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
-	f := newFixture(t)
-	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	source := issue.Review{Head: "original", Verdict: ledger.OutcomeApprove, Risky: true, PlanStarted: started}
-	f.seedReview(source)
-	f.seedReview(issue.Review{Head: source.Head, Verdict: ledger.OutcomeApprove, Risky: true, PlanStarted: started.Add(time.Hour)})
-	f.seedReview(issue.Review{Head: source.Head, Verdict: ledger.OutcomeApprove, PlanStarted: started})
-	original := f.document().PullRequests[70].Reviews[0].Display.URL
-	if original == "" {
-		t.Fatal("seeded review has no comment URL")
-	}
-
-	rec := decidetest.ReviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", decidetest.WithStarted(time.Now()))
-	if err := f.s.delivery.Apply(context.Background(), 7, nil, carried{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
-		t.Fatal(err)
-	}
-
-	reviews := f.document().PullRequests[70].Reviews
-	want := "[review of original](" + original + ")"
-	if body := reviews[len(reviews)-1].Display.Body; !strings.Contains(body, want) {
-		t.Errorf("carried comment = %q, missing %q", body, want)
 	}
 }
 

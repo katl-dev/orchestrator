@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -502,7 +503,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 				change += "\nprintf replacement > replacement.txt"
 			}
 			f, h := replanFixture(t, []string{
-				triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
+				triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 			}, "", "", change)
 			f.s.config().Limits.Attempts = 1
 			if verdict == ledger.OutcomeApprove {
@@ -573,10 +574,10 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 // The current plan gets its own round limit and retains the PR's previous
 // reviewer if that profile is still independent of the replacement writer.
 func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
 		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery,
-		raw, confirmReview(raw),
+		raw, jobstest.ConfirmReview(raw),
 		replanDelivery,
 	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "", "printf 'fixed\\n' > replacement.txt")
 	f.s.config().Limits.ReviewRounds = 2
@@ -611,7 +612,7 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 // attempt would be outside the author allowance.
 func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), []string{
-		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
+		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 	}, "", "", "printf 'replacement\\n' > replacement.txt")
 	f.s.config().Limits.Attempts = 1
 	before := f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
@@ -750,113 +751,6 @@ func TestReplanCloseRecoversLostResponse(t *testing.T) {
 	briefHas(t, h.specs[2].Brief, []string{newPlanText, "default branch"}, []string{priorPlanText, priorReviewText})
 	if st := f.state(); st.PR.Number == 70 || st.PR.State != "open" {
 		t.Errorf("delivery did not open a different pull request: %+v", st.PR)
-	}
-}
-
-func TestReplanRefusesInvalidOrChangedPullRequest(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		name := "missing disposition"
-		disposition := ""
-		if changed {
-			name, disposition = "changed head", ledger.PrClose
-		}
-		t.Run(name, func(t *testing.T) {
-			f, _ := replanFixture(t, []string{triageResult(t, ledger.TriageRedo, disposition)})
-			f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
-			f.replanStep(decide.ActTriage)
-			if changed {
-				f.repo.Commit(issue.BranchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
-				f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
-			}
-			f.replanStep(decide.ActUnblock)
-			st := f.state()
-			assertNotHeld(t, f)
-			if f.next().Kind != decide.ActTriage || st.Issue.Body != "Original scope" || st.PR.State != "open" || f.writes("PATCH pulls/70") != 0 || !branchPushed(f) {
-				t.Errorf("invalid decision did not leave the work intact: issue %+v, PR %+v, writes %v", st.Issue, st.PR, st.Writes)
-			}
-		})
-	}
-}
-
-// Only the replacement issue body must fit on GitHub. Prior attempts and
-// the full decision survive independently of the ledger display.
-func TestReplanChecksGitHubBodyLimit(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		prior, decision int
-		refused         bool
-	}{
-		{"oversized issue body", 0, 66 << 10, true},
-		{"fits despite large prior attempts", 28 << 10, 50 << 10, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			decision := replanDecision(ledger.TriageRedo, ledger.PrClose)
-			decision.ReplacementBody = filingtest.FormBody(strings.Repeat("x", tc.decision), "the queue expires leases.")
-			f, h := replanFixture(t, []string{marshal(t, decision)})
-			f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
-			if tc.prior != 0 {
-				if err := f.s.publisher.Append(context.Background(), 7, decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, "", decidetest.WithDetail(strings.Repeat("p", tc.prior)))); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			f.replanStep(decide.ActTriage)
-			if entries := f.ledger(); entries[len(entries)-1].Role != config.RoleTriager {
-				t.Fatalf("the refused decision did not count as a triage attempt: %s", f.outcomes())
-			}
-			f.restartReplan()
-			f.replanStep(decide.ActUnblock)
-
-			st := f.state()
-			if !tc.refused {
-				assertNotHeld(t, f)
-				if len(h.specs) != 1 || st.Issue.Body != strings.TrimSpace(decision.ReplacementBody) || st.PR.State != "closed" {
-					t.Fatalf("the stored replan did not apply: writes %v, ledger %s", st.Writes, f.outcomes())
-				}
-				return
-			}
-			assertNotHeld(t, f)
-			if len(h.specs) != 1 || st.Issue.Body != "Original scope" || st.PR.State != "open" {
-				t.Fatalf("oversize decision did not preserve the original work: %s", f.outcomes())
-			}
-			if next := f.next(); next.Kind != decide.ActTriage || !strings.Contains(next.Reason, "exceeds GitHub's body limit") {
-				t.Errorf("next = %s, %q, want triage with the refusal", next.Kind, next.Reason)
-			}
-		})
-	}
-}
-
-func TestReplanRejectsMissingScopeBeforeWrites(t *testing.T) {
-	for _, tc := range []struct {
-		name, action string
-	}{
-		{"replacement is blank", ledger.TriageRedo},
-		{"split first part has no Done when", ledger.TriageSplit},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			decision := replanDecision(tc.action, ledger.PrClose)
-			const original = "Original scope"
-			if tc.action == ledger.TriageRedo {
-				decision.ReplacementBody = "  "
-			} else {
-				decision.Body = "The first part reads leases."
-			}
-			f, _ := replanFixture(t, []string{marshal(t, decision)})
-			f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
-			f.addEpic(20)
-			f.edit(func(st *githubtest.State) {
-				st.Issue.Body, st.Parent = original, 20
-			})
-
-			f.replanStep(decide.ActTriage)
-			f.replanStep(decide.ActUnblock)
-
-			st := f.state()
-			assertNotHeld(t, f)
-			if f.next().Kind != decide.ActTriage || st.Issue.Body != original || st.PR.State != "open" || !branchPushed(f) || f.writes("PATCH issues/7") != 0 || f.writes("POST issues") != 0 || f.writes("PATCH pulls/70") != 0 {
-				t.Errorf("invalid scope changed the source, filed work or applied the disposition: %v", st.Writes)
-			}
-		})
 	}
 }
 
@@ -999,94 +893,4 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 		}
 		briefHas(t, h.specs[2].Brief, []string{newPlanText}, []string{priorPlanText})
 	})
-}
-
-// A dependant that needed only work that has merged can make the source's real
-// prerequisite look like a cycle. Reject checking the prerequisite against the
-// stale link, and releasing a dependant the decision did not name.
-func TestExistingReleasesStaleDependants(t *testing.T) {
-	f := newFiling(t)
-	for _, n := range []int{8, 43, 51} {
-		f.add(github.Issue{Number: n})
-	}
-	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{43: {51}, 51: {7}, 8: {7}} })
-	f.record(decidetest.TriageRow(ledger.Triage{
-		Action: ledger.TriageExisting, Reason: "The remainder needs the record.", BlockedBy: []int{43}, ReleaseDependants: []int{51},
-	}))
-	f.replanStep(decide.ActUnblock)
-
-	st := f.state()
-	if !slices.Equal(st.Edges[7], []int{43}) || len(st.Edges[51]) != 0 || !slices.Equal(st.Edges[8], []int{7}) {
-		t.Errorf("dependencies = %v, want #7 blocked by #43, #51 released and #8 still waiting on #7", st.Edges)
-	}
-	if next := f.next(); next.Kind != decide.ActWait || next.Reason != "blocked by #43" {
-		t.Errorf("next = %s (%s), want to wait for #43", next.Kind, next.Reason)
-	}
-}
-
-// Scope that a split moves takes the dependants that needed only it along.
-// Reject freeing one before it waits on the part, leaving its recorded deferral
-// on the source in force or moving one that needs the remainder. A named
-// dependant carrying a legacy marker is also moved. Each write may be lost
-// and repeated.
-func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
-	for _, failure := range []string{
-		"",
-		"POST issues/8/dependencies/blocked_by",
-		"DELETE issues/8/dependencies/blocked_by/7000",
-	} {
-		t.Run(failure, func(t *testing.T) {
-			decision := replanDecision(ledger.TriageSplit, "")
-			decision.ReleaseDependants = []int{8, 21}
-			f, _ := replanFixture(t, []string{marshal(t, decision)})
-			f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "split the work"}, decidetest.WithDetail("")))
-			f.addEpic(20)
-			f.add(github.Issue{Number: 8})
-			f.add(github.Issue{Number: 9})
-			f.add(github.Issue{Number: 21, Body: "**Accepts:** #20"})
-			f.edit(func(st *githubtest.State) {
-				st.Parent, st.Parents = 20, map[int]int{21: 20}
-				st.Edges = map[int][]int{8: {7}, 9: {7}, 21: {7}}
-			})
-			if err := f.s.store.Edit(8, func(d *issue.Document) {
-				d.Ledger.Attempts = []ledger.Attempt{{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{7}}}
-			}); err != nil {
-				t.Fatal(err)
-			}
-
-			f.replanStep(decide.ActTriage)
-			if failure != "" {
-				f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, failure })
-				if err := f.reconcile(); err == nil {
-					t.Fatal("the lost response was not reported")
-				}
-				if len(f.state().Edges[8]) == 0 {
-					t.Fatal("#8 was free to start while the split was unfinished")
-				}
-				f.restartReplan()
-			}
-			f.replanStep(decide.ActUnblock)
-
-			st, filed := f.state(), f.created()
-			if len(filed) != 1 {
-				t.Fatalf("filed %d issues, want 1", len(filed))
-			}
-			part := filed[0].Number
-			if !slices.Equal(st.Edges[8], []int{part}) || !slices.Equal(st.Edges[9], []int{7}) ||
-				!slices.Equal(st.Edges[7], []int{part}) || !slices.Equal(st.Edges[21], []int{part}) {
-				t.Errorf("dependencies = %v, want #8 and #7 on #%d, and #21 on the part, #9 still on #7", st.Edges, part)
-			}
-
-			for _, want := range [][]int{{part}, nil} {
-				o, err := f.s.reader.Read(context.Background(), 8)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !slices.Equal(o.BlockedBy, want) {
-					t.Errorf("#8 waits on %v, want %v", o.BlockedBy, want)
-				}
-				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "closed" }) })
-			}
-		})
-	}
 }
