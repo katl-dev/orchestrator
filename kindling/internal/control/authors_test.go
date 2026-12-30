@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -21,23 +23,23 @@ type fakeTree struct {
 	staged     []bool // each shell load
 }
 
-func (*fakeTree) dir() string   { return "" }
-func (*fakeTree) envID() string { return "env" }
+func (*fakeTree) Dir() string   { return "" }
+func (*fakeTree) EnvID() string { return "env" }
 
-func (t *fakeTree) shell(_ context.Context, staged bool) (string, error) {
+func (t *fakeTree) Shell(_ context.Context, staged bool) (string, error) {
 	t.staged = append(t.staged, staged)
 	return "", nil
 }
 
-func (t *fakeTree) prepare(context.Context) (string, error) { return t.unloadable, nil }
+func (t *fakeTree) Prepare(context.Context) (string, error) { return t.unloadable, nil }
 
-func (*fakeTree) check(context.Context, []string, bool) (bool, string, error) { return true, "", nil }
+func (*fakeTree) Check(context.Context, []string, bool) (bool, string, error) { return true, "", nil }
 
-func (*fakeTree) provides(string) bool { return false }
+func (*fakeTree) Provides(string) bool { return false }
 
-func (*fakeTree) install(context.Context) (string, error) { return "", nil }
+func (*fakeTree) Install(context.Context) (string, error) { return "", nil }
 
-func (*fakeTree) refresh(context.Context) (string, error) { return "", nil }
+func (*fakeTree) Refresh(context.Context) (string, error) { return "", nil }
 
 // Reject losing the brief of a job suspended before state was keyed, which
 // would hand its agent one rebuilt from whatever CI shows now.
@@ -50,7 +52,7 @@ func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {
 	j.adopt(&old)
 
 	var brief string
-	if !(jobRun{j: j}).resume(briefState, &brief) || brief != "original" {
+	if !(jobRun{j: j}).Resume(briefState, &brief) || brief != "original" {
 		t.Fatalf("resumed brief = %q, want the suspended record's", brief)
 	}
 }
@@ -108,12 +110,12 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 		j, o := nitsUnderTest()
 		c := &fakeContext{
 			resuming: resuming, tree: &fakeTree{unloadable: "broken"},
-			ask: func(*issue.Attempt, jobTurn) (jobReply, error) { return jobReply{}, errSwitching },
+			ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, jobs.ErrSuspended },
 		}
 
-		update, err := j.run(t.Context(), c, o.Snapshot)
+		update, err := j.Run(t.Context(), c, o.Snapshot)
 
-		if resuming && (len(c.turns) != 1 || update != nil || !errors.Is(err, errSwitching)) {
+		if resuming && (len(c.turns) != 1 || update != nil || !errors.Is(err, jobs.ErrSuspended)) {
 			t.Errorf("resumed: %d turns, update %+v, err %v; want the agent asked again", len(c.turns), update, err)
 		}
 		if _, dropped := update.(droppedNits); !resuming && (len(c.turns) != 0 || !dropped) {
@@ -127,12 +129,12 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 func TestStoppedNitsStoreNothing(t *testing.T) {
 	j, o := nitsUnderTest()
 	ctx, cancel := context.WithCancel(t.Context())
-	c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) {
+	c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
 		cancel()
-		return jobReply{}, context.Canceled
+		return jobs.Reply{}, context.Canceled
 	}}
 
-	update, err := j.run(ctx, c, o.Snapshot)
+	update, err := j.Run(ctx, c, o.Snapshot)
 
 	if update != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("update %+v, err %v; want only the stop", update, err)
@@ -144,8 +146,8 @@ func TestStoppedNitsStoreNothing(t *testing.T) {
 func TestReplayedReloadRestoresTheShell(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleResolver: {Profiles: []string{"two/c/low"}}}}
 	m := &mechanic{cfg: func() *config.Config { return cfg }, canResume: func(string) bool { return true }, halt: func() error { return nil }}
-	c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) {
-		return jobReply{result: json.RawMessage(`{"status":"done"}`), progress: &issue.RoundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
+	c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
+		return jobs.Reply{Result: json.RawMessage(`{"status":"done"}`), Progress: &issue.RoundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
 	}}
 	tree := &fakeTree{}
 
@@ -183,19 +185,19 @@ func TestReplyKeepsTheResumedSession(t *testing.T) {
 	j := &job{issue: 7, slotted: true}
 	run := jobRun{f.s, j}
 	ctx := t.Context()
-	work, err := run.open(ctx, "origin/main")
+	work, err := run.Open(ctx, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var reply jobReply
-	err = run.withSlot(ctx, func(slot jobSlot) (err error) {
+	var reply jobs.Reply
+	err = run.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 		rec := attemptRow(config.RoleDesigner, withProfile(interruptedProfile), withStarted(time.Now()))
-		reply, err = slot.ask(ctx, work, &rec, jobTurn{text: "go on", session: "s0"})
+		reply, err = slot.Ask(ctx, work, &rec, jobs.Turn{Text: "go on", Session: "s0"})
 		return err
 	})
 
-	if err != nil || reply.session != "s0" {
+	if err != nil || reply.Session != "s0" {
 		t.Fatalf("reply = %+v, %v; want the resumed session", reply, err)
 	}
 }
@@ -206,18 +208,18 @@ func TestBrokenReloadKeepsTheShell(t *testing.T) {
 	f := newFixture(t)
 	f.fakeDelivery(deliveryHarness{})
 	ctx := t.Context()
-	work, err := jobRun{f.s, &job{issue: 7}}.open(ctx, "origin/main")
+	work, err := jobRun{f.s, &job{issue: 7}}.Open(ctx, "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
 	setting := func() string { return work.(*issueTree).env.Vars["SHELL_SETTING"] }
-	write(t, "updated-shell")(work.dir())
-	if report, err := work.shell(ctx, true); report != "" || err != nil || setting() != "new" {
+	write(t, "updated-shell")(work.Dir())
+	if report, err := work.Shell(ctx, true); report != "" || err != nil || setting() != "new" {
 		t.Fatalf("load the updated shell: %q %s %v", setting(), report, err)
 	}
-	write(t, "broken-shell")(work.dir())
+	write(t, "broken-shell")(work.Dir())
 
-	report, err := work.shell(ctx, true)
+	report, err := work.Shell(ctx, true)
 
 	if report == "" || err != nil || setting() != "new" {
 		t.Errorf("setting = %q after report %q, err %v; want the updated shell kept with a report", setting(), report, err)

@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/issues"
@@ -31,14 +33,14 @@ type planJob struct {
 	}
 }
 
-func (j *planJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
-	profile := escalate(o.Ledger, config.RolePlanner, j.cfg().Roles[config.RolePlanner].Profiles, 0)
+func (j *planJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
+	profile := jobs.Escalate(o.Ledger, config.RolePlanner, j.cfg().Roles[config.RolePlanner].Profiles, 0)
 	started := time.Now()
-	work, err := c.open(ctx, j.base())
+	work, err := c.Open(ctx, j.base())
 	if err != nil {
 		return nil, err
 	}
-	base, err := j.git.Head(ctx, work.dir())
+	base, err := j.git.Head(ctx, work.Dir())
 	if err != nil {
 		return nil, err
 	}
@@ -46,20 +48,20 @@ func (j *planJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issu
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.envID(), Started: started}
+	rec := issue.Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.EnvID(), Started: started}
 	ceilingRemainder := o.Ledger.CeilingRemainder() != nil
 	if ceilingRemainder {
 		rec.Purpose = issue.PurposeCeilingRemainder
 	}
 
 	var result plannerResult
-	read := func(run jobReply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.outcome, run.detail
-		if run.outcome != "" {
+	read := func(run jobs.Reply) ([]string, error) {
+		rec.Outcome, rec.Detail = run.Outcome, run.Detail
+		if run.Outcome != "" {
 			return nil, nil
 		}
 		result = plannerResult{}
-		switch err := json.Unmarshal(run.result, &result); {
+		switch err := json.Unmarshal(run.Result, &result); {
 		case err != nil:
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		case result.Status == issue.OutcomeStopped:
@@ -69,7 +71,7 @@ func (j *planJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issu
 			}
 			return problems, nil
 		case result.Status == issue.OutcomeMet:
-			return nil, j.met.check(ctx, work.dir(), result.Met, &rec)
+			return nil, j.met.check(ctx, work.Dir(), result.Met, &rec)
 		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "returned no plan"
 		case ceilingRemainder && !issues.SameOutcome(result.ExcludedOutcome, o.Replan.Triage.MovedOutcome):
@@ -80,9 +82,9 @@ func (j *planJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issu
 		return nil, nil
 	}
 	repairing := false
-	err = c.withSlot(ctx, func(slot jobSlot) error {
-		turn := jobTurn{text: brief}
-		reply, err := slot.ask(ctx, work, &rec, turn)
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+		turn := jobs.Turn{Text: brief}
+		reply, err := slot.Ask(ctx, work, &rec, turn)
 		if err != nil {
 			return err
 		}
@@ -91,11 +93,11 @@ func (j *planJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issu
 			return err
 		}
 		repairing = true
-		return askRepair(ctx, slot, work, &rec, turn, "result", reply, problems, read)
+		return jobs.AskRepair(ctx, slot, work, &rec, turn, "result", reply, problems, read)
 	})
 	if err != nil {
 		if repairing {
-			return failedRepair(ctx, rec, err)
+			return jobs.FailedRepair(ctx, rec, err)
 		}
 		return nil, err
 	}

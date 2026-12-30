@@ -129,11 +129,11 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 func TestCancelledCommandHasNoReport(t *testing.T) {
 	f, _ := replanFixture(t, nil)
 	s, ctx := f.s, t.Context()
-	tree, err := jobRun{s, &job{issue: 7}}.open(ctx, s.defaultRef())
+	tree, err := jobRun{s, &job{issue: 7}}.Open(ctx, s.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, env := tree.dir(), tree.(*issueTree).env
+	work, env := tree.Dir(), tree.(*issueTree).env
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var ok bool
@@ -181,11 +181,11 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 func TestCommandTimeoutKeepsFailedReport(t *testing.T) {
 	f, _ := replanFixture(t, nil)
 	s, ctx := f.s, t.Context()
-	tree, err := jobRun{s, &job{issue: 7}}.open(ctx, s.defaultRef())
+	tree, err := jobRun{s, &job{issue: 7}}.Open(ctx, s.defaultRef())
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, env := tree.dir(), tree.(*issueTree).env
+	work, env := tree.Dir(), tree.(*issueTree).env
 	s.config().Limits.AttemptTimeout.Duration = 2 * time.Second
 	const output = "command-timeout-output"
 	argv := []string{"bash", "-ec", "echo " + output + "; exec sleep 30"}

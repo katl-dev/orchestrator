@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -116,7 +118,7 @@ type requirementJob struct {
 	}
 }
 
-func (j *requirementJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *requirementJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	stop := o.Ledger.Last()
 	rec := issue.Attempt{
 		Role: config.RoleRequirementJudge, Started: time.Now(),
@@ -124,7 +126,7 @@ func (j *requirementJob) run(ctx context.Context, c jobContext, o issue.Snapshot
 	}
 	if launched, err := j.ask(ctx, c, o, stop, &rec); err != nil {
 		// A stop before the launch was recorded leaves the grant available.
-		if (ctx.Err() != nil || errors.Is(err, errSwitching)) && !launched {
+		if (ctx.Err() != nil || errors.Is(err, jobs.ErrSuspended)) && !launched {
 			return nil, err
 		}
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
@@ -133,7 +135,7 @@ func (j *requirementJob) run(ctx context.Context, c jobContext, o issue.Snapshot
 }
 
 // ask takes the judgment into rec and reports whether the judge was launched.
-func (j *requirementJob) ask(ctx context.Context, c jobContext, o issue.Snapshot, stop, rec *issue.Attempt) (launched bool, err error) {
+func (j *requirementJob) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, rec *issue.Attempt) (launched bool, err error) {
 	n := o.Issue.Number
 	cfg := j.cfg()
 	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.family)
@@ -146,20 +148,20 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o issue.Snapshot
 	}
 	// Read a separate default-branch tree. Delivery's checked and kept
 	// work stays available to the author, and only the PR diff reaches /launch.
-	work, err := c.checkout(ctx, j.base(), true)
+	work, err := c.Checkout(ctx, j.base(), true)
 	if err != nil {
 		return false, err
 	}
-	report, err := work.shell(ctx, false)
+	report, err := work.Shell(ctx, false)
 	if err == nil && report != "" {
 		err = fmt.Errorf("judge development shell: %s", report)
 	}
 	if err != nil {
 		return false, err
 	}
-	rec.EnvID = work.envID()
+	rec.EnvID = work.EnvID()
 	judgment := rec.Requirement
-	judgment.Base, err = j.git.Head(ctx, work.dir())
+	judgment.Base, err = j.git.Head(ctx, work.Dir())
 	if err != nil {
 		return false, err
 	}
@@ -183,18 +185,18 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o issue.Snapshot
 	brief := j.facts.requirementBrief(o, comments, stop, *judgment)
 	var files map[string]string
 	if judgment.Inputs.PR != 0 {
-		patch, err := j.git.Git(ctx, work.dir(), nil, "diff", judgment.Base+"..."+judgment.Inputs.Head)
+		patch, err := j.git.Git(ctx, work.Dir(), nil, "diff", judgment.Base+"..."+judgment.Inputs.Head)
 		if err != nil {
 			return false, err
 		}
 		files = map[string]string{"diff.patch": patch}
 	}
-	read := func(run jobReply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.outcome, run.detail
-		if run.outcome != "" {
+	read := func(run jobs.Reply) ([]string, error) {
+		rec.Outcome, rec.Detail = run.Outcome, run.Detail
+		if run.Outcome != "" {
 			return nil, nil
 		}
-		answer, problems := decodeRequirementAnswer(template, run.result)
+		answer, problems := decodeRequirementAnswer(template, run.Result)
 		if len(problems) == 0 {
 			judgment.Answer = answer
 			rec.Outcome, rec.Detail = issue.OutcomeDone, answer.Action+": "+answer.Reason
@@ -202,14 +204,14 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o issue.Snapshot
 		return problems, nil
 	}
 	// The judge is asked once, so that an interrupted judgment spends the grant.
-	turn := jobTurn{
-		text: brief, files: files, once: true,
-		timeout:     boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
-		compactions: &compactionLimit{max: template.Limits.Compactions, exceeded: errRequirementCompactions},
+	turn := jobs.Turn{
+		Text: brief, Files: files, Once: true,
+		Timeout:     boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
+		Compactions: &jobs.CompactionLimit{Max: template.Limits.Compactions, Exceeded: errRequirementCompactions},
 	}
-	err = c.withSlot(ctx, func(slot jobSlot) error {
-		reply, err := slot.ask(ctx, work, rec, turn)
-		launched = reply.launched
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+		reply, err := slot.Ask(ctx, work, rec, turn)
+		launched = reply.Launched
 		if err != nil {
 			return err
 		}
@@ -217,7 +219,7 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o issue.Snapshot
 		if err != nil {
 			return err
 		}
-		return askRepair(ctx, slot, work, rec, turn, "review", reply, problems, read)
+		return jobs.AskRepair(ctx, slot, work, rec, turn, "review", reply, problems, read)
 	})
 	return launched, err
 }

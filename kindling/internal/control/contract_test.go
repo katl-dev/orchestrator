@@ -6,51 +6,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-type jobFunc func(context.Context, jobContext, issue.Snapshot) (issue.Update, error)
+type jobFunc func(context.Context, jobs.Context, issue.Snapshot) (issue.Update, error)
 
-func (f jobFunc) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (f jobFunc) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	return f(ctx, c, o)
 }
 
 // fakeContext runs a job with no store, worktree or agent.
 type fakeContext struct {
-	ask   func(*issue.Attempt, jobTurn) (jobReply, error)
-	turns []jobTurn
+	ask   func(*issue.Attempt, jobs.Turn) (jobs.Reply, error)
+	turns []jobs.Turn
 
-	tree     workTree // what open and checkout return
+	tree     jobs.Work // what open and checkout return
 	resuming bool
 }
 
-func (c *fakeContext) open(context.Context, string) (workTree, error) { return c.worktree(), nil }
+func (c *fakeContext) Open(context.Context, string) (jobs.Work, error) { return c.worktree(), nil }
 
-func (c *fakeContext) checkout(context.Context, string, bool) (workTree, error) {
+func (c *fakeContext) Checkout(context.Context, string, bool) (jobs.Work, error) {
 	return c.worktree(), nil
 }
 
-func (c *fakeContext) worktree() workTree {
+func (c *fakeContext) worktree() jobs.Work {
 	if c.tree == nil {
 		return &fakeTree{}
 	}
 	return c.tree
 }
 
-func (c *fakeContext) resume(string, any) bool { return c.resuming }
+func (c *fakeContext) Resume(string, any) bool { return c.resuming }
 
-func (c *fakeContext) save(string, any) {}
+func (c *fakeContext) Save(string, any) {}
 
-func (c *fakeContext) stamp(*issue.Attempt) {}
+func (c *fakeContext) Stamp(*issue.Attempt) {}
 
-func (c *fakeContext) withSlot(_ context.Context, fn func(jobSlot) error) error {
+func (c *fakeContext) WithSlot(_ context.Context, fn func(jobs.Slot) error) error {
 	return fn(fakeSlot{c})
 }
 
 type fakeSlot struct{ c *fakeContext }
 
-func (s fakeSlot) ask(_ context.Context, _ workTree, rec *issue.Attempt, t jobTurn) (jobReply, error) {
+func (s fakeSlot) Ask(_ context.Context, _ jobs.Work, rec *issue.Attempt, t jobs.Turn) (jobs.Reply, error) {
 	s.c.turns = append(s.c.turns, t)
 	return s.c.ask(rec, t)
 }
@@ -62,7 +64,7 @@ func TestFailedJobStoresWhatFinished(t *testing.T) {
 	failure := errors.New("the next step failed")
 	finished := doneRow(config.RoleScout, withStarted(time.Now()))
 	finished.Cost = 1.5
-	m := jobFunc(func(context.Context, jobContext, issue.Snapshot) (issue.Update, error) {
+	m := jobFunc(func(context.Context, jobs.Context, issue.Snapshot) (issue.Update, error) {
 		return issue.Completed{finished}, failure
 	})
 	o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
@@ -90,16 +92,16 @@ func TestJobAsksOnlyWithASlot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	var kept jobSlot
+	var kept jobs.Slot
 	ran := false
-	if err := (jobRun{s, &job{issue: 8}}).withSlot(brief, func(jobSlot) error { ran = true; return nil }); err == nil || ran {
+	if err := (jobRun{s, &job{issue: 8}}).WithSlot(brief, func(jobs.Slot) error { ran = true; return nil }); err == nil || ran {
 		t.Errorf("a job without a slot ran while the only slot was held: err %v, ran %t", err, ran)
 	}
-	if err := (jobRun{s, &job{issue: 7, slotted: true}}).withSlot(ctx, func(slot jobSlot) error { kept = slot; return nil }); err != nil {
+	if err := (jobRun{s, &job{issue: 7, slotted: true}}).WithSlot(ctx, func(slot jobs.Slot) error { kept = slot; return nil }); err != nil {
 		t.Fatalf("a job that holds the only slot could not use it: %v", err)
 	}
 
-	if _, err := kept.ask(t.Context(), &issueTree{}, &issue.Attempt{Role: config.RoleScout}, jobTurn{}); !errors.Is(err, errSlotReleased) {
+	if _, err := kept.Ask(t.Context(), &issueTree{}, &issue.Attempt{Role: config.RoleScout}, jobs.Turn{}); !errors.Is(err, errSlotReleased) {
 		t.Errorf("asking with a slot kept after its call = %v, want %v", err, errSlotReleased)
 	}
 }
@@ -126,14 +128,14 @@ func TestDiagnosisSpendsAFailureButNotAStop(t *testing.T) {
 		spent bool
 	}{
 		{"harness failure", errors.New("harness broke"), true},
-		{"switch to a newer build", errSwitching, false},
-		{"spend cap", errSpendCap, false},
+		{"switch to a newer build", jobs.ErrSuspended, false},
+		{"spend cap", jobs.ErrSpendCap, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) { return jobReply{}, tt.err }}
+			c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, tt.err }}
 			stop := issue.Statement{Cause: issue.CauseHarness}
 
-			update, err := j.with(diagnoseOrder{stop: stop}).run(t.Context(), c, issue.Snapshot{Issue: openIssue()})
+			update, err := j.with(diagnoseOrder{stop: stop}).Run(t.Context(), c, issue.Snapshot{Issue: openIssue()})
 
 			if !tt.spent {
 				if update != nil || !errors.Is(err, tt.err) {

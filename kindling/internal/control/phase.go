@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -197,7 +199,7 @@ type action struct {
 	waitStage      string
 	reason         string
 	waitOnBlockers bool
-	job            modelJob // set for a step that a model job does
+	job            jobs.Job // set for a step that a model job does
 	free           bool     // the job is admitted without a slot
 	repairs        repair   // what an implement step answers
 	// escalated is set on actRebase when the resolver could not resolve the
@@ -1030,23 +1032,6 @@ func chooseAuthor(l issue.Ledger, role string, profiles []string, canResume func
 		resume = last.Session
 	}
 	return profile, resume
-}
-
-// escalate picks a role's profile: one step along its list for each attempt
-// of the role in a row, since its allowance was last granted, that gave no result.
-func escalate(l issue.Ledger, role string, profiles []string, misses int) string {
-	cur := l.Current()
-	failures := 0
-	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Role != role || !cur[i].Class().Active(issue.KindAuthor, issue.KindReviewAttempt, issue.KindJudge, issue.KindMechanical, issue.KindClosureAttempt, issue.KindKindling) {
-			continue
-		}
-		if !issue.HarnessFailure(cur[i].Outcome) {
-			break
-		}
-		failures++
-	}
-	return profiles[min(failures+misses, len(profiles)-1)]
 }
 
 func (c cascade) ciFix(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {

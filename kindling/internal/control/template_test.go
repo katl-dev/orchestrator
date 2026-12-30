@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/roles"
@@ -701,7 +703,7 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 	r.max = 3
 	r.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
 		if len(res.Drafts) > 1 && res.Drafts[1].ParentDraft != 0 {
-			return repairBrief([]string{"follow_ups[1].parent_draft: the parent must be an epic"}, "result"), nil
+			return jobs.RepairBrief([]string{"follow_ups[1].parent_draft: the parent must be an epic"}, "result"), nil
 		}
 		return "", nil
 	}

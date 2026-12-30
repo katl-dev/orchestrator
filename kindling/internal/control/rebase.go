@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -84,29 +86,29 @@ func (st *rebaseState) purpose(o issue.Snapshot) string {
 // rebasing is one run of a rebaseJob.
 type rebasing struct {
 	*rebaseJob
-	c    jobContext
+	c    jobs.Context
 	o    issue.Snapshot
-	work workTree
+	work jobs.Work
 	st   *rebaseState
 
 	recs    []issue.Attempt // what models did, which every way out records
 	rebased string          // the head of the rebase, before any fix
 }
 
-func (j *rebaseJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *rebaseJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	from := o.PR.Head.SHA
-	work, err := c.checkout(ctx, from, false)
+	work, err := c.Checkout(ctx, from, false)
 	if err != nil {
 		return nil, err
 	}
 	// The loop sends a conflict the resolver gave up on to the author.
 	r := &rebasing{rebaseJob: j, c: c, o: o, work: work, st: &rebaseState{Escalated: o.Ledger.ResolverGaveUp(from)}}
-	if !c.resume(rebaseKey, r.st) {
+	if !c.Resume(rebaseKey, r.st) {
 		if err := r.replay(ctx); err != nil {
 			return nil, err
 		}
 	}
-	c.save(rebaseKey, r.st)
+	c.Save(rebaseKey, r.st)
 	if !r.st.Clean && r.st.Escalated {
 		return r.escalate(ctx)
 	}
@@ -115,10 +117,10 @@ func (j *rebaseJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (is
 	// prepare command cannot parse a file that holds conflict markers.
 	var unloadable string
 	if r.st.Clean || r.st.Resolved != nil {
-		unloadable, err = work.prepare(ctx)
+		unloadable, err = work.Prepare(ctx)
 	} else {
 		// Conflict markers may prevent the changed shell from loading.
-		_, err = work.shell(ctx, false)
+		_, err = work.Shell(ctx, false)
 	}
 	if err != nil {
 		return nil, err
@@ -131,7 +133,7 @@ func (j *rebaseJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (is
 			return r.spent(ctx, err)
 		}
 	default:
-		if r.rebased, err = j.git.Head(ctx, work.dir()); err != nil {
+		if r.rebased, err = j.git.Head(ctx, work.Dir()); err != nil {
 			return nil, err
 		}
 	}
@@ -141,7 +143,7 @@ func (j *rebaseJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (is
 // replay rebases the head onto the base, or leaves its whole change on the base
 // with conflict markers for a model to resolve.
 func (r *rebasing) replay(ctx context.Context) (err error) {
-	n, from, base, work := r.o.Issue.Number, r.o.PR.Head.SHA, r.base(), r.work.dir()
+	n, from, base, work := r.o.Issue.Number, r.o.PR.Head.SHA, r.base(), r.work.Dir()
 	if r.st.Clean, err = r.git.Rebase(ctx, work, base); err != nil || r.st.Clean {
 		return err
 	}
@@ -187,7 +189,7 @@ func (r *rebasing) escalate(ctx context.Context) (issue.Update, error) {
 		}
 	}
 	var update issue.Update
-	err := r.c.withSlot(ctx, func(slot jobSlot) (err error) {
+	err := r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 		update, err = r.author.deliver(ctx, r.c, slot, o, d)
 		return err
 	})
@@ -196,7 +198,7 @@ func (r *rebasing) escalate(ctx context.Context) (issue.Update, error) {
 
 // spent records what models did when the rebase delivers no head.
 func (r *rebasing) spent(ctx context.Context, err error) (issue.Update, error) {
-	if stopping(ctx, err) || len(r.recs) == 0 {
+	if jobs.Stopping(ctx, err) || len(r.recs) == 0 {
 		return nil, err // the next run starts from the store and GitHub
 	}
 	rows := slices.Clone(r.recs)
@@ -212,16 +214,16 @@ func (r *rebasing) spent(ctx context.Context, err error) (issue.Update, error) {
 // one the conflict goes to the implementer.
 func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	from, work, conflicted := r.o.PR.Head.SHA, r.work, r.st.Conflicted
-	message, err := r.git.CommitMessage(ctx, work.dir(), from)
+	message, err := r.git.CommitMessage(ctx, work.Dir(), from)
 	if err != nil {
 		return false, err
 	}
 	var rec issue.Attempt
-	err = r.c.withSlot(ctx, func(slot jobSlot) (err error) {
+	err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 		rec, _, err = r.mechanic.attempt(ctx, slot, r.o, work, mechanicalTask{
 			role: config.RoleResolver, from: from, brief: r.st.Brief, files: r.st.Files,
 			check: func() (bool, string, error) {
-				markers, err := gitws.ConflictMarkers(work.dir(), conflicted)
+				markers, err := gitws.ConflictMarkers(work.Dir(), conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
 				}
@@ -234,7 +236,7 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 		return false, err // no slot, so no attempt
 	}
 	if err == nil && rec.Outcome == issue.OutcomeDone {
-		if rec.Head, err = r.git.Commit(ctx, work.dir(), message); err == nil && rec.Head == "" {
+		if rec.Head, err = r.git.Commit(ctx, work.Dir(), message); err == nil && rec.Head == "" {
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "resolved without changing any file"
 		}
 	}
@@ -243,7 +245,7 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 		err = prepareResolution(ctx, work)
 	}
 	if err != nil {
-		if stopping(ctx, err) {
+		if jobs.Stopping(ctx, err) {
 			return false, err
 		}
 		rec.Outcome, rec.Detail, rec.Head = issue.OutcomeFailed, err.Error(), ""
@@ -258,15 +260,15 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 
 // prepareResolution prepares the committed tree, even in a resumed job, and
 // fails on a shell that does not load.
-func prepareResolution(ctx context.Context, work workTree) error {
-	report, err := work.shell(ctx, false)
+func prepareResolution(ctx context.Context, work jobs.Work) error {
+	report, err := work.Shell(ctx, false)
 	if err != nil {
 		return err
 	}
 	if report != "" {
 		return errors.New(report)
 	}
-	failure, err := work.install(ctx)
+	failure, err := work.Install(ctx)
 	if err == nil && failure != "" {
 		err = fmt.Errorf("prepare failed: %s", lastLines(failure, 3))
 	}
@@ -283,7 +285,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	passed, report := false, unloadable
 	var err error
 	if st.FixerTree == "" && unloadable == "" {
-		if passed, report, err = work.check(ctx, nil, false); err != nil {
+		if passed, report, err = work.Check(ctx, nil, false); err != nil {
 			return r.spent(ctx, err)
 		}
 	}
@@ -294,25 +296,25 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 			if st.FixerBrief, err = r.text.rebaseFixBrief(ctx, o, st.Clean, report); err != nil {
 				return r.spent(ctx, err)
 			}
-			if st.FixerTree, err = r.git.WorktreeTree(ctx, work.dir()); err != nil {
+			if st.FixerTree, err = r.git.WorktreeTree(ctx, work.Dir()); err != nil {
 				return r.spent(ctx, err)
 			}
 		}
 
 		var rec issue.Attempt
 		var fixerChanged bool
-		err = r.c.withSlot(ctx, func(slot jobSlot) (err error) {
+		err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 			rec, followUps, err = r.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
 				role: config.RoleFixer, from: r.rebased, brief: st.FixerBrief, purpose: st.purpose(o),
 				check: func() (bool, string, error) {
 					// Only changes between the model's start and end count as
 					// its work. Either check can also change the worktree.
-					after, err := r.git.WorktreeTree(ctx, work.dir())
+					after, err := r.git.WorktreeTree(ctx, work.Dir())
 					if err != nil {
 						return false, "", err
 					}
 					fixerChanged = st.FixerTree != after
-					return work.check(ctx, nil, true)
+					return work.Check(ctx, nil, true)
 				},
 			})
 			return err
@@ -321,7 +323,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 			return r.spent(ctx, err) // no slot, so no attempt
 		}
 		if err == nil && rec.Outcome != issue.OutcomeDone {
-			err = r.git.Discard(ctx, work.dir())
+			err = r.git.Discard(ctx, work.Dir())
 		}
 		r.recs = append(r.recs, rec)
 		if err != nil {
@@ -331,7 +333,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	}
 	// What the fix commands or the fixer changed belongs to the PR's last
 	// commit, whose message the merge takes.
-	head, err := r.git.Amend(ctx, work.dir())
+	head, err := r.git.Amend(ctx, work.Dir())
 	if err != nil {
 		return r.spent(ctx, err)
 	}

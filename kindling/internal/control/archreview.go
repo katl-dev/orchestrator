@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -39,22 +41,22 @@ type archReviewJob struct {
 	}
 }
 
-func (j *archReviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *archReviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
 	profile, err := j.judges.profile(o, config.RoleArchitecture, o.Ledger.LastProfile(config.RoleArchitecture))
 	if err != nil {
 		return nil, err
 	}
 	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), PR: o.PR.Number}
-	work, err := c.open(ctx, head)
+	work, err := c.Open(ctx, head)
 	if err != nil {
 		return nil, err
 	}
-	diff, err := j.git.Diff(ctx, work.dir(), j.base())
+	diff, err := j.git.Diff(ctx, work.Dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
-	rec.EnvID = work.envID()
+	rec.EnvID = work.EnvID()
 	marks, err := j.git.Marked(ctx, head, j.cfg().Architecture.Marker)
 	if err != nil {
 		return nil, err
@@ -71,7 +73,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot)
 		return nil, err
 	}
 	files := map[string]string{"diff.patch": diff}
-	added, err := j.git.ChangeAdded(ctx, work.dir(), j.base())
+	added, err := j.git.ChangeAdded(ctx, work.Dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +88,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot)
 			check.judgedOnHead = o.JudgedOnHead
 		} else {
 			check.earlier = slices.Clone(earlier.Instances)
-			changes, err := j.git.ChangesSince(ctx, work.dir(), earlier.Head)
+			changes, err := j.git.ChangesSince(ctx, work.Dir(), earlier.Head)
 			if err != nil {
 				return nil, err
 			}
@@ -123,7 +125,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot)
 
 	var result archResult
 	var judgedLines []string
-	read := func(run jobReply) ([]string, error) {
+	read := func(run jobs.Reply) ([]string, error) {
 		result = archResult{}
 		if !readArchitectureResult(&rec, run, &result) {
 			return nil, nil
@@ -165,11 +167,11 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot)
 		}
 		return problems, counts.err
 	}
-	err = c.withSlot(ctx, func(slot jobSlot) error {
-		return askChecked(ctx, slot, work, &rec, jobTurn{text: brief, files: files}, read)
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files}, read)
 	})
 	if err != nil {
-		return failedRepair(ctx, rec, err)
+		return jobs.FailedRepair(ctx, rec, err)
 	}
 	if rec.Outcome != "" {
 		// A failed judgment is shown only where it settles repeated edits.
@@ -202,12 +204,12 @@ func (r recordedJudgment) Apply(n int, d *issue.Document) error {
 	return nil
 }
 
-func readArchitectureResult(rec *issue.Attempt, run jobReply, result any) bool {
-	rec.Outcome, rec.Detail = run.outcome, run.detail
+func readArchitectureResult(rec *issue.Attempt, run jobs.Reply, result any) bool {
+	rec.Outcome, rec.Detail = run.Outcome, run.Detail
 	if rec.Outcome != "" {
 		return false
 	}
-	if err := json.Unmarshal(run.result, result); err != nil {
+	if err := json.Unmarshal(run.Result, result); err != nil {
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		return false
 	}

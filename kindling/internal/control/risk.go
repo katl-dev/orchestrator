@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
@@ -83,15 +85,15 @@ type riskJob struct {
 	}
 }
 
-func (j *riskJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *riskJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
-	profile := escalate(o.Ledger, config.RoleRiskJudge, j.cfg().Roles[config.RoleRiskJudge].Profiles, 0)
+	profile := jobs.Escalate(o.Ledger, config.RoleRiskJudge, j.cfg().Roles[config.RoleRiskJudge].Profiles, 0)
 	rec := issue.Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope()}
-	work, err := c.open(ctx, head)
+	work, err := c.Open(ctx, head)
 	if err != nil {
 		return nil, err
 	}
-	diff, err := j.git.Diff(ctx, work.dir(), j.base())
+	diff, err := j.git.Diff(ctx, work.Dir(), j.base())
 	if err != nil {
 		return nil, err
 	}
@@ -101,19 +103,19 @@ func (j *riskJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issu
 	}
 	brief := text + fmt.Sprintf("\n# Task\n\nJudge the change pull request #%d makes for this issue. It is in /launch/diff.patch, and /work holds its head, read-only.\n", o.PR.Number)
 
-	var reply jobReply
-	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
-		reply, err = slot.ask(ctx, work, &rec, jobTurn{text: brief, files: map[string]string{"diff.patch": diff}})
+	var reply jobs.Reply
+	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
+		reply, err = slot.Ask(ctx, work, &rec, jobs.Turn{Text: brief, Files: map[string]string{"diff.patch": diff}})
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	rec.Outcome, rec.Detail = reply.outcome, reply.detail
-	if reply.outcome == "" {
+	rec.Outcome, rec.Detail = reply.Outcome, reply.Detail
+	if reply.Outcome == "" {
 		var result riskVerdict
-		err := json.Unmarshal(reply.result, &result)
+		err := json.Unmarshal(reply.Result, &result)
 		switch {
 		case err != nil:
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()

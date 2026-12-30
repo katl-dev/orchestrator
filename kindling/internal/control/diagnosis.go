@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -119,14 +121,14 @@ type diagnoseOrder struct {
 	ceiling *issue.CeilingDiagnosis // set when the stop is the spend ceiling
 }
 
-func (j *diagnoseJob) with(o diagnoseOrder) modelJob { return &diagnoseWork{j, o} }
+func (j *diagnoseJob) with(o diagnoseOrder) jobs.Job { return &diagnoseWork{j, o} }
 
 type diagnoseWork struct {
 	*diagnoseJob
 	diagnoseOrder
 }
 
-func (j diagnoseWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j diagnoseWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	rec := issue.Attempt{Role: config.RoleDiagnoser, Started: time.Now(), Statement: &j.stop}
 	if j.ceiling != nil {
 		rec.Purpose, rec.CeilingDiagnosis = issue.PurposeCeilingDiagnosis, j.ceiling
@@ -150,7 +152,7 @@ func (j diagnoseWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (
 
 	t, err := j.decide(ctx, c, o, &rec)
 	switch {
-	case stopping(ctx, err):
+	case jobs.Stopping(ctx, err):
 		return nil, err
 	case err != nil:
 		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
@@ -162,44 +164,44 @@ func (j diagnoseWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (
 
 // decide returns the decision, or nil with the outcome recorded on rec when
 // the attempt ended without a result.
-func (j diagnoseWork) decide(ctx context.Context, c jobContext, o issue.Snapshot, rec *issue.Attempt) (*issue.Triage, error) {
+func (j diagnoseWork) decide(ctx context.Context, c jobs.Context, o issue.Snapshot, rec *issue.Attempt) (*issue.Triage, error) {
 	files, err := j.facts.stopStreams(o.Issue.Number)
 	if err != nil {
 		return nil, err
 	}
-	work, err := c.open(ctx, j.base())
+	work, err := c.Open(ctx, j.base())
 	if err != nil {
 		return nil, err
 	}
-	turn := jobTurn{files: files}
-	if turn.text, err = j.facts.diagnosisBrief(ctx, o, j.stop, files); err != nil {
+	turn := jobs.Turn{Files: files}
+	if turn.Text, err = j.facts.diagnosisBrief(ctx, o, j.stop, files); err != nil {
 		return nil, err
 	}
 	if j.ceiling != nil {
-		turn.text += ceilingDiagnosisBrief(o, *j.ceiling)
-		if turn.schema, err = ceilingDiagnoserSchema(); err != nil {
+		turn.Text += ceilingDiagnosisBrief(o, *j.ceiling)
+		if turn.Schema, err = ceilingDiagnoserSchema(); err != nil {
 			return nil, err
 		}
 	}
 
-	var reply jobReply
-	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
-		reply, err = slot.ask(ctx, work, rec, turn)
+	var reply jobs.Reply
+	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
+		reply, err = slot.Ask(ctx, work, rec, turn)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	if reply.outcome != "" {
-		rec.Outcome, rec.Detail = reply.outcome, reply.detail
+	if reply.Outcome != "" {
+		rec.Outcome, rec.Detail = reply.Outcome, reply.Detail
 		return nil, nil
 	}
 	var t issue.Triage
-	if err := json.Unmarshal(reply.result, &t); err != nil {
+	if err := json.Unmarshal(reply.Result, &t); err != nil {
 		return nil, fmt.Errorf("result does not match the schema: %w", err)
 	}
 	if rec.CeilingDiagnosis != nil {
-		if err := readDiagnosisResult(rec.CeilingDiagnosis, o, t, reply.result); err != nil {
+		if err := readDiagnosisResult(rec.CeilingDiagnosis, o, t, reply.Result); err != nil {
 			return nil, err
 		}
 		return &t, nil

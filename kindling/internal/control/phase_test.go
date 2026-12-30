@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -839,7 +841,7 @@ func TestOneProfileLadder(t *testing.T) {
 	}
 
 	planFailures := issue.Ledger{Attempts: []issue.Attempt{failedRow(config.RolePlanner, ""), endedRow(config.RolePlanner, issue.OutcomeTimeout)}}
-	if got := escalate(planFailures, config.RolePlanner, profiles, 0); got != profiles[0] {
+	if got := jobs.Escalate(planFailures, config.RolePlanner, profiles, 0); got != profiles[0] {
 		t.Errorf("escalate = %q, want %q", got, profiles[0])
 	}
 

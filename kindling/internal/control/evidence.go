@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
-	"golang.org/x/sys/unix"
 )
 
 type machineRecord struct {

@@ -12,7 +12,6 @@ import (
 )
 
 var (
-	errSpendCap           = errors.New("issue spend cap reached")
 	errRequirementCeiling = errors.New("the Requirement judge needs spend below the issue ceiling")
 	errRequirementGrant   = errors.New("the author stop no longer has a Requirement judge grant")
 )

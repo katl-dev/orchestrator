@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -67,7 +69,7 @@ type closureJob struct {
 	}
 }
 
-func (j *closureJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+func (j *closureJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	n := o.Issue.Number
 	decision, _ := o.PendingClosure()
 	t, target := decision.Triage, decision.TriageTarget
@@ -78,7 +80,7 @@ func (j *closureJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (i
 		t.PRDisposition != "" || t.ReplacementBody != "" {
 		return issue.Completed{refusedDecision("Closing an issue requires a reason and evidence without a replacement body or PR disposition.")}, nil
 	}
-	work, err := c.open(ctx, j.base())
+	work, err := c.Open(ctx, j.base())
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +101,8 @@ func (j *closureJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (i
 	cfg := j.cfg()
 	role := config.RoleDesigner
 	rec := issue.Attempt{
-		Role: role, Profile: escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0),
-		Started: time.Now(), EnvID: work.envID(), ClosureFor: decision.Started,
+		Role: role, Profile: jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0),
+		Started: time.Now(), EnvID: work.EnvID(), ClosureFor: decision.Started,
 	}
 	atCeiling := decision.Purpose == issue.PurposeCeilingTriage || o.Spend.Outcome == issues.AtCeiling
 	allowFiling := triageable(o, cfg.Limits)
@@ -116,13 +118,13 @@ func (j *closureJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (i
 	}
 	var result issue.ClosureResult
 	// read takes the run's result into rec and returns what makes it unusable.
-	read := func(run jobReply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.outcome, run.detail
-		if run.outcome != "" {
+	read := func(run jobs.Reply) ([]string, error) {
+		rec.Outcome, rec.Detail = run.Outcome, run.Detail
+		if run.Outcome != "" {
 			return nil, nil
 		}
 		result = issue.ClosureResult{}
-		if err := json.Unmarshal(run.result, &result); err != nil {
+		if err := json.Unmarshal(run.Result, &result); err != nil {
 			return []string{"The closure assessment could not be read."}, nil
 		}
 		if atCeiling && !allowFiling && len(result.Drafts) > 0 {
@@ -134,12 +136,12 @@ func (j *closureJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (i
 		rec.Outcome, rec.Detail = result.Verdict, result.Reason
 		return nil, nil
 	}
-	err = c.withSlot(ctx, func(slot jobSlot) error {
-		return askChecked(ctx, slot, work, &rec, jobTurn{text: b.String(), schema: closureSchema}, read)
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: b.String(), Schema: closureSchema}, read)
 	})
 	rec.Detail = issue.OneLine(rec.Detail, 800)
 	if err != nil {
-		return failedRepair(ctx, rec, err)
+		return jobs.FailedRepair(ctx, rec, err)
 	}
 	if issue.HarnessFailure(rec.Outcome) {
 		return issue.Completed{rec}, nil

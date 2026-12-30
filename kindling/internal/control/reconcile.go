@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -482,17 +484,17 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		if len(attempts) > 0 && (err != nil || ctx.Err() != nil || resumed) {
 			settle := true
 			outcome, detail := issue.OutcomeStopped, "operator stopped kindling"
-			if errors.Is(err, errSwitching) {
+			if errors.Is(err, jobs.ErrSuspended) {
 				detail = switchStopDetail
 				if suspendErr := s.suspendJob(ctx, j); suspendErr == nil {
 					settle = false
 				} else {
 					s.log.Warn("save suspended job", "issue", n, "job", kind, "err", suspendErr)
 				}
-			} else if err != nil && !stopping(ctx, err) {
+			} else if err != nil && !jobs.Stopping(ctx, err) {
 				outcome, detail = issue.OutcomeFailed, err.Error()
-			} else if errors.Is(err, errSpendCap) {
-				detail = errSpendCap.Error()
+			} else if errors.Is(err, jobs.ErrSpendCap) {
+				detail = jobs.ErrSpendCap.Error()
 			}
 			if err == nil && ctx.Err() == nil {
 				// A resumed job can take a different path after rechecking. Any
@@ -508,7 +510,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 				}
 			}
 		}
-		if err != nil && !stopping(ctx, err) {
+		if err != nil && !jobs.Stopping(ctx, err) {
 			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
 		}
 		s.mu.Lock()
@@ -516,7 +518,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		delete(s.running, n)
 		// A draining kindling takes no further step, so nothing is requeued;
 		// the next run reads the issue's state from GitHub and the store.
-		s.sched.End(n, err == nil || errors.Is(err, errSpendCap) || errors.Is(err, errCeilingReobserve))
+		s.sched.End(n, err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, errCeilingReobserve))
 	}()
 	return nil
 }
