@@ -158,8 +158,8 @@ func TestClosureOfAChangedIssueReturnsToTriage(t *testing.T) {
 	f.replanStep(actAssessClosure)
 	f.assertRows("triager=done kindling=refused")
 	assertNotHeld(t, f)
-	if next := f.next(); next.kind != actTriage || triageOf(next).final || !strings.Contains(next.reason, "The source issue scope changed after triage.") {
-		t.Fatalf("next = %s (%s) final %v, want an ordinary triage told why", next.kind, next.reason, triageOf(next).final)
+	if next := f.next(); next.kind != actTriage || triageOf(next).Final || !strings.Contains(next.reason, "The source issue scope changed after triage.") {
+		t.Fatalf("next = %s (%s) final %v, want an ordinary triage told why", next.kind, next.reason, triageOf(next).Final)
 	}
 
 	// The same condition found by the transfer takes the same route.
@@ -170,9 +170,9 @@ func TestClosureOfAChangedIssueReturnsToTriage(t *testing.T) {
 	f.assertRows("triager=done kindling=refused triager=done designer=close kindling=refused")
 	assertNotHeld(t, f)
 	next := f.next()
-	if next.kind != actTriage || !triageOf(next).final || !strings.Contains(next.reason, "previous decision (close_issue)") ||
+	if next.kind != actTriage || !triageOf(next).Final || !strings.Contains(next.reason, "previous decision (close_issue)") ||
 		!strings.HasPrefix(next.reason, "the implementer stopped") {
-		t.Fatalf("next = %s (%s) final %v, want the final triage told why", next.kind, next.reason, triageOf(next).final)
+		t.Fatalf("next = %s (%s) final %v, want the final triage told why", next.kind, next.reason, triageOf(next).Final)
 	}
 
 	// The triage allowance ends the loop: a final close is not assessed.
@@ -197,8 +197,8 @@ func TestTriageIsAskedAgainAfterAFailedRun(t *testing.T) {
 	f.replanStep(actTriage)
 	f.assertRows("triager=failed")
 	assertNotHeld(t, f)
-	if next := f.next(); next.kind != actTriage || triageOf(next).final || next.reason != due.reason {
-		t.Fatalf("next = %s (%s) final %v, want the same triage (%s)", next.kind, next.reason, triageOf(next).final, due.reason)
+	if next := f.next(); next.kind != actTriage || triageOf(next).Final || next.reason != due.reason {
+		t.Fatalf("next = %s (%s) final %v, want the same triage (%s)", next.kind, next.reason, triageOf(next).Final, due.reason)
 	}
 	f.replanStep(actTriage)
 	f.assertRows("triager=failed triager=done")

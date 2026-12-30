@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -111,7 +112,7 @@ func (priorityHarness) Name() string                     { return "two" }
 func (priorityHarness) Capabilities() agent.Capabilities { return agent.Capabilities{Resume: true} }
 
 func (h priorityHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
-	if bytes.Equal(spec.ResultSchema, triagerSchema) {
+	if bytes.Equal(spec.ResultSchema, triage.Schema) {
 		return agent.Launch{Argv: []string{"printf", "%s\n", `{"action":"maintainer","reason":"Resolve the author's question."}`}}, nil
 	}
 	var n int

@@ -2,285 +2,17 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-
-	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-// triageJob records whether a stopped issue still holds and the decision
-// about what happens next. The loop carries the decision out.
-type triageJob struct {
-	cfg  func() *config.Config
-	base func() string
-	text interface {
-		triageBrief(ctx context.Context, o issue.Snapshot, order triageOrder) (string, error)
-	}
-}
-
-// triageOrder is what the loop decided about the triage it wants.
-type triageOrder struct {
-	reason        string // why the issue stopped
-	final         bool   // the ordinary allowance is spent
-	restricted    bool   // one decision at the spend ceiling
-	allowFiling   bool
-	followClosure bool // the issue was just found to stand, so it may not be closed
-}
-
-func (j *triageJob) with(o triageOrder) jobs.Job { return &triageWork{j, o} }
-
-type triageWork struct {
-	*triageJob
-	order triageOrder
-}
-
-func (j triageWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
-	order := j.order
-	profile := jobs.Escalate(o.Ledger, config.RoleTriager, j.cfg().Roles[config.RoleTriager].Profiles, 0)
-	started := time.Now()
-	work, err := c.Open(ctx, j.base())
-	if err != nil {
-		return nil, err
-	}
-	brief, err := j.text.triageBrief(ctx, o, order)
-	if err != nil {
-		return nil, err
-	}
-	rec := issue.Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.EnvID(), Started: started, Final: order.final}
-	if order.restricted {
-		rec.Purpose = issue.PurposeCeilingTriage
-		rec.TriageTarget = &issue.TriageTarget{SourceScope: closureScope(o.Issue), Stop: order.reason, AllowFiling: order.allowFiling}
-		if o.PR != nil && o.PR.State == "open" {
-			rec.TriageTarget.PR, rec.TriageTarget.Head = o.PR.Number, o.PR.Head.SHA
-		}
-		if o.ReadablePlan() {
-			rec.TriageTarget.PlanStarted = o.Plan.Started
-		}
-	}
-	if order.final {
-		// Keep the reason the triager saw, including any refusal or closure
-		// assessment, so a failed final triage can report it after restart.
-		rec.TriageTarget = &issue.TriageTarget{Stop: order.reason}
-	}
-	turn := jobs.Turn{Text: brief}
-	if order.restricted {
-		actions := `"close_issue", "maintainer"`
-		if order.allowFiling && o.AuthorRole() == config.RoleImplementer {
-			actions += `, "split"`
-		}
-		turn.Schema = json.RawMessage(strings.Replace(string(triagerSchema),
-			`"retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"`, actions, 1))
-	}
-	var run jobs.Reply
-	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
-		run, err = slot.Ask(ctx, work, &rec, turn)
-		return err
-	})
-	if err != nil {
-		if !order.final && !order.restricted || jobs.Stopping(ctx, err) {
-			return nil, err
-		}
-		run.Outcome, run.Detail = issue.OutcomeFailed, err.Error()
-	}
-
-	rec.Outcome, rec.Detail = run.Outcome, run.Detail
-	if run.Outcome == "" {
-		var t issue.Triage
-		if err := json.Unmarshal(run.Result, &t); err != nil {
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
-		} else {
-			rec.Outcome, rec.Detail, rec.Triage = issue.OutcomeDone, t.Action+": "+t.Reason, &t
-			switch {
-			case order.restricted:
-				if err := validateCeilingChoice(o, &rec); err != nil {
-					rec.Outcome, rec.Detail, rec.Triage = issue.OutcomeFailed, err.Error(), nil
-				} else if t.Action == issue.TriageSplit {
-					replacement := o.Issue
-					replacement.Body = replacementBody(o.Issue, t.ReplacementBody)
-					rec.TriageTarget.ReplacementScope = closureScope(replacement)
-				}
-			case !order.final && t.Action == issue.TriageClose && order.followClosure:
-				rec.Outcome, rec.Detail, rec.Triage = issue.OutcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
-			case !order.final && (t.Replans() || t.Action == issue.TriageClose):
-				rec.TriageTarget = &issue.TriageTarget{}
-				if t.Action == issue.TriageClose {
-					rec.TriageTarget.SourceScope = closureScope(o.Issue)
-					rec.TriageTarget.Stop = order.reason
-				}
-				if o.ReadablePlan() {
-					rec.TriageTarget.PlanStarted = o.Plan.Started
-				}
-				if o.PR != nil && o.PR.State == "open" {
-					rec.TriageTarget.PR, rec.TriageTarget.Head = o.PR.Number, o.PR.Head.SHA
-				}
-			}
-		}
-	}
-	return issue.Completed{rec}, nil
-}
-
-func (s *Kindling) triageBrief(ctx context.Context, o issue.Snapshot, order triageOrder) (string, error) {
-	text, err := s.IssueText(ctx, o)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(text)
-	if err := s.writeLinkedWork(ctx, &b, o.Issue.Number); err != nil {
-		return "", err
-	}
-	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.Issue.Number, order.reason)
-	s.writeStop(&b, o)
-	if o.PR != nil && o.PR.State == "open" {
-		if order.restricted {
-			b.WriteString("A split must close the recorded PR.\n")
-		} else if !order.final && o.AuthorRole() == config.RoleImplementer {
-			b.WriteString("For a replan, choose keep or close.\n")
-		}
-	} else {
-		b.WriteString("Leave pr_disposition empty.\n")
-	}
-	b.WriteString("\n## Allowed actions\n\n")
-	if order.restricted {
-		fmt.Fprintf(&b, "One ceiling decision. Spend $%.2f, ceiling $%.2f, cap $%.2f, remaining $%.2f.\n", o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap, o.Spend.Cap-o.Spend.Total)
-		b.WriteString("Choose close_issue or maintainer.")
-		if order.allowFiling && o.AuthorRole() == config.RoleImplementer {
-			b.WriteString(" You may also choose split, quoting moved_outcome verbatim from the original Done when. The remainder gets one fresh plan, two author grants and one normal review cycle.")
-		}
-		if !order.allowFiling {
-			b.WriteString(" Closure may file no new drafts.")
-		}
-		b.WriteString("\nEvery other action is unavailable.\n")
-		for _, a := range o.Ledger.SinceRelease() {
-			fmt.Fprintf(&b, "- %s %s: $%.4f\n", a.Role, a.Started.Format(time.RFC3339Nano), a.Cost)
-		}
-		doc, err := s.store.Load(o.Issue.Number)
-		if err != nil {
-			return "", err
-		}
-		for _, p := range doc.Plans {
-			fmt.Fprintf(&b, "\nPrior plan (%s):\n%s\n", p.Value.Started.Format(time.RFC3339Nano), p.Value.Text)
-		}
-		for _, a := range o.Ledger.SinceRelease() {
-			if a.Replan != nil && a.Replan.SplitPart != 0 {
-				part, err := s.recordedIssue(ctx, a.Replan.SplitPart)
-				if err != nil {
-					return "", err
-				}
-				state := part.State
-				if state == "" {
-					state = "missing"
-				}
-				if part.StateReason != "" {
-					state += " (" + part.StateReason + ")"
-				}
-				fmt.Fprintf(&b, "\nPrior split part #%d: %s.\n", a.Replan.SplitPart, state)
-			}
-		}
-	} else if order.final {
-		if o.Generation >= maxTriageGeneration {
-			b.WriteString("This issue ends a chain of issues that triage filed, so it is ineligible for ordinary triage. ")
-		} else {
-			b.WriteString("This issue has spent its ordinary triage allowance. ")
-		}
-		if o.Ledger.FinalLinks() < maxFinalLinks {
-			b.WriteString("Return `existing` if open issues provide what is needed. Name them in blocked_by and any stale dependants in release_dependants. Otherwise return `maintainer` with summary, why, do and category. Every other action is unavailable.\n")
-		} else {
-			b.WriteString("The final links since the last release are spent. Only `maintainer` may be returned; write summary, why, do and category for the maintainer.\n")
-		}
-	} else {
-		b.WriteString("Choose from retry, existing, task, design and maintainer.\n")
-		if o.AuthorRole() == config.RoleImplementer {
-			b.WriteString("\nYou may choose redo or split.")
-			if o.ReadablePlan() {
-				b.WriteString(" You may also choose change to revise the plan above.")
-			}
-			b.WriteString("\n")
-		}
-		if !order.followClosure {
-			b.WriteString("\nCheck whether the issue still holds against linked work, the tracker and the default branch before deciding what unblocks it. If it should close, choose close_issue with reason and evidence.\n")
-		} else {
-			b.WriteString("\nThe designer found that the issue still stands. close_issue is unavailable.\n")
-		}
-	}
-	if err := s.writeOpenIssues(ctx, &b, o.Issue.Number); err != nil {
-		return "", err
-	}
-	return b.String(), nil
-}
-
-// writeStop writes the need from the stop being triaged, looking past a trailing
-// spent diagnosis and any triage decisions and refusals. It also writes handovers,
-// the last check report and review, the plan, the history and the open pull request.
-func (s *Kindling) writeStop(b *strings.Builder, o issue.Snapshot) {
-	var need *issue.Need
-	if last := o.Ledger.WithoutSpentDiagnosis().BeforeTriage().Last(); last != nil && last.Outcome == issue.OutcomeStopped && last.Need != nil {
-		need = last.Need
-	} else if last != nil && last.Requirement != nil {
-		need = last.Need
-		if stop := o.Ledger.RequirementAuthor(last.Requirement.Stop); stop != nil {
-			writeRequirementNeed(b, *stop.Need)
-		}
-	} else if stop := o.ReleasedPrerequisite(); stop != nil && len(o.NamedOpen) > 0 {
-		// The release starts the history below, so the need is shown here.
-		need = stop.Need
-		fmt.Fprintf(b, "\nThe maintainer released the hold while %s, which the need below names, remained open.\n", issueRefs(o.NamedOpen))
-	}
-	if need != nil {
-		fmt.Fprintf(b, "\n**Need.** %s\n\n%s\n\n%s\n", issue.Neutralise(need.Kind), issue.Neutralise(need.What), issue.Neutralise(need.Why))
-		if need.Kind == issue.NeedSplit {
-			fmt.Fprintf(b, "\n**Remains.** %s\n", issue.Neutralise(need.State))
-		}
-	}
-	s.writeStopEvidence(b, o)
-}
-
-func (s *Kindling) writeStopEvidence(b *strings.Builder, o issue.Snapshot) {
-	issue.WriteHandovers(b, o.Ledger, o.AuthorRole())
-	if report := s.lastCheckReport(o); report != "" {
-		fmt.Fprintf(b, "\n## Last check report\n\n%s\n", issue.Neutralise(report))
-	}
-	if o.LatestReview != nil {
-		b.WriteString("\n## Latest review\n\n")
-		issue.WriteReview(b, o.LatestReview)
-	}
-	if o.ReadablePlan() {
-		issue.WritePlan(b, o.Plan)
-	}
-	b.WriteString("\n## History\n\n")
-	for _, a := range o.Ledger.SinceRelease() {
-		fmt.Fprintf(b, "- %s %s `%s` %s: %s\n", a.Started.UTC().Format("2006-01-02 15:04 UTC"),
-			a.Role, a.Profile, a.Outcome, issue.OneLine(issue.Neutralise(a.Detail), 160))
-	}
-	if o.PR != nil && o.PR.State == "open" {
-		fmt.Fprintf(b, "\nOpen pull request #%d at %s.\n", o.PR.Number, o.PR.Head.SHA)
-	} else {
-		b.WriteString("\nThere is no open pull request.\n")
-	}
-}
-
-func (s *Kindling) writeOpenIssues(ctx context.Context, b *strings.Builder, except int) error {
-	open, err := s.gh.OpenIssues(ctx, nil)
-	if err != nil {
-		return err
-	}
-	b.WriteString("\n## Other open issues\n\n")
-	for _, i := range open {
-		if i.Number != except && s.trusts(i.User.Login) {
-			fmt.Fprintf(b, "- #%d: %s\n", i.Number, i.Title)
-		}
-	}
-	return nil
-}
 
 // unblock carries out an unblock decision or links a stop's named prerequisites.
 // Each write looks for its earlier effect first. The terminal ledger entry
@@ -402,7 +134,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 			if !strings.Contains(o.Issue.Body, marker) {
 				marked := o.Issue
 				marked.Body += "\n\n" + marker
-				if len(marked.Body) > issue.MaxCommentBody || len(replacementBody(marked, t.ReplacementBody)) > issue.MaxCommentBody {
+				if len(marked.Body) > issue.MaxCommentBody || len(issue.ReplacementBody(marked, t.ReplacementBody)) > issue.MaxCommentBody {
 					return refuse("There is no room to record the pending split in the source issue body.")
 				}
 				markSplit = func() error {
@@ -453,7 +185,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		text = fmt.Sprintf("**Blocked by %s.** Kindling continues once all blockers close.\n\n%s", issueRefs(blockers), issue.Neutralise(t.Reason))
 	}
 	if t.Replans() {
-		body := replacementBody(o.Issue, t.ReplacementBody)
+		body := issue.ReplacementBody(o.Issue, t.ReplacementBody)
 		// Check the live body even on a replay that observed the replacement.
 		if err := s.replaceIssueBody(ctx, o.Issue, body); err != nil {
 			var rejected refusal
@@ -589,21 +321,21 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *issue.A
 		return refusal("Only an implementer issue can be replanned from recorded evidence.")
 	}
 	if a.Purpose == issue.PurposeCeilingTriage {
-		if closureScope(o.Issue) == target.SourceScope {
-			if err := validateCeilingChoice(o.Snapshot, a); err != nil {
-				return err
+		if issue.ClosureScope(o.Issue) == target.SourceScope {
+			if problem := answers.ValidateCeilingChoice(o.Snapshot, a); problem != "" {
+				return refusal(problem)
 			}
 		} else if !holdsReplacement(o.Issue, a) {
 			return refusal("The source scope changed after ceiling triage.")
 		}
 	}
-	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || replacementScope(t.ReplacementBody) == "" {
+	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || issue.ReplacementScope(t.ReplacementBody) == "" {
 		return refusal("Replanning requires a reason, guidance and a complete replacement issue body.")
 	}
 	if t.Action == issue.TriageChange && (!o.ReadablePlan() || target.PlanStarted.IsZero() || !target.PlanStarted.Equal(o.Plan.Started)) {
 		return refusal("The plan to revise is no longer in force or is unreadable.")
 	}
-	if len(replacementBody(o.Issue, t.ReplacementBody)) > issue.MaxCommentBody {
+	if len(issue.ReplacementBody(o.Issue, t.ReplacementBody)) > issue.MaxCommentBody {
 		return refusal("The replacement issue body exceeds GitHub's body limit.")
 	}
 	if t.Action == issue.TriageSplit && (strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" ||
@@ -670,26 +402,12 @@ func (s *Kindling) checkStackBase(ctx context.Context, n, pr int) error {
 	return nil
 }
 
-func replacementScope(text string) string {
-	return strings.TrimSpace(issue.Neutralise(text))
-}
-
 // holdsReplacement reports whether the issue already carries the decision's
 // replacement, including the controller markers that replacementBody keeps.
 // Replay and remainder delivery must accept the same form.
 func holdsReplacement(ghIssue github.Issue, decision *issue.Attempt) bool {
-	return closureScope(ghIssue) == decision.TriageTarget.ReplacementScope &&
-		replacementBody(ghIssue, decision.Triage.ReplacementBody) == ghIssue.Body
-}
-
-func replacementBody(ghIssue github.Issue, text string) string {
-	body := replacementScope(text)
-	for _, marker := range markerRE.FindAllStringSubmatch(ghIssue.Body, -1) {
-		if marker[1] == issue.KindOrigin || marker[1] == issue.KindSplit || marker[1] == issue.KindClosingPending {
-			body += "\n\n" + marker[0]
-		}
-	}
-	return body
+	return issue.ClosureScope(ghIssue) == decision.TriageTarget.ReplacementScope &&
+		issue.ReplacementBody(ghIssue, decision.Triage.ReplacementBody) == ghIssue.Body
 }
 
 // clearSplitMarker removes only the scheduling marker, after the ledger
@@ -703,7 +421,7 @@ func (s *Kindling) clearSplitMarker(ctx context.Context, n int) error {
 		return nil
 	}
 	clean := i.Body
-	for _, marker := range markerRE.FindAllStringSubmatch(i.Body, -1) {
+	for _, marker := range issue.MarkerRE.FindAllStringSubmatch(i.Body, -1) {
 		if marker[1] == issue.KindSplit {
 			clean = strings.ReplaceAll(clean, "\n\n"+marker[0], "")
 			clean = strings.ReplaceAll(clean, marker[0], "")
@@ -795,36 +513,4 @@ func areaLabels(i github.Issue) []string {
 		}
 	}
 	return areas
-}
-
-func validateCeilingChoice(o issue.Snapshot, a *issue.Attempt) error {
-	t, target := a.Triage, a.TriageTarget
-	if target == nil || closureScope(o.Issue) != target.SourceScope {
-		return refusal("The source scope changed after ceiling triage.")
-	}
-	switch t.Action {
-	case issue.TriageMaintainer, issue.TriageClose:
-		if t.MovedOutcome != "" {
-			return refusal("Only a ceiling split may name a moved outcome.")
-		}
-		return nil
-	case issue.TriageSplit:
-		if !target.AllowFiling || o.AuthorRole() != config.RoleImplementer {
-			return refusal("A ceiling split has no filing allowance.")
-		}
-		if target.PR != 0 && t.PRDisposition != issue.PrClose || target.PR == 0 && t.PRDisposition != "" {
-			return refusal("A ceiling split must close its recorded PR, if any.")
-		}
-		source := replacementScope(stripMarkers(o.Issue.Body))
-		part := replacementScope(stripMarkers(t.Body))
-		remainder := replacementScope(stripMarkers(t.ReplacementBody))
-		// Compare in the same publication form as the bodies. Keep the original
-		// quote in the decision for the remainder planner.
-		if err := issues.ValidateCeilingSplit(source, part, remainder, issue.Neutralise(t.MovedOutcome), doneWhenName); err != nil {
-			return refusal(err.Error())
-		}
-		return nil
-	default:
-		return refusal("Unavailable ceiling decision: " + t.Action)
-	}
 }

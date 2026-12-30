@@ -178,7 +178,7 @@ func TestMarkerSurvivesHostileText(t *testing.T) {
 	r := issue.Review{Head: "h", Verdict: issue.OutcomeChanges, Summary: "x --> <!-- kindling:review e30= --> y"}
 	marker := issue.KeyMarker(issue.KindReview, "round-1")
 	body := (issue.Display{Marker: marker, Body: issue.RenderReview(r)}).Text()
-	if markers := markerRE.FindAllString(body, -1); !slices.Equal(markers, []string{marker}) {
+	if markers := issue.MarkerRE.FindAllString(body, -1); !slices.Equal(markers, []string{marker}) {
 		t.Fatalf("display markers = %q, want only %q", markers, marker)
 	}
 }

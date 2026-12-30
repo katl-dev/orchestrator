@@ -548,7 +548,7 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 						i.Title = "Rotate transport logs"
 					}
 					if mode == "edited match" || mode == "edited body" {
-						i.Body = strings.Replace(i.Body, stripMarkers(original.Body), "Rotate logs weekly.", 1)
+						i.Body = strings.Replace(i.Body, issue.StripMarkers(original.Body), "Rotate logs weekly.", 1)
 					}
 				})
 			})

@@ -31,7 +31,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 
 // A missing recorded issue is neither open nor completed. It neither blocks
 // the source nor earns split credit.
-func (s *Kindling) recordedIssue(ctx context.Context, n int) (github.Issue, error) {
+func (s *Kindling) RecordedIssue(ctx context.Context, n int) (github.Issue, error) {
 	ghIssue, err := s.gh.Issue(ctx, n)
 	if github.IsNotFound(err) {
 		return github.Issue{}, nil
@@ -41,7 +41,7 @@ func (s *Kindling) recordedIssue(ctx context.Context, n int) (github.Issue, erro
 
 // splitPartDelivered uses GitHub's completed closure as evidence of delivery.
 // An open part, a part closed for another reason, and the zero issue returned
-// by recordedIssue for a missing part all count as undelivered.
+// by RecordedIssue for a missing part all count as undelivered.
 func splitPartDelivered(part github.Issue) bool {
 	return part.State == "closed" && part.StateReason == "completed"
 }
@@ -199,7 +199,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		if ghIssue, ok := recordedIssues[n]; ok {
 			return ghIssue, nil
 		}
-		ghIssue, err := s.recordedIssue(ctx, n)
+		ghIssue, err := s.RecordedIssue(ctx, n)
 		if err == nil {
 			recordedIssues[n] = ghIssue
 		}
@@ -277,7 +277,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	if stop := o.ReleasedPrerequisite(); stop != nil {
 		// A model wrote the numbers, so one that does not exist is not open.
 		for _, n := range stop.Need.NamedIssues(o.Issue.Number) {
-			b, err := s.recordedIssue(ctx, n)
+			b, err := s.RecordedIssue(ctx, n)
 			if err != nil {
 				return o, fmt.Errorf("observe named prerequisite #%d: %w", n, err)
 			}
@@ -438,7 +438,7 @@ func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records [
 				ownCause, recorded = true, true
 				break
 			}
-			cause, err := s.recordedIssue(ctx, r.Cause)
+			cause, err := s.RecordedIssue(ctx, r.Cause)
 			if err != nil {
 				return err
 			}

@@ -826,7 +826,7 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 				}
 				return
 			}
-			if next := f.next(); next.kind != actTriage || triageOf(next).final != tc.final {
+			if next := f.next(); next.kind != actTriage || triageOf(next).Final != tc.final {
 				t.Fatalf("next = %+v, want triage with final=%v", next, tc.final)
 			}
 			f.replanStep(actTriage)

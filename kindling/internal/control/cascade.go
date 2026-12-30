@@ -8,6 +8,7 @@ import (
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 )
 
 // cascade is derive with the job values its steps are built from. A branch
@@ -27,7 +28,7 @@ type jobSet struct {
 	risk        *risk.Job
 	review      *reviewjob.Job
 	recheck     *recheck.Job
-	triage      *triageJob
+	triage      *triage.Job
 	diagnose    *diagnoseJob
 	requirement *requirementJob
 	grouping    *epicSplitJob
@@ -86,14 +87,14 @@ func (c cascade) rebaseStep(reason string, escalated bool) action {
 }
 
 // triageStep runs a triage on the order's terms, for the order's reason.
-func (c cascade) triageStep(order triageOrder) action {
-	return action{kind: actTriage, reason: order.reason, restricted: order.restricted, job: c.jobs.triage.with(order)}
+func (c cascade) triageStep(order triage.Order) action {
+	return action{kind: actTriage, reason: order.Reason, restricted: order.Restricted, job: c.jobs.triage.With(order)}
 }
 
 // ordinaryTriageStep is a triage that is final once the issue's allowance is
 // spent.
 func (c cascade) ordinaryTriageStep(o observed, limits config.Limits, reason string) action {
-	return c.triageStep(triageOrder{reason: reason, final: !triageable(o.Snapshot, limits)})
+	return c.triageStep(triage.Order{Reason: reason, Final: !triageable(o.Snapshot, limits)})
 }
 
 // jobName is what status shows for a step's job, and what a suspended run

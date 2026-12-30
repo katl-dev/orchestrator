@@ -33,7 +33,7 @@ func (s *Kindling) IssueText(ctx context.Context, o issue.Snapshot) (string, err
 }
 
 func (s *Kindling) writeIssueText(b *strings.Builder, ghIssue github.Issue, comments []github.Comment) {
-	fmt.Fprintf(b, "# Issue #%d: %s\n\n%s\n", ghIssue.Number, ghIssue.Title, stripMarkers(ghIssue.Body))
+	fmt.Fprintf(b, "# Issue #%d: %s\n\n%s\n", ghIssue.Number, ghIssue.Title, issue.StripMarkers(ghIssue.Body))
 	header := false
 	for _, c := range comments {
 		if !s.admitted(c) {
@@ -109,7 +109,7 @@ func (s *Kindling) Render(login, text string) (string, bool) {
 	if !s.trusts(login) {
 		return "", false
 	}
-	return stripMarkers(text), true
+	return issue.StripMarkers(text), true
 }
 
 // Deliberate duplication: controlplane/admission commentAdmitted decides the
@@ -151,7 +151,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fi
 	// An issue with sub-issues lists them, so that the author leaves their work
 	// to them.
 	if o.Design() || o.Issue.SubIssues.Total > 0 {
-		if err := s.writeLinkedWork(ctx, &b, o.Issue.Number); err != nil {
+		if err := s.WriteLinkedWork(ctx, &b, o.Issue.Number); err != nil {
 			return "", err
 		}
 	}
@@ -213,7 +213,7 @@ func (s *Kindling) writeOpenEpics(b *strings.Builder, ghIssue github.Issue) {
 	var parentTitle string
 	// Resync records the admitted epics in issue-number order.
 	for _, epic := range epics {
-		title := stripMarkers(epic.Title)
+		title := issue.StripMarkers(epic.Title)
 		fmt.Fprintf(b, "- #%d %s: ", epic.Number, title)
 		if epic.Parent == 0 {
 			b.WriteString("top level")
@@ -410,7 +410,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 	// A spike with sub-issues lists them, so that its follow-ups leave their
 	// work to them.
 	if o.Issue.SubIssues.Total > 0 {
-		if err := s.writeLinkedWork(ctx, &b, n); err != nil {
+		if err := s.WriteLinkedWork(ctx, &b, n); err != nil {
 			return "", nil, err
 		}
 	}
@@ -631,4 +631,68 @@ func (s *Kindling) CheckFixBrief(ctx context.Context, o issue.Snapshot, failure 
 Make the smallest change that makes the checks pass, such as repairing a
 broken link or a malformed table. Keep what the change decides and says.
 `, failure), nil
+}
+
+// WriteStop writes the need from the stop being triaged, looking past a trailing
+// spent diagnosis and any triage decisions and refusals. It also writes handovers,
+// the last check report and review, the plan, the history and the open pull request.
+func (s *Kindling) WriteStop(b *strings.Builder, o issue.Snapshot) {
+	var need *issue.Need
+	if last := o.Ledger.WithoutSpentDiagnosis().BeforeTriage().Last(); last != nil && last.Outcome == issue.OutcomeStopped && last.Need != nil {
+		need = last.Need
+	} else if last != nil && last.Requirement != nil {
+		need = last.Need
+		if stop := o.Ledger.RequirementAuthor(last.Requirement.Stop); stop != nil {
+			writeRequirementNeed(b, *stop.Need)
+		}
+	} else if stop := o.ReleasedPrerequisite(); stop != nil && len(o.NamedOpen) > 0 {
+		// The release starts the history below, so the need is shown here.
+		need = stop.Need
+		fmt.Fprintf(b, "\nThe maintainer released the hold while %s, which the need below names, remained open.\n", issueRefs(o.NamedOpen))
+	}
+	if need != nil {
+		fmt.Fprintf(b, "\n**Need.** %s\n\n%s\n\n%s\n", issue.Neutralise(need.Kind), issue.Neutralise(need.What), issue.Neutralise(need.Why))
+		if need.Kind == issue.NeedSplit {
+			fmt.Fprintf(b, "\n**Remains.** %s\n", issue.Neutralise(need.State))
+		}
+	}
+	s.writeStopEvidence(b, o)
+}
+
+func (s *Kindling) writeStopEvidence(b *strings.Builder, o issue.Snapshot) {
+	issue.WriteHandovers(b, o.Ledger, o.AuthorRole())
+	if report := s.lastCheckReport(o); report != "" {
+		fmt.Fprintf(b, "\n## Last check report\n\n%s\n", issue.Neutralise(report))
+	}
+	if o.LatestReview != nil {
+		b.WriteString("\n## Latest review\n\n")
+		issue.WriteReview(b, o.LatestReview)
+	}
+	if o.ReadablePlan() {
+		issue.WritePlan(b, o.Plan)
+	}
+	b.WriteString("\n## History\n\n")
+	for _, a := range o.Ledger.SinceRelease() {
+		fmt.Fprintf(b, "- %s %s `%s` %s: %s\n", a.Started.UTC().Format("2006-01-02 15:04 UTC"),
+			a.Role, a.Profile, a.Outcome, issue.OneLine(issue.Neutralise(a.Detail), 160))
+	}
+	if o.PR != nil && o.PR.State == "open" {
+		fmt.Fprintf(b, "\nOpen pull request #%d at %s.\n", o.PR.Number, o.PR.Head.SHA)
+	} else {
+		b.WriteString("\nThere is no open pull request.\n")
+	}
+}
+
+func (s *Kindling) WriteOpenIssues(ctx context.Context, b *strings.Builder, except int) error {
+	open, err := s.gh.OpenIssues(ctx, nil)
+	if err != nil {
+		return err
+	}
+	b.WriteString("\n## Other open issues\n\n")
+	for _, i := range open {
+		if i.Number != except && s.trusts(i.User.Login) {
+			fmt.Fprintf(b, "- #%d: %s\n", i.Number, i.Title)
+		}
+	}
+	return nil
 }

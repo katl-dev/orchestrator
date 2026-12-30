@@ -163,7 +163,7 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 			a := endedRow(role, issue.OutcomeChecksFailed)
 			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: openIssue(), Ledger: issue.Ledger{Attempts: []issue.Attempt{a, a, a}}}}
 			act := derive(o, limits)
-			if act.kind != actTriage || !triageOf(act).final || !strings.Contains(act.reason, "3 designer attempts") {
+			if act.kind != actTriage || !triageOf(act).Final || !strings.Contains(act.reason, "3 designer attempts") {
 				t.Errorf("after 3 attempts: %v %q, want final triage naming designer attempts", act.kind, act.reason)
 			}
 			o.Ledger.Attempts = o.Ledger.Attempts[:2]
@@ -318,7 +318,7 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 
 	// A fixer that left the head failing the checks sends it to final triage.
 	o = designPR(issue.CIFailure, designDone("h1"), fixed(issue.OutcomeChecksFailed, "h1", ""))
-	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).final {
+	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).Final {
 		t.Errorf("after the fixer failed: %v, want final triage", act.kind)
 	}
 
@@ -326,7 +326,7 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	o = designPR(issue.CIFailure, designDone("h1"),
 		fixDone("h1", "h2"), fixDone("h2", "h3"), fixDone("h3", "h4"))
 	o.PR = openPR("h4", false)
-	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).final {
+	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).Final {
 		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
 	}
 

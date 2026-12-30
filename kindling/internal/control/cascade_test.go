@@ -13,6 +13,7 @@ import (
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -21,7 +22,7 @@ func testCascade() cascade {
 	return cascade{jobSet{
 		implement: &implementJob{}, fix: &fixJob{}, rebase: &rebaseJob{}, nits: &nitsJob{}, restoreNits: &restoreNitsJob{},
 		plan: &plan.Job{}, scout: &scout.Job{}, archReview: &architecture.Job{}, risk: &risk.Job{}, review: &reviewjob.Job{}, recheck: &recheck.Job{},
-		triage: &triageJob{}, diagnose: &diagnoseJob{}, requirement: &requirementJob{}, grouping: &epicSplitJob{}, closure: &closureJob{},
+		triage: &triage.Job{}, diagnose: &diagnoseJob{}, requirement: &requirementJob{}, grouping: &epicSplitJob{}, closure: &closureJob{},
 	}}
 }
 
@@ -57,21 +58,24 @@ func freshAuthorOf(a action) bool {
 	return ok && w.freshAuthor
 }
 
-func triageOf(a action) triageOrder {
-	if w, ok := a.job.(*triageWork); ok {
-		return w.order
+func triageOf(a action) triage.Order {
+	if o := orderOf[triage.Order](a); o != nil {
+		return *o
 	}
-	return triageOrder{}
+	return triage.Order{}
 }
 
 // scoutOf is the order of a decided scout, else nil.
-func scoutOf(a action) *scout.Order {
+func scoutOf(a action) *scout.Order { return orderOf[scout.Order](a) }
+
+// orderOf is the order of type T that the decided job was built with, else nil.
+func orderOf[T any](a action) *T {
 	v := reflect.ValueOf(a.job)
 	if v.Kind() != reflect.Struct {
 		return nil
 	}
 	if f := v.FieldByName("Order"); f.IsValid() {
-		if o, ok := f.Interface().(scout.Order); ok {
+		if o, ok := f.Interface().(T); ok {
 			return &o
 		}
 	}
