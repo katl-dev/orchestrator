@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -945,7 +946,7 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 		t.Fatalf("retired-only draft set = %+v", d)
 	}
 	assessment := loaded.ClosureAssessments[0].Value
-	if len(assessment.Drafts) != 1 || !isRefusal(validateClosure(assessment, github.Issue{Body: "First requirement. Second requirement."})) {
+	if len(assessment.Drafts) != 1 || answers.ValidateClosure(assessment, github.Issue{Body: "First requirement. Second requirement."}) == "" {
 		t.Fatalf("obsolete closure account could still be applied: %+v", assessment)
 	}
 	for _, n := range []int{7, 20, 21} {

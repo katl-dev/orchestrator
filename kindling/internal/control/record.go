@@ -122,8 +122,3 @@ func attemptAllowance(l issue.Ledger, role string, base int, openBlockers []int)
 	}
 	return base
 }
-
-// refusedDecision records a decision that kindling could not carry out.
-func refusedDecision(problem string) issue.Attempt {
-	return issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeRefused, Detail: problem, Started: time.Now()}
-}
