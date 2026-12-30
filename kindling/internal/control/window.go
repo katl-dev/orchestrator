@@ -510,7 +510,7 @@ For a move or split request a design and give before and after examples in accep
 If the correction touches ` + answers.KindlingPath + `, name that path in its title or change so it receives Kindling's ordinary priority.
 Keep the rendered draft within 4000 characters including evidence. There is no scout or consolidation decision.`
 
-const windowSchema = `{"type":"object","additionalProperties":false,"required":["status","spread_answers","need"],"properties":{"status":{"type":"string","enum":["done","stopped"]},"spread_answers":` + roles.SpreadAnswersSchema + `,"need":` + needSchema + `}}`
+const windowSchema = `{"type":"object","additionalProperties":false,"required":["status","spread_answers","need"],"properties":{"status":{"type":"string","enum":["done","stopped"]},"spread_answers":` + roles.SpreadAnswersSchema + `,"need":` + answers.NeedSchema + `}}`
 
 type windowResult struct {
 	Status        string               `json:"status"`

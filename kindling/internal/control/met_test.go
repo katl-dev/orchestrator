@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -266,7 +267,7 @@ func TestMetResultSchemas(t *testing.T) {
 		refs   string
 		want   bool
 	}{
-		{name: "planner", schema: plannerSchema, refs: "refs", want: true},
+		{name: "planner", schema: plan.Schema, refs: "refs", want: true},
 		{name: "implementer", schema: implementerTemplate(t).Schema(), refs: "references", want: true},
 		{name: "designer and fixer", schema: draftingSchema},
 	} {

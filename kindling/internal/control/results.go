@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -34,27 +33,6 @@ const draftItemSchema = `{
             "kindling_change": {"type": "boolean"}
           }
         }`
-
-const needSchema = `{
-	"type": "object",
-	"additionalProperties": false,
-	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "scope", "do"],
-	"properties": {
-		"kind": {"type": "string", "enum": ["", "` + issue.NeedEnvironment + `", "` + issue.NeedHandover + `", "` + issue.NeedPrerequisite + `", "` + issue.NeedDesign + `", "` + issue.NeedSplit + `", "` + issue.NeedMaintainer + `"]},
-		"summary": {"type": "string"},
-		"what": {"type": "string"},
-		"why": {"type": "string"},
-		"issue": {"type": "integer"},
-		"tools": {"type": "array", "items": {"type": "string"}},
-		"state": {"type": "string"},
-		"suggest": {"type": "string"},
-		"category": {"type": "string"},
-		"scope": {"anyOf": [{"type": "string", "enum": ["local", "reserved"]}, {"type": "null"}], "description": "Use local or reserved only for a maintainer requirement need. Otherwise null."},
-		"do": {"type": "string"}
-	}
-}`
-
-const metProperty = `"met": {"type": "object", "additionalProperties": false, "required": ["account", "refs"], "properties": {"account": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}}}`
 
 var architectureSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
@@ -101,7 +79,7 @@ var (
     "summary": {"type": "string"},
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
-    "need": ` + needSchema + `
+    "need": ` + answers.NeedSchema + `
   }
 }`)
 	// draftingSchema is the result of the designer and the fixer, and of the
@@ -116,7 +94,7 @@ var (
     "summary": {"type": "string"},
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
-    "need": `+needSchema+`,
+    "need": `+answers.NeedSchema+`,
     "drafts": {
       "type": "array",
       "items": DRAFT_ITEM
@@ -149,22 +127,9 @@ var (
         }
       }
     },
-    "need": ` + needSchema + `
+    "need": ` + answers.NeedSchema + `
   }
 }`)
-	plannerSchema = json.RawMessage(strings.ReplaceAll(`{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["status", "plan", "need", "met", "excluded_outcome"],
-  "properties": {
-    "status": {"type": "string", "enum": ["plan", "stopped", "met"]},
-    "plan": {"type": "string"},
-    "excluded_outcome": {"type": ["string", "null"]},
-    MET_PROPERTY,
-    "need": `+needSchema+`
-  }
-}`, "MET_PROPERTY", metProperty))
-
 	// Deliberate duplication: diagnoserSchema states the fields that its actions
 	// share with these. See there for when to join them.
 	triagerSchema = json.RawMessage(strings.ReplaceAll(`{
@@ -193,14 +158,6 @@ var (
   }
 }`, "STATEMENT_CATEGORIES", `"", "`+strings.Join(issue.StatementCategories, `", "`)+`"`))
 )
-
-type plannerResult struct {
-	ExcludedOutcome string          `json:"excluded_outcome"`
-	Status          string          `json:"status"`
-	Plan            string          `json:"plan"`
-	Need            issue.Need      `json:"need"`
-	Met             author.MetClaim `json:"met"`
-}
 
 func validateFollowups(spawned bool, dependants []int, f []issue.Followup) []string {
 	var problems []string

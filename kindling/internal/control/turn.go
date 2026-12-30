@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
@@ -84,7 +85,7 @@ func (l issueLaunches) Save(a issue.Attempt, _ json.RawMessage) error {
 var resultSchemas = map[string]json.RawMessage{
 	"scout":        scout.Schema,
 	"architecture": architectureSchema,
-	"planner":      plannerSchema,
+	"planner":      plan.Schema,
 	"resolver":     resolverSchema,
 	"drafting":     draftingSchema,
 	"rechecker":    recheck.Schema,

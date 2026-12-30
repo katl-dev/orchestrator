@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,121 +9,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/gitdiff"
-	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
-
-// planJob asks for an initial or replacement plan. The attempt and plan
-// are stored together so publication can retry from the saved record.
-type planJob struct {
-	cfg  func() *config.Config
-	base func() string
-	met  *author.MetChecker
-	git  interface {
-		Head(ctx context.Context, work string) (string, error)
-	}
-	text interface {
-		planBrief(ctx context.Context, o issue.Snapshot) (string, error)
-	}
-}
-
-func (j *planJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
-	profile := jobs.Escalate(o.Ledger, config.RolePlanner, j.cfg().Roles[config.RolePlanner].Profiles, 0)
-	started := time.Now()
-	work, err := c.Open(ctx, j.base())
-	if err != nil {
-		return nil, err
-	}
-	base, err := j.git.Head(ctx, work.Dir())
-	if err != nil {
-		return nil, err
-	}
-	brief, err := j.text.planBrief(ctx, o)
-	if err != nil {
-		return nil, err
-	}
-	rec := issue.Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.EnvID(), Started: started}
-	ceilingRemainder := o.Ledger.CeilingRemainder() != nil
-	if ceilingRemainder {
-		rec.Purpose = issue.PurposeCeilingRemainder
-	}
-
-	var result plannerResult
-	read := func(run jobs.Reply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.Outcome, run.Detail
-		if run.Outcome != "" {
-			return nil, nil
-		}
-		result = plannerResult{}
-		switch err := json.Unmarshal(run.Result, &result); {
-		case err != nil:
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
-		case result.Status == issue.OutcomeStopped:
-			problems := answers.ValidateNeed(rec.Role, result.Need)
-			if len(problems) == 0 {
-				rec.Stop(result.Need)
-			}
-			return problems, nil
-		case result.Status == issue.OutcomeMet:
-			return nil, j.met.Check(ctx, work.Dir(), result.Met, &rec)
-		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "returned no plan"
-		case ceilingRemainder && !issues.SameOutcome(result.ExcludedOutcome, o.Replan.Triage.MovedOutcome):
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "The replacement plan must exclude the recorded moved outcome."
-		default:
-			rec.Outcome = issue.OutcomeDone
-		}
-		return nil, nil
-	}
-	repairing := false
-	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
-		turn := jobs.Turn{Text: brief}
-		reply, err := slot.Ask(ctx, work, &rec, turn)
-		if err != nil {
-			return err
-		}
-		problems, err := read(reply)
-		if err != nil {
-			return err
-		}
-		repairing = true
-		return jobs.AskRepair(ctx, slot, work, &rec, turn, "result", reply, problems, read)
-	})
-	if err != nil {
-		if repairing {
-			return jobs.FailedRepair(ctx, rec, err)
-		}
-		return nil, err
-	}
-	if rec.Outcome != issue.OutcomeDone {
-		return issue.Completed{rec}, nil
-	}
-	plan := issue.Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, Base: base, ExcludedOutcome: result.ExcludedOutcome}
-	if ceilingRemainder {
-		// Preserve the recorded quote for the scope check in remainderAction.
-		plan.ExcludedOutcome = o.Replan.Triage.MovedOutcome
-	}
-	return recordedPlan{rec: rec, plan: plan}, nil
-}
-
-// recordedPlan stores a plan with the attempt that wrote it.
-type recordedPlan struct {
-	rec  issue.Attempt
-	plan issue.Plan
-}
-
-func (r recordedPlan) Apply(n int, d *issue.Document) error {
-	d.CompleteAttempt(n, r.rec)
-	issue.AddRecord(&d.Plans, r.plan, n, issue.KeyMarker(issue.KindPlan, issue.TimeKey(r.plan.Started)), renderPlan(r.plan))
-	return nil
-}
 
 const maxPlanCommits = 20
 
