@@ -718,7 +718,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != issue.OutcomeMore && !a.ArchJudgment() && a.PR == o.PR.Number {
 				// Spread is settled by the attempt. A pending scout report,
 				// however, keeps its usual retries until a valid judgment.
-				// An empty pending set is the live-state counterpart of !a.MixedArchReview().
+				// An empty pending set is the live-state counterpart of !a.mixedArchReview().
 				o.arch = a
 			}
 			switch a.Outcome {

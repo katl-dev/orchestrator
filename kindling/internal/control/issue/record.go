@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
-	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -250,12 +249,6 @@ type Attempt struct {
 	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`
 	SpreadAnswers    []roles.SpreadAnswer `json:"spread_answers,omitempty"`
 	JudgedLines      []string             `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
-}
-
-// CoveredPRs returns the pull requests recorded for the hold, starting with PR
-// when set. PR remains the original pull request as later ones are added.
-func (a *Attempt) CoveredPRs() []int {
-	return issues.CoveredHoldPRs(a.PR, a.AdditionalHoldPRs)
 }
 
 func (a *Attempt) UnmarshalJSON(data []byte) error {
@@ -926,19 +919,19 @@ func (l Ledger) TrailingHarnessFailures() (n int, onlyArchRefusals bool) {
 		}
 		n++
 		// A mixed review still uses the duplicate review's harness-failure policy.
-		onlyArchRefusals = onlyArchRefusals && (cur[i].ArchRefused() || len(cur[i].SpreadCandidates) > 0 && !cur[i].MixedArchReview())
+		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0 && !cur[i].mixedArchReview())
 	}
 	return n, n > 0 && onlyArchRefusals
 }
 
-func (a Attempt) ArchRefused() bool {
+func (a Attempt) archRefused() bool {
 	return a.Refused && (a.Role == config.RoleScout || a.Role == config.RoleArchitecture)
 }
 
-// MixedArchReview reports whether the attempt carries both repeated edits and
+// mixedArchReview reports whether the attempt carries both repeated edits and
 // scout duplicate candidates. Unlike a spread-only failure, a mixed failure
 // leaves the duplicate candidates under their normal review and harness-failure policy.
-func (a Attempt) MixedArchReview() bool {
+func (a Attempt) mixedArchReview() bool {
 	return len(a.SpreadCandidates) > 0 && a.Candidates > 0
 }
 
@@ -954,7 +947,7 @@ func archRefusals(l Ledger, head string, scope time.Time) (n int, last *Attempt)
 		case a.Role == config.RoleScout && a.Outcome == OutcomeDone && a.Class().Is(KindJudge),
 			a.Role == config.RoleArchitecture && (a.Outcome == OutcomeMore || a.ArchJudgment()) && a.Class().Is(KindJudge):
 			n, last = 0, nil
-		case a.ArchRefused() && a.Class().Active(KindJudge) && l.KeptChange(head, a.Head):
+		case a.archRefused() && a.Class().Active(KindJudge) && l.KeptChange(head, a.Head):
 			n++
 			last = a
 		}
@@ -1181,9 +1174,9 @@ func (l Ledger) LastDesigned() *Attempt {
 	return nil
 }
 
-// OwesCodeReview reads the latest delivered author's requirement across the
+// owesCodeReview reads the latest delivered author's requirement across the
 // whole ledger. A maintainer's commit can break the head's rewrite chain.
-func (l Ledger) OwesCodeReview() bool {
+func (l Ledger) owesCodeReview() bool {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
 		if a.Outcome != OutcomeDone || a.Head == "" || !a.Class().Is(KindAuthor) ||
@@ -1623,7 +1616,7 @@ type RefutedFinding struct {
 	Reason string `json:"reason"`
 }
 
-func (f Finding) DispositionText() string {
+func (f Finding) dispositionText() string {
 	if f.Disposition != "" {
 		return string(f.Disposition)
 	}
@@ -1749,7 +1742,7 @@ func ShortSHA(s string) string {
 
 func writeFindings(b *strings.Builder, findings []Finding) {
 	for _, f := range findings {
-		fmt.Fprintf(b, "\n- **%s**", f.DispositionText())
+		fmt.Fprintf(b, "\n- **%s**", f.dispositionText())
 		if f.Severity == SeverityBlocking && f.Ground != "" {
 			fmt.Fprintf(b, " (%s)", f.Ground)
 		}
@@ -1835,19 +1828,6 @@ func (l Ledger) RemainderRuns(role string) int {
 	return count
 }
 
-func (r Range) Overlaps(other Range) bool {
-	return r.Path == other.Path && r.Line < other.Line+other.Lines && other.Line < r.Line+r.Lines
-}
-
 // MaxHarnessFailures bounds consecutive failures, including when a harness is
 // signed out or an architectural review keeps returning refused results.
 const MaxHarnessFailures = 2
-
-// Compacted is how often the attempt's earlier turns compacted, which only a
-// requirement judgment records.
-func (a *Attempt) Compacted() int {
-	if a.Requirement == nil {
-		return 0
-	}
-	return a.Requirement.Compactions
-}

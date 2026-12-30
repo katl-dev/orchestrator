@@ -350,7 +350,10 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *issue.Attempt, env sa
 	}
 	var live chan decodedTurn
 	var events *io.PipeWriter
-	compacted := rec.Compacted()
+	compacted := 0
+	if rec.Requirement != nil {
+		compacted = rec.Requirement.Compactions
+	}
 	if turn.Compactions != nil {
 		// Keep the normal stream report while observing compactions on the
 		// running process. A reported crossing stops the process itself.
