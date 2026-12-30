@@ -1,4 +1,4 @@
-package control
+package finish
 
 import (
 	"context"
@@ -18,24 +18,26 @@ import (
 // mergedFilingRefusal uses the ordinary hold path once. After its release a
 // second refusal records the terminal outcome for this merged head, leaving
 // the source open for manual resolution.
-func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observe.Observation, r filing.Refusal, hold func(ledger.Statement) error) error {
+func (c *Completer) mergedFilingRefusal(ctx context.Context, o observe.Observation, r filing.Refusal) (*ledger.Statement, error) {
 	if o.Ledger.ReleasedFilingHold(o.PR.Head.SHA) {
-		return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
+		return nil, c.Append(ctx, o.Issue.Number, ledger.Attempt{
 			Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Head: o.PR.Head.SHA,
 			Started: time.Now(), Detail: r.Error(),
 		})
 	}
-	return hold(decide.FixedStatement(ledger.CauseDrafts, r.Error()))
+	st := decide.FixedStatement(ledger.CauseDrafts, r.Error())
+	return &st, nil
 }
 
-// fileMerged files the drafts of a merged pull request, then closes its issue,
+// Merged files the drafts of a merged pull request, then closes its issue,
 // also when there is nothing to file. A design's drafts come from the design
 // issue, which stays their source. On other issues, the author and review
 // follow-ups are filed as one batch from the pull request. Each step finds its
 // own earlier effect: filing finds the issues by key and the parents and
 // links by reading GitHub, the closing comment is found by its marker, and a
-// recorded completion ends filing for this merge.
-func (s *Kindling) fileMerged(ctx context.Context, o observe.Observation, hold func(ledger.Statement) error) error {
+// recorded completion ends filing for this merge. A statement returned is a hold
+// the caller takes; the issue then stays open.
+func (c *Completer) Merged(ctx context.Context, o observe.Observation) (*ledger.Statement, error) {
 	n := o.Issue.Number
 	source, drafts := o.PR.Number, o.MergedDrafts()
 	note, what := fmt.Sprintf("_Filed by kindling from #%d, the pull request for #%d._", source, n), "The pull request"
@@ -51,25 +53,25 @@ func (s *Kindling) fileMerged(ctx context.Context, o observe.Observation, hold f
 	var hooks []filing.Hooks
 	if slices.ContainsFunc(drafts, func(d issue.Draft) bool { return d.ReviewOrigin != nil }) {
 		hooks = append(hooks, filing.Hooks{Verify: func(stood []filing.Standing) error {
-			return s.filer.RecordFollowUps(n, source, drafts, stood)
+			return c.Filer.RecordFollowUps(n, source, drafts, stood)
 		}})
 	}
-	stood, err := s.filer.File(ctx, source, n, note, drafts, hooks...)
+	stood, err := c.Filer.File(ctx, source, n, note, drafts, hooks...)
 	var r filing.Refusal
 	if errors.As(err, &r) {
-		return s.mergedFilingRefusal(ctx, o, r, hold)
+		return c.mergedFilingRefusal(ctx, o, r)
 	} else if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Record the squash evidence for the window, and bind spread answers
 	// covered by existing work or duplicate drafts to their standing issues.
 	var spreadCoverage []string
 	if o.Spread.Merged != nil {
-		if err := s.store.Edit(n, func(doc *issue.Document) {
+		if err := c.Store.Edit(n, func(doc *issue.Document) {
 			spreadCoverage = o.Spread.Record(doc, o.PR.Number, source)
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -81,7 +83,8 @@ func (s *Kindling) fileMerged(ctx context.Context, o observe.Observation, hold f
 		for _, d := range o.UnassignedDrafts {
 			fmt.Fprintf(&facts, "\n- %s (key %s)", d.Title, d.Key)
 		}
-		return hold(decide.FixedStatement(ledger.CauseUnassignedDrafts, facts.String()))
+		st := decide.FixedStatement(ledger.CauseUnassignedDrafts, facts.String())
+		return &st, nil
 	}
 
 	var b strings.Builder
@@ -103,9 +106,9 @@ func (s *Kindling) fileMerged(ctx context.Context, o observe.Observation, hold f
 	for _, unfiled := range o.Spread.Unfiled {
 		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
-	if err := s.publisher.Closing(ctx, n, b.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
-		return err
+	if err := c.Publisher.Closing(ctx, n, b.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
+		return nil, err
 	}
-	s.log.Info("closing merged issue", "issue", n, "pr", o.PR.Number, "drafts", len(stood))
-	return s.publisher.CloseCompleted(ctx, n)
+	c.Log.Info("closing merged issue", "issue", n, "pr", o.PR.Number, "drafts", len(stood))
+	return nil, c.Publisher.CloseCompleted(ctx, n)
 }

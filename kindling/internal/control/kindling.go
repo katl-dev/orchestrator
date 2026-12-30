@@ -7,7 +7,7 @@
 // It does not own what a step is, how an issue is read or what a step does. A
 // new fact about an issue belongs in observe, a new rule for the next step in
 // decide, a model job under jobs, and a rule over one subject in the package of
-// that subject, such as lane, spend, publish, hold, backlog or filing, or a
+// that subject, such as lane, spend, publish, hold, backlog, filing or finish, or a
 // package of its own below this one when none covers it. Code belongs here only
 // if it must hold the loop's lock or order calls between those packages.
 // Models are called only inside jobs.
@@ -38,6 +38,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/delivery"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/finish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
@@ -83,6 +84,8 @@ type Kindling struct {
 	judgments *judgment.Judgments
 	unblocker *unblock.Unblocker
 	closer    *obsolete.Closer
+	completer *finish.Completer
+	parents   *finish.Parents
 	reader    *observe.Reader
 	jobs      decide.Jobs                    // the values a decided step's model job is built from
 	cfg       *atomic.Pointer[config.Config] // replaced by Reload; read through config
@@ -262,6 +265,15 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Consolidation: heads, Updates: s.updates, Facts: s.facts, Recorded: s.RecordedIssue, Trusts: s.id.trusts,
 		TrustedLogins: func() []string { return s.id.trusted }, Self: func() string { return s.id.self },
 		DefaultBranch: func() string { return s.id.defaultBranch }, DefaultRef: s.id.defaultRef,
+	}
+	s.completer = &finish.Completer{
+		GitHub: s.gh, Store: s.store, Filer: s.filer, Publisher: s.publisher, Log: s.log,
+		Append: func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Repo:   func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
+	}
+	s.parents = &finish.Parents{
+		GitHub: s.gh, Store: s.store, Reader: s.reader, Publisher: s.publisher, Log: s.log,
+		Selects: s.Selects, Trusts: s.id.trusts, Repo: func() string { return s.gh.Repo }, Wake: s.sched.Add,
 	}
 	s.jobs.Review = reviewjob.New(s.config, s.id.defaultRef, s.log, chooser, s.ws, s.facts, heads, s.filer, s.gh)
 	s.jobs.Recheck = recheck.New(s.id.defaultRef, chooser, s.ws, s.facts)

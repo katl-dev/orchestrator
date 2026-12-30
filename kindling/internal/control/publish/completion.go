@@ -12,7 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// Only fileMerged writes this opening line. A report line can also occur
+// Only finish.Completer.Merged writes this opening line. A report line can also occur
 // inside model prose and must match the header rendered for the observed PR.
 var legacyMergedClosing = regexp.MustCompile(`^The (?:pull request|design) merged in #([1-9][0-9]*)(?: and creates no issues\.|, and kindling filed the issues it creates:\n)`)
 

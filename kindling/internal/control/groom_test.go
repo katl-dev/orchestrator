@@ -152,8 +152,8 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 				},
 			}
 
-			if err := f.s.groom(context.Background(), o, func(st ledger.Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
-				t.Fatal(err)
+			if st, err := f.s.completer.Report(context.Background(), o); err != nil || st != nil {
+				t.Fatal(st, err)
 			}
 			st := f.state()
 			if st.Issue.State != "closed" {

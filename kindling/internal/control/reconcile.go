@@ -68,13 +68,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	// close or a close response lost before the claim was released.
 	claimed, joined := membership.Joined[n]
 	if joined && v.Issue.State == "closed" {
-		return s.finishEpicClose(v.Issue)
+		return s.parents.Closed(v.Issue)
 	}
 	if claimed {
 		if s.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && issue.IsParent(v.Issue) {
 			// Resume before publishing pending displays: the closing account
 			// may describe membership that changed since an interrupted write.
-			return s.closeParent(ctx, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: v.Issue}}})
+			return s.parents.Close(ctx, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: v.Issue}}})
 		}
 		if err := s.store.ReleaseEpic(n, false); err != nil {
 			return err
@@ -283,6 +283,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		shown = prStage(o, diagnose)
 		return s.start(ctx, o, diagnose, jobName(o, diagnose.Kind), s.perform(diagnose.Job, o))
 	}
+	// holdFor takes the hold a completion returns.
+	holdFor := func(st *ledger.Statement, err error) error {
+		if err != nil || st == nil {
+			return err
+		}
+		return hold(*st)
+	}
 	if act.Job != nil {
 		run := s.perform(act.Job, o)
 		if act.Free {
@@ -335,15 +342,15 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case decide.ActRecordInterruption:
 		return s.recordMergeInterruption(ctx, o)
 	case decide.ActCloseParent:
-		return s.closeParent(ctx, o)
+		return s.parents.Close(ctx, o)
 	case decide.ActCloseMet:
-		return s.closeMet(ctx, o)
+		return s.completer.Met(ctx, o)
 	case decide.ActOpenPR:
 		return s.delivery.Open(ctx, n, o.Facts)
 	case decide.ActGroom:
-		return s.groom(ctx, o, hold)
+		return holdFor(s.completer.Report(ctx, o))
 	case decide.ActFileDrafts:
-		return s.fileMerged(ctx, o, hold)
+		return holdFor(s.completer.Merged(ctx, o))
 	case decide.ActPlanStop:
 		return s.planStop(ctx, o, act)
 	}
@@ -460,77 +467,6 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		// the next run reads the issue's state from GitHub and the store.
 		s.sched.End(n, err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, errCeilingReobserve))
 	}()
-	return nil
-}
-
-// closeParent claims the issue before refreshing membership. The claim
-// survives an interrupted close, and every retry observes the state before
-// publishing the keyed comment or closing the issue.
-func (s *Kindling) closeParent(ctx context.Context, o observe.Observation) error {
-	n := o.Issue.Number
-	mark, err := issue.OriginOf(o.Issue, s.id.trusts)
-	if err != nil {
-		return err
-	}
-	var source int
-	var key string
-	if mark != nil {
-		source, key = mark.For, mark.DraftKey()
-	}
-	claimed, err := s.store.ClaimEpic(n, source, key)
-	if err != nil || !claimed {
-		return err
-	}
-	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
-	if err != nil {
-		return err
-	}
-	if v.Issue.State == "closed" {
-		return s.finishEpicClose(v.Issue)
-	}
-	o.Issue, o.PR = v.Issue, v.PR
-	if !issue.IsParent(o.Issue) || !s.Selects(o.Issue) || o.Held() {
-		return s.store.ReleaseEpic(n, false)
-	}
-	if err := s.reader.ReadSubIssues(ctx, &o); err != nil {
-		return err
-	}
-	if decide.Parent(o.Facts).Kind != decide.ActCloseParent {
-		return s.store.ReleaseEpic(n, false)
-	}
-	var b strings.Builder
-	b.WriteString("Every direct sub-issue is closed, so kindling closes this issue:\n\n")
-	for _, sub := range o.SubIssues {
-		repo := s.gh.RepositoryOf(sub)
-		if strings.EqualFold(repo, s.gh.Repo) {
-			repo = ""
-		}
-		fmt.Fprintf(&b, "- %s#%d %s\n", repo, sub.Number, issue.Neutralise(ledger.OneLine(sub.Title, 200)))
-	}
-	if err := s.publisher.Closing(ctx, n, b.String(), nil, nil); err != nil {
-		return err
-	}
-	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.SubIssues))
-	if err := s.gh.CloseIssue(ctx, n); err != nil {
-		return err
-	}
-	current, err := s.gh.Issue(ctx, n)
-	if err != nil {
-		return err
-	}
-	if current.State != "closed" {
-		return fmt.Errorf("epic #%d is not yet closed", n)
-	}
-	return s.finishEpicClose(current)
-}
-
-func (s *Kindling) finishEpicClose(i github.Issue) error {
-	if err := s.store.ReleaseEpic(i.Number, true); err != nil {
-		return err
-	}
-	if n := s.gh.ParentOf(i); n != 0 {
-		s.sched.Add(n)
-	}
 	return nil
 }
 
