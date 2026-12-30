@@ -12,27 +12,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-// draftItemSchema is the schema of one draft, shared by every result that
-// carries drafts so that they cannot drift.
-const draftItemSchema = `{
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["key", "title", "body", "kind", "areas", "parent", "parent_draft", "after", "blocked_by", "blocks", "kindling_change"],
-          "properties": {
-            "key": {"type": "string"},
-            "title": {"type": "string"},
-            "body": {"type": "string"},
-            "kind": {"type": "string", "enum": [KINDS]},
-            "areas": {"type": "array", "items": {"type": "string"}},
-            "parent": {"type": "integer"},
-            "parent_draft": {"type": "integer"},
-            "after": {"type": "array", "items": {"type": "integer"}},
-            "blocked_by": {"type": "array", "items": {"type": "integer"}},
-            "blocks": {"type": "array", "items": {"type": "integer"}},
-            "kindling_change": {"type": "boolean"}
-          }
-        }`
-
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
 var (
@@ -67,7 +46,7 @@ var (
       "items": DRAFT_ITEM
     }
   }
-}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
+}`, "DRAFT_ITEM", answers.DraftItem(`"task", "design", "spike", "epic"`)))
 	investigatorSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
@@ -135,9 +114,4 @@ func validateFollowups(spawned bool, dependants []int, f []issue.Followup) []str
 		}
 	}
 	return problems
-}
-
-// draftItem is draftItemSchema with the kinds a draft may have.
-func draftItem(kinds string) string {
-	return strings.ReplaceAll(draftItemSchema, "KINDS", kinds)
 }

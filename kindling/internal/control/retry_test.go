@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 )
 
 // retryFixture scripts one model run per result and fails the named runs.
@@ -131,9 +132,7 @@ func TestClosureAnswerReplacesAStoredFailedAccount(t *testing.T) {
 func TestClosureThatCannotStartRecordsNothing(t *testing.T) {
 	f, h := retryFixture(t, nil, closeFinding(t))
 	f.replanStep(actTriage)
-	job := *f.s.closure
-	job.base = func() string { return "no-such-ref" }
-	f.s.closure = &job
+	f.s.closure = closure.New(f.s.config, func() string { return "no-such-ref" }, f.s)
 
 	f.replanStep(actAssessClosure)
 	f.replanStep(actAssessClosure)

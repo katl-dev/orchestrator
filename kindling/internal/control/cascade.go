@@ -3,6 +3,7 @@ package control
 import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
@@ -34,7 +35,7 @@ type jobSet struct {
 	diagnose    *diagnose.Job
 	requirement *requirement.Job
 	grouping    *epicSplitJob
-	closure     *closureJob
+	closure     *closure.Job
 }
 
 func (s *Kindling) cascade() cascade {

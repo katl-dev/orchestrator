@@ -505,6 +505,9 @@ const maxSplitCredits = 4
 // maxFinalLinks bounds final existing decisions between releases.
 const maxFinalLinks = issues.MaxFinalLinks
 
+// Triageable is triageable under the configured limits.
+func (s *Kindling) Triageable(o issue.Snapshot) bool { return triageable(o, s.config().Limits) }
+
 // triageable reports whether ordinary triage is available: the issue
 // is within the generation bound and has triage allowance left.
 func triageable(o issue.Snapshot, limits config.Limits) bool {

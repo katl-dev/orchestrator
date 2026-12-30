@@ -1,5 +1,7 @@
 package issue
 
+import "time"
+
 type ClosureResult struct {
 	Verdict      string                   `json:"verdict"`
 	Reason       string                   `json:"reason"`
@@ -20,4 +22,13 @@ type ClosureReplacement struct {
 	Issue    int    `json:"issue"`
 	Revision string `json:"revision"`
 	Body     string `json:"body"`
+}
+
+// SourceChanged refuses a closure whose source no longer has the scope that
+// triage saw.
+const SourceChanged = "The source issue scope changed after triage."
+
+// RefusedDecision records a decision that kindling could not carry out.
+func RefusedDecision(problem string) Attempt {
+	return Attempt{Role: RoleKindling, Outcome: OutcomeRefused, Detail: problem, Started: time.Now()}
 }
