@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -46,7 +47,7 @@ type Kindling struct {
 	grouping    *epicSplitJob
 	closure     *closureJob
 	scout       *scout.Job
-	risk        *riskJob
+	risk        *risk.Job
 	mechanic    *author.Mechanic
 	fix         *fixJob
 	nits        *nitsJob
@@ -249,7 +250,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, ValidateFollowups: validateFollowups, Git: s.ws, Text: s}
 	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, author: s.author, git: s.ws, text: s}
 	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
-	s.risk = &riskJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
+	s.risk = risk.New(s.config, s.defaultRef, s.ws, s)
 	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.judges.family, facts: s}
 	s.warnConfig(cfg)
 	s.built, s.builtTree = readBuildIdentity()

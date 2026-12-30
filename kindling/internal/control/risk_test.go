@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 )
 
 func verdict(outcome, head string) issue.Attempt {
@@ -200,7 +201,7 @@ func TestOrdinaryVerdictGetsTheOrdinaryReviewer(t *testing.T) {
 	if o.ReviewRole() != config.RoleReviewer {
 		t.Errorf("role = %s, want the ordinary reviewer", o.ReviewRole())
 	}
-	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(riskJudgeSchema) {
+	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(risk.Schema) {
 		t.Errorf("judge ran %d times, want once with its own schema and no web tools", len(h.specs))
 	}
 }
