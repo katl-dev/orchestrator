@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/issues"
@@ -103,7 +104,7 @@ var errRequirementCompactions = errors.New("requirement judge exceeded the compa
 type requirementJob struct {
 	cfg    func() *config.Config
 	base   func() string
-	judges judges
+	judges judges.Chooser
 	git    interface {
 		Head(ctx context.Context, work string) (string, error)
 		Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
@@ -139,7 +140,7 @@ func (j *requirementJob) Run(ctx context.Context, c jobs.Context, o issue.Snapsh
 func (j *requirementJob) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, rec *issue.Attempt) (launched bool, err error) {
 	n := o.Issue.Number
 	cfg := j.cfg()
-	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.family)
+	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.Family)
 	if err != nil {
 		return false, err
 	}

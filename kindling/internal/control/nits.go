@@ -158,7 +158,7 @@ func nitList(findings []issue.Finding) string {
 			continue
 		}
 		fmt.Fprintf(&b, "\n### %s:%d\n\n%s\n", finding.Path, finding.Line, finding.Body)
-		writeNitEdits(&b, finding.Edits)
+		issue.WriteNitEdits(&b, finding.Edits)
 	}
 	return b.String()
 }

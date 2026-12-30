@@ -251,7 +251,7 @@ func (s *Kindling) writeStopEvidence(b *strings.Builder, o issue.Snapshot) {
 	}
 	if o.LatestReview != nil {
 		b.WriteString("\n## Latest review\n\n")
-		writeReview(b, o.LatestReview)
+		issue.WriteReview(b, o.LatestReview)
 	}
 	if o.ReadablePlan() {
 		writePlan(b, o.Plan)

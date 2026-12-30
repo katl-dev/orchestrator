@@ -149,7 +149,7 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	}
 
 	rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
-	if err := f.s.storeUpdate(context.Background(), &attempt.Job{Issue: 7}, recordedCarry{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
+	if err := f.s.storeUpdate(context.Background(), &attempt.Job{Issue: 7}, carried{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,4 +158,19 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	if body := reviews[len(reviews)-1].Display.Body; !strings.Contains(body, want) {
 		t.Errorf("carried comment = %q, missing %q", body, want)
 	}
+}
+
+// carried stores a carried review as the rechecker's update does.
+type carried struct {
+	pr     int
+	source issue.Review
+	head   string
+	note   string
+	rec    issue.Attempt
+}
+
+func (r carried) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	d.CarryReview(issue.PushReview{PR: r.pr, Source: r.source, Note: r.note}, r.head, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)))
+	return nil
 }

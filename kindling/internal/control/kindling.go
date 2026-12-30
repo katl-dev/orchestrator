@@ -27,6 +27,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -36,9 +38,9 @@ import (
 )
 
 type Kindling struct {
-	judges      judges
+	judges      judges.Chooser
 	review      *reviewJob
-	recheck     *recheckJob
+	recheck     *recheck.Job
 	archReview  *archReviewJob
 	plan        *planJob
 	met         *author.MetChecker
@@ -222,10 +224,10 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	}
 	s.buildUpdate = s.build
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
-	s.judges = judges{cfg: s.config}
+	s.judges = judges.New(s.config)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
 	s.review = &reviewJob{cfg: s.config, base: s.defaultRef, log: s.log, judges: s.judges, git: s.ws, text: s, filing: s}
-	s.recheck = &recheckJob{base: s.defaultRef, judges: s.judges, git: s.ws, text: s}
+	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)
 	s.archReview = &archReviewJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, text: s, spread: s}
 	s.triage = &triageJob{cfg: s.config, base: s.defaultRef, text: s}
 	s.requirement = &requirementJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, live: s.gh, facts: s}
@@ -251,7 +253,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, author: s.author, git: s.ws, text: s}
 	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
 	s.risk = risk.New(s.config, s.defaultRef, s.ws, s)
-	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.judges.family, facts: s}
+	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.judges.Family, facts: s}
 	s.warnConfig(cfg)
 	s.built, s.builtTree = readBuildIdentity()
 	if s.built == "" && s.builtTree == "" {

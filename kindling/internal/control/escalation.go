@@ -263,7 +263,7 @@ func (s *Kindling) evidence(o observed) string {
 	b.WriteString(s.lastCheckReport(o.Snapshot))
 	if o.Review != nil && o.Review.Verdict != issue.OutcomeApprove {
 		b.WriteString("\nLatest review:\n")
-		writeReview(&b, o.Review)
+		issue.WriteReview(&b, o.Review)
 	}
 	if d, refused := o.Ledger.LastDiagnosis(); d != nil {
 		fmt.Fprintf(&b, "\nDiagnosis (%s): %s\n", d.Outcome, d.Detail)

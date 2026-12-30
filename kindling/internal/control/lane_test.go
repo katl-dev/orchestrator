@@ -1335,7 +1335,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		}
 	})
 	t.Run("not empty", func(t *testing.T) {
-		h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: issue.OutcomeStale, Summary: "the change moved"})}}
+		h := &scriptedReviewer{results: []string{`{"verdict":"stale","summary":"the change moved"}`}}
 		f, _ := reviewFixture(t, h, true, "two/c/low")
 		o, err := f.s.observe(context.Background(), 7)
 		if err != nil {
@@ -1358,7 +1358,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 // A real holds verdict must replace the earlier review's family relation with
 // the rechecker's relation to the writer of the current head.
 func TestRecheckThatHoldsUpdatesModelFamilyDisclosure(t *testing.T) {
-	h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: issue.OutcomeHolds, Summary: "the change still holds"})}}
+	h := &scriptedReviewer{results: []string{`{"verdict":"holds","summary":"the change still holds"}`}}
 	f, head := reviewFixture(t, h, true, "one/b/low")
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low"}}

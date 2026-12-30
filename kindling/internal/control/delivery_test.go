@@ -120,7 +120,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
-				return s.storeUpdate(ctx, j, recordedCarry{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
+				return s.storeUpdate(ctx, j, carried{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{

@@ -7,6 +7,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -16,7 +17,7 @@ import (
 func testCascade() cascade {
 	return cascade{jobSet{
 		implement: &implementJob{}, fix: &fixJob{}, rebase: &rebaseJob{}, nits: &nitsJob{}, restoreNits: &restoreNitsJob{},
-		plan: &planJob{}, scout: &scout.Job{}, archReview: &archReviewJob{}, risk: &risk.Job{}, review: &reviewJob{}, recheck: &recheckJob{},
+		plan: &planJob{}, scout: &scout.Job{}, archReview: &archReviewJob{}, risk: &risk.Job{}, review: &reviewJob{}, recheck: &recheck.Job{},
 		triage: &triageJob{}, diagnose: &diagnoseJob{}, requirement: &requirementJob{}, grouping: &epicSplitJob{}, closure: &closureJob{},
 	}}
 }
