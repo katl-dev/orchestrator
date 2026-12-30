@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,8 +16,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review/reviewtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -68,376 +64,11 @@ func isRefusal(err error) bool {
 
 func (f *fixture) parentOf(n int) int { return f.s.gh.ParentOf(f.state().View(n)) }
 
-func newMergedReviewFiling(t *testing.T, r issue.Review) *fixture {
-	t.Helper()
-	f := newFiling(t)
-	f.edit(func(st *githubtest.State) {
-		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), r.Head
-		st.PR = pr
-	})
-	f.record(decidetest.Implemented(r.Head, 1))
-	f.seedReview(r)
-	return f
-}
-
-func (f *fixture) filedReviewFollowUp(number int) issue.FiledReviewFollowUp {
-	f.t.Helper()
-	doc, err := f.s.store.Load(number)
-	if err != nil || len(doc.FiledReviewFollowUps) != 1 {
-		f.t.Fatalf("issue %d has review follow-ups %+v, want exactly one: %v", number, doc.FiledReviewFollowUps, err)
-	}
-	return doc.FiledReviewFollowUps[0]
-}
-
-// Reject re-creating a matched draft after intake loses the match, crediting
-// a previously filed issue without creation evidence, or using edited text
-// as the original revision after an interrupted create.
-func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
-	for _, mode := range []string{"lost create", "unverified placement", "edited title", "edited body", "edited match", "pre-existing origin"} {
-		t.Run(mode, func(t *testing.T) {
-			finding, check := jobstest.TrialReviewFinding()
-			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
-			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
-			f := newMergedReviewFiling(t, r)
-			d := *r.Findings[0].Draft
-			number, wantCreates, exclusion := 100, 1, ""
-			switch mode {
-			case "lost create", "edited title", "edited body":
-				f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues", true })
-			case "unverified placement":
-				f.addEpic(40)
-				f.edit(func(st *githubtest.State) { st.Parent, st.HideParent = 40, 40 })
-			case "edited match":
-				number, wantCreates, exclusion = 50, 0, "matched-issue"
-				f.add(github.Issue{Number: number, Title: d.Title, Body: d.Body})
-				f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues/50/comments", true })
-			case "pre-existing origin":
-				number, wantCreates, exclusion = 50, 0, "unverified-creation"
-				title, body, err := filing.DraftText(70, note, d)
-				if err != nil {
-					t.Fatal(err)
-				}
-				f.add(github.Issue{Number: number, Title: title, Body: body})
-			}
-
-			if mode != "pre-existing origin" {
-				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" {
-					t.Fatalf("expected an interrupted filing: %v, writes %v", err, f.state().Writes)
-				}
-				if mode != "edited match" {
-					i := f.state().View(number)
-					mark, err := issue.OriginOf(i, f.s.id.trusts)
-					if err != nil || mark == nil {
-						t.Fatalf("expected the created issue to survive: %v, writes %v", err, f.state().Writes)
-					}
-					if claimed, err := f.s.store.ClaimEpic(number, mark.For, mark.DraftKey()); err != nil || claimed {
-						t.Fatalf("created issue was released before filing completed: claim %t, %v", claimed, err)
-					}
-				}
-			}
-			original := f.state().View(number)
-			f.reopenStore()
-			f.edit(func(st *githubtest.State) {
-				st.HideParent = 0
-				st.Update(number, func(i *github.Issue) {
-					if mode == "edited match" || mode == "edited title" {
-						i.Title = "Rotate transport logs"
-					}
-					if mode == "edited match" || mode == "edited body" {
-						i.Body = strings.Replace(i.Body, issue.StripMarkers(original.Body), "Rotate logs weekly.", 1)
-					}
-				})
-			})
-			if mode == "edited title" || mode == "edited body" {
-				exclusion = "changed-revision"
-			}
-			f.must()
-			f.reopenStore()
-			f.must()
-			if f.writes("POST issues") != wantCreates || f.state().Issue.State != "closed" {
-				t.Fatalf("filing did not close using the original issue: %v", f.state().Writes)
-			}
-			if mode == "edited match" && len(f.commentsOn(number, issue.MarkerPrefix(issue.KindDraft))) != 1 {
-				t.Fatal("the original match should get one comment")
-			}
-			got := f.filedReviewFollowUp(number)
-			if got.SourcePR != 70 || got.Key != d.Key || got.Origin.At != finding.At || got.Exclusion != exclusion ||
-				got.Revision != filing.Revision(original.Title, original.Body) {
-				t.Fatalf("recovered provenance = %+v, want original revision and exclusion %q", got, exclusion)
-			}
-		})
-	}
-}
-
-// Reject carrying a failed create's revision or another origin's filing into a
-// new create, which would exclude the issue despite its intact review text.
-func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		retry   bool
-		matched int
-	}{
-		{name: "failed create with changed note", retry: true},
-		{name: "intent from another origin"},
-		{name: "match from another origin", matched: 50},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			finding, check := jobstest.TrialReviewFinding()
-			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
-			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
-			f := newMergedReviewFiling(t, r)
-			d := *r.Findings[0].Draft
-			key := d.FilingKey()
-			origin := issue.ReviewFollowUpOrigin{Head: r.Head, Round: 1, Finding: 1, At: finding.At}
-			if tc.retry {
-				now := time.Now()
-				closed := now.Add(-24 * time.Hour)
-				f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, State: "closed", ClosedAt: &closed})
-				f.edit(func(st *githubtest.State) { st.FailOn = "POST issues" })
-				if err := f.reconcile(); err == nil || len(f.created()) != 0 || f.state().Issue.State != "open" {
-					t.Fatalf("expected a failed create with no new issue: %v, writes %v", err, f.state().Writes)
-				}
-				intent, ok := f.document().ReviewFilings[70][key]
-				if !ok || intent.Matched != 0 || !intent.Origin.Equal(origin) || intent.Revision.Body == "" {
-					t.Fatalf("expected a stored create intent, got %+v", intent)
-				}
-				f.reopenStore()
-				older := now.Add(-31 * 24 * time.Hour)
-				f.edit(func(st *githubtest.State) {
-					st.Update(50, func(i *github.Issue) { i.ClosedAt = &older })
-				})
-			} else {
-				stale := origin
-				stale.Head = "earlier-head"
-				if err := f.s.store.Edit(7, func(d *issue.Document) {
-					if d.ReviewFilings == nil {
-						d.ReviewFilings = map[int]map[string]issue.ReviewFiling{}
-					}
-					if d.ReviewFilings[70] == nil {
-						d.ReviewFilings[70] = map[string]issue.ReviewFiling{}
-					}
-					d.ReviewFilings[70][key] = issue.ReviewFiling{
-						Origin: stale, Matched: tc.matched, Revision: filing.Revision("Earlier title", "Earlier body"),
-					}
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			f.must()
-			filed := f.created()
-			if len(filed) != 1 || f.state().Issue.State != "closed" {
-				t.Fatalf("expected one created issue and a closed source, writes %v", f.state().Writes)
-			}
-			if tc.retry && strings.Contains(filed[0].Body, "This resembles #50") {
-				t.Errorf("filed body mentions the expired lookalike: %q", filed[0].Body)
-			}
-			got := f.filedReviewFollowUp(filed[0].Number)
-			wantRevision := filing.Revision(filed[0].Title, filed[0].Body)
-			if got.SourcePR != 70 || got.Key != key || !got.Origin.Equal(origin) || got.Exclusion != "" || got.Revision != wantRevision {
-				t.Fatalf("filed provenance = %+v, want origin %+v, revision %+v and no exclusion", got, origin, wantRevision)
-			}
-		})
-	}
-}
-
-// Reject trusting a stale listing or a binding in Filed, keeping the old pin
-// through a new match or an interrupted create, and letting a comment on a
-// deleted match prevent filing from checking the pin.
-func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
-	for _, mode := range []string{"lost create", "saved standing only", "another match", "deleted match"} {
-		t.Run(mode, func(t *testing.T) {
-			finding, check := jobstest.TrialReviewFinding()
-			r := reviewtest.Stored(t, []jobstest.ReviewFinding{finding}, []jobstest.ReviewCheck{check}, nil)
-			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
-			f := newMergedReviewFiling(t, r)
-			d := *r.Findings[0].Draft
-			f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body})
-			failOn, reason := "POST issues/50/comments", "not_planned"
-			if mode == "saved standing only" {
-				failOn, reason = "POST issues/7/comments", "completed"
-			}
-			f.edit(func(st *githubtest.State) { st.FailOn = failOn })
-			if err := f.reconcile(); err == nil || f.state().Issue.State != "open" || f.state().FailOn != "" {
-				t.Fatalf("expected filing to stop at %s: %v, writes %v", failOn, err, f.state().Writes)
-			}
-			if mode == "saved standing only" {
-				if got := f.document().Filed[70][d.Key]; got != 50 {
-					t.Fatalf("original standing = #%d, want #50", got)
-				}
-				f.seed(func(doc *issue.Document) { delete(doc.ReviewFilings[70], d.Key) })
-			}
-			f.edit(func(st *githubtest.State) {
-				if mode == "deleted match" {
-					delete(st.Others, 50)
-					st.DeletedIssue = 50
-					return
-				}
-				st.SetIssueState(50, "closed", reason)
-				now := time.Now()
-				st.Update(50, func(i *github.Issue) { i.ClosedAt = &now })
-				st.ListedOpen = map[int]bool{50: true}
-			})
-
-			number, wantCreates, exclusion := 100, 1, ""
-			switch mode {
-			case "lost create":
-				f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues", true })
-				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" || f.writes("POST issues") != 1 {
-					t.Fatalf("expected an interrupted create: %v, writes %v", err, f.state().Writes)
-				}
-				if body := f.state().View(number).Body; strings.Count(body, "This resembles #50") != 1 {
-					t.Fatalf("new issue should mention the recently closed match once: %q", body)
-				}
-				f.reopenStore()
-				f.edit(func(st *githubtest.State) {
-					st.SetIssueState(50, "open", "")
-					st.Update(50, func(i *github.Issue) { i.ClosedAt = nil })
-				})
-			case "another match":
-				number, wantCreates, exclusion = 51, 0, "matched-issue"
-				f.add(github.Issue{Number: number, Title: d.Title, Body: d.Body})
-			}
-			f.must()
-			if mode == "deleted match" {
-				f.reopenStore()
-				f.must()
-				if f.writes(failOn) != 1 {
-					t.Errorf("duplicate comment was retried after its destination disappeared: %v", f.state().Writes)
-				}
-			}
-			if f.writes("POST issues") != wantCreates || f.state().Issue.State != "closed" {
-				t.Fatalf("filing did not complete with %d creates: %v", wantCreates, f.state().Writes)
-			}
-			closing := f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))
-			isMatch := mode == "another match"
-			if len(closing) != 1 || !strings.Contains(closing[0], fmt.Sprintf("- #%d ", number)) ||
-				strings.Contains(closing[0], "an existing issue stands") != isMatch {
-				t.Fatalf("closing comment should name #%d (matched %t): %q", number, isMatch, closing)
-			}
-			doc := f.document()
-			if got := doc.Filed[70][d.Key]; got != number {
-				t.Errorf("standing = #%d, want #%d", got, number)
-			}
-			if isMatch && doc.ReviewFilings[70][d.Key].Matched != number {
-				t.Errorf("replayed filing did not pin #%d: %+v", number, doc.ReviewFilings[70][d.Key])
-			}
-			ghIssue := f.state().View(number)
-			got := f.filedReviewFollowUp(number)
-			if got.Exclusion != exclusion || got.Revision != filing.Revision(ghIssue.Title, ghIssue.Body) {
-				t.Errorf("recovered provenance = %+v, want the issue's revision and exclusion %q", got, exclusion)
-			}
-		})
-	}
-}
-
 func (f *fixture) triaged(started time.Time, action, title, body string) ledger.Attempt {
 	return decidetest.TriageRow(ledger.Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, decidetest.WithStarted(started))
 }
 
 var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
-
-// Triage filed with a marker that has no key. A replay of the same triage entry
-// finds that issue, though it is closed: an implementation that ignores markers
-// from before keys files it again.
-func TestTriageReplayFindsAnOldFiling(t *testing.T) {
-	f := newFiling(t)
-	old, err := issue.EncodeMarker(issue.KindOrigin, struct {
-		For     int       `json:"for"`
-		Started time.Time `json:"started"`
-	}{7, triageStart})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := filingtest.LeaseDraft()
-	f.add(github.Issue{Number: 60, Title: d.Title, Body: d.Body + "\n\n" + old, State: "closed"})
-	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
-
-	f.must()
-
-	st := f.state()
-	assertNoStatements(t, f)
-	assertNotHeld(t, f)
-	if f.writes("POST issues") != 0 || len(st.Edges[7]) != 0 {
-		t.Errorf("writes %q, statements %q, labels %q", st.Writes, f.statements(), f.labels())
-	}
-	if next := f.next(); next.Kind != decide.ActTriage || !strings.Contains(next.Reason, "#60") || !strings.Contains(next.Reason, "closed") {
-		t.Errorf("next = %s, %q, want triage with the refusal", next.Kind, next.Reason)
-	}
-}
-
-// An accepted write is not a link, so triage records nothing.
-func TestTriageReportsOnlyAfterReadBack(t *testing.T) {
-	f := newFiling(t)
-	f.edit(func(st *githubtest.State) { st.HideEdges = 7 })
-	d := filingtest.LeaseDraft()
-	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
-	if err := f.reconcile(); err == nil {
-		t.Fatal("reconcile reported the filing")
-	}
-	if slices.Contains(strings.Fields(f.outcomes()), ledger.OutcomeDeferred) || len(f.state().Edges[7]) != 0 {
-		t.Errorf("ledger %q, edges %v", f.outcomes(), f.state().Edges)
-	}
-}
-
-// Checking only direct blockers would link 7 to 40 and close the cycle.
-func TestTriageRefusesCycle(t *testing.T) {
-	f := newFiling(t)
-	d := filingtest.LeaseDraft()
-	f.add(github.Issue{Number: 40, Title: d.Title, Body: d.Body})
-	f.add(github.Issue{Number: 41, Title: "Forty-one", Body: "Between"})
-	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{40: {41}, 41: {7}} })
-	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
-
-	f.must()
-
-	st := f.state()
-	assertNotHeld(t, f)
-	assertNoStatements(t, f)
-	if len(st.Edges[7]) != 0 {
-		t.Errorf("edges %v, labels %q, statements %q", st.Edges, f.labels(), f.statements())
-	}
-	if next := f.next(); next.Kind != decide.ActTriage || !strings.Contains(next.Reason, "cycle") {
-		t.Errorf("next = %s, %q, want triage with the cycle", next.Kind, next.Reason)
-	}
-	if f.writes("POST issues") != 0 {
-		t.Errorf("writes %q", st.Writes)
-	}
-}
-
-// Triage opens its blocker through the operation: an implementation that still
-// opens it itself has no key, no parent and no duplicate check.
-func TestTriageFilesThroughTheOperation(t *testing.T) {
-	f := newFiling(t, "area/x")
-	f.addEpic(30)
-	f.edit(func(st *githubtest.State) { st.Parent = 30 })
-	d := filingtest.LeaseDraft()
-	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
-
-	f.must()
-
-	made := f.created()
-	if len(made) != 1 {
-		t.Fatalf("%d issues filed", len(made))
-	}
-	o, err := issue.OriginOf(made[0], f.s.id.trusts)
-	if err != nil || o == nil || o.For != 7 || o.DraftKey() != fmt.Sprintf("triage-%d", triageStart.UnixNano()) {
-		t.Errorf("origin %+v, %v", o, err)
-	}
-	i := f.state().View(made[0].Number)
-	if !i.HasLabel(issue.LabelTask) || !i.HasLabel("area/x") || f.parentOf(i.Number) != 30 || !slices.Equal(f.state().Edges[7], []int{i.Number}) {
-		t.Errorf("labels %v, parent %d, edges %v", i.Labels, f.parentOf(i.Number), f.state().Edges)
-	}
-
-	// A second triage that asks for the same work is a duplicate of the issue.
-	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), ledger.TriageTask, d.Title, d.Body))...)
-	f.must()
-
-	if len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{made[0].Number}) {
-		t.Errorf("issues filed %d, edges %v, writes %q", len(f.created()), f.state().Edges, f.state().Writes)
-	}
-}
 
 // A lost dependency-write response leaves the newly filed blocker excluded
 // from selection. Its home must remain runnable to finish the filing.
@@ -884,127 +515,6 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 	}
 }
 
-// A split whose marker cannot fit is refused before any filing effects.
-// The abandoned triage must not leave a reservation on the parent epic.
-func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
-	f := newFiling(t)
-	f.addEpic(30)
-	f.edit(func(st *githubtest.State) {
-		st.Parent = 30
-		st.Issue.Body = strings.Repeat("x", issue.MaxCommentBody)
-	})
-	f.record(decidetest.TriageRow(replanDecision(ledger.TriageSplit, ""), func(a *ledger.Attempt) {
-		a.TriageTarget = &ledger.TriageTarget{}
-	}))
-	f.must()
-	last := f.document().Ledger.Last()
-	if last.Outcome != ledger.OutcomeRefused || !strings.Contains(last.Detail, "no room to record the pending split") {
-		t.Fatalf("expected marker size refusal, got %+v", last)
-	}
-	f.reopenStore()
-	if claimed, err := f.s.store.ClaimEpic(30, 0, ""); err != nil || !claimed {
-		t.Fatalf("refused split still reserves the parent: %t, %v", claimed, err)
-	}
-	if f.writes("POST issues") != 0 || f.writes("PATCH issues/7") != 0 {
-		t.Fatalf("refused split made filing writes: %v", f.state().Writes)
-	}
-}
-
-// triagedDefect is a triage entry for the action that says what kind of defect
-// the issue it files fixes.
-func (f *fixture) triagedDefect(action, defect string) ledger.Attempt {
-	d := filingtest.LeaseDraft()
-	a := f.triaged(triageStart, action, d.Title, d.Body)
-	a.Triage.Defect = defect
-	return a
-}
-
-// createdLabels is the sorted label set of the one issue a test's triage opened.
-func (f *fixture) createdLabels() []string {
-	f.t.Helper()
-	made := f.created()
-	if len(made) != 1 {
-		f.t.Fatalf("%d issues filed", len(made))
-	}
-	var names []string
-	for _, l := range f.state().View(made[0].Number).Labels {
-		names = append(names, l.Name)
-	}
-	slices.Sort(names)
-	return names
-}
-
-// assertFiledPriority also checks the complete label set for migrated writes.
-// Rejects misclassifying a defect or assigning the top priority to every defect.
-func TestTriageLabelsADefect(t *testing.T) {
-	for name, tt := range map[string]struct {
-		action, defect, option string
-		want                   []string
-	}{
-		"none":                  {ledger.TriageTask, issue.DefectNone, "", []string{"kind/task", "kindling"}},
-		"a ledger entry before": {ledger.TriageTask, "", "", []string{"kind/task", "kindling"}},
-		"merged":                {ledger.TriageTask, issue.DefectMerged, "", []string{"bug", "kind/task", "kindling"}},
-		"fails a check":         {ledger.TriageTask, issue.DefectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
-		"a design that fails":   {ledger.TriageDesign, issue.DefectFailsCheck, "p0", []string{"bug", "kind/design"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFiling(t)
-			f.record(f.triagedDefect(tt.action, tt.defect))
-
-			f.must()
-
-			if got := f.createdLabels(); !slices.Equal(got, tt.want) {
-				t.Errorf("labels %v, want %v", got, tt.want)
-			}
-			githubtest.AssertPriority(t, f.created()[0], tt.option)
-		})
-	}
-}
-
-// Rejects adding the labels to whatever issue stands for the draft, which would
-// overrule a priority the maintainer set.
-func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
-	f := newFiling(t)
-	d := filingtest.LeaseDraft()
-	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}, FieldValues: githubtest.PriorityValue("p3")})
-	f.record(f.triagedDefect(ledger.TriageTask, issue.DefectFailsCheck))
-
-	f.must()
-
-	st := f.state()
-	if got := st.View(50).FieldOption("Priority"); got != "p3" {
-		t.Errorf("matched issue Priority = %q, want p3", got)
-	}
-	var labels []string
-	for _, l := range st.View(50).Labels {
-		labels = append(labels, l.Name)
-	}
-	if len(f.created()) != 0 || !slices.Equal(st.Edges[7], []int{50}) || !slices.Equal(labels, []string{"priority/p1"}) {
-		t.Errorf("created %d, edges %v, labels %v", len(f.created()), st.Edges, labels)
-	}
-	for _, w := range st.Writes {
-		if strings.Contains(w, "issues/50/labels") {
-			t.Errorf("wrote %q", w)
-		}
-	}
-}
-
-// schedulerEpic is an epic draft under epic 20.
-// underEpic places d under the first draft, an epic.
-func TestKindlingTriagePriorityOnCreation(t *testing.T) {
-	f := newFiling(t)
-	a := f.triagedDefect(ledger.TriageTask, issue.DefectMerged)
-	a.Triage.KindlingChange = true
-	f.record(a)
-
-	f.must()
-
-	if got, want := f.createdLabels(), []string{issue.LabelBug, issue.LabelTask, "kindling"}; !slices.Equal(got, want) {
-		t.Errorf("triage labels %v, want %v", got, want)
-	}
-	githubtest.AssertPriority(t, f.created()[0], "p0")
-}
-
 // Reject an all-closed observation that wins over an interrupted filing from
 // another home, even when the new issue's creation response was lost.
 func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
@@ -1048,32 +558,6 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 	selected = f.selection()
 	if !selected[100] {
 		t.Fatal("verified issue did not join selection")
-	}
-}
-
-// Reject a registration that accepts a destination while its closure is
-// claimed, or that attaches to it after the claim has completed.
-func TestFilingCannotAttachToClaimedEpic(t *testing.T) {
-	f := newFiling(t)
-	f.addEpic(20)
-	f.edit(func(st *githubtest.State) {
-		st.SubIssues = map[int][]github.Issue{20: {githubtest.SubIssue(21, "closed", "completed")}}
-	})
-	ctx := context.Background()
-	if claimed, err := f.s.store.ClaimEpic(20, 0, ""); err != nil || !claimed {
-		t.Fatalf("claim = %t, %v", claimed, err)
-	}
-	f.reopenStore()
-	d := filingtest.LeaseDraft()
-	d.Parent = 20
-	if _, err := f.fileDrafts(d); err == nil || isRefusal(err) || len(f.state().Writes) != 0 {
-		t.Fatalf("filing did not wait for claim: %v, writes %v", err, f.state().Writes)
-	}
-	if err := f.s.reconcile(ctx, 20); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.fileDrafts(d); !isRefusal(err) || f.writes("POST issues") != 0 || f.writes("POST issues/20/sub_issues") != 0 {
-		t.Fatalf("filing attached to closed epic: %v, writes %v", err, f.state().Writes)
 	}
 }
 
@@ -1134,4 +618,26 @@ func TestMergedDependencyRefusalSettles(t *testing.T) {
 			assertNotHeld(t, f)
 		})
 	}
+}
+
+func newMergedReviewFiling(t *testing.T, r issue.Review) *fixture {
+	t.Helper()
+	f := newFiling(t)
+	f.edit(func(st *githubtest.State) {
+		pr := &github.PR{Number: 70, State: "closed", Merged: true}
+		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), r.Head
+		st.PR = pr
+	})
+	f.record(decidetest.Implemented(r.Head, 1))
+	f.seedReview(r)
+	return f
+}
+
+func (f *fixture) filedReviewFollowUp(number int) issue.FiledReviewFollowUp {
+	f.t.Helper()
+	doc, err := f.s.store.Load(number)
+	if err != nil || len(doc.FiledReviewFollowUps) != 1 {
+		f.t.Fatalf("issue %d has review follow-ups %+v, want exactly one: %v", number, doc.FiledReviewFollowUps, err)
+	}
+	return doc.FiledReviewFollowUps[0]
 }

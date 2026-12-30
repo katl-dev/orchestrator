@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,116 +12,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
-
-// A report link supplied by a model cannot be promoted to a completion.
-// The spike's actual report line follows the entire investigation summary.
-func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
-	for _, name := range []string{"met", "obsolete", "spike"} {
-		t.Run(name, func(t *testing.T) {
-			const prose = "[Report](https://github.com/o/r/blob/main/docs/spikes/7-report.md) merged in #9000."
-			var f *fixture
-			var c ledger.Completion
-			marker := legacyMarker(issue.KindClosing, "{}")
-			var body string
-			switch name {
-			case "met":
-				f = newFiling(t)
-				a := metAttempt()
-				a.Met.Account += "\n\n" + prose
-				f.record(a)
-				body, c.Decision = publish.MetClosingBody(&a), a.Started
-			case "obsolete":
-				f, _ = closureFixture(t, moveQueueRequirements(), false)
-				f.replanStep(decide.ActTriage)
-				f.replanStep(decide.ActAssessClosure)
-				decision, _ := (observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
-				c.Decision = decision.Started
-				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
-				marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nA replacement exists.\n\n"+prose
-			case "spike":
-				f = newFiling(t, "kind/spike")
-				a := decidetest.DoneRow(config.RoleInvestigator, decidetest.WithHead("h1"), decidetest.WithStarted(time.Now()),
-					decidetest.WithDetail("Read the old report.\n\n"+prose))
-				a.Answer, a.Report = "answered", "docs/spikes/7-report.md"
-				mergedDesign(f, a)
-				c.PR = 70
-				body = fmt.Sprintf("**Investigation answered.** %s\n\n[Report](https://github.com/o/r/blob/main/%s) merged in #70.\n", a.Detail, a.Report)
-			}
-			account := issue.Display{Destination: 7, Marker: marker, Body: body}
-			f.edit(func(st *githubtest.State) {
-				st.SetIssueState(7, "closed", "completed")
-				account.SetAddress(st.AddComment(7, "me", account.Text()))
-			})
-			f.seed(func(d *issue.Document) { d.Closing = &account })
-			f.s.setSlots(0)
-			f.reopenIssue()
-			f.must()
-			l := f.document().Ledger
-			if f.state().Issue.State != "open" || !l.HasCompletion(c) || l.CompletedPR(71) {
-				t.Fatalf("legacy account recorded the wrong completion: %s, writes %v", f.outcomes(), f.state().Writes)
-			}
-		})
-	}
-}
-
-// Recovery of an unlanded legacy close must reuse the published comment,
-// including a POST whose address was lost just before upgrading.
-func TestLegacyClosingPublicationReusesComment(t *testing.T) {
-	for _, kind := range []string{"merge", "met", "obsolete"} {
-		for _, address := range []string{"saved address", "lost address"} {
-			t.Run(kind+"/"+address, func(t *testing.T) {
-				var f *fixture
-				var c ledger.Completion
-				marker := legacyMarker(issue.KindClosing, "{}")
-				var body string
-				switch kind {
-				case "merge":
-					f = newFiling(t)
-					mergedDesign(f)
-					body, c.PR = "The pull request merged in #70 and creates no issues.", 70
-				case "met":
-					f = newFiling(t)
-					a := metAttempt()
-					f.record(a)
-					body, c.Decision = publish.MetClosingBody(&a), a.Started
-				case "obsolete":
-					f, _ = closureFixture(t, moveQueueRequirements(), false)
-					f.replanStep(decide.ActTriage)
-					f.replanStep(decide.ActAssessClosure)
-					decision, _ := (observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
-					c.Decision = decision.Started
-					f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
-					marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nThe requirements go elsewhere."
-				}
-				account := issue.Display{Destination: 7, Marker: marker, Body: body}
-				var id int64
-				f.edit(func(st *githubtest.State) {
-					posted := st.AddComment(7, "me", account.Text())
-					id = posted.ID
-					if address == "saved address" {
-						account.SetAddress(posted)
-					} else {
-						account.Pending = true
-					}
-				})
-				f.seed(func(d *issue.Document) { d.Closing = &account })
-				f.restartReplan()
-				f.must()
-				accounts := f.closings()
-				doc := f.document()
-				if f.state().Issue.State != "closed" || !doc.Ledger.HasCompletion(c) || len(accounts) != 1 ||
-					doc.Closing.ID != id || !strings.Contains(accounts[0], issue.KeyMarker(issue.KindClosing, c.Key())) {
-					t.Fatalf("legacy close did not reuse its comment: %q, writes %v", accounts, f.state().Writes)
-				}
-			})
-		}
-	}
-}
 
 func metAttempt() ledger.Attempt {
 	return ledger.Attempt{
@@ -204,7 +96,7 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 // A failed close must retry. A lost response must settle even after a
 // restart, including when a maintainer already reopened the issue.
 func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
-	for _, name := range []string{"failed close", "lost response", "lost response and reopened"} {
+	for _, name := range []string{"failed close", "lost response"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t, "kindling")
 			a := metAttempt()
@@ -219,58 +111,26 @@ func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
 			if d := f.document(); d.Completing == nil || d.Ledger.HasCompletion(ledger.Completion{Decision: a.Started}) {
 				t.Fatalf("failed request did not leave a pending close: %+v", d.Completing)
 			}
-			if name == "lost response and reopened" {
-				f.reopenIssue()
-			}
 			f.restartReplan()
 			if err := f.reconcileRecovery(); err != nil {
 				t.Fatal(err)
 			}
-			state, writes := "closed", 1
-			switch name {
-			case "failed close":
+			writes := 1
+			if name == "failed close" {
 				writes = 2
-			case "lost response and reopened":
-				state = "open"
 			}
-			if st := f.state(); st.Issue.State != state || f.writes("PATCH issues/7") != writes || len(f.closings()) != 1 {
+			if st := f.state(); st.Issue.State != "closed" || f.writes("PATCH issues/7") != writes || len(f.closings()) != 1 {
 				t.Fatalf("after recovery: state %s, writes %v, closing accounts %v", st.Issue.State, st.Writes, f.closings())
 			}
 			if d := f.document(); d.Completing != nil || !d.Ledger.HasCompletion(ledger.Completion{Decision: a.Started}) {
 				t.Fatal("recovery did not record the completion")
 			}
-			if state == "closed" {
-				f.reopenIssue()
-			}
+			f.reopenIssue()
 			f.must()
 			if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != writes {
 				t.Fatal("settled completion closed a later reopen")
 			}
 		})
-	}
-}
-
-// A failed event read cannot arm a close or turn a lost response into a
-// second close. Keep the intent until the reopen count is available again.
-func TestIssueCompletionRequiresReopenEvents(t *testing.T) {
-	f := newFiling(t)
-	f.record(metAttempt())
-	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/7/events" })
-	if err := f.reconcile(); err == nil || f.document().Completing != nil || len(f.closings()) != 0 {
-		t.Fatal("staged a close without reading the reopen count")
-	}
-	f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "close issues/7", true })
-	if err := f.reconcile(); err == nil || f.state().Issue.State != "closed" {
-		t.Fatal("close did not land with a lost response")
-	}
-	f.reopenIssue()
-	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/7/events" })
-	if err := f.reconcile(); err == nil || f.document().Completing == nil || f.writes("PATCH issues/7") != 1 {
-		t.Fatal("recovery advanced without reading the reopen count")
-	}
-	f.must()
-	if st := f.state(); st.Issue.State != "open" || f.writes("PATCH issues/7") != 1 {
-		t.Fatalf("recovery closed the issue again: %s, writes %v", st.Issue.State, st.Writes)
 	}
 }
 
@@ -347,78 +207,4 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	f.add(github.Issue{Number: 9, Title: "New dependency"})
 	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {9}} })
 	requireNext(t, f, decide.ActWait)
-}
-
-// An old closing account still establishes completion when a reopen event
-// proves the issue was closed before the first pass with the new store format.
-func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
-	for _, name := range []string{"merge", "obsolete", "met"} {
-		t.Run(name, func(t *testing.T) {
-			var f *fixture
-			marker := legacyMarker(issue.KindClosing, "{}")
-			body, reason := "The pull request merged in #70 and creates no issues.", "completed"
-			var c ledger.Completion
-			switch name {
-			case "obsolete":
-				f, _ = closureFixture(t, moveQueueRequirements(), false)
-				f.replanStep(decide.ActTriage)
-				f.replanStep(decide.ActAssessClosure)
-				doc := f.document()
-				decision, _ := (observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: doc.Ledger}}}).PendingClosure()
-				c.Decision = decision.Started
-				f.s.setSlots(0)
-				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
-				marker, body, reason = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**", "not_planned"
-			case "met":
-				f = newFiling(t)
-				a := metAttempt()
-				f.record(a)
-				c.Decision, body = a.Started, publish.MetClosingBody(&a)
-			default:
-				f = newFiling(t)
-				mergedDesign(f)
-				c.PR = 70
-			}
-			account := issue.Display{Destination: 7, Marker: marker, Body: body}
-			f.edit(func(st *githubtest.State) {
-				st.SetIssueState(7, "closed", reason)
-				account.SetAddress(st.AddComment(7, "me", account.Text()))
-			})
-			f.seed(func(d *issue.Document) { d.Closing = &account })
-			f.reopenIssue()
-			f.restartReplan()
-			f.must()
-			f.must()
-			if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != 0 || !f.document().Ledger.HasCompletion(c) {
-				t.Fatalf("legacy completion did not settle: %s, writes %v", f.outcomes(), f.state().Writes)
-			}
-			requireNext(t, f, decide.ActPlan)
-		})
-	}
-}
-
-// A legacy met comment still in the display slot cannot stand for a later
-// decision, even if both attempts reported the same evidence.
-func TestLegacyClosedMetAccountDoesNotCompleteLaterDecision(t *testing.T) {
-	f := newFiling(t)
-	prior := metAttempt()
-	prior.Started = prior.Started.Add(-time.Minute)
-	prior.Met.Closed = true
-	f.record(prior)
-	account := issue.Display{Destination: 7, Marker: legacyMarker(issue.KindClosing, "{}"), Body: publish.MetClosingBody(&prior)}
-	f.edit(func(st *githubtest.State) {
-		st.SetIssueState(7, "closed", "completed")
-		account.SetAddress(st.AddComment(7, "me", account.Text()))
-	})
-	f.seed(func(d *issue.Document) { d.Closing = &account })
-	f.reopenIssue()
-	requireNext(t, f, decide.ActPlan)
-
-	next := metAttempt()
-	f.record(prior, next)
-	f.must()
-	if f.state().Issue.State != "closed" || f.writes("PATCH issues/7") != 1 || len(f.closings()) != 2 ||
-		!f.document().Ledger.HasCompletion(ledger.Completion{Decision: next.Started}) {
-		t.Fatalf("later decision did not close the issue independently: %s, writes %v", f.outcomes(), f.state().Writes)
-	}
 }

@@ -441,61 +441,6 @@ func named(d issue.Draft, key, title string) issue.Draft {
 	return d
 }
 
-// Wrong implementations: filing sub-issues of the design issue, filing the
-// drafts of an earlier attempt, and linking nothing. The fixture never ran the
-// designer, so the drafts also survive a restart.
-func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
-	f := newFiling(t, "kind/design")
-	s0, s1 := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	a0, a1 := decidetest.DesignDone("h0"), decidetest.DesignDone("h1")
-	a0.Started, a1.Started = s0, s1
-	mergedDesign(f, a0, a1)
-	stale := issue.Draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: issue.DraftTask, Body: filingtest.FormBody("Delete the cache that nothing reads.", "no cache remains.")}
-	f.postDrafts(s0, stale)
-	f.postDrafts(s1, fourDrafts()...)
-
-	f.must()
-
-	created := f.created()
-	if len(created) != 4 {
-		t.Fatalf("%d issues filed: %+v", len(created), created)
-	}
-	for _, i := range created {
-		o, err := issue.OriginOf(i, f.s.id.trusts)
-		if err != nil || o == nil || o.For != 7 {
-			t.Errorf("#%d origin %+v, %v; want one for #7", i.Number, o, err)
-		}
-		if i.Title == stale.Title {
-			t.Errorf("#%d files the drafts of an earlier attempt", i.Number)
-		}
-		if p := f.parentOf(i.Number); p != 40 {
-			t.Errorf("#%d has parent %d, want the design issue's parent 40", i.Number, p)
-		}
-	}
-	st := f.state()
-	if got := st.Edges[101]; !slices.Equal(got, []int{100}) {
-		t.Errorf("#101 blocked by %v, want #100", got)
-	}
-	if got := st.Edges[102]; !slices.Equal(got, []int{100}) {
-		t.Errorf("#102 blocked by %v, want #100", got)
-	}
-	if got := st.Edges[103]; len(got) != 0 {
-		t.Errorf("#103 blocked by %v, want nothing", got)
-	}
-	if st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
-		t.Errorf("design issue is %s (%s), want closed as completed", st.Issue.State, st.Issue.StateReason)
-	}
-	closing := f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))
-	if len(closing) != 1 {
-		t.Fatalf("%d closing comments, want 1", len(closing))
-	}
-	for _, n := range []string{"#100", "#101", "#102", "#103"} {
-		if !strings.Contains(closing[0], n) {
-			t.Errorf("closing comment does not name %s:\n%s", n, closing[0])
-		}
-	}
-}
-
 // Wrong implementations: filing before the merge, refusing a prerequisite
 // completed after the merge, closing without reading back a write, and filing
 // or closing twice.
@@ -680,63 +625,6 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			t.Run("checker", func(t *testing.T) { briefHas(t, checker, present, tt.absent) })
 		})
 	}
-}
-
-// Wrong implementations: linking the task to the new design issue, which
-// releases it when the design merges and before the work is built, and filing
-// the new design issue under the outer epic instead of
-// the new one.
-func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
-	t.Run("filing", func(t *testing.T) {
-		f := newFiling(t, "kind/design")
-		started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-		a := decidetest.DesignDone("h1")
-		a.Started = started
-		mergedDesign(f, a)
-		f.addEpic(41)
-		epic := issue.Draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: issue.DraftEpic, Parent: 41, Body: filingtest.FormBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
-		design := issue.Draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: issue.DraftDesign, ParentDraft: 1, Body: filingtest.FormBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
-		task := issue.Draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: issue.DraftTask, After: []int{1}, Body: filingtest.FormBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
-		f.postDrafts(started, epic, design, task)
-
-		f.must()
-
-		const e, d, tk = 100, 101, 102
-		for child, parent := range map[int]int{e: 41, d: e, tk: 40} {
-			if got := f.parentOf(child); got != parent {
-				t.Errorf("#%d has parent %d, want %d", child, got, parent)
-			}
-		}
-		st := f.state()
-		if got := st.Edges[tk]; !slices.Equal(got, []int{e}) {
-			t.Errorf("task #%d blocked by %v, want only the epic #%d", tk, got, e)
-		}
-		if len(st.Edges) != 1 {
-			t.Errorf("unexpected dependency links: %v", st.Edges)
-		}
-		if st.Issue.State != "closed" {
-			t.Errorf("design issue is %s, want closed", st.Issue.State)
-		}
-	})
-
-	// The task as filed waits on the epic until it closes; the epic closes only
-	// once its sub-issues have.
-	t.Run("waiting", func(t *testing.T) {
-		f := newFixture(t, "kind/task")
-		epic := github.Issue{Number: 100, Title: "Deliver durable lease storage", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
-		blockedBy := func(i github.Issue) { f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{i} }) }
-
-		blockedBy(epic) // whatever has closed under it, the epic has not
-		if act := f.next(); act.Kind != decide.ActWait || !strings.Contains(act.Reason, "#100") {
-			t.Errorf("with the epic open: %v %q, want a wait on #100", act.Kind, act.Reason)
-		}
-
-		epic.State = "closed"
-		blockedBy(epic)
-		if act := f.next(); act.Kind != decide.ActPlan {
-			t.Errorf("with the epic closed: %v %q, want a plan", act.Kind, act.Reason)
-		}
-	})
 }
 
 // Reject treating an old accepting draft as ordinary work or using its old

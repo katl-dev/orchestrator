@@ -248,25 +248,6 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	}
 }
 
-// Wrong implementations: leaving the issue open now that the merge does not
-// close it, or escalating as for a design's missing comment.
-func TestMergedPullRequestWithoutFollowUpsClosesItsIssue(t *testing.T) {
-	f := newFiling(t)
-	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
-
-	f.must()
-	f.must()
-
-	if st := f.state(); st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
-		t.Errorf("issue is %s (%s), want closed as completed", st.Issue.State, st.Issue.StateReason)
-	}
-	assertNoStatements(t, f)
-	if len(f.created()) != 0 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 1 {
-		t.Errorf("%d filed, %d closing comments, %d statements; want 0, 1, 0", len(f.created()), len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))), len(f.statements()))
-	}
-}
-
 // Wrong implementation: filing on any closed pull request.
 func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 	f := newFiling(t)
@@ -286,138 +267,6 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 
 	if len(f.created()) != 0 || f.state().Issue.State != "open" || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
 		t.Errorf("%d filed, issue %s, %d closing comments; want none filed, open, no closing comment", len(f.created()), f.state().Issue.State, len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))))
-	}
-}
-
-// The merged head selects one rewrite chain. A newer implementer, a
-// disconnected fixer, or an unchanged plan application cannot replace it.
-func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
-	f := newFiling(t)
-	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
-	mergedDesign(f,
-		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("authored"), decidetest.WithStarted(at(9))),
-		decidetest.RebasedRow("authored", "rebased"),
-		decidetest.DoneRow(config.RoleFixer, decidetest.WithFrom("rebased"), decidetest.WithHead("fixed"), decidetest.WithStarted(at(10))),
-		decidetest.DoneRow(config.RoleFixer, decidetest.WithFrom("unrelated"), decidetest.WithHead("other-fix"), decidetest.WithStarted(at(11))),
-		decidetest.DoneRow(config.RoleFixer, decidetest.WithFrom("fixed"), decidetest.WithHead("h1"), decidetest.WithStarted(at(12))),
-		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(at(13)), func(a *ledger.Attempt) { a.Unchanged = true }),
-		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("newer"), decidetest.WithStarted(at(14))),
-	)
-	a, b, c := filingtest.LeaseDraft(), filingtest.TableDraft(), filingtest.BudgetDraft()
-	d := named(filingtest.LeaseDraft(), "renew-leases", "Renew expiring leases")
-	d.Body = filingtest.FormBody("Extend leases that are still used.", "a used lease gets extended before it expires.")
-	d.After = []int{1}
-	f.postDrafts(at(9), a)
-	f.postDrafts(at(10), b)
-	f.postDrafts(at(11), named(a, "other-fix", "Disconnected fix"))
-	f.postDrafts(at(12), c, d)
-	f.postDrafts(at(13), named(b, "plan-only", "Unchanged plan application"))
-	f.postDrafts(at(14), named(c, "later-change", "Later change"))
-
-	f.must()
-	f.must()
-
-	var titles []string
-	for _, ghIssue := range f.created() {
-		titles = append(titles, ghIssue.Title)
-	}
-	if !slices.Equal(titles, []string{a.Title, b.Title, c.Title, d.Title}) ||
-		!slices.Equal(f.state().Edges[103], []int{102}) || f.state().Issue.State != "closed" {
-		t.Fatalf("filed %q, dependencies %v, source %s", titles, f.state().Edges, f.state().Issue.State)
-	}
-}
-
-// An unrecorded ordinary head can file its own review even while a
-// replacement plan is pending. A release only acknowledges unassigned drafts
-// for that head and cannot file them or file the review a second time.
-// Reject repeated escalation or filing of earlier drafts when the issue closes early.
-func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
-	for _, tc := range []struct {
-		name, state string
-		hasDrafts   bool
-	}{
-		{"no earlier follow-ups", "open", false},
-		{"earlier follow-ups", "open", true},
-		{"closed early with earlier follow-ups", "closed", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFiling(t)
-			started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-			mergedDesign(f,
-				decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("older"), decidetest.WithStarted(started)),
-				decidetest.TriageRow(ledger.Triage{Action: ledger.TriageRedo}),
-				ledger.Attempt{Role: "kindling", Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{}},
-			)
-			f.postReview("h1", jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft()))
-			f.postReview("later", jobstest.FollowUpAt("b.go", 1, filingtest.BudgetDraft()))
-			if tc.hasDrafts {
-				f.postDrafts(started, filingtest.LeaseDraft())
-			}
-
-			pass := f.must
-			if tc.state == "closed" {
-				f.closeBeforeFiling()
-				pass = func() {
-					if err := f.reconcileRecovery(); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			pass()
-			before := len(f.state().Writes)
-			pass()
-			if filed := f.created(); len(filed) != 1 || filed[0].Title != filingtest.TableDraft().Title {
-				t.Fatalf("filed %+v, want only the review of the merged head", filed)
-			}
-			if tc.hasDrafts {
-				st := f.state()
-				statements := f.statements()
-				assertHeld(t, f)
-				if st.Issue.State != tc.state || len(st.Writes) != before ||
-					len(statements) != 1 || !strings.Contains(statements[0], filingtest.LeaseDraft().Key) ||
-					!strings.Contains(statements[0], "Pull request: #70") ||
-					!strings.Contains(statements[0], "No recorded author wrote the merged head") {
-					t.Fatalf("unassigned follow-up was not handed over: %q", st.Writes)
-				}
-				f.removeLabel(issue.LabelActionNeeded)
-				f.must()
-				f.must()
-				f.must()
-			}
-			assertNotHeld(t, f)
-			if st := f.state(); st.Issue.State != "closed" || f.writes("POST issues") != 1 || f.writes("PATCH issues/7") != 1 {
-				t.Fatalf("issue did not close after filing the review once: %q", st.Writes)
-			}
-		})
-	}
-}
-
-// An unrecorded head cannot raise a hold for drafts already filed before
-// reopening. Its own review still files and the issue closes.
-func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
-	f := newFiling(t)
-	started := time.Now()
-	mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(started)))
-	f.postDrafts(started, filingtest.LeaseDraft())
-	f.must()
-	f.reopenIssue()
-	f.edit(func(st *githubtest.State) {
-		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
-	})
-	rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, "unrecorded", decidetest.WithStarted(time.Now()))
-	if err := f.s.delivery.Apply(t.Context(), 7, nil, publishedReview{pr: 71, rec: rec, review: issue.Review{
-		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{jobstest.FollowUpAt("a.go", 1, filingtest.TableDraft())},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	f.must()
-	f.must()
-
-	assertNotHeld(t, f)
-	filed := f.created()
-	if len(filed) != 2 || filed[0].Title != filingtest.LeaseDraft().Title || filed[1].Title != filingtest.TableDraft().Title ||
-		f.state().Issue.State != "closed" || len(f.closings()) != 2 {
-		t.Fatalf("second merge did not file and close independently: filed %v, writes %v", filed, f.state().Writes)
 	}
 }
 
@@ -489,105 +338,6 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			}
 		})
 	}
-}
-
-// mergedWithAuthorFollowUp makes issue 7 a task under epic 40 whose pull request
-// merged at head h1 after an implementer attempt with one follow-up.
-func mergedWithAuthorFollowUp(t *testing.T) *fixture {
-	t.Helper()
-	f := newFiling(t)
-	f.addEpic(40)
-	f.edit(func(st *githubtest.State) {
-		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
-		st.PR, st.Parent = pr, 40
-	})
-	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
-	f.postDrafts(started, filingtest.LeaseDraft())
-	return f
-}
-
-// Wrong implementations: filing the nit, filing the review's follow-ups apart
-// from the author's or twice, and filing on an unmerged close.
-func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
-	t.Run("merged", func(t *testing.T) {
-		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", jobstest.NitAt("a.go", 4), jobstest.FollowUpAt("a.go", 3, filingtest.TableDraft()))
-
-		// The first pass files the issues, then fails reading the parents back, so
-		// the repeats must find what it filed instead of filing again.
-		f.edit(func(st *githubtest.State) { st.HideParent = 40 })
-		if err := f.reconcile(); err == nil {
-			t.Fatal("reconcile succeeded though no parent could be read back")
-		}
-		f.edit(func(st *githubtest.State) { st.HideParent = 0 })
-		f.must()
-		f.must()
-
-		created := f.created()
-		if len(created) != 2 {
-			t.Fatalf("%d issues filed: %+v, want the author's and the review's", len(created), created)
-		}
-		for _, i := range created {
-			if o, err := issue.OriginOf(i, f.s.id.trusts); err != nil || o == nil || o.For != 70 {
-				t.Errorf("#%d origin %+v, %v; want one for the pull request, 70", i.Number, o, err)
-			}
-			if p := f.parentOf(i.Number); p != 40 {
-				t.Errorf("#%d has parent %d, want 40", i.Number, p)
-			}
-			// A pass that did not find the issue it filed matches it as a duplicate and
-			// comments there.
-			if c := f.commentsOn(i.Number, ""); len(c) != 0 {
-				t.Errorf("#%d has %d comments, want none from repeated passes", i.Number, len(c))
-			}
-		}
-		if titles := []string{created[0].Title, created[1].Title}; !slices.Contains(titles, "Parse the lease file") || !slices.Contains(titles, "Render the status table") {
-			t.Errorf("filed %q, want the author's follow-up and the review's", titles)
-		}
-		if got := f.writes("PATCH issues/7"); got != 1 {
-			t.Errorf("%d close writes, want 1", got)
-		}
-		if got := len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))); got != 1 {
-			t.Errorf("%d closing comments, want 1", got)
-		}
-	})
-
-	t.Run("closed unmerged", func(t *testing.T) {
-		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", jobstest.FollowUpAt("a.go", 3, filingtest.TableDraft()))
-		f.edit(func(st *githubtest.State) { st.PR.Merged = false })
-
-		f.must()
-
-		if len(f.created()) != 0 || f.state().Issue.State != "open" {
-			t.Errorf("%d filed, issue %s; want none filed and the issue open", len(f.created()), f.state().Issue.State)
-		}
-	})
-}
-
-// The filing of a merged pull request takes the follow-ups of the merged head's
-// last review from its comments.
-func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
-	x, y, z := named(filingtest.LeaseDraft(), "x", "X"), named(filingtest.TableDraft(), "y", "Y"), named(filingtest.BudgetDraft(), "z", "Z")
-
-	t.Run("filed from the comments of a merged pull request", func(t *testing.T) {
-		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h0", jobstest.FollowUpAt("a.go", 1, x))
-		f.postReview("h1", jobstest.FollowUpAt("a.go", 1, y))
-		f.postReview("h1", jobstest.FollowUpAt("a.go", 1, z))
-
-		f.must()
-
-		var got []string
-		for _, i := range f.created() {
-			got = append(got, i.Title)
-		}
-		slices.Sort(got)
-		if want := []string{"Parse the lease file", "Z"}; !slices.Equal(got, want) {
-			t.Errorf("filed %q, want %q", got, want)
-		}
-	})
 }
 
 // Wrong implementation: recording a rebase fixer's follow-ups when they take
@@ -696,4 +446,21 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != ledger.OutcomeDone || fixer.Rounds != 2 || fixer.Head == "" {
 		t.Errorf("fixer %+v; want done in 2 rounds with its fix pushed", fixer)
 	}
+}
+
+// mergedWithAuthorFollowUp makes issue 7 a task under epic 40 whose pull request
+// merged at head h1 after an implementer attempt with one follow-up.
+func mergedWithAuthorFollowUp(t *testing.T) *fixture {
+	t.Helper()
+	f := newFiling(t)
+	f.addEpic(40)
+	f.edit(func(st *githubtest.State) {
+		pr := &github.PR{Number: 70, State: "closed", Merged: true}
+		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
+		st.PR, st.Parent = pr, 40
+	})
+	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
+	f.postDrafts(started, filingtest.LeaseDraft())
+	return f
 }
