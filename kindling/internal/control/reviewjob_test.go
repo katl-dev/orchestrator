@@ -151,7 +151,7 @@ func briefs(t *testing.T, f *fixture, text reviewText, o issue.Snapshot) (finder
 	get := func() *config.Config { return &cfg }
 	found := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRegression, 0))
 	run := &scriptedRun{replies: []string{found, confirmReview(found)}}
-	job := reviewjob.New(get, f.s.defaultRef, f.s.log, judges.New(get), run, text, f.s, f.s.filer, f.s.gh)
+	job := reviewjob.New(get, f.s.defaultRef, f.s.log, judges.New(get), run, text, f.s.consolidation, f.s.filer, f.s.gh)
 	if _, err := job.Run(t.Context(), run, o); err != nil {
 		t.Fatal(err)
 	}

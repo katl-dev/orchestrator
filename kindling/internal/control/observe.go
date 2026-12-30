@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -311,7 +310,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	}
 	if pr.Merged {
 		if o.Issue.State == "open" && !o.Design() {
-			o.archFollowUps, err = s.architectureDraftsForHead(ctx, &o.Snapshot, &o.spreadFiling)
+			o.archFollowUps, err = s.consolidation.Drafts(ctx, &o.Snapshot, &o.spread)
 			if err != nil {
 				return o, fmt.Errorf("observe architectural follow-ups: %w", err)
 			}
@@ -388,7 +387,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	if pr.State == "open" {
 		facts := o.SpreadHead
 		if o.DesignReview() || o.Spike() {
-			facts, err = s.measureSpread(ctx, o.Snapshot, nil)
+			facts, err = s.consolidation.Measure(ctx, o.Snapshot)
 			if err != nil {
 				// These roles do not owe a spread review. Missing
 				// movement facts grant no ordering preference.
@@ -659,18 +658,8 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	head := o.PR.Head.SHA
 	cfg := s.config().Architecture
 	if !o.Spike() && len(cfg.Code)+len(cfg.Tests) > 0 {
-		readCtx, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		measurement := spreadMeasurement{s: s, o: o.Snapshot, accounts: true, heads: map[string]spread.Head{}}
-		measured, err := measurement.measure(readCtx, head)
-		if err != nil {
-			return err
-		}
-		if len(measured.Discarded) > 0 {
-			s.log.Info("discarded author decision sites", "pr", o.PR.Number, "sites", measured.Discarded)
-		}
-		o.SpreadHead, err = measurement.pending(readCtx, measured)
-		if err != nil {
+		var err error
+		if o.SpreadHead, err = s.consolidation.Pending(ctx, o.Snapshot); err != nil {
 			return err
 		}
 	}
@@ -751,7 +740,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 			}
 			delete(pending, key)
 			if r.Head != head {
-				r, err = s.carryScoutReport(ctx, r, head)
+				r, err = s.consolidation.CarryScout(ctx, r, head)
 				if err != nil {
 					return err
 				}

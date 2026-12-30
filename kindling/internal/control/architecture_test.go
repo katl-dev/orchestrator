@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
@@ -668,7 +670,7 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 	f := newFixture(t)
 	const reusable = "// Reuse the existing name resolver"
 	in := duplicateInstance()
-	id := architectureDraft("b.go\x00"+reusable, "", in).Key
+	id := consolidation.Key("b.go\x00"+reusable, in.What)
 	result := strings.Replace(doneResult(t), "{", `{"consolidated":["`+id+`"],`, 1)
 	h := &scriptedReviewer{results: []string{result}, scripts: []string{"printf '\\n// Fix the regression\\n' >> b.go"}}
 	f.fakeDelivery(h)
@@ -773,7 +775,7 @@ func TestReportedConsolidationsAffectFilingAtMerge(t *testing.T) {
 			a, b := duplicateInstance(), duplicateInstance()
 			b.Added.Line, b.What = 4, "Share the formatter"
 			first := implemented(fixed, 0)
-			first.Consolidated = []string{architectureDraft("b.go\x00"+aLine, judged, a).Key, "architecture-unknown"}
+			first.Consolidated = []string{consolidation.Key("b.go\x00"+aLine, a.What), "architecture-unknown"}
 			if tc.failed {
 				first.Outcome = ledger.OutcomeFailed
 			}

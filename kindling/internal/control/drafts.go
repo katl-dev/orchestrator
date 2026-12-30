@@ -11,7 +11,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // mergedFilingRefusal uses the ordinary hold path once. After its release a
@@ -63,53 +62,10 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.
 
 	// Record the squash evidence for the window, and bind spread answers
 	// covered by existing work or duplicate drafts to their standing issues.
-	// Assignment by PR and correction key makes the recording safe to repeat.
 	var spreadCoverage []string
-	if o.spreadMerged != nil {
+	if o.spread.Merged != nil {
 		if err := s.store.Edit(n, func(doc *issue.Document) {
-			if doc.SpreadMerges == nil {
-				doc.SpreadMerges = map[int]issue.SpreadMerge{}
-			}
-			merged := *o.spreadMerged
-			merged.Cohorts = doc.SpreadMerges[o.PR.Number].Cohorts
-			if len(o.spreadBindings) == 0 {
-				doc.SpreadMerges[o.PR.Number] = merged
-				return
-			}
-			if doc.Filed == nil {
-				doc.Filed = map[int]map[string]int{}
-			}
-			if doc.Filed[source] == nil {
-				doc.Filed[source] = map[string]int{}
-			}
-			if doc.SpreadPaths == nil {
-				doc.SpreadPaths = map[int]map[string][]string{}
-			}
-			if doc.SpreadPaths[source] == nil {
-				doc.SpreadPaths[source] = map[string][]string{}
-			}
-			for _, binding := range o.spreadBindings {
-				number := binding.Issue
-				if binding.DuplicateKey != "" {
-					number = doc.Filed[source][binding.DuplicateKey]
-				}
-				covered := number > 0
-				if number == 0 {
-					number = doc.Filed[source][binding.Key]
-				}
-				if number > 0 {
-					doc.Filed[source][binding.Key] = number
-					doc.SpreadPaths[source][binding.Key] = binding.Paths
-					if merged.Cohorts == nil {
-						merged.Cohorts = map[string][]spread.HeadIdentity{}
-					}
-					merged.Cohorts[binding.Key] = binding.Cohort
-					if covered {
-						spreadCoverage = append(spreadCoverage, fmt.Sprintf("- Spread correction %s is covered by #%d.", binding.Key, number))
-					}
-				}
-			}
-			doc.SpreadMerges[o.PR.Number] = merged
+			spreadCoverage = o.spread.Record(doc, o.PR.Number, source)
 		}); err != nil {
 			return err
 		}
@@ -142,7 +98,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.
 	for _, coverage := range spreadCoverage {
 		fmt.Fprintf(&b, "\n%s", coverage)
 	}
-	for _, unfiled := range o.spreadUnfiled {
+	for _, unfiled := range o.spread.Unfiled {
 		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
 	if err := s.publishClosing(ctx, n, b.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {

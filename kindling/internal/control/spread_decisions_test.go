@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
+
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -353,7 +355,7 @@ func TestDecisionSpreadOversizedSquashEvidence(t *testing.T) {
 	f, h, _, _ := authorSpreadFixture(t, 100)
 	o := spreadObserve(t, f)
 	answer := spreadIssue(o.SpreadHead.Candidates[0])
-	d, err := spreadDraft(answer, o.SpreadHead.Candidates, 70)
+	d, err := consolidation.SpreadDraft(answer, o.SpreadHead.Candidates, 70)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +386,7 @@ func TestDecisionSpreadKeepsUnfiledSitesAndBindsCoverage(t *testing.T) {
 			c := o.SpreadHead.Candidates[0]
 			answer := answerSpread(c, decision)
 			if decision == "issue" {
-				_, matches, err := f.s.SpreadBrief(t.Context(), o.Snapshot)
+				_, matches, err := f.s.archReview.SpreadBrief(t.Context(), o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered coverage: %v, %v", matches, err)
 				}
@@ -594,7 +596,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	c := f.repo.Commit(decisionBranch, map[string]string{"unrelated.txt": "later delivery\n"}, "update a note")
 	recordSpreadHead(f, decisionDelivery(c, files, threeDecisionFiles()...))
 	got = spreadObserve(t, f).SpreadHead
-	if !spreadIDs(got)[decisionID] || len(got.Candidates) != 0 {
+	if !slices.ContainsFunc(got.Identities, func(i spread.HeadIdentity) bool { return i.ID == decisionID }) || len(got.Candidates) != 0 {
 		t.Errorf("delivery reopened the approved decision: %+v", got)
 	}
 }
@@ -724,7 +726,7 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 			if len(candidates) != 2 || candidates[0].Kind != spread.RepeatedEdit || candidates[1].Kind != spread.AuthorDecision {
 				t.Fatalf("expected a wide repeated edit followed by an author decision, got %d candidates", len(candidates))
 			}
-			brief, evidence, err := f.s.SpreadBrief(t.Context(), o.Snapshot)
+			brief, evidence, err := f.s.archReview.SpreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -802,7 +804,7 @@ func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
 	}
 	wide := candidates[0]
 	answer := spreadIssue(wide)
-	d, err := spreadDraft(answer, candidates, o.PR.Number)
+	d, err := consolidation.SpreadDraft(answer, candidates, o.PR.Number)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -851,7 +853,7 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 			if len(o.SpreadHead.Candidates) != 2 {
 				t.Fatalf("long evidence dropped a candidate: %d candidates", len(o.SpreadHead.Candidates))
 			}
-			brief, evidence, err := f.s.SpreadBrief(t.Context(), o.Snapshot)
+			brief, evidence, err := f.s.archReview.SpreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -869,7 +871,7 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 			other := answerSpread(o.SpreadHead.Candidates[0], "leave")
 			for _, a := range []roles.SpreadAnswer{answerSpread(author, "leave"), spreadIssue(author)} {
 				problems := spread.ValidateAnswers(evidence, []roles.SpreadAnswer{other, a}, func(answer roles.SpreadAnswer) error {
-					_, err := spreadDraft(answer, o.SpreadHead.Candidates, o.PR.Number)
+					_, err := consolidation.SpreadDraft(answer, o.SpreadHead.Candidates, o.PR.Number)
 					return err
 				})
 				if len(problems) > 0 {

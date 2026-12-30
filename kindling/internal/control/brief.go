@@ -212,7 +212,7 @@ func (s *Kindling) writeFix(ctx context.Context, b *brief.Brief, o issue.Snapsho
 		b.Review(fix.Review)
 	}
 	if o.AuthorRole() == config.RoleImplementer && !fix.Conflict {
-		if err := s.writeOptionalConsolidations(ctx, b, o); err != nil {
+		if err := s.consolidation.WriteOptional(ctx, b, o); err != nil {
 			if ctx.Err() != nil {
 				return err
 			}
@@ -281,36 +281,6 @@ func (s *Kindling) WriteInterruptedJobs(ctx context.Context, b *strings.Builder,
 			b.WriteString(closingFence)
 		}
 	}
-}
-
-func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *brief.Brief, o issue.Snapshot) error {
-	followUps, err := s.architectureFollowUpsForHead(ctx, o)
-	if err != nil {
-		return err
-	}
-	consolidations := slices.DeleteFunc(followUps, func(f architectureFollowUp) bool {
-		return f.instance.Decision != ledger.DecisionConsolidate
-	})
-	if len(consolidations) == 0 {
-		return nil
-	}
-	paths, err := s.ws.BranchChanges(ctx, s.defaultRef(), o.PR.Head.SHA, nil)
-	if err != nil {
-		return err
-	}
-	b.Section("Optional consolidations")
-	b.Text("These do not block the pull request and are the only exception to \"Fix what is reported below and nothing else.\" Make each consolidation whose existing code fits and whose edit stays within the files this pull request already changes. Leave the others for filing at merge.")
-	b.Text("Files changed by this pull request:")
-	var changed []string
-	for _, path := range paths {
-		changed = append(changed, fmt.Sprintf("%q", path))
-	}
-	b.List(changed)
-	for _, f := range consolidations {
-		b.Subsection("%s (judged at %s)", f.draft.Key, issue.ShortSHA(f.head))
-		b.Instances([]ledger.Instance{f.instance})
-	}
-	return nil
 }
 
 func (s *Kindling) InvestigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error) {

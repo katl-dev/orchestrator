@@ -396,13 +396,13 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			if last := f.lastAttempt(config.RoleArchitecture); !last.ArchJudgment() || len(h.specs) != 1 {
 				t.Fatalf("judgment = %+v, %d calls", last, len(h.specs))
 			}
-			_, note, shown := strings.Cut(h.specs[0].Brief, unitContextText)
+			_, note, shown := strings.Cut(h.specs[0].Brief, unitContextHeading)
 			if shown != tc.shown {
 				t.Fatalf("unit context shown = %t, want %t", shown, tc.shown)
 			}
 			if shown {
 				var got spread.UnitNote
-				if err := json.NewDecoder(strings.NewReader(note)).Decode(&got); err != nil {
+				if err := json.NewDecoder(strings.NewReader(note[strings.IndexByte(note, '{'):])).Decode(&got); err != nil {
 					t.Fatal(err)
 				}
 				if got.End != "window-end" || len(got.Rows) != 1 || got.Rows[0].Issue != 41 || got.Rows[0].Count != 90 || !slices.Equal(got.Rows[0].NewPaths, []string{"unit/new.go"}) {
@@ -465,9 +465,11 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 				if !strings.Contains(evidence, "Possible coverage #93:") || !strings.Contains(evidence, "Evidence 4 at") {
 					t.Fatal("the brief lost coverage matches or numbered sites")
 				}
-			} else if !strings.Contains(evidence, unitContextText) {
+			} else if !strings.Contains(evidence, unitContextHeading) {
 				t.Fatal("the unrendered membership list crowded out the unit note")
 			}
 		})
 	}
 }
+
+const unitContextHeading = "\n## Units gaining code files\n"

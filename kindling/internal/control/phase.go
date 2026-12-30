@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -76,8 +77,8 @@ type observed struct {
 	rerunLines            int // minimum PR size for reruns after an earlier judgment
 	// prLines counts additions and deletions against the default branch's merge
 	// base when the size gate applies. A skipped measurement leaves it zero.
-	prLines int
-	spreadFiling
+	prLines       int
+	spread        consolidation.Filing
 	archFollowUps []issue.Draft
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR need the maintainer's approval before it merges.
@@ -104,14 +105,6 @@ type observed struct {
 	// head has no recorded author.
 	unassignedDrafts []issue.Draft
 	closingRecorded  bool
-}
-
-// spreadFiling is what previewing a head's spread drafts found for filing
-// them at merge.
-type spreadFiling struct {
-	spreadMerged   *issue.SpreadMerge
-	spreadBindings []spreadBinding
-	spreadUnfiled  []string
 }
 
 type rebuildNeed struct {
