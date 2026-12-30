@@ -145,7 +145,7 @@ func maintainerNeedStatement(n Need) Statement {
 	return Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed}
 }
 
-func requirementRoute(o observed, limits config.Limits, stop *Attempt) action {
+func (c cascade) requirementRoute(o observed, limits config.Limits, stop *Attempt) action {
 	st := maintainerNeedStatement(*stop.Need)
 	hold := action{kind: actEscalate, reason: st.Summary, statement: &st}
 	if !localRequirementStop(stop) || o.ledger.ceilingRemainder() != nil || o.ledger.ceilingTriage() != nil ||
@@ -164,7 +164,7 @@ func requirementRoute(o observed, limits config.Limits, stop *Attempt) action {
 	case o.ledger.spentAttempts(role) >= o.ledger.attemptAllowance(role, limits.Attempts, o.blockedBy):
 		st.Blocks += "\n\nThere is no ordinary attempt left for the interrupted job."
 	default:
-		return action{kind: actJudgeRequirement, reason: st.Summary, statement: &st}
+		return action{kind: actJudgeRequirement, reason: st.Summary, statement: &st, job: c.jobs.requirement}
 	}
 	return hold
 }
@@ -409,17 +409,14 @@ func (j requirementJudgment) account() string {
 		neutralise(a.Original), neutralise(a.Replacement), neutralise(a.Reason), neutralise(a.Evidence), neutralise(a.Rejected), j.Base)
 }
 
-func requirementNext(o observed, limits config.Limits, a *Attempt) (action, bool) {
+func (c cascade) requirementNext(o observed, limits config.Limits, a *Attempt) (action, bool) {
 	j := a.Requirement
 	switch j.Disposition {
 	case "":
 		return action{kind: actApplyRequirement, reason: "apply the recorded requirement judgment"}, true
 	case requirementDesign:
-		return action{
-			kind: actTriage, final: !triageable(o, limits),
-			reason: "The Requirement judge identified a separate design question.\n\n" +
-				a.Need.What + "\n\n" + a.Need.Why,
-		}, true
+		return c.ordinaryTriageStep(o, limits, "The Requirement judge identified a separate design question.\n\n"+
+			a.Need.What+"\n\n"+a.Need.Why), true
 	case requirementHold, requirementRefuse:
 		stop := o.ledger.requirementAuthor(j.Stop)
 		if !requirementStop(stop) {
@@ -473,7 +470,7 @@ func (l Ledger) requirementDecisions() []*requirementJudgment {
 
 // resumeRequirement keeps the old head out of review and merge until the
 // interrupted author has delivered under the changed criterion.
-func resumeRequirement(o observed, limits config.Limits) (action, bool) {
+func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bool) {
 	direction, since := o.ledger.requirementDirection()
 	saved := o.ledger.releasedRequirement()
 	if direction == nil && saved == nil {
@@ -504,7 +501,7 @@ func resumeRequirement(o observed, limits config.Limits) (action, bool) {
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}, true
 	}
 	if role == config.RolePlanner {
-		act := plan(o, limits)
+		act := c.plan(o, limits)
 		if act.kind == actPlan {
 			act.reason = reason
 		}
@@ -514,9 +511,7 @@ func resumeRequirement(o observed, limits config.Limits) (action, bool) {
 		if act, wait := atCap(o, limits); wait {
 			return act, true
 		}
-		act := implement(o, limits, nil, reason)
-		act.freshAuthor = true
-		return act, true
+		return c.withFreshAuthor(c.implement(o, limits, nil, reason), nil), true
 	}
 	fix := &fixInput{
 		head: o.pr.Head.SHA, review: o.latestReview, asked: o.asked, requested: o.requested,
@@ -528,9 +523,7 @@ func resumeRequirement(o observed, limits config.Limits) (action, bool) {
 	if fix.review != nil && fix.review.Verdict == outcomeApprove {
 		fix.review = nil
 	}
-	act := implement(o, limits, fix, reason)
-	act.freshAuthor = true
-	return act, true
+	return c.withFreshAuthor(c.implement(o, limits, fix, reason), fix), true
 }
 
 func (s *Kindling) requirementReversal(ctx context.Context, o observed, l Ledger) (*requirementReversal, error) {

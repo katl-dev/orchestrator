@@ -33,7 +33,7 @@ type triageOrder struct {
 	followClosure bool // the issue was just found to stand, so it may not be closed
 }
 
-func (j *triageJob) with(o triageOrder) modelJob { return triageWork{j, o} }
+func (j *triageJob) with(o triageOrder) modelJob { return &triageWork{j, o} }
 
 type triageWork struct {
 	*triageJob

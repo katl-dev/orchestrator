@@ -161,14 +161,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	s.noteLane(&o)
 	limits := s.config().Limits
-	act := derive(o, limits)
+	act := s.cascade().derive(o, limits)
 	if act.kind == actJudgeRequirement && len(s.config().Roles[config.RoleRequirementJudge].Profiles) == 0 {
-		act.kind = actEscalate
+		act.kind, act.job = actEscalate, nil
 		act.statement.Blocks += "\n\nNo Requirement judge profile is available."
 	}
 	if act.kind == actDiagnose {
 		if _, enabled := s.config().Roles[config.RoleDiagnoser]; !enabled {
-			act.kind = actEscalate
+			act.kind, act.job = actEscalate, nil
 			act.statement.Blocks += "\n\nThe diagnoser is disabled."
 		}
 	}
@@ -304,9 +304,16 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return s.handOver(ctx, o, st)
 		}
 		requestedSlot = true
-		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason}
+		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason, job: s.diagnose.with(diagnoseOrder{stop: st})}
 		stage = prStage(o, diagnose)
-		return s.start(ctx, o, diagnose, "diagnosis", s.perform(s.diagnose.with(diagnoseOrder{stop: st}), o))
+		return s.start(ctx, o, diagnose, jobName(o, diagnose.kind), s.perform(diagnose.job, o))
+	}
+	if act.job != nil {
+		run := s.perform(act.job, o)
+		if act.free {
+			return s.startFree(ctx, o, act, jobName(o, act.kind), run)
+		}
+		return start(jobName(o, act.kind), run)
 	}
 	switch act.kind {
 	case actNone, actWait:
@@ -319,23 +326,12 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.release(ctx, o)
 	case actEscalate:
 		return hold(*act.statement)
-	case actJudgeRequirement:
-		return start("requirement judge", s.perform(s.requirement, o))
 	case actApplyRequirement:
 		return s.applyRequirement(ctx, o)
-	case actDiagnose:
-		return start("diagnosis", s.perform(s.diagnose.with(diagnoseOrder{stop: *act.statement, ceiling: act.ceiling}), o))
 	case actUnblock:
 		return s.unblock(ctx, o, limits)
-	case actAssessEpicSplit:
-		return start("epic split designer", s.perform(s.grouping, o))
-	case actAssessClosure:
-		return start("closure designer", s.perform(s.closure, o))
 	case actApplyClosure:
 		return s.applyClosure(ctx, o)
-	case actTriage:
-		order := triageOrder{reason: act.reason, final: act.final, restricted: act.restricted, allowFiling: act.allowFiling, followClosure: act.followClosure}
-		return start("triage", s.perform(s.triage.with(order), o))
 	case actMerge:
 		// The step lock serializes merges. Each merge needs an observation
 		// begun after the previous merge call, which may have landed even if
@@ -404,32 +400,6 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.groom(ctx, o, hold)
 	case actFileDrafts:
 		return s.fileMerged(ctx, o, hold)
-	case actImplement:
-		return start(actImplement.String(), s.perform(s.implement.with(implementOrder{fix: act.fix, freshAuthor: act.freshAuthor}), o))
-	case actScout:
-		return start("scout", s.perform(s.scout.with(*act.scout), o))
-	case actArchReview:
-		return start("architecture", s.perform(s.archReview, o))
-	case actReview:
-		kind := "review"
-		if o.reviewRole() == config.RoleRiskyReviewer {
-			kind = "risky-review"
-		}
-		return start(kind, s.perform(s.review, o))
-	case actJudgeRisk:
-		return start("risk", s.perform(s.risk, o))
-	case actFix:
-		return start("fix", s.perform(s.fix.with(fixOrder{fix: *act.fix}), o))
-	case actRebase:
-		return s.startFree(ctx, o, act, "rebase", s.perform(s.rebase, o))
-	case actNits:
-		return start("nits", s.perform(s.nits, o))
-	case actRestoreNits:
-		return s.startFree(ctx, o, act, "restore-nits", s.perform(s.restoreNits, o))
-	case actRecheck:
-		return start("recheck", s.perform(s.recheck, o))
-	case actPlan:
-		return start("plan", s.perform(s.plan, o))
 	case actPlanStop:
 		return s.planStop(ctx, o, act)
 	}
@@ -512,7 +482,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		head = o.pr.Head.SHA
 	}
 	remainder := o.ledger.ceilingRemainder() != nil
-	j := &job{issue: n, slotted: slot, recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.ceiling != nil || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
+	j := &job{issue: n, slotted: slot, recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.atCeiling || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.

@@ -208,7 +208,7 @@ type diagnoseOrder struct {
 	ceiling *ceilingDiagnosis // set when the stop is the spend ceiling
 }
 
-func (j *diagnoseJob) with(o diagnoseOrder) modelJob { return diagnoseWork{j, o} }
+func (j *diagnoseJob) with(o diagnoseOrder) modelJob { return &diagnoseWork{j, o} }
 
 type diagnoseWork struct {
 	*diagnoseJob

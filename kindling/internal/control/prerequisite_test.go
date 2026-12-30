@@ -212,7 +212,7 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 				}
 				f.repo.Commit("main", map[string]string{"later.txt": "another change\n"}, "move the base again")
 				f.edit(func(st *ghState) { st.Behind = 1 })
-				if next := f.next(); next.kind != actImplement || next.fix == nil || next.fix.head != rebased {
+				if next := f.next(); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != rebased {
 					t.Fatalf("next = %+v, want author on rebased head %s", next, rebased)
 				}
 				f.replanStep(actImplement)
@@ -464,7 +464,7 @@ func TestRejectedPRPrerequisiteOutsideDefaultBranch(t *testing.T) {
 			if len(o.prerequisites) != 0 || f.s.ws.HasCommit(context.Background(), merged) != available {
 				t.Fatalf("observed prerequisites = %+v, want none (merge available: %t)", o.prerequisites, available)
 			}
-			if next := derive(o, f.s.config().Limits); next.kind != actImplement || next.fix == nil || next.fix.head != head {
+			if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
 				t.Fatalf("next = %+v, want implementation on %s", next, head)
 			}
 			f.replanStep(actImplement)
@@ -497,7 +497,7 @@ func TestRejectedSpikeWithMergedPrerequisite(t *testing.T) {
 	if !o.spike() || len(o.prerequisites) != 0 {
 		t.Fatalf("spike = %t, prerequisites = %+v", o.spike(), o.prerequisites)
 	}
-	if next := derive(o, f.s.config().Limits); next.kind != actImplement || next.fix == nil || next.fix.head != head {
+	if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
 		t.Fatalf("next = %+v, want investigation on %s", next, head)
 	}
 	f.replanStep(actImplement)
@@ -561,7 +561,7 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 				t.Errorf("observed prerequisites = %+v, want %+v", o.prerequisites, want)
 			}
 			next := derive(o, f.s.config().Limits)
-			if next.kind != actImplement || next.fix == nil || next.fix.head != head {
+			if next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
 				t.Fatalf("after %s, next = %+v, want implementation on %s", merged, next, head)
 			}
 		})
@@ -887,7 +887,7 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 				}
 				return
 			}
-			if next := f.next(); next.kind != actTriage || next.final != tc.final {
+			if next := f.next(); next.kind != actTriage || triageOf(next).final != tc.final {
 				t.Fatalf("next = %+v, want triage with final=%v", next, tc.final)
 			}
 			f.replanStep(actTriage)

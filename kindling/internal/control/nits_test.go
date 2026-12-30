@@ -778,6 +778,9 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(bool), "dirty"
 			})
 			requireNext(t, f, actRestoreNits)
+			if !f.next().free {
+				t.Fatal("restoring a nit head waits for a slot it never uses")
+			}
 			f.must()
 			f.s.jobs.Wait()
 			requireDroppedNit(t, f, start, "validate")

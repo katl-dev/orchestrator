@@ -304,7 +304,7 @@ func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runImplement(f.s, ctx, jobOf(o), o, action{kind: actImplement, fix: &fixInput{head: head}}); err != nil {
+	if err := runImplement(f.s, ctx, jobOf(o), o, implementing(&fixInput{head: head})); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 2 {

@@ -132,6 +132,10 @@ func TestCeilingDiagnosisResults(t *testing.T) {
 				f.restartReplan()
 			}
 			assertHeld(t, f)
+			// The loop holds in place of a diagnosis it cannot run.
+			if tc.disabled && !strings.Contains(strings.Join(f.statements(), "\n"), "The diagnoser is disabled.") {
+				t.Fatalf("hold does not say the diagnoser is disabled: %q", f.statements())
+			}
 			if len(h.specs) != tc.calls || (f.document().Ledger.scopeDiagnosis() != nil) != tc.scope {
 				t.Fatalf("calls %d, ledger %+v", len(h.specs), f.ledger())
 			}
@@ -851,7 +855,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				assertHeld(t, f)
 				return
 			}
-			if next.kind != actImplement || !next.recovery || next.fix.repair == nil {
+			if next.kind != actImplement || !next.recovery || fixOf(next).repair == nil {
 				t.Fatalf("next = %+v, want the replacement author", next)
 			}
 			f.replanStep(actImplement)
@@ -927,7 +931,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
 			if late {
 				f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-				if next := f.next(); next.kind != actImplement || !next.recovery || next.fix.head != head {
+				if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).head != head {
 					t.Fatalf("before the base moved = %+v, want author recovery on %s", next, head)
 				}
 			}
@@ -960,7 +964,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 					t.Fatalf("expected ordinary judgment and rejection on the rebase, got %+v and %+v", judge, reviewer)
 				}
 			}
-			if next := f.next(); next.kind != actImplement || !next.recovery || next.fix.head != rebased {
+			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).head != rebased {
 				t.Fatalf("after rebase = %+v, want author recovery on %s", next, rebased)
 			}
 			f.replanStep(actImplement)
@@ -1459,8 +1463,8 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 			f.restartReplan()
 			f.s.setBuildCommit(build)
 			f.edit(func(st *ghState) { st.Behind = 0 })
-			if next := f.next(); next.kind != actImplement || !next.recovery || next.fix == nil || next.fix.head != rebased ||
-				tc.outcome == outcomeChecksFailed && next.fix.repair == nil {
+			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next) == nil || fixOf(next).head != rebased ||
+				tc.outcome == outcomeChecksFailed && fixOf(next).repair == nil {
 				t.Fatalf("after rebase = %+v, want author replacement on %s", next, rebased)
 			}
 			f.replanStep(actImplement)
@@ -1853,7 +1857,7 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 			}
 			f.replanStep(actDiagnose)
 			next := f.next()
-			if !next.restricted || next.allowFiling == (name == "no filing" || name == "generation") {
+			if !next.restricted || triageOf(next).allowFiling == (name == "no filing" || name == "generation") {
 				t.Fatalf("wrong choices: %+v", next)
 			}
 			f.replanStep(actTriage)

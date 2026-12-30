@@ -163,7 +163,7 @@ func TestSplitCreditUsesCurrentPartState(t *testing.T) {
 			case "missing":
 				f.edit(func(st *ghState) { delete(st.Others, part) })
 			case "open", "reopened":
-				if next := f.next(); state == "reopened" && (next.kind != actTriage || next.final) {
+				if next := f.next(); state == "reopened" && (next.kind != actTriage || triageOf(next).final) {
 					t.Fatalf("with the part completed, next = %+v, want ordinary triage", next)
 				}
 				f.edit(func(st *ghState) {

@@ -43,7 +43,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 		st.MainSHA, st.MainLog = head, "integration mismatch"
 		st.MainJobs = []github.Job{{ID: 42, Name: "Integration", Status: "completed", Conclusion: "failure"}}
 	})
-	if next := f.next(); next.kind != actImplement || next.fix.head != head || len(next.fix.ci) != 1 {
+	if next := f.next(); next.kind != actImplement || fixOf(next).head != head || len(fixOf(next).ci) != 1 {
 		t.Fatalf("next = %+v, want CI repair on delivered head", next)
 	}
 	f.repo.Commit("main", map[string]string{"another.txt": "main again\n"}, "move base again")

@@ -122,7 +122,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f.reviewedBy("b", "CHANGES_REQUESTED", head, 2)
 		// The author started before the request, as it did.
 		got := f.next()
-		if got.kind != actImplement || !got.fix.asked {
+		if got.kind != actImplement || !fixOf(got).asked {
 			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
 		}
 		f.must()
@@ -247,11 +247,11 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := derive(o, f.s.config().Limits)
-	if got.kind != actImplement || got.fix == nil || !got.fix.asked {
+	if got.kind != actImplement || fixOf(got) == nil || !fixOf(got).asked {
 		t.Fatalf("after the resolver: %v (%s), want the author with the request", got.kind, got.reason)
 	}
 	// Render the author's brief from the fix input that carries the observed review.
-	brief, err := f.s.implementBrief(ctx, o, got.fix)
+	brief, err := f.s.implementBrief(ctx, o, fixOf(got))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 			})
 		})
 		f.edit(func(st *ghState) { st.comment(70, "a", "please rename it") })
-		if got := f.next(); got.kind != actImplement || got.fix == nil || !got.fix.asked {
+		if got := f.next(); got.kind != actImplement || fixOf(got) == nil || !fixOf(got).asked {
 			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
 		}
 	})
@@ -304,7 +304,7 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 		resolved := f.push(write(t, "kindling/resolved.go"))
 		f.record(append(f.ledger(), attemptAt("resolver", head, resolved, 30))...)
 		f.approve(resolved)
-		if got := f.next(); got.kind != actImplement || got.fix == nil || !got.fix.asked {
+		if got := f.next(); got.kind != actImplement || fixOf(got) == nil || !fixOf(got).asked {
 			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
 		}
 	})

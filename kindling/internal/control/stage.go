@@ -44,13 +44,13 @@ func prStage(o observed, act action) string {
 	case actFix, actRestoreNits:
 		return "Fixing CI"
 	case actImplement, actNits, actOpenPR:
-		if act.kind != actNits && act.fix == nil {
-			return "Updating PR"
-		}
-		if act.fix != nil && (len(act.fix.ci) > 0 || act.fix.group) {
+		switch {
+		case act.repairs == repairCI:
 			return "Fixing CI"
+		case act.repairs == repairFindings || act.kind == actNits:
+			return "Fixing findings"
 		}
-		return "Fixing findings"
+		return "Updating PR"
 	case actJudgeRequirement, actApplyRequirement:
 		return "Requirement judgment"
 	case actDiagnose:

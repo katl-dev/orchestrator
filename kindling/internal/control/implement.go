@@ -31,7 +31,7 @@ type implementOrder struct {
 	freshAuthor bool      // the last author's session is not to be continued
 }
 
-func (j *implementJob) with(o implementOrder) modelJob { return implementWork{j, o} }
+func (j *implementJob) with(o implementOrder) modelJob { return &implementWork{j, o} }
 
 type implementWork struct {
 	*implementJob

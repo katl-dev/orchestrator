@@ -348,7 +348,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 		if peer.branchHead != fresh.Head || !s.selects(peer.issue) || !peer.owned() || peer.ledger.raised() {
 			continue
 		}
-		fresh.Ready = mergeReady(derive(peer, s.config().Limits))
+		fresh.Ready = mergeReady(s.cascade().derive(peer, s.config().Limits))
 		peers = append(peers, fresh)
 		issuesByPR[fresh.PR] = n
 	}

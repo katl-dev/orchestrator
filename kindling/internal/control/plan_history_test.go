@@ -61,7 +61,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runImplement(f.s, t.Context(), jobOf(o), o, action{fix: &fixInput{head: o.pr.Head.SHA, asked: true}}); err != nil {
+		if err := runImplement(f.s, t.Context(), jobOf(o), o, implementing(&fixInput{head: o.pr.Head.SHA, asked: true})); err != nil {
 			t.Fatal(err)
 		}
 	}
