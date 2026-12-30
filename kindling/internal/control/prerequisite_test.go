@@ -151,7 +151,7 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 				}
 				f.repo.Commit("main", map[string]string{"later.txt": "another change\n"}, "move the base again")
 				f.edit(func(st *ghState) { st.Behind = 1 })
-				if next := f.next(); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != rebased {
+				if next := f.next(); next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != rebased {
 					t.Fatalf("next = %+v, want author on rebased head %s", next, rebased)
 				}
 				f.replanStep(actImplement)
@@ -403,7 +403,7 @@ func TestRejectedPRPrerequisiteOutsideDefaultBranch(t *testing.T) {
 			if len(o.Prerequisites) != 0 || f.s.ws.HasCommit(context.Background(), merged) != available {
 				t.Fatalf("observed prerequisites = %+v, want none (merge available: %t)", o.Prerequisites, available)
 			}
-			if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
+			if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != head {
 				t.Fatalf("next = %+v, want implementation on %s", next, head)
 			}
 			f.replanStep(actImplement)
@@ -436,7 +436,7 @@ func TestRejectedSpikeWithMergedPrerequisite(t *testing.T) {
 	if !o.Spike() || len(o.Prerequisites) != 0 {
 		t.Fatalf("spike = %t, prerequisites = %+v", o.Spike(), o.Prerequisites)
 	}
-	if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
+	if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != head {
 		t.Fatalf("next = %+v, want investigation on %s", next, head)
 	}
 	f.replanStep(actImplement)
@@ -500,7 +500,7 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 				t.Errorf("observed prerequisites = %+v, want %+v", o.Prerequisites, want)
 			}
 			next := derive(o, f.s.config().Limits)
-			if next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
+			if next.kind != actImplement || fixOf(next) == nil || fixOf(next).Head != head {
 				t.Fatalf("after %s, next = %+v, want implementation on %s", merged, next, head)
 			}
 		})

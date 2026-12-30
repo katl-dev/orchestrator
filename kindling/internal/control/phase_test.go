@@ -179,8 +179,8 @@ func TestMergeGroupFailureDecision(t *testing.T) {
 				groupFailed:     jobs,
 			}
 			act := derive(o, testLimits)
-			if act.kind != tt.want || fixOf(act) == nil || fixOf(act).head != "h1" || !fixOf(act).group ||
-				fixOf(act).review != nil || !slices.Equal(fixOf(act).ci, jobs) {
+			if act.kind != tt.want || fixOf(act) == nil || fixOf(act).Head != "h1" || !fixOf(act).Group ||
+				fixOf(act).Review != nil || !slices.Equal(fixOf(act).CI, jobs) {
 				t.Errorf("action = %+v, fix = %+v, want %s on h1 with the merge-group jobs", act, fixOf(act), tt.want)
 			}
 		})
@@ -537,9 +537,9 @@ func TestDerive(t *testing.T) {
 			if !strings.Contains(got.reason, tt.reason) {
 				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
 			}
-			if tt.wantReviewFix && (fixOf(got) == nil || fixOf(got).head != tt.o.PR.Head.SHA || fixOf(got).review == nil ||
-				fixOf(got).review.Head != tt.o.Review.Head || !reflect.DeepEqual(fixOf(got).review.Findings, tt.o.Review.Findings) ||
-				!slices.Equal(fixOf(got).ci, tt.o.CIFailed)) {
+			if tt.wantReviewFix && (fixOf(got) == nil || fixOf(got).Head != tt.o.PR.Head.SHA || fixOf(got).Review == nil ||
+				fixOf(got).Review.Head != tt.o.Review.Head || !reflect.DeepEqual(fixOf(got).Review.Findings, tt.o.Review.Findings) ||
+				!slices.Equal(fixOf(got).CI, tt.o.CIFailed)) {
 				t.Errorf("fix = %+v, want the current head, its review and any failed CI jobs", fixOf(got))
 			}
 		})
@@ -550,13 +550,13 @@ func TestDeriveFixCarriesWhatToFix(t *testing.T) {
 	review := &issue.Review{Head: "h1", Verdict: issue.OutcomeChanges}
 	failed := []github.Job{{Name: "Checks", Conclusion: "failure"}}
 	got := derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", true), CI: issue.CIFailure, CIFailed: failed, Review: review}}, testLimits)
-	if fixOf(got) == nil || fixOf(got).head != "h1" || len(fixOf(got).ci) != 1 || fixOf(got).review != review {
+	if fixOf(got) == nil || fixOf(got).Head != "h1" || len(fixOf(got).CI) != 1 || fixOf(got).Review != review {
 		t.Errorf("fix = %+v, want the head, the CI failure and the review", fixOf(got))
 	}
 
 	// A blocking review of an older head is not this head's problem.
 	got = derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h2", true), CI: issue.CIFailure, CIFailed: failed, Review: review}}, testLimits)
-	if fixOf(got) == nil || fixOf(got).review != nil {
+	if fixOf(got) == nil || fixOf(got).Review != nil {
 		t.Errorf("fix = %+v, want no review", fixOf(got))
 	}
 }
@@ -721,7 +721,7 @@ func TestStepReviewRoundsAfterRewrite(t *testing.T) {
 	limits := withTriage
 	limits.ReviewRounds = 2
 	got := step(o, limits)
-	if got.kind != actImplement || fixOf(got) == nil || fixOf(got).review != review {
+	if got.kind != actImplement || fixOf(got) == nil || fixOf(got).Review != review {
 		t.Errorf("step = %v (%s), fix %+v, want implement with the current review", got.kind, got.reason, fixOf(got))
 	}
 }
@@ -935,10 +935,10 @@ func TestDeriveRebaseRejectedHeadAfterFailedCheck(t *testing.T) {
 			if got.kind != tc.want {
 				t.Fatalf("derive = %s (%s), want %s", got.kind, got.reason, tc.want)
 			}
-			if got.kind == actImplement && (fixOf(got) == nil || fixOf(got).head != o.PR.Head.SHA) {
+			if got.kind == actImplement && (fixOf(got) == nil || fixOf(got).Head != o.PR.Head.SHA) {
 				t.Fatalf("implement input = %+v, want head %s", fixOf(got), o.PR.Head.SHA)
 			}
-			if got.kind == actImplement && o.asked && fixOf(got).review != o.Review {
+			if got.kind == actImplement && o.asked && fixOf(got).Review != o.Review {
 				t.Errorf("implement input after rebase = %+v, want the carried review", fixOf(got))
 			}
 		})
@@ -1022,7 +1022,7 @@ func TestDeriveFailedRebaseRepair(t *testing.T) {
 			if got.kind != tc.want {
 				t.Fatalf("next = %s (%s), want %s", got.kind, got.reason, tc.want)
 			}
-			if tc.want == actImplement && (fixOf(got) == nil || !reflect.DeepEqual(fixOf(got).repair, &fixer) || !reflect.DeepEqual(fixOf(got).ci, jobs)) {
+			if tc.want == actImplement && (fixOf(got) == nil || !reflect.DeepEqual(fixOf(got).Repair, &fixer) || !reflect.DeepEqual(fixOf(got).CI, jobs)) {
 				t.Fatalf("fix = %+v, want the failed fixer and CI jobs", fixOf(got))
 			}
 		})

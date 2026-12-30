@@ -358,9 +358,9 @@ func (c cascade) suspendedReplacement(o observed) action {
 	const reason = "continue the replacement interrupted by a build switch"
 	switch suspended.Kind {
 	case actImplement.String():
-		act = c.implementStep(reason, &fixInput{head: o.PR.Head.SHA}, false)
+		act = c.implementStep(reason, &issue.Fix{Head: o.PR.Head.SHA}, false)
 	case actFix.String():
-		act = c.fixStep(reason, fixInput{head: o.PR.Head.SHA})
+		act = c.fixStep(reason, issue.Fix{Head: o.PR.Head.SHA})
 	case actRebase.String():
 		act = c.rebaseStep(reason, true)
 	default:

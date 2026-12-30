@@ -857,7 +857,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				assertHeld(t, f)
 				return
 			}
-			if next.kind != actImplement || !next.recovery || fixOf(next).repair == nil {
+			if next.kind != actImplement || !next.recovery || fixOf(next).Repair == nil {
 				t.Fatalf("next = %+v, want the replacement author", next)
 			}
 			f.replanStep(actImplement)
@@ -933,7 +933,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 			f.s.config().Commands.Check = []string{"bash", "-ec", "test -f repaired"}
 			if late {
 				f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-				if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).head != head {
+				if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).Head != head {
 					t.Fatalf("before the base moved = %+v, want author recovery on %s", next, head)
 				}
 			}
@@ -966,7 +966,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 					t.Fatalf("expected ordinary judgment and rejection on the rebase, got %+v and %+v", judge, reviewer)
 				}
 			}
-			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).head != rebased {
+			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next).Head != rebased {
 				t.Fatalf("after rebase = %+v, want author recovery on %s", next, rebased)
 			}
 			f.replanStep(actImplement)
@@ -1170,7 +1170,7 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 			}
 			want := []string{logLine, "## Development shell reload", "The previous launch was interrupted."}
 			if tc.group {
-				want = append(want, mergeGroupEvidence, "Group integration: failure")
+				want = append(want, issue.MergeGroupEvidence, "Group integration: failure")
 			} else {
 				want = append(want, "Head integration: failure")
 			}
@@ -1465,8 +1465,8 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 			f.restartReplan()
 			f.s.setBuildCommit(build)
 			f.edit(func(st *ghState) { st.Behind = 0 })
-			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next) == nil || fixOf(next).head != rebased ||
-				tc.outcome == issue.OutcomeChecksFailed && fixOf(next).repair == nil {
+			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next) == nil || fixOf(next).Head != rebased ||
+				tc.outcome == issue.OutcomeChecksFailed && fixOf(next).Repair == nil {
 				t.Fatalf("after rebase = %+v, want author replacement on %s", next, rebased)
 			}
 			f.replanStep(actImplement)

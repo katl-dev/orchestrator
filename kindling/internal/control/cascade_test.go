@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
@@ -24,7 +25,7 @@ import (
 // testCascade holds jobs that reach nothing, which is all deciding needs.
 func testCascade() cascade {
 	return cascade{jobSet{
-		implement: &implementJob{}, fix: &fixJob{}, rebase: &rebaseJob{}, nits: &nitsJob{}, restoreNits: &restoreNitsJob{},
+		implement: &implementJob{}, fix: &fix.Job{}, rebase: &rebaseJob{}, nits: &nitsJob{}, restoreNits: &restoreNitsJob{},
 		plan: &plan.Job{}, scout: &scout.Job{}, archReview: &architecture.Job{}, risk: &risk.Job{}, review: &reviewjob.Job{}, recheck: &recheck.Job{},
 		triage: &triage.Job{}, diagnose: &diagnose.Job{}, requirement: &requirement.Job{}, grouping: &epicsplit.Job{}, closure: &closure.Job{},
 	}}
@@ -42,17 +43,18 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 	return testCascade().ceilingAction(o, act, limits)
 }
 
-func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
+func implement(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
 	return testCascade().implement(o, limits, fix, reason)
 }
 
 // The orders the decided job was built with.
-func fixOf(a action) *fixInput {
+func fixOf(a action) *issue.Fix {
+	if o := orderOf[fix.Order](a); o != nil {
+		return &o.Fix
+	}
 	switch w := a.job.(type) {
 	case *implementWork:
 		return w.fix
-	case *fixWork:
-		return &w.fix
 	}
 	return nil
 }
@@ -87,7 +89,7 @@ func orderOf[T any](a action) *T {
 }
 
 // implementing is the implement step a test runs without deciding it.
-func implementing(fix *fixInput) action { return testCascade().implementStep("", fix, false) }
+func implementing(fix *issue.Fix) action { return testCascade().implementStep("", fix, false) }
 
 func architectureStep(o observed, head string) action { return testCascade().architectureStep(o, head) }
 
@@ -129,13 +131,13 @@ func TestJobNames(t *testing.T) {
 func TestImplementStepStage(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		fix  *fixInput
+		fix  *issue.Fix
 		want string
 	}{
 		{"a new delivery", nil, "Updating PR"},
-		{"review findings", &fixInput{head: "h"}, "Fixing findings"},
-		{"failed CI", &fixInput{head: "h", ci: []github.Job{{}}}, "Fixing CI"},
-		{"a failed merge group", &fixInput{head: "h", group: true}, "Fixing CI"},
+		{"review findings", &issue.Fix{Head: "h"}, "Fixing findings"},
+		{"failed CI", &issue.Fix{Head: "h", CI: []github.Job{{}}}, "Fixing CI"},
+		{"a failed merge group", &issue.Fix{Head: "h", Group: true}, "Fixing CI"},
 	} {
 		if got := prStage(observed{}, implementing(tc.fix)); got != tc.want {
 			t.Errorf("%s: stage = %q, want %q", tc.name, got, tc.want)

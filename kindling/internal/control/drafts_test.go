@@ -660,7 +660,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 			Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
 		},
 	}
-	fix := &fixInput{head: "h1", asked: true}
+	fix := &issue.Fix{Head: "h1", Asked: true}
 
 	brief, err := f.s.implementBrief(context.Background(), design.Snapshot, fix)
 	if err != nil {

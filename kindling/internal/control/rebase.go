@@ -52,7 +52,7 @@ type rebaseJob struct {
 	}
 	text interface {
 		conflictBrief(ctx context.Context, o issue.Snapshot, conflicted []string, author bool) (string, error)
-		investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error)
+		investigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error)
 		rebaseFixBrief(ctx context.Context, o issue.Snapshot, clean bool, report string) (string, error)
 	}
 }
@@ -185,7 +185,7 @@ func (r *rebasing) escalate(ctx context.Context) (issue.Update, error) {
 	d := author.Delivery{Work: r.work, Expected: from, Profile: profile, Brief: r.st.Brief, Conflicted: r.st.Conflicted, Files: r.st.Files}
 	if o.Spike() && !author.Resuming(r.c) {
 		var err error
-		d.Brief, d.Dependants, err = r.text.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: r.st.Conflicted}, profile)
+		d.Brief, d.Dependants, err = r.text.investigateBrief(ctx, o, &issue.Fix{Head: from, Conflict: true, Conflicted: r.st.Conflicted}, profile)
 		if err != nil {
 			return nil, err
 		}

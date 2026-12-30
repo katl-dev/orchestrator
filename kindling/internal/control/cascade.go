@@ -2,10 +2,12 @@ package control
 
 import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
@@ -22,7 +24,7 @@ type cascade struct{ jobs jobSet }
 
 type jobSet struct {
 	implement   *implementJob
-	fix         *fixJob
+	fix         *fix.Job
 	rebase      *rebaseJob
 	nits        *nitsJob
 	restoreNits *restoreNitsJob
@@ -59,11 +61,11 @@ const (
 
 // implementStep has the author write the change, on an open pull request to
 // answer fix.
-func (c cascade) implementStep(reason string, fix *fixInput, freshAuthor bool) action {
+func (c cascade) implementStep(reason string, fix *issue.Fix, freshAuthor bool) action {
 	act := action{kind: actImplement, reason: reason, job: c.jobs.implement.with(implementOrder{fix: fix, freshAuthor: freshAuthor})}
 	switch {
 	case fix == nil:
-	case len(fix.ci) > 0 || fix.group:
+	case len(fix.CI) > 0 || fix.Group:
 		act.repairs = repairCI
 	default:
 		act.repairs = repairFindings
@@ -73,15 +75,15 @@ func (c cascade) implementStep(reason string, fix *fixInput, freshAuthor bool) a
 
 // withFreshAuthor has an implement step start the author's session anew. Any
 // other step is returned as it is.
-func (c cascade) withFreshAuthor(act action, fix *fixInput) action {
+func (c cascade) withFreshAuthor(act action, fix *issue.Fix) action {
 	if act.kind != actImplement {
 		return act
 	}
 	return c.implementStep(act.reason, fix, true)
 }
 
-func (c cascade) fixStep(reason string, fix fixInput) action {
-	return action{kind: actFix, reason: reason, job: c.jobs.fix.with(fixOrder{fix: fix})}
+func (c cascade) fixStep(reason string, in issue.Fix) action {
+	return action{kind: actFix, reason: reason, job: c.jobs.fix.With(fix.Order{Fix: in})}
 }
 
 // rebaseStep is admitted without a slot, which a rebase takes only around its
