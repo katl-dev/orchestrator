@@ -66,7 +66,7 @@ func (s *Kindling) RequirementComments(ctx context.Context, n int) ([]github.Com
 		return nil, err
 	}
 	comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
-		return !s.admitted(c) || strings.HasSuffix(c.User.Login, "[bot]") ||
+		return !s.facts.Admitted(c) || strings.HasSuffix(c.User.Login, "[bot]") ||
 			c.User.Login == s.self && !slices.Contains(s.trusted, c.User.Login)
 	})
 	slices.SortFunc(comments, func(a, b github.Comment) int {

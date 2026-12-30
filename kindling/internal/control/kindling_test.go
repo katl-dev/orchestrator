@@ -98,7 +98,7 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.ImplementBrief(ctx, o.Snapshot, nil)
+		brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

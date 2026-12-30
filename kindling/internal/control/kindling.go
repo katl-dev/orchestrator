@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief/facts"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -185,6 +186,23 @@ type Kindling struct {
 	resyncMu sync.Mutex // serializes graph reads through publication
 
 	ranks *ranking // the order issues take slots in, as last resynced
+
+	facts  *facts.Facts
+	briefs *author.Briefs
+}
+
+// loopText is the shared sections and the facts of an issue only the loop
+// holds.
+type loopText struct {
+	*Kindling
+	*facts.Facts
+}
+
+// authorText is what the jobs that change code read: the shared sections and
+// what their role is asked.
+type authorText struct {
+	*facts.Facts
+	*author.Briefs
 }
 
 // hardStopGrace bounds how long Run waits for jobs after the hard stop.
@@ -234,9 +252,14 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges.New(s.config)
 	s.updates = selfupdate.New(s.config, s.log, s.ws, s.defaultRef)
+	s.facts = &facts.Facts{
+		Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Published: s.store.Published,
+		Trusts: s.trusts, DefaultRef: s.defaultRef, Git: s.ws, Waits: s.publishedWaits,
+	}
+	told := loopText{s, s.facts}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
-		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.Render,
+		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.facts.Render,
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
@@ -248,15 +271,15 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.display = stage.New(s.config, s.log, s.gh)
 	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
-	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s.consolidation, s.filer, s.gh)
-	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)
-	s.archReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s.gh, s.trusts, s.unitRows)
-	s.triage = triage.New(s.config, s.defaultRef, s, s.store)
-	s.requirement = requirement.New(s.config, s.defaultRef, s.judges, s.ws, s.gh, s)
+	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.consolidation, s.filer, s.gh)
+	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s.facts)
+	s.archReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.gh, s.trusts, s.unitRows)
+	s.triage = triage.New(s.config, s.defaultRef, told, s.store)
+	s.requirement = requirement.New(s.config, s.defaultRef, s.judges, s.ws, s.gh, told)
 	s.grouping = epicsplit.New(s.config, s.defaultRef)
-	s.closure = closure.New(s.config, s.defaultRef, s)
-	s.plan = plan.New(s.config, s.defaultRef, s.met, s.ws, s, s.store)
-	s.scout = scout.New(s.config, s.defaultRef, s.ws, s)
+	s.closure = closure.New(s.config, s.defaultRef, told)
+	s.plan = plan.New(s.config, s.defaultRef, s.met, s.ws, s.facts, s.store)
+	s.scout = scout.New(s.config, s.defaultRef, s.ws, s.facts)
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
 		Launches:     func(n int) attempt.Ledger { return issueLaunches{store: s.store, n: n} },
@@ -267,15 +290,20 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		CA:         func() string { return s.CA },
 		DefaultRef: s.defaultRef,
 	}
+	asked := authorText{s.facts, &author.Briefs{
+		Config: s.config, Log: s.log, Facts: s.facts, GitHub: s.gh, Git: s.ws,
+		Epics: s.openEpics, Sandbox: s.attempts, Consolidation: s.consolidation,
+	}}
+	s.briefs = asked.Briefs
 	s.mechanic = &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
-	s.fix = fix.New(s.mechanic, s.ws, s)
+	s.fix = fix.New(s.mechanic, s.ws, asked)
 	s.nits = nits.New(s.config, s.defaultRef, s.mechanic, s.ws)
 	s.restoreNits = nits.NewRestore(s.ws)
-	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, Git: s.ws, Drafts: s.filer, Text: s}
-	s.implement = implement.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.author, s.ws, s)
-	s.rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, s)
-	s.risk = risk.New(s.config, s.defaultRef, s.ws, s)
-	s.diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s.updates, s)
+	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, Git: s.ws, Drafts: s.filer, Text: asked}
+	s.implement = implement.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.author, s.ws, asked)
+	s.rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, asked)
+	s.risk = risk.New(s.config, s.defaultRef, s.ws, s.facts)
+	s.diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s.updates, s.facts)
 	s.warnConfig(cfg)
 	return s
 }
@@ -410,6 +438,9 @@ func (s *Kindling) openStore() (*os.File, []int, error) {
 	return lock, pending, nil
 }
 
+// trusts reports whether text by login may reach a model.
+func (s *Kindling) trusts(login string) bool { return slices.Contains(s.authors, login) }
+
 func admittedAuthors(self string, trusted []string) []string {
 	authors := make([]string, 1, 1+len(trusted))
 	authors[0] = self
@@ -464,7 +495,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 
 	// Attempts reach the tracker through the shared network namespace, so it
 	// listens on TCP loopback and not on a socket.
-	s.tracker, err = tracker.Start(s.gh, s.Render, s.log)
+	s.tracker, err = tracker.Start(s.gh, s.facts.Render, s.log)
 	if err != nil {
 		return err
 	}

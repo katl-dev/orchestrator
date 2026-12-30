@@ -8,6 +8,7 @@
 //
 // It may import control/issue, control/ledger, control/answers and the leaf
 // packages they use. None of those, nor anything they import, may import it.
+// It never imports a package below it.
 package brief
 
 import (

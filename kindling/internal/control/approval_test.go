@@ -254,7 +254,7 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 		t.Fatalf("after the resolver: %v (%s), want the author with the request", got.kind, got.reason)
 	}
 	// Render the author's brief from the fix input that carries the observed review.
-	brief, err := f.s.ImplementBrief(ctx, o.Snapshot, fixOf(got))
+	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, fixOf(got))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,8 @@
 // the jobs that change code. Which of them runs, and what is filed or pushed
 // from what it returns, are not its decisions.
 //
+// Briefs writes what those roles are asked.
+//
 // It imports no job, nothing of the loop and never control: only control/jobs
 // and packages that import no part of the loop.
 package author

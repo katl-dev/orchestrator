@@ -160,7 +160,7 @@ func TestRequirementReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	brief, _ := briefs(t, f, f.s, o.Snapshot)
+	brief, _ := briefs(t, f, f.s.facts, o.Snapshot)
 	briefHas(t, brief, []string{replacementClause, "Both requirements must hold", "Original scope"}, nil)
 	f.replanStep(actReview)
 	briefHas(t, h.specs[3].Brief, []string{replacementClause, "Both requirements must hold", "Original scope"}, nil)
@@ -317,7 +317,7 @@ func TestReleasedRequirementRetries(t *testing.T) {
 			if act.kind != actImplement || !freshAuthorOf(act) {
 				t.Fatalf("want a fresh implementer after release, got %+v", act)
 			}
-			brief, err := f.s.ImplementBrief(t.Context(), o.Snapshot, fixOf(act))
+			brief, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, fixOf(act))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -562,7 +562,7 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			brief, err := f.s.ImplementBrief(t.Context(), o.Snapshot, nil)
+			brief, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
